@@ -44,12 +44,15 @@ def csv_carrier(rows):
     return "parallel.csv", stream.getvalue().encode("utf-8")
 
 
-def workbook_carrier(rows, name="parallel.xlsx"):
+def workbook_carrier(rows, name="parallel.xlsx", *, padded=False):
+    """The same named columns as a workbook; ``padded`` adds the two empty
+    trailing columns a workbook writer leaves for "Unnamed: 35/36"."""
+    tail = ["", ""] if padded else []
     book = Workbook()
     sheet = book.active
-    sheet.append(HEADERS)
+    sheet.append([*HEADERS, *tail])
     for row in rows:
-        sheet.append([row.get(column, "") for column in HEADERS])
+        sheet.append([*(row.get(column, "") for column in HEADERS), *tail])
     stream = io.BytesIO()
     book.save(stream)
     return name, stream.getvalue()
@@ -311,9 +314,61 @@ def test_citation_index_stays_linear_on_a_large_region():
     started = time.monotonic()
     index = _RegionCitations(rows, 1, len(rows), {1})
     assert time.monotonic() - started < 30
-    assert not index.exclusive(124, rows[123], [rows[123][1]])      # restated in a note
-    assert not index.exclusive(55, rows[54], [rows[54][1]])         # inside a clipped range
-    assert index.exclusive(2, rows[1], [rows[1][1]])
+    assert index.status(124, rows[123], 1, [(1, rows[123][1])]) == "reference_in_note"
+    assert index.status(55, rows[54], 1, [(1, rows[54][1])]) == "row_addressed"
+    assert index.status(2, rows[1], 1, [(1, rows[1][1])]) == "exclusive"
     rows[0][2] = "O2:O150000只供查询"
     wide = _RegionCitations(rows[:10], 1, 10, {1})
-    assert not wide.exclusive(5, rows[4], [rows[4][1]])            # an oversized range is clipped, not dropped
+    assert wide.status(5, rows[4], 1, [(1, rows[4][1])]) == "row_addressed"   # clipped, not dropped
+
+
+def two_postings_one_number():
+    rows = base_rows()
+    rows[1].update({"交易流水号": "PUBLIC-2"})          # rows 2 and 3 share one number
+    return rows
+
+
+def test_a_number_shared_by_whole_matching_groups_is_released_together(client, make_case):
+    cid = make_case("Synthetic shared number groups")
+    first = register(client, cid, csv_carrier(two_postings_one_number()))
+    second = register(client, cid, workbook_carrier(two_postings_one_number()))
+    assert [second["rows"][n]["disposition"] for n in (2, 3, 4, 5)] == ["duplicate"] * 4
+    assert [second["rows"][n]["flow_id"] for n in (2, 3)] == [first["rows"][n]["flow_id"] for n in (2, 3)]
+    assert funds(client, cid) == (4, CNY_USD)
+
+
+def test_a_shared_number_with_an_unmatched_member_keeps_the_whole_group_pending(client, make_case):
+    cid = make_case("Synthetic batch payout")
+    first = register(client, cid, csv_carrier(base_rows()))
+    later = base_rows() + [posting("PUBLIC-2", "2032-06-07 09:00:00", "40.21", "收", counter="20002")]
+    second = register(client, cid, workbook_carrier(later))
+    assert second["rows"][2]["disposition"] == "unresolved" and not second["rows"][2]["flow_id"]
+    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+
+
+def test_a_group_larger_on_the_registered_side_stays_pending(client, make_case):
+    cid = make_case("Synthetic unequal groups")
+    first = register(client, cid, csv_carrier(two_postings_one_number()))
+    later = [row for n, row in enumerate(two_postings_one_number()) if n != 1]
+    second = register(client, cid, workbook_carrier(later))
+    assert second["rows"][2]["disposition"] == "unresolved"
+    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+
+
+def test_a_number_repeated_in_another_column_stays_pending(client, make_case):
+    cid = make_case("Synthetic other column")
+    rows = base_rows()
+    rows[2]["传票号"] = "PUBLIC-2"
+    first = register(client, cid, csv_carrier(rows))
+    second = register(client, cid, workbook_carrier(rows))
+    assert second["rows"][2]["disposition"] == "unresolved"
+    assert second["rows"][3]["disposition"] == "duplicate"
+
+
+def test_a_voucher_repeated_only_in_its_column_does_not_hold_the_row(client, make_case):
+    cid = make_case("Synthetic shared voucher")
+    rows = [dict(row, 凭证号="VOUCHER-COMMON") for row in base_rows()]
+    first = register(client, cid, csv_carrier(rows))
+    second = register(client, cid, workbook_carrier(rows, padded=True))
+    assert [second["rows"][n]["disposition"] for n in (2, 3, 4, 5)] == ["duplicate"] * 4
+
