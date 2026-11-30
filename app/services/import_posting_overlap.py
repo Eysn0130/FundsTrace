@@ -13,6 +13,9 @@ from .cases import ServiceError
 
 HOLD = "_description_overlap_holds"
 BASIS = "同案可比原行的来源范围仍待核"
+SUPPORTED = "_cross_source_supports"
+SUPPORT_NOTE = ("同案已有同一账面观察。本行原格与已登记来源逐栏一致，原号在本表区唯一且未被其他原格引用，"
+                "作为该观察的另一独立来源，不新增资金。")
 _TABLE_SUFFIXES = {".csv", ".tsv", ".txt", ".xls", ".xlsx"}
 _ZIP = ".zip"
 SUFFIXES = _TABLE_SUFFIXES | {_ZIP}
@@ -99,7 +102,48 @@ def _book_scope(values, columns):
     return None
 
 
-def _original_rows(session, members, docs, wanted, profile, snapshot):
+_VOUCHER_HEADINGS = frozenset(("凭证号", "凭证编号"))
+_A1 = re.compile(r"(?<![A-Za-z])([A-Za-z]{1,3})\s*(\d{1,7})(?!\d)")
+_RC = re.compile(r"R\s*(\d{1,7})\s*C\s*(\d{1,5})", re.IGNORECASE)
+_CJK = re.compile(r"[㐀-鿿]")
+
+
+def _cell_text(value):
+    raw = table._literal_tier_cell(value)
+    return raw if isinstance(raw, str) else "" if raw is None else str(raw)
+
+
+def _exclusive_identifiers(rows, first, stop, number, identifiers):
+    """Whether this row's own identifiers are cited nowhere else in its region.
+
+    Any other cell that repeats one of the row's transaction or voucher
+    literals, or addresses this physical row by A1/RC coordinates, may limit
+    what that identifier means (for example "only used to query the prior
+    posting"). Such a row cannot prove its own record by that identifier.
+    """
+    reference, *others = [value.strip() if isinstance(value, str) else "" for value in identifiers]
+    # A short literal cannot be traced as an identifier in free text.
+    if len(reference) < 4:
+        return False
+    tokens = [reference, *(value for value in others if len(value) >= 4)]
+    for pos in range(first, stop + 1):
+        for value in rows[pos - 1]:
+            text = _cell_text(value)
+            if not text:
+                continue
+            if pos == number and text.strip() in tokens:
+                continue
+            if any(token in text for token in tokens):
+                return False
+            # Coordinates are only read from written notes, never from codes
+            # such as MAC/IP values that merely contain letters and digits.
+            if _CJK.search(text) and (any(int(row) == number for _, row in _A1.findall(text))
+                                      or any(int(row) == number for row, _ in _RC.findall(text))):
+                return False
+    return True
+
+
+def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False):
     """Only decode originals of rows that already have posting competitors."""
     suffix = session["suffix"]
     if suffix not in SUFFIXES:
@@ -155,9 +199,15 @@ def _original_rows(session, members, docs, wanted, profile, snapshot):
                     invalid = any(isinstance(v, table._XlsxError) or isinstance(v, table._WorkbookValue)
                                   and (v.formula or v.invalid_type) for v in values)
                     reference = (headings[ref], literals[ref]) if ref is not None and isinstance(literals[ref], str) and literals[ref] else None
+                    exclusive = False
+                    if exclusivity and reference and not invalid:
+                        stop = headers[index+1]-1 if index+1<len(headers) else len(rows)
+                        vouchers = [literals[i] for i, name in enumerate(headings)
+                                    if table._norm(name) in _VOUCHER_HEADINGS and isinstance(literals[i], str)]
+                        exclusive = _exclusive_identifiers(rows, first + 1, stop, number, [reference[1], *vouchers])
                     found[path, number] = first, alternatives, None if invalid else (headings, literals), reference, has_text, card, bool(reference and card and _book_scope(literals,card)
                         and counts[reference[1].strip(),_book_scope(literals,card)]==2
-                        and not counts[reference[1].strip(),None]), ref
+                        and not counts[reference[1].strip(),None]), ref, exclusive
     except (ServiceError, table.TableImportError, ValueError, OSError, BadZipFile):
         return {}
     return found
@@ -244,11 +294,84 @@ def _card_sets(present, roles, plan):
     return membership, established, deferred
 
 
+def _same_literal(left, right):
+    if isinstance(left, str) and isinstance(right, str):
+        return left == right
+    if left is None or right is None:
+        return (left or "") == (right or "")
+    try:
+        return Decimal(str(left)) == Decimal(str(right))
+    except ArithmeticError:
+        return str(left) == str(right)
+
+
+def _named_literals(original):
+    headings, literals = original[2]
+    named = {}
+    for heading, literal in zip(headings, literals):
+        name = table._norm(heading)
+        if not name or name.lower().startswith("unnamed"):
+            continue
+        if name in named:
+            return None
+        named[name] = literal
+    return named
+
+
+def _stored(field, value):
+    if value is None or value == "":
+        return ""
+    if field in {"amount", "balance"}:
+        try:
+            return Decimal(str(value)).quantize(Decimal("0.01"))
+        except ArithmeticError:
+            return ("invalid", str(value))
+    return importer._tkey(value) if hasattr(value, "isoformat") else str(value)
+
+
+def _independent_support(item, original, competitors, old, group, witnesses):
+    """Return the one existing flow this row independently supports, if proven.
+
+    The later carrier must prove the record from its own cells: one readable
+    original row, a uniquely named transaction reference cited nowhere else in
+    its region, every stored field equal to the single active observation and
+    every shared original column carrying the same literal as each registered
+    carrier row. Anything less keeps the row pending; it never creates money.
+    """
+    if len(group) != 1 or witnesses or not original or original[2] is None or not original[3]:
+        return None
+    if len(original) < 9 or not original[8]:
+        return None
+    fids = {entry[0] for entry in competitors}
+    if len(fids) != 1:
+        return None
+    incoming = _named_literals(original)
+    if not incoming:
+        return None
+    fields = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
+    for fid, prior, src, member, _, number, _ in competitors:
+        if any(_stored(field, item.get(field)) != _stored(field, prior.get(field)) for field in fields):
+            return None
+        other = old.get(src, {}).get((member, number))
+        if not other or other[2] is None:
+            return None
+        registered = _named_literals(other)
+        if not registered:
+            return None
+        shared = incoming.keys() & registered.keys()
+        if not (incoming.keys() <= registered.keys() or registered.keys() <= incoming.keys()):
+            return None
+        if any(not _same_literal(incoming[name], registered[name]) for name in shared):
+            return None
+    return fids.pop()
+
+
 def held_rows(case, plan, rows, session, snapshot):
     plan.pop("_card_posting_keys",None)
     plan.pop("_card_existing_postings",None)
     plan.pop("_card_review_notes",None)
     plan.pop("_card_conflict_notes",None)
+    plan.pop(SUPPORTED,None)
     if not rows or not session or session["surface"] != "v1" or session["suffix"] not in SUFFIXES:
         return set()
     archived = session["suffix"] == _ZIP
@@ -311,7 +434,7 @@ def held_rows(case, plan, rows, session, snapshot):
         for item in (*incoming[key],*read_only[key]):
             record = plan["records"][item["_source_row"] - 1]
             wanted[record["member_path"]].add(record["source_row"])
-    actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot)
+    actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True)
     old = {}
     for src, (prior_members, positions, profile) in previous.items():
         saved = db.q_raw("""select * from import_sessions
@@ -327,6 +450,7 @@ def held_rows(case, plan, rows, session, snapshot):
     held = set()
     for key in collisions:
         group = incoming[key]
+        contested = {}
         present = []
         for item in group:
             record = plan["records"][item["_source_row"] - 1]
@@ -428,7 +552,16 @@ def held_rows(case, plan, rows, session, snapshot):
                            and original[2] is not None and original[2] == other[2]):
                     continue
                 held.add(item["_source_row"])
+                contested[item["_source_row"]]=(item,original,key)
                 break
+        for pos,(item,original,key) in contested.items():
+            fid=_independent_support(item,original,history.get(key,()),old,incoming[key],read_only[key])
+            if fid is not None:
+                held.discard(pos)
+                plan.setdefault("_card_existing_postings",{})[pos]=fid
+                plan.setdefault(SUPPORTED,{})[pos]=fid
+                details=plan["records"][pos-1]["details"]
+                details["reason"]=(details.get("reason","")+" "+SUPPORT_NOTE).strip()
         for anchor,entries in established.items():
             eligible=[item for item,_,_,_ in entries if item["_source_row"] in authorized and item["_source_row"] not in held]
             if not eligible:

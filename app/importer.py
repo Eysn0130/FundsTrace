@@ -805,6 +805,38 @@ def _flow_insert_values(row):
             row.get("trade_time_utc"), row.get("trade_time_original"), row.get("trade_time_offset"))
 
 
+def _verify_posting_links(con, case_id, rows, posting_links):
+    """Recheck, inside the write transaction, every link to an existing flow.
+
+    A preview may name an observation that another carrier already supports.
+    Between preview and confirmation that flow can be withdrawn or changed;
+    the whole import then fails instead of linking to a different fact or
+    silently creating new money. The user re-previews the current state.
+    """
+    if not posting_links:
+        return
+    wanted = sorted({int(fid) for fid in posting_links.values()})
+    stored = {}
+    cursor = con.execute("""select v.*, exists(select 1 from flow_sources f join import_source_operations op
+              on op.case_id=f.case_id and op.source_id=f.source_id and op.active
+              where f.case_id=v.case_id and f.flow_id=v.id) supported
+        from flows v where v.case_id=? and v.id in (select unnest(?::bigint[]))""", [case_id, wanted])
+    names = [column[0] for column in cursor.description]
+    for values in cursor.fetchall():
+        record = dict(zip(names, values))
+        stored[record["id"]] = record
+    for row in rows:
+        fid = posting_links.get(row.get("_source_row"))
+        if fid is None:
+            continue
+        prior = stored.get(int(fid))
+        if (prior is None or not prior["supported"]
+                or _row_key(row, default_currency="CNY") != _row_key(prior)
+                or any((row.get(field) or "") != (prior.get(field) or "") for field in ("self_account", "self_name"))):
+            from .services.cases import ServiceError
+            raise ServiceError(409, "posting_link_stale", "另一来源支撑的原观察已变化或已撤回，请重新预览后确认")
+
+
 def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, provenance=None,
                 standalone_csv_keys=None, *, refresh_source_index=True, trial_occurrence_links=None,
                 verified_reference_rows=(), posting_keys=None, posting_links=None):
@@ -861,6 +893,7 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
     with db.transaction() as con:
         if not db.q("select id from cases where id = ?", [case_id]):
             raise ImportError("案件不存在，无法导入流水")
+        _verify_posting_links(con, case_id, rows, posting_links)
         key_cols = ("trade_no, trade_time, payer_name, payer_account, payer_bank, "
                     "payee_name, payee_account, payee_bank, amount, balance, currency, summary, channel, trade_time_utc, trade_time_original, trade_time_offset")
         pdf_text = source is not None and source["parser_version"] == pdf_text_import.PROFILE
@@ -1276,6 +1309,7 @@ def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, s
     with db.transaction() as con:
         if not db.q("select id from cases where id=?", [case_id]):
             raise ImportError("案件不存在，无法导入流水")
+        _verify_posting_links(con, case_id, rows, posting_links)
         known = _StagedIdentityIndex(rows.store)
         trial_archive = source["parser_version"] == table_import.TRIAL_MEMBER_ARCHIVE_PROFILE
         profiles = sorted(evidence_resolution.OCCURRENCE_PROFILES |
