@@ -1022,7 +1022,8 @@ def _recorded_destination_in_source(case_id, own, rows, *, allow_absence, source
             return {}
     if not source_navigation and (
             workbook and locator["parser_version"] in {table_import.BANK_FEEDBACK39_TRIAL_PROFILE, *table_import.BANK_FEEDBACK39_WORKBOOK_PROFILES,
-                                                        table_import.VOUCHER_REFERENCE_PROFILE}
+                                                        table_import.VOUCHER_REFERENCE_PROFILE,
+                                                        table_import.UNIFORM37_WORKBOOK_PROFILE}
             or locator["suffix"] == ".csv" and locator["member_path"] == "table.csv"
                and locator["parser_version"] == table_import.BANK_SOURCE_PROFILE):
         from . import bank_recorded_destination

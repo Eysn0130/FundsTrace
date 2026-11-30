@@ -2037,7 +2037,8 @@ def compare(case_id, source_id, body):
         feedback_csv = (source["parser_version"] == table_import.VOUCHER_REFERENCE_PROFILE
                         and original["suffix"] == ".csv" and path == "table.csv")
         csv_source = archive or standalone_csv or feedback_csv
-        if not csv_source and source["parser_version"] != table_import.VOUCHER_REFERENCE_PROFILE:
+        if not csv_source and source["parser_version"] not in (table_import.VOUCHER_REFERENCE_PROFILE,
+                                                               table_import.UNIFORM37_WORKBOOK_PROFILE):
             return result
         member = members[0]
         if (standalone_csv or feedback_csv) and member["sha256"] != original["sha256"]:

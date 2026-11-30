@@ -201,6 +201,12 @@ PREVIOUS_BANK_SOURCE_EVIDENCE_PROFILE = "funds-trace-table-v77"
 BANK_SOURCE_PROFILE = "funds-trace-table-v78"
 BANK_SOURCE_XLS_PROFILE = "funds-trace-table-v79"
 BANK_SOURCE_EVIDENCE_PROFILE = "funds-trace-table-v80"
+# The uniform-37 feedback saved as a workbook leaves both trailing header cells
+# empty. These successors equal v78-v80 except for that one header form; the
+# reviewers reading this sheet under the ordinary profile accept v186 as well.
+UNIFORM37_WORKBOOK_PROFILE = "funds-trace-table-v186"
+UNIFORM37_WORKBOOK_XLS_PROFILE = "funds-trace-table-v187"
+UNIFORM37_WORKBOOK_EVIDENCE_PROFILE = "funds-trace-table-v188"
 BANK_FEEDBACK39_TRIAL_PROFILE = "funds-trace-table-v95"
 PREVIOUS_BANK_FEEDBACK39_WORKBOOK_PROFILE = "funds-trace-table-v180"
 BANK_FEEDBACK39_WORKBOOK_PROFILE = "funds-trace-table-v181"
@@ -336,15 +342,22 @@ CLOSED_BANK_SUCCESSORS = {
     VOUCHER_REFERENCE_XLS_PROFILE: BANK_SOURCE_XLS_PROFILE,
     VOUCHER_REFERENCE_EVIDENCE_PROFILE: BANK_SOURCE_EVIDENCE_PROFILE,
 }
+UNIFORM37_WORKBOOK_SUCCESSORS = {
+    VOUCHER_REFERENCE_PROFILE: UNIFORM37_WORKBOOK_PROFILE,
+    VOUCHER_REFERENCE_XLS_PROFILE: UNIFORM37_WORKBOOK_XLS_PROFILE,
+    VOUCHER_REFERENCE_EVIDENCE_PROFILE: UNIFORM37_WORKBOOK_EVIDENCE_PROFILE,
+}
+UNIFORM37_WORKBOOK_PROFILES = frozenset(UNIFORM37_WORKBOOK_SUCCESSORS.values())
 CLOSED_BANK_PROFILES = frozenset((CLOSED_BANK_PROFILE, CLOSED_BANK_XLS_PROFILE, CLOSED_BANK_EVIDENCE_PROFILE,
                                   PREVIOUS_BANK_SOURCE_PROFILE, PREVIOUS_BANK_SOURCE_XLS_PROFILE,
-                                  PREVIOUS_BANK_SOURCE_EVIDENCE_PROFILE, *CLOSED_BANK_SUCCESSORS.values()))
+                                  PREVIOUS_BANK_SOURCE_EVIDENCE_PROFILE, *CLOSED_BANK_SUCCESSORS.values(),
+                                  *UNIFORM37_WORKBOOK_PROFILES))
 BANK_SOURCE_CURRENCY_PROFILES = frozenset((
     BANK_SOURCE_ARCHIVE_PROFILE, TRIAL_MEMBER_ARCHIVE_PROFILE, BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE, BANK_SOURCE_XLS_ARCHIVE_PROFILE,
-    *CLOSED_BANK_SUCCESSORS.values()))
+    *CLOSED_BANK_SUCCESSORS.values(), *UNIFORM37_WORKBOOK_PROFILES))
 BANK_SOURCE_PROFILES = BANK_SOURCE_ARCHIVE_PROFILES | frozenset((
     PREVIOUS_BANK_SOURCE_PROFILE, PREVIOUS_BANK_SOURCE_XLS_PROFILE,
-    PREVIOUS_BANK_SOURCE_EVIDENCE_PROFILE, *CLOSED_BANK_SUCCESSORS.values()))
+    PREVIOUS_BANK_SOURCE_EVIDENCE_PROFILE, *CLOSED_BANK_SUCCESSORS.values(), *UNIFORM37_WORKBOOK_PROFILES))
 VOUCHER_REFERENCE_PROFILES = frozenset((*CSV_TAIL_FINANCIAL_PROFILES, *CONFIRMED_LAYOUT_PROFILES, *DEPOSIT_CSV_TRIAL_PROFILES, VOUCHER_REFERENCE_XLS_PROFILE,
     *BANK_FEEDBACK39_WORKBOOK_PROFILES,
     VOUCHER_REFERENCE_EVIDENCE_PROFILE, table_direction_recheck.PROFILE, table_tiered_headers.PROFILE, *CLOSED_BANK_PROFILES))
@@ -394,13 +407,13 @@ MICROSECOND_ARCHIVE_PROFILES = frozenset((MICROSECOND_ARCHIVE_PROFILE, MICROSECO
                                          *HEADER_WIDTH_PROFILES))
 XLS_EVIDENCE_ARCHIVE_PROFILES = frozenset((BANK_SOURCE_XLS_ARCHIVE_PROFILE, PREVIOUS_BANK_SOURCE_XLS_ARCHIVE_PROFILE, AUXILIARY_ROWS_XLS_ARCHIVE_PROFILE, SOURCE_OBSERVATION_XLS_ARCHIVE_PROFILE, NATIVE31_XLS_ARCHIVE_PROFILE, UNORIENTED_XLS_ARCHIVE_PROFILE, NATIVE_OBSERVATION_XLS_ARCHIVE_PROFILE, AUXILIARY_SCOPE_XLS_ARCHIVE_PROFILE, POSTING_PAIR_XLS_ARCHIVE_PROFILE, SOURCE_LEDGER_XLS_ARCHIVE_PROFILE, BANK31_VARIANT_XLS_ARCHIVE_PROFILE, SOURCE_TEXT_XLS_ARCHIVE_PROFILE, SOURCE_CONTRACT_XLS_ARCHIVE_PROFILE, XLS_EVIDENCE_ARCHIVE_PROFILE, MICROSECOND_XLS_ARCHIVE_PROFILE,
                                          HEADER_WIDTH_XLS_ARCHIVE_PROFILE, GUARDED_XLS_ARCHIVE_PROFILE, PRECISE_XLS_ARCHIVE_PROFILE, REFERENCE_ROLE_XLS_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_XLS_ARCHIVE_PROFILE, TIME_ROLE_XLS_ARCHIVE_PROFILE, ZONED_XLS_ARCHIVE_PROFILE))
-STANDALONE_XLS_PROFILES = frozenset((BANK_SOURCE_XLS_PROFILE, PREVIOUS_BANK_SOURCE_XLS_PROFILE, CLOSED_BANK_XLS_PROFILE, VOUCHER_REFERENCE_XLS_PROFILE, SOURCE_OBSERVATION_XLS_PROFILE, NATIVE31_XLS_PROFILE, UNORIENTED_XLS_PROFILE, NATIVE_OBSERVATION_XLS_PROFILE, AUXILIARY_SCOPE_XLS_PROFILE, POSTING_PAIR_XLS_PROFILE, SOURCE_LEDGER_XLS_PROFILE, BANK31_VARIANT_XLS_PROFILE, SOURCE_TEXT_XLS_PROFILE, SOURCE_CONTRACT_XLS_PROFILE, XLS_PROFILE, GUARDED_XLS_PROFILE, PRECISE_XLS_PROFILE, REFERENCE_ROLE_XLS_PROFILE, OPTIONAL_REFERENCE_XLS_PROFILE, TIME_ROLE_XLS_PROFILE, ZONED_XLS_PROFILE))
+STANDALONE_XLS_PROFILES = frozenset((UNIFORM37_WORKBOOK_XLS_PROFILE, BANK_SOURCE_XLS_PROFILE, PREVIOUS_BANK_SOURCE_XLS_PROFILE, CLOSED_BANK_XLS_PROFILE, VOUCHER_REFERENCE_XLS_PROFILE, SOURCE_OBSERVATION_XLS_PROFILE, NATIVE31_XLS_PROFILE, UNORIENTED_XLS_PROFILE, NATIVE_OBSERVATION_XLS_PROFILE, AUXILIARY_SCOPE_XLS_PROFILE, POSTING_PAIR_XLS_PROFILE, SOURCE_LEDGER_XLS_PROFILE, BANK31_VARIANT_XLS_PROFILE, SOURCE_TEXT_XLS_PROFILE, SOURCE_CONTRACT_XLS_PROFILE, XLS_PROFILE, GUARDED_XLS_PROFILE, PRECISE_XLS_PROFILE, REFERENCE_ROLE_XLS_PROFILE, OPTIONAL_REFERENCE_XLS_PROFILE, TIME_ROLE_XLS_PROFILE, ZONED_XLS_PROFILE))
 XLS_READER_PROFILES = frozenset((*STANDALONE_XLS_PROFILES, *XLS_EVIDENCE_ARCHIVE_PROFILES))
-EVENT_PROFILES = frozenset((BANK_SOURCE_EVIDENCE_PROFILE, PREVIOUS_BANK_SOURCE_EVIDENCE_PROFILE, CLOSED_BANK_EVIDENCE_PROFILE, VOUCHER_REFERENCE_EVIDENCE_PROFILE, SOURCE_OBSERVATION_EVIDENCE_PROFILE, NATIVE31_EVIDENCE_PROFILE, UNORIENTED_EVIDENCE_PROFILE, NATIVE_OBSERVATION_EVIDENCE_PROFILE, AUXILIARY_SCOPE_EVIDENCE_PROFILE, POSTING_PAIR_EVIDENCE_PROFILE, SOURCE_LEDGER_EVIDENCE_PROFILE, BANK31_VARIANT_EVIDENCE_PROFILE, SOURCE_TEXT_EVIDENCE_PROFILE, SOURCE_CONTRACT_EVIDENCE_PROFILE, ZONED_EVIDENCE_PROFILE, TIME_ROLE_EVIDENCE_PROFILE, OPTIONAL_REFERENCE_EVIDENCE_PROFILE, REFERENCE_ROLE_EVIDENCE_PROFILE, EVIDENCE_PROFILE, GUARDED_EVIDENCE_PROFILE, PRECISE_EVIDENCE_PROFILE, EVIDENCE_ARCHIVE_PROFILE, XLS_EVIDENCE_ARCHIVE_PROFILE, *MICROSECOND_ARCHIVE_PROFILES))
+EVENT_PROFILES = frozenset((UNIFORM37_WORKBOOK_EVIDENCE_PROFILE, BANK_SOURCE_EVIDENCE_PROFILE, PREVIOUS_BANK_SOURCE_EVIDENCE_PROFILE, CLOSED_BANK_EVIDENCE_PROFILE, VOUCHER_REFERENCE_EVIDENCE_PROFILE, SOURCE_OBSERVATION_EVIDENCE_PROFILE, NATIVE31_EVIDENCE_PROFILE, UNORIENTED_EVIDENCE_PROFILE, NATIVE_OBSERVATION_EVIDENCE_PROFILE, AUXILIARY_SCOPE_EVIDENCE_PROFILE, POSTING_PAIR_EVIDENCE_PROFILE, SOURCE_LEDGER_EVIDENCE_PROFILE, BANK31_VARIANT_EVIDENCE_PROFILE, SOURCE_TEXT_EVIDENCE_PROFILE, SOURCE_CONTRACT_EVIDENCE_PROFILE, ZONED_EVIDENCE_PROFILE, TIME_ROLE_EVIDENCE_PROFILE, OPTIONAL_REFERENCE_EVIDENCE_PROFILE, REFERENCE_ROLE_EVIDENCE_PROFILE, EVIDENCE_PROFILE, GUARDED_EVIDENCE_PROFILE, PRECISE_EVIDENCE_PROFILE, EVIDENCE_ARCHIVE_PROFILE, XLS_EVIDENCE_ARCHIVE_PROFILE, *MICROSECOND_ARCHIVE_PROFILES))
 EVIDENCE_ARCHIVE_PROFILES = frozenset((LEGACY_EVIDENCE_ARCHIVE_PROFILE, EVIDENCE_ARCHIVE_PROFILE, XLS_EVIDENCE_ARCHIVE_PROFILE, *MICROSECOND_ARCHIVE_PROFILES))
-EVIDENCE_PROFILES = frozenset((BANK_SOURCE_EVIDENCE_PROFILE, PREVIOUS_BANK_SOURCE_EVIDENCE_PROFILE, CLOSED_BANK_EVIDENCE_PROFILE, VOUCHER_REFERENCE_EVIDENCE_PROFILE, SOURCE_OBSERVATION_EVIDENCE_PROFILE, NATIVE31_EVIDENCE_PROFILE, UNORIENTED_EVIDENCE_PROFILE, NATIVE_OBSERVATION_EVIDENCE_PROFILE, AUXILIARY_SCOPE_EVIDENCE_PROFILE, POSTING_PAIR_EVIDENCE_PROFILE, SOURCE_LEDGER_EVIDENCE_PROFILE, BANK31_VARIANT_EVIDENCE_PROFILE, SOURCE_TEXT_EVIDENCE_PROFILE, SOURCE_CONTRACT_EVIDENCE_PROFILE, ZONED_EVIDENCE_PROFILE, TIME_ROLE_EVIDENCE_PROFILE, OPTIONAL_REFERENCE_EVIDENCE_PROFILE, REFERENCE_ROLE_EVIDENCE_PROFILE, LEGACY_EVIDENCE_PROFILE, *EVIDENCE_ARCHIVE_PROFILES, EVIDENCE_PROFILE, GUARDED_EVIDENCE_PROFILE, PRECISE_EVIDENCE_PROFILE))
+EVIDENCE_PROFILES = frozenset((UNIFORM37_WORKBOOK_EVIDENCE_PROFILE, BANK_SOURCE_EVIDENCE_PROFILE, PREVIOUS_BANK_SOURCE_EVIDENCE_PROFILE, CLOSED_BANK_EVIDENCE_PROFILE, VOUCHER_REFERENCE_EVIDENCE_PROFILE, SOURCE_OBSERVATION_EVIDENCE_PROFILE, NATIVE31_EVIDENCE_PROFILE, UNORIENTED_EVIDENCE_PROFILE, NATIVE_OBSERVATION_EVIDENCE_PROFILE, AUXILIARY_SCOPE_EVIDENCE_PROFILE, POSTING_PAIR_EVIDENCE_PROFILE, SOURCE_LEDGER_EVIDENCE_PROFILE, BANK31_VARIANT_EVIDENCE_PROFILE, SOURCE_TEXT_EVIDENCE_PROFILE, SOURCE_CONTRACT_EVIDENCE_PROFILE, ZONED_EVIDENCE_PROFILE, TIME_ROLE_EVIDENCE_PROFILE, OPTIONAL_REFERENCE_EVIDENCE_PROFILE, REFERENCE_ROLE_EVIDENCE_PROFILE, LEGACY_EVIDENCE_PROFILE, *EVIDENCE_ARCHIVE_PROFILES, EVIDENCE_PROFILE, GUARDED_EVIDENCE_PROFILE, PRECISE_EVIDENCE_PROFILE))
 PROFILE = VOUCHER_REFERENCE_PROFILE
-CURRENCY_REGION_PROFILES = frozenset((*CSV_TAIL_FINANCIAL_PROFILES, *CSV_DIRECT_ORIGINAL_PROFILES, *BANK_FEEDBACK39_WORKBOOK_PROFILES, table_tiered_headers.PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES, AUXILIARY_ROWS_ARCHIVE_PROFILE, BANK_SOURCE_PROFILE, PREVIOUS_BANK_SOURCE_PROFILE, CLOSED_BANK_PROFILE, *CONFIRMED_LAYOUT_PROFILES, *DEPOSIT_CSV_TRIAL_PROFILES, table_direction_recheck.PROFILE, SOURCE_OBSERVATION_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, NATIVE31_PROFILE, NATIVE31_ARCHIVE_PROFILE, UNORIENTED_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE_OBSERVATION_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_SCOPE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, POSTING_PAIR_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, SOURCE_LEDGER_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, BANK31_VARIANT_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_TEXT_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, CURRENCY_REGION_PROFILE, *STANDALONE_XLS_PROFILES, GUARDED_PROFILE, PRECISE_PROFILE, REFERENCE_ROLE_PROFILE, OPTIONAL_REFERENCE_PROFILE, TIME_ROLE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE,
+CURRENCY_REGION_PROFILES = frozenset((*CSV_TAIL_FINANCIAL_PROFILES, *CSV_DIRECT_ORIGINAL_PROFILES, *BANK_FEEDBACK39_WORKBOOK_PROFILES, table_tiered_headers.PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES, AUXILIARY_ROWS_ARCHIVE_PROFILE, UNIFORM37_WORKBOOK_PROFILE, BANK_SOURCE_PROFILE, PREVIOUS_BANK_SOURCE_PROFILE, CLOSED_BANK_PROFILE, *CONFIRMED_LAYOUT_PROFILES, *DEPOSIT_CSV_TRIAL_PROFILES, table_direction_recheck.PROFILE, SOURCE_OBSERVATION_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, NATIVE31_PROFILE, NATIVE31_ARCHIVE_PROFILE, UNORIENTED_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE_OBSERVATION_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_SCOPE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, POSTING_PAIR_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, SOURCE_LEDGER_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, BANK31_VARIANT_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_TEXT_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, CURRENCY_REGION_PROFILE, *STANDALONE_XLS_PROFILES, GUARDED_PROFILE, PRECISE_PROFILE, REFERENCE_ROLE_PROFILE, OPTIONAL_REFERENCE_PROFILE, TIME_ROLE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE,
                                      GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, *EVIDENCE_PROFILES))
 CURRENCY_CODE_ALIAS_PROFILES = CURRENCY_REGION_PROFILES | {ARCHIVE_MEMBER_PROFILE}
 SOURCE_CURRENCY_HEADINGS = frozenset({"交易货币", "货币码", "币种码", "币别码", "币种代码"})
@@ -472,20 +485,6 @@ BANK_FEEDBACK_28_REFERENCE_PROFILE = "bank-feedback28-reference-v1"
 UNIFORM_FEEDBACK_37_COLUMNS = frozenset("姓名(查询条件) 证件号码(查询条件) 查询账号 查询卡号 交易类型 借贷标志 币种 交易金额 交易余额 交易时间 交易流水号 交易对方名称 交易对方账号 交易对方卡号 交易对方证件号码 交易对手余额 交易对方账号开户行 交易摘要 交易网点名称 交易网点代码 日志号 传票号 凭证种类 凭证号 终端号 交易是否成功 交易发生地 商户名称 商户号 IP地址 MAC地址 交易柜员号 备注 本方账号 本方卡号".split()) | {"Unnamed: 35", "Unnamed: 36"}
 UNIFORM_FEEDBACK_37_REFERENCE_PROFILE = "uniform-feedback37-reference-v1"
 UNIFORM_FEEDBACK_35_COLUMNS = UNIFORM_FEEDBACK_37_COLUMNS - {"Unnamed: 35", "Unnamed: 36"}
-
-
-def is_uniform37_workbook_padding(header_names):
-    """The 37-column uniform feedback as saved by a workbook writer.
-
-    The CSV names its two trailing empty columns "Unnamed: 35/36"; the same
-    export saved as a workbook leaves both header cells empty. Only the exact
-    35 business labels followed by exactly two empty headers qualify; every
-    admitted row must keep both trailing cells empty (reference_blank_indices).
-    """
-    names = tuple(header_names)
-    return (len(names) == len(UNIFORM_FEEDBACK_37_COLUMNS)
-            and len(set(names[:35])) == 35 and frozenset(names[:35]) == UNIFORM_FEEDBACK_35_COLUMNS
-            and not any(names[35:]))
 UNIFORM_FEEDBACK_35_REFERENCE_PROFILE = "uniform-feedback35-reference-v1"
 UNIFORM35_REFERENCE_BASIS = "uniform35_source_header"
 MAX_BYTES = 256 * 1024 * 1024
@@ -760,6 +759,20 @@ def _uniform35_reference_source(sheets, plan):
 def _header_value(value, profile):
     # Cached formula results and invalid typed cells cannot declare a schema.
     return "" if profile in XLS_READER_PROFILES and isinstance(value, _WorkbookValue) and (value.formula or value.invalid_type) else value
+
+
+def _uniform37_workbook_header(headers, profile):
+    """The uniform-37 feedback as a workbook stores it.
+
+    The CSV names its two trailing columns "Unnamed: 35/36"; the workbook copy
+    leaves both header cells empty. Only the exact 35 business labels followed
+    by exactly two empty cells qualify: a formula, a typed value or blank text
+    is content, whatever it displays. Rows keep their own two cells empty.
+    """
+    width = len(UNIFORM_FEEDBACK_35_COLUMNS)
+    return (len(headers) == width + 2
+            and frozenset(_text(_header_value(header, profile)) for header in headers[:width]) == UNIFORM_FEEDBACK_35_COLUMNS
+            and all(cell is None or type(cell) is str and cell == "" for cell in headers[width:]))
 
 
 def _evidence_value(value, profile):
@@ -3475,9 +3488,9 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
     coded_bank_csv = profile == CODED_BANK_CSV_TRIAL_PROFILE and table_source_roles.is_coded_bank_csv(header_names)
     if coded_bank_csv:
         _coded_bank_csv_columns(header_names, candidates)
-    uniform37_padding = profile in CLOSED_BANK_PROFILES and is_uniform37_workbook_padding(header_names)
+    uniform37_workbook = profile in UNIFORM37_WORKBOOK_PROFILES and _uniform37_workbook_header(headers, profile)
     automatic_uniform37 = (profile in CLOSED_BANK_PROFILES and len(headers) == len(UNIFORM_FEEDBACK_37_COLUMNS)
-                           and signature == UNIFORM_FEEDBACK_37_COLUMNS or uniform37_padding)
+                           and signature == UNIFORM_FEEDBACK_37_COLUMNS or uniform37_workbook)
     feedback39_reference_family = profile in VOUCHER_REFERENCE_PROFILES and is_bank_feedback39(header_names)
     if feedback39_reference_family and profile in TRIAL_XLSX_PROFILES | BANK_FEEDBACK39_WORKBOOK_PROFILES:
         candidates["self_name"] = [{"index": header_names.index("主户名"), "factor": Decimal(1),
@@ -3818,7 +3831,7 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                 item["reference_profile"] = BANK_FEEDBACK_31_REFERENCE_PROFILE
             elif automatic_uniform37 or profile in EVIDENCE_PROFILES and signature == UNIFORM_FEEDBACK_37_COLUMNS:
                 item["reference_profile"] = UNIFORM_FEEDBACK_37_REFERENCE_PROFILE
-                item["reference_blank_indices"] = ((35, 36) if uniform37_padding else
+                item["reference_blank_indices"] = ((35, 36) if uniform37_workbook else
                                                    tuple(index for index, header in enumerate(headers)
                                                          if _text(_header_value(header, profile)) in {"Unnamed: 35", "Unnamed: 36"}))
             elif profile in EVIDENCE_PROFILES and signature == UNIFORM_FEEDBACK_35_COLUMNS or uniform35_padding:
@@ -4424,13 +4437,16 @@ def _financial_regions(sheets, profile, tiers_by_sheet, *, include_unshaped=Fals
 
 
 def _declared_table_layouts(sheets, profile, tiers_by_sheet, *, trial_xlsx=False, template_csv=False,
-                            payment_direction_trial=False):
+                            payment_direction_trial=False, uniform37_workbook=False):
     from .event_resolution import HEADERS
 
     check_events = profile not in EVIDENCE_PROFILES and profile not in STANDALONE_XLS_PROFILES
     check_bank = profile in CLOSED_BANK_SUCCESSORS
+    # Any region in this header form selects its own successor, so a closed
+    # layout found earlier does not end the scan.
+    check_workbook = uniform37_workbook and profile in UNIFORM37_WORKBOOK_SUCCESSORS
     check_tiers = any(tiers or orphans for tiers, orphans in tiers_by_sheet.values())
-    events = bank = direction_recheck = tiered = False
+    events = bank = workbook = direction_recheck = tiered = False
     trial_profile = None
     csv_regions = 0
     redundant_clock = False
@@ -4467,19 +4483,21 @@ def _declared_table_layouts(sheets, profile, tiers_by_sheet, *, trial_xlsx=False
         if check_bank and not bank:
             names = frozenset(_text(_header_value(header, profile)) for header in headers)
             bank = ((len(headers) == len(names) and names in (BANK_FEEDBACK_31_COLUMNS, UNIFORM_FEEDBACK_37_COLUMNS))
-                    or is_uniform37_workbook_padding(_text(_header_value(header, profile)) for header in headers)
                     or any(item.get("reference_profile") == BANK_FEEDBACK_31_REFERENCE_PROFILE
                            for item in candidates.get("trade_no", [])))
+        if check_workbook and not workbook:
+            workbook = _uniform37_workbook_header(headers, profile)
         if profile == VOUCHER_REFERENCE_PROFILE and not direction_recheck and _shape(candidates, profile) == "B":
             direction_recheck = any(table_direction_recheck.is_heading(header) for header in headers)
-        if (events or not check_events) and (bank or not check_bank) and (tiered or not check_tiers):
+        if ((events or not check_events) and (bank or not check_bank) and (workbook or not check_workbook)
+                and (tiered or not check_tiers)):
             break
     if template_csv and trial_profile is None and csv_regions == 1:
         if redundant_clock:
             trial_profile = TRADE_CLOCK_PRECISION_TRIAL_PROFILE
         elif payment_direction:
             trial_profile = PAYMENT_DIRECTION_TRIAL_PROFILE
-    return events, bank, direction_recheck, tiered, trial_profile
+    return events, bank or workbook, workbook, direction_recheck, tiered, trial_profile
 
 
 def _needs_sign_layouts(sheets):
@@ -5942,11 +5960,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         tiers.update(proofs)
         tiers_by_sheet[path] = dict(sorted(tiers.items())), orphans
     template_csv = (trial_csv or profile in CSV_TAIL_ORDINARY_PROFILES) and not trial_archive_member
-    declares_events, closed_bank, direction_recheck, found_tier, trial_profile = (
+    # Only an ordinary workbook upload selects the uniform-37 workbook form. A
+    # trial workbook keeps offering that reference choice for confirmation.
+    declares_events, closed_bank, uniform37_workbook, direction_recheck, found_tier, trial_profile = (
         _declared_table_layouts(sheets, selection_profile, tiers_by_sheet, trial_xlsx=trial_xlsx, template_csv=template_csv,
-                                payment_direction_trial=trial_csv and profile == VOUCHER_REFERENCE_PROFILE)
+                                payment_direction_trial=trial_csv and profile == VOUCHER_REFERENCE_PROFILE,
+                                uniform37_workbook=suffix in {".xlsx", ".xls"} and not trial_xlsx)
         if auto_event_profile or trial_archive_member or profile in CSV_TAIL_ORDINARY_PROFILES
-        else (False, False, False, False, None))
+        else (False, False, False, False, False, None))
     trial_profile = _trial_source_profile(sheets, trial_profile, tiers_by_sheet, trial_csv or profile in CSV_TAIL_ORDINARY_PROFILES)
     if (trial_profile == PAYMENT_DIRECTION_TRIAL_PROFILE
             and _source_sign_contracts(sheets, selection_profile, tiers_by_sheet)):
@@ -6006,7 +6027,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                    PRECISE_EVIDENCE_PROFILE if profile == PRECISE_PROFILE else
                    GUARDED_EVIDENCE_PROFILE if profile == GUARDED_PROFILE else EVIDENCE_PROFILE)
     if closed_bank:
-        profile = CLOSED_BANK_SUCCESSORS[profile]
+        profile = (UNIFORM37_WORKBOOK_SUCCESSORS if uniform37_workbook else CLOSED_BANK_SUCCESSORS)[profile]
     if profile == VOUCHER_REFERENCE_PROFILE:
         if found_tier:
             profile = table_tiered_headers.GROUPED_PROFILE if grouped else table_tiered_headers.PROFILE

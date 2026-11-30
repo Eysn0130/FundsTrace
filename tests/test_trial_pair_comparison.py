@@ -4,7 +4,7 @@ from decimal import Decimal
 
 import pytest
 
-from app import table_source_roles
+from app import table_import, table_source_roles
 from app.services import imports, trace_review
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
@@ -94,9 +94,11 @@ def test_verbatim_pair_question_is_shared_by_every_native_choice_and_recheck(mon
 def test_compare_uses_current_accepted_and_unresolved_original_rows(client, make_case, monkeypatch):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     case = make_case()
-    # Preserve a source registered before the trial began selecting its reference policy.
+    # Preserve a source registered before the trial began selecting its reference policy
+    # and before ordinary uploads gave this workbook form its own parser version.
     with monkeypatch.context() as prior:
         prior.setattr(client.app.state, "desktop_model_trial", None)
+        prior.setattr(table_import, "_uniform37_workbook_header", lambda headers, profile: False)
         base, source, members, original, batch, raw = registered(client, case)
     rows = {}
     for stage in ("accepted", "review"):
