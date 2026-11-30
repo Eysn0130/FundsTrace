@@ -113,34 +113,49 @@ def _cell_text(value):
     return raw if isinstance(raw, str) else "" if raw is None else str(raw)
 
 
-def _exclusive_identifiers(rows, first, stop, number, identifiers):
-    """Whether this row's own identifiers are cited nowhere else in its region.
+_RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+_NOTE = re.compile(r"[\u3400-\u9fff\s:：,，;；()（）]")
 
-    Any other cell that repeats one of the row's transaction or voucher
-    literals, or addresses this physical row by A1/RC coordinates, may limit
-    what that identifier means (for example "only used to query the prior
-    posting"). Such a row cannot prove its own record by that identifier.
+
+class _RegionCitations:
+    """One linear pass over a table region, indexed for identifier citations.
+
+    Whole cells are counted exactly. Written notes (cells with CJK text,
+    spaces or punctuation) contribute every identifier-like run they contain
+    and every physical row they address by A1/RC coordinates.
     """
-    reference, *others = [value.strip() if isinstance(value, str) else "" for value in identifiers]
-    # A short literal cannot be traced as an identifier in free text.
-    if len(reference) < 4:
-        return False
-    tokens = [reference, *(value for value in others if len(value) >= 4)]
-    for pos in range(first, stop + 1):
-        for value in rows[pos - 1]:
-            text = _cell_text(value)
-            if not text:
-                continue
-            if pos == number and text.strip() in tokens:
-                continue
-            if any(token in text for token in tokens):
+
+    def __init__(self, rows, first, stop):
+        self.cells, self.runs, self.addressed = Counter(), Counter(), set()
+        for pos in range(first, stop + 1):
+            for value in rows[pos - 1]:
+                text = _cell_text(value)
+                if not text:
+                    continue
+                self.cells[text.strip()] += 1
+                if _NOTE.search(text):
+                    self.runs.update(_RUN.findall(text))
+                    if _CJK.search(text):
+                        self.addressed.update(int(row) for _, row in _A1.findall(text))
+                        self.addressed.update(int(row) for row, _ in _RC.findall(text))
+
+    def exclusive(self, number, values, identifiers):
+        """Whether this row's own identifiers are cited nowhere else.
+
+        Any other cell repeating one of the row's transaction or voucher
+        literals, or a note addressing this physical row, may limit what the
+        identifier means (for example "only used to query the prior posting").
+        Such a row cannot prove its own record by that identifier.
+        """
+        reference, *others = [value.strip() if isinstance(value, str) else "" for value in identifiers]
+        # A short literal cannot be traced as an identifier in free text.
+        if len(reference) < 4 or number in self.addressed:
+            return False
+        own = Counter(_cell_text(value).strip() for value in values)
+        for token in (reference, *(value for value in others if len(value) >= 4)):
+            if self.cells[token] != own[token] or self.runs[token]:
                 return False
-            # Coordinates are only read from written notes, never from codes
-            # such as MAC/IP values that merely contain letters and digits.
-            if _CJK.search(text) and (any(int(row) == number for _, row in _A1.findall(text))
-                                      or any(int(row) == number for row, _ in _RC.findall(text))):
-                return False
-    return True
+        return True
 
 
 def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False):
@@ -157,7 +172,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                 if not document or members.get(path) != sheet["sha256"]:
                     continue
                 headers = document.get("header_rows", ())
-                layouts = {}
+                layouts, citations = {}, {}
                 for number in wanted.get(path, ()):
                     index = bisect_right(headers, number) - 1
                     if index < 0 or not headers[index] < number <= len(rows):
@@ -201,10 +216,12 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                     reference = (headings[ref], literals[ref]) if ref is not None and isinstance(literals[ref], str) and literals[ref] else None
                     exclusive = False
                     if exclusivity and reference and not invalid:
-                        stop = headers[index+1]-1 if index+1<len(headers) else len(rows)
+                        if first not in citations:
+                            stop = headers[index+1]-1 if index+1<len(headers) else len(rows)
+                            citations[first] = _RegionCitations(rows, first + 1, stop)
                         vouchers = [literals[i] for i, name in enumerate(headings)
                                     if table._norm(name) in _VOUCHER_HEADINGS and isinstance(literals[i], str)]
-                        exclusive = _exclusive_identifiers(rows, first + 1, stop, number, [reference[1], *vouchers])
+                        exclusive = citations[first].exclusive(number, values, [reference[1], *vouchers])
                     found[path, number] = first, alternatives, None if invalid else (headings, literals), reference, has_text, card, bool(reference and card and _book_scope(literals,card)
                         and counts[reference[1].strip(),_book_scope(literals,card)]==2
                         and not counts[reference[1].strip(),None]), ref, exclusive
