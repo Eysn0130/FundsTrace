@@ -1014,8 +1014,11 @@ def _payment_table_requirement(rows):
                 continue
             # Routing needs an attributed subject or declaration, not a successful
             # parse of its meaning. Unread declarations must reach the same gate.
+            # A bare amount heading (a later header row or a stray title cell)
+            # is a label, not a statement about this table's amounts.
+            bare_heading = _norm(_text(cell)) in (_ALIASES["amount"] | _FINANCIAL_ALIASES["amount"] | amounts)
             if (text.startswith(("本表", "本文件", "本行", "本笔", "字段说明"))
-                    or "单位" in text or any(subject in text for subject in amounts)):
+                    or "单位" in text or not bare_heading and any(subject in text for subject in amounts)):
                 return True, True
     return True, False
 
