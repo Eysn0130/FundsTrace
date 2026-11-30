@@ -472,6 +472,20 @@ BANK_FEEDBACK_28_REFERENCE_PROFILE = "bank-feedback28-reference-v1"
 UNIFORM_FEEDBACK_37_COLUMNS = frozenset("姓名(查询条件) 证件号码(查询条件) 查询账号 查询卡号 交易类型 借贷标志 币种 交易金额 交易余额 交易时间 交易流水号 交易对方名称 交易对方账号 交易对方卡号 交易对方证件号码 交易对手余额 交易对方账号开户行 交易摘要 交易网点名称 交易网点代码 日志号 传票号 凭证种类 凭证号 终端号 交易是否成功 交易发生地 商户名称 商户号 IP地址 MAC地址 交易柜员号 备注 本方账号 本方卡号".split()) | {"Unnamed: 35", "Unnamed: 36"}
 UNIFORM_FEEDBACK_37_REFERENCE_PROFILE = "uniform-feedback37-reference-v1"
 UNIFORM_FEEDBACK_35_COLUMNS = UNIFORM_FEEDBACK_37_COLUMNS - {"Unnamed: 35", "Unnamed: 36"}
+
+
+def is_uniform37_workbook_padding(header_names):
+    """The 37-column uniform feedback as saved by a workbook writer.
+
+    The CSV names its two trailing empty columns "Unnamed: 35/36"; the same
+    export saved as a workbook leaves both header cells empty. Only the exact
+    35 business labels followed by exactly two empty headers qualify; every
+    admitted row must keep both trailing cells empty (reference_blank_indices).
+    """
+    names = tuple(header_names)
+    return (len(names) == len(UNIFORM_FEEDBACK_37_COLUMNS)
+            and len(set(names[:35])) == 35 and frozenset(names[:35]) == UNIFORM_FEEDBACK_35_COLUMNS
+            and not any(names[35:]))
 UNIFORM_FEEDBACK_35_REFERENCE_PROFILE = "uniform-feedback35-reference-v1"
 UNIFORM35_REFERENCE_BASIS = "uniform35_source_header"
 MAX_BYTES = 256 * 1024 * 1024
@@ -3461,8 +3475,9 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
     coded_bank_csv = profile == CODED_BANK_CSV_TRIAL_PROFILE and table_source_roles.is_coded_bank_csv(header_names)
     if coded_bank_csv:
         _coded_bank_csv_columns(header_names, candidates)
+    uniform37_padding = profile in CLOSED_BANK_PROFILES and is_uniform37_workbook_padding(header_names)
     automatic_uniform37 = (profile in CLOSED_BANK_PROFILES and len(headers) == len(UNIFORM_FEEDBACK_37_COLUMNS)
-                           and signature == UNIFORM_FEEDBACK_37_COLUMNS)
+                           and signature == UNIFORM_FEEDBACK_37_COLUMNS or uniform37_padding)
     feedback39_reference_family = profile in VOUCHER_REFERENCE_PROFILES and is_bank_feedback39(header_names)
     if feedback39_reference_family and profile in TRIAL_XLSX_PROFILES | BANK_FEEDBACK39_WORKBOOK_PROFILES:
         candidates["self_name"] = [{"index": header_names.index("主户名"), "factor": Decimal(1),
@@ -3803,8 +3818,9 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                 item["reference_profile"] = BANK_FEEDBACK_31_REFERENCE_PROFILE
             elif automatic_uniform37 or profile in EVIDENCE_PROFILES and signature == UNIFORM_FEEDBACK_37_COLUMNS:
                 item["reference_profile"] = UNIFORM_FEEDBACK_37_REFERENCE_PROFILE
-                item["reference_blank_indices"] = tuple(index for index, header in enumerate(headers)
-                                                       if _text(_header_value(header, profile)) in {"Unnamed: 35", "Unnamed: 36"})
+                item["reference_blank_indices"] = ((35, 36) if uniform37_padding else
+                                                   tuple(index for index, header in enumerate(headers)
+                                                         if _text(_header_value(header, profile)) in {"Unnamed: 35", "Unnamed: 36"}))
             elif profile in EVIDENCE_PROFILES and signature == UNIFORM_FEEDBACK_35_COLUMNS or uniform35_padding:
                 item["reference_profile"] = UNIFORM_FEEDBACK_35_REFERENCE_PROFILE
                 if uniform35_padding:
@@ -4451,6 +4467,7 @@ def _declared_table_layouts(sheets, profile, tiers_by_sheet, *, trial_xlsx=False
         if check_bank and not bank:
             names = frozenset(_text(_header_value(header, profile)) for header in headers)
             bank = ((len(headers) == len(names) and names in (BANK_FEEDBACK_31_COLUMNS, UNIFORM_FEEDBACK_37_COLUMNS))
+                    or is_uniform37_workbook_padding(_text(_header_value(header, profile)) for header in headers)
                     or any(item.get("reference_profile") == BANK_FEEDBACK_31_REFERENCE_PROFILE
                            for item in candidates.get("trade_no", [])))
         if profile == VOUCHER_REFERENCE_PROFILE and not direction_recheck and _shape(candidates, profile) == "B":
