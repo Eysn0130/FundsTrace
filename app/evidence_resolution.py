@@ -312,11 +312,11 @@ def bind_occurrences(plan, *, operation_scopes=False):
                 scope = _operation_scope(record, unscoped)
             position = record["source_row"]
             from . import table_import
-            if row.get("_source_posting_repeat_key") and plan["profile"] in table_import.SOURCE_CONTRACT_PROFILES:
+            if row.get("_source_posting_repeat_key") and plan.get("profile") in table_import.SOURCE_CONTRACT_PROFILES:
                 posting = family, record["member_path"], members[record["member_path"]], row["_source_posting_repeat_key"]
                 position = repeated_postings.setdefault(posting, position)
             leaf = (trial_leaf_occurrence_key(record["details"].get(table_import.TRIAL_MEMBER_PROFILE_FIELD), family)
-                    if plan["profile"] == TRIAL_MEMBER_ARCHIVE_PROFILE else None)
+                    if plan.get("profile") == TRIAL_MEMBER_ARCHIVE_PROFILE else None)
             bind_occurrence_fields(row, record, leaf or occurrence_key(members[record["member_path"]], position), scope)
         return plan
     finally:
@@ -1647,7 +1647,7 @@ def bind_families(plan):
         path = member["member_path"]
         container = contexts.get(path, "")
         within = path[len(container) + 1:] if container and path.startswith(container + "/") else path
-        if plan["profile"] == TRIAL_MEMBER_ARCHIVE_PROFILE and path == container:
+        if plan.get("profile") == TRIAL_MEMBER_ARCHIVE_PROFILE and path == container:
             within = "table.csv"
         relative[path] = within
         canonical_role = "table" if member["role"] in {"table", "transaction"} else "attachment" if member["role"] == "attachment" else "auxiliary"
