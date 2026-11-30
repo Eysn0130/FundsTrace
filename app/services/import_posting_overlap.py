@@ -329,41 +329,45 @@ def _stored(field, value):
     return importer._tkey(value) if hasattr(value, "isoformat") else str(value)
 
 
-def _independent_support(item, original, competitors, old, group, witnesses):
-    """Return the one existing flow this row independently supports, if proven.
+def support_decision(item, original, competitors, old, group, witnesses):
+    """Decide whether this row independently supports one existing flow.
 
     The later carrier must prove the record from its own cells: one readable
     original row, a uniquely named transaction reference cited nowhere else in
     its region, every stored field equal to the single active observation and
     every shared original column carrying the same literal as each registered
     carrier row. Anything less keeps the row pending; it never creates money.
+    Returns ``(flow_id, None)`` or ``(None, reason)``.
     """
-    if len(group) != 1 or witnesses or not original or original[2] is None or not original[3]:
-        return None
+    if len(group) != 1 or witnesses:
+        return None, "same_key_competition"
+    if not original or original[2] is None:
+        return None, "original_unreadable"
+    if not original[3]:
+        return None, "no_unique_reference"
     if len(original) < 9 or not original[8]:
-        return None
+        return None, "reference_cited_elsewhere"
     fids = {entry[0] for entry in competitors}
     if len(fids) != 1:
-        return None
+        return None, "several_existing_observations"
     incoming = _named_literals(original)
     if not incoming:
-        return None
+        return None, "ambiguous_headings"
     fields = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
     for fid, prior, src, member, _, number, _ in competitors:
         if any(_stored(field, item.get(field)) != _stored(field, prior.get(field)) for field in fields):
-            return None
+            return None, "stored_field_differs"
         other = old.get(src, {}).get((member, number))
         if not other or other[2] is None:
-            return None
+            return None, "registered_original_unreadable"
         registered = _named_literals(other)
         if not registered:
-            return None
-        shared = incoming.keys() & registered.keys()
+            return None, "ambiguous_headings"
         if not (incoming.keys() <= registered.keys() or registered.keys() <= incoming.keys()):
-            return None
-        if any(not _same_literal(incoming[name], registered[name]) for name in shared):
-            return None
-    return fids.pop()
+            return None, "column_sets_differ"
+        if any(not _same_literal(incoming[name], registered[name]) for name in incoming.keys() & registered.keys()):
+            return None, "shared_literal_differs"
+    return fids.pop(), None
 
 
 def held_rows(case, plan, rows, session, snapshot):
@@ -555,7 +559,7 @@ def held_rows(case, plan, rows, session, snapshot):
                 contested[item["_source_row"]]=(item,original,key)
                 break
         for pos,(item,original,key) in contested.items():
-            fid=_independent_support(item,original,history.get(key,()),old,incoming[key],read_only[key])
+            fid,_=support_decision(item,original,history.get(key,()),old,incoming[key],read_only[key])
             if fid is not None:
                 held.discard(pos)
                 plan.setdefault("_card_existing_postings",{})[pos]=fid
