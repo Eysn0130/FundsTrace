@@ -13,7 +13,6 @@ from .cases import ServiceError
 
 HOLD = "_description_overlap_holds"
 BASIS = "同案可比原行的来源范围仍待核"
-SUPPORTED = "_cross_source_supports"
 SUPPORT_NOTE = ("同案已有同一账面观察。本行原格与已登记来源逐栏一致，原号在本表区唯一且未被其他原格引用，"
                 "作为该观察的另一独立来源，不新增资金。")
 _TABLE_SUFFIXES = {".csv", ".tsv", ".txt", ".xls", ".xlsx"}
@@ -113,39 +112,66 @@ def _cell_text(value):
     return raw if isinstance(raw, str) else "" if raw is None else str(raw)
 
 
-_RUN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 _NOTE = re.compile(r"[\u3400-\u9fff\s:：,，;；()（）]")
+_A1_RANGE = re.compile(r"(?<![A-Za-z])[A-Za-z]{1,3}\s*(\d{1,7})\s*[:：~～至到-]\s*[A-Za-z]{1,3}\s*(\d{1,7})(?!\d)")
+_ORDINAL_ROW = re.compile(r"第\s*(\d{1,7})\s*行")
+_SELF_ROW = re.compile(r"本行|本笔|此行|该行")
+_PRIOR_USE = re.compile(r"查询|前笔|上笔|上一笔|前一笔|另笔|他笔|不是本笔|非本笔")
+_MAX_RANGE = 100_000
 
 
 class _RegionCitations:
     """One linear pass over a table region, indexed for identifier citations.
 
-    Whole cells are counted exactly. Written notes (cells with CJK text,
-    spaces or punctuation) contribute every identifier-like run they contain
-    and every physical row they address by A1/RC coordinates.
+    Whole cells are counted exactly. Every transaction or voucher literal of
+    the region is searched as a substring of each written note (a cell with
+    CJK text, spaces or punctuation) through a four-character prefix index.
+    Notes also address physical rows by A1/RC coordinates, A1 ranges,
+    "第N行", or "本行/本笔" together with a prior-query use.
     """
 
-    def __init__(self, rows, first, stop):
-        self.cells, self.runs, self.addressed = Counter(), Counter(), set()
+    def __init__(self, rows, first, stop, identifier_columns):
+        self.cells, self.cited, self.addressed = Counter(), set(), set()
+        notes = []
+        tokens = set()
         for pos in range(first, stop + 1):
-            for value in rows[pos - 1]:
+            cells = rows[pos - 1]
+            for column, value in enumerate(cells):
                 text = _cell_text(value)
                 if not text:
                     continue
                 self.cells[text.strip()] += 1
+                if column in identifier_columns and len(text.strip()) >= 4:
+                    tokens.add(text.strip())
                 if _NOTE.search(text):
-                    self.runs.update(_RUN.findall(text))
-                    if _CJK.search(text):
-                        self.addressed.update(int(row) for _, row in _A1.findall(text))
-                        self.addressed.update(int(row) for row, _ in _RC.findall(text))
+                    notes.append((pos, text))
+        prefixes = {}
+        for token in tokens:
+            prefixes.setdefault(token[:4], []).append(token)
+        for pos, text in notes:
+            for i in range(len(text) - 3):
+                for token in prefixes.get(text[i:i + 4], ()):
+                    if text.startswith(token, i):
+                        self.cited.add(token)
+            if not _CJK.search(text):
+                continue
+            self.addressed.update(int(row) for _, row in _A1.findall(text))
+            self.addressed.update(int(row) for row, _ in _RC.findall(text))
+            self.addressed.update(int(row) for row in _ORDINAL_ROW.findall(text))
+            for low, high in _A1_RANGE.findall(text):
+                low, high = sorted((int(low), int(high)))
+                if high - low <= _MAX_RANGE:
+                    self.addressed.update(range(low, high + 1))
+            if _SELF_ROW.search(text) and _PRIOR_USE.search(text):
+                self.addressed.add(pos)
 
     def exclusive(self, number, values, identifiers):
         """Whether this row's own identifiers are cited nowhere else.
 
         Any other cell repeating one of the row's transaction or voucher
-        literals, or a note addressing this physical row, may limit what the
-        identifier means (for example "only used to query the prior posting").
-        Such a row cannot prove its own record by that identifier.
+        literals, or a note mentioning one or addressing this physical row,
+        may limit what the identifier means (for example "only used to query
+        the prior posting"). Such a row cannot prove its own record by it.
         """
         reference, *others = [value.strip() if isinstance(value, str) else "" for value in identifiers]
         # A short literal cannot be traced as an identifier in free text.
@@ -153,7 +179,7 @@ class _RegionCitations:
             return False
         own = Counter(_cell_text(value).strip() for value in values)
         for token in (reference, *(value for value in others if len(value) >= 4)):
-            if self.cells[token] != own[token] or self.runs[token]:
+            if self.cells[token] != own[token] or token in self.cited:
                 return False
         return True
 
@@ -216,11 +242,11 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                     reference = (headings[ref], literals[ref]) if ref is not None and isinstance(literals[ref], str) and literals[ref] else None
                     exclusive = False
                     if exclusivity and reference and not invalid:
+                        voucher_columns = {i for i, name in enumerate(headings) if table._norm(name) in _VOUCHER_HEADINGS}
                         if first not in citations:
                             stop = headers[index+1]-1 if index+1<len(headers) else len(rows)
-                            citations[first] = _RegionCitations(rows, first + 1, stop)
-                        vouchers = [literals[i] for i, name in enumerate(headings)
-                                    if table._norm(name) in _VOUCHER_HEADINGS and isinstance(literals[i], str)]
+                            citations[first] = _RegionCitations(rows, first + 1, stop, {ref, *voucher_columns})
+                        vouchers = [literals[i] for i in voucher_columns if isinstance(literals[i], str)]
                         exclusive = citations[first].exclusive(number, values, [reference[1], *vouchers])
                     found[path, number] = first, alternatives, None if invalid else (headings, literals), reference, has_text, card, bool(reference and card and _book_scope(literals,card)
                         and counts[reference[1].strip(),_book_scope(literals,card)]==2
@@ -311,15 +337,25 @@ def _card_sets(present, roles, plan):
     return membership, established, deferred
 
 
+_DECIMAL_TEXT = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?")
+
+
 def _same_literal(left, right):
+    """Exact for text; a typed workbook number only equals canonical decimal text."""
+    if left is None or right is None or left == "" or right == "":
+        return left in (None, "") and right in (None, "")
     if isinstance(left, str) and isinstance(right, str):
         return left == right
-    if left is None or right is None:
-        return (left or "") == (right or "")
-    try:
+    if isinstance(left, bool) or isinstance(right, bool):
+        return left is right
+    if isinstance(left, str) or isinstance(right, str):
+        text, number = (left, right) if isinstance(left, str) else (right, left)
+        if not isinstance(number, (int, float, Decimal)) or not _DECIMAL_TEXT.fullmatch(text):
+            return False
+        return Decimal(text) == Decimal(str(number))
+    if isinstance(left, (int, float, Decimal)) and isinstance(right, (int, float, Decimal)):
         return Decimal(str(left)) == Decimal(str(right))
-    except ArithmeticError:
-        return str(left) == str(right)
+    return left == right
 
 
 def _named_literals(original):
@@ -328,6 +364,9 @@ def _named_literals(original):
     for heading, literal in zip(headings, literals):
         name = table._norm(heading)
         if not name or name.lower().startswith("unnamed"):
+            # An unnamed physical column can only be left out while empty.
+            if literal not in (None, ""):
+                return None
             continue
         if name in named:
             return None
@@ -392,7 +431,6 @@ def held_rows(case, plan, rows, session, snapshot):
     plan.pop("_card_existing_postings",None)
     plan.pop("_card_review_notes",None)
     plan.pop("_card_conflict_notes",None)
-    plan.pop(SUPPORTED,None)
     if not rows or not session or session["surface"] != "v1" or session["suffix"] not in SUFFIXES:
         return set()
     archived = session["suffix"] == _ZIP
@@ -580,9 +618,9 @@ def held_rows(case, plan, rows, session, snapshot):
             if fid is not None:
                 held.discard(pos)
                 plan.setdefault("_card_existing_postings",{})[pos]=fid
-                plan.setdefault(SUPPORTED,{})[pos]=fid
                 details=plan["records"][pos-1]["details"]
-                details["reason"]=(details.get("reason","")+" "+SUPPORT_NOTE).strip()
+                if SUPPORT_NOTE not in details.get("reason",""):
+                    details["reason"]=(details.get("reason","")+" "+SUPPORT_NOTE).strip()
         for anchor,entries in established.items():
             eligible=[item for item,_,_,_ in entries if item["_source_row"] in authorized and item["_source_row"] not in held]
             if not eligible:

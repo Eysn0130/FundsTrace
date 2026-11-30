@@ -173,16 +173,21 @@ def test_row_without_complete_own_proof_stays_pending(client, make_case, change)
     assert funds(client, cid) == (4, CNY_USD)
 
 
-@pytest.mark.parametrize("note", [
-    "PUBLIC-3仅用于查询前笔，不是本笔流水号",    # the number is restated elsewhere
-    "O3所列流水号只供查询上一笔",                 # a cell address points at row 3
-    "见R3C15，该号仅作前笔查询",                   # RC coordinates
+@pytest.mark.parametrize("position,note", [
+    (3, "PUBLIC-3仅用于查询前笔，不是本笔流水号"),   # the number is restated elsewhere
+    (3, "见PUBLIC-3.该号只作查询"),                  # restated inside a longer token
+    (3, "NO.PUBLIC-3仅查询前笔"),
+    (3, "O3所列流水号只供查询上一笔"),                # a cell address points at row 3
+    (3, "见R3C15，该号仅作前笔查询"),                  # RC coordinates
+    (3, "O2:O4区间流水号只供查询"),                    # an A1 range covering row 3
+    (3, "第3行流水号仅查询上笔"),                      # an ordinal row reference
+    (1, "本行流水号仅用于查询前笔"),                   # the row's own note limits its number
 ])
 @pytest.mark.parametrize("both_carriers", [True, False])
-def test_identifier_cited_by_another_cell_cannot_prove_the_row(client, make_case, note, both_carriers):
+def test_identifier_cited_by_another_cell_cannot_prove_the_row(client, make_case, position, note, both_carriers):
     cid = make_case("Synthetic cited identifier")
     rows = base_rows()
-    rows[3]["备注"] = note
+    rows[position]["备注"] = note
     first = register(client, cid, csv_carrier(rows if both_carriers else base_rows()))
     admitted = funds(client, cid)
     second = register(client, cid, workbook_carrier(rows))
@@ -249,3 +254,50 @@ def test_first_carrier_withdrawn_after_preview_fails_without_partial_write(clien
     assert observations in (0, 4)
     if observations == 4:
         assert all(supports(client, cid, row["id"]) == 1 for row in flows(client, cid).values())
+
+
+def test_third_carrier_adds_a_third_support_and_withdrawals_keep_one_observation(client, make_case):
+    cid = make_case("Synthetic three carriers")
+    first = register(client, cid, csv_carrier(base_rows()))
+    second = register(client, cid, workbook_carrier(base_rows()))
+    rows = [dict(row, 附注="") for row in base_rows()]
+    book = Workbook()
+    book.active.append([*HEADERS, "附注"])
+    for row in rows:
+        book.active.append([row.get(column, "") for column in [*HEADERS, "附注"]])
+    stream = io.BytesIO()
+    book.save(stream)
+    third = register(client, cid, ("third.xlsx", stream.getvalue()))
+    ids = [first["rows"][n]["flow_id"] for n in (2, 3, 4, 5)]
+    assert [third["rows"][n]["flow_id"] for n in (2, 3, 4, 5)] == ids
+    assert [supports(client, cid, fid) for fid in ids] == [3, 3, 3, 3]
+    for source, remaining in ((second, 2), (first, 1)):
+        assert withdraw(client, cid, source) == 200
+        assert funds(client, cid) == (4, CNY_USD)
+        assert [supports(client, cid, fid) for fid in ids] == [remaining] * 4
+    assert withdraw(client, cid, third) == 200
+    assert funds(client, cid)[0] == 0
+
+
+def test_stale_link_is_refused_inside_the_write_transaction(client, database, make_case):
+    from app import importer
+    from app.services.cases import ServiceError
+    cid = make_case("Synthetic stale link")
+    first = register(client, cid, csv_carrier(base_rows()))
+    fid = first["rows"][2]["flow_id"]
+    stored = database.q_raw("select * from flows where case_id=? and id=?", [cid, fid])[0]
+    row = {**{key: stored[key] for key in ("trade_no", "trade_time", "payer_name", "payer_account", "payer_bank",
+                                           "payee_name", "payee_account", "payee_bank", "amount", "balance",
+                                           "currency", "summary", "channel", "self_account", "self_name")},
+           "trade_time_utc": None, "_source_row": 1}
+    batches = database.q_raw("select count(*) n from batches where case_id=?", [cid])
+    for link, changed in ((fid, {"amount": str(Decimal(stored["amount"]) + 1)}), (int(fid) + 10_000, {})):
+        with pytest.raises(ServiceError) as refused:
+            importer.commit_rows("stale.csv", "A", [{**row, **changed}], case_id=cid, posting_links={1: link})
+        assert refused.value.status == 409 and refused.value.code == "posting_link_stale"
+    assert database.q_raw("select count(*) n from batches where case_id=?", [cid]) == batches
+    assert funds(client, cid) == (4, CNY_USD) and supports(client, cid, fid) == 1
+    assert withdraw(client, cid, first) == 200
+    with pytest.raises(ServiceError):
+        importer.commit_rows("stale.csv", "A", [row], case_id=cid, posting_links={1: fid})
+    assert funds(client, cid)[0] == 0
