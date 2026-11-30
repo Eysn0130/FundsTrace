@@ -301,3 +301,18 @@ def test_stale_link_is_refused_inside_the_write_transaction(client, database, ma
     with pytest.raises(ServiceError):
         importer.commit_rows("stale.csv", "A", [row], case_id=cid, posting_links={1: fid})
     assert funds(client, cid)[0] == 0
+
+
+def test_citation_index_stays_linear_on_a_large_region():
+    from app.services.import_posting_overlap import _RegionCitations
+    rows = [["2026-01-05 10:00:00", f"2026{n:08d}", "转账 往来款"] for n in range(60_000)]
+    rows[59_999][2] = "202600000123仅用于查询前笔；O50:O60只供查询"
+    started = time.monotonic()
+    index = _RegionCitations(rows, 1, len(rows), {1})
+    assert time.monotonic() - started < 10
+    assert not index.exclusive(124, rows[123], [rows[123][1]])      # restated in a note
+    assert not index.exclusive(55, rows[54], [rows[54][1]])         # inside a clipped range
+    assert index.exclusive(2, rows[1], [rows[1][1]])
+    rows[0][2] = "O2:O150000只供查询"
+    wide = _RegionCitations(rows[:10], 1, 10, {1})
+    assert not wide.exclusive(5, rows[4], [rows[4][1]])            # an oversized range is clipped, not dropped

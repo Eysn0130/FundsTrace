@@ -116,8 +116,7 @@ _NOTE = re.compile(r"[\u3400-\u9fff\s:：,，;；()（）]")
 _A1_RANGE = re.compile(r"(?<![A-Za-z])[A-Za-z]{1,3}\s*(\d{1,7})\s*[:：~～至到-]\s*[A-Za-z]{1,3}\s*(\d{1,7})(?!\d)")
 _ORDINAL_ROW = re.compile(r"第\s*(\d{1,7})\s*行")
 _SELF_ROW = re.compile(r"本行|本笔|此行|该行")
-_PRIOR_USE = re.compile(r"查询|前笔|上笔|上一笔|前一笔|另笔|他笔|不是本笔|非本笔")
-_MAX_RANGE = 100_000
+_PRIOR_USE = re.compile(r"前笔|上笔|上一笔|前一笔|另笔|他笔|不是本笔|非本笔")
 
 
 class _RegionCitations:
@@ -145,14 +144,15 @@ class _RegionCitations:
                     tokens.add(text.strip())
                 if _NOTE.search(text):
                     notes.append((pos, text))
-        prefixes = {}
+        lengths = {}
         for token in tokens:
-            prefixes.setdefault(token[:4], []).append(token)
+            lengths.setdefault(len(token), set()).add(token)
         for pos, text in notes:
-            for i in range(len(text) - 3):
-                for token in prefixes.get(text[i:i + 4], ()):
-                    if text.startswith(token, i):
-                        self.cited.add(token)
+            # One set lookup per position and distinct identifier length.
+            for size, group in lengths.items():
+                for i in range(len(text) - size + 1):
+                    if text[i:i + size] in group:
+                        self.cited.add(text[i:i + size])
             if not _CJK.search(text):
                 continue
             self.addressed.update(int(row) for _, row in _A1.findall(text))
@@ -160,8 +160,8 @@ class _RegionCitations:
             self.addressed.update(int(row) for row in _ORDINAL_ROW.findall(text))
             for low, high in _A1_RANGE.findall(text):
                 low, high = sorted((int(low), int(high)))
-                if high - low <= _MAX_RANGE:
-                    self.addressed.update(range(low, high + 1))
+                # Only rows of this region can be addressed; clip, never drop.
+                self.addressed.update(range(max(low, first), min(high, stop) + 1))
             if _SELF_ROW.search(text) and _PRIOR_USE.search(text):
                 self.addressed.add(pos)
 
@@ -366,10 +366,10 @@ def _named_literals(original):
         if not name or name.lower().startswith("unnamed"):
             # An unnamed physical column can only be left out while empty.
             if literal not in (None, ""):
-                return None
+                return "unnamed_column_has_value"
             continue
         if name in named:
-            return None
+            return "ambiguous_headings"
         named[name] = literal
     return named
 
@@ -407,8 +407,8 @@ def support_decision(item, original, competitors, old, group, witnesses):
     if len(fids) != 1:
         return None, "several_existing_observations"
     incoming = _named_literals(original)
-    if not incoming:
-        return None, "ambiguous_headings"
+    if isinstance(incoming, str) or not incoming:
+        return None, incoming or "no_named_columns"
     fields = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
     for fid, prior, src, member, _, number, _ in competitors:
         if any(_stored(field, item.get(field)) != _stored(field, prior.get(field)) for field in fields):
@@ -417,8 +417,8 @@ def support_decision(item, original, competitors, old, group, witnesses):
         if not other or other[2] is None:
             return None, "registered_original_unreadable"
         registered = _named_literals(other)
-        if not registered:
-            return None, "ambiguous_headings"
+        if isinstance(registered, str) or not registered:
+            return None, registered or "no_named_columns"
         if not (incoming.keys() <= registered.keys() or registered.keys() <= incoming.keys()):
             return None, "column_sets_differ"
         if any(not _same_literal(incoming[name], registered[name]) for name in incoming.keys() & registered.keys()):
