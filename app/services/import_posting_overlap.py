@@ -7,7 +7,8 @@ import re
 from pathlib import PurePosixPath
 from zipfile import BadZipFile
 
-from app import bank_posting_pairs, db, import_originals, importer, table_import as table
+from app import bank_posting_pairs, db, evidence_resolution, import_originals, importer, table_archive, table_import as table
+from app.table_cancellation_links import ordinary_csv_member
 from .cases import ServiceError
 
 
@@ -504,6 +505,50 @@ def _group_bijection(region, column, literal, members, old):
     return bool(registered)
 
 
+def _registered_replays(present, entries, members, journal, ordinary, rank, container):
+    """Rows that replay a physical row this case already registered.
+
+    The same member bytes at the same physical row, with the stored facts and
+    own identity unchanged, are linked to their registered flow again and add
+    no money. This mirrors the writer. A standalone table folds every such
+    row. An archive reuses each flow once: first for the record of the same
+    member path, in the writer's profile order, and then in source order for
+    the ordinary standalone CSV of those bytes. Any further comparable row
+    stays under the guard. Returns ``{plan position: flow id}``.
+    """
+    def unchanged(item, prior):
+        return (importer._row_key(item) == importer._row_key(prior)
+                and all((item.get(name) or "") == (prior.get(name) or "") for name in ("self_account", "self_name")))
+
+    replays = {}
+    if not container:
+        for item, member, number, _ in present:
+            for fid, prior, _, old_member, sha, old_number, _ in entries:
+                if (old_member, sha, old_number) == (member, members.get(member), number) and unchanged(item, prior):
+                    replays[item["_source_row"]] = fid
+                    break
+        return replays
+    taken = set()
+    requested = {item["_record_key"]: item for item, _, _, _ in present if item.get("_record_key")}
+    for fid, prior, src, old_member, _, old_number, _ in sorted(entries, key=lambda entry: (rank[entry[2]], entry[0])):
+        item = requested.get(journal.get((src, old_member, old_number)))
+        if item is not None and item["_source_row"] not in replays and fid not in taken and unchanged(item, prior):
+            replays[item["_source_row"]] = fid
+            taken.add(fid)
+    entries = sorted(entries, key=lambda entry: entry[0])
+    for item, member, number, _ in present:
+        if item["_source_row"] in replays:
+            continue
+        for fid, prior, src, old_member, sha, old_number, _ in entries:
+            if (fid not in taken and src in ordinary and (sha, old_number) == (members.get(member), number)
+                    and journal.get((src, old_member, old_number)) == table.record_key("table.csv", sha, old_number)
+                    and unchanged(item, prior)):
+                replays[item["_source_row"]] = fid
+                taken.add(fid)
+                break
+    return replays
+
+
 def held_rows(case, plan, rows, session, snapshot):
     plan.pop("_card_posting_keys",None)
     plan.pop("_card_existing_postings",None)
@@ -512,6 +557,12 @@ def held_rows(case, plan, rows, session, snapshot):
     if not rows or not session or session["surface"] != "v1" or session["suffix"] not in SUFFIXES:
         return set()
     archived = session["suffix"] == _ZIP
+    # Occurrence and trial sources keep their own registered identities. The
+    # archive writer keeps one flow per member record and standalone CSV
+    # bytes; a standalone table folds equal rows.
+    replayable = (plan["profile"] not in evidence_resolution.OCCURRENCE_PROFILES
+                  and plan["profile"] not in table.TRIAL_TABLE_PROFILES)
+    container = plan["profile"] in table_archive.SUPPORTED_PROFILES
     bank_workbook = plan["profile"] in table.BANK_FEEDBACK39_WORKBOOK_PROFILES
     compare_originals = bank_workbook or plan["profile"] in table.CSV_DIRECT_ORIGINAL_PROFILES
     incoming = defaultdict(list)
@@ -529,7 +580,8 @@ def held_rows(case, plan, rows, session, snapshot):
     # row nor another case can nominate a posting.
     cursor = db.con().execute(f"""
         select v.id,{select},s.source_id,s.parser_version,r.member_path,m.sha256,r.source_row,
-               json_exists(r.details_json,'$.source_text_bindings')
+               json_exists(r.details_json,'$.source_text_bindings'),
+               s.filename,s.sheet,s.row_kind,s.sha256,m.encoding,r.record_key
         from flows v semi join (
           select unnest(?::boolean[]) is_utc,unnest(?::timestamp[]) tm,
             unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,
@@ -546,16 +598,29 @@ def held_rows(case, plan, rows, session, snapshot):
         """, [*args, case])
     history = defaultdict(list)
     previous = {}
+    # Registered record keys of table sources, and the sources registered as
+    # an ordinary standalone text CSV: the only other carrier whose bytes an
+    # archive member replays (never an Excel alias).
+    journal, ordinary, rank = {}, set(), {}
+    linkable = table_archive.SUPPORTED_PROFILES | table.SUPPORTED_PROFILES
+    precedence = {profile: index for index, profile in enumerate(table_archive.PROFILE_PRECEDENCE)}
     while batch := cursor.fetchmany(1024):
         for fid, *values in batch:
             prior = dict(zip(fields, values[:len(fields)]))
-            src, version, member, sha, number, alternate = values[len(fields):]
+            (src, version, member, sha, number, alternate,
+             filename, sheet, row_kind, source_sha, encoding, record_key) = values[len(fields):]
             if (key := _key(prior)) not in incoming:
                 continue
             members, positions, profile = previous.setdefault(src, ({}, defaultdict(set), version))
             members[member] = sha
             positions[member].add(number)
             history[key].append((fid, prior, src, member, sha, number, alternate))
+            rank[src] = precedence.get(version, len(precedence))
+            if replayable and version in linkable:
+                journal[src, member, number] = record_key
+                if ordinary_csv_member(version, {"filename": filename, "sheet": sheet, "row_kind": row_kind, "sha256": source_sha},
+                                       {"member_path": member, "role": "table", "encoding": encoding, "sha256": sha}):
+                    ordinary.add(src)
     read_only=defaultdict(list)
     for item in plan.get("_unselected_card_witnesses",()):
         key=_key(item)
@@ -640,13 +705,18 @@ def held_rows(case, plan, rows, session, snapshot):
                 held.update(item["_source_row"] for item,_,_,_ in entries if item["_source_row"] in authorized)
             elif fids:
                 registered[anchor]=(path,members[path],positions,fids.pop())
+        # A registered physical row arriving again is written as a duplicate
+        # of its flow. It competes with neither the other rows of an archive
+        # nor the other sources of that flow; a further row stays guarded.
+        replays = _registered_replays([entry for entry in present if entry[0]["_source_row"] not in held],
+                                      history.get(key, ()), members, journal, ordinary, rank, container) if replayable else {}
         for item, member, number, original in present:
             pos=item["_source_row"]
             if pos in held:
                 continue
             anchor=membership.get(pos)
             identity = importer._row_key(item)
-            for peer, peer_member, _, other in present:
+            for peer, peer_member, _, other in () if container and pos in replays else present:
                 unreadable_member = archived and (original is None or other is None)
                 if (peer is item or anchor is not None and membership.get(peer["_source_row"])==anchor
                         or (not compare_originals and not unreadable_member and not _alternate(original, other))
@@ -675,6 +745,10 @@ def held_rows(case, plan, rows, session, snapshot):
                 # prior flow for the proved pair. Compare all other competitors.
                 known=registered.get(anchor)
                 if known and (old_member,sha)==known[:2] and old_number in known[2] and fid==known[3]:
+                    continue
+                # The same bytes registered through any carrier, and for an
+                # archive the other sources of the flow it replays.
+                if pos in replays and (sha == members.get(member) or container and fid == replays[pos]):
                     continue
                 other = old.get(src,{}).get((old_member,old_number))
                 unavailable = (archived and original is None) or (other is None and original and original[4])
