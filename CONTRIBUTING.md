@@ -227,16 +227,16 @@ Windows 将 Python 路径换为 `.venv\Scripts\python`。需要看界面时，�
 
 ### 不同 Agent Harness 共用同一流程
 
-- 仓库约定以 [AGENTS.md](AGENTS.md) 和本文为准。Codex 读取 AGENTS；Claude 的 [CLAUDE.md](CLAUDE.md) 仅以 `@AGENTS.md` 导入同一份内容；其他 Harness 在任务开始显式读取这两份文件。不要为每种工具复制一套开发规则或把机器、凭据及个人设置提交进仓库。
+- 仓库约定以 [AGENTS.md](AGENTS.md) 和本文为准。Codex 读取 AGENTS；Claude 的 [CLAUDE.md](CLAUDE.md) 以 `@AGENTS.md` 导入同一份内容，另记维护者对 Claude Code 的常设授权与接续方式；其他 Harness 在任务开始显式读取这两份文件。不要为每种工具复制一套开发规则或把机器、凭据及个人设置提交进仓库。
 - 需写入的任务使用独立分支；同机并行使用独立 clone 或 Git worktree，安装目录、临时数据和生成物也独立。不要让多个 Harness 共同切换同一个 checkout 的分支或操作同一个 Git index。换工具接续同一任务时，按[候选入口与交接](#候选入口与交接)核对指定候选和四项交接，无需再开重复 PR。
 - 团队成员使用自己的 GitHub 身份，一般贡献者先 fork 后提 PR；不共享 Eysn0130 的账号或 token。需要上游写权限时由维护者单独授予，仍遵守 main 保护。Harness、模型和自动审查都不增加成员权限。
-- Agent 默认交付到待审 PR，汇报当前 head SHA 和检查结果；没有 Eysn0130 对该版本的明确授权，不自行合并、开启自动合并、打 Tag 或发布。修改了已审版本后，新增差异需要重新审阅；历史同意不覆盖新内容。
+- Agent 默认交付到待审 PR，汇报当前 head SHA 和检查结果；没有 Eysn0130 对该版本的明确授权，不自行合并、开启自动合并、打 Tag 或发布。修改了已审版本后，新增差异需要重新审阅；历史同意不覆盖新内容。维护者在 CLAUDE.md 写明的 Claude Code 常设授权，即此处对该版本的明确授权。
 
 ### main 门槛与单维护者阶段
 
 main 要求 PR、稳定的 `PR required` 检查、同步最新 main 和解决阻塞讨论，并禁止强推／删除；规则也覆盖管理员。先让检查产生实际成功结果，再将其设为 required，避免配置不存在的检查名。失败应修复或通过修复 PR 处理，不临时关闭保护绕过检查。
 
-[CODEOWNERS](.github/CODEOWNERS) 将审阅路由到真实维护者 `@Eysn0130`。当前仓库仅有该维护身份，而 GitHub 不允许作者批准自己的 PR；因此现在的技术门槛不强制另一账号批准。以 Eysn0130 身份创建的 Agent PR 必须由 Eysn0130 人工查看差异、检查结果后操作合并，Agent 不代替这次审核；GitHub 无法区分同一账号背后的人工与自动操作。
+[CODEOWNERS](.github/CODEOWNERS) 将审阅路由到真实维护者 `@Eysn0130`。当前仓库仅有该维护身份，而 GitHub 不允许作者批准自己的 PR；因此现在的技术门槛不强制另一账号批准。以 Eysn0130 身份创建的 Agent PR 由 Eysn0130 人工查看差异、检查结果后合并；维护者在 CLAUDE.md 中给 Claude Code 的常设授权另行适用，此时经顾问模型审阅且检查通过后由 Claude Code 合并；GitHub 无法区分同一账号背后的人工与自动操作。
 
 成员开始通过独立身份稳定提交后，由 Eysn0130 启用 **1 个批准＋必须由 Code Owner 批准＋新代码提交撤销旧批准**。届时其他成员的 PR 由 Eysn0130 批准；Eysn0130 自己发起的 PR 则需要另一位有写权限的真实 Code Owner，或改为由独立贡献者提交供其审核。不要制造自我批准、机器人代批或默认双审来满足门槛。审批流程、Code Owner 和凭据访问权限是不同层，AGENTS 不是权限隔离机制。
 
@@ -282,6 +282,8 @@ main 要求 PR、稳定的 `PR required` 检查、同步最新 main 和解决阻
 uv --no-config pip compile requirements-dev.in --python-version 3.11 --universal --generate-hashes --default-index https://pypi.org/simple --output-file requirements-dev.lock
 uv pip sync requirements-dev.lock
 ```
+
+AGENTS 所说的「项目固定版本的 Modern Web Guidance」为 npm `modern-web-guidance@1.0.2`，对应上游 [GoogleChrome/modern-web-guidance](https://github.com/GoogleChrome/modern-web-guidance) 提交 `2b4aa13a72dd47cd135b06ce5abfccd92e19b24f`；优先查阅该提交 `skills/modern-web-guidance/guides/` 下的指南，`npx` 方式会联网下载并执行该包，不使用 `@latest`。升级时先读差异，再同步更新此处。
 
 Node 依赖同步所属目录的 `package.json` 和 `package-lock.json`，使用 `npm ci` 复现安装。保留适用的社区许可、历史 MIT、原作者和第三方版权与通知；新增或更新外部代码、资源和依赖时核对来源、版本及许可要求，必要时更新 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，不直接替换锁定的 vendor 文件。
 
