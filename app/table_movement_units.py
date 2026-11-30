@@ -1,0 +1,229 @@
+"""Bind documentary unit assignments to the monetary columns in their source region."""
+import re
+import unicodedata
+from bisect import bisect_right
+from collections import defaultdict
+from decimal import Decimal
+
+from . import table_import as source, table_sign_declarations
+
+_MOVEMENT = ("amount", "income_amt", "expense_amt")
+_MONEY = (*_MOVEMENT, "balance", "balance_before")
+_ASSIGN = re.compile(
+    r"(?P<scope>本表区|本表|本行|本笔|本文件|另表)?(?P<subject>[^:;=]+?)"
+    r"(?:的?单位(?:为|是)?|均以|以|按)[:=]?(?P<unit>[^:;,=]+?)(?:列示|记载|表示|计量|计价)?")
+_CUE = re.compile(r"(?:金额|数额|发生额|支出|存入|收入|余额|手续费|费率|币种|amount|balance|fee).*(?:单位|按|以|计价|计量|美分|欧分|cents?)|"
+                  r"(?:单位|计量|计价)[:=为是]|(?:美分|欧分|cents?|万元|千元).*(?:计|列示|表示|金额|发生额)")
+_UNBOUND_CUE = re.compile(r"本表|本行|本笔|本文件|单位|面额|计量|计价|currency|denominat|scaled?|计数", re.I)
+_TERMINAL_ACTIVITY = re.compile(
+    r"本行(?:ATM|CRS)(?P<modifier>[\u4e00-\u9fff]{0,8})(?:存款|取款)[ \t]*[0-9]+[A-Z][0-9]+[ \t]+[0-9]+",
+    re.I)
+_MONETARY_MODIFIER = re.compile(r"额|币|元|分|角|厘|单位|计|按|以|倍|乘|除|万|千|表|段|笔|行|之前|之后")
+MINOR_UNITS = {"美分": ("USD", Decimal("0.01")), "欧分": ("EUR", Decimal("0.01"))}
+
+
+def _statement(text):
+    if not isinstance(text, str) or len(text) < 3:
+        return None
+    value = re.sub(r"\s+", "", unicodedata.normalize("NFKC", text)).casefold().rstrip("。.")
+    if value in MINOR_UNITS or value in {"cents", "cent"}:
+        return "", "", ""
+    if not _CUE.search(value):
+        return None
+    match = _ASSIGN.fullmatch(value)
+    if not match:
+        return "", "", ""
+    scope, subject, unit = match.group("scope", "subject", "unit")
+    # Exemption requires the complete declaration to attach to a different
+    # measure/table. A compound or qualified clause cannot clear another one.
+    if any(mark in value for mark in ",;。"):
+        return "", "", ""
+    return scope or "", subject, unit
+
+
+def bank_activity_label(value):
+    """Recognise a complete nominal operation label, never a scale or posting."""
+    if not isinstance(value, str) or not _UNBOUND_CUE.search(value) or _statement(value) is not None:
+        return False
+    from .source_posting_scope import _method_label
+
+    text = unicodedata.normalize("NFKC", value).strip().rstrip("。.")
+    if _method_label(text):
+        return True
+    activity = _TERMINAL_ACTIVITY.fullmatch(text)
+    return bool(activity and not _MONETARY_MODIFIER.search(activity["modifier"]))
+
+
+def unbound_workbook_units(sheets):
+    """Keep cross-worksheet assignments before auxiliary sheets are consumed."""
+    if len(sheets) < 2:
+        return {}
+    problems = {}
+    for sheet in sheets:
+        for pos, row in enumerate(sheet["rows"], 1):
+            for col, cell in enumerate(row or (), 1):
+                value = source._raw(cell)
+                if not isinstance(value, str) or not (claim := _statement(value)):
+                    continue
+                scope, subject, _ = claim
+                if subject in {"手续费", "手续费率", "票据费率"}:
+                    continue
+                if scope == "本文件" or "本文件" in value or "工作簿" in value:
+                    targets = sheets
+                elif scope == "另表":
+                    targets = [other for other in sheets if other is not sheet]
+                elif not scope:
+                    targets = [other for other in sheets if other is not sheet
+                               and other["name"] and other["name"] in value]
+                else:
+                    continue
+                for other in targets:
+                    problems.setdefault(other["path"],
+                        f"{sheet['path']} 原第 {pos} 行第 {col} 列涉及跨表计量，尚未绑定目标原列及适用表区")
+    return problems
+
+
+def collect(rows, first, initial, profile, sections, included, *, single_sheet, signed_contract, endpoint_notes):
+    if first is None:
+        return {}
+    claims = []
+    separate_effects = profile in source.CSV_DIRECT_ORIGINAL_PROFILES
+    if separate_effects:
+        from .source_posting_scope import complete_event_statement
+    note_headers = table_sign_declarations.NOTE_HEADERS | {"摘要说明", "补充说明", "单位说明", "计量说明",
+                                                          "币额说明", "币种说明", "原表说明"}
+    note_columns = {i for i, v in enumerate(rows[first], 1) if source._text(v) in note_headers}
+    bank_summary = (next(i for i, heading in enumerate(rows[first], 1) if source._text(heading) == "摘要说明")
+                    if profile in source.BANK_FEEDBACK39_WORKBOOK_PROFILES else None)
+    for pos, row in enumerate(rows, 1):
+        if pos == first + 1 or not row or included is not None and pos not in included:
+            continue
+        for col, cell in enumerate(row, 1):
+            if col in endpoint_notes.get(pos, ()):
+                continue
+            value = source._raw(cell)
+            if not isinstance(value, str):
+                continue
+            claim = _statement(value)
+            if not claim and col in note_columns and _UNBOUND_CUE.search(value):
+                if (separate_effects and complete_event_statement(value)
+                        or col == bank_summary and len(row) == len(rows[first]) and bank_activity_label(value)):
+                    continue
+                claim = ("", "", "")
+            if claim and not (signed_contract and table_sign_declarations.parse(value)):
+                claims.append((pos, col, claim))
+    if not claims:
+        return {}
+    boundaries = [first + 1]
+    candidates = initial
+    def unit_columns(mapping):
+        return {item["index"] + 1 for field, items in mapping.items()
+                if field.endswith("_unit") for item in items}
+    scalar_columns = {first + 1: unit_columns(initial)}
+    for pos in range(first + 2, len(rows) + 1):
+        row = rows[pos - 1]
+        if not row or included is not None and pos not in included:
+            continue
+        if pos in sections or source._later_header(row, candidates, profile):
+            boundaries.append(pos)
+            candidates = source._candidates(row, profile)
+            scalar_columns[pos] = unit_columns(candidates)
+    preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
+    by_region = defaultdict(list)
+    for pos, col, (scope, subject, unit) in claims:
+        region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
+        if pos in boundaries:
+            continue
+        if pos > region and col in scalar_columns[region]:
+            scalar = source._unit_token(rows[pos - 1][col - 1])
+            if scalar in source._UNIT or scalar in MINOR_UNITS:
+                # This is the original row's unit cell. Its monetary role,
+                # factor and competing unit fields are checked together by
+                # _financial_candidates; it declares nothing about other rows.
+                continue
+        # A business field can carry a competing statement, but its
+        # position alone does not make it an applicable scale ruling.
+        headings = rows[region - 1]
+        # Heading coordinates apply only below the actual physical header.
+        # A preceding note has its own scope. Admit a standalone declaration
+        # only when it is the entire source preamble of this region.
+        is_note = pos > region and col <= len(headings) and source._text(headings[col - 1]) in note_headers
+        preamble = pos < region and preamble_cells == 1
+        if not is_note and not preamble and scope not in {"另表"}:
+            scope = "" if scope not in {"本行", "本笔"} else scope
+            subject = ""
+        if scope == "本文件" and (len(boundaries) != 1 or not single_sheet):
+            raise source.TableImportError(f"原第 {pos} 行第 {col} 列声明跨表，适用范围待核")
+        if scope == "另表" and not single_sheet:
+            raise source.TableImportError(f"原第 {pos} 行第 {col} 列指向另一表，其适用表区待核")
+        # An unbound remote reference must not change another table's units.
+        if scope == "另表" and subject in {"金额", "交易金额", "发生额"} and unit in MINOR_UNITS:
+            if len(boundaries) > 1:
+                raise source.TableImportError(f"原第 {pos} 行第 {col} 列未指明所称另一表区")
+            continue
+        if subject in {"手续费", "手续费率", "票据费率"} and unit and re.fullmatch(r"[a-z0-9.‰%\u4e00-\u9fff]+", unit):
+            if _CUE.search(unit):
+                subject = ""  # a second assignment cannot be hidden in the RHS
+            elif unit in MINOR_UNITS or unit in source._UNIT or unit in {"美元", "%", "‰"}:
+                continue
+        if scope in {"本行", "本笔"}:
+            if pos < region:
+                continue
+            location = pos
+        else:
+            location = 0
+            # A standalone instruction between distinct tables has no proven
+            # attachment to the preceding data. Preserve both possible scopes.
+            following = bisect_right(boundaries, pos)
+            if pos > region and following < len(boundaries) and sum(
+                    bool(source._text(cell)) for cell in rows[pos-1]) == 1:
+                for possible in (region, boundaries[following]):
+                    by_region[possible, 0].append((pos, col, "", subject, unit, bool(signed_contract)))
+                continue
+        by_region[region, location].append((pos, col, scope, subject, unit, bool(signed_contract)))
+    return by_region
+
+
+def apply(claims, header, number, row, candidates):
+    if not claims:
+        return candidates, None, ""
+    applicable = (*claims.get((header, 0), ()), *claims.get((header, number), ()))
+    if not applicable:
+        return candidates, None, ""
+    resolved = dict(candidates)
+    witnesses = []
+    for pos, col, scope, subject, unit, signed in applicable:
+        location = f"R{pos}C{col}"
+        if scope not in {"本表", "本表区", "本文件", "本行", "本笔"} or signed:
+            return candidates, "unknown_unit", f"{location} 的计量声明未能绑定到本行及其原金额列"
+        fields = [f for f in _MONEY if any(source._norm(item.get("source_name", "")) == subject
+                                            for item in candidates.get(f, ()))]
+        if subject in {"金额", "交易金额", "发生额", "交易发生额"}:
+            fields = [f for f in _MOVEMENT if candidates.get(f)]
+        if not fields:
+            return candidates, "unknown_unit", f"{location} 的说明所指金额列待核"
+        named_currency = source._CURRENCY.get(unit, unit.upper())
+        if unit in MINOR_UNITS:
+            currency, factor = MINOR_UNITS[unit]
+        elif named_currency in source._ISO_CURRENCIES:
+            currency, factor = named_currency, Decimal(1)
+        elif unit in source._UNIT:
+            currency, factor = "", source._UNIT[unit]
+        else:
+            return candidates, "unknown_unit", f"{location} 所报计量尺度未核"
+        for field in fields:
+            new = []
+            for item in resolved[field]:
+                original = source._value(row, item)
+                if not source._text(original):
+                    new.append(item)
+                    continue
+                if item["unit"] != "元/默认基础单位" and item["factor"] != factor:
+                    return candidates, "conflicting_unit", f"{location} 与本行金额原列或另一声明尺度冲突"
+                prior_currency = item.get("unit_currency")
+                if currency and prior_currency and prior_currency != currency:
+                    return candidates, "currency_unit_conflict", f"{location} 与金额原列所报币种冲突"
+                new.append({**item, "unit": unit, "factor": factor, "unit_currency": currency or prior_currency or ""})
+                witnesses.append(f"{location}→R{number}C{item['index'] + 1}")
+            resolved[field] = new
+    return resolved, None, "、".join(witnesses)

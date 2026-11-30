@@ -7,8 +7,8 @@ import re
 import uuid
 import zipfile
 
-from app import db, import_originals, table_import, table_tiered_headers
-from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header, identity_field
+from app import db, import_originals, source_column_use, table_import, table_tiered_headers
+from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header, identity_field, possible_counter_account_heading
 from . import import_layout_trial
 from .cases import ServiceError
 
@@ -24,6 +24,10 @@ _POSITIONAL_ROLES = {
     "counter_card": {"对方卡号", "对手卡号", "交易对方卡号"},
 }
 _NON_LEDGER_HEADINGS = {"备注", "摘要", "说明", "remark", "memo"}
+_SOURCE_ABSENT_VALUES = frozenset({"", "null", "none", "无", "未提供", "-", "—"})
+_ACCOUNT_NAME_ROLE = re.compile(
+    r"(?P<account>(?:交易)?(?:对方|对手方|对手|对端)(?:交易)?(?:账号|帐号|账户|帐户))(?:名称|户名|姓名|名)"
+)
 
 
 def column_role_refutation(field, heading):
@@ -78,6 +82,9 @@ def _manifest(summary, previews, *, automatic):
                 "document": {"header_row": document["header_row"], "columns": document["columns"],
                              "sheet": document["sheet"], "header_rows": [header], "tier_parent_rows": parent},
             }
+            for key in ("csv_delimiter", source_column_use.SCOPE):
+                if key in document:
+                    regions[(member, header)]["document"][key] = document[key]
 
     if automatic:
         for proof in summary["mapping_evidence"]:
@@ -96,15 +103,29 @@ def _manifest(summary, previews, *, automatic):
 def _layout_members(summary, session):
     if session["suffix"] not in {".csv", ".txt", ".tsv", ".xlsx"}:
         return []
-    encodings = {member["member_path"]: member["encoding"] for member in summary["members"] if member["role"] == "table"}
+    profile = summary["profile"]
+    source_layout = profile in {
+        table_import.REPORTED_PERSONNEL_FEEDBACK_PROFILE, table_import.REPORTED_SUBACCOUNT_FIELDS_PROFILE,
+        table_import.SCOPED_SHORT_ADDRESS_FEEDBACK_PROFILE, table_import.SCOPED_CLIENT_FEEDBACK_PROFILE,
+        table_import.STANDALONE_ACCOUNT_FEEDBACK_PROFILE, table_import.reported_account_material.LISTING_PROFILE,
+    } or (profile in {table_import.STANDALONE_SUBACCOUNT_PROFILE, table_import.CHECKED_SUBACCOUNT_PROFILE}
+          and not summary["unresolved"])
+    roles = {"table", "auxiliary"} if source_layout else {"table"}
+    encodings = {member["member_path"]: member["encoding"] for member in summary["members"] if member["role"] in roles}
     return [
         {"scope": {key: document[key] for key in ("member_path", "sheet", "source_rows", "header_rows")},
-         "document": {**{key: document[key] for key in ("header_row", "columns", "sheet", "header_rows")},
+         "document": {**{key: document[key] for key in ("header_row", "columns", "sheet", "header_rows", "csv_delimiter", source_column_use.SCOPE) if key in document},
                       "tier_parent_rows": document.get("tier_parent_rows", [])},
          "encoding": encodings[document["member_path"]]}
         for document in summary["documents"]
         if document["source_rows"] and document["member_path"] in encodings
     ]
+
+
+def layout_access(manifest):
+    if members := manifest.get("layout_members"):
+        return {"revision": manifest["revision"], "members": [entry["scope"] for entry in members]}
+    return None
 
 
 def remember_preview(import_id, result):
@@ -119,6 +140,21 @@ def remember_preview(import_id, result):
     # A manual override may have eliminated a competing automatic candidate.
     # This generation can expose cells, but cannot prove an independent role.
     manifest = _manifest(summary, result["preview"], automatic=not request.get("_table_overrides"))
+    party_scope = summary["profile"] == table_import.STANDALONE_REPORTED_GROUPS_PROFILE
+    if party_scope:
+        # This grants no generic layout or financial mapping capabilities.
+        manifest["reported_party_last_row"] = summary["documents"][0]["source_rows"]
+        summary["documents"][0]["reported_party_revision"] = manifest["revision"]
+    name_scope = summary["profile"] == table_import.STANDALONE_ADDRESS_FEEDBACK_PROFILE
+    if name_scope:
+        manifest["opening_reply_last_row"] = summary["documents"][0]["source_rows"]
+        summary["documents"][0]["opening_reply_revision"] = manifest["revision"]
+    complete_address_scope = summary["profile"] in table_import.COMPLETE_ADDRESS_FEEDBACK_PROFILES
+    if complete_address_scope:
+        summary["documents"][0]["residential_feedback_revision"] = manifest["revision"]
+    measure_scope = summary["profile"] == table_import.STANDALONE_MEASURE_FEEDBACK_PROFILE
+    if measure_scope:
+        summary["documents"][0]["measure_feedback_revision"] = manifest["revision"]
     layout_members = _layout_members(summary, stored)
     if layout_members:
         manifest["layout_members"] = layout_members
@@ -130,7 +166,7 @@ def remember_preview(import_id, result):
     import_balance_trial.remember_source_roles(stored, request, manifest, summary["profile"])
     import_source_money.remember(stored, request, manifest, summary["profile"])
     request.pop(_KEY, None)
-    if manifest["regions"] or layout_members:
+    if manifest["regions"] or layout_members or party_scope or name_scope or complete_address_scope or measure_scope:
         request[_KEY] = manifest
     encoded = json.dumps(request, ensure_ascii=False, separators=(",", ":"))
     if layout_members and len(encoded.encode("utf-8")) > _MAX_MANIFEST_BYTES:
@@ -148,7 +184,7 @@ def remember_preview(import_id, result):
                                         "all_regions_sampled": manifest["all_regions_sampled"],
                                         "scopes": [entry["scope"] for entry in manifest["regions"]]}
         if layout_members:
-            result["layout_review"] = {"revision": manifest["revision"], "members": [entry["scope"] for entry in layout_members]}
+            result["layout_review"] = layout_access(manifest)
     else:
         request.pop(_KEY, None)
         request.pop(_SOURCE_BALANCE_ROLES, None)
@@ -207,6 +243,95 @@ def _binding(session, manifest, profile):
             "sha256": session["sha256"], "revision": manifest["revision"], "parser_version": profile}
 
 
+def _flat_source_rows(snapshot, session, entry, profile):
+    scope = entry["scope"]
+    if (scope["header_rows"] or session["suffix"] not in {".csv", ".txt", ".tsv"}
+            or not 3 <= scope["source_rows"] <= import_layout_trial._MAX_SOURCE_ROWS
+            or session["size_bytes"] > import_layout_trial._MAX_FILE_BYTES):
+        return None
+    try:
+        return _cells(snapshot, session, entry, set(range(1, scope["source_rows"] + 1)), profile, for_layout=True)
+    except ServiceError as error:
+        if error.code != "ready_evidence_unreadable":
+            raise
+        return None
+
+
+def _numeric_identifier_shape(value):
+    value = value.strip()
+    return len(value) >= 6 and value.isascii() and value.isdecimal()
+
+
+def _source_header(observed, profile):
+    """Find a flat header using literal labels corroborated at the same columns."""
+    if observed is None:
+        return None
+    rows = [[cell["value"] for cell in observed[number]] for number in sorted(observed)]
+    for header, row in enumerate(rows, 1):
+        content = [value.strip() for value in row if value.strip()]
+        if len(content) >= 2:
+            break
+        # Blank separators and standalone text lines may precede the table.
+        if content and (len(row) != 1 or not content[0][0].isalpha()):
+            return None
+    else:
+        return None
+    candidates = table_import._candidates(row, profile)
+    clocks = candidates.get("trade_time", ())
+    identifiers = [item for field in ACCOUNT_CARD_FIELDS for item in candidates.get(field, ())]
+    if not clocks or not identifiers or not (candidates.get("direction") or candidates.get("currency")):
+        return None
+    tiers, orphan_leaves = table_import._potential_tiers(rows)
+    if tiers or orphan_leaves or any(table_import._time(value) for value in content):
+        return None
+    records = [record for record in rows[header:] if any(value.strip() for value in record)]
+    if len(records) < 2 or any(len(record) > len(row) for record in records):
+        return None
+    aligned_clocks = {item["index"] for item in clocks if all(
+        table_import._time(table_import._value(record, item)) is not None for record in records)}
+    aligned_ids = {item["index"] for item in identifiers if all(
+        _numeric_identifier_shape(table_import._value(record, item)) for record in records)}
+    if not aligned_clocks or not aligned_ids - aligned_clocks:
+        return None
+    # A later label row can indicate a second table, including one with a
+    # different clock column. Keep the whole member open if that is plausible.
+    if any(table_import._candidates(record, profile).get("trade_time") for record in records):
+        return None
+    return {"header_row": header, "last_row": len(rows)}
+
+
+def _source_header_pending_message(observed):
+    pending = "当前原件尚无独立核定的单行表头。"
+    if observed is None:
+        return pending + "本次没有完成完整表区的原格比对，保留原行待核。"
+
+    positions = sorted(observed)
+    width = max((cell["column"] for cells in observed.values() for cell in cells), default=0)
+    scope = f"已检查 R{positions[0]} 至 R{positions[-1]}"
+    if width:
+        scope += f"，物理列覆盖 C1 至 C{width}"
+    base = pending + scope + "。"
+
+    rows = []
+    for number in positions:
+        filled = {cell["column"]: cell["value"] for cell in observed[number] if cell["value"].strip()}
+        if len(filled) >= 2:
+            rows.append((number, filled))
+    if len(rows) >= 2:
+        first, cells = rows[0]
+        later = rows[1][0]
+        clock = next((col for col in sorted(cells) if all(
+            table_import._time(values.get(col, "")) is not None for _, values in rows)), None)
+        number = next((col for col in sorted(cells) if col != clock and all(
+            _numeric_identifier_shape(values.get(col, "")) for _, values in rows)), None)
+        if clock is not None and number is not None:
+            return (f"{base}R{first}C{clock} 与 R{later}C{clock} 都呈日期或时间形态。"
+                    f"R{first}C{number} 与 R{later}C{number} 都为数字串。"
+                    "首个含多格值的原行与后续原行在这些列同型，现有原件不足以单独确定表头。"
+                    "全部原行保留待核。")
+    return base + "仍需能够对应本表区物理位置的字段标题或说明，全部原行保留待核。"
+
+
 def layout(case_id, import_id, body):
     from . import imports
 
@@ -219,14 +344,81 @@ def layout(case_id, import_id, body):
     row_last = min(body.row_start + 7, scope["source_rows"])
     positions = range(body.row_start, row_last + 1)
     with imports._source(session, snapshot=True) as snapshot:
-        cells = _cells(snapshot, session, selected, set(positions), profile, for_layout=True)
+        original = _flat_source_rows(snapshot, session, selected, profile)
+        cells = original if original is not None else _cells(
+            snapshot, session, selected, set(positions), profile, for_layout=True)
+    header = _source_header(original, profile)
+    if profile in table_import.CSV_REPORTED_HEADER_PROFILES:
+        first, last = selected["document"][source_column_use.SCOPE]
+        header = {"header_row": first, "last_row": last}
     last_col = body.column_start + 15
     _ready(case_id, import_id, body.revision, for_layout=True)
-    return {**_binding(session, manifest, profile), "member": scope, "row_start": body.row_start,
-            "column_start": body.column_start, "more_rows": row_last < scope["source_rows"],
-            "more_columns": any(row and row[-1]["column"] > last_col for row in cells.values()),
-            "rows": [{"source_row": number, "cells": [c for c in cells[number] if body.column_start <= c["column"] <= last_col]}
-                     for number in positions]}
+    value = {**_binding(session, manifest, profile), "member": scope, "row_start": body.row_start,
+             "column_start": body.column_start, "more_rows": row_last < scope["source_rows"],
+             "more_columns": any(cells[n] and cells[n][-1]["column"] > last_col for n in positions),
+             "rows": [{"source_row": number, "cells": [c for c in cells[number] if body.column_start <= c["column"] <= last_col]}
+                      for number in positions]}
+    if header is not None:
+        value["source_header"] = header
+    return value
+
+
+def recorded_clock(case_id, import_id, body):
+    from . import imports, import_row_clock
+
+    session, manifest, profile = _ready(case_id, import_id, body.revision, for_layout=True)
+    member, number = body.member_path, body.source_row
+    entry = next((e for e in manifest.get("layout_members", ()) if e["scope"]["member_path"] == member), None)
+    if entry is None:
+        # Some historical ready previews register sample rows without the
+        # newer layout-member directory. Only their registered rows qualify.
+        entry = next((e for e in manifest["regions"] if e["scope"]["member_path"] == member
+                      and number in e["scope"]["sample_rows"]), None)
+    if entry is None or number > entry["scope"].get("source_rows", number):
+        raise ServiceError(422, "outside_ready_evidence", "所选原行不在本次登记来源范围内")
+    scope = entry["scope"]
+    headers = scope["header_rows"]
+    parents = entry["document"].get("tier_parent_rows", ())
+    if number in headers or number in parents or headers and number <= headers[0]:
+        raise ServiceError(422, "outside_ready_evidence", "请选择表区内的数据行")
+    header = max((n for n in headers if n < number), default=None)
+    # With an ambiguous member the last preceding header may no longer own
+    # this row. Only a positively registered data position can establish it.
+    uncertain = header is not None and not manifest["all_regions_sampled"] and not any(
+        e["scope"]["member_path"] == member and e["scope"]["header_row"] == header
+        and number in e["scope"]["sample_rows"] for e in manifest["regions"])
+    if uncertain:
+        header = None
+    boundaries = [n for n in (*headers, *parents) if n > number]
+    last_row = min(boundaries) - 1 if boundaries else scope.get("source_rows")
+    result = {**_binding(session, manifest, profile), "member_path": member, "source_row": number,
+              "header_row": header, "region_last_row": last_row if header is not None else None,
+              "state": "pending", "value": None, "reason": "header_unproved",
+              "trade_time_precision": None, "resolution": None, "witnesses": []}
+    if profile in table_import.CSV_REPORTED_HEADER_PROFILES:
+        first, last = entry["document"][source_column_use.SCOPE]
+        if not first < number <= last:
+            result.update(header_row=None, region_last_row=None)
+        else:
+            result.update(header_row=first, region_last_row=last, reason="role_unproved")
+        # The observed shape established a header, not a certified timestamp.
+        _ready(case_id, import_id, body.revision, for_layout=True)
+        return result
+    with imports._source(session, snapshot=True) as snapshot:
+        if header is None and not headers:
+            observed = _flat_source_rows(snapshot, session, entry, profile) if "source_rows" in scope else None
+            checked = _source_header(observed, profile)
+            if checked:
+                header = checked["header_row"]
+                if not header < number <= checked["last_row"]:
+                    raise ServiceError(422, "outside_ready_evidence", "请选择表区内的数据行")
+                result.update(header_row=header, region_last_row=checked["last_row"])
+        if header is not None and header - 1 not in parents:
+            physical = _cells(snapshot, session, entry, {header, number}, profile,
+                              for_layout=True, physical_presence=True)
+            import_row_clock.resolve(physical[header], physical[number], profile, result, entry["encoding"])
+    _ready(case_id, import_id, body.revision, for_layout=True)
+    return result
 
 
 def column_evidence(case_id, import_id, body):
@@ -240,9 +432,27 @@ def column_evidence(case_id, import_id, body):
         raise ServiceError(422, "outside_layout_review", "表区不属于本次预览")
     scope = entry["scope"]
     head = body.header_row
+    observed = None
+    reported_scope = (entry["document"][source_column_use.SCOPE]
+                      if profile in table_import.CSV_REPORTED_HEADER_PROFILES else None)
+    if reported_scope:
+        if head is not None and head != reported_scope[0]:
+            raise ServiceError(422, "outside_layout_review", "所选表头不在本次已核物理表区")
+        head = reported_scope[0]
+    if head is None:
+        with imports._source(session, snapshot=True) as source:
+            original = _flat_source_rows(source, session, entry, profile)
+        header = _source_header(original, profile)
+        if header is None:
+            message = _source_header_pending_message(original)
+            _ready(case_id, import_id, body.revision, for_layout=True)
+            raise ServiceError(422, "source_header_unproved", message)
+        head = header["header_row"]
+        observed = {number: original[number] for number in range(head, header["last_row"] + 1)}
     if not 1 <= head < scope["source_rows"] or not 1 <= body.column_start <= table_import.MAX_COLUMNS:
         raise ServiceError(422, "outside_layout_review", "表区或物理列起点超出原件")
-    last = min((row - 1 for row in scope["header_rows"] if row > head), default=scope["source_rows"])
+    last = (reported_scope[1] if reported_scope else
+            min((row - 1 for row in scope["header_rows"] if row > head), default=scope["source_rows"]))
     first = head + 1
     base = {**_binding(session, manifest, profile), "member_path": body.member_path, "header_row": head}
     coverage = {"first_row": first, "last_row": last, "scanned_rows": 0, "complete": False, "reason": None}
@@ -251,13 +461,14 @@ def column_evidence(case_id, import_id, body):
         return {**base, "coverage": {**coverage, "reason": "layout_trial_limit"}, "columns": []}
     if first > last:
         raise ServiceError(422, "outside_layout_review", "所选表头后没有数据原行")
-    try:
-        with imports._source(session, snapshot=True) as source:
-            observed = _cells(source, session, entry, set(range(head, last + 1)), profile, for_layout=True)
-    except ServiceError as error:
-        if error.code != "ready_evidence_unreadable":
-            raise
-        return {**base, "coverage": {**coverage, "reason": error.code}, "columns": []}
+    if observed is None:
+        try:
+            with imports._source(session, snapshot=True) as source:
+                observed = _cells(source, session, entry, set(range(head, last + 1)), profile, for_layout=True)
+        except ServiceError as error:
+            if error.code != "ready_evidence_unreadable":
+                raise
+            return {**base, "coverage": {**coverage, "reason": error.code}, "columns": []}
     _ready(case_id, import_id, body.revision, for_layout=True)
 
     headings = {cell["column"]: cell["value"] for cell in observed.pop(head)}
@@ -489,40 +700,142 @@ def layout_column_verdicts(case_id, import_id, revision, member, header, field, 
             for column in columns if column <= len(original[header])}
 
 
-def declared_counter_header(facts):
-    """Locate literal counterparty labels in the complete first header, without proving a mapping."""
-    from . import imports
+def counter_header_matches(header, field):
+    matches = []
+    labels = Counter(table_import._norm(cell["value"]) for cell in header
+                     if not cell.get("merged_source_header")) if field == "counter_name" else {}
+    for cell in header:
+        label = table_import._norm(cell["value"])
+        paired = _ACCOUNT_NAME_ROLE.fullmatch(label) if field == "counter_name" else None
+        if (identity_field(label) == field or label in _POSITIONAL_ROLES.get(field, ())
+                or paired and labels[paired["account"]] == 1):
+            if cell.get("merged_source_header"):
+                return []
+            matches.append({"column": cell["column"], "heading": cell["value"]})
+    return matches
 
+
+def counterparty_source_rows(session, entry, profile):
+    """Read a bounded, single registered transaction table for source roles only."""
+    from . import import_verbatim_money, imports
+
+    positions = set(range(1, entry["scope"]["source_rows"] + 1))
+    with imports._source(session, snapshot=True) as snapshot:
+        original = _cells(snapshot, session, entry, positions, profile, for_layout=True, physical_presence=True)
+        merged = ()
+        if entry["encoding"] == "xlsx":
+            try:
+                member = int(entry["scope"]["member_path"].rsplit("/", 1)[-1])
+                merged = table_tiered_headers.xlsx_merge_ranges(table_import._bytes(snapshot), {member: {1}})[member][1]
+            except (KeyError, ValueError, table_import.TableImportError):
+                return None
+    if original.keys() != positions or not (header := original.pop(1)):
+        return None
+    if any(cell["kind"] not in {"text", "empty"} for cell in header):
+        return None
+    headings = [cell["value"] for cell in header]
+    labels = table_import._candidates(headings, profile)
+    # An explicit transaction clock and an amount or separate income/expense
+    # columns identify the source table without validating direction or currency.
+    clocks = labels.get("trade_time", ())
+    explicit_clock = any(table_import._source_time_role(table_import._header_parts(headings[clock["index"]], profile)[0])
+                         == "transaction" for clock in clocks)
+    split_amount = any(incoming["index"] != outgoing["index"] for incoming in labels.get("income_amt", ())
+                       for outgoing in labels.get("expense_amt", ()))
+    if not clocks or not (labels.get("direction") and labels.get("currency")
+                         or explicit_clock and (labels.get("amount") or split_amount)):
+        return None
+    if import_verbatim_money.has_later_header(original, profile):
+        return None
+    for cell in header:
+        if any(left <= cell["column"] <= right for left, _, right, _ in merged):
+            cell["merged_source_header"] = True
+    return header, {number: {cell["column"]: cell for cell in cells if cell["present"]}
+                    for number, cells in sorted(original.items())}
+
+
+def counterparty_value_presence(rows, column):
+    result = {"provided_rows": [], "blank_rows": [], "missing_rows": [], "unverified_rows": []}
+    for number, row in rows.items():
+        if (cell := row.get(column)) is None:
+            key = "missing_rows"
+        elif cell["kind"] not in {"text", "empty", "number"}:
+            key = "unverified_rows"
+        else:
+            key = "provided_rows" if cell["value"].strip() else "blank_rows"
+        result[key].append(number)
+    return result
+
+
+def retained_counter_account_candidates(facts):
+    """Read competing original labels within one registered retained CSV table."""
+    case_id, import_id, revision = (facts[key] for key in ("case_id", "import_id", "revision"))
+    session, manifest, profile = _ready(case_id, import_id, revision, for_layout=True)
+    members = manifest["layout_members"]
+    if (profile != table_import.CSV_TAIL_SOURCE_PROFILE or len(members) != 1
+            or session["size_bytes"] > import_layout_trial._MAX_FILE_BYTES):
+        return None
+    [entry] = members
+    scope = entry["scope"]
+    if ((scope["member_path"], facts["member_path"], scope["header_rows"], facts["header_row"])
+            != ("table.csv", "table.csv", [1], 1) or scope["source_rows"] > import_layout_trial._MAX_SOURCE_ROWS):
+        return None
+    source = counterparty_source_rows(session, entry, profile)
+    if source is None:
+        return None
+    header, _ = source
+    columns = [cell["column"] for cell in header
+               if possible_counter_account_heading(table_import._norm(cell["value"]))]
+    if len(columns) < 2:
+        return None
+    _ready(case_id, import_id, revision, for_layout=True)
+    return header, columns, scope["source_rows"]
+
+
+def declared_counter_header(facts):
+    """Locate literal source roles and their physical value presence, without proving a mapping."""
     field = facts["field"]
     if field not in {"counter_account", "counter_card", "counter_name"} or facts["header_row"] != 1:
         return None
     case_id, import_id, revision = (facts[key] for key in ("case_id", "import_id", "revision"))
     session, manifest, profile = _ready(case_id, import_id, revision, for_layout=True)
     entries = manifest["layout_members"]
-    if session["suffix"] != ".csv" or len(entries) != 1 or session["size_bytes"] > import_layout_trial._MAX_FILE_BYTES:
+    if len(entries) != 1 or session["size_bytes"] > import_layout_trial._MAX_FILE_BYTES:
         return None
     [entry] = entries
     scope = entry["scope"]
     if (scope["member_path"] != facts["member_path"] or scope["header_rows"] not in ([], [1])
-            or scope["source_rows"] > import_layout_trial._MAX_SOURCE_ROWS):
+            or not 1 <= scope["source_rows"] <= import_layout_trial._MAX_SOURCE_ROWS):
         return None
-    with imports._source(session, snapshot=True) as snapshot:
-        header = _cells(snapshot, session, entry, {1}, profile, for_layout=True)[1]
-    if not header or any(cell["kind"] not in {"text", "empty"} for cell in header):
+    if (source := counterparty_source_rows(session, entry, profile)) is None:
         return None
-    declared = table_import._candidates([cell["value"] for cell in header], profile)
-    if not all(declared.get(name) for name in ("trade_time", "direction", "currency")):
-        return None
-    matches = []
-    for cell in header:
-        label = table_import._norm(cell["value"])
-        if identity_field(label) == field or label in _POSITIONAL_ROLES.get(field, ()):
-            matches.append({"column": cell["column"], "heading": cell["value"]})
+    header, rows = source
+    matches = counter_header_matches(header, field)
     if not matches:
         return None
     _ready(case_id, import_id, revision, for_layout=True)
-    return {"scope": "source_header_only", "field": field, "member_path": scope["member_path"],
-            "header_row": 1, "width": header[-1]["column"], "matches": matches}
+    label = {"scope": "source_header_only", "field": field, "member_path": scope["member_path"],
+             "header_row": 1, "width": header[-1]["column"], "matches": matches}
+    if len(matches) != 1 or not rows:
+        return label, None
+    column = matches[0]["column"]
+    presence = {"field": field, "member_path": scope["member_path"], "header_row": 1,
+                "column": column, **counterparty_value_presence(rows, column)}
+    if field == "counter_name":
+        reported, placeholders = [], []
+        for number in presence["provided_rows"]:
+            cell = rows[number][column]
+            value = cell["value"].strip()
+            if value.casefold() in _SOURCE_ABSENT_VALUES:
+                placeholders.append(number)
+            elif cell["kind"] == "text" and not value.isdecimal():
+                reported.append(number)
+            else:
+                presence["unverified_rows"].append(number)
+        presence["unverified_rows"].sort()
+        presence["reported_name_rows"] = reported
+        presence["name_placeholder_rows"] = placeholders
+    return label, presence
 
 
 def _intake_field_cells(session, items):
@@ -783,7 +1096,7 @@ def _declared_intake_notes(names, rows, note, registered, *, profile=table_impor
         [column] = compound
         observed = values(column)
         if observed and len(observed) == len(rows) and all(
-            value.strip().casefold() in {"", "null", "none", "无", "未提供", "-", "—"} for value in observed.values()
+            value.strip().casefold() in _SOURCE_ABSENT_VALUES for value in observed.values()
         ):
             note(compound, "对方账号与户名同列。下列原行只有空值或占位，无法提取账号或户名。",
                  sorted(observed))
@@ -895,7 +1208,8 @@ def _transfer_method_note(headings, rows, note, profile):
 
 def _transaction_description_notes(headings, rows, note, profile):
     """Keep declared transaction types, channels and statuses distinct on the source card."""
-    if profile != table_import.VOUCHER_REFERENCE_PROFILE or not rows or any(len(row) != len(headings) for _, row in rows):
+    if (profile not in {table_import.VOUCHER_REFERENCE_PROFILE, table_import.COMPACT_DATED_CLOCK_PROFILE}
+            or not rows or any(len(row) != len(headings) for _, row in rows)):
         return
     names = [table_import._norm(heading) for heading in headings]
     types = [index for index, name in enumerate(names) if name == "业务类型" or name.endswith("交易类型")]
@@ -1040,12 +1354,71 @@ def _party_account_notes(names, rows, note):
         note(columns, "这些原行的四个账号原格无法分别对应付款和收款两端。请按原格核对收付职责。", unresolved)
 
 
+def _ledger_party_account_notes(names, rows, note, profile):
+    """Explain same-row account matches for a registered ledger without a declared peer."""
+    from . import import_verbatim_money
+
+    def role(name):
+        return "self_account" if name in _POSITIONAL_ROLES["self_account"] else identity_field(name)
+
+    positions = {field: [] for field in ("self_account", "payer_account", "payee_account")}
+    for column, name in enumerate(names, 1):
+        if (field := role(name)) in positions:
+            positions[field].append(column)
+    if any(len(columns) != 1 for columns in positions.values()):
+        return
+    if import_verbatim_money.has_later_header(
+        {number: [{"value": value} for value in row] for number, row in rows}, profile
+    ):
+        return
+
+    own, payer, payee = (columns[0] for columns in positions.values())
+    columns = own, payer, payee
+    note(columns, f"原表第 {own} 列记本方账号，第 {payer} 列记付款账号，第 {payee} 列记收款账号。"
+                  "逐行按账号原字串核对。")
+
+    def account(value):
+        return value.isascii() and value.isdecimal() and bool(value.strip("0"))
+
+    findings = defaultdict(list)
+    for number, row in rows:
+        main = row[own - 1]
+        matches_payer, matches_payee = main == row[payer - 1], main == row[payee - 1]
+        if not account(main) or matches_payer == matches_payee:
+            findings["本方账号原格不足以唯一对应付款或收款一侧。两侧各按原列保留，对端账号待核。"].append(number)
+            continue
+        if matches_payer:
+            matched, side, other, peer = payer, "付款方", payee, "收款方"
+        else:
+            matched, side, other, peer = payee, "收款方", payer, "付款方"
+        value = row[other - 1]
+        if account(value):
+            status = "原格提供了该行对端账号，可回查原格。"
+        elif not value.strip():
+            status = "原格为空，仅保留来源。"
+        else:
+            status = "原格有值，对端账号待核，按来源保留。"
+        findings[f"本方第 {own} 列与{side}第 {matched} 列账号原字串相同。{peer}第 {other} 列{status}"].append(number)
+    for text, numbers in findings.items():
+        note(columns, text, numbers)
+
+
 def intake_source_field_notes(session, items):
     """Describe verified original cells without applying any financial mapping."""
     found = _intake_field_cells(session, items)
     if found is None:
         return []
     path, headings, rows, registered, profile = found
+    if profile == table_import.REPORTED_PERSONNEL_FEEDBACK_PROFILE:
+        from .. import table_archive
+
+        return table_archive.personnel_report_notes(path, headings, rows) if registered else []
+    if profile == table_import.SCOPED_CLIENT_FEEDBACK_PROFILE:
+        from .. import client_feedback
+
+        if registered and len(rows) == 1 and rows[0][0] == 2 and (scope := client_feedback.read(headings, rows[0][1])):
+            return list(client_feedback.field_notes(path, scope))
+        return []
     names = [table_import._norm(value) for value in headings]
     from . import import_balance_trial, import_source_money
 
@@ -1060,6 +1433,19 @@ def intake_source_field_notes(session, items):
 
     if session["suffix"] == ".csv":
         _party_account_notes(names, rows, note)
+        if not registered and all(item["role"] == "unknown" for item in items):
+            query = [column for column, name in enumerate(names, 1) if "查询" in name]
+            mixed = [column for column, name in enumerate(names, 1)
+                     if name in {"卡号或帐号", "卡号或账号", "账号或卡号", "帐号或卡号", "账号/卡号", "帐号/卡号"}]
+            accounts = table_import._candidates(headings, profile).get("self_account", ())
+            if len(query) == len(mixed) == 1 and query != mixed and rows and not accounts:
+                [key], [identifier] = query, mixed
+                if all(len(cells) == len(names) for _, cells in rows):
+                    # A readable first header is not proof of where this
+                    # unregistered area ends. Cite only the original labels.
+                    note([key, identifier],
+                         f"首行第 {key} 列是查询相关字段，第 {identifier} 列合列记载卡号或账号。"
+                         "原表头未区分该列标识的类别，保留原位待核。")
     _declared_intake_notes(names, rows, note, registered, profile=profile, bound_reported_balance=bound_reported_balance)
     split_scope = _split_direction_source_notes(session, items, found, note)
     if registered:
@@ -1089,6 +1475,8 @@ def intake_source_field_notes(session, items):
     candidates = table_import._candidates(headings, profile)
     if not candidates.get("trade_time") or not any(candidates.get(field) for field in ("amount", "direction", "income_amt")):
         return notes
+    if registered and not candidates.get("counter_account"):
+        _ledger_party_account_notes(names, rows, note, profile)
 
     document = [column for column, name in enumerate(names, 1)
                 if document_number_header(name) or name in {"新证件号", "本人身份证号"}]

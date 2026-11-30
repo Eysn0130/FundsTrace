@@ -2,16 +2,18 @@
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 import csv
 from decimal import Decimal, localcontext
 from hashlib import file_digest
+import json
 import re
+from urllib.parse import urlencode
 from zipfile import BadZipFile, ZipFile
 
 from .. import bank_posting_pairs, db, event_resolution, feedback_import, import_originals
-from .. import source_ledger, source_transaction_status, table_import, table_source_roles
+from .. import source_ledger, source_transaction_status, table_import, table_source_roles, transaction_time
 from . import imports, trace_review
 from .cases import ServiceError
 
@@ -20,6 +22,9 @@ _XLSX_MEMBER = re.compile(r"worksheets/([0-9]{4})\Z")
 _ACCOUNT_DIGITS = re.compile(r"[0-9]{1,128}")
 _COMPARED_DISPOSITIONS = {"imported", "duplicate", "unresolved"}
 _REFERENCE_SCAN_ROWS = 10_000
+# These parsers retain the same bank32 source roles. The newer parser can
+# withhold unsafe endpoint records. Each cited posting must still be active.
+_BANK32_CSV_PROFILES = frozenset({table_import.VOUCHER_REFERENCE_PROFILE, table_import.TYPED_ENDPOINT_PROFILE})
 _BANK32_REFERENCE_ROWS = 25_000
 _BANK32_TIED_NEIGHBORS = 6
 _BANK32_CONTEXT_LIMIT = 64
@@ -328,7 +333,21 @@ def _feedback_original_rows(case_id, locator, document, selected=(), *, source_s
 
 
 def _feedback_material(case_id, locator, document, selected=(), *, source_session=None):
-    parsed = _feedback_original_rows(case_id, locator, document, selected, source_session=source_session)
+    if locator.get("owner_book_scope"):
+        from . import book_scope
+        books = book_scope.active
+        if books is None or not books.rows or books.case_id != case_id or books.part != locator["member_path"]:
+            return None
+        with imports._source(source_session, snapshot=True) as archive:
+            with import_originals._member(archive,books.part) as stream:
+                raw = books.read_positions(stream, books.rows.keys())
+        headers = [cell.strip() for cell in raw[1]]
+        if (tuple(headers) != feedback_import.COLUMNS or any(len(r) != len(headers) for r in raw.values())
+                or len(raw)-1 != document["row_count"]):
+            return None
+        parsed = raw, headers
+    else:
+        parsed = _feedback_original_rows(case_id, locator, document, selected, source_session=source_session)
     if parsed is None:
         return None
     raw, headings = parsed
@@ -530,21 +549,22 @@ def _compatible_feedback_voucher(first, second):
     return (_matching_reference(first[23], second[23]) and not feedback_import.cancellation_text(cancellation))
 
 
-def _registered_feedback_member(case_id, source_id):
+def _registered_feedback_member(case_id, source_id, *, bank32=False):
     original = _active_original(case_id, source_id)
     if original["suffix"] not in {".csv", ".xlsx"}:
         return None
-    members = db.q_raw("""select m.member_path,m.role,m.encoding,m.sha256,m.size_bytes
+    profiles = (_BANK32_CSV_PROFILES if bank32 and original["suffix"] == ".csv"
+                else (table_import.VOUCHER_REFERENCE_PROFILE,))
+    members = db.q_raw("""select m.member_path,m.role,m.encoding,m.sha256,m.size_bytes,s.parser_version
         from import_members m join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
-        where m.case_id=? and m.source_id=? and s.parser_version=?""",
-        [case_id, source_id, table_import.VOUCHER_REFERENCE_PROFILE])
+        where m.case_id=? and m.source_id=? and s.parser_version in (select unnest(?::varchar[]))""",
+        [case_id, source_id, sorted(profiles)])
     if len(members) != 1:
         return None
     member = members[0]
     if original["suffix"] == ".csv" and (member["member_path"] != "table.csv" or member["sha256"] != original["sha256"]):
         return None
-    locator = {**member, "source_id": source_id, "suffix": original["suffix"],
-               "parser_version": table_import.VOUCHER_REFERENCE_PROFILE}
+    locator = {**member, "source_id": source_id, "suffix": original["suffix"]}
     document, _ = trace_review._original_layout(case_id, locator)
     return original, locator, document
 
@@ -595,19 +615,28 @@ class _Bank32Journal:
         return self.locator["source_id"]
 
 
+def _bank32_csv_origin(locator):
+    return (locator["suffix"] == ".csv" and locator["member_path"] == "table.csv"
+            and locator["parser_version"] in _BANK32_CSV_PROFILES)
+
+
 def _bank32_layout(locator, document):
     headers = document.get("columns", ())
-    return (locator["suffix"] == ".csv" and locator["member_path"] == "table.csv"
-            and locator["parser_version"] == table_import.VOUCHER_REFERENCE_PROFILE and document.get("mode") == "B"
+    return (_bank32_csv_origin(locator) and document.get("mode") == "B"
             and len(headers) == len(table_import.BANK_FEEDBACK_32_COLUMNS)
             and frozenset(headers) == table_import.BANK_FEEDBACK_32_COLUMNS)
 
 
-def _bank32_registered_roles(headings, evidence, member_path):
-    fields = {"self_card": "交易卡号", "self_account": "交易账号", "trade_time": "交易时间",
-              "amount": "交易金额", "balance": "交易余额", "direction": "收付标志",
-              "counter_account": "交易对手账卡号", "currency": "交易币种", "status": "交易是否成功",
-              "trade_no": "交易流水号"}
+_BANK32_ROLE_HEADINGS = {
+    "self_card": "交易卡号", "self_account": "交易账号", "trade_time": "交易时间",
+    "amount": "交易金额", "balance": "交易余额", "direction": "收付标志",
+    "counter_account": "交易对手账卡号", "currency": "交易币种", "status": "交易是否成功",
+    "trade_no": "交易流水号",
+}
+
+
+def _bank32_registered_roles(headings, evidence, member_path, *, required=None):
+    fields = _BANK32_ROLE_HEADINGS if required is None else {field: _BANK32_ROLE_HEADINGS[field] for field in required}
     wanted = {field: (label, str(headings.index(label) + 1),
                       {"self_card": "explicit_identity_role", "trade_no": "source_transaction_id"}.get(field, "exact_header_alias"))
               for field, label in fields.items()}
@@ -618,6 +647,129 @@ def _bank32_registered_roles(headings, evidence, member_path):
         and (entry["field"] not in {"amount", "balance"} or entry["unit_factor"] == "1")
         for entry in rows))
 
+
+def archive_nearby_observations(case_id, anchor, limit):
+    """Describe recorded competition in this exact member without publishing a peer."""
+    from . import book_scope
+
+    # This receipt requires links to the complete member and its non-anchor
+    # rows. The private two-book grant authorizes neither read surface.
+    if book_scope.active is not None:
+        return None
+    if transaction_time.basis(anchor) != "unqualified":
+        return None
+    stamp = transaction_time.clock(anchor)
+    amount = Decimal(str(anchor["amount"]))
+    currency = anchor["currency"]
+    if stamp is None or amount <= 0 or currency not in table_import._ISO_CURRENCIES:
+        return None
+    locations = trace_review._locators(case_id, [anchor["id"]], include_ledger=True)
+    if len(locations) != 1:
+        return None
+    [loc] = locations
+    if (loc["suffix"] != ".zip" or loc["parser_version"] != table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE
+            or loc["header_scope"] != "1" or not loc["member_path"].lower().endswith(".csv")):
+        return None
+    original = imports._registered_original(case_id, loc["source_id"])
+    if (not original["active_batch_id"] or original["sha256"] != loc["sha256"]
+            or original["size_bytes"] > _REFERENCE_SCAN_BYTES):
+        return None
+    membership = db.q_raw("""select m.sha256,m.size_bytes,m.role from flow_sources fs
+        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        where fs.case_id=? and fs.flow_id=? and r.disposition in ('imported','duplicate') limit 2""",
+        [case_id, anchor["id"]])
+    if (len(membership) != 1 or membership[0]["role"] != "table"
+            or membership[0]["sha256"] != loc["member_sha256"] or not 0 < membership[0]["size_bytes"] <= _REFERENCE_SCAN_BYTES):
+        return None
+    doc, evidence = trace_review._original_layout(case_id, loc)
+    last = doc.get("source_rows")
+    headers = doc.get("columns", [])
+    fields = ("self_account", "counter_account", "direction", "trade_time", "amount", "currency")
+    if (type(last) is not int or not 1 < loc["source_row"] <= last <= _REFERENCE_SCAN_ROWS
+            or doc.get("mode") != "B" or doc.get("header_rows") != [1] or tuple(headers) != feedback_import.COLUMNS
+            or not _bank32_registered_roles(headers, evidence, loc["member_path"], required=fields)):
+        return None
+    journal = db.q_raw("""select source_row,disposition,reason_code from import_records
+        where case_id=? and source_id=? and member_path=? order by source_row""",
+        [case_id, loc["source_id"], loc["member_path"]])
+    registered = {r["source_row"]:r for r in journal}
+    if len(journal) != len(registered) or set(registered) - {1} != set(range(2, last + 1)):
+        return None
+    account = anchor.get("raw_self_account")
+    if not _ACCOUNT_DIGITS.fullmatch(account or "") or not account.strip("0") or anchor.get("self_account") != anchor.get("payer_account"):
+        return None
+    shown, count, uncertain, anchor_verified = [], 0, 0, False
+    width = len(headers)
+    window = timedelta(seconds=_BANK32_CROSS_SOURCE_SECONDS)
+    try:
+        source, _ = imports.get_source_member_file(case_id, loc["source_id"], loc["member_path"])
+        with closing(source):
+            if file_digest(source, "sha256").hexdigest() != loc["member_sha256"]:
+                return None
+            source.seek(0)
+            with import_originals.csv_original_records(source, loc["encoding"], doc, loc["parser_version"]) as iterator:
+                if tuple(c.strip() for c in next(iterator)) != feedback_import.COLUMNS:
+                    return None
+                number = 1
+                for number, row in enumerate(iterator, 2):
+                    if number > last:
+                        return None
+                    if not any(c.strip() for c in row):
+                        continue
+                    if len(row) != width:
+                        return None
+                    receipt = registered[number]
+                    if receipt["disposition"] in ("non_transaction", "non_monetary", "auxiliary"):
+                        continue
+                    acc, peer = row[1].strip(), row[6].strip()
+                    curr = _feedback_currency(row[12].strip())
+                    value, issue = table_import._money(row[3], {"factor": Decimal(1)})
+                    when = _bank32_clock(row[2])
+                    if ((curr in table_import._ISO_CURRENCIES and curr != currency)
+                            or value is not None and value != amount
+                            or when is not None and abs(when - stamp) > window):
+                        continue
+                    if curr != currency or issue or value is None or when is None:
+                        uncertain += 1
+                        continue
+                    side = _feedback_direction(row[5])
+                    if number == loc["source_row"]:
+                        anchor_verified = (acc == account and when == stamp and side == "out" and
+                                           receipt["disposition"] in ("imported","duplicate"))
+                        continue
+                    count += 1
+                    if len(shown) < limit:
+                        query = urlencode({"member_path":loc["member_path"], "source_row":number})
+                        shown.append({"source_row": number, "recorded_side": side,
+                                      "record_url": f"/api/v1/cases/{case_id}/imports/{loc['source_id']}/records?{query}",
+                                      "same_reported_clock": when == stamp,
+                                      "same_reported_own_account": acc == account if acc else None,
+                                      "reported_peer_present": bool(peer), "disposition": receipt["disposition"]})
+                if number != last:
+                    return None
+    except ServiceError as error:
+        if error.status not in (404,409):
+            raise
+        return None
+    except (ValueError, OSError, StopIteration, csv.Error):
+        return None
+    if not anchor_verified or not shown:
+        return None
+    positions = "、".join(f"R{r['source_row']}" for r in shown)
+    message = (f"本次核对同一登记成员 R2–R{last}，以锚行 R{loc['source_row']} 的原报时钟前后"
+               f"{_BANK32_CROSS_SOURCE_SECONDS} 秒查同币同额。另有 {count} 条可定位观察，列出 {positions}。")
+    if uncertain:
+        message += f"另有 {uncertain} 条的时钟、币种或金额不足以判断是否落窗。"
+    if all(r["same_reported_own_account"] is True for r in shown) and count == len(shown):
+        message += "这些观察登记在同一本账，收付标志是各行本账方向。"
+    message += "对手账卡列不能单独核定另一侧本账；尚需可回查并排除竞争的两侧原行互指或独立逐笔凭据。当前各条分列待核。"
+    return {"source_id": loc["source_id"], "source_sha256": loc["sha256"], "member_path": loc["member_path"],
+            "member_sha256": loc["member_sha256"], "first_row": 2, "last_row": last, "anchor_row": loc["source_row"],
+            "source_url": f"/api/v1/cases/{case_id}/sources/{loc['source_id']}/member-file?" + urlencode({"member_path":loc["member_path"]}),
+            "source_columns": {field: headers.index(_BANK32_ROLE_HEADINGS[field]) + 1 for field in fields},
+            "window_seconds": _BANK32_CROSS_SOURCE_SECONDS, "total": count, "more": count > len(shown),
+            "unclassified_window_membership": uncertain, "observations": shown, "message": message}
 
 def _bank32_clock(value):
     return _feedback_clock(value) if feedback_import._FRACTIONAL_TIME.fullmatch(value.strip()) else None
@@ -849,7 +1001,7 @@ def _active_bank32_journal(case_id, locator, source_cache=None):
         return journal if (journal.locator["sha256"] == locator["sha256"]
                            and journal.locator["member_path"] == locator["member_path"]) else None
     try:
-        registered = _registered_feedback_member(case_id, source_id)
+        registered = _registered_feedback_member(case_id, source_id, bank32=True)
         if registered is None:
             return None
         original, member, document = registered
@@ -867,10 +1019,27 @@ def _active_bank32_journal(case_id, locator, source_cache=None):
         return None
 
 
+def _linked_peer_card_gap(case_id, journal, locator, card, counter, side):
+    """Cite the registered originals of a reciprocal lead whose primary card cell is empty."""
+    position = locator["source_row"]
+    row = journal.rows.get(position)
+    if not row or row[0] or row[6] != card or not _bank32_posting_text(row, literal_failure_only=True):
+        return None
+    primary = _bank32_journal_records(case_id, journal, {position}, allow_missing_card=True).get(position)
+    if not primary or primary["flow_id"] != locator["flow_id"] or primary["book"]["direction"] == side:
+        return None
+    linked = _bank32_flow_positions(case_id, journal, {locator["flow_id"]}) - {position}
+    matching = {number for number in linked if (other := journal.rows.get(number)) and other[0] == counter
+                and other[1] == row[1] and other[6] == card and _bank32_posting_text(other, literal_failure_only=True)}
+    corroborating = _bank32_journal_records(case_id, journal, matching)
+    return {"source_id": locator["source_id"], "filename": locator["filename"], "member_path": locator["member_path"],
+            "source_row": position, "column": journal.columns["交易卡号"],
+            "linked_card_rows": sorted(corroborating)[:_REFERENCE_EXAMPLES]}
+
+
 def cross_source_card_candidates(case_id, anchor, origin, limit, *, source_cache=None):
     """Recall current reciprocal CSV observations without granting an event link."""
-    profile = table_import.VOUCHER_REFERENCE_PROFILE
-    if origin["parser_version"] != profile or origin["suffix"] != ".csv" or origin["header_scope"] != "1":
+    if not _bank32_csv_origin(origin) or origin["header_scope"] != "1":
         return None
     try:
         book = source_ledger.validate(origin["ledger_evidence"] or "")
@@ -917,7 +1086,7 @@ def cross_source_card_candidates(case_id, anchor, origin, limit, *, source_cache
     complete = len(possible) <= _BANK32_CONTEXT_LIMIT
     for item in possible[:_BANK32_CONTEXT_LIMIT]:
         locator = by_flow.get(item["id"])
-        if (locator is None or locator["parser_version"] != profile or locator["suffix"] != ".csv"
+        if (locator is None or not _bank32_csv_origin(locator)
                 or locator["sha256"] == origin["sha256"] or locator["source_id"] == origin["source_id"]):
             complete = False
             continue
@@ -925,7 +1094,7 @@ def cross_source_card_candidates(case_id, anchor, origin, limit, *, source_cache
     if len(by_source) > _BANK32_CROSS_SOURCE_LIMIT:
         complete = False
 
-    matches = {}
+    matches, card_gaps = {}, []
     for locators in list(by_source.values())[:_BANK32_CROSS_SOURCE_LIMIT]:
         peer = _active_bank32_journal(case_id, locators[0], source_cache)
         if peer is None:
@@ -937,6 +1106,9 @@ def cross_source_card_candidates(case_id, anchor, origin, limit, *, source_cache
             verified = rows.get(position)
             if verified is None or verified["flow_id"] != loc["flow_id"]:
                 complete = False
+                if len(card_gaps) < _REFERENCE_EXAMPLES:
+                    if gap := _linked_peer_card_gap(case_id, peer, loc, card, counter, side):
+                        card_gaps.append(gap)
                 continue
             raw = peer.rows[position]
             if (raw[0] != counter or raw[6] != card or raw[1] == own or peer.owners.get(counter) != {raw[1]}
@@ -952,7 +1124,8 @@ def cross_source_card_candidates(case_id, anchor, origin, limit, *, source_cache
     return {"candidate_ids": shown, "candidate_total": len(matches), "candidate_total_exact": complete,
             "more": not complete or len(matches) > len(shown),
             "source_card_clock_window_seconds": _BANK32_CROSS_SOURCE_SECONDS,
-            "source_card_clock_gaps": {key: matches[key] for key in shown}}
+            "source_card_clock_gaps": {key: matches[key] for key in shown},
+            **({"source_original_card_gaps": card_gaps} if card_gaps else {})}
 
 
 def _book_identifiers(journal, position):
@@ -960,33 +1133,290 @@ def _book_identifiers(journal, position):
     return {account, *(card for card, owners in journal.owners.items() if owners == {account})}
 
 
-def _cross_source_unique_row(journal, position, amount, currency, opposite_identifiers):
-    """Check competing occurrences beyond the clock window in this source."""
-    if len(journal.rows) != journal.last_row - 1:
+def _active_cross_source_origins(case_id):
+    # A live transaction registration can contain a competing posting even
+    # when none of its flows are selected or recalled by the card's window.
+    return db.q_raw("""select s.source_id, s.filename, s.sha256, s.parser_version, i.suffix,
+                   m.member_path, m.sha256 member_sha256
+        from import_source_operations o
+        join import_sources s on s.case_id=o.case_id and s.source_id=o.source_id
+        left join import_sessions i on i.case_id=s.case_id and i.import_id=s.source_id
+        left join import_members m on m.case_id=s.case_id and m.source_id=s.source_id and m.member_path='table.csv'
+        where o.case_id=? and o.active and (s.mode in ('A', 'B') or exists (
+            select 1 from flow_sources f where f.case_id=o.case_id and f.source_id=o.source_id))
+        order by s.filename, s.source_id""", [case_id])
+
+
+
+def _proven_auxiliary_registration(case_id, source_id):
+    """Exclude only complete, committed source journals of auxiliary records."""
+    members = db.q_raw("""select member_path,role,sha256,size_bytes,encoding,row_count
+        from import_members where case_id=? and source_id=?""", [case_id, source_id])
+    if not members or any(member["role"] != "auxiliary" for member in members):
         return False
-    _, account, _, _, _, direction, *_ = journal.rows[position]
-    side = _feedback_direction(direction)
-    matches = []
-    for number, row in journal.rows.items():
-        # The source labels this as a mixed account/card field. A candidate
-        # carrying the opposite original account or its other proved card
-        # still competes, even when the current two rows match card to card.
-        if (row[1] != account or row[6] not in opposite_identifiers
-                or source_transaction_status.explicitly_failed(row[15])):
-            continue
-        observed = _feedback_direction(row[5])
-        row_currency = _feedback_currency(row[12])
-        if (observed is not None and observed != side
-                or row_currency in table_import._ISO_CURRENCIES and row_currency != currency):
-            continue
-        value, _ = table_import._money(row[3], {"factor": 1})
-        if value is not None and abs(value) != amount:
-            continue
-        if observed is None or row_currency != currency or value != amount or not _bank32_posting_text(
-                row, literal_failure_only=True):
+    try:
+        original = _active_original(case_id, source_id)
+    except ServiceError as error:
+        if error.status not in (404, 409):
+            raise
+        return False
+    [receipt] = db.q_raw("""select result_json from import_sessions
+        where case_id=? and import_id=? and stage='done' and sha256=?""",
+        [case_id, source_id, original["sha256"]]) or [None]
+    if receipt is None:
+        return False
+    summary = json.loads(receipt["result_json"] or "{}").get("table_summary") or {}
+    by_path = {member["member_path"]: member for member in members}
+    saved_members = summary.get("members", ())
+    if len(saved_members) != len(members) or any(by_path.get(m["member_path"]) != m for m in saved_members):
+        return False
+    documents = summary.get("documents", ())
+    if len(documents) != len(members) or {doc["member_path"] for doc in documents} != by_path.keys():
+        return False
+
+    scopes = {}
+    for doc in documents:
+        path = doc["member_path"]
+        member = by_path[path]
+        last = doc.get("source_rows")
+        header = doc.get("header_row")
+        if (type(header) is not int or type(last) is not int or not 1 <= header <= last
+                or doc.get("header_rows") != [header] or not doc.get("role")
+                or member["row_count"] != last - 1 or doc.get("row_count") != last - 1):
             return False
-        matches.append(number)
-    return matches == [position]
+        scopes[path] = (header, last, doc["role"])
+
+    records = db.q_raw("""select r.member_path,r.source_row,r.record_key,r.disposition,r.reason_code,
+                   json_extract_string(r.details_json,'$.source_role') source_role,
+                   json_extract_string(r.details_json,'$.financial_effect') financial_effect,
+                   f.flow_id
+        from import_records r
+        left join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+        where r.case_id=? and r.source_id=?""", [case_id, source_id])
+    if (not records or len(records) != summary.get("record_total")
+            or len(records) != sum(member["row_count"] for member in members)):
+        return False
+    seen = set()
+    for row in records:
+        path, position = row["member_path"], row["source_row"]
+        if path not in scopes or (path, position) in seen:
+            return False
+        header, last, role = scopes[path]
+        if (not 1 <= position <= last or position == header
+                or row["record_key"] != table_import.record_key(path, by_path[path]["sha256"], position)
+                or row["disposition"] != "auxiliary" or row["reason_code"] != "auxiliary_table"
+                or row["source_role"] != role or row["financial_effect"] != "not_a_flow" or row["flow_id"] is not None):
+            return False
+        seen.add((path, position))
+    return True
+
+def _explicit_book_number(value):
+    return bool(_ACCOUNT_DIGITS.fullmatch(value) and value.strip("0"))
+
+
+def _cross_source_feedback_rows(case_id, journals):
+    by_source = {journal.source_id: journal for journal in journals}
+    if not by_source:
+        return set()
+    rows = db.q_raw("""select source_id, member_path, source_row, record_key
+        from import_records where case_id=? and source_id in (select unnest(?::varchar[]))
+        and disposition='non_transaction' and reason_code='feedback_only'""", [case_id, sorted(by_source)])
+    excluded = set()
+    for row in rows:
+        journal = by_source[row["source_id"]]
+        position = row["source_row"]
+        if (row["member_path"] == journal.locator["member_path"] and position in journal.rows
+                and row["record_key"] == table_import.record_key(row["member_path"], journal.locator["sha256"], position)):
+            excluded.add((journal.source_id, position))
+    return excluded
+
+
+def _registered_card_supplements(case_id, journal, groups):
+    """Return physically proved supports of the same active observation."""
+    pairs = []
+    for group in groups:
+        if len(group) != 2 or any(n not in journal.rows for n in group):
+            continue
+        blank, filled = sorted(group, key=lambda n: bool(journal.rows[n][0]))
+        if not journal.rows[blank][0] and journal.rows[filled][0]:
+            pairs.append((blank, filled))
+    if not pairs:
+        return {}
+    active = _bank32_journal_records(case_id, journal, {n for pair in pairs for n in pair},
+                                     allow_missing_card=True)
+    pairs = [(blank, filled) for blank, filled in pairs if blank in active and filled in active
+             and active[blank]["flow_id"] == active[filled]["flow_id"]]
+    if not pairs:
+        return {}
+
+    from . import import_posting_overlap
+
+    loc = journal.locator
+    member = loc["member_path"]
+    try:
+        original = _active_original(case_id, journal.source_id)
+    except ServiceError as error:
+        if error.status not in (404, 409):
+            raise
+        return {}
+    if original["sha256"] != loc["sha256"]:
+        return {}
+    physical = import_posting_overlap._original_rows(
+        original, {member: loc["sha256"]}, {member: {"header_rows": [1]}},
+        {member: {n for pair in pairs for n in pair}}, loc["parser_version"], imports._source)
+
+    proved = {}
+    for blank, filled in pairs:
+        a, b = physical.get((member, blank)), physical.get((member, filled))
+        # Same source reference in its own account and currency. Compare
+        # every physical field except the separately typed own-card cell.
+        if not (a and b and a[2] and b[2] and a[5] and a[5] == b[5]
+                and a[2][0] == b[2][0] and a[3] and a[3] == b[3] and a[6] and b[6]
+                and import_posting_overlap._usable_reference(a[3][1])):
+            continue
+        card = a[5][0]
+        empty, supplied = a[2][1], b[2][1]
+        if (empty[card].strip() or not import_posting_overlap._reported_number(supplied[card])
+                or supplied[card].strip() == journal.rows[blank][1]
+                or empty[:card] != supplied[:card] or empty[card + 1:] != supplied[card + 1:]):
+            continue
+        proved[tuple(sorted((blank, filled)))] = active[blank]["flow_id"]
+    return proved
+
+
+def _cross_source_balance(case_id, journal, position):
+    """Verify the existing balance window, including any certified own-card supplement."""
+    witness = _bank32_balance_witness(journal, position, literal_failure_only=True)
+    if witness:
+        return witness, ()
+
+    row = journal.rows[position]
+    scope = row[1], _feedback_currency(row[12])
+    if scope not in journal.ledger:
+        return None, ()
+    clock = _bank32_clock(row[2])
+    clocks, groups = journal.ledger[scope]
+    offset = bisect_left(clocks, clock)
+    # Consider only the clocks the original balance test can use.
+    supports = _registered_card_supplements(
+        case_id, journal, (groups[stamp] for stamp in clocks[max(0, offset - 2):offset + 2]))
+    if not supports:
+        return None, ()
+
+    merged, corroborating = {}, {}
+    for left, right in supports:
+        keep = position if position in (left, right) else left if journal.rows[left][0] else right
+        other = right if keep == left else left
+        merged[_bank32_clock(journal.rows[keep][2])] = [keep]
+        corroborating[keep] = other
+    verified = replace(journal, ledger={scope: (clocks, groups | merged)})
+    witness = _bank32_balance_witness(verified, position, literal_failure_only=True)
+    if witness:
+        witness = tuple(sorted({*witness, *(corroborating[n] for n in witness if n in corroborating)}))
+    return witness, (corroborating[position],) if position in corroborating else ()
+
+
+def _cross_source_rivals(journals, selected, amount, currency, feedback_rows, selected_supports=()):
+    """Keep physical postings until their own book or counterparty is independently excluded."""
+    sides = {journal.rows[position][1]: _feedback_direction(journal.rows[position][5])
+             for journal, position in selected}
+    left, right = sides
+    opposite = {left: right, right: left}
+    chosen = {(journal.source_id, position) for journal, position in selected}
+    chosen.update(selected_supports)
+
+    # A mixed counterparty identifier may mean either an account number or
+    # a card. Gather both own-column roles from all readable active fragments.
+    owners = defaultdict(lambda: defaultdict(set))
+    for journal in journals:
+        for number, row in journal.rows.items():
+            card, account = row[:2]
+            if (journal.source_id, number) in feedback_rows or not _explicit_book_number(account):
+                continue
+            for identifier in {account, card}:
+                if _explicit_book_number(identifier):
+                    witnesses = owners[identifier][account]
+                    if len(witnesses) < 2:
+                        witnesses.add((journal.locator["sha256"], number))
+
+    reported = set()
+    by_digest = {journal.locator["sha256"]: journal for journal in journals}
+    for journal, position in selected:
+        card, account = journal.rows[position][:2]
+        for owner, witnesses in owners.get(card, {}).items():
+            if owner == account:
+                continue
+            digest, number = min(witnesses)
+            rival = by_digest[digest]
+            reported.add((rival.source_id, number))
+            yield {"source_id": rival.source_id, "member_path": rival.locator["member_path"],
+                   "source_row": number, "column": rival.columns["交易卡号"], "reason": "card_owner_conflict"}
+
+    factor = {"factor": 1}
+    for journal in journals:
+        for number, row in journal.rows.items():
+            location = journal.source_id, number
+            if (location in chosen or location in reported or location in feedback_rows
+                    or source_transaction_status.explicitly_failed(row[15])):
+                continue
+            side, unit = _feedback_direction(row[5]), _feedback_currency(row[12])
+            if unit in table_import._ISO_CURRENCIES and unit != currency:
+                continue
+            own = {row[1]} if _explicit_book_number(row[1]) else set()
+            own.update(owners.get(row[0], ()))
+            possible = {book for book in (own or sides.keys()) if book in sides and side in {None, sides[book]}}
+            if not possible:
+                continue
+            recorded, _ = table_import._money(row[3], factor)
+            if recorded is not None and abs(recorded) != amount:
+                continue
+
+            counter = row[6]
+            found = owners.get(counter, {})
+            position = (journal.locator["sha256"], number)
+            if len(found) == 1:
+                other, witnesses = next(iter(found.items()))
+                if witnesses - {position} and all(other != opposite[book] for book in possible):
+                    continue
+            if any(opposite[book] in found for book in possible):
+                reason = "other_book_possible"
+            else:
+                reason = {"未给": "blank_counterparty", "全零": "placeholder_counterparty",
+                          "遮蔽": "masked_counterparty", "部分遮蔽": "masked_counterparty"}.get(
+                              table_import._endpoint_state(counter), "unproved_counterparty")
+            yield {"source_id": journal.source_id, "member_path": journal.locator["member_path"],
+                   "source_row": number, "column": journal.columns["交易对手账卡号"], "reason": reason}
+
+
+def _cross_source_competition(case_id, selected, amount, currency, source_cache, selected_supports=()):
+    from . import book_scope
+
+    if book_scope.active is not None:
+        return {"count": 0, "rows": [], "coverage_complete": False, "gaps": []}
+    names, journals, gaps = {}, [], []
+    for origin in _active_cross_source_origins(case_id):
+        location = {key: origin[key] for key in ("source_id", "filename", "member_path")}
+        names[origin["source_id"]] = origin["filename"]
+        journal = (_active_bank32_journal(case_id, origin, source_cache)
+                   if _bank32_csv_origin(origin) else None)
+        if journal is None:
+            if not _proven_auxiliary_registration(case_id, origin["source_id"]):
+                gaps.append(location)
+        elif len(journal.rows) != journal.last_row - 1:
+            gaps.append(location)
+        else:
+            journals.append(journal)
+    selected_sources = {journal.source_id for journal, _ in selected}
+    complete = not gaps and selected_sources <= {journal.source_id for journal in journals}
+    count, examples = 0, []
+    feedback_rows = _cross_source_feedback_rows(case_id, journals)
+    for posting in _cross_source_rivals(journals, selected, amount, currency, feedback_rows, selected_supports):
+        count += 1
+        if len(examples) < _REFERENCE_EXAMPLES:
+            examples.append({**posting, "filename": names[posting["source_id"]]})
+    if count or not complete:
+        return {"count": count, "rows": examples, "coverage_complete": complete, "gaps": gaps[:_REFERENCE_EXAMPLES]}
+    return None
 
 
 def _active_mixed_counterparty_rival(case_id, anchors, journals, positions, amount, currency):
@@ -1011,7 +1441,7 @@ def _active_mixed_counterparty_rival(case_id, anchors, journals, positions, amou
     return False
 
 
-def cross_source_card_pair(case_id, anchor, origin, candidates, *, source_cache):
+def cross_source_card_pair(case_id, anchor, origin, candidates, *, source_cache, competition=None):
     """Bound one reciprocal pair for the ordinary canvas, leaving settlement open."""
     if not candidates or not candidates["candidate_total_exact"] or candidates["candidate_total"] != 1:
         return None
@@ -1031,24 +1461,52 @@ def cross_source_card_pair(case_id, anchor, origin, candidates, *, source_cache)
     journals = [_active_bank32_journal(case_id, original, source_cache) for original in originals]
     if any(journal is None for journal in journals):
         return None
-    witnesses = []
-    for index, (journal, position) in enumerate(zip(journals, positions, strict=True)):
-        other = 1 - index
-        if (not _cross_source_unique_row(journal, position, amount, currency,
-                                         _book_identifiers(journals[other], positions[other]))
-                or not (balance := _bank32_balance_witness(journal, position, literal_failure_only=True))):
-            return None
-        witnesses.append(balance)
+    selected = list(zip(journals, positions, strict=True))
+    from . import book_scope
+
+    witnesses, support_origins = [], []
+    if book_scope.active is None:
+        for (journal, position), original in zip(selected, originals, strict=True):
+            balance, corroborating = _cross_source_balance(case_id, journal, position)
+            witnesses.append(balance)
+            for number in corroborating:
+                support_origins.append({"source_id": journal.source_id, "filename": original["filename"],
+                    "member_path": journal.locator["member_path"], "source_row": number,
+                    "column": journal.columns["交易卡号"], "same_observation_as": position})
+    support_positions = {(item["source_id"], item["source_row"]) for item in support_origins}
+    if rivals := _cross_source_competition(case_id, selected, amount, currency, source_cache, support_positions):
+        if competition is not None:
+            competition.update(rivals)
+        return None
+    if not all(witnesses):
+        if support_origins and competition is not None:
+            blockers = []
+            for (journal, position), witness, original in zip(selected, witnesses, originals, strict=True):
+                if witness:
+                    continue
+                row = journal.rows[position]
+                stamp = _bank32_clock(row[2])
+                _, groups = journal.ledger.get((row[1], _feedback_currency(row[12])), ((), {}))
+                blockers.extend({"source_id": journal.source_id, "filename": original["filename"],
+                    "member_path": journal.locator["member_path"], "source_row": number,
+                    "column": journal.columns["交易时间"], "reason": "same_book_clock_ambiguous"}
+                    for number in groups.get(stamp, ()) if number != position
+                    and (journal.source_id, number) not in support_positions)
+            if blockers:
+                competition.update(count=len(blockers), rows=blockers[:_REFERENCE_EXAMPLES],
+                                   coverage_complete=True, gaps=[])
+        return None
     if _active_mixed_counterparty_rival(case_id, [anchor, peer], journals, positions, amount, currency):
         return None
     return {"flow_ids": (int(anchor["id"]), int(peer_id)), "source_rows": positions,
             "source_id": origin["source_id"], "member_path": origin["member_path"],
             "witness_rows": witnesses, "amount": amount, "currency": currency,
             "origins": [{key: original[key] for key in ("source_id", "member_path", "sha256", "source_row")}
-                        for original in originals]}
+                        for original in originals],
+            **({"support_origins": support_origins} if support_origins else {})}
 
 
-def _canvas_cross_source_pairs(case_id, selected, source_cache):
+def _canvas_cross_source_pairs(case_id, selected, source_cache, competition=None):
     # Only the current selection can contribute a display deduction. Recall
     # still uses the full active scope in both directions before accepting it.
     anchors = db.q_raw("""with selected as materialized (
@@ -1069,7 +1527,8 @@ def _canvas_cross_source_pairs(case_id, selected, source_cache):
             continue
         candidates = cross_source_card_candidates(case_id, anchor, origin, 2, source_cache=source_cache)
         if candidates and all(int(key) in selected for key in candidates["candidate_ids"]):
-            if pair := cross_source_card_pair(case_id, anchor, origin, candidates, source_cache=source_cache):
+            if pair := cross_source_card_pair(case_id, anchor, origin, candidates, source_cache=source_cache,
+                                              competition=competition):
                 yield pair
 
 
@@ -1276,6 +1735,10 @@ def _canvas_feedback_pairs(case_id, source_id, registered):
             local = tuple(_balance_witness(raw, neighbors, position) for position in pair)
             if all(local):
                 witnesses[pair] = local
+    if locator.get("owner_book_scope"):
+        from . import book_scope
+        witnesses = {pair:local for pair,local in witnesses.items()
+                     if not {raw[n][0].strip() for n in pair} & book_scope.active.unsuitable_cards}
     if not witnesses:
         return []
     positions = sorted({position for pair in witnesses for position in pair})
@@ -1296,7 +1759,8 @@ def _canvas_feedback_pairs(case_id, source_id, registered):
             continue
         selected = [journal[position][0] for position in pair]
         flow_ids = tuple(item["flow_id"] for item in selected)
-        if len(set(flow_ids)) != 2 or not _financial_records_fit(locator, len(raw), selected):
+        last = document["source_rows"] if locator.get("owner_book_scope") else len(raw)
+        if len(set(flow_ids)) != 2 or not _financial_records_fit(locator, last, selected):
             continue
         books = _feedback_matching_books(material, selected)
         if not books:
@@ -1314,6 +1778,35 @@ def _canvas_feedback_pairs(case_id, source_id, registered):
 
 
 def _canvas_source_pairs(case_id, lookup, sources, *, include_competition):
+    from . import book_scope
+    if books := book_scope.active:
+        # Resolve only this owner scope's native source, using its active revision and physical journal.
+        books.bind_live(case_id, books.canvas_id)
+        hits = db.q_raw("""select distinct fs.source_id, m.member_path, m.encoding, m.role, m.sha256, m.size_bytes,
+                p.parser_version from flow_sources fs join import_sources p on p.case_id=fs.case_id and p.source_id=fs.source_id
+                join import_members m on m.case_id=p.case_id and m.source_id=p.source_id
+                where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and p.sha256=?
+                and p.origin='upload' and p.parser_version=? and m.member_path=? and m.sha256=?""",
+            [case_id, sorted(lookup), books.binding["archive_sha256"],table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE,
+             books.part,books.binding["member_sha256"]])
+        if len(hits) != 1:
+            return
+        loc = {**hits[0], "suffix":".zip","owner_book_scope":True}
+        sid = loc["source_id"]
+        if sid not in sources:
+            original = _active_original(case_id,sid)
+            doc, evidence = trace_review._original_layout(case_id,loc)
+            headings = doc.get("columns",[])
+            if (loc["role"] != "table" or not 0 < loc["size_bytes"] <= _REFERENCE_SCAN_BYTES
+                    or doc.get("header_rows") != [1] or doc.get("mode") != "B"
+                    or not 1 < books.last == doc.get("source_rows") <= _REFERENCE_SCAN_ROWS
+                    or tuple(headings) != feedback_import.COLUMNS
+                    or not _bank32_registered_roles(headings,evidence,books.part,
+                            required=("self_account","counter_account","trade_time","amount","currency","direction","balance"))):
+                return
+            sources[sid] = _canvas_feedback_pairs(case_id,sid,(original,loc,doc))
+        yield from (p for p in sources[sid] if lookup.intersection(p["flow_ids"]))
+        return
     hits = db.q_raw("""select distinct s.source_id from flow_sources s
         join import_sources p on p.case_id=s.case_id and p.source_id=s.source_id
         where s.case_id=? and s.flow_id in (select unnest(?::bigint[]))
@@ -1348,16 +1841,25 @@ def _canvas_source_pairs(case_id, lookup, sources, *, include_competition):
                 yield pair
 
 
-def canvas_ledger_pairs(case_id, flow_ids, *, include_competition=False, cross_source_display=False, source_cache=None):
+def canvas_ledger_pairs(case_id, flow_ids, *, include_competition=False, cross_source_display=False,
+                        cross_source_only=False, source_cache=None, competition=None):
     """Find source-proven pairs touching this selection without editing any flow."""
     selected = set(flow_ids)
-    if not selected:
+    if not selected or cross_source_only and len(selected) < 2:
         return []
     sources = {} if source_cache is None else source_cache
     with db.read_lock():
-        found = list(_canvas_source_pairs(case_id, selected, sources, include_competition=include_competition))
-        if cross_source_display and len(selected) > 1:
-            found.extend(_canvas_cross_source_pairs(case_id, selected, sources))
+        if cross_source_only:
+            found = list(_canvas_cross_source_pairs(case_id, selected, sources, competition))
+            if not found:
+                return []
+            # A locally proved peer can still compete with an eligible cross-source pair.
+            anchors = {flow_id for pair in found for flow_id in pair["flow_ids"]}
+            found.extend(_canvas_source_pairs(case_id, anchors, sources, include_competition=False))
+        else:
+            found = list(_canvas_source_pairs(case_id, selected, sources, include_competition=include_competition))
+            if cross_source_display and len(selected) > 1:
+                found.extend(_canvas_cross_source_pairs(case_id, selected, sources))
         if not found:
             return []
         # A single selected side cannot hide an ambiguity attached to its
@@ -1382,6 +1884,7 @@ def canvas_ledger_pairs(case_id, flow_ids, *, include_competition=False, cross_s
         partners[left].add(right)
         partners[right].add(left)
     return [pair for key, pair in pairs.items() if selected.intersection(key)
+            and (not cross_source_only or "origins" in pair)
             and all(flow not in conflicting and len(partners[flow]) == 1 for flow in key)]
 
 

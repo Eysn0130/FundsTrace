@@ -195,6 +195,11 @@ def stats(case_id: int = 1):
 
 @app.get("/api/cases")
 def list_cases():
+    from .services import book_scope
+
+    if books := book_scope.active:
+        return db.q("select id, name, created_at, ?::bigint as scoped_canvas_id from cases where id=?",
+                    [books.canvas_id, books.case_id])
     return db.q("select id, name, created_at from cases order by id")
 
 
@@ -595,7 +600,10 @@ def _directional_money(rows):
 @app.get("/api/graph")
 def graph(case_id: int, canvas_id: int = 0):
     from . import analysis_snapshot
+    from .services import book_scope
     with analysis_snapshot.case_read_snapshot(case_id):
+        if books := book_scope.active:
+            books.bind_live(case_id,canvas_id)
         return _graph(case_id, canvas_id)
 
 
@@ -762,11 +770,15 @@ def _graph(case_id: int, canvas_id: int, view=None):
             "resolution_revision": (current_resolution or {}).get("revision"), "resolution": current_resolution,
             "statistics_policy": funds_projection.SELECTION_POLICY, "transaction_count": sources[(3, None, None)]["cnt"], "nodes": nodes, "edges": edges,
             "tracked_ids": tracked, "main_accounts": mains, "focus_nodes": focus}
-    if getattr(app.state, "desktop_model_trial", None) is not None:
+    from .services import book_scope
+    product = getattr(app.state, "desktop_model_trial", None) is not None
+    if product or (book_scope.active is None and result["funds"]["observation_count"] > 1):
         observations = {int(flow_id) for edge in edges for flow_id in edge["ids"]}
-        journals = {} if len(edges) == 1 and len(observations) == 2 and not result["funds"]["confirmed_event_count"] else None
+        journals = ({} if product and len(edges) == 1 and len(observations) == 2
+                    and not result["funds"]["confirmed_event_count"] else None)
         if ledger := funds_projection.canvas_ledger_summary(
-                case_id, observations, sources[(3, None, None)], result["funds"]["observation_count"], source_cache=journals):
+                case_id, observations, sources[(3, None, None)], result["funds"]["observation_count"],
+                source_cache=journals, cross_source_only=not product):
             result["ledger_summary"] = ledger
         elif journals:
             from .services import trial_pair_comparison
@@ -812,6 +824,11 @@ class CanvasFromFlowsIn(BaseModel):
 @app.get("/api/canvases")
 def canvases_list(case_id: int = 1):
     """画布列表（不含快照体，避免大响应）"""
+    from .services import book_scope
+
+    if books := book_scope.active:
+        return db.q("select id, name, updated_at from canvases where case_id=? and id=?",
+                    [case_id, books.canvas_id])
     return db.q("select id, name, updated_at from canvases where case_id = ? order by updated_at desc",
                 [case_id])
 
@@ -953,6 +970,11 @@ def focus_node_set(body: FocusIn):
 def track(body: TrackIn):
     with _case_transaction(body.case_id):
         _require_canvas(body.case_id, body.canvas_id)
+        from .services import book_scope
+        if books := book_scope.active:
+            if len(body.flow_ids) != 1:
+                raise HTTPException(403,"仅限所选原行")
+            books.bind_live(body.case_id, body.canvas_id, body.flow_ids[0])
         ids = _require_flows(body.case_id, body.flow_ids, effective=True)
         _require_graphable(body.case_id, ids)
         if ids:
@@ -982,6 +1004,11 @@ def untrack(body: TrackIn):
 def restore_track_state(body: TrackStateIn):
     """按预期集合原子恢复当前画布追踪；过期历史不得覆盖新的追踪操作。"""
     with _case_transaction(body.case_id):
+        from .services import book_scope
+        if books := book_scope.active:
+            books.bind_live(body.case_id,body.canvas_id)
+            if not body.review_token:
+                raise HTTPException(403,"需要当前核对卡令牌")
         _require_canvas(body.case_id, body.canvas_id)
         current = {row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=?",
@@ -1127,11 +1154,23 @@ def track_bulk(body: BulkTrackIn):
 def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", case_id: int = 1,
             review: bool = False, canvas_id: int = 0):
     with db._lock:
+        from .services import book_scope
+        if books := book_scope.active:
+            books.bind_live(case_id, canvas_id, flow_id)
         if review:
             _require_canvas(case_id, canvas_id)
         value = _context(flow_id, x, side, case_id, for_review=review)
-        return trace_review.read(case_id, canvas_id, flow_id, x, value, _context,
-                                 product=getattr(app.state, "desktop_model_trial", None) is not None) if review else value
+        if not review:
+            return value
+        card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context,
+                                 product=getattr(app.state, "desktop_model_trial", None) is not None)
+    scope = getattr(app.state, "desktop_official_trace_scope", None)
+    if scope is not None and (trial := scope.run(case_id, canvas_id, flow_id, card)) is not None:
+        card["review"]["local_next_outflow_trial"] = trial
+    pair_scope = getattr(app.state, "desktop_official_pair_scope", None)
+    if pair_scope is not None and (trial := pair_scope.run(case_id, canvas_id, flow_id, card)) is not None:
+        card["review"]["local_pair_selection_trial"] = trial
+    return card
 
 
 class EdgeReviewIn(BaseModel):

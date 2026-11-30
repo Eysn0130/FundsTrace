@@ -1,0 +1,443 @@
+"""Separate a comparable registered posting from evidence of its original row."""
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from decimal import Decimal
+import json
+import re
+from pathlib import PurePosixPath
+from zipfile import BadZipFile
+
+from app import bank_posting_pairs, db, import_originals, importer, table_import as table
+from .cases import ServiceError
+
+
+HOLD = "_description_overlap_holds"
+BASIS = "同案可比原行的来源范围仍待核"
+_TABLE_SUFFIXES = {".csv", ".tsv", ".txt", ".xls", ".xlsx"}
+_ZIP = ".zip"
+SUFFIXES = _TABLE_SUFFIXES | {_ZIP}
+_TEXT = {"summary", "channel"}
+
+
+def _key(row):
+    utc = row.get("trade_time_utc")
+    return (utc is not None, importer._tkey(utc or row["trade_time"]), Decimal(row["amount"]),
+            row["currency"], row.get("payer_account") or "", row.get("payee_account") or "")
+
+
+def _decode_table(raw, suffix, profile):
+    if suffix in {".csv", ".tsv", ".txt"}:
+        if profile in table.CSV_DIRECT_ORIGINAL_PROFILES:
+            sheet = table._physical_csv_sheet(raw, declared_codes=True)
+            return [sheet] if sheet else []
+        return table._csv(raw, suffix, profile)
+    return table._excel(raw, suffix, mark_errors=True)
+
+
+def _registered_sheets(stream, suffix, profile, wanted):
+    if suffix != _ZIP:
+        for sheet in _decode_table(stream.read(), suffix, profile):
+            yield sheet["path"], sheet
+        return
+
+    # Only the already registered leaves of competing rows are touched.
+    # An inner worksheet has its own member path and logical digest.
+    leaves = {table.archive_workbook_path(path) or path for path in wanted}
+    for leaf in sorted(leaves):
+        kind = PurePosixPath(leaf).suffix.lower()
+        if kind not in _TABLE_SUFFIXES:
+            continue
+        try:
+            stream.seek(0)
+            with import_originals._member(stream, leaf) as payload:
+                sheets = _decode_table(payload.read(), kind, profile)
+        except (table.TableImportError, ValueError, OSError, BadZipFile):
+            continue
+        for sheet in sheets:
+            path = leaf if sheet["path"] == "table.csv" else f"{leaf}/{sheet['path']}"
+            if path in wanted:
+                yield path, sheet
+
+
+def _own_card_columns(columns, headings):
+    """A separately reported own card cannot be the selected own account."""
+    indices = []
+    for role in ("self_card","self_account","direction","currency"):
+        items = columns.get(role, ())
+        if len(items)!=1:
+            return None
+        i = items[0]["index"]
+        if any(k!=role and any(item["index"]==i for item in vals) for k,vals in columns.items()):
+            return None
+        indices.append(i)
+    card, account, _, _ = indices
+    account_name = table._norm(headings[account])
+    if not (table.identity_field(account_name)=="self_account"
+            or account_name in {"交易账号","交易帐号","客户账号","客户帐号"}):
+        return None
+    if table._norm(headings[card]) not in table._ALIASES["self_card"]:
+        return None
+    return tuple(indices)
+
+
+def _reported_number(value):
+    return isinstance(value,str) and value.strip().isascii() and value.strip().isdigit() and bool(value.strip().strip("0"))
+
+
+def _usable_reference(value):
+    token = bank_posting_pairs._identifier(value)
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./_-]{0,127}", token)
+                and any(ch in "123456789" for ch in token))
+
+
+def _book_scope(values, columns):
+    account = values[columns[1]]
+    raw_coin = table._text(values[columns[3]])
+    currency = table._CURRENCY.get(raw_coin, raw_coin.upper())
+    if _reported_number(account) and currency in table._ISO_CURRENCIES:
+        return account.strip(), currency
+    return None
+
+
+def _original_rows(session, members, docs, wanted, profile, snapshot):
+    """Only decode originals of rows that already have posting competitors."""
+    suffix = session["suffix"]
+    if suffix not in SUFFIXES:
+        return {}
+    found = {}
+    try:
+        with snapshot({**session, "source_state": session.get("source_state", "retained")}, snapshot=True) as stream:
+            for path, sheet in _registered_sheets(stream, suffix, profile, wanted):
+                rows = sheet["rows"]
+                document = docs.get(path)
+                if not document or members.get(path) != sheet["sha256"]:
+                    continue
+                headers = document.get("header_rows", ())
+                layouts = {}
+                for number in wanted.get(path, ()):
+                    index = bisect_right(headers, number) - 1
+                    if index < 0 or not headers[index] < number <= len(rows):
+                        continue
+                    first = headers[index]
+                    head, values = rows[first - 1], rows[number - 1]
+                    if len(values) != len(head):
+                        continue
+                    if first not in layouts:
+                        try:
+                            columns = table._region(head, None, None, strict=True, profile=profile)[0]
+                        except table.TableImportError:
+                            continue
+                        widths = [sum(item.get("source_text_role") != "remark" for item in columns.get(field, ()))
+                                  for field in _TEXT]
+                        alternatives = max(widths) > 1
+                        # Use only a uniquely named transaction reference for the
+                        # independent-row control, never a memo or a voucher alias.
+                        references = [item["index"] for item in columns.get("trade_no", ())
+                                      if table._norm(item["source_name"]) in {"交易流水号", "银行交易流水号", "交易单号", "订单号"}]
+                        headings = tuple(table._text(cell) for cell in head)
+                        ref = references[0] if len(references)==1 else None
+                        card = (_own_card_columns(columns,headings) if sheet.get("encoding") in
+                                {"utf-8-sig","gb18030","utf-16"} else None)
+                        counts = Counter()
+                        if card and ref is not None:
+                            stop = headers[index+1]-1 if index+1<len(headers) else len(rows)
+                            for pos in range(first,stop):
+                                source_row = rows[pos]
+                                if len(source_row)!=len(head):
+                                    counts.clear()
+                                    break
+                                value = source_row[ref]
+                                if _usable_reference(value):
+                                    counts[value.strip(),_book_scope(source_row,card)]+=1
+                        layouts[first] = headings, alternatives, ref, any(widths), card, counts
+                    headings, alternatives, ref, has_text, card, counts = layouts[first]
+                    literals = tuple(table._literal_tier_cell(v) for v in values)
+                    invalid = any(isinstance(v, table._XlsxError) or isinstance(v, table._WorkbookValue)
+                                  and (v.formula or v.invalid_type) for v in values)
+                    reference = (headings[ref], literals[ref]) if ref is not None and isinstance(literals[ref], str) and literals[ref] else None
+                    found[path, number] = first, alternatives, None if invalid else (headings, literals), reference, has_text, card, bool(reference and card and _book_scope(literals,card)
+                        and counts[reference[1].strip(),_book_scope(literals,card)]==2
+                        and not counts[reference[1].strip(),None]), ref
+    except (ServiceError, table.TableImportError, ValueError, OSError, BadZipFile):
+        return {}
+    return found
+
+
+def _distinct(row, original, prior, other):
+    if original is None or other is None:
+        return False
+    left, right = original[3], other[3]
+    return bool(left and right and left[0] == right[0] and left[1] != right[1]
+                and left[1] == row.get("trade_no") and right[1] == prior.get("trade_no"))
+
+
+def _alternate(left, right):
+    return bool(left and left[1] or right and right[1])
+
+
+def _card_sets(present, roles, plan):
+    """Rows comparable even before the optional card was supplied.
+
+    Only complete native records of the same member/region are considered.
+    Missing and reported card values remain separate journal evidence.
+    """
+    groups=defaultdict(list)
+    for item,member,n,original in present:
+        if not original or not original[2] or not original[5]:
+            continue
+        active = roles.get((member,original[0]),{})
+        if any(active.get(k)!= {index} for k,index in zip(
+                ("self_card","self_account","direction","currency"),original[5])):
+            continue
+        pos = item["_source_row"]
+        if pos in plan.get("_trial_occurrence_links",{}) or table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][pos-1]["details"]:
+            continue
+        headings, literals=original[2]
+        c,account,direction,_=original[5]
+        own=literals[account]
+        if _book_scope(literals,original[5])!=(item.get("self_account"),item.get("currency")):
+            continue
+        side=table._enum(literals[direction])
+        leg="payer_account" if side in table._OUT else "payee_account" if side in table._IN else None
+        if leg is None or item.get(leg)!=own.strip():
+            continue
+        value=literals[c]
+        if not isinstance(value,str):
+            continue
+        key=(member,original[0],headings,c,original[5],literals[:c],literals[c+1:],
+             importer._row_key(item),item.get("self_account"),item.get("self_name"),item.get("_occurrence_scope") or "")
+        groups[key].append((item,n,value.strip(),original))
+    membership={}
+    established={}
+    deferred=set()
+    for group_key,rows in groups.items():
+        blank=[entry for entry in rows if not entry[2]]
+        filled=[entry for entry in rows if entry[2]]
+        if not blank:
+            # Two different reported instruments do not establish either
+            # co-support or independent money. Keep both original claims.
+            if len({entry[2] for entry in filled})>1:
+                for item,n,_,original in filled:
+                    pos=item["_source_row"]
+                    deferred.add(pos)
+                    plan.setdefault("_card_conflict_notes",{})[pos]=(
+                        f"R{n}C{original[5][0]+1}的独立卡栏与同表可比原行有不同原报；"
+                        "没有空卡基础行或独立交易依据，保留原格，本行资金待核。")
+            continue
+        if not filled:
+            continue
+        anchor=blank[0][0]["_source_row"]
+        for item,_,_,_ in rows:
+            membership[item["_source_row"]]=anchor
+        original=blank[0][3]
+        ref=original[3]
+        if (len(rows)==2 and _reported_number(filled[0][2])
+                and filled[0][2]!=blank[0][0].get("self_account")
+                and original[6] and ref and _usable_reference(ref[1])
+                and original[7] in roles[group_key[0],original[0]].get("trade_no",())
+                and ref[1].strip()==blank[0][0].get("trade_no")):
+            established[anchor]=rows
+        else:
+            # The blank row already supports its own account and movement.
+            # The other observation still lacks exclusive linkage.
+            deferred.update(item["_source_row"] for item,_,_,_ in rows if item["_source_row"]!=anchor)
+    return membership, established, deferred
+
+
+def held_rows(case, plan, rows, session, snapshot):
+    plan.pop("_card_posting_keys",None)
+    plan.pop("_card_existing_postings",None)
+    plan.pop("_card_review_notes",None)
+    plan.pop("_card_conflict_notes",None)
+    if not rows or not session or session["surface"] != "v1" or session["suffix"] not in SUFFIXES:
+        return set()
+    archived = session["suffix"] == _ZIP
+    bank_workbook = plan["profile"] in table.BANK_FEEDBACK39_WORKBOOK_PROFILES
+    compare_originals = bank_workbook or plan["profile"] in table.CSV_DIRECT_ORIGINAL_PROFILES
+    incoming = defaultdict(list)
+    for row in rows:
+        # The guard only acts on a comparable monetary observation in this
+        # case, with its own clock basis and at least one known endpoint.
+        if row.get("currency") and (row.get("payer_account") or row.get("payee_account")):
+            incoming[_key(row)].append(row)
+    if not incoming:
+        return set()
+    args = [list(x) for x in zip(*incoming)]
+    fields = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
+    select = ",".join("v." + name for name in fields)
+    # Preserve the active source link: neither an unlinked legacy display
+    # row nor another case can nominate a posting.
+    cursor = db.con().execute(f"""
+        select v.id,{select},s.source_id,s.parser_version,r.member_path,m.sha256,r.source_row,
+               json_exists(r.details_json,'$.source_text_bindings')
+        from flows v semi join (
+          select unnest(?::boolean[]) is_utc,unnest(?::timestamp[]) tm,
+            unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,
+            unnest(?::varchar[]) payer,unnest(?::varchar[]) payee
+        ) w on (v.trade_time_utc is not null)=w.is_utc and coalesce(v.trade_time_utc,v.trade_time)=w.tm
+          and v.amount=w.amt and v.currency=w.cur
+          and coalesce(v.payer_account,'')=w.payer and coalesce(v.payee_account,'')=w.payee
+        join flow_sources f on f.case_id=v.case_id and f.flow_id=v.id
+        join import_source_operations op on op.case_id=f.case_id and op.source_id=f.source_id and op.active
+        join import_sources s on s.case_id=f.case_id and s.source_id=f.source_id
+        join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path and m.role='table'
+        where v.case_id=? and r.disposition in ('imported','duplicate')
+        """, [*args, case])
+    history = defaultdict(list)
+    previous = {}
+    while batch := cursor.fetchmany(1024):
+        for fid, *values in batch:
+            prior = dict(zip(fields, values[:len(fields)]))
+            src, version, member, sha, number, alternate = values[len(fields):]
+            if (key := _key(prior)) not in incoming:
+                continue
+            members, positions, profile = previous.setdefault(src, ({}, defaultdict(set), version))
+            members[member] = sha
+            positions[member].add(number)
+            history[key].append((fid, prior, src, member, sha, number, alternate))
+    read_only=defaultdict(list)
+    for item in plan.get("_unselected_card_witnesses",()):
+        key=_key(item)
+        if key in incoming:
+            read_only[key].append(item)
+    collisions = {key for key, group in incoming.items() if len(group) > 1 or key in history or key in read_only}
+    if not collisions:
+        return set()
+    members = {m["member_path"]:m["sha256"] for m in plan["members"]}
+    docs = {d["member_path"]:d for d in plan["documents"]}
+    wanted = defaultdict(set)
+    for key in collisions:
+        for item in (*incoming[key],*read_only[key]):
+            record = plan["records"][item["_source_row"] - 1]
+            wanted[record["member_path"]].add(record["source_row"])
+    actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot)
+    old = {}
+    for src, (prior_members, positions, profile) in previous.items():
+        saved = db.q_raw("""select * from import_sessions
+            where case_id=? and import_id=? and stage='done' and source_state='retained'""", [case,src])
+        if not saved:
+            continue
+        receipt = json.loads(saved[0]["result_json"] or "{}")
+        documents = {d["member_path"]:d for d in (receipt.get("table_summary") or {}).get("documents", ())}
+        old[src] = _original_rows(saved[0], prior_members, documents, positions, profile, snapshot)
+    roles=defaultdict(lambda: defaultdict(set))
+    for column in plan.get("mapping_evidence",()):
+        roles[column["member_path"],column["header_row"]][column["field"]].add(column["column_index"]-1)
+    held = set()
+    for key in collisions:
+        group = incoming[key]
+        present = []
+        for item in group:
+            record = plan["records"][item["_source_row"] - 1]
+            member, number = record["member_path"], record["source_row"]
+            present.append((item, member, number, actual.get((member,number))))
+        authorized = {item["_source_row"] for item in group}
+        comparison = list(present)
+        for item in read_only[key]:
+            record=plan["records"][item["_source_row"]-1]
+            member,number=record["member_path"],record["source_row"]
+            comparison.append((item,member,number,actual.get((member,number))))
+        membership, established, deferred = _card_sets(comparison, roles, plan)
+        held.update(deferred & authorized)
+        source_notes = {}
+        for item,member,n,original in present:
+            pos=item["_source_row"]
+            if pos not in membership:
+                continue
+            anchor=membership[pos]
+            cn,an,_,_=original[5]
+            source_notes.setdefault(anchor,[]).append((pos,n,cn+1,an+1))
+        for anchor, entries in source_notes.items():
+            _,_,card_column,account_column=entries[0]
+            cites="、".join(f"R{n}C{card_column}" for _,n,_,_ in entries[:8])
+            if anchor in established:
+                msg=(f"本方账号原栏C{account_column}及账面事实相同，交易原号在本表区的同账同币范围唯一对应这两行。"
+                     f"独立卡栏{cites}一处未给、一处已报，账面只计一次；两行分别保留各自原格。")
+            else:
+                msg=(f"本方账号原栏C{account_column}可核。独立卡栏{cites}有不同留存，"
+                     "原号或卡栏竞争未能排他核同；空卡原行可独立计量，其余仅留来源待核。")
+            for pos,_,_,_ in entries:
+                if len(entries)==1 and read_only[key]:
+                    msg=("本次只办理所选原行。本方账号与独立卡栏分别保留；成员内另有可比来源。"
+                         + ("已核同一原报流水号及其适用范围。" if anchor in established else
+                            "原号或多卡竞争仍不具排他依据；未将补报卡号当作新增资金依据。"))
+                plan.setdefault("_card_review_notes",{})[pos]=(msg,anchor,
+                    tuple(i for i,_,_,_ in entries) if anchor in established else ())
+        registered={}
+        for anchor, entries in established.items():
+            path=next(member for item,member,_,_ in comparison if item["_source_row"]==anchor)
+            positions={entry[1] for entry in entries}
+            representative=entries[0][0]
+            fids={fid for fid,prior,src,m,digest,pos,_ in history.get(key,())
+                  if (m,digest)==(path,members[path]) and pos in positions
+                  and old.get(src,{}).get((m,pos)) and old[src][m,pos][2] is not None
+                  and importer._row_key(representative)==importer._row_key(prior)
+                  and all((representative.get(k) or "")==(prior.get(k) or "") for k in ("self_account","self_name"))}
+            if len(fids)>1:
+                held.update(item["_source_row"] for item,_,_,_ in entries if item["_source_row"] in authorized)
+            elif fids:
+                registered[anchor]=(path,members[path],positions,fids.pop())
+        for item, member, number, original in present:
+            pos=item["_source_row"]
+            if pos in held:
+                continue
+            anchor=membership.get(pos)
+            identity = importer._row_key(item)
+            for peer, peer_member, _, other in present:
+                unreadable_member = archived and (original is None or other is None)
+                if (peer is item or anchor is not None and membership.get(peer["_source_row"])==anchor
+                        or (not compare_originals and not unreadable_member and not _alternate(original, other))
+                        or _distinct(item, original, peer, other)):
+                    continue
+                # Two complete rows in one actual table may have separate
+                # description values. Reusing the normalized summary may not
+                # fold them if that presentation made their keys identical.
+                if (original and other and member == peer_member and original[0] == other[0]
+                        and original[2] is not None and other[2] is not None
+                        # An explicitly different source book is a distinct
+                        # ledger observation, even when one transfer is possible.
+                        and (not bank_workbook or original[2] == other[2]
+                             or item["self_account"] != peer["self_account"])
+                        # ZIP keeps different physical records by key. It
+                        # cannot consume the standalone same-row fold.
+                        and (not archived or original[2] != other[2])
+                        and (original[2] == other[2]) == (identity == importer._row_key(peer))):
+                    continue
+                held.add(item["_source_row"])
+                break
+            if item["_source_row"] in held:
+                continue
+            for fid, prior, src, old_member, sha, old_number, alternate in history.get(key, ()):
+                # Only exact already-linked physical positions can establish a
+                # prior flow for the proved pair. Compare all other competitors.
+                known=registered.get(anchor)
+                if known and (old_member,sha)==known[:2] and old_number in known[2] and fid==known[3]:
+                    continue
+                other = old.get(src,{}).get((old_member,old_number))
+                unavailable = (archived and original is None) or (other is None and original and original[4])
+                prior_needs_original = previous[src][2] in table.CSV_DIRECT_ORIGINAL_PROFILES | table.BANK_FEEDBACK39_WORKBOOK_PROFILES
+                if (not compare_originals and not prior_needs_original and not alternate and not unavailable
+                        and not _alternate(original, other)):
+                    continue
+                if _distinct(item,original,prior,other):
+                    continue
+                if identity == importer._row_key(prior) and (
+                        (member, members.get(member), number) == (old_member,sha,old_number)
+                        or not archived and original and other and member == old_member and original[0] == other[0]
+                           and original[2] is not None and original[2] == other[2]):
+                    continue
+                held.add(item["_source_row"])
+                break
+        for anchor,entries in established.items():
+            eligible=[item for item,_,_,_ in entries if item["_source_row"] in authorized and item["_source_row"] not in held]
+            if not eligible:
+                continue
+            leader=min(eligible,key=lambda item:item["_source_row"])
+            for item in eligible:
+                if anchor in registered:
+                    plan.setdefault("_card_existing_postings",{})[item["_source_row"]]=registered[anchor][3]
+                if archived and len(eligible)>1:
+                    plan.setdefault("_card_posting_keys",{})[item["_source_row"]]=(
+                        leader["_record_key"],leader.get("_occurrence_key"),leader.get("_occurrence_scope"),leader["_source_row"])
+    return held

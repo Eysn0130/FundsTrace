@@ -820,16 +820,36 @@ def _table_journals(check, paths):
         return
     if not set(JOURNAL_PKG_COLS).issubset(paths):
         _invalid("自动表格来源缺少成员与记录日志")
-    from . import table_import, table_archive, table_cancellations, table_contracts, source_ledger, bank_posting_pairs, source_transaction_status
+    from . import table_import, table_archive, table_cancellations, table_contracts, source_ledger, bank_posting_pairs, source_transaction_status, source_column_use, retained_directions
     from .services import trial_delayed_pair
     from . import pdf_text_observations
     source_profiles = {source_id: profile for source_id, profile, _time, _digest in tables}
+    if table_import.PREVIOUS_CSV_SOURCE_COLUMN_PROFILE in source_profiles.values():
+        _invalid("旧来源用途尚未核定物理表区，请从同一原件重新预览")
     source_times = {source_id: time for source_id, _profile, time, _digest in tables}
     csv_tail_sources = {source_id: digest for source_id, profile, _time, digest in tables
-                        if profile == table_import.CSV_TAIL_SOURCE_PROFILE}
+                        if profile in {table_import.CSV_TAIL_SOURCE_PROFILE, table_import.CSV_REPORTED_PLACE_TAIL_PROFILE}}
+    csv_physical_sources = {source_id: digest for source_id, profile, _time, digest in tables
+                            if profile in {table_import.CSV_PHYSICAL_SOURCE_PROFILE, *table_import.CSV_REPORTED_HEADER_PROFILES,
+                                           *table_import.CSV_COLUMN_USE_PROFILES}}
+    csv_source_offsets = {}
+    source_use_regions = {}
+    direction_headings = {}
+    material_account_columns = {}
     csv_tail_ordinary_sources = {source_id: digest for source_id, profile, _time, digest in tables
                                  if profile in table_import.CSV_TAIL_ORDINARY_PROFILES}
-    csv_tail_geometry = {**csv_tail_sources, **csv_tail_ordinary_sources}
+    short_header_bank_sources = {source_id: digest for source_id, profile, _time, digest in tables
+                                 if profile in table_import.CSV_SHORT_HEADER_BANK_PROFILES}
+    csv_tail_geometry = {**csv_tail_sources, **csv_tail_ordinary_sources, **short_header_bank_sources}
+    reported_csv_sources = {source_id: (profile, digest) for source_id, profile, _time, digest in tables
+                            if profile in table_import.DEPOSIT_AMOUNT_PROFILES | table_import.REPORTED_ENDPOINT_PROFILES}
+    reported_csv_families = {}
+    address_qualifications = {}
+    scoped_address_sources = {source_id: digest for source_id, profile, _time, digest in tables
+                              if profile in table_import.SCOPED_ADDRESS_FEEDBACK_PROFILES}
+    measure_evidence = {}
+    measure_feedback_sources = {source_id: digest for source_id, profile, _time, digest in tables
+                                if profile == table_import.STANDALONE_MEASURE_FEEDBACK_PROFILE}
     deposit_sources = {source_id: digest for source_id, profile, _time, digest in tables
                        if profile == table_import.DEPOSIT_DIRECTION_TRIAL_PROFILE}
     deposit_csv_sources = {source_id: digest for source_id, profile, _time, digest in tables
@@ -880,12 +900,43 @@ def _table_journals(check, paths):
                 or size != source_size or not 0 < size <= table_import.MAX_CSV_TAIL_SOURCE_BYTES
                 or not 2 <= count < table_import.MAX_CSV_TAIL_SOURCE_ROWS):
             _invalid("末行缺格的CSV来源成员与已登记范围不一致")
+        if source_id in csv_physical_sources and (
+                path != "table.csv" or role != "table" or digest != csv_physical_sources[source_id]
+                or encoding not in ("utf-8-sig", "gb18030", "utf-16")
+                or size != source_size or not 0 < size <= table_import.MAX_BYTES
+                or not 1 <= count <= table_import.MAX_RECORDS - (source_profiles[source_id] == table_import.CSV_PHYSICAL_SOURCE_PROFILE)):
+            _invalid("列数不同的原表成员与已登记范围不一致")
+        if source_id in scoped_address_sources and (
+                path != "table.csv" or role != "auxiliary" or digest != scoped_address_sources[source_id]
+                or encoding not in ("utf-8-sig", "gb18030", "utf-16")
+                or size != source_size or not 0 < size <= table_import.MAX_CSV_TAIL_SOURCE_BYTES
+                or not 1 <= count < table_import.MAX_CSV_TAIL_SOURCE_ROWS):
+            _invalid("住宅联系反馈成员与登记原件不一致")
+        if source_id in measure_feedback_sources and (
+                path != "table.csv" or role != "auxiliary" or digest != measure_feedback_sources[source_id]
+                or encoding not in ("utf-8-sig", "gb18030", "utf-16")
+                or size != source_size or not 0 < size <= table_import.MAX_CSV_TAIL_SOURCE_BYTES
+                or not 1 <= count < table_import.MAX_CSV_TAIL_SOURCE_ROWS):
+            _invalid("银行措施反馈成员与登记原件不一致")
         if source_id in deposit_csv_sources and (
                 path != "table.csv" or role != "table" or digest != deposit_csv_sources[source_id]
                 or encoding not in ("utf-8-sig", "gb18030", "utf-16")
                 or size != source_size or not 0 < size <= table_import.MAX_DEPOSIT_DIRECTION_BYTES
                 or not (2 if source_id in deposit_sources else 1) <= count < table_import.MAX_DEPOSIT_DIRECTION_ROWS):
             _invalid("存取款字面依据与来源成员不一致")
+        if source_id in reported_csv_sources:
+            profile, original_digest = reported_csv_sources[source_id]
+            if (path != "table.csv" or role != "table" or digest != original_digest
+                    or size != source_size or encoding not in {"utf-8-sig", "gb18030", "utf-16"}):
+                _invalid("已核证流水的来源成员与原始表格不一致")
+            # Recompute the family fields with the normal import binder.
+            record = {"member_path": path, "details": {}}
+            evidence_resolution.bind_families({
+                "profile": profile,
+                "members": [{"member_path": path, "sha256": digest, "role": role}],
+                "records": [record],
+            })
+            reported_csv_families[source_id] = record["details"]
         member_rows[source_id, path] = (role, digest, count)
         if Path(path).suffix.lower() == ".pdf":
             if role != "attachment":
@@ -895,6 +946,8 @@ def _table_journals(check, paths):
     if set(by_source) != {row[0] for row in tables}:
         _invalid("自动表格来源与成员不一致")
     for source_id, values in by_source.items():
+        if source_id in csv_physical_sources and len(values) != 1:
+            _invalid("列数不同的原表只能登记一个来源成员")
         modern = source_profiles[source_id] in evidence_resolution.PROFILES
         if (len(values) > (table_archive.EVIDENCE_MAX_MEMBERS if modern else table_archive.MAX_MEMBERS)
                 or sum(size for size, _ in values) > (table_archive.EVIDENCE_MAX_EXPANDED_BYTES if modern else table_archive.MAX_EXPANDED_BYTES)
@@ -964,6 +1017,32 @@ def _table_journals(check, paths):
                     _invalid("末行缺格的CSV只能恢复原位置的来源记录")
             elif reason == table_import.CSV_TAIL_SOURCE_REASON:
                 _invalid("末行缺格的CSV处置与来源规则不一致")
+            if source_id in csv_physical_sources:
+                profile = source_profiles[source_id]
+                source_only = {("unresolved", table_import.CSV_PHYSICAL_SOURCE_REASON), ("non_transaction", "blank_record")}
+                if profile in table_import.CSV_REPORTED_HEADER_PROFILES:
+                    # The omitted physical header can follow a preserved preamble.
+                    offset = source_row - number
+                    before_header = offset == 0 and csv_source_offsets.get(source_id, 0) == 0
+                    if not (before_header and reason in {"blank_record", "preamble"}
+                            or offset == 1 and reason != "preamble"):
+                        _invalid("来源记录与已核物理表头不相符")
+                    csv_source_offsets[source_id] = offset
+                    source_only.add(("auxiliary", "preamble"))
+                else:
+                    explicit_scope = profile == table_import.CSV_SOURCE_COLUMN_PROFILE
+                    offset = csv_source_offsets.setdefault(source_id, source_row - number if explicit_scope else 1)
+                if (offset not in (0, 1) or source_row != number + offset or flow_id is not None
+                        or (disposition, reason) not in source_only):
+                    _invalid("列数不同的原表仅可恢复物理来源记录")
+            elif reason == table_import.CSV_PHYSICAL_SOURCE_REASON:
+                _invalid("列数不同的CSV处置与来源规则不一致")
+            if source_id in short_header_bank_sources:
+                if (source_row != number + 1 or flow_id is not None or (disposition, reason) not in {
+                        ("unresolved", table_import.CSV_SHORT_HEADER_BANK_REASON), ("non_transaction", "blank_record")}):
+                    _invalid("列数不同的银行原栏仅可恢复原位置的来源记录")
+            elif reason == table_import.CSV_SHORT_HEADER_BANK_REASON:
+                _invalid("银行原栏处置与来源规则不一致")
             if reason == table_import.CSV_TAIL_INCOMPLETE_REASON and (
                     source_profiles[source_id] not in table_import.CSV_TAIL_COMPLETE_ROW_PROFILES
                     or disposition != "unresolved" or flow_id is not None):
@@ -1005,6 +1084,175 @@ def _table_journals(check, paths):
                 rows_seen.append((reason, {field: value for field, value in details.items() if field not in family_fields}))
                 continue
             detail_fields = table_import.DETAILS_FIELDS
+            if source_profiles[source_id] == table_import.CSV_PAIRED_MARKER_HEADER_PROFILE:
+                from . import reported_headers
+
+                detail_fields |= {"source_field_evidence"}
+                if not isinstance(details, dict) or reported_headers.paired_marker_evidence(
+                        details.get("source_field_evidence", "[]")) is None:
+                    _invalid("两种原报标志的来源位置无效")
+            account_material = source_profiles[source_id] in table_import.reported_account_material.PROFILES
+            if account_material:
+                detail_fields |= table_contracts.DETAILS_FIELDS | {"source_account_column"}
+                if (not isinstance(details, dict) or path != "table.csv" or role != "auxiliary"
+                        or len(by_source[source_id]) != 1 or source_row != number + 1
+                        or details.get("source_role") != "account" or flow_id is not None or linked_disposition is not None
+                        or (disposition, reason) not in {
+                            ("auxiliary", "auxiliary_table"), ("unresolved", "account_material_scope_pending")}):
+                    _invalid("账户资料原报账号与来源范围不一致")
+                column = details.get("source_account_column")
+                if disposition == "auxiliary":
+                    if (not isinstance(column, str) or not re.fullmatch(r"[1-9][0-9]{0,3}", column)
+                            or int(column) > table_import.MAX_COLUMNS
+                            or material_account_columns.setdefault(source_id, column) != column):
+                        _invalid("账户资料原报账号原列无效")
+                elif column is not None:
+                    _invalid("待核账户资料不能登记原报账号")
+                if source_profiles[source_id] == table_import.reported_account_material.LISTING_PROFILE:
+                    detail_fields |= {"source_field_evidence"}
+                    fields = table_import.reported_account_material.listing_evidence(
+                        details.get("source_field_evidence", "[]"))
+                    if fields is None or [str(index) for index, field in fields.items()
+                                          if field["role"] == table_import.reported_account_material.ACCOUNT] != (
+                                              [column] if column is not None else []):
+                        _invalid("原报账号与登记的原列不一致")
+            if source_id in reported_csv_sources:
+                expected_family = reported_csv_families[source_id]
+                if not isinstance(details, dict) or any(details.get(k) != v for k, v in expected_family.items()):
+                    _invalid("已核证流水的来源指纹与已登记成员不一致")
+                detail_fields |= expected_family.keys()
+            grouped_report = source_profiles[source_id] == table_import.STANDALONE_REPORTED_GROUPS_PROFILE
+            scoped_client_report = source_profiles[source_id] == table_import.SCOPED_CLIENT_FEEDBACK_PROFILE
+            if scoped_client_report:
+                from . import client_feedback
+
+                detail_fields |= {client_feedback.FIELD, table_archive.INTAKE_ROLE_DETAIL}
+                if (role != "auxiliary" or path != "table.csv" or len(by_source[source_id]) != 1 or row_count != 1
+                        or not 0 < size <= table_import.MAX_CSV_TAIL_SOURCE_BYTES
+                        or source_row != 2 or flow_id is not None or linked_disposition is not None
+                        or not isinstance(details, dict)
+                        or not (scope := client_feedback.decode_verified(details.get(client_feedback.FIELD), source_row))
+                        or (details.get("source_role"), disposition, reason) != client_feedback.outcome(scope)
+                        or details.get("reason") != client_feedback.reason(scope)):
+                    _invalid("客户反馈原栏、适用声明与来源处置不一致")
+            if grouped_report:
+                datum = table_import.REPORTED_PARTY_GROUPS_DETAIL
+                detail_fields |= {datum}
+                if (role != "auxiliary" or disposition != "auxiliary" or reason != "auxiliary_table"
+                        or path != "table.csv" or len(by_source[source_id]) != 1 or not 1 <= row_count <= 31
+                        or flow_id is not None or linked_disposition is not None or source_row != number + 1
+                        or not isinstance(details, dict) or details.get("source_role") != "reported_party_fields"
+                        or details.get("financial_effect") != "not_a_flow"
+                        or not table_archive.valid_reported_party_scope(details.get(datum), details.get("reason"), source_row)):
+                    _invalid("人员资料原栏、内容限定与来源处置不一致")
+            if source_profiles[source_id] == table_import.REPORTED_PERSONNEL_FEEDBACK_PROFILE:
+                from . import personnel_residence
+                detail_fields |= {personnel_residence.FIELD}
+                if (role != "auxiliary" or disposition != "auxiliary" or reason != "auxiliary_table"
+                        or path != "table.csv" or len(by_source[source_id]) != 1
+                        or not 1<=row_count<=5
+                        or size > table_import.MAX_CSV_TAIL_SOURCE_BYTES or source_row != number + 1
+                        or flow_id is not None or linked_disposition is not None
+                        or not isinstance(details, dict) or details.get("source_role") != "client"
+                        or details.get("financial_effect") != "not_a_flow"
+                        or not isinstance(details.get(personnel_residence.FIELD),str)):
+                    _invalid("人员资料来源原行或处置范围不一致")
+                try:
+                    address=json.loads(details[personnel_residence.FIELD])
+                except (ValueError,TypeError):
+                    _invalid("人员资料住址原答无效")
+                if not table_archive.valid_personnel_record(address,details.get("reason"),source_row):
+                    _invalid("人员资料住址原答与来源说明不一致")
+            if source_profiles[source_id] in table_import.STANDALONE_ADDRESS_FEEDBACK_PROFILES:
+                current_profile = source_profiles[source_id]
+                complete_width = current_profile in table_import.COMPLETE_ADDRESS_FEEDBACK_PROFILES
+                datum = table_import.REPORTED_ADDRESS_SCOPE_DETAIL
+                detail_fields |= {datum}
+                unresolved = disposition == "unresolved"
+                expected_reason = "column_count_mismatch" if unresolved else "auxiliary_table"
+                expected_effect = "undetermined" if unresolved else "not_a_flow"
+                if (role != "auxiliary" or disposition not in ("auxiliary", "unresolved")
+                        or reason != expected_reason or path != "table.csv" or len(by_source[source_id]) != 1
+                        or not 1 <= row_count < table_import.MAX_CSV_TAIL_SOURCE_ROWS
+                        or (not complete_width and size > table_import.MAX_CSV_TAIL_SOURCE_BYTES)
+                        or flow_id is not None or linked_disposition is not None or source_row != number + 1
+                        or not isinstance(details, dict) or details.get("source_role") != table_archive.RESIDENTIAL_FEEDBACK_ROLE
+                        or table_archive.INTAKE_ROLE_DETAIL in details
+                        or details.get("financial_effect") != expected_effect
+                        or not table_archive.valid_standalone_address_scope(
+                            details.get(datum), details.get("reason"), disposition, source_row, row_count + 1,
+                            complete_width=complete_width,
+                            document_reply=current_profile == table_import.REPORTED_DOCUMENT_FEEDBACK_PROFILE,
+                            scoped_short=current_profile == table_import.SCOPED_SHORT_ADDRESS_FEEDBACK_PROFILE)):
+                    _invalid("住宅联系反馈原栏、地址陈述范围与来源处置不一致")
+                if source_id in scoped_address_sources:
+                    scope=json.loads(details[datum])
+                    address_qualifications.setdefault(source_id,{})[source_row]=(scope["scope_basis"],scope["scope_references"],scope.get("reported_document"))
+            if source_profiles[source_id] == table_import.STANDALONE_MEASURE_FEEDBACK_PROFILE:
+                from . import table_measure_feedback
+
+                datum = table_measure_feedback.DETAIL_FIELD
+                detail_fields |= {datum}
+                if (role != "auxiliary" or disposition != "auxiliary" or reason != "auxiliary_table"
+                        or path != "table.csv" or len(by_source[source_id]) != 1
+                        or flow_id is not None or linked_disposition is not None or source_row != number + 1
+                        or not isinstance(details, dict) or details.get("source_role") != "freeze"
+                        or details.get("financial_effect") != "not_a_flow"
+                        or not table_measure_feedback.valid_scope(
+                            details.get(datum), details.get("reason"), source_row, row_count + 1)):
+                    _invalid("银行措施反馈原栏与来源处置不一致")
+                measure_evidence.setdefault(source_id,{})[source_row]=json.loads(details[datum])["evidence_cells"]
+            if source_profiles[source_id] in {table_import.STANDALONE_SUBACCOUNT_PROFILE,
+                                               table_import.REPORTED_SUBACCOUNT_FIELDS_PROFILE}:
+                datum = table_import.SUBACCOUNT_RELATION_DETAIL
+                detail_fields |= {datum}
+                if (role != "auxiliary" or disposition != "auxiliary" or reason != "auxiliary_table"
+                        or flow_id is not None or linked_disposition is not None or source_row != number + 1
+                        or not isinstance(details, dict) or details.get("source_role") != "subaccount"
+                        or details.get(datum) != table_import.SUBACCOUNT_MATERIAL_ONLY):
+                    _invalid("子账户原报关系与来源处置不一致")
+            if source_profiles[source_id] == table_import.CHECKED_SUBACCOUNT_PROFILE:
+                datum = table_import.SUBACCOUNT_RELATION_DETAIL
+                detail_fields |= {datum, "subaccount_source_columns"}
+                coords = str(details.get("subaccount_source_columns", "")).split(",")
+                if (len(coords) != 2 or not all(re.fullmatch(r"[1-9][0-9]?", c) and int(c)<=32 for c in coords)
+                        or coords[0] == coords[1] or not str(details.get("reason","")).startswith(
+                            f"R{source_row}C{coords[0]} 与 R{source_row}C{coords[1]}")
+                        or path != "table.csv" or len(by_source[source_id]) != 1 or role != "auxiliary"
+                        or disposition not in ("auxiliary", "unresolved") or flow_id is not None
+                        or linked_disposition is not None or source_row != number + 1
+                        or not isinstance(details, dict) or details.get("source_role") != "subaccount"
+                        or details.get(datum) not in {table_import.SUBACCOUNT_MATERIAL_ONLY, "reported_parent_child_pair"}
+                        or (details.get(datum) == "reported_parent_child_pair") != (
+                            details.get("reason") == f"R{source_row}C{coords[0]} 与 R{source_row}C{coords[1]}"
+                            " 的开户号与子账户号经本表全区核对，同一来源行配对；未认定现实或全局归属。")
+                        or disposition == "auxiliary" and (reason != "auxiliary_table" or details.get("financial_effect") != "not_a_flow")
+                        or disposition == "unresolved" and (reason != "subaccount_child_unproved" or details.get(datum) != table_import.SUBACCOUNT_MATERIAL_ONLY)):
+                    _invalid("来源子账户原列核对与处置不一致")
+            account_feedback = source_profiles[source_id] == table_import.STANDALONE_ACCOUNT_FEEDBACK_PROFILE
+            if account_feedback:
+                disposition_reasons = {("auxiliary", "auxiliary_table"),
+                                       ("unresolved", "column_count_mismatch"),
+                                       ("unresolved", "account_material_scope_pending")}
+                detail_fields |= {"source_field_evidence"}
+                if (role != "auxiliary" or path != "table.csv" or len(by_source[source_id]) != 1
+                        or flow_id is not None or linked_disposition is not None or source_row != number + 1
+                        or (disposition, reason) not in disposition_reasons
+                        or not isinstance(details, dict) or details.get("source_role") != "account"
+                        or (disposition == "auxiliary") != ("source_field_evidence" in details)
+                        or (disposition == "auxiliary" and table_archive.account_feedback_evidence(
+                            details["source_field_evidence"]) is None)):
+                    _invalid("银行账户反馈原行或来源用途不一致")
+            subaccount_profile = source_profiles[source_id]
+            report_fields_profile = subaccount_profile == table_import.REPORTED_SUBACCOUNT_FIELDS_PROFILE
+            if report_fields_profile or (subaccount_profile in {
+                    table_import.STANDALONE_SUBACCOUNT_PROFILE, table_import.CHECKED_SUBACCOUNT_PROFILE,
+            } and "source_field_evidence" in details):
+                detail_fields |= {"source_field_evidence"}
+                if (path != "table.csv" or len(by_source[source_id]) != 1 or not 1 <= row_count <= 31
+                        or disposition != "auxiliary" or details.get("financial_effect") != "not_a_flow"
+                        or not table_archive.valid_reported_subaccount_fields(details, check_report_reason=report_fields_profile)):
+                    _invalid("子账户报告的原列角色或来源范围无效")
             if source_profiles[source_id] == table_archive.TRIAL_MEMBER_PROFILE:
                 detail_fields |= {table_import.TRIAL_MEMBER_PROFILE_FIELD}
             if role == "auxiliary" and source_profiles[source_id] in (
@@ -1027,6 +1275,42 @@ def _table_journals(check, paths):
                 detail_fields |= _TIERED_DETAILS
             if source_profiles[source_id] in table_import.REFERENCE_ROLE_PROFILES:
                 detail_fields |= table_import.FIELD_EVIDENCE_DETAILS
+            if isinstance(details, dict) and source_column_use.TEXT_DETAIL in details:
+                try:
+                    source_column_use.read_text_detail(details[source_column_use.TEXT_DETAIL], source_row)
+                except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
+                    _invalid("说明原列用途与登记位置不符")
+                if source_profiles[source_id] not in table_import.SUPPORTED_PROFILES:
+                    _invalid("说明原列用途超出已登记表格")
+                detail_fields |= {source_column_use.TEXT_DETAIL}
+            if (source_id in short_header_bank_sources
+                    or source_profiles[source_id] in {table_import.CSV_REPORTED_PLACE_TAIL_PROFILE, *table_import.CSV_COLUMN_USE_PROFILES}):
+                detail_fields |= table_import.FIELD_EVIDENCE_DETAILS
+            if (source_profiles[source_id] in table_import.CSV_COLUMN_USE_PROFILES and isinstance(details, dict)
+                    and source_column_use.DETAIL in details):
+                try:
+                    use = source_column_use.read_detail(details[source_column_use.DETAIL], table_import.MAX_COLUMNS)
+                except (TypeError, ValueError, RecursionError):
+                    _invalid("来源用途物理位置无效")
+                if (not use or csv_source_offsets[source_id] != 1 or disposition != "unresolved"
+                        or not use["region"][0] < source_row <= use["region"][1] <= row_count + 1
+                        or source_use_regions.setdefault(source_id, use["region"]) != use["region"]):
+                    _invalid("来源用途与已登记表区或记录不符")
+                detail_fields |= {source_column_use.DETAIL}
+            if (source_profiles[source_id] in table_import.CSV_DIRECTION_ROWS_PROFILES
+                    and isinstance(details, dict) and retained_directions.DETAIL in details):
+                try:
+                    reported_direction = retained_directions.read_detail(
+                        details[retained_directions.DETAIL],
+                        scoped=source_profiles[source_id] != table_import.PREVIOUS_CSV_DIRECTION_ROWS_PROFILE)
+                except (TypeError, ValueError, RecursionError):
+                    _invalid("来源方向用途原位无效")
+                column = reported_direction["header_column"]
+                if (disposition != "unresolved" or source_row != number + 1
+                        or details.get("financial_effect") != "undetermined"
+                        or direction_headings.setdefault(source_id, column) != column):
+                    _invalid("来源方向用途超出原表或资金边界")
+                detail_fields |= {retained_directions.DETAIL}
             if source_profiles[source_id] in table_import.TIME_ROLE_PROFILES:
                 detail_fields |= table_import.TIME_EVIDENCE_DETAILS
             if source_profiles[source_id] == table_import.TRADE_CLOCK_PRECISION_TRIAL_PROFILE:
@@ -1042,13 +1326,29 @@ def _table_journals(check, paths):
                 detail_fields |= table_cancellations.DETAILS_FIELDS
             if source_profiles[source_id] in evidence_resolution.PROFILES:
                 detail_fields |= {evidence_resolution.DETAIL_FIELD, "occurrence_scope", "evidence_family", "family_member_sha256"} | import_attachments.DETAILS_FIELDS
+            elif source_profiles[source_id] in table_import.BANK_FEEDBACK39_WORKBOOK_PROFILES:
+                # This ordinary workbook has a single physical ledger member.
+                # These are source coordinates, not identity/event claims.
+                family = hashlib.sha256(evidence_resolution._json(
+                    ["logical-source-family-v1", [(path, member_digest, "table")]]).encode()).hexdigest()
+                if (len(by_source[source_id]) != 1 or role != "table" or path != "worksheets/0001"
+                        or not isinstance(details, dict)
+                        or details.get("evidence_family") != family
+                        or details.get("family_member_sha256") != hashlib.sha256(path.encode()).hexdigest()):
+                    _invalid("银行工作簿成员指纹与原位置不一致")
+                detail_fields |= {"evidence_family", "family_member_sha256"}
             if source_profiles[source_id] in event_resolution.PROFILES:
                 detail_fields |= {event_resolution.DETAIL_FIELD, event_resolution.LEDGER_FIELD}
             if (not isinstance(details, dict) or not set(details).issubset(detail_fields)
                     or any(not isinstance(value, str) or len(value.encode("utf-8")) > (
                         source_ledger.MAX_BYTES if field == source_ledger.FIELD else
                         table_tiered_headers.MAX_BYTES if field in _TIERED_DETAILS else
-                        8192 if field == evidence_resolution.DETAIL_FIELD else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence"} else 1024)
+                        8192 if source_profiles[source_id]==table_import.REPORTED_PERSONNEL_FEEDBACK_PROFILE and field in ("personnel_residence_source","reason") else
+                        8192 if source_id in scoped_address_sources and field in ("reason",table_import.REPORTED_ADDRESS_SCOPE_DETAIL) else
+                        8192 if source_id in measure_feedback_sources and field in ("reason","reported_measure_feedback") else
+                        client_feedback.MAX_EVIDENCE_BYTES if scoped_client_report and field == client_feedback.FIELD else
+                        source_column_use.TEXT_DETAIL_LIMIT if field == source_column_use.TEXT_DETAIL else
+                        8192 if field == evidence_resolution.DETAIL_FIELD else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
                            for field, value in details.items())):
                 _invalid("自动表格语义元数据无效")
             adopted_reference = details.get(table_import.VERIFIED_REFERENCE_DETAIL)
@@ -1283,6 +1583,12 @@ def _table_journals(check, paths):
             auxiliary_disposition = (disposition == "auxiliary" and reason == "auxiliary_table"
                                      or disposition == "unresolved" and reason in (
                                          "row_width", "column_count_mismatch", trial_delayed_pair.COVERAGE_REASON))
+            if source_profiles[source_id] == table_import.CHECKED_SUBACCOUNT_PROFILE and reason == "subaccount_child_unproved":
+                auxiliary_disposition = disposition == "unresolved"
+            if scoped_client_report and reason == client_feedback.SCOPE_REASON:
+                auxiliary_disposition = disposition == "unresolved"
+            if (account_material or account_feedback) and reason == "account_material_scope_pending":
+                auxiliary_disposition = disposition == "unresolved"
             wrong_scope = details.get(table_import.CONFIRMED_NOTE_FIELD)
             if (wrong_scope is not None) != (reason == table_import.WRONG_FIELD_NOTE_ROW):
                 _invalid("字段说明错址记录缺少原引用位置")
@@ -1329,6 +1635,8 @@ def _table_journals(check, paths):
                     or role == "table" and reason == "auxiliary_table"
                     or role == "auxiliary" and not field_description and details.get("source_role") not in (
                         "account", "client", "manifest", "subaccount", "freeze",
+                        *(("reported_party_fields",) if grouped_report else ()),
+                        *((table_archive.RESIDENTIAL_FEEDBACK_ROLE,) if source_profiles[source_id] in table_import.STANDALONE_ADDRESS_FEEDBACK_PROFILES else ()),
                         *(("description",) if intake_role in {"description", *trial_delayed_pair.DELAYED_ROLES,
                                                               trial_delayed_pair.SAME_INSTANT_ROLE} else ()))
                     or role not in ("auxiliary", "attachment") and "source_role" in details):
@@ -1395,6 +1703,27 @@ def _table_journals(check, paths):
                     "record_key": key, "disposition": disposition,
                     "reason_code": reason, "details": details,
                 })
+    if address_qualifications:
+        from . import residential_scope_notes
+        for source_id,entries in address_qualifications.items():
+            documents=({row:item[2] for row,item in entries.items()}
+                       if source_profiles[source_id]==table_import.REPORTED_DOCUMENT_FEEDBACK_PROFILE else None)
+            links=residential_scope_notes.referenced_rows({row:item[0] for row,item in entries.items()},documents=documents)
+            if links is None or any(links.get(row)!=item[1] for row,item in entries.items()):
+                _invalid("住宅联系反馈的更正原位与整个登记表区不一致")
+    if measure_evidence:
+        from . import table_measure_feedback
+        for records in measure_evidence.values():
+            shared=[]
+            for position,cells in records.items():
+                for cell in cells:
+                    if cell[0]==position and table_measure_feedback._is_shared(table_measure_feedback._analyse_cell(*cell)):
+                        shared.append(cell)
+                        if len(shared)>table_measure_feedback._MAX_FOREIGN_CELLS:
+                            _invalid("措施说明作用表区超过登记范围")
+            for position,cells in records.items():
+                if [item for item in cells if item[0]!=position]!=sorted(item for item in shared if item[0]!=position):
+                    _invalid("措施说明引用未覆盖相同登记表区的原陈述")
     if any(deposit_terms.get(source_id) != {"存款", "取款"} for source_id in deposit_sources):
         _invalid("存取款字面依据缺少同表区的原词对照")
     if any(sequences[source_id] != count for source_id, count in reference_counts.items()):
@@ -1661,6 +1990,9 @@ def _validate_package(content, directory):
                         if parser_version == table_import.CSV_TAIL_SOURCE_PROFILE:
                             source_format_valid = (source_format_valid and mode == "B" and not mapping and not sheet
                                                    and (suffix == ".csv" or suffixless_text))
+                        if parser_version in table_import.CSV_SHORT_HEADER_BANK_PROFILES | table_import.PHYSICAL_CSV_SOURCE_PROFILES:
+                            source_format_valid = (source_format_valid and mode == "B" and not mapping and not sheet
+                                                   and (suffix in (".csv", ".tsv", ".txt") or suffixless_text))
                         if parser_version in table_import.DEPOSIT_CSV_TRIAL_PROFILES:
                             direction = mapping.get("direction") if isinstance(mapping, dict) else None
                             source_format_valid = (source_format_valid and mode == "B" and not sheet

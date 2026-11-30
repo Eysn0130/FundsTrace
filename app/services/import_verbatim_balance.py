@@ -9,6 +9,7 @@ from .. import db
 from . import assistance, desktop_model_trial as models, import_balance_trial as balance
 from . import import_layout_trial, import_ready_evidence, import_verbatim_money as money, imports, trial_user_decision
 from .cases import ServiceError
+from .official_review_gateway import OfficialReviewProvider
 
 
 @dataclass(frozen=True)
@@ -115,12 +116,37 @@ def _questions(data):
             for key, (wording, values) in choices.items()}
 
 
+def _checked_reply(answer, questions):
+    if not isinstance(answer, dict):
+        return None, "proposal_shape_invalid"
+    if questions.keys() - answer.keys():
+        return None, "required_choice_missing"
+    if answer.keys() != questions.keys() or any(type(code) is not str for code in answer.values()):
+        return None, "proposal_shape_invalid"
+    if any(code not in questions[field]["criteria"] for field, code in answer.items()):
+        return None, "choice_outside_enum"
+    return answer, None
+
+
 def _reply(answer, questions):
-    if not isinstance(answer, dict) or answer.keys() != questions.keys():
-        return None
-    if any(type(code) is not str or code not in questions[field]["criteria"] for field, code in answer.items()):
-        return None
-    return answer
+    proposal, _ = _checked_reply(answer, questions)
+    return proposal
+
+
+def record_single_review_stage(item, provider, issue, question_count, verified):
+    if item["model"] != models._RECHECK or question_count != 1 or not isinstance(provider, OfficialReviewProvider):
+        return
+    stage = provider.last_review_stage
+    if stage is None:
+        return
+    if stage == "terminal_matched":
+        if issue is not None:
+            stage = issue
+        elif next(iter(item["proposal"].values())) in ("NONE", "DEFER"):
+            stage = "valid_abstention"
+        else:
+            stage = "source_verified" if verified else "source_not_verified"
+    item["single_choice_stage"] = stage
 
 
 def _verified(answer, roles):
@@ -221,6 +247,8 @@ def run(case_id, import_id, body, endpoints, grant, active):
              "local_model_mode": grant.mode, "local_model_original_sha256": digest,
              "local_model_columns": list(grant.columns), "local_model_source_rows": list(range(2, len(evidence["原行"]) + 2)),
              "local_model_replies": reply_records, "local_model_added_reads": 0}
+    if receipt := getattr(provider, "official_review_receipt", None):
+        facts["official_review_receipt"] = receipt
     if monetary:
         facts.update(local_original_money_read_only=True, local_model_money_finding=choice)
         reason = "verbatim_money_verified" if choice else "verbatim_money_unproved"
@@ -233,3 +261,4 @@ def run(case_id, import_id, body, endpoints, grant, active):
     return {"state": "unavailable" if transport_failures else "rule" if choice else "pending",
             "reason": reason, "packet": packet, "first_calls": len(heads), "recheck_calls": rechecks,
             "source_balance_roles": [choice] if choice and not monetary and not transport_failures else []}
+

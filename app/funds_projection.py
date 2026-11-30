@@ -58,7 +58,8 @@ def transaction_fields(rows):
             'amount_totals': amounts}
 
 
-def canvas_ledger_summary(case_id, observation_ids, transactions, observation_count, *, source_cache=None):
+def canvas_ledger_summary(case_id, observation_ids, transactions, observation_count, *,
+                          source_cache=None, cross_source_only=False):
     """Fold proved mirrors in the canvas display, outside economic projections."""
     from . import event_resolution
     from .services import trial_pair_comparison
@@ -66,7 +67,8 @@ def canvas_ledger_summary(case_id, observation_ids, transactions, observation_co
     selected = set(map(int, observation_ids))
     if not selected:
         return None
-    pairs = trial_pair_comparison.canvas_ledger_pairs(case_id, selected, cross_source_display=True, source_cache=source_cache)
+    pairs = trial_pair_comparison.canvas_ledger_pairs(
+        case_id, selected, cross_source_display=not cross_source_only, cross_source_only=cross_source_only, source_cache=source_cache)
     if not pairs:
         return None
     governed = {int(row["flow_id"]) for row in event_resolution.members(

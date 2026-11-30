@@ -752,7 +752,8 @@ def _provenance_metadata(provenance, filename, mode, rows, *, _row_refs=None):
             or (source.get("parser_version") in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES)) != table_source
             or not isinstance(source.get("parser_version"), str) or not source["parser_version"]
             or not isinstance(mapping, dict)
-            or any(k not in (table_import.MAPPING_FIELDS if table_source else (*MODE_FIELDS.get(mode, []), "_time2", "self_account", "self_name"))
+            or any(k not in (table_import.mapping_fields(source["parser_version"]) if table_source
+                             else (*MODE_FIELDS.get(mode, []), "_time2", "self_account", "self_name"))
                    or not isinstance(v, str) or not v.strip() for k, v in mapping.items())
             or (not table_source and not _validate(mapping, mode))
             or suffix not in (".csv", ".tsv", ".txt", ".xlsx", ".xls", ".zip", ".rar")
@@ -770,6 +771,9 @@ def _provenance_metadata(provenance, filename, mode, rows, *, _row_refs=None):
         from .feedback_import import SUPPORTED_PROFILES, MAPPING
         if source["parser_version"] not in SUPPORTED_PROFILES or mode != "B" or mapping != MAPPING:
             raise ImportError("反馈包来源规则无效")
+    if source["parser_version"] in table_import.PHYSICAL_CSV_SOURCE_PROFILES and (
+            rows or mode != "B" or mapping or suffix not in (".csv", ".tsv", ".txt")):
+        raise ImportError("列数不同的原表仅可保存物理来源")
     from .import_staging import StagedSequence
     positions = rows.store.mapping() if isinstance(rows, StagedSequence) else set()
     for row in rows:
@@ -803,7 +807,7 @@ def _flow_insert_values(row):
 
 def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, provenance=None,
                 standalone_csv_keys=None, *, refresh_source_index=True, trial_occurrence_links=None,
-                verified_reference_rows=()):
+                verified_reference_rows=(), posting_keys=None, posting_links=None):
     """去重后分批入库（去重范围为当前案件内），progress_cb(done, total) 汇报进度。
     去重规则：所有导入列完全一致才判为重复——任一列（如余额、摘要、对手）不同均视为不同流水。"""
     from . import pdf_text_import, table_archive, table_import
@@ -811,6 +815,8 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
     from .import_staging import StagedSequence
     trial_occurrence_links = trial_occurrence_links or {}
     # Keep canonical objects alive until the unchanged requested rebuild.
+    posting_keys = posting_keys or {}
+    posting_links = posting_links or {}
     validated_rows = None
     if (type(rows) is StagedSequence and type(provenance) is dict
             and type(standalone_csv_keys) is dict
@@ -841,7 +847,8 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
         if standalone_csv_keys is not None:
             raise ImportError("证据来源不接受历史CSV替代身份")
         return _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, source,
-                                       refresh_source_index=refresh_source_index, trial_occurrence_links=trial_occurrence_links)
+                                       refresh_source_index=refresh_source_index, trial_occurrence_links=trial_occurrence_links,
+                                       posting_keys=posting_keys, posting_links=posting_links)
     if standalone_csv_keys is not None:
         if (source is None or source["row_kind"] != table_import.ROW_KIND
                 or source["parser_version"] not in table_archive.SUPPORTED_PROFILES
@@ -1060,6 +1067,15 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
             # genuinely unknown currency values in an existing database.
             k = ((r["_occurrence_key"], r.get("_occurrence_scope") or "", _row_key(r, default_currency="CNY"), r.get("self_account") or "", r.get("self_name") or "")
                  if evidence_source else r.get("_source_posting_record_key", r["_record_key"]) if archive else _row_key(r, default_currency="CNY"))
+            position = r.get("_source_row")
+            if alias := posting_keys.get(position):
+                if evidence_source:
+                    k = (alias[1],alias[2] or "",_row_key(r,default_currency="CNY"),r.get("self_account") or "",r.get("self_name") or "")
+                elif archive:
+                    k = alias[0]
+            if position in posting_links:
+                k = ("verified_registered_posting", posting_links[position])
+                existing[k] = posting_links[position]
             if r.get("_source_row") in reference_rows:
                 k = ("verified_reference_row", verified_reference_rows[r["_source_row"]])
             elif previous := trial_occurrence_links.get(r.get("_source_row")):
@@ -1244,7 +1260,7 @@ class _StagedIdentityIndex:
 
 
 def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, source, *, refresh_source_index=True,
-                            trial_occurrence_links=None):
+                            trial_occurrence_links=None, posting_keys=None, posting_links=None):
     """Bounded writer, retaining one source/batch and the caller's transaction."""
     from . import evidence_resolution, analysis_snapshot, table_import
     from .import_staging import PLAN_CHUNK_BYTES, _encode_value
@@ -1343,11 +1359,14 @@ def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, s
             if references and (len(references) >= WRITE_CHUNK or encoded_bytes + size > PLAN_CHUNK_BYTES):
                 write_chunk()
                 encoded_bytes = 0
-            key = identity(row, row["_occurrence_key"], row.get("_occurrence_scope"), incoming=True)
+            position = row["_source_row"]
+            alias = (posting_keys or {}).get(position)
+            occurrence, scope = (alias[1],alias[2]) if alias else (row["_occurrence_key"],row.get("_occurrence_scope"))
+            key = identity(row, occurrence, scope, incoming=True)
             if ambiguous is not None and key in ambiguous:
                 from .services.cases import ServiceError
                 raise ServiceError(409, "trial_occurrence_ambiguous", "同一原件的等值记录已有多条流水，无法确定唯一来源链接")
-            old = trial_occurrence_links.get(row["_source_row"]) or known.get(key)
+            old = trial_occurrence_links.get(position) or (posting_links or {}).get(position) or known.get(key)
             if old is not None:
                 duplicate += 1
                 references.append((row["_source_row"], old, False, "duplicate"))

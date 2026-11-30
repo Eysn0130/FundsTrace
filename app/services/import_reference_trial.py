@@ -1,5 +1,6 @@
 """Read source reference columns and verify a bounded, ready-only policy proposal."""
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from itertools import combinations
@@ -15,6 +16,7 @@ from .cases import ServiceError
 _CHOICES = {"SEPARATE": "编号分别有独立来源用途，分列保留",
             "KEEP": "现有证据支持继续沿用预览解释", "DEFER": "原表用途未能判定"}
 _QUESTION = "核对当前原表交易流水号与凭证引用的用途，选择是否分别保留并标明原列。"
+_PRIMARY_QUESTION = "若按原表分列保留编号，哪一原列提供每笔主交易编号？"
 _OTHER_NUMBER_HEADERS = frozenset(("日志号", "传票号", "清算编号", "清算流水号", "清算号", "任务号", "任务流水号",
                                    "冲正原号", "原交易流水号", "原始交易号", "交易参考号", "参考号", "凭证序号"))
 _SAFE_HEADERS = frozenset().union(*table_import._ALIASES.values(), *table_import._FINANCIAL_ALIASES.values(),
@@ -32,6 +34,7 @@ class LocalReferenceReview:
     source_sha256: str
     member_path: str
     rows: tuple[int, ...]
+    official_provider: Callable[[], model._LoopbackProvider] | None = None
 
 
 def _valid_witness_rows(rows):
@@ -43,8 +46,9 @@ def _valid_witness_rows(rows):
 class DesktopReferenceScope:
     """One startup-approved original in one case, bound to its first ready upload."""
 
-    def __init__(self, value):
-        if (type(value) is not dict or value.keys() != {"case_id", "source_sha256", "member_path", "rows"}
+    def __init__(self, value, directory=None, endpoints=None):
+        required = {"case_id", "source_sha256", "member_path", "rows"}
+        if (type(value) is not dict or not required <= value.keys() <= required | {"install"}
                 or type(value["case_id"]) is not int or not 0 < value["case_id"] < 2**63
                 or type(value["source_sha256"]) is not str or not re.fullmatch("[0-9a-f]{64}", value["source_sha256"])
                 or type(value["member_path"]) is not str
@@ -52,6 +56,13 @@ class DesktopReferenceScope:
                 or type(value["rows"]) is not list or not _valid_witness_rows(value["rows"])
                 or value["rows"][-1] > import_ready_evidence.import_layout_trial._MAX_SOURCE_ROWS):
             raise ValueError("Invalid desktop reference review scope")
+        self._official_provider = None
+        if "install" in value:
+            from .desktop_official_balance import official_provider
+
+            if directory is None or endpoints is None:
+                raise ValueError("Official reference review requires its desktop owner")
+            self._official_provider = official_provider(value, directory, endpoints)
         self._case_id = value["case_id"]
         self._sha256 = value["source_sha256"]
         self._member = value["member_path"]
@@ -83,7 +94,8 @@ class DesktopReferenceScope:
                 return
             if session["sha256"] == self._sha256:
                 self._grant = LocalReferenceReview(
-                    self._case_id, value["import_id"], layout["revision"], self._sha256, self._member, self._rows)
+                    self._case_id, value["import_id"], layout["revision"], self._sha256, self._member, self._rows,
+                    self._official_provider)
 
     def grant_for(self, case_id, import_id, body):
         grant = self._grant
@@ -92,6 +104,8 @@ class DesktopReferenceScope:
             == (grant.case_id, grant.import_id, grant.revision, grant.member_path, 1)
         ):
             return grant
+        if self._official_provider is not None:
+            raise ServiceError(409, "original_reference_scope_changed", "当前请求不属于核准的本机编号复审范围")
         return None
 
 
@@ -132,8 +146,10 @@ def _material(case_id, import_id, body, *, correct_fallback=False, witness_rows=
     facts = {**binding, "member_path": body.member_path, "header_row": body.header_row}
     request = json.loads(session["request_json"] or "{}")
 
+    question = _PRIMARY_QUESTION if witness_rows else _QUESTION
+
     def early(reason):
-        return assistance._packet("import", _QUESTION, facts, [], [], ("source_role",)), None, reason, None
+        return assistance._packet("import", question, facts, [], [], ("source_role",)), None, reason, None
 
     if request.get("reference_policy") == table_import.TRANSACTION_REFERENCE_POLICY:
         return early("reference_policy_already_selected")
@@ -218,7 +234,7 @@ def _material(case_id, import_id, body, *, correct_fallback=False, witness_rows=
                      for index, value in enumerate(headings, 1)])
     refs = [record["id"] for record in records]
     candidates = [assistance._candidate(choice, _CHOICES[choice], refs) for choice in ("SEPARATE", "KEEP")]
-    packet = assistance._packet("import", _QUESTION, facts, candidates, records, ("source_role",))
+    packet = assistance._packet("import", question, facts, candidates, records, ("source_role",))
     proof = {"policy": table_import.VERIFIED_REFERENCE_POLICY, "sha256": session["sha256"],
              "packet_sha256": packet["packet_sha256"], "member_path": body.member_path,
              "header_row": 1, "last_row": last, "columns": list(positions), "previous_accepted": items[0]["accepted"],
@@ -271,8 +287,12 @@ def prepare_upload(value):
 
 
 def _questions(refs, *, verbatim=False):
-    citations = {ref: f"{ref}｜{record['heading']}" if verbatim else f"引用物理列 {ref}"
-                 for ref, record in refs.items()} | {"NONE": "没有足够原列证据"}
+    if verbatim:
+        choices = {ref: f"{ref}｜{record['heading']}" for ref, record in refs.items()}
+        choices.update(KEEP=_CHOICES["KEEP"], DEFER=_CHOICES["DEFER"])
+        return {"primary": {"type": "choice", "instructions": _PRIMARY_QUESTION + (
+            "主号空时保持为空。证据支持沿用当前解释可选 KEEP，用途未定选 DEFER。"), "criteria": choices}}
+    citations = {ref: f"引用物理列 {ref}" for ref in refs} | {"NONE": "没有足够原列证据"}
     return {key: {"type": "choice", "instructions": prompt, "criteria": choices}
             for key, prompt, choices in (
                 ("choice", _QUESTION, _CHOICES),
@@ -289,11 +309,13 @@ def _checked(answer, questions):
 
 
 def _supported(answer, positions):
+    if "primary" in answer:
+        return answer["primary"] == f"C{positions[0]}"
     return (answer["choice"] == "SEPARATE"
             and [answer["transaction"], answer["voucher"]] == [f"C{position}" for position in positions])
 
 
-def _review(request, heads, view, questions, positions):
+def _review(request, heads, view, questions, positions, *, can_recheck=True):
     first, first_calls, recheck_calls = [], 0, 0
     for tag in heads:
         first_calls += 1
@@ -308,10 +330,14 @@ def _review(request, heads, view, questions, positions):
         if all(supported):
             return first[0], "first_agreement", first_calls, recheck_calls
         if any(supported):
+            if not can_recheck:
+                return None, "official_reference_review_unavailable", first_calls, 0
             recheck_calls += 1
             third = _checked(request(model._RECHECK, view, questions, first), questions)
+            if not _supported(third, positions):
+                return None, "reference_citations_unverified", first_calls, recheck_calls
             return third, "recheck_supported", first_calls, recheck_calls
-        reason = "reference_keep_existing" if all(answer["choice"] == "KEEP" for answer in first) else "no_agreement"
+        reason = "reference_keep_existing" if all(answer.get("primary", answer.get("choice")) == "KEEP" for answer in first) else "no_agreement"
         return None, reason, first_calls, recheck_calls
     except model.ProviderError:
         return None, "provider_error", first_calls, recheck_calls
@@ -358,12 +384,21 @@ def run(case_id, import_id, body, endpoints, *, grant=None, active=None):
     view = {key: facts[key] for key in ("header_row", "last_row", "covered_rows", "header_columns", "comparisons")}
     view["candidate_columns"] = {record["id"]: {**record["raw"], **record["structured"]}
                                  for record in packet["records"]}
-    request = model._LoopbackProvider(endpoints).reference_policy
+    official = verbatim is not None and grant.official_provider is not None
+    provider = grant.official_provider() if official else model._LoopbackProvider(endpoints)
+    if official:
+        from .official_review_gateway import OfficialReviewProvider
+
+        if not isinstance(provider, OfficialReviewProvider) or provider.endpoints != endpoints:
+            raise ServiceError(409, "original_reference_host_unavailable", "本机编号复审宿主与授权不符")
+    request = provider.reference_policy
     if verbatim is not None:
         view.update(verbatim)
         request = partial(request, before_request=fresh)
     questions = _questions(view["candidate_columns"], verbatim=verbatim is not None)
-    answer, reason, first, recheck = _review(request, model.first_reviewers(endpoints), view, questions, proof["columns"])
+    answer, reason, first, recheck = _review(
+        request, model.first_reviewers(endpoints), view, questions, proof["columns"],
+        can_recheck=verbatim is None or official)
     if fresh is not None:
         fresh()
     result.update(first_calls=first, recheck_calls=recheck, reason=reason)
@@ -371,17 +406,19 @@ def run(case_id, import_id, body, endpoints, *, grant=None, active=None):
         return {**result, "state": "unavailable"}
     if answer is None:
         return result
-    if not _supported(answer, proof["columns"]):
-        return {**result, "reason": "reference_citations_unverified"}
-    _, current, issue, _ = _material(case_id, import_id, body)
-    if issue is not None or current != proof:
+    _, current, issue, current_cells = _material(case_id, import_id, body, witness_rows=witness_rows)
+    if issue is not None or current != proof or current_cells != verbatim:
         raise ServiceError(409, "assistance_stale", "原件或核对范围已更新，请重新读取")
+    if fresh is not None:
+        fresh()
     try:
         prepared = imports.prepare_reference_trial(case_id, import_id, body.revision, proof)
     except ServiceError as error:
         if error.code != "reference_layout_not_admitted":
             raise
         return {**result, "reason": error.code}
+    # These are the independently reread certificate positions. A primary-only
+    # reply cannot declare a voucher role or substitute a different column.
     packet["selection"] = {"status": "review_only", "choice": "SEPARATE",
-                           "refs": [answer["transaction"], answer["voucher"]], "gap": None}
+                           "refs": [f"C{column}" for column in current["columns"]], "gap": None}
     return {**result, "state": "proposal", "prepared_preview": prepared}

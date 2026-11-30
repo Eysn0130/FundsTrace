@@ -310,6 +310,25 @@ class FeedbackSummary(ContractModel):
     unresolved_examples: list[FeedbackExample] = Field(default_factory=list)
 
 
+class ImportSourceColumn(ContractModel):
+    index: int
+    heading: str
+    label: str
+    fields: list[str]
+    options: list[str]
+    primary: bool = False
+    method: Literal["rule", "manual", ""]
+    status: Literal["mapped", "preserve", "conflict"]
+
+
+class ImportSourceColumnRegion(ContractModel):
+    member_path: str
+    header_row: int
+    columns: list[ImportSourceColumn]
+    source_rows: list[int]
+    aligned_count: int
+
+
 class TableSummary(ContractModel):
     unsupported_attachments: int = 0
     non_business_attachments: int = 0
@@ -329,6 +348,7 @@ class TableSummary(ContractModel):
     unresolved_examples: list[FeedbackExample] = Field(default_factory=list)
     documents: list[dict[str, Any]] = Field(default_factory=list)
     mapping_evidence: list[dict[str, str]] = Field(default_factory=list)
+    column_regions: list[ImportSourceColumnRegion] = Field(default_factory=list, exclude_if=lambda regions: not regions)
 
 
 ReadyEvidenceRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -358,6 +378,37 @@ class ImportReadyReadRequest(ContractModel):
     header_row: PhysicalPosition
     source_rows: list[PhysicalPosition] = Field(default_factory=list, max_length=4)
     columns: list[PhysicalPosition] = Field(default_factory=list, max_length=16)
+
+
+class OpeningReplyAction(ContractModel):
+    revision: ReadyEvidenceRevision
+    member_path: ReadyMember
+    source_row: PhysicalPosition
+    observe: bool = False
+    proposal: Literal["REPORTED_DESIGNATION", "NO_AFFIRMATIVE_NAME", "QUERY_ONLY", "DEFER"] | None = None
+
+
+class ReportedResidenceAction(ContractModel):
+    revision: ReadyEvidenceRevision
+    member_path: ReadyMember
+    source_row: PhysicalPosition
+    observe: bool = False
+    proposal: Literal["REPORTED_CUSTOMER", "OTHER_PERSON", "DEFER"] | None = None
+
+
+class SubaccountColumnAction(ContractModel):
+    revision: ReadyEvidenceRevision
+    member_path: ReadyMember
+    source_row: PhysicalPosition
+    proposal: str | None = Field(default=None, pattern=r"^(?:C[1-9][0-9]?|DEFER)$")
+    observe: bool = False
+    prepare: bool = False
+
+
+class ImportRecordedClockRequest(ContractModel):
+    revision: ReadyEvidenceRevision
+    member_path: ReadyMember
+    source_row: PhysicalPosition
 
 
 class ImportReadyColumn(ContractModel):
@@ -412,7 +463,7 @@ class ImportLayoutReadRequest(ContractModel):
 class ImportColumnEvidenceRequest(ContractModel):
     revision: ReadyEvidenceRevision
     member_path: ReadyMember
-    header_row: PhysicalPosition
+    header_row: PhysicalPosition | None = None
     column_start: PhysicalPosition = 1
     compare_columns: list[PhysicalPosition] = Field(default_factory=list, max_length=16)
 
@@ -469,6 +520,7 @@ class ImportPostingRoleTrialRequest(ContractModel):
     header_row: PhysicalPosition
     field: Literal["own_direction_amount"]
     decision_mode: Literal["single_qwen"] | None = None
+    source_row: PhysicalPosition | None = None
 
 
 class ImportBalanceRoleClaim(ContractModel):
@@ -729,7 +781,16 @@ class IntakeReceipt(ContractModel):
     stage: str
     source_available: bool
     items: list[IntakeMaterial]
+    layout_review: ImportLayoutAccess | None = Field(default=None, exclude_if=lambda value: value is None)
     source_field_notes: list[ImportSourceFieldNote] = Field(default_factory=list, exclude_if=lambda notes: not notes)
+
+
+class ImportSourceColumnEdit(ContractModel):
+    member_path: ReadyMember
+    header_row: PhysicalPosition
+    column: Annotated[int, Field(strict=True, ge=1, le=256)]
+    fields: list[Literal["reported_transaction_place", "summary", "channel"]] = Field(max_length=1)
+    primary: Literal["reported_transaction_place", "summary", "channel"] | None = None
 
 
 class RepreviewRequest(ContractModel):
@@ -740,6 +801,7 @@ class RepreviewRequest(ContractModel):
     # every row whose voucher differs. Never inferred from cell values.
     reference_policy: Literal["transaction-reference-v1"] | None = None
     ready_revision: ReadyEvidenceRevision | None = None
+    column_edits: list[ImportSourceColumnEdit] | None = Field(default=None, max_length=256)
 
 
 class CommitRequest(RepreviewRequest):
@@ -923,6 +985,8 @@ class ImportOriginalCell(ContractModel):
     value: str
     fields: list[str]
     kind: Literal['text', 'number', 'date', 'boolean', 'error', 'formula'] = 'text'
+    present: bool | None = Field(default=None, exclude_if=lambda present: present is None)
+    header_row: int | None = Field(default=None, exclude_if=lambda row: row is None)
 
 
 class ImportReadyBinding(ContractModel):
@@ -944,6 +1008,35 @@ class ImportReadyEvidence(ImportReadyBinding):
     rows: list[ImportReadySourceRow]
 
 
+ClockResolution = Literal["day", "minute", "second", "fraction"]
+
+
+class ImportClockWitness(ContractModel):
+    column: PhysicalPosition
+    heading: str
+    raw: str | None
+    kind: Literal["text", "number", "date", "boolean", "error", "formula"] | None
+    finding: Literal["date", "clock", "datetime", "unresolved", "other_role", "corroborating"]
+    literal_resolution: ClockResolution | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+        description="Precision of the raw value in this original cell. The transaction clock role is assessed separately.",
+    )
+
+
+class ImportRecordedClock(ImportReadyBinding):
+    member_path: ReadyMember
+    header_row: PhysicalPosition | None
+    region_last_row: PhysicalPosition | None
+    source_row: PhysicalPosition
+    state: Literal["reported", "pending"]
+    reason: Literal["source_clock", "date_only", "invalid_time", "conflicting_time", "missing_time",
+                    "header_unproved", "role_unproved", "cell_type_unproved", "timezone_unproved"]
+    value: str | None
+    trade_time_precision: Literal["date", "time", "date_or_midnight"] | None
+    resolution: ClockResolution | None
+    witnesses: list[ImportClockWitness]
+
+
 class ImportReadyProposal(ImportReadyBinding):
     field: LedgerColumnRole
     action: Literal["CANDIDATE", "DEFER"]
@@ -958,8 +1051,14 @@ class ImportReadyVerdict(ImportReadyBinding):
                     "source_role_unproven", "incomplete_source_scope"]
 
 
+class ImportSourceHeader(ContractModel):
+    header_row: PhysicalPosition
+    last_row: PhysicalPosition
+
+
 class ImportLayoutWindow(ImportReadyBinding):
     member: ImportLayoutMember
+    source_header: ImportSourceHeader | None = Field(default=None, exclude_if=lambda value: value is None)
     row_start: PhysicalPosition
     column_start: PhysicalPosition
     rows: list[ImportReadySourceRow]
