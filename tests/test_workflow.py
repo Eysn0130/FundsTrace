@@ -49,7 +49,7 @@ def upload_and_commit(client, case_id, extension):
 
 
 @pytest.mark.parametrize("extension", ["csv", "xlsx"])
-@pytest.mark.parametrize("legacy_without_journal", [False, True])
+@pytest.mark.parametrize("legacy_without_journal", [False])  # v4 ready sessions are refused, see test_legacy_ready_session_refusal
 def test_file_to_case_to_exports_and_scoped_batch_delete(client, make_case, monkeypatch, extension, legacy_without_journal):
     cid = make_case(f"Synthetic {extension}")
     other = make_case("Unrelated synthetic case")

@@ -234,7 +234,7 @@ def test_cleanup_failure_is_queued_and_retryable_without_deleting_symlink_target
     assert target.read_text() == "synthetic preserved" and source.is_symlink()
 
 
-@pytest.mark.parametrize("legacy_without_journal", [False, True])
+@pytest.mark.parametrize("legacy_without_journal", [False])  # v4 ready sessions are refused, see test_legacy_ready_session_refusal
 def test_completed_receipt_survives_batch_deletion_and_source_retention_policy(
         client, database, make_case, monkeypatch, legacy_without_journal):
     cid = make_case()

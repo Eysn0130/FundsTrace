@@ -893,6 +893,15 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=()):
 
 
 
+def _legacy_table_ready_session(profile, session):
+    """A table ready session from the legacy v4 parser must be re-previewed.
+
+    That parser never checked an amount heading's unit or the currency
+    column's role ("金额(万元)" 1.5 would be written as 1.50).
+    """
+    return profile == importer.PARSER_VERSION and session["suffix"] in {".csv", ".tsv", ".txt", ".xlsx", ".xls"}
+
+
 def _remember_posting_overlap(request, plan):
     from .import_posting_overlap import HOLD
     request.pop(HOLD, None)
@@ -2613,7 +2622,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                         raise ServiceError(409, "preview_changed", "表前的方向用途尚未核准，请重新预览") from exc
                 if scope and scope["profile"] == table_import.CSV_REPORTED_MARKER_HEADER_PROFILE:
                     raise ServiceError(409, "preview_changed", "请用同一原件重新预览表前的方向用途")
-            if profile == importer.PARSER_VERSION and session["suffix"] in {".csv", ".tsv", ".txt", ".xlsx", ".xls"}:
+            if _legacy_table_ready_session(profile, session):
                 raise ServiceError(409, "preview_changed", "旧版准备未核对原币种和金额尺度，请重新上传原件预览")
             is_pdf = profile in _PDF_PROFILES
             is_table = profile in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES)

@@ -49,7 +49,9 @@ def sources(client, case_id, flow_id):
     return response.json()["items"]
 
 
-@pytest.fixture(params=["legacy-v4", "current"])
+# A recreated v4 ready session is refused at commit (see
+# test_legacy_ready_session_refusal); only the current contract imports.
+@pytest.fixture(params=["current"])
 def source_profile(request):
     return request.param
 
@@ -132,6 +134,8 @@ def test_http_existing_timestamp_rows_and_source_versions_remain_compatible(
     one = "2026-01-01 10:00:00.100000,SYN-A,SYN-B,0.01\n"
     two = "2026-01-01 10:00:00.200000,SYN-A,SYN-B,0.01\n"
     with monkeypatch.context() as previous_parser:
+        # Recreate a source registered before legacy ready sessions were refused.
+        previous_parser.setattr(imports, "_legacy_table_ready_session", lambda profile, session: False)
         previous_parser.setattr(importer, "PARSER_VERSION", "funds-trace-table-v3")
         previous_parser.setattr(imports, "TABLE_PROFILE", "funds-trace-table-v3")
         previous = upload(client, case_id, header + one)
