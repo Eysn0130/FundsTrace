@@ -115,8 +115,11 @@ def _cell_text(value):
 _NOTE = re.compile(r"[\u3400-\u9fff\s:：,，;；()（）]")
 _A1_RANGE = re.compile(r"(?<![A-Za-z])[A-Za-z]{1,3}\s*(\d{1,7})\s*[:：~～至到-]\s*[A-Za-z]{1,3}\s*(\d{1,7})(?!\d)")
 _ORDINAL_ROW = re.compile(r"第\s*(\d{1,7})\s*行")
-_SELF_ROW = re.compile(r"本行|本笔|此行|该行")
+# "本行" also means "this bank", so it needs an explicit prior-posting use.
+_SELF_BANK_OR_ROW = re.compile(r"本行")
+_SELF_ROW = re.compile(r"本笔|此行|该行")
 _PRIOR_USE = re.compile(r"前笔|上笔|上一笔|前一笔|另笔|他笔|不是本笔|非本笔")
+_QUERY_USE = re.compile(r"查询|前笔|上笔|上一笔|前一笔|另笔|他笔|不是本笔|非本笔")
 
 
 class _RegionCitations:
@@ -124,7 +127,7 @@ class _RegionCitations:
 
     Whole cells are counted exactly. Every transaction or voucher literal of
     the region is searched as a substring of each written note (a cell with
-    CJK text, spaces or punctuation) through a four-character prefix index.
+    CJK text, spaces or punctuation) by set lookups grouped by literal length.
     Notes also address physical rows by A1/RC coordinates, A1 ranges,
     "第N行", or "本行/本笔" together with a prior-query use.
     """
@@ -162,7 +165,8 @@ class _RegionCitations:
                 low, high = sorted((int(low), int(high)))
                 # Only rows of this region can be addressed; clip, never drop.
                 self.addressed.update(range(max(low, first), min(high, stop) + 1))
-            if _SELF_ROW.search(text) and _PRIOR_USE.search(text):
+            if (_SELF_ROW.search(text) and _QUERY_USE.search(text)
+                    or _SELF_BANK_OR_ROW.search(text) and _PRIOR_USE.search(text)):
                 self.addressed.add(pos)
 
     def exclusive(self, number, values, identifiers):
