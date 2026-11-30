@@ -660,6 +660,7 @@ REASONS[table_tiered_headers.PARENT_REASON] = "两层表头的父标题行"
 REASONS[table_sign_declarations.LEG_OUTSIDE] = "原件金额符号说明只适用于本方腿，此行是对方腿"
 REASONS[table_sign_declarations.LEG_UNPROVED] = "本行的腿别、币种或符号作用范围未能核对"
 REASON_CODES = frozenset(REASONS)
+DEFAULT_CNY_BASIS = "沿用普通表格历史默认币种CNY；来源未提供币种"
 DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
@@ -3123,11 +3124,14 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         issues.append("invalid_currency")
     required_currency = corroborate_trade_clock or any(
         item.get("required_source_currency") for item in candidates.get("currency", []))
-    # A positive monetary movement requires a currency from this record.
-    # A blank or absent source field cannot implicitly nominate a currency.
-    if not currencies and (required_currency or amount is not None and amount != 0):
+    # A table without any currency column keeps the released ordinary default:
+    # its movements are CNY and the record states that basis (the user may
+    # change it at import). A currency column that is blank, invalid or in
+    # conflict never nominates a currency; such a movement stays pending.
+    default_cny = not currency_candidates and not required_currency
+    if not currencies and not default_cny and (required_currency or amount is not None and amount != 0):
         issues.append("invalid_currency")
-    currency = currencies[0] if currencies else ""
+    currency = currencies[0] if currencies else ("CNY" if default_cny else "")
     unit_currencies = {candidate.get("unit_currency") for name in (*table_financial.MONEY_FIELDS, *(table_contracts.MONEY_FIELDS if source_contract else ())) for candidate in candidates.get(name, []) if candidate.get("unit_currency") and _text(_value(row, candidate))}
     if unit_currencies and unit_currencies != {currency}:
         issues.append("currency_unit_conflict")
@@ -3140,7 +3144,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if not currencies and has_reported_currency:
         notes["currency_basis"] = "来源已报告币种，现有依据无法核实，按原始记录保留"
     elif not currencies:
-        notes["currency_basis"] = "来源币种未明确，按原始记录保留"
+        notes["currency_basis"] = (DEFAULT_CNY_BASIS if currency == "CNY" else "来源币种未明确，按原始记录保留")
     if mode == "B":
         own = (fields["self_name"], fields["self_account"], own_bank)
         counter = (fields["counter_name"], fields["counter_account"], fields["counter_bank"])
