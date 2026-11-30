@@ -476,12 +476,20 @@ def _group_bijection(region, column, literal, members, old):
         return False
     if len({fid for _, fid, _, _ in members}) != len(members):
         return False
-    registered = {}
+    registered, carriers = {}, None
     for _, fid, _, competitors in members:
+        rows_by_carrier = {}
         for entry_fid, _, src, member, _, number, _ in competitors:
             if entry_fid != fid:
                 return False
-            registered.setdefault((src, member), set()).add(number)
+            rows_by_carrier.setdefault((src, member), set()).add(number)
+        # Each member corresponds to exactly one row of every registered carrier.
+        if carriers is None:
+            carriers = set(rows_by_carrier)
+        if set(rows_by_carrier) != carriers or any(len(numbers) != 1 for numbers in rows_by_carrier.values()):
+            return False
+        for carrier, numbers in rows_by_carrier.items():
+            registered.setdefault(carrier, set()).update(numbers)
     # Each registered carrier must hold the literal on exactly the rows that
     # correspond to this group, one row per member.
     for (src, member), numbers in registered.items():

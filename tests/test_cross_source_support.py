@@ -372,3 +372,15 @@ def test_a_voucher_repeated_only_in_its_column_does_not_hold_the_row(client, mak
     second = register(client, cid, workbook_carrier(rows, padded=True))
     assert [second["rows"][n]["disposition"] for n in (2, 3, 4, 5)] == ["duplicate"] * 4
 
+
+def test_a_short_number_stays_pending_with_its_reason(client, make_case):
+    cid = make_case("Synthetic short number")
+    rows = base_rows()
+    rows[0]["交易流水号"] = "P2"
+    first = register(client, cid, csv_carrier(rows))
+    second = register(client, cid, workbook_carrier(rows))
+    assert second["rows"][2]["disposition"] == "unresolved"
+    assert "原号不足四位" in second["rows"][2]["details"]["reason"]
+    assert [second["rows"][n]["disposition"] for n in (3, 4, 5)] == ["duplicate"] * 3
+    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+
