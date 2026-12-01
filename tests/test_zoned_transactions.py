@@ -246,9 +246,11 @@ def test_strong_event_reference_compares_instants_and_keeps_balances(client, mak
             with monkeypatch.context() as chunks:
                 chunks.setattr(funds_projection, "CHUNK", 1)
                 full = client.post("/api/canvas/investigation/time", json={"case_id": cid}).json()
-            assert full["summary"]["transactions"]["total"] == "200.00"
-            assert full["summary"]["transactions"]["cnt"] == 2
-            assert full["summary"]["transactions"]["pending_observation_count"] == 2
+            # The pending same-pair group counts once, also across projection chunks (P0-2).
+            assert full["summary"]["transactions"]["total"] == "100.00"
+            assert full["summary"]["transactions"]["cnt"] == 1
+            # One representative remains, so no time-pending observation is left over.
+            assert "pending_observation_count" not in full["summary"]["transactions"]
             one = client.post("/api/canvas/investigation/time", json={"case_id": cid,
                 "start": "2026-04-05T16:02:03.456789Z", "end": "2026-04-05T16:02:03.456789Z"}).json()
             assert one["summary"]["transactions"]["cnt"] == 1
@@ -269,7 +271,7 @@ const countStart=source.indexOf('function fundsCount('),countEnd=source.indexOf(
 const context=vm.createContext({state:{edgeLabels:new Set(['money'])}});
 vm.runInContext(fs.readFileSync(root+'/static/money.js','utf8'),context);
 vm.runInContext(constants+'\n'+source.slice(countStart,countEnd)+'\n'+source.slice(start,end),context);
-assert.equal(context.edgeLabel(data.uncertain),'2笔·¥200.00');
+assert.equal(context.edgeLabel(data.uncertain),'1笔·¥100.00');
 assert.equal(context.edgeLabel(data.known),'3笔·¥9.06');
 """
             rendered = subprocess.run(["node", "-e", script, str(root)], input=json.dumps({"uncertain": graph["edges"][0],
