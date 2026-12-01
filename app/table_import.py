@@ -761,12 +761,16 @@ def _money_cell(value):
     return bool(_MONEY_TEXT.match(text))
 
 
-_NOTE_HINT = re.compile(r"币|货币|currency|ccy|人民币|rmb|cny|元|[A-Z]{3}", re.I)
-
-
 def _note_row(row):
-    """A copy of a non-transaction row kept for the currency-note reading (hinted rows only)."""
-    return list(row) if row is not None and _NOTE_HINT.search(" ".join(_text(cell) for cell in row)) else None
+    """A copy of a non-transaction row kept for the currency-note reading.
+
+    Kept when it could matter: a foreign name or code (the same list the strict
+    reading uses), a currency label, or a CNY value a label above may need."""
+    if row is None:
+        return None
+    text = unicodedata.normalize("NFKC", " ".join(_text(cell) for cell in row))
+    return (list(row) if _preamble_foreign_mention().search(text) or _PREAMBLE_CURRENCY_LABEL.search(text)
+            or any(literal in text.lower() for literal in _CNY_LITERALS) else None)
 
 
 def currency_note_row(rows, transactions):
@@ -6500,7 +6504,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             document["row_count"] = len(included) - 1
             document["scope_kind"] = "owner_granted_books"
         for index, row in enumerate(raw_rows, start=1):
-            read_clock = None
+            interpreted = False
             if included is not None and index not in included:
                 continue
             if profile in EVIDENCE_PROFILES or profile in {SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES}:
@@ -6665,7 +6669,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     movement_units, document["header_rows"][-1], index, row, candidates)
                 if sheet["path"] in workbook_money_issues:
                     money_problem, unit_origin = "unknown_unit", workbook_money_issues[sheet["path"]]
-                read_clock = candidates.get("trade_time", ())
+                interpreted = True
                 outcome, row_candidates, row_reference_policy, interpreter, options = _interpret_table_row(
                     row, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
                     sign_contracts.get(sheet["path"]), check_direction=check_direction_declaration,
@@ -6941,11 +6945,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 result.update(_source_row=number, _source_sheet=plan["sheet"], _source_row_kind=ROW_KIND, _record_key=key)
                 plan["rows"].append(result)
                 sheet_transactions.add(index)
-            elif (any(_time(_value(row, item)) for item in read_clock) if read_clock is not None
-                  else header_no is not None and index > header_no + 1 and any(_time(cell) for cell in row or ())):
-                # A data row whose time reads is a transaction even when held
-                # (conflicting field, foreign currency, a region boundary the
-                # reader did not interpret): never a currency note.
+            elif ((any(_time(_value(row, item)) for item in row_candidates.get("trade_time", ()))
+                   and any(_money_cell(_value(row, item)) for field in ("amount", "income_amt", "expense_amt")
+                           for item in row_candidates.get(field, ()) if "index" in item))
+                  if interpreted
+                  else header_no is not None and index > header_no + 1
+                  and any(_time(cell) for cell in row or ()) and any(_money_cell(cell) for cell in row or ())):
+                # A data row whose time and money read is a transaction even
+                # when held (conflicting field, foreign currency, a region
+                # boundary the reader did not interpret): never a currency note.
+                # An account row (开户日期, 余额 elsewhere) is not.
                 sheet_transactions.add(index)
             elif (kept := _note_row(row)) is not None or index - 1 in kept_notes:
                 kept_notes[index] = kept if kept is not None else list(row or ())
@@ -6963,6 +6972,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             elif other := next((item for item in note_rows if item != path and notes.get(item)), None):
                 needed[path] = f"同一上传的「{names[other]}」写明或提到非人民币币种，金额待核。"
         if needed:
+            # Release this pass before the second one holds its own copy.
+            plan["rows"].clear()
+            plan["records"].clear()
+            note_rows.clear()
+            for sheet in sheets:
+                sheet["rows"] = []
             # The first pass consumed a member's one-shot decode; decode again.
             decoded = (None if arguments["decoded_csv"] is None
                        else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
