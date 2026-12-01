@@ -4147,6 +4147,7 @@ def _append_auxiliary_sheet(plan, sheet, *, details_pool=None, tiers=(), confirm
             details["validation_issues"] = reason
             details[CONFIRMED_NOTE_FIELD] = json.dumps(wrong_scope, sort_keys=True, separators=(",", ":"))
         if valid and plan["profile"] in EVIDENCE_PROFILES:
+            from . import evidence_resolution
             value = evidence_resolution.auxiliary_evidence([_text(_header_value(h, plan["profile"])) for h in headers],
                                                          [_evidence_value(v, plan["profile"]) for v in row], role,
                                                          native_observations=plan["profile"] in NATIVE_OBSERVATION_PROFILES)

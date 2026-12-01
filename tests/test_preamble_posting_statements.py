@@ -1,0 +1,45 @@
+"""A cover line withholds postings only when it states their effect.
+
+Counterexample kept from the earlier reader: a cover line saying the listed
+amounts are only application amounts, or that the bank refused the payments,
+was ignored and the rows were booked as real money. Those statements still
+withhold every row beneath them. A cover line that merely names the table or
+a bank (a column title of a neighbouring table, a page count, a column-role
+caption) states nothing about a posting and no longer withholds anything.
+"""
+import pytest
+
+from app import table_import
+
+HEADER = "交易时间,本方账号,对方账号,收付标志,交易金额,交易币种"
+ROW = "2026-07-03 16:18:19,SYN-BOOK,SYN-PEER,入,1.03,CNY"
+
+
+def read(cover, **options):
+    raw = "\n".join((cover, HEADER, ROW, "")).encode()
+    plan = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE, **options)
+    [posting] = [record for record in plan["records"] if record["source_row"] == 3]
+    return [str(row["amount"]) for row in plan["rows"]], posting["disposition"], posting["reason_code"]
+
+
+@pytest.mark.parametrize("cover", [
+    "本表所列金额仅为申请金额",
+    "本表各笔均被银行拒付",
+    "开户银行已拒绝本笔付款",
+    "资金收付尚未确认",
+    "开户银行退回该款项",
+    "本表各笔已冲正",
+])
+def test_cover_statement_about_posting_effect_withholds_the_rows(cover):
+    assert read(cover) == (["1.03"], "accepted", "transaction_valid")  # the earlier reader booked it
+    assert read(cover, _ordinary_source_posting=True) == ([], "unresolved", "unknown_status")
+
+
+@pytest.mark.parametrize("cover", [
+    "开户银行网点",
+    "本表共一页",
+    "仅适用于本表区下列逐笔流水：过账位置是每笔款项实际入账或支出的本方账户",
+])
+def test_cover_line_naming_a_table_or_bank_does_not_withhold_the_rows(cover):
+    assert read(cover, _ordinary_source_posting=True) == (["1.03"], "accepted", "transaction_valid")
+

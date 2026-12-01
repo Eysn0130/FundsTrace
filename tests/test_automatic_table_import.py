@@ -531,14 +531,17 @@ def test_manual_mapping_provenance_is_preserved_through_public_commit(client, ma
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == content
 
 
-def test_historical_unpinned_session_keeps_v4_direction_contract(client, database, make_case):
+def test_historical_unpinned_session_keeps_v4_direction_contract(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic historical session")
     content = ("交易时间,本方账号,对方账号,交易金额,收入金额,支出金额,收付标志\n"
                "2026-01-01 10:00:00,SYN-A,SYN-B,1.01,0,9.99,收入\n").encode()
     view = preview(client, cid, content)
     assert view["table_summary"]["unresolved"] == 1
-    # Recreate a historical ready session without the new internal version pin.
+    # Recreate a historical ready session without the new internal version pin,
+    # confirmed before v4 ready sessions were refused (see
+    # test_legacy_ready_session_refusal for that refusal and its counterexample).
     database.x("update import_sessions set request_json=null where import_id=?", [view["import_id"]])
+    monkeypatch.setattr(imports, "_legacy_table_ready_session", lambda profile, session: False)
     job = complete(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == 1
     assert database.q_raw("select parser_version from import_sources where source_id=?", [view["import_id"]])[0]["parser_version"] == importer.PARSER_VERSION
@@ -1346,7 +1349,11 @@ def test_trial_coded_bank_csv_keeps_signs_exact_and_leaves_reversal_unpaired(cli
         ("D:借", "-2.00", "99.63", "美元", "10", "", "SYN-PEER"),
     ])
     old = preview(client, case, payload)
-    assert (old["table_summary"]["profile"], old["table_summary"]["accepted"]) == ("funds-trace-table-v69", 0)
+    # An ordinary upload with separate own card and account columns is read by
+    # the typed endpoint version (see test_reported_endpoint_refresh); it still
+    # accepts none of these coded rows.
+    assert (old["table_summary"]["profile"], old["table_summary"]["accepted"]) == (table_import.TYPED_ENDPOINT_PROFILE, 0)
+    assert old["table_summary"]["reason_counts"] == {"missing_direction": 2, "negative_amount": 3}
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     view = preview(client, case, payload)
     assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (2, 3)

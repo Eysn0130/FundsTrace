@@ -12,6 +12,7 @@ from test_api_v1 import poll
 from test_automatic_table_import import preview
 from test_cases import archive_of, exported, import_package, members, rewrite_parquet
 from test_feedback_import_api import complete
+from test_reported_endpoint_refresh import complete_refreshed
 
 
 UNKNOWN = ("发生时点,已调单账户,对方账号,交易金额,收付标志,交易币种,证件号\n"
@@ -372,7 +373,9 @@ def test_later_different_roles_do_not_extend_the_first_source_note(
     ready = client.get(card + "/intake").raise_for_status().json()
     assert "source_field_notes" not in ready
 
-    job = complete(client, cid, view)
+    # A separate counterparty card column makes the earlier endpoint reading
+    # stale; it is refreshed on the same original before registration.
+    job = (complete_refreshed if "对手卡号" in first_role_headers else complete)(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == 0
     assert "source_field_notes" not in client.get(card + "/intake").raise_for_status().json()
     review = client.get(card + "/review", params={"member_path": "table.csv"}).raise_for_status().json()

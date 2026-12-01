@@ -64,7 +64,8 @@ _ACTIVE = re.compile(rf"{_ACTOR}(?:已经|已)?(?:明确|正式|予以)?{_REFUSA
 _NO_REFUSAL = re.compile(rf"(?:(?:未|没有|并未)(?:被{_ACTOR})?|{_ACTOR}(?:未|没有|并未)){_REFUSAL}")
 _ROLE_FRAME = re.compile(rf"{_ACTOR}(?:已经|已)?(?:对|将|把)")
 _REFUSAL_RESULT = re.compile(rf"(?:已|已经)?(?:明确|正式|予以)?{_REFUSAL}(?:了)?")
-_EFFECT_MARKER = re.compile(r"拒[付绝]|申请金额|未.{0,6}(?:入账|划付|扣款|收付|支付|发生|执行)|"
+# A returned, reversed or voided payment is also an effect on the posting.
+_EFFECT_MARKER = re.compile(r"拒[付绝]|申请金额|退[回汇款票]|冲正|撤销|作废|未.{0,6}(?:入账|划付|扣款|收付|支付|发生|执行)|"
                             r"(?:入账|收付|付款|划款)(?:待核|未定)|没有.{0,6}(?:发生|收付|扣款)")
 
 # The object is a distinct request concerning an original transaction.
@@ -161,7 +162,7 @@ def complete_event_statement(value):
     return len(events) == 1 and _assertion(text, events[0]) is not None
 
 
-def _claims(value, row, *, statement_field=True):
+def _claims(value, row, *, statement_field=True, mention=True):
     text = unicodedata.normalize("NFKC", value).replace("\r\n", "\n")
     inherited = None
     previous_end = 0
@@ -205,7 +206,9 @@ def _claims(value, row, *, statement_field=True):
         # different transaction was mentioned first or quoted in the cell.
         adverse = (_EFFECT_MARKER.search(sentence) or _NEGATIVE.search(sentence)
                    or _UNCERTAIN.search(sentence) or table.source_transaction_status.explicitly_failed(sentence))
-        if (events and adverse) or (statement_field and (events or _AGENT.match(sentence) or adverse)):
+        # Naming a row, a table or a bank says nothing about a posting's effect
+        # unless the heading nominated this cell as a note or status column.
+        if (events and adverse) or (statement_field and (adverse or mention and (events or _AGENT.match(sentence)))):
             scopes = {_subject(e["scope"],row) for e in events}
             scopes.add(("row",row))
             for scope in sorted(scopes, key=str):
@@ -299,7 +302,8 @@ class PostingEvidence:
             formula = isinstance(cell,table._WorkbookValue) and (cell.formula or cell.invalid_type)
             if aligned and not is_header and not formula and i in notes and _typed_note(headings,row,raw.strip()):
                 continue
-            for scope,target,kind in _claims(raw,number,statement_field=nominated or header_row is None):
+            for scope,target,kind in _claims(raw,number,statement_field=nominated or header_row is None,
+                                             mention=nominated):
                 if (choice.startswith("BOOK_C") and kind=="pending" and scope=="row" and target==number
                         and aligned and not is_header and i in notes):
                     col=int(choice.removeprefix("BOOK_C"))
