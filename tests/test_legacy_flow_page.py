@@ -141,6 +141,10 @@ def frozen_legacy_flows(account: str = "", name: str = "", counter: str = "", kw
         memberships = {item["flow_id"]: item for item in event_resolution.members(case_id, [row["id"] for row in rows])}
         for row in rows:
             member = memberships.get(str(row["id"]), {})
+            # The R4 DTO had no fold keys; this frozen copy reads today's
+            # projection, which adds them internally (ticket P0).
+            for key in ("fact_kept_id", "fact_mirror_peer_id", "fact_mirror_rule"):
+                row.pop(key, None)
             row.update(event_id=member.get("event_id"), event_state=member.get("status", "unknown"),
                        observation_ids=row.get("observation_ids", [str(row["id"])]),
                        granularity="observation" if granularity == "observations" else "confirmed_event" if row["fact_status"] == "confirmed" else "unresolved_observation")

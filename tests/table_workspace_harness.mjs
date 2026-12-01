@@ -1653,3 +1653,23 @@ test('horizontal wheel and Shift scrolling plus native scroll events never fetch
   assert.equal(f.requests.length, 2, 'the compensated baseline also ignores later horizontal and programmatic scroll events');
   assert.equal(viewport.scrollTop, compensated); assert.equal(viewport.scrollLeft, 200);
 });
+
+test('both rows of a two-ledger mirror pair select and clear together and are announced as one transfer', async () => {
+  const f = harness();
+  const kept = { ...flow(7), observation_ids: ['7'], mirror_role: 'kept', mirror_peer_id: '9', granularity: 'unresolved_observation' };
+  const folded = { ...flow(9), observation_ids: ['9'], mirror_role: 'folded', mirror_peer_id: '7', granularity: 'unresolved_observation' };
+  f.network(async () => ({ page: 1, size: 50, total: 3, rows: [flow(8), folded, kept] }));
+  await f.search();
+  const row = id => f.rows().find(node => node.dataset.id === String(id));
+  // This DOM keeps data attributes only; the light style and spoken note are
+  // covered by the browser check. Here: one observation set links the rows.
+  assert.deepEqual(row(9).dataset.observationIds.split(',').sort(), ['7', '9']);
+  assert.deepEqual(row(8).dataset.observationIds.split(','), ['8']);
+  f.toggleAnchor(9, true);
+  assert.equal(f.box(9).checked, true); assert.equal(f.box(7).checked, true); assert.equal(f.box(8).checked, false);
+  assert.equal(f.element('flowCkCount').textContent, '已选锚点 2 条记录');
+  f.toggleAnchor(7, false);
+  assert.equal(f.box(9).checked, false); assert.equal(f.box(7).checked, false);
+  assert.equal(f.element('flowCkCount').textContent, '已选锚点 0 条记录');
+  assert.equal(f.membershipCalls.length, 0);
+});

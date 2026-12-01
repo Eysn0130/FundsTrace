@@ -299,7 +299,7 @@ def test_resolution_write_failure_rolls_back_whole_import_and_retry_is_explicit(
     assert database.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 1
 
 
-def test_new_projection_uses_accepted_ledger_records_without_temporal_mirror_guess(client, make_case):
+def test_new_projection_uses_accepted_ledger_records_and_folds_the_two_ledger_mirror(client, make_case):
     cid = make_case("Synthetic dual ledgers")
     rows = [transaction(**{"交易账号": "SYN-A", "交易卡号": "SYN-C1", "交易金额": "100.00", "对手开户银行": "Synthetic bank B"}),
             transaction(**{"交易账号": "SYN-B", "交易卡号": "SYN-C2", "交易流水号": "SYN-T2", "交易金额": "100.00", "收付标志": "入", "交易对手账卡号": "SYN-A", "对手开户银行": "Synthetic bank A"})]

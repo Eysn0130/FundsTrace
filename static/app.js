@@ -245,7 +245,10 @@ window.addEventListener('DOMContentLoaded', async () => {
     const scopedCanvas = state.cases.find(entry => entry.id === state.caseId)?.scoped_canvas_id;
     if (scopedCanvas > 0) await loadCanvas(scopedCanvas, { tableQuery: 'caller' });
     const startupContext = caseContext();
-    if (!(scopedCanvas > 0)) await loadGraph(true, startupContext, { tableQuery: 'caller' });
+    if (!(scopedCanvas > 0)) {
+      await loadGraph(true, startupContext, { tableQuery: 'caller' });
+      if (isCurrentCase(startupContext)) window.requestMirrorJudgment?.('open');
+    }
     try {
       await applyPendingFocusEdge();
       await refreshCanvasList(null).catch(() => {});
@@ -2583,7 +2586,7 @@ async function loadCanvas(id, { tableQuery = 'binding' } = {}) {
   applyCanvasSnapshot(r.snapshot);
   window.FundsWorkspaceSession?.restore();
   state.canvasName = r.name;
-  requestMirrorJudgment('open');
+  window.requestMirrorJudgment?.('open');
   toast(`已调阅画布「${r.name}」（如需继续编辑，记得点「保存」）`);
 }
 
@@ -2661,8 +2664,9 @@ function bindCanvases() {
         await loadGraph(true, activated, action === 'delete' ? { tableQuery: 'caller' } : {});
         if (!isCurrentCase(activated)) return;
         if (action === 'clone') applyCanvasSnapshot(snapshot);
+        if (action !== 'delete') window.requestMirrorJudgment?.('open');
         if (action === 'delete') {
-          try { window.FundsWorkspaceSession?.restore(); }
+          try { window.FundsWorkspaceSession?.restore(); window.requestMirrorJudgment?.('open'); }
           catch (error) {
             try { if (isCurrentCase(activated) && !state.graphLoading) await doSearch(1); }
             finally { throw error; }
@@ -2710,6 +2714,7 @@ function bindCanvases() {
       try {
         if (snapshot) applyCanvasSnapshot(snapshot);
         window.FundsWorkspaceSession?.restore();
+        window.requestMirrorJudgment?.('open');
       } catch (error) {
         try { if (isCurrentCase(activated) && !state.graphLoading) await doSearch(1); }
         finally { throw error; }
@@ -4783,7 +4788,7 @@ function revokeContext(context, token) {
  * tracking records, bulk tracking, opening a canvas and applying a time window.
  * State stays in memory per case, canvas and binding generation.
  */
-const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current: null, decided: new Set(), waiting: false };
+const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false };
 
 function mirrorJudgmentBinding() {
   return `${state.caseId}:${state.canvasId || 0}:${state.canvasGeneration}`;
@@ -4801,7 +4806,8 @@ function requestMirrorJudgment(trigger, ids = null) {
   // operation's new records are asked about.
   const touched = scope && trigger === 'track' ? pending.filter(group => group.member_ids.some(id => scope.has(String(id)))) : pending;
   if (scope && trigger === 'track') touched.forEach(group => mirrorJudgment.dismissed.delete(group.group_key));
-  const inWindow = scope && trigger === 'window' ? touched.filter(group => group.member_ids.some(id => scope.has(String(id)))) : touched;
+  const inWindow = scope && trigger === 'window' ? touched.filter(group => group.payer_ids.some(id => scope.has(String(id)))
+    && group.payee_ids.some(id => scope.has(String(id)))) : touched;
   const queued = new Set(mirrorJudgment.queue);
   for (const group of inWindow) {
     if (!mirrorJudgment.dismissed.has(group.group_key) && !queued.has(group.group_key)) mirrorJudgment.queue.push(group.group_key);
@@ -4813,7 +4819,13 @@ function pumpMirrorJudgment() {
   if (mirrorJudgment.binding !== mirrorJudgmentBinding()) return;
   if (!mirrorJudgment.queue.length) return;
   // Never replace a modal the user is working in, nor interrupt layout or loading.
-  if ($('#ctxModal').style.display !== 'none' || mirrorJudgment.current) { mirrorJudgment.waiting = true; return; }
+  const otherDialog = [...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]')]
+    .some(node => node.id !== 'ctxModal' && !node.closest?.('#ctxModal') && node.offsetParent !== null);
+  if ($('#ctxModal').style.display !== 'none' || mirrorJudgment.current || otherDialog) {
+    mirrorJudgment.waiting = true;
+    if (otherDialog) setTimeout(pumpMirrorJudgment, 500);
+    return;
+  }
   if (state.graphLoading || layoutJob || window.FundsCanvasEditor?.history?.status?.().busy) {
     setTimeout(pumpMirrorJudgment, 300); return;
   }
@@ -4824,6 +4836,9 @@ function pumpMirrorJudgment() {
     if (!group || mirrorJudgment.dismissed.has(key)) continue;
     const anchor = group.facts?.pairs?.[0]?.kept || group.member_ids[0];
     mirrorJudgment.current = key;
+    // Groups queued before this modal opened form its round; groups that
+    // tracking inside the modal adds later stay queued.
+    mirrorJudgment.round = [...mirrorJudgment.queue];
     openContext(String(anchor)).then(() => {
       const selection = state.ctx;
       if (!selection || selection.closed || mirrorJudgment.current !== key) return;
@@ -4844,11 +4859,13 @@ function pumpMirrorJudgment() {
 function mirrorJudgmentClosed() {
   const key = mirrorJudgment.current;
   mirrorJudgment.current = null;
+  const round = new Set(mirrorJudgment.round); mirrorJudgment.round = [];
   if (key && !mirrorJudgment.decided.has(key)) {
     // Closed without a judgment: this round asks no more.
     mirrorJudgment.dismissed.add(key);
-    mirrorJudgment.queue.forEach(item => mirrorJudgment.dismissed.add(item));
-    mirrorJudgment.queue = [];
+    round.forEach(item => mirrorJudgment.dismissed.add(item));
+    mirrorJudgment.queue = mirrorJudgment.queue.filter(item => !round.has(item));
+    if (mirrorJudgment.queue.length) setTimeout(pumpMirrorJudgment, 0);
     return;
   }
   if (mirrorJudgment.waiting || key) { mirrorJudgment.waiting = false; setTimeout(pumpMirrorJudgment, 0); }
@@ -4895,8 +4912,12 @@ async function submitMirrorDecision(selection, key, verdict) {
     const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-decisions`, {
       method: 'POST', ...jsonOpts({ group_key: key, member_ids: group.member_ids.map(String), verdict,
         analysis_revision: selection.data.analysis_revision }) });
-    if (!contextIsCurrent(selection, context) || result?.group_key !== key) return;
+    if (result?.group_key !== key) return;
     mirrorJudgment.decided.add(key);
+    if (!contextIsCurrent(selection, context)) {
+      if (isCurrentCase(context)) await loadGraph();
+      return;
+    }
     // Counts change: refresh the graph, then reload this modal in place with
     // a fresh token, keeping picks, tab, time range, card filters and scroll.
     const picks = $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id);
@@ -6690,6 +6711,7 @@ async function openManagedCase(id, context, options = {}) {
     try {
       if (snapshot) applyCanvasSnapshot(snapshot);
       window.FundsWorkspaceSession?.restore();
+      window.requestMirrorJudgment?.('open');
     } catch (error) {
       try { if (isCurrentCase(canvasBinding) && !state.graphLoading) await doSearch(1); }
       finally { throw error; }
@@ -7467,7 +7489,7 @@ function bindUI() {
       const snapshot = await window.__collectSnapshot();
       if (!assertGraph()) return;
       if (!snapshot?.nodes?.length) throw new Error('当前范围暂无图谱');
-      const response = await fetch('/api/export/graph.html', { method: 'POST', ...jsonOpts(snapshot) });
+      const response = await fetch('/api/export/graph.html', { method: 'POST', ...jsonOpts({ ...snapshot, canvas_id: context.canvasId || 0 }) });
       const blob = await exportResponse(response, current);
       if (!assertGraph()) return;
       if (blob) downloadBlob(blob, `${snapshot.case_name || '资金图谱'}_图谱.html`);

@@ -112,7 +112,7 @@ def test_file_to_case_to_exports_and_scoped_batch_delete(client, make_case, monk
             "未确定记录": "资金效果未确定的记录未计入流水统计；非资金事件单独保留，不计入金额与交易笔数。",
             "统计策略": "evidence-bounded-funds-v1",
             "解析修订": client.get(f"/api/v1/cases/{cid}/resolution").json()["resolution"]["revision"],
-            "账务记录口径": "相同有据原件副本共享记录；两侧账本120秒内同端同额的同一笔计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。"}
+            "账务记录口径": "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。"}
 
     package = client.get(f"/api/cases/{cid}/export")
     assert package.status_code == 200

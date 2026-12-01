@@ -110,10 +110,10 @@ def export_package(case_id):
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             has_operations = bool(con.execute("select 1 from import_source_operations where case_id=? limit 1", [case_id]).fetchone())
             # Only decisions whose every member record is still in this case.
-            decisions = [row[0] for row in con.execute("""select d.decision_id from mirror_decisions d
-                where d.case_id=? and exists(select 1 from mirror_decision_members m where m.case_id=d.case_id and m.decision_id=d.decision_id)
-                and not exists(select 1 from mirror_decision_members m where m.case_id=d.case_id and m.decision_id=d.decision_id
-                    and not exists(select 1 from flows f where f.case_id=m.case_id and f.id=m.flow_id))""", [case_id]).fetchall()]
+            # Only decisions whose members and sources still hold; dead ones stay
+            # in this database as history but are not carried.
+            from . import mirror_pairs
+            decisions = mirror_pairs.valid_decision_ids(case_id)
             base_format = 7 if has_zoned else 6 if has_operations else 5 if has_resolution else 4 if has_table_records else 3 if has_cancellation_rules else 2
             metadata={
                 "name": case_name, "exported_at": datetime.datetime.now().isoformat(),
@@ -1993,6 +1993,8 @@ def _validate_package(content, directory):
                         or m.flow_id not in (select id from flows) limit 1""",
                     """select 1 from mirror_decisions d where (select count(distinct m.side) from mirror_decision_members m
                         where m.decision_id=d.decision_id) <> 2 limit 1""",
+                    "select 1 from mirror_decisions group by seq having count(*) > 1 limit 1",
+                    "select 1 from mirror_decisions where score_same is not null and (score_same < 0 or score_same > 100) limit 1",
                     "select 1 from mirror_decision_members where source_id<>''"
                         + (" and source_id not in (select source_id from import_sources)" if with_sources else "") + " limit 1",
                 ]

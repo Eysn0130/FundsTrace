@@ -99,10 +99,36 @@ def test_a_date_only_side_registers_with_the_next_morning(client, make_case):
     assert folded == 1
 
 
-def test_maximum_matching_is_not_greedy():
-    # Greedy in order would take P1-Q1 and leave P2 unmatched; k must be 2.
-    matching = mirror_pairs._max_matching(["P1", "P2"], None, {"P1": ["Q1", "Q2"], "P2": ["Q1"]})
-    assert matching == {"P1": "Q2", "P2": "Q1"}
+def _node(key, day, hour=None, basis="unqualified"):
+    from datetime import datetime
+    stamp = datetime(2026, 1, day, hour or 0)
+    return {"id": key, "trade_time": stamp, "trade_time_utc": stamp if basis == "utc" else None, "basis": basis}
+
+
+def test_maximum_matching_across_mixed_bases_and_date_precision_is_not_greedy():
+    # P1 (wall clock) reaches Q1 (same basis, 1 h later) and the date-only Q2
+    # (next day). P2 (UTC, 23 h after Q1's wall clock) reaches only Q1, by
+    # date. The clock greedy alone matches P1-Q1 and leaves P2; the augmenting
+    # pass must reach the maximum 2.
+    payers = [_node(1, 2, 10), _node(2, 3, 10, basis="utc")]
+    payees = [_node(3, 2, 11), _node(4, 3)]
+    matching, bounded = mirror_pairs._matching(payers, payees, dated={4})
+    assert len(matching) == 2 and not bounded
+
+
+def test_a_long_daily_chain_registers_quickly_and_counts_by_the_least_number():
+    import time
+    from datetime import datetime, timedelta
+    payers = [{"id": n, "trade_time": datetime(2026, 1, 1, 9) + timedelta(days=n), "trade_time_utc": None,
+               "basis": "unqualified"} for n in range(3000)]
+    payees = [{"id": 10000 + n, "trade_time": datetime(2026, 1, 1, 11) + timedelta(days=n), "trade_time_utc": None,
+               "basis": "unqualified"} for n in range(3000)]
+    start = time.perf_counter()
+    groups = mirror_pairs._components(payers, payees, set())
+    matching, bounded = mirror_pairs._matching(payers, payees, set())
+    assert time.perf_counter() - start < 5
+    assert len(matching) == 3000 and not bounded
+    assert sum(len(left) + len(right) for left, right in groups) == 6000
 
 
 def test_withdrawing_a_side_invalidates_the_decision(client, make_case):
@@ -303,3 +329,26 @@ def test_adding_a_repeated_original_invalidates_the_decision(client, make_case):
     # The same payee file again adds a source to the existing record.
     register(client, cid, payee("2026-01-02 10:10:00"))
     assert upper(client, cid) == (1, "100.00", 1)
+
+
+def test_a_zoned_base_format_seven_case_keeps_its_decision(client, make_case):
+    cid, _ = setup(client, make_case, "Synthetic zoned decision",
+                   ["2026-01-02T10:00:00+08:00"], ["2026-01-02T10:10:00+08:00"])
+    [group] = pending(client, cid)["mirror_pending"]
+    assert decide(client, cid, group, "separate").status_code == 200
+    content, restored = export_import(client, cid)
+    meta, _ = package_meta(content)
+    assert (meta["format"], meta["base_format"]) == (8, 7)
+    assert upper(client, restored) == (2, "200.00", 0)
+
+
+def test_a_case_whose_decision_lost_its_sources_exports_without_it(client, make_case):
+    cid, sources = setup(client, make_case, "Synthetic dead decision", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    [group] = pending(client, cid)["mirror_pending"]
+    assert decide(client, cid, group, "separate").status_code == 200
+    assert withdraw(client, cid, sources[1]) == 200
+    register(client, cid, payee("2026-01-02 10:10:00"))
+    content, restored = export_import(client, cid)
+    meta, names = package_meta(content)
+    assert meta["format"] != 8 and not any(name.startswith("mirror_") for name in names)
+    assert upper(client, restored) == (1, "100.00", 1)

@@ -14,11 +14,12 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
    day of either ledger's coverage. The timed record (else the lower ID) is kept.
 
 Confirmed and conflicting event members never enter: reference proof wins.
-Records already registered in a pending pair group (bank posting-pair or trial
-pair adjudication) stay with that registry; P0-2 judges them as pending groups.
+Records a pair contract left pending (bank posting pairs, single-posting
+candidates) fold like any other: the rule needs no reference proof.
 """
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
 from datetime import timedelta
 import hashlib
@@ -27,10 +28,14 @@ import json
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v2"
+POLICY = "ledger-mirror-pairs-v3"
 TOLERANCE = timedelta(seconds=120)
 PENDING_WINDOW = timedelta(hours=24)
 GROUP_LIMIT = 64
+DAY = timedelta(days=1)
+# Augmenting-path steps per rebuild; past it the group keeps the greedy
+# matching, is marked oversize and is never offered for a decision.
+AUGMENT_BUDGET = 2_000_000
 _CURRENCIES_SQL = "(" + ",".join("'" + value + "'" for value in sorted(_ISO_CURRENCIES)) + ")"
 
 
@@ -47,7 +52,7 @@ def _candidates(case_id):
               and f.self_account in (f.payer_account,f.payee_account)
               and coalesce(f.trade_time_utc,f.trade_time) is not null
               and not exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
-                              and (m.status in ('confirmed','conflict') or m.pending_group is not null))
+                              and m.status in ('confirmed','conflict'))
         ), keys as (
             select payer_account,payee_account,amount,currency,basis from base
             group by all having count(distinct self_account)>1
@@ -61,9 +66,22 @@ def _clock(row):
 
 def _precision(case_id, rows):
     """Date-only records among midnight candidates, judged like trace review."""
+    days = defaultdict(set)
+    for row in rows:
+        if row["trade_time"] is not None:
+            side = row["self_account"] == row["payer_account"]
+            days[(row["payer_account"], row["payee_account"], row["amount"], row["currency"], side)].add(
+                row["trade_time"].date())
+
+    def opposite_near(row):
+        key = (row["payer_account"], row["payee_account"], row["amount"], row["currency"],
+               row["self_account"] != row["payer_account"])
+        day = row["trade_time"].date()
+        return any(day + timedelta(days=delta) in days.get(key, ()) for delta in (-1, 0, 1))
+
     midnight = [row["id"] for row in rows if row["trade_time"] is not None
                 and row["trade_time"].hour == row["trade_time"].minute == row["trade_time"].second == 0
-                and row["trade_time"].microsecond == 0]
+                and row["trade_time"].microsecond == 0 and opposite_near(row)]
     if not midnight:
         return set()
     evidence = {row["flow_id"]: row for row in db.q_raw("""
@@ -74,6 +92,7 @@ def _precision(case_id, rows):
         from flow_sources fs
         join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
         join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
         left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
         where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
         qualify row_number() over (partition by fs.flow_id order by
@@ -172,32 +191,180 @@ def _pending_candidates(case_id, used):
     return [row for row in rows if row["id"] not in used]
 
 
-def _comparable(left, right, dated):
-    """Within 24 hours on one comparable clock, else same or adjacent wall date."""
-    if left["basis"] == right["basis"] and left["id"] not in dated and right["id"] not in dated:
-        return abs(_clock(left) - _clock(right)) <= PENDING_WINDOW, True
-    if left["trade_time"] is None or right["trade_time"] is None:
-        return False, False
-    return abs((left["trade_time"].date() - right["trade_time"].date()).days) <= 1, False
+class _Union:
+    def __init__(self, keys):
+        self.parent = {key: key for key in keys}
+
+    def find(self, key):
+        root = key
+        while self.parent[root] != root:
+            root = self.parent[root]
+        while self.parent[key] != root:
+            self.parent[key], key = root, self.parent[key]
+        return root
+
+    def union(self, left, right):
+        a, b = self.find(left), self.find(right)
+        if a != b:
+            self.parent[a] = b
 
 
-def _max_matching(payers, payees, edges):
-    """Augmenting-path maximum matching, deterministic in (wall time, id) order."""
-    match = {}
+class _Run:
+    """A sorted list whose consecutive members are linked at most once."""
 
-    def attempt(left, seen):
-        for right in edges.get(left, ()):
-            if right in seen:
-                continue
-            seen.add(right)
-            if right not in match or attempt(match[right], seen):
-                match[right] = left
-                return True
-        return False
+    def __init__(self, items, value):
+        self.items = sorted(items, key=lambda node: (value(node), node["id"]))
+        self.values = [value(node) for node in self.items]
+        self.skip = list(range(len(self.items)))  # next index not yet linked to its successor
 
-    for left in payers:
-        attempt(left, set())
-    return {left: right for right, left in match.items()}
+    def _next(self, index):
+        root = index
+        while self.skip[root] != root:
+            root = self.skip[root]
+        while self.skip[index] != root:
+            self.skip[index], index = root, self.skip[index]
+        return root
+
+    def range(self, low, high):
+        return bisect_left(self.values, low), bisect_right(self.values, high)
+
+    def link(self, union, low, high):
+        """Union all members in [low, high) (they share one neighbour)."""
+        index = self._next(low) if low < high else high
+        while index < high - 1:
+            union.union(self.items[index]["id"], self.items[index + 1]["id"])
+            self.skip[index] = index + 1
+            index = self._next(index + 1)
+
+
+def _day(node):
+    return node["trade_time"].date()
+
+
+def _relation(payers, payees, dated):
+    """Index structures for implicit neighbours of payers (and of payees)."""
+    timed = lambda node: node["id"] not in dated
+    clock_payees = defaultdict(list)
+    for node in payees:
+        if timed(node):
+            clock_payees[node["basis"]].append(node)
+    clock_payees = {basis: _Run(nodes, _clock) for basis, nodes in clock_payees.items()}
+    day_payees = _Run(payees, _day)
+    day_payees_dated = _Run([node for node in payees if not timed(node)], _day)
+    day_payees_basis = defaultdict(list)
+    for node in payees:
+        if timed(node):
+            day_payees_basis[node["basis"]].append(node)
+    day_payees_basis = {basis: _Run(nodes, _day) for basis, nodes in day_payees_basis.items()}
+    return timed, clock_payees, day_payees, day_payees_dated, day_payees_basis
+
+
+def _neighbour_runs(payer, timed, clock_payees, day_payees, day_payees_dated, day_payees_basis):
+    """(run, low, high) ranges holding exactly this payer's adjacent payees."""
+    day = _day(payer)
+    if timed(payer):
+        run = clock_payees.get(payer["basis"])
+        if run is not None:
+            yield (run, *run.range(_clock(payer) - PENDING_WINDOW, _clock(payer) + PENDING_WINDOW))
+        yield (day_payees_dated, *day_payees_dated.range(day - DAY, day + DAY))
+        for basis, run in day_payees_basis.items():
+            if basis != payer["basis"]:
+                yield (run, *run.range(day - DAY, day + DAY))
+    else:
+        yield (day_payees, *day_payees.range(day - DAY, day + DAY))
+
+
+def _components(payers, payees, dated):
+    """Connected components of the pending relation, as ([payers], [payees])."""
+    union = _Union([node["id"] for node in (*payers, *payees)])
+    relation = _relation(payers, payees, dated)
+    touched = set()
+    for payer in payers:
+        for run, low, high in _neighbour_runs(payer, *relation):
+            if low < high:
+                union.union(payer["id"], run.items[low]["id"])
+                run.link(union, low, high)
+                touched.add(payer["id"])
+    payer_roots = {union.find(node["id"]) for node in payers if node["id"] in touched}
+    groups = defaultdict(lambda: ([], []))
+    for node in payers:
+        if node["id"] in touched:
+            groups[union.find(node["id"])][0].append(node)
+    for node in payees:
+        root = union.find(node["id"])
+        # A payee shares a payer's root only through that payer's ranges.
+        if root in payer_roots:
+            groups[root][1].append(node)
+    return [value for value in groups.values() if value[0] and value[1]]
+
+
+def _matching(payers, payees, dated):
+    """Maximum matching: Glover's greedy on each basis's equal clock windows,
+    then iterative augmenting paths over implicit neighbours (date rule)."""
+    timed = lambda node: node["id"] not in dated
+    match_payer, match_payee = {}, {}
+    by_basis = defaultdict(lambda: ([], []))
+    for node in payers:
+        if timed(node):
+            by_basis[node["basis"]][0].append(node)
+    for node in payees:
+        if timed(node):
+            by_basis[node["basis"]][1].append(node)
+    for left, right in by_basis.values():
+        left.sort(key=lambda node: (_clock(node), node["id"]))
+        right.sort(key=lambda node: (_clock(node), node["id"]))
+        start, queue = 0, deque()
+        for payee in right:
+            clock = _clock(payee)
+            while start < len(left) and _clock(left[start]) <= clock + PENDING_WINDOW:
+                queue.append(left[start])
+                start += 1
+            while queue and _clock(queue[0]) < clock - PENDING_WINDOW:
+                queue.popleft()
+            if queue:
+                payer = queue.popleft()
+                match_payer[payer["id"]] = payee["id"]
+                match_payee[payee["id"]] = payer["id"]
+    relation = _relation(payers, payees, dated)
+    by_id = {node["id"]: node for node in payers}
+    budget = AUGMENT_BUDGET
+    bounded = False
+    for payer in sorted(payers, key=lambda node: (node["trade_time"], node["id"])):
+        if payer["id"] in match_payer:
+            continue
+        # Iterative BFS for an augmenting path from this free payer.
+        parent, seen, frontier, end = {}, set(), deque([payer["id"]]), None
+        while frontier and end is None:
+            current = frontier.popleft()
+            for run, low, high in _neighbour_runs(by_id[current], *relation):
+                for index in range(low, high):
+                    budget -= 1
+                    payee = run.items[index]["id"]
+                    if payee in seen:
+                        continue
+                    seen.add(payee)
+                    parent[payee] = current
+                    if payee not in match_payee:
+                        end = payee
+                        break
+                    frontier.append(match_payee[payee])
+                if end is not None or budget <= 0:
+                    break
+            if budget <= 0:
+                bounded = True
+                break
+        if end is not None:
+            payee = end
+            while True:
+                left = parent[payee]
+                previous = match_payer.get(left)
+                match_payer[left], match_payee[payee] = payee, left
+                if left == payer["id"]:
+                    break
+                payee = previous
+        if bounded:
+            break
+    return match_payer, bounded
 
 
 def _sources(case_id, flow_ids):
@@ -242,45 +409,21 @@ def _pending(case_id, used, dated_hint):
         by_key[(row["payer_account"], row["payee_account"], row["amount"], row["currency"])][
             0 if row["self_account"] == row["payer_account"] else 1].append(row)
     found_pairs, groups = [], []
+    order = lambda row: (row["trade_time"], row["id"])
     for payers, payees in by_key.values():
         if not payers or not payees:
             continue
-        parent = {row["id"]: row["id"] for row in (*payers, *payees)}
-
-        def root(value):
-            while parent[value] != value:
-                parent[value] = parent[parent[value]]
-                value = parent[value]
-            return value
-
-        edges, meta = defaultdict(list), {}
-        for left in payers:
-            for right in payees:
-                ok, timed = _comparable(left, right, dated)
-                if ok:
-                    edges[left["id"]].append(right["id"])
-                    meta[(left["id"], right["id"])] = timed
-                    parent[root(left["id"])] = root(right["id"])
-        rows_by_id = {row["id"]: row for row in (*payers, *payees)}
-        components = defaultdict(lambda: ([], []))
-        for row in payers:
-            if edges.get(row["id"]):
-                components[root(row["id"])][0].append(row)
-        for row in payees:
-            if any(row["id"] in targets for targets in edges.values()):
-                components[root(row["id"])][1].append(row)
-        order = lambda row: (row["trade_time"], row["id"])
-        for left_rows, right_rows in components.values():
+        for left_rows, right_rows in _components(payers, payees, dated):
             left_rows.sort(key=order)
             right_rows.sort(key=order)
             members = [row["id"] for row in (*left_rows, *right_rows)]
-            local = {row["id"]: sorted(edges.get(row["id"], ()), key=lambda key: order(rows_by_id[key]))
-                     for row in left_rows}
-            matching = _max_matching([row["id"] for row in left_rows], right_rows, local)
+            rows_by_id = {row["id"]: row for row in (*left_rows, *right_rows)}
+            matching, bounded = _matching(left_rows, right_rows, dated)
             matched = []
             for left_id, right_id in sorted(matching.items(), key=lambda item: order(rows_by_id[item[0]])):
                 left, right = rows_by_id[left_id], rows_by_id[right_id]
-                timed = meta[(left_id, right_id)]
+                timed = (left["id"] not in dated and right["id"] not in dated and left["basis"] == right["basis"]
+                         and abs(_clock(left) - _clock(right)) <= PENDING_WINDOW)
                 gap = int(abs((_clock(left) - _clock(right)).total_seconds())) if timed else None
                 days = abs((left["trade_time"].date() - right["trade_time"].date()).days)
                 candidates = [row for row in (left, right) if row["id"] not in dated]
@@ -288,14 +431,16 @@ def _pending(case_id, used, dated_hint):
                         else min(left, right, key=lambda row: (row["trade_time"], row["id"])))
                 folded = right if kept is left else left
                 matched.append((kept["id"], folded["id"], gap, days))
-            oversize = len(members) > GROUP_LIMIT
+            oversize = len(members) > GROUP_LIMIT or bounded
             score = _score(([row["id"] for row in left_rows], [row["id"] for row in right_rows]), matched, dated)
             facts = {"payer_count": len(left_rows), "payee_count": len(right_rows),
                      "amount": format(left_rows[0]["amount"], ".2f"), "currency": left_rows[0]["currency"],
+                     # Shown pairs stay small; counts cover the whole group.
                      "pairs": [{"kept": str(kept), "folded": str(folded), "gap_seconds": gap,
                                 "dates": sorted({rows_by_id[kept]["trade_time"].date().isoformat(),
                                                  rows_by_id[folded]["trade_time"].date().isoformat()})}
-                               for kept, folded, gap, _ in matched],
+                               for kept, folded, gap, _ in matched[:GROUP_LIMIT]],
+                     "pair_count": len(matched), "matching_bounded": bounded,
                      "least_count": len(members) - len(matched), "separate_count": len(members)}
             groups.append({"key": group_key(members), "members": members,
                            "sides": {row["id"]: "payer" for row in left_rows} | {row["id"]: "payee" for row in right_rows},
@@ -355,8 +500,8 @@ def rebuild(case_id):
     if groups:
         db.executemany("""insert into mirror_groups(case_id,group_key,stage,question,candidates,candidates_complete,
                 location_json,source_revision,oversize,score_same,facts_json,policy,verdict)
-                values (?,?,'same_pair','same_transfer','["same","separate"]',true,?,?,?,?,?,?,?)""",
-            [(case_id, group["key"], json.dumps([str(value) for value in sorted(group["members"])]),
+                values (?,?,'same_pair','same_transfer','["same","separate"]',?,?,?,?,?,?,?,?)""",
+            [(case_id, group["key"], not group["oversize"], json.dumps([str(value) for value in sorted(group["members"])]),
               hashlib.sha256(json.dumps(sorted((flow_id, *source) for flow_id in group["members"]
                                                for source in sorted(sources.get(flow_id, ()))),
                                         default=str).encode()).hexdigest()[:32],
@@ -390,7 +535,7 @@ def ensure():
             for row in stale:
                 # Only a case whose counts actually change gets a new revision.
                 if rebuild(row["case_id"]):
-                    analysis_snapshot.invalidate(row["case_id"])
+                    analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
         db.con().execute("checkpoint")
 
 
@@ -408,7 +553,8 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     if verdict not in {"same", "separate"}:
         raise HTTPException(422, "认定只能是同一笔或两笔")
     with db._lock, db.transaction():
-        analysis_snapshot.revision(case_id, expected_revision)
+        if analysis_snapshot.revision(case_id) != expected_revision:
+            raise HTTPException(409, "分析已更新，请重新打开追踪核对后再认定")
         rows = db.q_raw("select oversize,score_same,facts_json from mirror_groups where case_id=? and group_key=?",
                         [case_id, group])
         members = {int(row["flow_id"]): row["side"] for row in db.q_raw(
@@ -425,7 +571,10 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                 "select decision_id from mirror_decisions where case_id=? and seq=?", [case_id, current["seq"]]))
         seq = db.q_raw("select coalesce(max(seq),0)+1 n from mirror_decisions where case_id=?", [case_id])[0]["n"]
         decision_id = uuid4().hex
-        basis = {"facts": json.loads(rows[0]["facts_json"]), "score_same": rows[0]["score_same"]}
+        facts = json.loads(rows[0]["facts_json"])
+        # Record IDs are renumbered across case packages; keep only facts.
+        facts["pairs"] = [{"gap_seconds": pair["gap_seconds"], "dates": pair["dates"]} for pair in facts.get("pairs", ())]
+        basis = {"facts": facts, "score_same": rows[0]["score_same"]}
         db.x("""insert into mirror_decisions(case_id,decision_id,seq,verdict,actor,score_same,basis_json,policy,
                 created_at_utc,supersedes) values (?,?,?,?,?,?,?,?,?,?)""",
              [case_id, decision_id, seq, verdict, actor, rows[0]["score_same"], json.dumps(basis, ensure_ascii=False),
@@ -440,15 +589,18 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     return {"decision_id": decision_id, "group_key": group, "verdict": verdict, "analysis_revision": revision}
 
 
-def pending_on_canvas(case_id, canvas_id):
-    """Undecided, in-limit groups with tracked members on both sides of this canvas."""
+def pending_on_canvas(case_id, canvas_id, *, include_oversize=False):
+    """Undecided groups with tracked members on both sides of this canvas.
+
+    Oversized groups count by the least number too but are never offered for a
+    decision; export notes include them."""
     rows = db.q_raw("""select g.group_key,g.score_same,g.facts_json,m.flow_id,m.side,
             exists(select 1 from tracked_flows t where t.case_id=m.case_id and t.canvas_id=? and t.flow_id=m.flow_id) tracked
         from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
-        where g.case_id=? and g.verdict is null and not g.oversize
+        where g.case_id=? and g.verdict is null and (? or not g.oversize)
           and g.group_key in (select m2.group_key from mirror_group_members m2 join tracked_flows t
               on t.case_id=m2.case_id and t.flow_id=m2.flow_id and t.canvas_id=? where m2.case_id=?)
-        order by g.group_key,m.flow_id""", [canvas_id, case_id, canvas_id, case_id])
+        order by g.group_key,m.flow_id""", [canvas_id, case_id, include_oversize, canvas_id, case_id])
     groups = {}
     for row in rows:
         item = groups.setdefault(row["group_key"], {"group_key": row["group_key"], "score_same": row["score_same"],
@@ -487,9 +639,21 @@ def groups_for_rows(case_id, flow_ids):
 def undecided_count(case_id, canvas_id=None):
     """Undecided groups (case-wide, or with both sides on a canvas) for export notes."""
     if canvas_id is not None:
-        return len(pending_on_canvas(case_id, canvas_id))
+        return len(pending_on_canvas(case_id, canvas_id, include_oversize=True))
     return db.q_raw("select count(*) n from mirror_groups where case_id=? and verdict is null", [case_id])[0]["n"]
 
 
 def least_count_note(count):
     return f"{count} 组可能为同一笔的两侧记录尚未认定，按最少笔数计" if count else ""
+
+
+def valid_decision_ids(case_id):
+    """Decisions whose members and sources still match: the only ones exported."""
+    decisions = _decisions(case_id)
+    members = {flow_id for item in decisions.values() for flow_id in item["members"]}
+    sources = _sources(case_id, members)
+    present = {int(row["id"]) for row in db.q_raw(
+        "select id from flows where case_id=? and id in (select unnest(?::bigint[]))", [case_id, sorted(members)])} if members else set()
+    return sorted(key for key, item in decisions.items()
+                  if item["members"] <= present
+                  and all(item["sources"].get(flow_id, set()) == sources.get(flow_id, set()) for flow_id in item["members"]))

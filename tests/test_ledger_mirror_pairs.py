@@ -268,6 +268,8 @@ def test_exports_analysis_and_report_read_the_fold(client, make_case):
     book = openpyxl.load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={
         "case_id": cid, "expected_revision": revision}).content))
     assert len(list(book["原始账簿观察"].values)) == 3
+    # The main sheet lists the transfer once; both originals stay listed below.
+    assert len(list(book["追踪流水"].values)) == 2
     run = client.post("/api/analysis/run", json={"case_id": cid, "expected_revision": revision})
     assert run.status_code == 200, run.text
     report = client.post("/api/analysis/report", json={"case_id": cid, "expected_revision": revision})
@@ -323,3 +325,18 @@ def test_a_source_pair_over_a_folded_record_is_not_deducted_again(client, databa
 def listing_role(client, cid, key):
     role = next(item["mirror_role"] for item in listing(client, cid)["items"] if int(item["id"]) == key)
     return 0 if role == "kept" else 1
+
+
+def test_a_burst_with_only_unmatched_sides_selected_counts_each(client, database, make_case):
+    """Pairs are fixed case-wide: selecting one side of two different pairs counts two."""
+    payer = ["2026-01-02 10:00:00", "2026-01-02 10:00:10"]
+    payee = ["2026-01-02 10:00:05", "2026-01-02 10:00:15"]
+    cid, _ = pair_case(client, make_case, payer, payee)
+    pairs = {int(row["flow_id"]): int(row["peer_id"]) for row in database.q_raw(
+        "select flow_id,peer_id from mirror_pairs where case_id=?", [cid])}
+    items = listing(client, cid)["items"]
+    first = next(int(item["id"]) for item in items if item["self_account"] == "SYN-A-0001")
+    other = next(int(item["id"]) for item in items if item["self_account"] == "SYN-B-0002" and int(item["id"]) != pairs[first])
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": [first, other]}).status_code == 200
+    edge = client.get("/api/graph", params={"case_id": cid}).json()["edges"][0]
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")

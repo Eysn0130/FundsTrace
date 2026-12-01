@@ -488,8 +488,10 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         memberships = {item["flow_id"]: item for item in event_resolution.members(case_id, [row["id"] for row in rows])}
         for row in rows:
             member = memberships.get(str(row["id"]), {})
-            # Mirror fields appear only on rows of a two-ledger pair whose both
-            # records are listed; other rows keep the previous DTO exactly.
+            # Internal fold keys never reach this DTO. Mirror fields appear only
+            # on rows of a two-ledger pair whose both records are listed.
+            for key in ("fact_kept_id", "fact_mirror_peer_id", "fact_mirror_rule"):
+                row.pop(key, None)
             if row.get("mirror_role") is None:
                 row.pop("mirror_role", None)
                 row.pop("mirror_peer_id", None)
@@ -1294,7 +1296,11 @@ def _context(flow_id, x, side, case_id, *, for_review=False):
             displays[row[role + "_account"]] = row.get(role + "_display_account") or row[role + "_account"]
         row["counter_display_account"] = row[("payer" if row["dir"] == "in" else "payee") + "_display_account"]
     financial_rows = [row for row in rows if not row.get("source_ledger")]
-    result["suggestions"] = _suggest_counterparties(financial_rows, f) if not f.get("source_ledger") else {}
+    # Score counterparties on canonical facts: both own-ledger records of one
+    # transfer count once, as everywhere else.
+    from . import funds_projection
+    canonical_rows = funds_projection.from_rows(case_id, financial_rows)[0] if financial_rows else []
+    result["suggestions"] = _suggest_counterparties(canonical_rows, f) if not f.get("source_ledger") else {}
     from . import funds_projection
     _, result["funds"] = funds_projection.from_rows(case_id, financial_rows)
     observed_by_id = {str(row["id"]): row for row in rows}
@@ -1840,6 +1846,8 @@ class GraphHtmlIn(BaseModel):
     """前端画布快照：所见即所得导出（保留节点位置/边线型/折点/标注及拖动位置）"""
     case_name: str = "资金图谱"
     case_id: Optional[int] = Field(default=None, gt=0)
+    # The exported canvas; with it the same-pair note counts only this canvas.
+    canvas_id: Optional[int] = Field(default=None, ge=0)
     w: int = 1200
     h: int = 800
     nodes: list = []
@@ -1873,6 +1881,7 @@ def export_graph_html(body: GraphHtmlIn):
     route_quality = (STATIC_DIR / "graph-route-quality.js").read_text(encoding="utf-8")
     route_quality = re.sub(r"</script", r"<\\/script", route_quality, flags=re.I)
     data = body.model_dump()
+    data.pop("canvas_id", None)  # scope for the same-pair note only, not display data
     # Keep older export payloads unchanged when optional display metadata is absent.
     if body.view is not None:
         for key in ("relation_filter", "amount_width", "time_window", "statistics_policy", "resolution_revision", "analysis_revision", "source_funds", "source_funds_scope", "transaction_count"):
@@ -1920,7 +1929,8 @@ def export_graph_html(body: GraphHtmlIn):
                 count = str(bounds.lower) if bounds.lower == bounds.upper else f"{bounds.lower}—{bounds.upper}"
                 scope_text += f"；{source_scope}事件数 {count}，原观察 {view.source_funds.observation_count} 条（该统计范围可能大于当前可见子图）"
         from . import mirror_pairs
-        if body.case_id and (note := mirror_pairs.least_count_note(mirror_pairs.undecided_count(body.case_id))):
+        if body.case_id and (note := mirror_pairs.least_count_note(mirror_pairs.undecided_count(
+                body.case_id, body.canvas_id if body.canvas_id is not None else None))):
             scope_text += "；" + note
         if view.analysis_revision:
             scope_text += f"；分析修订：{view.analysis_revision}"
@@ -2102,6 +2112,8 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         for row in rows:
             member = memberships.get(str(row["id"]), {})
             row.update(event_id=member.get("event_id", ""), event_state=member.get("status", "unknown"))
+        # Inside the same lock as the rows it describes.
+        mirror_note = mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id))
         registry = {}
         if resolution:
             wanted = {row[side + "_account"] for row in rows for side in ("payer", "payee")
@@ -2114,8 +2126,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
                 params=[case_id, canvas_id, case_id])
             registry = {item["account"]: item for item in metadata}
     snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows}
-    return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot,
-                             mirror_note=mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id)))
+    return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note)
 
 
 def _tracked_export_data(case_id, canvas_id):
@@ -2248,7 +2259,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 ("统计策略", "evidence-bounded-funds-v1"),
             ] + ([("同笔待认定", mirror_note)] if mirror_note else [])
               + ([("解析修订", current_resolution["revision"]),
-                   ("账务记录口径", "相同有据原件副本共享记录；两侧账本120秒内同端同额的同一笔计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).to_excel(w, index=False, sheet_name="统计口径")
+                   ("账务记录口径", "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).to_excel(w, index=False, sheet_name="统计口径")
         # openpyxl otherwise interprets user strings beginning '=' as formulas
         # (and strings such as '#N/A' as errors). Preserve their literal value.
         for sheet in w.sheets.values():
