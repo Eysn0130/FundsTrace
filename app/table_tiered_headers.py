@@ -35,6 +35,7 @@ _PARENTS = {
 _TIME = frozenset(("transaction_time", "posting_time"))
 _ACCOUNTS = frozenset(("payer_account", "payee_account", "self_account", "counter_account"))
 _MONEY = frozenset(("amount", "balance", "income_amt", "expense_amt"))
+MONEY_PARENT_LABELS = frozenset(label for label, role in _PARENTS.items() if role in _MONEY)
 _DATES = frozenset(("日期", "年月日", "日期时间", "时间", "date", "datetime", "time"))
 _IDS = frozenset(("账号", "帐号", "账户号", "账户标识", "account", "accountidentifier", "accountnumber"))
 _UNITS = {"元": "1", "人民币元": "1", "yuan": "1", "角": "0.1", "jiao": "0.1",

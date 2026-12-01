@@ -188,9 +188,12 @@ def test_package_sources_remain_metadata_and_cleanup_respects_retained_evidence(
     cid = make_case("Source lifecycle")
     with monkeypatch.context() as profile:
         if legacy_without_journal:
+            # Recreate a source registered before legacy ready sessions were
+            # refused (see test_legacy_ready_session_refusal).
+            profile.setattr(imports, "_legacy_table_ready_session", lambda profile, session: False)
             profile.setattr(imports, "TABLE_PROFILE", importer.PARSER_VERSION)
         preview = upload(client, cid)
-    job = complete(client, cid, preview)
+        job = complete(client, cid, preview)
     package = client.get(f"/api/cases/{cid}/export")
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
     assert restored.status_code == 200, restored.text

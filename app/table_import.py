@@ -573,6 +573,223 @@ def _norm(value):
     return re.sub(r"[\s_\-]+", "", value)
 
 
+def _unbound_currency_heading(headers, candidates, *, deselected=False):
+    """The first original column that reads as a currency column but is not bound as one.
+
+    The CNY default belongs to a table without any currency column. A currency
+    column this reader cannot bind is still a reported currency, so its rows
+    stay unresolved instead of entering a foreign amount as CNY.
+    """
+    bound = {item["index"] for item in candidates.get("currency", ())}
+    for index, cell in enumerate(headers or ()):
+        heading = _norm(_text(cell))
+        # A registered currency heading left unbound by a frozen version keeps
+        # that version's reading. A map that deselected it does not make the
+        # table currency-free: the CNY default belongs only to a table without
+        # any currency column, so such rows stay unresolved.
+        if index in bound:
+            continue
+        if heading in _KNOWN_CURRENCY_HEADINGS:
+            if deselected:
+                return index + 1
+        elif _currency_heading(heading):
+            return index + 1
+    return None
+
+
+def _currency_heading(heading):
+    """A heading naming a currency column, not a money column (交易金额币种 yes, 外币金额 no)."""
+    return bool(_CURRENCY_HEADING_TAIL.search(heading)
+                or _CURRENCY_HEADING_LIKE.search(heading) and not _AMOUNT_HEADING_TAIL.search(heading))
+
+
+_PREAMBLE_CURRENCY_LABEL = re.compile(r"(币种|币别|货币|currency|ccy)(?:名称|代码|类型|单位|符号)?\s*[:：=]?\s*(.*)$", re.I)
+_CNY_LITERALS = frozenset(("人民币", "人民币元", "rmb", "cny", "元"))
+
+
+def _currency_token(value):
+    """Classify a currency value: ('CNY'|ISO code|None for an unknown foreign value, known?)."""
+    token = re.match(r"[^\s,，;；:：()（）\[\]【】/|。]+", value or "")
+    if not token:
+        return None, False
+    word = token[0]
+    if _norm(word) in _CNY_LITERALS:
+        return "CNY", True
+    if word in _CURRENCY:
+        return _CURRENCY[word], True
+    if word.upper() in _ISO_CURRENCIES:
+        return word.upper(), True
+    if word == "外币":
+        return None, True
+    return None, False
+
+
+_PREAMBLE_AMOUNT_CURRENCY = []
+
+
+def _preamble_amount_currency():
+    """An amount statement naming a foreign currency (金额为美元, 以美元计)."""
+    if not _PREAMBLE_AMOUNT_CURRENCY:
+        names = sorted((name for name, code in _CURRENCY.items() if code != "CNY"), key=len, reverse=True)
+        _PREAMBLE_AMOUNT_CURRENCY.append(re.compile(
+            r"(?:金额|单位|计价|记账|结算)[^,，;；。]{0,6}?(?:为|以|是|[:：=])\s*(" + "|".join(names)
+            + r")(?=$|[^\u4e00-\u9fff]|计|为单位|结算|记账)"))
+    return _PREAMBLE_AMOUNT_CURRENCY[0]
+
+
+def _preamble_foreign_currency(rows):
+    """The first preamble row whose currency is not plainly CNY.
+
+    Only a currency label or an amount statement counts; free text that merely
+    contains a currency name (元旦, 不办理美元业务) does not. A label takes its
+    value from the same cell (币种:美元); otherwise from the next cell of its
+    row when that cell is a currency value (账户币种,美元), else from the cell
+    below (a label row over a value row). An unknown value withholds the CNY
+    default only when written in the label's own cell (币种:14).
+    """
+    texts = [[unicodedata.normalize("NFKC", _text(cell)).strip() for cell in row or ()] for row in rows]
+    for number, row in enumerate(texts, 1):
+        for column, text in enumerate(row):
+            if not text:
+                continue
+            statement = _preamble_amount_currency().search(text)
+            if statement:
+                return number, _CURRENCY[statement.group(1)]
+            label = _PREAMBLE_CURRENCY_LABEL.search(text)
+            if not label or _AMOUNT_HEADING_TAIL.search(label.group(1) + label.group(2)):
+                continue
+            value = label.group(2).strip()
+            if value:
+                code, known = _currency_token(value)
+                if code != "CNY":
+                    return number, code
+                continue
+            following = next((cell for cell in row[column + 1:] if cell), "")
+            below = texts[number][column] if number < len(texts) and column < len(texts[number]) else ""
+            for candidate in (following, below):
+                code, known = _currency_token(candidate)
+                if known:
+                    if code != "CNY":
+                        return number, code
+                    break
+    return None, None
+
+
+# Foreign currency names beyond the parsed ones; a preamble naming any of
+# them withholds the CNY default of a table without a currency column.
+_FOREIGN_CURRENCY_NAMES = ("韩元", "韩币", "泰铢", "新台币", "台币", "澳门元", "澳门币", "澳币", "卢布", "卢比",
+                           "林吉特", "比索", "披索", "里拉", "兰特", "迪拉姆", "里亚尔", "克朗", "兹罗提", "福林",
+                           "印尼盾", "越南盾", "外币", "美金")
+_PREAMBLE_FOREIGN_MENTION = []
+
+
+def _preamble_foreign_mention():
+    """Any foreign currency name, or an upper-case ISO code as a whole word.
+
+    日元 inside a date followed by 元旦 (1月1日元旦) is not a currency."""
+    if not _PREAMBLE_FOREIGN_MENTION:
+        names = {name for name, code in _CURRENCY.items() if code != "CNY"} | set(_FOREIGN_CURRENCY_NAMES)
+        codes = sorted(code for code in _ISO_CURRENCIES if code != "CNY")
+        _PREAMBLE_FOREIGN_MENTION.append(re.compile(
+            "(?:" + "|".join(sorted(names, key=len, reverse=True)) + r")(?!旦)"
+            + r"|(?<![A-Za-z0-9])(?:" + "|".join(codes) + r")(?![A-Za-z0-9])"))
+    return _PREAMBLE_FOREIGN_MENTION[0]
+
+
+_CURRENCY_VALUE_LIKE = re.compile(r"^(?:[A-Za-z]{3}|\d{1,3})$")
+
+
+def _cny_words(value):
+    """Whether every word of a currency value is CNY (人民币, 人民币（CNY）); None when empty."""
+    words = [word for word in re.split(r"[\s,，;；、/|()（）\[\]【】:：。]+", value or "") if word]
+    if not words:
+        return None
+    return all(_norm(word) in _CNY_LITERALS or word.upper() == "CNY" for word in words)
+
+
+def _preamble_withholds_cny(rows):
+    """The first preamble row that keeps a table without a currency column from the CNY default.
+
+    Strict, because nothing else in such a table states its currency: any
+    foreign currency name or ISO code anywhere withholds; a currency label
+    needs a plainly CNY value in its own cell, else in the next cell of its
+    row when that cell reads as a currency value, else in the cell below. An
+    unreadable, unknown or mixed value withholds too (币种,840; 币种：人民币/美元).
+    A None row stands for a transaction row: it is not read, and a label right
+    above it is that table's column heading, not a statement.
+    """
+    texts = [None if row is None else [unicodedata.normalize("NFKC", _text(cell)).strip() for cell in row]
+             for row in rows]
+    mention = _preamble_foreign_mention()
+    for number, row in enumerate(texts, 1):
+        for column, text in enumerate(row or ()):
+            if not text:
+                continue
+            if mention.search(text):
+                return number
+            label = _PREAMBLE_CURRENCY_LABEL.search(text)
+            if not label or _AMOUNT_HEADING_TAIL.search(label.group(1) + label.group(2)):
+                continue
+            # The value ends where the next label of the same cell begins (币种：人民币 钞汇：现钞).
+            plain = _cny_words(re.split(r"[\s;；,，、]+(?=[^\s;；,，、:：=]+[:：=])", label.group(2))[0])
+            if plain is None:
+                following = next((cell for cell in row[column + 1:] if cell), "")
+                if _cny_words(following) or following in _CURRENCY or _CURRENCY_VALUE_LIKE.match(following):
+                    plain = _cny_words(following)
+                elif number < len(texts) and texts[number] is None:
+                    continue  # a column heading over transaction rows
+                else:
+                    below = texts[number] if number < len(texts) else []
+                    plain = _cny_words(below[column] if column < len(below) else "")
+            if not plain:
+                return number
+    return None
+
+
+_MONEY_TEXT = re.compile(r"^[+\-]?[¥$]?[+\-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
+
+
+def _money_cell(value):
+    """Whether a cell holds a plain number (the money cell of a transaction row)."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float, Decimal)):
+        return True
+    text = unicodedata.normalize("NFKC", _text(value)).replace(" ", "").strip()
+    if len(text) > 2 and text[0] == "(" and text[-1] == ")":
+        text = text[1:-1]
+    return bool(_MONEY_TEXT.match(text))
+
+
+def _note_row(row):
+    """A copy of a non-transaction row kept for the currency-note reading.
+
+    Kept when it could matter: a foreign name or code (the same list the strict
+    reading uses), a currency label, or a CNY value a label above may need."""
+    if row is None:
+        return None
+    text = unicodedata.normalize("NFKC", " ".join(_text(cell) for cell in row))
+    return (list(row) if _preamble_foreign_mention().search(text) or _PREAMBLE_CURRENCY_LABEL.search(text)
+            or any(literal in text.lower() for literal in _CNY_LITERALS) else None)
+
+
+def currency_note_row(rows, transactions):
+    """The first row whose note keeps a table without a currency column from CNY.
+
+    rows maps 1-based sheet rows to kept copies of non-transaction rows;
+    transactions holds the rows this parse turned into transactions. Those
+    are never read (a summary 购汇美元), and a label right above one is that
+    table's column heading. Everything else (preamble, account blocks, rows
+    between or after regions, totals, account sheets) is read strictly by
+    _preamble_withholds_cny.
+    """
+    if not rows:
+        return None
+    last = max(rows)
+    return _preamble_withholds_cny([None if number in transactions else rows.get(number, ())
+                                    for number in range(1, last + 2)])
+
+
 def _enum(value):
     # Header normalization is deliberately more permissive than value parsing.
     # Never delete signs or internal characters from a financial enum value.
@@ -640,6 +857,11 @@ _CURRENCY = {"人民币": "CNY", "人民币元": "CNY", "RMB": "CNY", "美元": 
 _ISO_CURRENCIES = frozenset({"CNY", "USD", "EUR", "HKD", "JPY", "GBP", "AUD", "CAD", "SGD", "NZD", "CHF", "KRW", "THB", "MYR", "MOP", "TWD", "RUB", "INR", "BRL", "ZAR", "AED", "SAR", "SEK", "NOK", "DKK", "PLN", "CZK", "HUF", "TRY", "IDR", "PHP", "VND", "MXN", "ILS"})
 _CONTRACT_ALIASES = {field: {_norm(value) for value in values}
                      for field, values in table_contracts.ALIASES.items()}
+# Every currency heading some reader version registers, including the coded
+# and frozen alternatives. These are never "unbound currency columns".
+_KNOWN_CURRENCY_HEADINGS = frozenset(
+    _ALIASES["currency"] | _FINANCIAL_ALIASES.get("currency", set()) | _CONTRACT_ALIASES.get("currency", set())
+    | {_norm(value) for value in SOURCE_CURRENCY_HEADINGS})
 _DIRECTION_HEADERS = frozenset(_norm(value) for value in (
     "debit/credit indicator", "credit/debit indicator", "cr/dr",
     "借贷标识", "收支标识", "收付标识"))
@@ -660,6 +882,19 @@ REASONS[table_tiered_headers.PARENT_REASON] = "两层表头的父标题行"
 REASONS[table_sign_declarations.LEG_OUTSIDE] = "原件金额符号说明只适用于本方腿，此行是对方腿"
 REASONS[table_sign_declarations.LEG_UNPROVED] = "本行的腿别、币种或符号作用范围未能核对"
 REASON_CODES = frozenset(REASONS)
+DEFAULT_CNY_BASIS = "沿用普通表格历史默认币种CNY；来源未提供币种"
+UNBOUND_CURRENCY_BASIS = "来源已报告币种，现有依据无法核实，按原始记录保留"
+# A heading that reads as a currency column. When this reader does not bind it
+# (货币名称, 账户币种, 记账币种 ...), the table still reports a currency.
+_CURRENCY_HEADING_LIKE = re.compile(r"币种|币别|货币|currency|ccy", re.I)
+# Read the heading's tail: a currency word at the end (交易金额币种, 余额币种,
+# 货币名称, 币种(CCY)) names a currency column; an amount word at the end
+# (转入货币金额, 转入货币金额单位) names a money column.
+_CURRENCY_HEADING_TAIL = re.compile(
+    r"(?:币种|币别|货币|currency|ccy)(?:名称|代码|代号|码|类型|种类|简称|单位|符号|name|code|type|unit|symbol)?"
+    r"(?:[(（\[][^)）\]]{0,12}[)）\]])?$|^(?:原|交易|外|本|记账|结算)?币$|^curr?$", re.I)
+_AMOUNT_HEADING_TAIL = re.compile(r"(?:金额|额|amount|balance|汇率|rate)\S{0,4}$", re.I)
+_RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
 DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
@@ -977,6 +1212,8 @@ def _payment_table_header(rows):
 
 
 def _payment_table_requirement(rows):
+    from . import table_movement_units
+
     index, known = _payment_table_header(rows)
     if index is None:
         return False, False
@@ -1009,12 +1246,28 @@ def _payment_table_requirement(rows):
             if n > index and c in typed or not isinstance(_raw(cell), str):
                 continue
             text = _enum(_raw(cell))
-            if not text or table_sign_declarations.parse(_raw(cell)):
+            # The closed transaction-time statement has its own row consumer
+            # and says nothing about an amount.
+            if (not text or table_sign_declarations.parse(_raw(cell)) or _text(cell) == _RECEIPT_TIME_STATEMENT
+                    or table_movement_units._BASE_UNIT_CAPTION.fullmatch(re.sub(r"\s+", "", text).rstrip("。."))):
                 continue
             # Routing needs an attributed subject or declaration, not a successful
             # parse of its meaning. Unread declarations must reach the same gate.
-            if (text.startswith(("本表", "本文件", "本行", "本笔", "字段说明"))
-                    or "单位" in text or any(subject in text for subject in amounts)):
+            # A bare amount heading (a later header row, a stray title cell or
+            # an upper heading of a two-tier table) is a label, not a statement
+            # about this table's amounts.
+            if _norm(_text(cell)) in (_ALIASES["amount"] | _FINANCIAL_ALIASES["amount"] | amounts
+                                      | table_tiered_headers.MONEY_PARENT_LABELS):
+                continue
+            # A cell that only names this table, row or record, or an
+            # organisation (单位往来款, 本笔货款), says nothing about a unit. It
+            # reaches the gate with a scale or currency word (单位万元, 本表以分计).
+            # Naming the amount (退回多付金额, 订单金额) states nothing either,
+            # unless a scale or currency word comes with it (amount为万元).
+            if (text.startswith("字段说明")
+                    or any(subject in text for subject in amounts) and table_movement_units._NOTE_SCALE.search(text)
+                    or (text.startswith(("本表", "本文件", "本行", "本笔")) or "单位" in text)
+                    and table_movement_units._note_unit_cue(_raw(cell))):
                 return True, True
     return True, False
 
@@ -3123,11 +3376,19 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         issues.append("invalid_currency")
     required_currency = corroborate_trade_clock or any(
         item.get("required_source_currency") for item in candidates.get("currency", []))
-    # A positive monetary movement requires a currency from this record.
-    # A blank or absent source field cannot implicitly nominate a currency.
-    if not currencies and (required_currency or amount is not None and amount != 0):
+    # A table without any currency column keeps the released ordinary default:
+    # its movements are CNY and the record states that basis (the user may
+    # change it at import). A currency column that is blank, invalid or in
+    # conflict never nominates a currency; such a movement stays pending.
+    default_cny = not currency_candidates and not required_currency
+    # A negative row is retained as a source observation without a money
+    # effect. Its blank currency stays unknown there, as before.
+    observation_only = "negative_amount" in issues and not any(
+        item.get("source_currency_only") for item in currency_candidates)
+    if not currencies and not default_cny and (
+            required_currency or amount is not None and amount != 0 and not observation_only):
         issues.append("invalid_currency")
-    currency = currencies[0] if currencies else ""
+    currency = currencies[0] if currencies else ("CNY" if default_cny else "")
     unit_currencies = {candidate.get("unit_currency") for name in (*table_financial.MONEY_FIELDS, *(table_contracts.MONEY_FIELDS if source_contract else ())) for candidate in candidates.get(name, []) if candidate.get("unit_currency") and _text(_value(row, candidate))}
     if unit_currencies and unit_currencies != {currency}:
         issues.append("currency_unit_conflict")
@@ -3138,9 +3399,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             item.get("preserve_currency_on_extension_conflict") for item in candidates.get("currency", [])):
         currency = ""
     if not currencies and has_reported_currency:
-        notes["currency_basis"] = "来源已报告币种，现有依据无法核实，按原始记录保留"
+        notes["currency_basis"] = UNBOUND_CURRENCY_BASIS
     elif not currencies:
-        notes["currency_basis"] = "来源币种未明确，按原始记录保留"
+        notes["currency_basis"] = (DEFAULT_CNY_BASIS if currency == "CNY" else "来源币种未明确，按原始记录保留")
     if mode == "B":
         own = (fields["self_name"], fields["self_account"], own_bank)
         counter = (fields["counter_name"], fields["counter_account"], fields["counter_bank"])
@@ -3759,9 +4020,12 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                     item["mapping_evidence_basis"] = (
                         automatic_basis if item["index"] == automatic_index else "manual_override"
                     )
-    if currency_deselected and candidates.get("currency"):
+    if currency_deselected and len(candidates.get("currency", ())) == 1:
         # Repreview is an explicit physical mapping. Do not put a deliberately
-        # deselected transaction-currency column back into this decision.
+        # deselected transaction-currency column back into this decision; its
+        # rows stay unresolved (see _unbound_currency_heading). Several
+        # currency columns never enter an automatic map, so a map without
+        # currency did not deselect them: they keep being read.
         candidates.pop("currency")
     actual_mode = mode or ("B" if coded_bank_csv else _shape(candidates, profile))
     if not actual_mode and source_role == "transaction_query_only":
@@ -4042,7 +4306,7 @@ def _row_time_declaration(row, candidates):
     # A closed, verbatim source claim is a reason to withhold this row's
     # transaction-time projection. It is not a verified platform codebook and
     # never changes another row, sheet, institution or case.
-    statement = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
+    statement = _RECEIPT_TIME_STATEMENT
     affected = [item for item in candidates.get("trade_time", [])
                 if "time_role" in item and _norm(item.get("source_name", "")) == _norm("交易时间")]
     note_indices = {index for item in affected for index in item.get("time_note_indices", ())
@@ -4140,6 +4404,7 @@ def _append_auxiliary_sheet(plan, sheet, *, details_pool=None, tiers=(), confirm
             details["validation_issues"] = reason
             details[CONFIRMED_NOTE_FIELD] = json.dumps(wrong_scope, sort_keys=True, separators=(",", ":"))
         if valid and plan["profile"] in EVIDENCE_PROFILES:
+            from . import evidence_resolution
             value = evidence_resolution.auxiliary_evidence([_text(_header_value(h, plan["profile"])) for h in headers],
                                                          [_evidence_value(v, plan["profile"]) for v in row], role,
                                                          native_observations=plan["profile"] in NATIVE_OBSERVATION_PROFILES)
@@ -5506,7 +5771,8 @@ def parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vou
           _trial_archive_member=False, _verified_reference=None, transaction_status_policy=None,
           _prove_previous_money=False, _reported_bank_name_roles=False, _retain_physical_csv=False,
           _source_column_edits=None, _direction_alternatives=False, _reported_direction_codes=False,
-          _ordinary_source_posting=False, _posting_selection=None, _transaction_text_columns=False):
+          _ordinary_source_posting=False, _posting_selection=None, _transaction_text_columns=False,
+          _foreign_elsewhere=None, _report_currency_notes=False):
     if profile is None:
         profile = TIME_ROLE_XLS_PROFILE if suffix.lower() == ".xls" else PROFILE
     # New exact cross-field arithmetic is independent of ambient Decimal
@@ -5526,7 +5792,8 @@ def parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vou
                           retain_physical_csv=_retain_physical_csv, source_column_edits=_source_column_edits,
                           direction_alternatives=_direction_alternatives, reported_direction_codes=_reported_direction_codes,
                           ordinary_source_posting=_ordinary_source_posting, posting_selection=_posting_selection,
-                          transaction_text_columns=_transaction_text_columns)
+                          transaction_text_columns=_transaction_text_columns, foreign_elsewhere=_foreign_elsewhere,
+                          report_currency_notes=_report_currency_notes)
     return _parse(source, suffix=suffix, mode=mode, mapping=mapping,
                   reference_policy=reference_policy, voucher_reference=voucher_reference,
                   profile=profile, details_pool=_details_pool,
@@ -5539,7 +5806,8 @@ def parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vou
                   retain_physical_csv=_retain_physical_csv, source_column_edits=_source_column_edits,
                   direction_alternatives=_direction_alternatives, reported_direction_codes=_reported_direction_codes,
                   ordinary_source_posting=_ordinary_source_posting, posting_selection=_posting_selection,
-                  transaction_text_columns=_transaction_text_columns)
+                  transaction_text_columns=_transaction_text_columns, foreign_elsewhere=_foreign_elsewhere,
+                  report_currency_notes=_report_currency_notes)
 
 
 def _region_row_headers(headers, profile):
@@ -5726,8 +5994,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
            trial_archive_member=False, verified_reference=None, transaction_status_policy=None,
            prove_previous_money=False, reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, ordinary_source_posting=False,
-           posting_selection=None, transaction_text_columns=False):
-    """Interpret every source record and return a write-free versioned plan."""
+           posting_selection=None, transaction_text_columns=False, foreign_elsewhere=None,
+          withhold_sheets=None, report_currency_notes=False):
+    """Interpret every source record and return a write-free versioned plan.
+
+    foreign_elsewhere names another member of the same upload that states a
+    non-CNY currency; a table without a currency column then keeps no CNY
+    default. withhold_sheets carries the same decision for sheets of this
+    source, found by a first pass (see currency_note_row).
+    """
+    arguments = dict(locals())
     suffix = suffix.lower()
     archive_member = ((profile in {ARCHIVE_MEMBER_PROFILE, GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE31_ARCHIVE_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES} and suffix == ".csv"
                        or profile in EVIDENCE_ARCHIVE_PROFILES and suffix in {".csv", ".txt", ".tsv", ".xlsx"}
@@ -6113,15 +6389,27 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         text_columns = TransactionTextColumns(source_column_edits)
     recorded_tier = False
     selected = False
+    # Currency notes are read after this pass, by the rows it actually turned
+    # into transactions; a sheet that kept a CNY default under a foreign note
+    # (its own or another sheet's) is parsed once more with that note.
+    note_rows, note_transactions, defaulted = {}, {}, set()
     for sheet in sheets:
         raw_rows = sheet["rows"]
+        kept_notes = note_rows.setdefault(sheet["path"], {})
+        sheet_transactions = note_transactions.setdefault(sheet["path"], set())
+        forced = (withhold_sheets or {}).get(sheet["path"])
         sections = confirmed_sections.get(sheet["path"], {})
         if confirmed_layout is not None and not sections:
             _append_auxiliary_sheet(plan, sheet, confirmed_field_description=True,
                                     wrong_field_notes=confirmed_wrong_notes.get(sheet["path"]))
+            kept_notes.update((number, kept) for number, row in enumerate(raw_rows, 1)
+                              if (kept := _note_row(row)) is not None)
             continue
         tiers, orphans = tiers_by_sheet.get(sheet["path"], ({}, {}))
         if profile in SOURCE_ROLE_PROFILES and _append_auxiliary_sheet(plan, sheet, details_pool=details_pool, tiers=tiers):
+            # An auxiliary sheet (account list, notes) is read whole for currency notes.
+            kept_notes.update((number, kept) for number, row in enumerate(raw_rows, 1)
+                              if (kept := _note_row(row)) is not None)
             if profile in EVIDENCE_PROFILES:
                 raw_rows.clear()
             continue
@@ -6134,6 +6422,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             header_no = first - 1
             region_mode, region_mapping = sections[first]
         headers = raw_rows[header_no] if header_no is not None else []
+        preamble_currency_row, preamble_currency = (_preamble_foreign_currency(raw_rows[:header_no])
+                                                    if header_no else (None, None))
+        # Against a CNY column only a preamble label or amount statement can
+        # contradict it; without a currency column every note of the sheet is
+        # read strictly (the preamble below, the rest after this pass).
+        unbound_currency = {}
         if (not archive_member and suffix in {".csv", ".tsv", ".txt", ".xlsx"} and profile != PAYMENT_SOURCE_PROFILE
                 and _payer_role_columns(headers)):
             raise TableImportError(f"原表第 {header_no + 1} 行同时登记付款账号和卡号，当前版式尚未核准双列职责，请用原件重新预览")
@@ -6142,6 +6436,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             voucher_reference=voucher_reference, profile=profile, tiered_proof=initial_tier,
             manual_mapping_evidence=manual_mapping_evidence, currency_deselected=currency_deselected,
             reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
+        preamble_withhold = _preamble_withholds_cny(raw_rows[:header_no]) if header_no else None
         if verified_reference is not None:
             if (header_no != 0 or verified_reference["header_row"] != 1
                     or active_reference_policy != TRANSACTION_REFERENCE_POLICY
@@ -6209,6 +6504,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             document["row_count"] = len(included) - 1
             document["scope_kind"] = "owner_granted_books"
         for index, row in enumerate(raw_rows, start=1):
+            interpreted = False
             if included is not None and index not in included:
                 continue
             if profile in EVIDENCE_PROFILES or profile in {SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES}:
@@ -6373,6 +6669,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     movement_units, document["header_rows"][-1], index, row, candidates)
                 if sheet["path"] in workbook_money_issues:
                     money_problem, unit_origin = "unknown_unit", workbook_money_issues[sheet["path"]]
+                interpreted = True
                 outcome, row_candidates, row_reference_policy, interpreter, options = _interpret_table_row(
                     row, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
                     sign_contracts.get(sheet["path"]), check_direction=check_direction_declaration,
@@ -6392,6 +6689,34 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                       "reason": unit_origin}
                 elif unit_origin and result is not None:
                     parsed_details["reason"] = "交易金额依据原表尺度核定：" + unit_origin
+                if result is not None and parsed_details.get("currency_basis") == DEFAULT_CNY_BASIS:
+                    # The default applies with no bound currency column, so the
+                    # region's header row alone decides; read it once per region.
+                    if unbound_currency.get("headers") is not headers:
+                        unbound_currency.update(headers=headers, column=_unbound_currency_heading(
+                            headers, row_candidates, deselected=currency_deselected))
+                    if column := unbound_currency["column"]:
+                        currency_reason = f"原表第 {column} 列像币种栏，现有依据无法核实，金额待核。"
+                    elif preamble_withhold:
+                        currency_reason = f"原表第 {preamble_withhold} 行的币种说明不能确认为人民币，金额待核。"
+                    elif forced:
+                        currency_reason = forced
+                    elif foreign_elsewhere:
+                        currency_reason = f"同一上传的「{foreign_elsewhere}」写明或提到非人民币币种，金额待核。"
+                    else:
+                        currency_reason = None
+                        defaulted.add(sheet["path"])
+                elif (result is not None and preamble_currency and result.get("currency") == "CNY"
+                      and parsed_details.get("currency_basis") != DEFAULT_CNY_BASIS):
+                    # A preamble naming one foreign currency contradicts a CNY
+                    # currency column; neither side can be preferred.
+                    currency_reason = f"表前第 {preamble_currency_row} 行写明的币种与原列不一致，金额待核。"
+                else:
+                    currency_reason = None
+                if currency_reason:
+                    result, disposition, reason = None, "unresolved", "invalid_currency"
+                    parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
+                                      "currency_basis": UNBOUND_CURRENCY_BASIS, "reason": currency_reason}
                 if (profile in BANK_FEEDBACK39_WORKBOOK_PROFILES and result is not None
                         and not _bank39_reported_endpoints(row, row_candidates, result)):
                     result, disposition, reason = None, "unresolved", "missing_identity"
@@ -6619,10 +6944,47 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if result is not None:
                 result.update(_source_row=number, _source_sheet=plan["sheet"], _source_row_kind=ROW_KIND, _record_key=key)
                 plan["rows"].append(result)
+                sheet_transactions.add(index)
+            elif ((any(_time(_value(row, item)) for item in row_candidates.get("trade_time", ()))
+                   and any(_money_cell(_value(row, item)) for field in ("amount", "income_amt", "expense_amt")
+                           for item in row_candidates.get(field, ()) if "index" in item))
+                  if interpreted
+                  else header_no is not None and index > header_no + 1
+                  and any(_time(cell) for cell in row or ()) and any(_money_cell(cell) for cell in row or ())):
+                # A data row whose time and money read is a transaction even
+                # when held (conflicting field, foreign currency, a region
+                # boundary the reader did not interpret): never a currency note.
+                # An account row (开户日期, 余额 elsewhere) is not.
+                sheet_transactions.add(index)
+            elif (kept := _note_row(row)) is not None or index - 1 in kept_notes:
+                kept_notes[index] = kept if kept is not None else list(row or ())
             member_count += 1
         plan["members"].append({"member_path": sheet["path"], "role": "table", "sha256": sheet["sha256"], "size_bytes": sheet["size"], "encoding": sheet["encoding"], "row_count": member_count})
     if use_tiers and not recorded_tier:
         raise TableImportError("分层规则无法重放已登记的表头边界")
+    notes = {path: currency_note_row(kept, note_transactions[path]) for path, kept in note_rows.items()}
+    if withhold_sheets is None and defaulted:
+        names = {sheet["path"]: sheet["name"] or sheet["path"] for sheet in sheets}
+        needed = {}
+        for path in defaulted:
+            if notes.get(path):
+                needed[path] = f"原表第 {notes[path]} 行的币种说明不能确认为人民币，金额待核。"
+            elif other := next((item for item in note_rows if item != path and notes.get(item)), None):
+                needed[path] = f"同一上传的「{names[other]}」写明或提到非人民币币种，金额待核。"
+        if needed:
+            # Release this pass before the second one holds its own copy.
+            plan["rows"].clear()
+            plan["records"].clear()
+            note_rows.clear()
+            for sheet in sheets:
+                sheet["rows"] = []
+            # The first pass consumed a member's one-shot decode; decode again.
+            decoded = (None if arguments["decoded_csv"] is None
+                       else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
+            return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "withhold_sheets": needed})
+    if report_currency_notes:
+        plan["_currency_note"] = next((row for row in notes.values() if row), None)
+        plan["_default_cny"] = bool(defaulted - set(withhold_sheets or ()))
     if text_columns is not None:
         text_columns.finish(plan)
     if posting_evidence is not None:

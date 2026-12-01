@@ -99,6 +99,9 @@ def evaluate(rows,n,refs,code):
     for r,c in refs:
         raw=rows[r-1][c-1]
         nominated=table._norm(head[c-1]) in effect.original._NOTE_HEADINGS | effect._ADDITIONAL_NOTES | table._ALIASES["status"]
+        # The review keeps the stricter default reading (a mention of this row,
+        # table or bank counts): it only explains or confirms a held row and
+        # must never discharge one the parser could still withhold.
         for scope,targ,kind in effect._claims(raw,r,statement_field=nominated):
             if scope=="row" and targ!=n:continue
             if kind=="positive":positive=True

@@ -893,6 +893,15 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=()):
 
 
 
+def _legacy_table_ready_session(profile, session):
+    """A table ready session from the legacy v4 parser must be re-previewed.
+
+    That parser never checked an amount heading's unit or the currency
+    column's role ("金额(万元)" 1.5 would be written as 1.50).
+    """
+    return profile == importer.PARSER_VERSION and session["suffix"] in {".csv", ".tsv", ".txt", ".xlsx", ".xls"}
+
+
 def _remember_posting_overlap(request, plan):
     from .import_posting_overlap import HOLD
     request.pop(HOLD, None)
@@ -1035,7 +1044,9 @@ def _table_summary(plan):
             "cancelled": stats.get("cancelled", 0), "excluded_flows": 0, "effective_added": None,
             **{key: stats[key] for key in ("unresolved", "non_monetary", "non_transaction", "auxiliary", "reason_counts", "currency_totals")},
             "members": plan["members"], "documents": plan["documents"],
-            "column_regions": plan.get("column_regions", []),
+            # Absent when there is none, as in the v1 receipt, so the stored
+            # legacy receipt and its v1 reading stay the same document.
+            **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             "mapping_evidence": [{key: str(value) for key, value in entry.items()}
                                  for entry in plan["mapping_evidence"]],
             "unsupported_attachments": stats["reason_counts"].get("unsupported_attachment", 0),
@@ -1536,8 +1547,10 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             table_import.SCOPED_CLIENT_FEEDBACK_PROFILE}
         summary = result.get("table_summary") or {}
         from .import_posting_overlap import HOLD
+        # Same-use text columns only offer an optional choice of summary or
+        # channel wording; they never withhold an otherwise automatic upload.
         deliberate_confirmation = (deliberate_confirmation or posting_owner.KEY in request
-                                   or HOLD in request or source_column_use.TEXT_POLICY in request
+                                   or HOLD in request
                                    or _stored_direction_alternatives(request)
                                    or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
         if (summary.get("unresolved") and not summary.get("accepted")
@@ -1842,13 +1855,16 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
         import_preview_cache.discard(import_id)
         columns = json.loads(session["columns_json"] or "[]")
         frozen_mapping = json.loads(session["mapping_json"] or "{}")
-        chosen_mapping = body.mapping
+        # A physical-layout request carries regions instead of one whole-file
+        # mapping, so the retained-selection refreshes below do not apply to it.
+        chosen_mapping = None if apply_physical_layout else body.mapping
         direction_alternatives = _ordinary_direction_alternatives(session, request, profile)
-        if direction_alternatives and not _stored_direction_alternatives(request) and body.mapping == frozen_mapping:
+        if (chosen_mapping is not None and direction_alternatives and not _stored_direction_alternatives(request)
+                and body.mapping == frozen_mapping):
             directions, amounts = table_import.stored_direction_alternative_labels(columns, profile)
             chosen_mapping = {field: column for field, column in chosen_mapping.items()
                               if not (column in directions and field != "direction" or field == "direction" and column in amounts)}
-        if (profile in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES
+        if (chosen_mapping is not None and profile in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES
                 and not _stored_bank_name_policy(request) and body.mapping == frozen_mapping
                 and chosen_mapping.get("counter_bank") in table_import.stored_counter_bank_name_columns(columns, profile)):
             # Refresh a retained old selection on the same physical column.
@@ -2465,14 +2481,23 @@ def _old_bank_name_ready_changed(session, stored, profile, columns):
     members = stored.get(import_ready_evidence._KEY, {}).get("layout_members", ())
     if len(members) == 1 and len(members[0]["scope"]["header_rows"]) == 1:
         return False
+    if import_preview_cache.holds(import_preview_cache.key(session, profile, _table_overrides(session))):
+        # This process sealed the preview with bank-name roles enabled and
+        # recorded any role it proved, so the saved reading is not an old one.
+        return False
     # A later region's columns aren't in the first saved mapping. Look at the
     # actual retained source before allowing the old interpretation to write.
+    # Read it the way this session was registered: an intake source may only
+    # be readable through its intake reader.
     with _source(session, snapshot=True) as original:
         parsed = _parse(original, suffix=session["suffix"], table_profile=profile,
                         reference_policy=stored.get("reference_policy"),
                         verified_reference=stored.get(_REFERENCE_COLUMNS_TRIAL),
                         transaction_status_policy=stored.get(_TRANSACTION_STATUS_POLICY),
-                        reported_bank_name_roles=True)
+                        reported_bank_name_roles=True,
+                        intake_policy=stored.get(_INTAKE_KEY),
+                        pdf_member_observations=stored.get(_PDF_MEMBER_OBSERVATIONS) is True,
+                        narrative_decisions=stored.get(_NARRATIVE_DECISIONS) is True)
     try:
         return _bank_name_mapping_present(parsed[0].attrs["table_plan"])
     finally:
@@ -2613,7 +2638,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                         raise ServiceError(409, "preview_changed", "表前的方向用途尚未核准，请重新预览") from exc
                 if scope and scope["profile"] == table_import.CSV_REPORTED_MARKER_HEADER_PROFILE:
                     raise ServiceError(409, "preview_changed", "请用同一原件重新预览表前的方向用途")
-            if profile == importer.PARSER_VERSION and session["suffix"] in {".csv", ".tsv", ".txt", ".xlsx", ".xls"}:
+            if _legacy_table_ready_session(profile, session):
                 raise ServiceError(409, "preview_changed", "旧版准备未核对原币种和金额尺度，请重新上传原件预览")
             is_pdf = profile in _PDF_PROFILES
             is_table = profile in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES)

@@ -8,6 +8,7 @@ from app import table_import, table_source_roles
 from app.services import imports, trace_review
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
+from test_reported_endpoint_refresh import complete_refreshed
 from test_uniform35_reference import COLUMNS, row, workbook
 
 
@@ -544,7 +545,8 @@ def test_closed28_csv_compares_same_account_opposite_observations_with_missing_p
     raw = payload([first, second], headings)
     view = preview(client, case, raw, "synthetic-closed-feedback.csv")
     assert view["table_summary"]["profile"] == "funds-trace-table-v69"
-    saved = complete(client, case, view)
+    # A masked card is not an account; that reading is refreshed before commit.
+    saved = (complete_refreshed if variant == "masked_card" else complete)(client, case, view)
     assert saved["stage"] == "done" and saved["result"]["ok"] == 2
     source = view["import_id"]
     base = f"/api/v1/cases/{case}"
@@ -771,7 +773,8 @@ def test_canvas_source_actions_need_two_original_local_balance_transitions(
     raw = payload(rows, feedback_import.COLUMNS)
     view = preview(client, case, raw, "closed28-ledger.csv")
     assert view["table_summary"]["profile"] == "funds-trace-table-v69"
-    job = complete(client, case, view)
+    # A row with a card but no own account needs the typed endpoint reading.
+    job = (complete_refreshed if variant == "unbound_card" else complete)(client, case, view)
     assert job["stage"] == "done"
     source = view["import_id"]
     records = client.get(f"{base}/imports/{source}/records", params={"member_path": "table.csv"}).raise_for_status().json()
@@ -1031,7 +1034,8 @@ def _native32_short_competition(client, case, variant):
     raw = payload(rows, headers)
     view = preview(client, case, raw, "synthetic-bank32.csv")
     assert view["table_summary"]["profile"] == table_import.VOUCHER_REFERENCE_PROFILE
-    done = complete(client, case, view)
+    # The third log row has a card but no own account (typed endpoint reading).
+    done = (complete_refreshed if variant == "third_log" else complete)(client, case, view)
     assert done["stage"] == "done"
     return raw, view["import_id"], done["result"]["batch_id"], headers
 

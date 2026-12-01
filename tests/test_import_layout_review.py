@@ -6,12 +6,13 @@ import json
 from openpyxl import Workbook
 import pytest
 
-from app import table_source_roles
+from app import table_import, table_source_roles
 from app.services import imports
 from test_api_v1 import poll
 from test_automatic_table_import import preview
 from test_cases import archive_of, exported, import_package, members, rewrite_parquet
 from test_feedback_import_api import complete
+from test_reported_endpoint_refresh import complete_refreshed
 
 
 UNKNOWN = ("发生时点,已调单账户,对方账号,交易金额,收付标志,交易币种,证件号\n"
@@ -91,13 +92,52 @@ def test_intake_reports_compound_source_columns_without_treating_zero_as_blank(c
     assert client.get(f"/api/v1/cases/{case}/flows").raise_for_status().json()["total"] == 0
 
 
+ACCOUNT_LISTING = "账户名称,账号,币种,余额,可用余额,开户日期,销户日期,上次交易日\n"
+
+
+def test_dated_account_listing_is_registered_as_account_material(client, database, make_case, monkeypatch):
+    """Every row has an account and a valid opening date: the listing is account
+    material with its original columns bound, not an unknown table with notes."""
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    cid = make_case()
+    raw = (ACCOUNT_LISTING + "Synthetic owner,000000123,CNY,0,0,2040-08-03,,2041-08-03\n").encode()
+    view = preview(client, cid, raw)
+    summary = view["table_summary"]
+    assert summary["profile"] == table_import.ACCOUNT_MATERIAL_PROFILE and view["layout_review"] is None
+    assert (summary["accepted"], summary["auxiliary"], summary["unresolved"]) == (0, 1, 0)
+    assert {(proof["field"], proof["column_index"]) for proof in summary["mapping_evidence"]} >= {
+        ("source_account_number", "2"), ("source_account_balance", "4"), ("source_available_balance", "5"),
+        ("source_opening_date", "6"), ("source_closing_date", "7")}
+    base = f"/api/v1/cases/{cid}"
+    source = base + f"/imports/{view['import_id']}/intake"
+    first = client.get(source).raise_for_status().json()
+    [item] = first["items"]
+    assert (item["role"], item["reason"], item["accepted"], item["auxiliary"], item["unresolved"]) == (
+        "account", "auxiliary_table", 0, 1, 0)
+    assert (item["header_row"], item["last_row"]) == (1, 2) and "source_field_notes" not in first
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == 0
+    with database._lock:
+        database._con.close()
+        database._con = None
+        database.con()
+    [stored] = client.get(source).raise_for_status().json()["items"]
+    assert (stored["role"], stored["accepted"], stored["auxiliary"]) == ("account", 0, 1)
+    assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
+    assert client.get(f"{base}/sources/{view['import_id']}/file").content == raw
+    assert client.delete(base + f"/sources/{view['import_id']}/operation",
+                         params={"expected_batch_id": job["result"]["batch_id"]}).status_code == 200
+
+
 @pytest.mark.parametrize("header_only", [False, True])
 def test_opening_and_balance_notes_follow_a_retained_unknown_source(
         client, database, make_case, monkeypatch, header_only):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     cid = make_case()
-    header = "账户名称,账号,币种,余额,可用余额,开户日期,销户日期,上次交易日\n"
-    data = "" if header_only else "Synthetic owner,000000123,CNY,0,0,2040-08-03,,2041-08-03\n"
+    header = ACCOUNT_LISTING
+    # The opening date is not a date here, so the row is not account material
+    # (see the test above) and the listing stays an unknown source with notes.
+    data = "" if header_only else "Synthetic owner,000000123,CNY,0,0,待核,,2041-08-03\n"
     raw = (header + data).encode()
     view = preview(client, cid, raw)
     assert view["layout_review"]["members"][0]["header_rows"] == []
@@ -372,7 +412,9 @@ def test_later_different_roles_do_not_extend_the_first_source_note(
     ready = client.get(card + "/intake").raise_for_status().json()
     assert "source_field_notes" not in ready
 
-    job = complete(client, cid, view)
+    # A separate counterparty card column makes the earlier endpoint reading
+    # stale; it is refreshed on the same original before registration.
+    job = (complete_refreshed if "对手卡号" in first_role_headers else complete)(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == 0
     assert "source_field_notes" not in client.get(card + "/intake").raise_for_status().json()
     review = client.get(card + "/review", params={"member_path": "table.csv"}).raise_for_status().json()

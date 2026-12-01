@@ -3,8 +3,8 @@ import datetime as dt
 
 import pytest
 
-from app import table_archive
-from app.services import imports
+from app import table_archive, table_import
+from app.services import import_posting_overlap, imports
 from test_archive_profile_upgrade import frozen_preview, report, source, transaction
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
@@ -31,6 +31,13 @@ def count(database, table, cid):
 
 def coverage(client, cid):
     return client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"]
+
+
+def assert_second_interpretation_pending(record, basis=import_posting_overlap.BASIS):
+    """One physical row is one payment: its other interpretation is kept, never added."""
+    assert (record["disposition"], record["reason_code"], record["flow_id"]) == ("unresolved", "conflicting_field", None)
+    assert record["details"]["counterparty_basis"] == basis
+    assert record["details"]["financial_effect"] == "undetermined"
 
 
 def manual_preview(client, cid, payload, field):
@@ -90,19 +97,26 @@ def test_conflicting_historical_manual_facts_revoke_pair_and_remain_a_gap(client
     manual = manual_preview(client, cid, payload, "商户名称")
     assert complete(client, cid, manual)["stage"] == "done"
     before = database.q_raw("select * from flows where case_id=? order by id", [cid])
+    effective = count(database, "effective_flows", cid)
     view = frozen_preview(client, cid, content, monkeypatch, table_archive.CANCELLATION_PROFILE)
-    assert view["table_summary"]["cancelled"] == 0 and view["table_summary"]["unresolved"] == 2
+    # The witness is the registered physical row read with another summary.
+    # The frozen v3 writer added it as a second 1.00 payment; it now stays
+    # pending beside the registered flow.
+    assert view["table_summary"]["cancelled"] == 0 and view["table_summary"]["unresolved"] == 3
     assert view["table_summary"]["reason_counts"]["cancellation_historical_conflict"] == 2
+    assert view["table_summary"]["reason_counts"]["conflicting_field"] == 1
     assert complete(client, cid, view)["stage"] == "done"
-    assert database.q_raw("select * from flows where case_id=? order by id limit ?", [cid, len(before)]) == before
-    assert count(database, "effective_flows", cid) == 3 and count(database, "flows", cid) == 4
+    assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == before
+    assert count(database, "effective_flows", cid) == effective
+    assert_second_interpretation_pending(report(client, cid, view)["items"][0])
     assert not coverage(client, cid)["financial_interpretation_complete"]
     import_version(client, cid, content, monkeypatch, table_archive.REFERENCE_PROFILE)
+    assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == before
     assert coverage(client, cid)["unresolved_records"] >= 2
 
 
 @pytest.mark.parametrize("profile,expected_gaps,expected_flows", [
-    ("funds-trace-table-v5", 2, 3),
+    ("funds-trace-table-v5", 2, 2),
     ("funds-trace-table-v6", 3, 2),
     ("funds-trace-table-v7", 3, 2),
 ])
@@ -115,8 +129,11 @@ def test_manual_conflict_after_v3_is_disclosed_without_hiding_competing_facts(
         frozen.setattr(imports, "TABLE_PROFILE", profile)
         manual = manual_preview(client, cid, payload, "商户名称")
     assert complete(client, cid, manual)["stage"] == "done"
-    # v6 retains the original witness instead of adding a second interpretation
-    # of that payment; v5 remains an explicit historical compatibility case.
+    # v6 retains the original witness by its own version rule instead of
+    # adding a second interpretation of that payment. v5 used to add it as a
+    # third flow; the posting guard now keeps it pending as well.
+    assert_second_interpretation_pending(report(client, cid, manual)["items"][0], (
+        import_posting_overlap.BASIS if profile == "funds-trace-table-v5" else table_import.HISTORY_CONFLICT_BASIS))
     assert count(database, "flows", cid) == expected_flows
     assert count(database, "effective_flows", cid) == count(database, "flows", cid)
     current = coverage(client, cid)
@@ -155,9 +172,16 @@ def test_commit_rechecks_historical_facts_added_after_preview(client, database, 
     view = frozen_preview(client, cid, content, monkeypatch, table_archive.CANCELLATION_PROFILE)
     assert view["table_summary"]["cancelled"] == 2
     assert complete(client, cid, manual_preview(client, cid, payload, "商户名称"))["stage"] == "done"
+    before = database.q_raw("select * from flows where case_id=? order by id", [cid])
     result = complete(client, cid, view)
     assert result["stage"] == "done" and result["result"]["table_summary"]["cancelled"] == 0
-    assert result["result"]["table_summary"]["unresolved"] == 2
+    # Besides the revoked pair, the witness is now the registered physical
+    # row under another summary: pending, not a second 1.00 payment.
+    assert result["result"]["table_summary"]["unresolved"] == 3
+    assert result["result"]["table_summary"]["reason_counts"]["cancellation_historical_conflict"] == 2
+    assert result["result"]["table_summary"]["reason_counts"]["conflicting_field"] == 1
+    assert_second_interpretation_pending(report(client, cid, view)["items"][0])
+    assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == before
 
 
 def test_historical_flow_linked_to_negative_leg_revokes_the_pair(client, database, make_case):

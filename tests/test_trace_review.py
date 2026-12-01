@@ -445,6 +445,7 @@ def test_review_does_not_label_card_fallback_as_an_account(client, make_case):
 
 @pytest.mark.parametrize("layout", ["automatic_account", "mapped_note", "two_accounts", "equal_card", "mapped_card"])
 def test_review_checks_old_manual_mapping_roles_without_rewriting_the_receipt(client, database, make_case, monkeypatch, layout):
+    from app import table_import
     from app.services import imports
     from test_automatic_table_import import preview
     from test_direction_recheck import csv_bytes
@@ -461,13 +462,9 @@ def test_review_checks_old_manual_mapping_roles_without_rewriting_the_receipt(cl
         headings.append("对手账号")
         cells.append("SYN-COMPETING-PEER")
     raw = csv_bytes(headings, cells)
-    view = preview(client, case, raw)
-    assert view["table_summary"]["profile"] == "funds-trace-table-v69"
-    path = f"/api/v1/cases/{case}/imports/{view['import_id']}"
     trusted = layout == "automatic_account"
     field = "counter_card" if layout == "mapped_card" else "counter_account"
     old_column = "对方账号" if layout in {"automatic_account", "two_accounts"} else "复核说明账号"
-    mapping = {**view["mapping"], "self_name": "户名说明", field: old_column}
 
     # Write a real completion through the public workflow with the historical
     # producer's evidence encoding and request shape.
@@ -478,6 +475,14 @@ def test_review_checks_old_manual_mapping_roles_without_rewriting_the_receipt(cl
 
     with monkeypatch.context() as historical:
         historical.setattr(imports, "_parse", historical_parse)
+        # That producer had one delimited reader. The typed endpoint version
+        # now reads the two-account and card layouts, and it does not follow
+        # a manual endpoint choice (see test_reported_endpoint_refresh).
+        historical.setattr(table_import, "_checked_endpoint_profile", lambda rows: None)
+        view = preview(client, case, raw)
+        assert view["table_summary"]["profile"] == "funds-trace-table-v69"
+        path = f"/api/v1/cases/{case}/imports/{view['import_id']}"
+        mapping = {**view["mapping"], "self_name": "户名说明", field: old_column}
         if not trusted:
             ready = client.post(path + "/preview", json={"mode": "B", "mapping": mapping})
             assert ready.status_code == 200, ready.text
