@@ -278,12 +278,19 @@ def test_removing_bom_keeps_a_valid_csv_but_does_not_share_the_other_bytes_proof
     ordinary, first = ingest(client, cid, changed)
     assert first["result"]["ok"] == 2
     before = raw(database, cid)
-    _, archive = ingest(client, cid, content, "synthetic.zip")
+    proof, archive = ingest(client, cid, content, "synthetic.zip")
     assert archive["result"]["table_summary"]["cancelled"] == 2
-    assert archive["result"]["ok"] == 1
+    # Other bytes share no proof: the standalone 10.00 stays effective. The
+    # witness is the registered 1.00 posting read from those other bytes. Its
+    # own cells and exclusive number support that one observation; it used
+    # to be counted as a second 1.00.
+    assert (archive["result"]["ok"], archive["result"]["rows_dup"]) == (0, 1)
+    witness = source_records(client, cid, proof["import_id"])[0]
+    assert witness["disposition"] == "duplicate" and int(witness["flow_id"]) == before[0]["id"]
+    assert raw(database, cid) == before
     effective_ids = {row["id"] for row in database.q_raw("select id from effective_flows where case_id=?", [cid])}
     assert {row["id"] for row in before} <= effective_ids
-    assert_effective(database, cid, 3, "12.00")
+    assert_effective(database, cid, 2, "11.00")
     assert source_records(client, cid, ordinary["import_id"])[2]["reason_code"] == "negative_amount"
     assert_gap(client, cid)
 

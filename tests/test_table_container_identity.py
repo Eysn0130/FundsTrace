@@ -245,7 +245,8 @@ def test_archive_rows_registered_before_the_posting_guard_replay_their_own_flows
         client, database, make_case, monkeypatch):
     cid = make_case("Synthetic archive registered before the posting guard")
     row = transaction("SYN-EARLIER", "SYN-EARLIER", "1.23")
-    content = archive_bytes([("bank/earlier.csv", csv_bytes([row, dict(row)]))])
+    payload = csv_bytes([row, dict(row)])
+    content = archive_bytes([("bank/earlier.csv", payload)])
     with monkeypatch.context() as earlier:
         # Recreate a source registered when each physical archive row was its own flow.
         earlier.setattr(import_posting_overlap, "held_rows", lambda *args, **options: set())
@@ -260,6 +261,12 @@ def test_archive_rows_registered_before_the_posting_guard_replay_their_own_flows
     records = source_records(client, cid, view["import_id"])
     assert [record["disposition"] for record in records] == ["duplicate", "duplicate"]
     assert [int(record["flow_id"]) for record in records] == [row["id"] for row in before]
+    assert case_flows(database, cid) == before
+    # The standalone CSV of those bytes arrives later: its rows are the
+    # registered physical rows and fold into them, neither pending nor new.
+    later, standalone = ingest(client, cid, payload, "later.csv")
+    assert (standalone["result"]["ok"], standalone["result"]["rows_dup"]) == (0, 2)
+    assert [record["disposition"] for record in source_records(client, cid, later["import_id"])] == ["duplicate"] * 2
     assert case_flows(database, cid) == before
     assert source_snapshot(database, cid, first["import_id"]) == frozen
     assert receipt(client, cid, first["import_id"]) == registered["result"]

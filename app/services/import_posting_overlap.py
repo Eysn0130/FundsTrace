@@ -505,26 +505,24 @@ def _group_bijection(region, column, literal, members, old):
     return bool(registered)
 
 
-def _registered_replays(present, entries, members, journal, ordinary, rank, container):
+def _registered_replays(present, entries, members, journal, ordinary, rank, container, foldable):
     """Rows that replay a physical row this case already registered.
 
     The same member bytes at the same physical row, with the stored facts and
     own identity unchanged, are linked to their registered flow again and add
     no money. This mirrors the writer. A standalone table folds every such
-    row. An archive reuses each flow once: first for the record of the same
-    member path, in the writer's profile order, and then in source order for
-    the ordinary standalone CSV of those bytes. Any further comparable row
-    stays under the guard. Returns ``{plan position: flow id}``.
+    row, whichever carrier registered those bytes. An archive reuses each
+    flow once: first for the record of the same member path, in the writer's
+    profile order, and then in source order for the ordinary standalone CSV
+    of those bytes. Any further comparable row stays under the guard.
+    Returns ``{plan position: flow id}``.
     """
-    def unchanged(item, prior):
-        return (importer._row_key(item) == importer._row_key(prior)
-                and all((item.get(name) or "") == (prior.get(name) or "") for name in ("self_account", "self_name")))
-
+    unchanged = _same_facts
     replays = {}
     if not container:
         for item, member, number, _ in present:
-            for fid, prior, _, old_member, sha, old_number, _ in entries:
-                if (old_member, sha, old_number) == (member, members.get(member), number) and unchanged(item, prior):
+            for fid, prior, _, _, sha, old_number, _ in entries:
+                if (sha, old_number) == (members.get(member), number) and unchanged(item, prior) and foldable(item, fid):
                     replays[item["_source_row"]] = fid
                     break
         return replays
@@ -549,6 +547,46 @@ def _registered_replays(present, entries, members, journal, ordinary, rank, cont
     return replays
 
 
+def _declared(scope):
+    """An institution scope declared by the source, not one bound per upload."""
+    return bool(scope) and not scope.startswith("unscoped:")
+
+
+def _same_facts(left, right):
+    return (importer._row_key(left) == importer._row_key(right)
+            and all((left.get(name) or "") == (right.get(name) or "") for name in ("self_account", "self_name")))
+
+
+def _one_posting(item, peer, original, other, same_region, evidence, container, twins):
+    """Two rows of this upload with equal facts that are recorded as one posting.
+
+    The writer folds them: one occurrence identity, one source-posting key of
+    an archive member, or one standalone table region. And the originals show
+    a single posting: every cell is equal, or the rows report the same
+    running balance after a movement under a transaction number that this
+    table region gives to no other row (``twins()`` are the physical rows
+    with these facts). A second posting would have moved the balance; a
+    number shared with a reversal or another leg proves nothing.
+    """
+    if evidence:
+        folded = (item.get("_occurrence_key") and item["_occurrence_key"] == peer.get("_occurrence_key")
+                  and (item.get("_occurrence_scope") or "") == (peer.get("_occurrence_scope") or ""))
+    elif container:
+        folded = (item.get("_source_posting_record_key")
+                  and item["_source_posting_record_key"] == peer.get("_source_posting_record_key"))
+    else:
+        folded = same_region
+    if not folded:
+        return False
+    if original and other and original[2] is not None and original[2] == other[2]:
+        return True
+    if (not item.get("trade_no") or item.get("balance") in (None, "") or not Decimal(item["amount"])
+            or not original or len(original) < 10 or original[9] is None):
+        return False
+    region, column, literal = original[9]
+    return literal == item["trade_no"] and set(region.positions.get((column, literal), ())) <= twins()
+
+
 def held_rows(case, plan, rows, session, snapshot):
     plan.pop("_card_posting_keys",None)
     plan.pop("_card_existing_postings",None)
@@ -563,6 +601,7 @@ def held_rows(case, plan, rows, session, snapshot):
     replayable = (plan["profile"] not in evidence_resolution.OCCURRENCE_PROFILES
                   and plan["profile"] not in table.TRIAL_TABLE_PROFILES)
     container = plan["profile"] in table_archive.SUPPORTED_PROFILES
+    evidence = plan["profile"] in evidence_resolution.OCCURRENCE_PROFILES
     bank_workbook = plan["profile"] in table.BANK_FEEDBACK39_WORKBOOK_PROFILES
     compare_originals = bank_workbook or plan["profile"] in table.CSV_DIRECT_ORIGINAL_PROFILES
     incoming = defaultdict(list)
@@ -581,7 +620,9 @@ def held_rows(case, plan, rows, session, snapshot):
     cursor = db.con().execute(f"""
         select v.id,{select},s.source_id,s.parser_version,r.member_path,m.sha256,r.source_row,
                json_exists(r.details_json,'$.source_text_bindings'),
-               s.filename,s.sheet,s.row_kind,s.sha256,m.encoding,r.record_key
+               s.filename,s.sheet,s.row_kind,s.sha256,m.encoding,r.record_key,
+               json_extract_string(r.details_json,'$.occurrence_scope'),
+               json_exists(r.details_json,'$.{table.VERIFIED_REFERENCE_OCCURRENCE}')
         from flows v semi join (
           select unnest(?::boolean[]) is_utc,unnest(?::timestamp[]) tm,
             unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,
@@ -601,14 +642,14 @@ def held_rows(case, plan, rows, session, snapshot):
     # Registered record keys of table sources, and the sources registered as
     # an ordinary standalone text CSV: the only other carrier whose bytes an
     # archive member replays (never an Excel alias).
-    journal, ordinary, rank = {}, set(), {}
+    journal, ordinary, rank, scopes, vouchered = {}, set(), {}, {}, set()
     linkable = table_archive.SUPPORTED_PROFILES | table.SUPPORTED_PROFILES
     precedence = {profile: index for index, profile in enumerate(table_archive.PROFILE_PRECEDENCE)}
     while batch := cursor.fetchmany(1024):
         for fid, *values in batch:
             prior = dict(zip(fields, values[:len(fields)]))
             (src, version, member, sha, number, alternate,
-             filename, sheet, row_kind, source_sha, encoding, record_key) = values[len(fields):]
+             filename, sheet, row_kind, source_sha, encoding, record_key, declared, voucher) = values[len(fields):]
             if (key := _key(prior)) not in incoming:
                 continue
             members, positions, profile = previous.setdefault(src, ({}, defaultdict(set), version))
@@ -616,6 +657,10 @@ def held_rows(case, plan, rows, session, snapshot):
             positions[member].add(number)
             history[key].append((fid, prior, src, member, sha, number, alternate))
             rank[src] = precedence.get(version, len(precedence))
+            if _declared(declared):
+                scopes[src, member, number] = declared
+            if voucher:
+                vouchered.add(fid)
             if replayable and version in linkable:
                 journal[src, member, number] = record_key
                 if ordinary_csv_member(version, {"filename": filename, "sheet": sheet, "row_kind": row_kind, "sha256": source_sha},
@@ -651,6 +696,14 @@ def held_rows(case, plan, rows, session, snapshot):
         roles[column["member_path"],column["header_row"]][column["field"]].add(column["column_index"]-1)
     held = set()
     groups = {}
+    linked = plan.get("_trial_occurrence_links", {})
+
+    def foldable(item, fid):
+        # A standalone table folds a row without a number into a flow that
+        # holds a verified voucher only when the row is verified the same way.
+        return bool(item.get("trade_no") or fid not in vouchered
+                    or table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][item["_source_row"] - 1]["details"])
+
     for key in collisions:
         group = incoming[key]
         contested = {}
@@ -709,14 +762,35 @@ def held_rows(case, plan, rows, session, snapshot):
         # of its flow. It competes with neither the other rows of an archive
         # nor the other sources of that flow; a further row stays guarded.
         replays = _registered_replays([entry for entry in present if entry[0]["_source_row"] not in held],
-                                      history.get(key, ()), members, journal, ordinary, rank, container) if replayable else {}
+                                      history.get(key, ()), members, journal, ordinary, rank, container, foldable) if replayable else {}
+        # The same trial original through its other entry is already bound
+        # to its one proved flow and written as that flow's duplicate.
+        bound = {item["_source_row"]: linked[item["_source_row"]] for item in group
+                 if item["_source_row"] in linked and item["_source_row"] not in held}
+        signatures, twin_rows = {}, {}
+
+        def facts(row):
+            number = row["_source_row"]
+            if number not in signatures:
+                signatures[number] = (importer._row_key(row), row.get("self_account") or "", row.get("self_name") or "")
+            return signatures[number]
+
+        def twins(row, path):
+            number = row["_source_row"]
+            if number not in twin_rows:
+                twin_rows[number] = {n for other_row, other_path, n, _ in present
+                                     if other_path == path and facts(other_row) == facts(row)}
+            return twin_rows[number]
+
         for item, member, number, original in present:
             pos=item["_source_row"]
             if pos in held:
                 continue
             anchor=membership.get(pos)
             identity = importer._row_key(item)
-            for peer, peer_member, _, other in () if container and pos in replays else present:
+            scope = item.get("_occurrence_scope")
+            verified = table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][pos - 1]["details"]
+            for peer, peer_member, _, other in () if pos in bound or container and pos in replays else present:
                 unreadable_member = archived and (original is None or other is None)
                 if (peer is item or anchor is not None and membership.get(peer["_source_row"])==anchor
                         or (not compare_originals and not unreadable_member and not _alternate(original, other))
@@ -736,6 +810,17 @@ def held_rows(case, plan, rows, session, snapshot):
                         and (not archived or original[2] != other[2])
                         and (original[2] == other[2]) == (identity == importer._row_key(peer))):
                     continue
+                # Institutions declared apart keep separate books; verified
+                # independent vouchers are kept or folded by their own proof.
+                if (evidence and _declared(scope) and _declared(peer.get("_occurrence_scope"))
+                        and scope != peer["_occurrence_scope"]
+                        or verified and table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][peer["_source_row"] - 1]["details"]):
+                    continue
+                if facts(item) == facts(peer) and _one_posting(
+                        item, peer, original, other,
+                        bool(original and other and member == peer_member and original[0] == other[0]),
+                        evidence, container, lambda: twins(item, member)):
+                    continue
                 held.add(item["_source_row"])
                 break
             if item["_source_row"] in held:
@@ -748,7 +833,12 @@ def held_rows(case, plan, rows, session, snapshot):
                     continue
                 # The same bytes registered through any carrier, and for an
                 # archive the other sources of the flow it replays.
-                if pos in replays and (sha == members.get(member) or container and fid == replays[pos]):
+                if (pos in replays and (sha == members.get(member) or container and fid == replays[pos])
+                        or pos in bound and (sha == members.get(member) or fid == bound[pos])):
+                    continue
+                # The same rows under another declared institution are that
+                # institution's own book, neither a copy nor a support.
+                if evidence and _declared(scope) and scopes.get((src, old_member, old_number), scope) != scope:
                     continue
                 other = old.get(src,{}).get((old_member,old_number))
                 unavailable = (archived and original is None) or (other is None and original and original[4])

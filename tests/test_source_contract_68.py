@@ -14,16 +14,19 @@ from test_folder_evidence import complete
 HEADERS = "交易卡号 交易账号 交易方户名 交易方证件号码 交易时间 交易金额 交易余额 收付标志 交易对手账卡号 现金标志 对手户名 对手身份证号 对手开户银行 摘要说明 交易币种 交易网点名称 交易发生地 交易是否成功 传票号 IP地址 MAC地址 对手交易余额 交易流水号 日志号 凭证种类 凭证号 交易柜员号 备注 商户名称 交易类型 查询反馈结果原因".split()
 
 
-def payload(delimiter=",", changes=None, unknown=False):
+POSTINGS = (
+    ("SYN-P1", "2036-08-22 09:11:12", "17.00", "983.00", "SYN-B", "SYN-BR1", "出"),
+    ("SYN-P2", "2036-08-22 09:16:12", "17.00", "966.00", "SYN-B", "SYN-BR1", "出"),
+    ("SYN-P1", "2036-08-22 09:11:12", "17.00", "983.00", "SYN-B", "SYN-BR2", "出"),
+    ("SYN-P3", "2036-08-22 09:22:00", "5.31", "960.69", "", "SYN-BR1", "出"),
+)
+
+
+def payload(delimiter=",", changes=None, unknown=False, postings=POSTINGS):
     rows = []
-    for number, stamp, amount, balance, other, branch in [
-        ("SYN-P1", "2036-08-22 09:11:12", "17.00", "983.00", "SYN-B", "SYN-BR1"),
-        ("SYN-P2", "2036-08-22 09:16:12", "17.00", "966.00", "SYN-B", "SYN-BR1"),
-        ("SYN-P1", "2036-08-22 09:11:12", "17.00", "983.00", "SYN-B", "SYN-BR2"),
-        ("SYN-P3", "2036-08-22 09:22:00", "5.31", "960.69", "", "SYN-BR1"),
-    ]:
+    for number, stamp, amount, balance, other, branch, side in postings:
         row = {"交易卡号": "SYN-CARD", "交易账号": "SYN-A", "交易方户名": "SYN-ALPHA",
-            "交易时间": stamp, "交易金额": amount, "交易余额": balance, "收付标志": "出",
+            "交易时间": stamp, "交易金额": amount, "交易余额": balance, "收付标志": side,
             "交易对手账卡号": other, "对手户名": "SYN-BETA", "对手开户银行": "SYN-BANK",
             "摘要说明": 'alpha\t,beta;quoted "evidence"', "交易币种": "CNY",
             "交易流水号": number, "凭证号": "SYN-VOUCHER", "交易网点名称": branch}
@@ -166,6 +169,35 @@ def test_old_ready_source_session_keeps_its_version_and_receipt_after_text_upgra
     assert len(rows) == 3 and all(row["summary"] == "SYN original；SYN remark" for row in rows)
     assert complete(client, cid, view)["stage"] == "done"
     assert client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}").json() == receipt
+
+
+def test_a_number_shared_with_its_reversal_does_not_fold_the_repeated_posting(client, make_case, monkeypatch):
+    """Counterexample for folding equal facts whose original cells differ.
+
+    The balance moves 1000.00 -> 983.00 -> 1000.00 -> 983.00: a debit, its
+    reversal and the debit again, in one second under one number, the two
+    debits differing only in the branch label. Folding them leaves a debit
+    and a credit, a net of zero, while the account ends 17.00 lower. The
+    number also names the reversal, so it cannot show the debits are one.
+    """
+    from app.services import import_posting_overlap
+    cid = make_case("SYN reversed and repeated posting")
+    stamp = "2036-08-22 09:11:12"
+    chain = [("SYN-P1", stamp, "17.00", "983.00", "SYN-B", "SYN-BR1", "出"),
+             ("SYN-P1", stamp, "17.00", "1000.00", "SYN-B", "SYN-BR1", "入"),
+             ("SYN-P1", stamp, "17.00", "983.00", "SYN-B", "SYN-BR2", "出")]
+    with monkeypatch.context() as historical:
+        historical.setattr(imports, "TABLE_PROFILE", table_import.SOURCE_CONTRACT_PROFILE)
+        view = preview(client, cid, payload(changes={"摘要说明": "SYN original", "备注": "SYN remark"}, postings=chain))
+    assert complete(client, cid, view)["stage"] == "done"
+    records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
+    assert [(record["source_row"], record["disposition"]) for record in records] == [
+        (2, "unresolved"), (3, "imported"), (4, "unresolved")]
+    for record in (records[0], records[2]):
+        assert (record["reason_code"], record["flow_id"]) == ("conflicting_field", None)
+        assert record["details"]["counterparty_basis"] == import_posting_overlap.BASIS
+    rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert [(row["amount"], row["payee_account"]) for row in rows] == [("17.00", "SYN-A")]
 
 
 @pytest.mark.parametrize("suffix,archive,profile", [
