@@ -49,10 +49,14 @@ def upload_and_commit(client, case_id, extension):
 
 
 @pytest.mark.parametrize("extension", ["csv", "xlsx"])
-@pytest.mark.parametrize("legacy_without_journal", [False])  # v4 ready sessions are refused, see test_legacy_ready_session_refusal
+@pytest.mark.parametrize("legacy_without_journal", [False, True])
 def test_file_to_case_to_exports_and_scoped_batch_delete(client, make_case, monkeypatch, extension, legacy_without_journal):
     cid = make_case(f"Synthetic {extension}")
     other = make_case("Unrelated synthetic case")
+    if legacy_without_journal:
+        # Recreate a source registered before legacy ready sessions were refused at
+        # commit (see test_legacy_ready_session_refusal and test_import_lifecycle_api).
+        monkeypatch.setattr(imports, "_legacy_table_ready_session", lambda profile, session: False)
     with monkeypatch.context() as profile:
         if legacy_without_journal:
             profile.setattr(imports, "TABLE_PROFILE", importer.PARSER_VERSION)

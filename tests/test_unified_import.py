@@ -78,7 +78,13 @@ def test_v1_file_rejection_preserves_machine_classification(client, make_case):
     ragged = b"date,payer_account,payee_account,amount\n2026-01-01,SYN-A,SYN-B,1.01,unexpected\n"
     view = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("ragged.csv", ragged)}).raise_for_status().json()
     assert view["mapping"] == {} and view["table_summary"]["accepted"] == 0
+    assert view["table_summary"]["profile"] == "funds-trace-table-v167"
     assert view["table_summary"]["reason_counts"] == {"csv_physical_source_only": 1}
+    job = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    assert client.post(job + "/commit", json={"mode": view["mode"], "mapping": {}, "mark_accounts": [],
+                                              "ready_revision": view["layout_review"]["revision"]}).status_code == 200
+    from test_reported_endpoint_refresh import poll
+    assert poll(client, cid, view["import_id"])["result"]["ok"] == 0
     assert client.get(f"/api/v1/cases/{cid}/flows").raise_for_status().json()["total"] == 0
 
 

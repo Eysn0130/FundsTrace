@@ -49,9 +49,7 @@ def sources(client, case_id, flow_id):
     return response.json()["items"]
 
 
-# A recreated v4 ready session is refused at commit (see
-# test_legacy_ready_session_refusal); only the current contract imports.
-@pytest.fixture(params=["current"])
+@pytest.fixture(params=["legacy-v4", "current"])
 def source_profile(request):
     return request.param
 
@@ -61,6 +59,9 @@ def upload_for_profile(client, case_id, content, source_profile, monkeypatch, fi
         return upload(client, case_id, content, filename)
     # Recreate an existing v4 ready session. Restore the new upload default
     # before commit, so the ready session must retain its historical contract.
+    # Recreate a source registered before legacy ready sessions were refused at
+    # commit (see test_legacy_ready_session_refusal and test_import_lifecycle_api).
+    monkeypatch.setattr(imports, "_legacy_table_ready_session", lambda profile, session: False)
     with monkeypatch.context() as historical:
         historical.setattr(imports, "TABLE_PROFILE", importer.PARSER_VERSION)
         preview = upload(client, case_id, content, filename)

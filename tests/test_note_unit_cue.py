@@ -22,12 +22,23 @@ def read(note):
     return [str(row["amount"]) for row in plan["rows"]], [record["reason_code"] for record in postings]
 
 
-@pytest.mark.parametrize("note", ["单位往来款", "本笔货款", "本行转入", "本表共一页", "开户行代发工资"])
+@pytest.mark.parametrize("note", ["单位往来款", "本笔货款", "本行转入", "本表共一页", "开户行代发工资",
+                                  "本笔分期", "本行分行转入", "单位分红"])
 def test_remark_naming_a_row_or_an_organisation_keeps_the_amounts(note):
     assert read(note) == (["1.03", "2.05"], ["transaction_valid", "transaction_valid"])
 
 
-@pytest.mark.parametrize("note", ["单位万元", "本表金额为美元", "计量单位千元", "面额"])
+@pytest.mark.parametrize("note", ["单位万元", "本表金额为美元", "计量单位千元", "面额",
+                                  # 1.50 yuan recorded as 150 fen would be booked as 150.00.
+                                  "本表以分计", "单位分", "单位(分)", "以分为单位"])
 def test_remark_that_can_state_a_unit_still_withholds_the_region(note):
     amounts, reasons = read(note)
     assert amounts == [] and set(reasons) == {"unknown_unit"}
+
+
+@pytest.mark.parametrize("cover", ["本表以分计", "本表金额以分计", "单位万元", "金额单位(万元)"])
+def test_cover_line_stating_a_scale_withholds_the_rows(cover):
+    raw = "\n".join((cover, HEADER, *(row.format(note="") for row in ROWS), "")).encode()
+    plan = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE)
+    postings = [record for record in plan["records"] if record["source_row"] in (3, 4)]
+    assert plan["rows"] == [] and {record["reason_code"] for record in postings} == {"unknown_unit"}

@@ -222,6 +222,25 @@ def test_old_ready_for_an_unchanged_currency_heading_remains_confirmable(client,
     assert {row["currency"] for row in client.get(base + "/flows").raise_for_status().json()["items"]} == {"USD"}
 
 
+
+def test_old_trial_ready_for_an_unchanged_currency_heading_asks_for_a_new_preview(client, database, make_case, monkeypatch):
+    """The isolated trial also stored intake and status policies with its ready.
+
+    The currency equivalence check cannot replay them, so an old trial ready
+    is never confirmed as it stands. It writes nothing, and a new preview of
+    the same original is confirmed with the current interpretation.
+    """
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    case, base, route, ready = _upload(client, make_case, currency_heading="币种代码", first_currency="USD", first_amount="12.00")
+    _remove_preview_currency_version(database, ready["import_id"])
+    blocked = client.post(route + "/commit", json=_selection(ready))
+    assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "preview_changed"
+    assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
+    current = client.post(route + "/preview", json=_selection(ready)).raise_for_status().json()
+    assert client.post(route + "/commit", json=_selection(current)).raise_for_status().json()["started"]
+    assert poll(client, case, current["import_id"])["result"]["ok"] == 2
+    assert {row["currency"] for row in client.get(base + "/flows").raise_for_status().json()["items"]} == {"USD"}
+
 def test_old_archive_ready_checks_currency_in_every_member(client, database, make_case, monkeypatch):
     case = make_case()
     base = f"/api/v1/cases/{case}"

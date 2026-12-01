@@ -6,6 +6,7 @@ import pytest
 
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
+from test_reported_endpoint_refresh import poll
 
 
 def source(width=37, *, variant=None):
@@ -134,9 +135,15 @@ def test_ordinary_entry_keeps_a_short_tail_as_source_only_and_trial_does_not_tak
     # cell, admits no field and books no money; each row stays for review.
     kept = client.post(base + "/imports/preview", files={"file": ("synthetic.csv", raw)}).raise_for_status().json()
     assert kept["automatic"] is False and kept["mapping"] == {}
-    assert kept["table_summary"]["profile"] != "funds-trace-table-v103"
+    assert kept["table_summary"]["profile"] == "funds-trace-table-v173"
     assert kept["table_summary"]["accepted"] == 0 and kept["table_summary"]["unresolved"] == len(original) - 1
     assert kept["table_summary"]["reason_counts"] == {"csv_physical_source_only": len(original) - 1}
+    job = f"{base}/imports/{kept['import_id']}"
+    mapped = client.post(job + "/preview", json={"mode": "B", "mapping": {"amount": "交易金额"}})
+    assert mapped.status_code == 422 and mapped.json()["error"]["code"] == "csv_physical_source_only"
+    assert client.post(job + "/commit", json={"mode": kept["mode"], "mapping": {}, "mark_accounts": [],
+                                              "ready_revision": kept["layout_review"]["revision"]}).status_code == 200
+    assert poll(client, case, kept["import_id"])["result"]["ok"] == 0
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
     enable_trial(client, monkeypatch)
     full, _ = source(variant="no_tail")

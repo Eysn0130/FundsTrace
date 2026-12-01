@@ -5,26 +5,20 @@ role: "金额(万元)" 1.5 becomes 1.50, ten thousand times too small. A v4 read
 session is therefore refused at commit; a fresh preview of the same original
 uses the current parser, which scales the amount correctly.
 """
-import os
-import tempfile
-from pathlib import Path
-
 from app import importer
 from app.services import imports
 from test_cross_source_support import funds
+from test_reported_endpoint_refresh import poll
 
 RAW = "交易时间,付款方账号,收款方账号,金额(万元)\n2026-01-01 10:00:00,SYN-A,SYN-B,1.5\n"
 
 
-def test_legacy_parser_would_record_ten_thousand_yuan_as_one_point_five():
-    path = Path(tempfile.mkdtemp(dir=os.environ.get("TMPDIR"))) / "legacy.csv"
+def test_legacy_parser_would_record_ten_thousand_yuan_as_one_point_five(tmp_path):
+    path = tmp_path / "legacy.csv"
     path.write_text(RAW, encoding="utf-8")
-    table = importer.read_table(path)
-    frame = table[0] if isinstance(table, tuple) else table
-    analysis = importer.analyze(frame)
-    mode, mapping = (analysis["mode"], analysis["mapping"]) if isinstance(analysis, dict) else analysis[:2]
-    built = importer.build_rows(frame, mode, mapping)
-    rows = built[0] if isinstance(built, tuple) else built
+    frame, _sheet = importer.read_table(path)
+    mode, mapping = importer.analyze(frame)
+    rows, _stats = importer.build_rows(frame, mode, mapping)
     assert [str(row["amount"]) for row in rows] == ["1.50"]
 
 
@@ -40,3 +34,9 @@ def test_a_v4_ready_session_is_refused_and_a_fresh_preview_scales_the_amount(cli
     assert funds(client, cid)[0] == 0
     fresh = client.post(base + "/preview", files={"file": ("legacy.csv", RAW.encode())}).json()
     assert fresh["stats"]["ok"] == 1
+    job = client.post(f"{base}/{fresh['import_id']}/commit", json={
+        "mode": fresh["mode"], "mapping": fresh["mapping"], "mark_accounts": [],
+        "ready_revision": (fresh.get("ready_evidence") or fresh["layout_review"])["revision"]})
+    assert job.status_code == 200, job.text
+    poll(client, cid, fresh["import_id"])
+    assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "15000.00"}])

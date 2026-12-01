@@ -234,10 +234,14 @@ def test_cleanup_failure_is_queued_and_retryable_without_deleting_symlink_target
     assert target.read_text() == "synthetic preserved" and source.is_symlink()
 
 
-@pytest.mark.parametrize("legacy_without_journal", [False])  # v4 ready sessions are refused, see test_legacy_ready_session_refusal
+@pytest.mark.parametrize("legacy_without_journal", [False, True])
 def test_completed_receipt_survives_batch_deletion_and_source_retention_policy(
         client, database, make_case, monkeypatch, legacy_without_journal):
     cid = make_case()
+    if legacy_without_journal:
+        # Recreate a source registered before legacy ready sessions were refused at
+        # commit (see test_legacy_ready_session_refusal and test_import_lifecycle_api).
+        monkeypatch.setattr(imports, "_legacy_table_ready_session", lambda profile, session: False)
     with monkeypatch.context() as profile:
         if legacy_without_journal:
             profile.setattr(imports, "TABLE_PROFILE", importer.PARSER_VERSION)

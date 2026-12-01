@@ -32,7 +32,7 @@ def test_only_width_capability_is_added_to_inherited_profile(old, new):
                  'CANCELLATION_PROFILES', 'XLS_EVIDENCE_PROFILES'):
         assert (new in getattr(table_archive, name)) == (old in getattr(table_archive, name)), name
     # The trial member archive (archive-v69, signed snapshot) inherits width filtering too.
-    assert t.HEADER_WIDTH_PROFILES - {'funds-trace-table-archive-v69'} == {'funds-trace-table-archive-v10', 'funds-trace-table-archive-v11',
+    assert t.HEADER_WIDTH_PROFILES == {'funds-trace-table-archive-v69', 'funds-trace-table-archive-v10', 'funds-trace-table-archive-v11',
                                        'funds-trace-table-archive-v13', 'funds-trace-table-archive-v14', 'funds-trace-table-archive-v16', 'funds-trace-table-archive-v17', 'funds-trace-table-archive-v19', 'funds-trace-table-archive-v20', 'funds-trace-table-archive-v22', 'funds-trace-table-archive-v23', 'funds-trace-table-archive-v25', 'funds-trace-table-archive-v26', 'funds-trace-table-archive-v28', 'funds-trace-table-archive-v29', *{f'funds-trace-table-archive-v{v}' for v in (31, 32, 34, 35, 37, 38, 40, 41, 43, 44, 46, 47, 49, 50, 52, 53, 55, 56, 58, 59, 61, 62, 64, 65, 67, 68)}}
     assert new in evidence_resolution.PROFILES
     assert new in event_resolution.PROFILES
