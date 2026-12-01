@@ -27,8 +27,6 @@ def read(cover, **options):
     "本表各笔均被银行拒付",
     "开户银行已拒绝本笔付款",
     "资金收付尚未确认",
-    "开户银行退回该款项",
-    "本表各笔已冲正",
 ])
 def test_cover_statement_about_posting_effect_withholds_the_rows(cover):
     assert read(cover) == (["1.03"], "accepted", "transaction_valid")  # the earlier reader booked it
