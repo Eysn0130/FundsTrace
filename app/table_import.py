@@ -715,11 +715,14 @@ def _preamble_withholds_cny(rows):
     needs a plainly CNY value in its own cell, else in the next cell of its
     row when that cell reads as a currency value, else in the cell below. An
     unreadable, unknown or mixed value withholds too (币种,840; 币种：人民币/美元).
+    A None row stands for a transaction row: it is not read, and a label right
+    above it is that table's column heading, not a statement.
     """
-    texts = [[unicodedata.normalize("NFKC", _text(cell)).strip() for cell in row or ()] for row in rows]
+    texts = [None if row is None else [unicodedata.normalize("NFKC", _text(cell)).strip() for cell in row]
+             for row in rows]
     mention = _preamble_foreign_mention()
     for number, row in enumerate(texts, 1):
-        for column, text in enumerate(row):
+        for column, text in enumerate(row or ()):
             if not text:
                 continue
             if mention.search(text):
@@ -731,10 +734,13 @@ def _preamble_withholds_cny(rows):
             plain = _cny_words(re.split(r"[\s;；,，、]+(?=[^\s;；,，、:：=]+[:：=])", label.group(2))[0])
             if plain is None:
                 following = next((cell for cell in row[column + 1:] if cell), "")
-                below = texts[number][column] if number < len(texts) and column < len(texts[number]) else ""
-                value = following if (_cny_words(following) or following in _CURRENCY
-                                      or _CURRENCY_VALUE_LIKE.match(following)) else below
-                plain = _cny_words(value)
+                if _cny_words(following) or following in _CURRENCY or _CURRENCY_VALUE_LIKE.match(following):
+                    plain = _cny_words(following)
+                elif number < len(texts) and texts[number] is None:
+                    continue  # a column heading over transaction rows
+                else:
+                    below = texts[number] if number < len(texts) else []
+                    plain = _cny_words(below[column] if column < len(below) else "")
             if not plain:
                 return number
     return None
@@ -789,7 +795,7 @@ def foreign_note_row(rows):
     number (transactions, whose summaries may say 购汇美元) and transaction
     table headers (with their own currency columns) are skipped; account
     sheets and notes are read strictly."""
-    return _preamble_withholds_cny([() if _transaction_like(row) or _transaction_header(row) else (row or ())
+    return _preamble_withholds_cny([None if _transaction_like(row) else () if _transaction_header(row) else (row or ())
                                     for row in rows])
 
 
@@ -811,13 +817,13 @@ def _sheet_withholds_cny(raw_rows, header_no, candidates):
     for position, row in enumerate(raw_rows):
         if position < header_no:
             notes.append(row or ())
-        elif (position == header_no or row is None
-              or any(index < len(row) and _money_cell(row[index]) for index in money)
-              or _transaction_like(row) or _transaction_header(row)):
+        elif position == header_no or row is None or _transaction_header(row):
+            notes.append(())
+        elif any(index < len(row) and _money_cell(row[index]) for index in money) or _transaction_like(row):
             # Transactions of any region (a later region may move its money
             # column) and a later region's own header (with the currency
-            # column under it) describe their own rows, not this table's notes.
-            notes.append(())
+            # column over them) describe their own rows, not this table's notes.
+            notes.append(None)
         else:
             notes.append(row)
     return _preamble_withholds_cny(notes)

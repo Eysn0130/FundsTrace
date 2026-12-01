@@ -2116,7 +2116,13 @@ def parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, mem
         """Small table members of this level that name a non-CNY currency (account sheets, notes)."""
         found = []
         for info in archive.infolist():
-            suffix = PurePosixPath(_path(info.orig_filename)).suffix.lower()
+            try:
+                # Names and members are validated by the main pass; anything
+                # it would refuse states nothing here.
+                name = _path(info.orig_filename)
+            except table_import.TableImportError:
+                continue
+            suffix = PurePosixPath(name).suffix.lower()
             if (info.is_dir() or info.flag_bits & 1 or suffix not in {".csv", ".tsv", ".txt", ".xlsx"}
                     or not 0 <= info.file_size <= NOTE_SCAN_BYTES):
                 continue
@@ -2129,7 +2135,6 @@ def parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, mem
                 # An unreadable member states nothing here; its own parse decides.
                 continue
             if table_import.foreign_note_row(rows):
-                name = _path(info.orig_filename)
                 found.append(f"{prefix}/{name}" if prefix else name)
         return found
 
