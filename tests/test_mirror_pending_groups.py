@@ -1,0 +1,231 @@
+"""Pending same-pair groups count by the least possible number (ticket P0-2).
+
+Two own-ledger records of one key that the 120-second and same-day rules did
+not fold are registered as a group when within 24 hours (or same/adjacent wall
+date when a side has date precision or the time bases differ). Until a user
+decides, the group counts L = m + n - k (k a maximum matching); "same" folds the
+pairs as light linked rows, "separate" counts every record.
+"""
+from app import mirror_pairs
+from test_cross_source_support import register, withdraw
+from test_ledger_mirror_pairs import ledger, listing, stats, track_all
+
+
+def payer(*times, amount="100.00"):
+    return ledger("payer.csv", [f"{stamp},SYN-A-0001,SYN-B-0002,借,{amount},{1000 - n}.00" for n, stamp in enumerate(times, 1)])
+
+
+def payee(*times, amount="100.00"):
+    return ledger("payee.csv", [f"{stamp},SYN-B-0002,SYN-A-0001,贷,{amount},{500 + n}.00" for n, stamp in enumerate(times, 1)])
+
+
+def setup(client, make_case, name, payer_times, payee_times):
+    cid = make_case(name)
+    sources = [register(client, cid, payer(*payer_times)), register(client, cid, payee(*payee_times))]
+    return cid, sources
+
+
+def upper(client, cid):
+    count, totals, folded = stats(client, cid)
+    return count["upper"], totals[0]["amount"], folded
+
+
+def pending(client, cid):
+    track_all(client, cid)
+    return client.get("/api/graph", params={"case_id": cid}).json()
+
+
+def decide(client, cid, group, verdict, revision=None):
+    revision = revision or client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
+    return client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+        "group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": verdict,
+        "analysis_revision": revision})
+
+
+def test_a_ten_minute_pair_counts_once_until_judged_and_can_be_changed(client, make_case):
+    cid, _ = setup(client, make_case, "Synthetic ten minute pair", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    assert upper(client, cid) == (1, "100.00", 1)
+    # Pending rows are listed plainly: no light row, no link.
+    assert [item["mirror_role"] for item in listing(client, cid)["items"]] == [None, None]
+    graph = pending(client, cid)
+    [group] = graph["mirror_pending"]
+    assert (group["payer_ids"].__len__(), group["payee_ids"].__len__(), group["score_same"]) == (1, 1, 85)
+    assert group["facts"]["pairs"][0]["gap_seconds"] == 600
+    assert graph["edges"][0]["cnt"] == 1 and graph["edges"][0]["total"] == "100.00"
+
+    separate = decide(client, cid, group, "separate")
+    assert separate.status_code == 200, separate.text
+    assert upper(client, cid) == (2, "200.00", 0)
+    assert client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"] == []
+    # A repeated click carrying the old revision is refused and writes nothing.
+    assert decide(client, cid, group, "separate", graph["analysis_revision"]).status_code == 409
+
+    same = decide(client, cid, group, "same")
+    assert same.status_code == 200 and same.json()["analysis_revision"] != separate.json()["analysis_revision"]
+    assert upper(client, cid) == (1, "100.00", 1)
+    assert sorted(item["mirror_role"] for item in listing(client, cid)["items"]) == ["folded", "kept"]
+    from app import db
+    assert [row["n"] for row in db.q_raw(
+        "select count(*) n from mirror_decisions where case_id=?", [cid])] == [2]
+
+
+def test_three_against_two_beyond_tolerance_counts_three_until_judged(client, make_case):
+    cid, _ = setup(client, make_case, "Synthetic three against two",
+                   ["2026-01-02 10:00:00", "2026-01-02 11:00:00", "2026-01-02 12:00:00"],
+                   ["2026-01-02 10:30:00", "2026-01-02 11:30:00"])
+    assert upper(client, cid) == (3, "300.00", 2)
+    [group] = pending(client, cid)["mirror_pending"]
+    assert (len(group["payer_ids"]), len(group["payee_ids"]), group["score_same"]) == (3, 2, 30)
+    assert decide(client, cid, group, "separate").status_code == 200
+    assert upper(client, cid) == (5, "500.00", 0)
+    assert decide(client, cid, group, "same").status_code == 200
+    assert upper(client, cid) == (3, "300.00", 2)
+
+
+def test_a_date_only_side_registers_with_the_next_morning(client, make_case):
+    cid = make_case("Synthetic date only next morning")
+    register(client, cid, ledger("payer.csv", ["2026-01-01,SYN-A-0001,SYN-B-0002,借,1.00,999.00",
+                                               "2026-01-03,SYN-A-0001,SYN-B-0002,借,100.00,899.00",
+                                               "2026-01-06,SYN-A-0001,SYN-B-0002,借,2.00,897.00"]))
+    register(client, cid, ledger("payee.csv", ["2026-01-01 08:00:00,SYN-B-0002,SYN-A-0001,贷,3.00,503.00",
+                                               "2026-01-04 08:00:00,SYN-B-0002,SYN-A-0001,贷,100.00,603.00",
+                                               "2026-01-06 08:00:00,SYN-B-0002,SYN-A-0001,贷,4.00,607.00"]))
+    hundred = [item for item in listing(client, cid)["items"] if item["amount"] == "100.00"]
+    assert len(hundred) == 2
+    groups = mirror_pairs.groups_for_rows(cid, [int(item["id"]) for item in hundred])
+    assert len(groups) == 1 and groups[0]["facts"]["pairs"][0]["gap_seconds"] is None
+    assert groups[0]["score_same"] == 30
+    count, totals, folded = stats(client, cid)
+    assert folded == 1
+
+
+def test_maximum_matching_is_not_greedy():
+    # Greedy in order would take P1-Q1 and leave P2 unmatched; k must be 2.
+    matching = mirror_pairs._max_matching(["P1", "P2"], None, {"P1": ["Q1", "Q2"], "P2": ["Q1"]})
+    assert matching == {"P1": "Q2", "P2": "Q1"}
+
+
+def test_withdrawing_a_side_invalidates_the_decision(client, make_case):
+    cid, sources = setup(client, make_case, "Synthetic decision withdrawal", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    [group] = pending(client, cid)["mirror_pending"]
+    assert decide(client, cid, group, "separate").status_code == 200
+    assert upper(client, cid)[0] == 2
+    assert withdraw(client, cid, sources[1]) == 200
+    assert upper(client, cid)[0] == 1
+    # Re-import the same side: the decision bound the old records and sources.
+    register(client, cid, payee("2026-01-02 10:10:00"))
+    assert upper(client, cid) == (1, "100.00", 1)
+
+
+def test_requests_for_another_group_or_case_are_refused(client, make_case):
+    cid, _ = setup(client, make_case, "Synthetic refused decision", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    other, _ = setup(client, make_case, "Synthetic other decision", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    [group] = pending(client, cid)["mirror_pending"]
+    revision = client.get("/api/graph", params={"case_id": other}).json()["analysis_revision"]
+    response = client.post(f"/api/v1/cases/{other}/mirror-decisions", json={
+        "group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": "same", "analysis_revision": revision})
+    assert response.status_code == 409
+    wrong = decide(client, cid, {**group, "member_ids": group["member_ids"][:1] + ["999999"]}, "same")
+    assert wrong.status_code == 409
+
+
+def export_import(client, cid):
+    package = client.get(f"/api/cases/{cid}/export")
+    assert package.status_code == 200
+    restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    return package.content, restored.json()["case_id"]
+
+
+def package_meta(content):
+    import io, json, zipfile
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        return json.loads(archive.read("meta.json")), set(archive.namelist())
+
+
+def test_decisions_survive_package_round_trips_and_repeated_imports(client, make_case):
+    for verdict, expected in (("separate", (2, "200.00", 0)), ("same", (1, "100.00", 1))):
+        cid, _ = setup(client, make_case, f"Synthetic packaged {verdict}", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+        [group] = pending(client, cid)["mirror_pending"]
+        assert decide(client, cid, group, verdict).status_code == 200
+        content, restored = export_import(client, cid)
+        meta, names = package_meta(content)
+        assert meta["format"] == 8 and meta["base_format"] in range(2, 8)
+        assert {"mirror_decisions.parquet", "mirror_decision_members.parquet"} <= names
+        assert upper(client, restored) == expected
+        # The same package imports again as another independent case.
+        again = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", content)})
+        assert again.status_code == 200 and upper(client, again.json()["case_id"]) == expected
+
+
+def test_a_case_without_decisions_keeps_its_ordinary_format(client, make_case):
+    cid, _ = setup(client, make_case, "Synthetic undecided package", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    content, restored = export_import(client, cid)
+    meta, names = package_meta(content)
+    assert meta["format"] in range(2, 8) and "base_format" not in meta
+    assert not any(name.startswith("mirror_") for name in names)
+    assert upper(client, restored) == (1, "100.00", 1)
+
+
+def test_a_format_eight_package_without_base_or_with_bad_references_is_refused(client, database, make_case):
+    import io, json, zipfile
+    cid, _ = setup(client, make_case, "Synthetic broken package", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    [group] = pending(client, cid)["mirror_pending"]
+    assert decide(client, cid, group, "same").status_code == 200
+    content = client.get(f"/api/cases/{cid}/export").content
+    cases_before = database.q_raw("select count(*) n from cases")[0]["n"]
+
+    def rewrite(change):
+        source, target = zipfile.ZipFile(io.BytesIO(content)), io.BytesIO()
+        with zipfile.ZipFile(target, "w") as archive:
+            for item in source.infolist():
+                data = source.read(item.filename)
+                archive.writestr(item.filename, change(item.filename, data))
+        return target.getvalue()
+
+    def no_base(name, data):
+        if name != "meta.json":
+            return data
+        meta = json.loads(data)
+        meta.pop("base_format")
+        return json.dumps(meta).encode()
+
+    def as_seven(name, data):
+        if name != "meta.json":
+            return data
+        meta = json.loads(data)
+        meta["format"] = meta.pop("base_format")
+        return json.dumps(meta).encode()
+
+    for broken in (rewrite(no_base), rewrite(as_seven)):
+        response = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", broken)})
+        assert response.status_code in (400, 422), response.text
+    assert database.q_raw("select count(*) n from cases")[0]["n"] == cases_before
+
+
+def test_deleting_the_case_leaves_no_group_or_decision_rows(client, database, make_case):
+    cid, _ = setup(client, make_case, "Synthetic delete decisions", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    [group] = pending(client, cid)["mirror_pending"]
+    assert decide(client, cid, group, "same").status_code == 200
+    assert client.delete(f"/api/cases/{cid}").status_code == 200
+    for table in ("mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "mirror_pairs"):
+        assert database.q_raw(f"select count(*) n from {table} where case_id=?", [cid])[0]["n"] == 0
+
+
+def test_a_sourceless_base_format_two_case_keeps_its_decision(client, database, make_case):
+    from datetime import datetime
+    from decimal import Decimal
+    cid = make_case("Synthetic sourceless decision")
+    for minute, own in ((0, "SYN-A"), (10, "SYN-B")):
+        database.q("""insert into flows(case_id,trade_time,payer_account,payee_account,amount,currency,self_account)
+            values (?,?,?,?,?,?,?) returning id""", [cid, datetime(2026, 1, 2, 10, minute), "SYN-A", "SYN-B",
+                                                       Decimal("100.00"), "CNY", own])
+    with database.transaction():
+        mirror_pairs.rebuild(cid)
+    [group] = pending(client, cid)["mirror_pending"]
+    assert decide(client, cid, group, "separate").status_code == 200
+    content, restored = export_import(client, cid)
+    meta, _ = package_meta(content)
+    assert (meta["format"], meta["base_format"]) == (8, 2)
+    count, totals, folded = stats(client, restored)
+    assert (count["upper"], folded) == (2, 0)

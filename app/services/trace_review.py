@@ -426,7 +426,7 @@ def _decorate_rows(case_id, rows, roles):
     # one renders light and both select together (ticket P0-1).
     if rows:
         present = {int(key) for key in rows}
-        for pair in db.q_raw("select flow_id,kept_id,peer_id from mirror_pairs where case_id=? "
+        for pair in db.q_raw("select flow_id,kept_id,peer_id from mirror_pairs where case_id=? and rule<>'pending' "
                              "and flow_id in (select unnest(?::bigint[]))", [case_id, sorted(present)]):
             row = rows.get(pair["flow_id"], rows.get(str(pair["flow_id"])))
             if row is not None and pair["peer_id"] in present:
@@ -1223,6 +1223,7 @@ def read(case_id, canvas_id, anchor_id, count, first, context_reader, *, overvie
         if candidate is not None and pair["status"] == "confirmed" and candidate["id"] != anchor_id:
             candidate.update(event_state="confirmed", event_id=anchor.get("event_id"),
                              context_group=anchor.get("context_group"), context_relation="same_transaction")
+    mirror_groups = _mirror_groups(case_id, rows, anchor_id)
 
     accounts = [anchor[key] for key in ("payer_account", "payee_account") if anchor.get(key)]
     undated = db.q("""with accounts as (select unnest(?::varchar[]) account)
@@ -1257,6 +1258,7 @@ def read(case_id, canvas_id, anchor_id, count, first, context_reader, *, overvie
             "rows": _wire_rows(rows),
             "ordering": {"status": "partial" if reasons else "ok", "reasons": sorted(reasons)},
             "suggestions": _public_clues(suggestions),
+            "mirror_groups": mirror_groups,
             "review": {"token": token, "directional_funds": directional_funds, "pair": pair, "principal": principal,
                        "cards": cards, **({"recorded_destination": destination} if destination else {}),
                        **recorded_scope}}
@@ -1271,6 +1273,24 @@ def _edge_members(case_id, canvas_id, left, right, ids):
         raise HTTPException(409, "所选关系已变更，请刷新图谱后重新打开核对")
     source_ledger.decorate(case_id, rows)
     return rows
+
+
+def _mirror_groups(case_id, rows, anchor_id=None):
+    """Same-pair groups for the modal (P0-2): undecided groups touching the
+    rows, and decided ones that include the anchor. Members join the row set."""
+    from .. import mirror_pairs
+    groups = [group for group in mirror_pairs.groups_for_rows(case_id, [int(key) for key in rows])
+              if not group["oversize"] and (group["verdict"] is None
+                                           or anchor_id is not None and str(anchor_id) in group["member_ids"])]
+    extra = sorted({int(key) for group in groups for key in group["member_ids"]} - {int(key) for key in rows})
+    if extra:
+        members = db.q("""select * from effective_visible_flows
+            where case_id=? and id in (select unnest(?::bigint[])) order by id""", [case_id, extra])
+        source_ledger.decorate(case_id, members)
+        for row in members:
+            row["context_relation"] = "pair_candidate"
+            rows[row["id"]] = row
+    return [{key: value for key, value in group.items() if key != "oversize"} for group in groups]
 
 
 def _edge_pair_badges(case_id, rows):
@@ -1345,6 +1365,7 @@ def edge(body, context_reader, *, product=False):
     rows.update((row["id"], row) for row in visible)
     roles = {}
     destination = _add_recorded_destination(case_id, forward, rows, roles) if product else None
+    mirror_groups = _mirror_groups(case_id, rows)
     _decorate_rows(case_id, rows, roles)
     _edge_pair_badges(case_id, rows)
     front_money = [row for row in forward if not row.get("source_ledger")]
@@ -1374,6 +1395,7 @@ def edge(body, context_reader, *, product=False):
     token = _issue(case_id, canvas_id, 0, revision, rows, front_money, back_money, membership=membership,
                    trace_cards=suggestions)
     return {"anchor": {**forward[0], "id": None}, "analysis_revision": revision, "rows": _wire_rows(rows),
+            "mirror_groups": mirror_groups,
             "ordering": {"status": "partial" if limited else "ok", "reasons": ["edge_context_limit"] if limited else []},
             "suggestions": _public_clues(suggestions), "review": {"token": token, "kind": "edge", "reference": reference, "cards": cards,
                                                    "directional_funds": directional_funds,

@@ -784,6 +784,9 @@ def _graph(case_id: int, canvas_id: int, view=None):
                 edges[0]["source_observation_notice"] = note
                 result["source_observation_notice"] = note
     source_ledger.attach_graph(case_id, canvas_id, result, view)
+    from . import mirror_pairs
+    # Pending same-pair groups with both sides on this canvas (ticket P0-2).
+    result["mirror_pending"] = mirror_pairs.pending_on_canvas(case_id, canvas_id)
     return result
 
 

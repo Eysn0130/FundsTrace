@@ -917,6 +917,21 @@ class ImportSourceMetadata(ContractModel):
     withdrawn: bool
 
 
+class MirrorDecisionRequest(ContractModel):
+    """A user's decision on one pending same-pair group (ticket P0-2)."""
+    group_key: str = Field(pattern=r"^[0-9a-f]{32}$")
+    member_ids: list[Identifier] = Field(min_length=2, max_length=64)
+    verdict: Literal["same", "separate"]
+    analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class MirrorDecisionResult(ContractModel):
+    decision_id: str
+    group_key: str
+    verdict: Literal["same", "separate"]
+    analysis_revision: str
+
+
 class WithdrawnImport(ContractModel):
     case_id: Identifier
     source_id: str

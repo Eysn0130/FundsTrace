@@ -79,6 +79,11 @@ def canvas_ledger_summary(case_id, observation_ids, transactions, observation_co
     mirrored = {int(row["flow_id"]) for row in db.q_raw(
         "select flow_id from mirror_pairs where case_id=? and flow_id in (select unnest(?::bigint[])) "
         "and peer_id in (select unnest(?::bigint[]))", [case_id, sorted(selected), sorted(selected)])}
+    # A user's "two transfers" decision outranks any source pairing (P0-2).
+    mirrored |= {int(row["flow_id"]) for row in db.q_raw(
+        "select m.flow_id from mirror_group_members m join mirror_groups g on g.case_id=m.case_id "
+        "and g.group_key=m.group_key where m.case_id=? and g.verdict='separate' "
+        "and m.flow_id in (select unnest(?::bigint[]))", [case_id, sorted(selected)])}
     pairs = [pair for pair in pairs if not governed.intersection(pair["flow_ids"])
              and not mirrored.intersection(map(int, pair["flow_ids"]))]
     if not pairs:
@@ -146,6 +151,9 @@ def cte(source_sql, *, include_ids=False):
                 then null else mp.peer_id end fact_mirror_peer_id,
             case when m.status='confirmed' and e.event_id is not null
                 and e.amount>0 and e.currency in {_CURRENCIES_SQL}
+                then null else mp.rule end fact_mirror_rule,
+            case when m.status='confirmed' and e.event_id is not null
+                and e.amount>0 and e.currency in {_CURRENCIES_SQL}
                 then e.amount else s.amount end fact_amount,
             case when m.status='confirmed' and e.event_id is not null
                 and e.amount>0 and e.currency in {_CURRENCIES_SQL}
@@ -165,7 +173,7 @@ def cte(source_sql, *, include_ids=False):
                 case when fact_event_id is null then coalesce(fact_kept_id,id) end) observation_count{selected_ids}
         from selected_observations
     ), selected_facts as (
-        select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank,fact_kept_id,fact_mirror_peer_id),
+        select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank,fact_kept_id,fact_mirror_peer_id,fact_mirror_rule),
             amount observation_amount,currency observation_currency,balance observation_balance,
             fact_amount amount,fact_currency currency,
             case when fact_status='confirmed' and not fact_single_posting then null else balance end balance,
@@ -176,15 +184,16 @@ def cte(source_sql, *, include_ids=False):
         -- Row listings: a confirmed event shows its representative; every other
         -- observation keeps its own row. A mirror pair present in full marks
         -- its later (folded) row, which the UI renders light and links.
-        select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank,fact_kept_id,fact_mirror_peer_id)
+        select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank,fact_kept_id,fact_mirror_peer_id,fact_mirror_rule)
                 replace (case when fact_status='confirmed' then observation_count else 1 end as observation_count),
             amount observation_amount,currency observation_currency,balance observation_balance,
             fact_amount amount,fact_currency currency,
             case when fact_status='confirmed' and not fact_single_posting then null else balance end balance,
             cast(null as bigint) fact_kept_id,
-            case when fact_kept_id is not null and observation_count=2
+            case when fact_kept_id is not null and observation_count=2 and fact_mirror_rule<>'pending'
                 then case when id=fact_kept_id then 'kept' else 'folded' end end mirror_role,
-            case when fact_kept_id is not null and observation_count=2 then fact_mirror_peer_id end mirror_peer_id
+            case when fact_kept_id is not null and observation_count=2 and fact_mirror_rule<>'pending'
+                then fact_mirror_peer_id end mirror_peer_id
         from _funds_ranked where _funds_rank=1 or fact_status<>'confirmed'
     ) """
 
@@ -308,7 +317,7 @@ def page_with_summary(source_sql, params, page_size, offset, *, observations=Fal
                 raise ValueError("funds page payload does not match selected keys")
             fields = ("fact_pending_reference", "fact_time_pending", "fact_pair_pending", "fact_single_posting",
                       "fact_status", "fact_event_id")
-            fields += (("fact_kept_id", "fact_mirror_peer_id", "fact_amount", "fact_currency") if observations else
+            fields += (("fact_kept_id", "fact_mirror_peer_id", "fact_mirror_rule", "fact_amount", "fact_currency") if observations else
                        ("observation_count", "observation_ids", "observation_amount", "observation_currency",
                         "observation_balance", "amount", "currency", "balance", "fact_kept_id", "mirror_role", "mirror_peer_id"))
             excluded = () if observations else ("amount", "currency", "balance")

@@ -393,6 +393,36 @@ create table if not exists mirror_pairs (
 create table if not exists mirror_state (
     case_id integer primary key, policy varchar not null
 );
+-- Pending judgment groups (ticket P0-2): derived with mirror_pairs, never
+-- packaged. Members count by the least possible number until a decision.
+create table if not exists mirror_groups (
+    case_id integer not null, group_key varchar not null,
+    stage varchar not null, question varchar not null, candidates varchar not null,
+    candidates_complete boolean not null, location_json varchar not null,
+    source_revision varchar not null, oversize boolean not null,
+    score_same smallint not null, facts_json varchar not null, policy varchar not null,
+    verdict varchar,
+    primary key (case_id, group_key)
+);
+create table if not exists mirror_group_members (
+    case_id integer not null, flow_id bigint not null, group_key varchar not null,
+    side varchar not null,
+    primary key (case_id, flow_id)
+);
+-- Same-pair decisions are case facts: append-only, packaged (format 8).
+create table if not exists mirror_decisions (
+    case_id integer not null, decision_id varchar not null, seq bigint not null,
+    verdict varchar not null, actor varchar not null, score_same smallint,
+    basis_json varchar not null, policy varchar not null, created_at_utc timestamp not null,
+    supersedes varchar,
+    primary key (case_id, decision_id)
+);
+create table if not exists mirror_decision_members (
+    case_id integer not null, decision_id varchar not null, flow_id bigint not null,
+    side varchar not null, source_id varchar not null, source_row bigint not null,
+    sha256 varchar not null, parser_version varchar not null,
+    primary key (case_id, decision_id, flow_id, source_id, source_row)
+);
 -- Disposable event-maintenance cache. Source journals remain authoritative;
 -- case packages exclude these tables and rebuild them after restoration.
 create table if not exists event_projection_cache_state (
