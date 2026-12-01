@@ -48,6 +48,8 @@ body {
 .nowrap { white-space: nowrap; }
 .spacer { flex: 1; }
 b { color: var(--text-primary); }
+/* Later record of a two-ledger mirror pair: listed, counted once (contrast >= 4.5:1). */
+#flowTbody tr.mirror-folded td, #ctxTbody tr.mirror-folded td, #edgeTbody tr.mirror-folded td { color: var(--muted); }
 .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
 
 /* ---------- Case context ---------- */

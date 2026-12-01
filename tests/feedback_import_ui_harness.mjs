@@ -31,7 +31,7 @@ test('hidden case summaries retain source interpretation and discard statistics 
   await load;
   assert.equal(navigationSyncs, 1, 'current statistics refresh navigation through its separate owner');
   assert.equal(element('#importCoverageNote').hidden, true);
-  assert.match(element('#importCoverageNote').textContent, /当前流水 80 笔（已确认同笔只计一次）/);
+  assert.match(element('#importCoverageNote').textContent, /当前流水 80 笔（已确认同笔、两侧账本同一笔各只计一次）/);
   assert.match(element('#importCoverageNote').textContent, /来源审计保留 349 条资金含义未确定的条目/);
   assert.match(element('#importCoverageNote').textContent, /不代表结算净额/);
   assert.match(element('#importCoverageNote').textContent, /233 条无资金变动记录/);
@@ -61,7 +61,7 @@ test('hidden case summaries retain source interpretation and discard statistics 
     state.stats.funds.observation_count = flows;
     vm.runInContext('updateHeader()', context);
     assert.equal(element('#importCoverageNote').hidden, true);
-    assert.ok(element('#importCoverageNote').textContent.includes(`当前流水 ${flows} 笔（已确认同笔只计一次）`));
+    assert.ok(element('#importCoverageNote').textContent.includes(`当前流水 ${flows} 笔（已确认同笔、两侧账本同一笔各只计一次）`));
     assert.match(element('#importCoverageNote').textContent, /展示合计保留原始金额/);
     assert.doesNotMatch(element('#importCoverageNote').textContent, /笔数未确定|；来源观察/);
   }

@@ -1181,8 +1181,14 @@ def test_native32_empty_numbers_keep_a_reciprocal_account_pair_pending(client, m
             "pending", "source_account_text_pending", 0, 0)
     track(client, case, [{"id": out_id}, {"id": in_id}, {"id": other_id}])
     saved = graph(client, case)
-    assert saved["transaction_count"] == 3 and "ledger_summary" not in saved
-    assert sum(Decimal(edge["total"]) for edge in saved["edges"]) == Decimal("51.75")
+    # The reciprocal pair stays pending for the trial comparison (no event), but
+    # its two own-ledger postings fold under the two-ledger rule (P0-1).
+    folded_amount = Decimal(next(row["amount"] for row in client.get(
+        f"/api/v1/cases/{case}/flows", params={"granularity": "observations", "page_size": 100}).json()["items"]
+        if row["id"] == str(in_id)))
+    assert saved["transaction_count"] == 2 and "ledger_summary" not in saved
+    assert saved["funds"]["folded_observation_count"] == 1 and saved["funds"]["confirmed_event_count"] == 0
+    assert sum(Decimal(edge["total"]) for edge in saved["edges"]) == Decimal("51.75") - folded_amount
     address = base + f"/sources/{source}"
     client.delete(address + "/operation", params={"expected_batch_id": imported["result"]["batch_id"]}).raise_for_status()
     assert client.post(path + "/compare", json=choice).status_code == 409
