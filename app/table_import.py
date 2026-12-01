@@ -582,7 +582,12 @@ def _unbound_currency_heading(headers, candidates):
     """
     bound = {item["index"] for item in candidates.get("currency", ())}
     for index, cell in enumerate(headers or ()):
-        if index not in bound and _CURRENCY_HEADING_LIKE.search(_norm(_text(cell))):
+        heading = _norm(_text(cell))
+        # A registered currency heading left unbound is a deliberate reading:
+        # a frozen version that ignored it, or a selection that excluded it.
+        # A heading naming an amount (转入货币金额) is a money column, not a currency column.
+        if (index not in bound and heading not in _KNOWN_CURRENCY_HEADINGS and _CURRENCY_HEADING_LIKE.search(heading)
+                and not _AMOUNT_HEADING_LIKE.search(heading)):
             return index + 1
     return None
 
@@ -669,6 +674,11 @@ _CURRENCY = {"人民币": "CNY", "人民币元": "CNY", "RMB": "CNY", "美元": 
 _ISO_CURRENCIES = frozenset({"CNY", "USD", "EUR", "HKD", "JPY", "GBP", "AUD", "CAD", "SGD", "NZD", "CHF", "KRW", "THB", "MYR", "MOP", "TWD", "RUB", "INR", "BRL", "ZAR", "AED", "SAR", "SEK", "NOK", "DKK", "PLN", "CZK", "HUF", "TRY", "IDR", "PHP", "VND", "MXN", "ILS"})
 _CONTRACT_ALIASES = {field: {_norm(value) for value in values}
                      for field, values in table_contracts.ALIASES.items()}
+# Every currency heading some reader version registers, including the coded
+# and frozen alternatives. These are never "unbound currency columns".
+_KNOWN_CURRENCY_HEADINGS = frozenset(
+    _ALIASES["currency"] | _FINANCIAL_ALIASES.get("currency", set()) | _CONTRACT_ALIASES.get("currency", set())
+    | {_norm(value) for value in SOURCE_CURRENCY_HEADINGS})
 _DIRECTION_HEADERS = frozenset(_norm(value) for value in (
     "debit/credit indicator", "credit/debit indicator", "cr/dr",
     "借贷标识", "收支标识", "收付标识"))
@@ -694,6 +704,7 @@ UNBOUND_CURRENCY_BASIS = "来源已报告币种，现有依据无法核实，按
 # A heading that reads as a currency column. When this reader does not bind it
 # (货币名称, 账户币种, 记账币种 ...), the table still reports a currency.
 _CURRENCY_HEADING_LIKE = re.compile(r"币种|币别|货币|currency|ccy", re.I)
+_AMOUNT_HEADING_LIKE = re.compile(r"额|amount|balance|value|汇率|rate", re.I)
 _ISO_TOKEN = re.compile(r"(?<![A-Za-z])[A-Za-z]{3}(?![A-Za-z])")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
 DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD})
