@@ -740,6 +740,47 @@ def _preamble_withholds_cny(rows):
     return None
 
 
+_MONEY_TEXT = re.compile(r"^[+\-]?[¥$]?[+\-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
+
+
+def _money_cell(value):
+    """Whether a cell holds a plain number (the money cell of a transaction row)."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float, Decimal)):
+        return True
+    text = unicodedata.normalize("NFKC", _text(value)).replace(" ", "").strip()
+    if len(text) > 2 and text[0] == "(" and text[-1] == ")":
+        text = text[1:-1]
+    return bool(_MONEY_TEXT.match(text))
+
+
+def _sheet_withholds_cny(raw_rows, header_no, candidates):
+    """The first row of a sheet whose notes keep a table without a currency column from CNY.
+
+    The strict preamble reading (_preamble_withholds_cny) covers every row that
+    is not a transaction: the preamble, rows between or after table regions,
+    and rows whose mapped money cells hold no number (a later account block's
+    币种：美元, a closing 以上金额为美元). Cells of transaction rows, such as a
+    summary 购汇美元, are never read. Positions are kept so labels still find
+    the cell below.
+    """
+    if header_no is None:
+        return None
+    money = [item["index"] for field in ("amount", "income_amt", "expense_amt")
+             for item in candidates.get(field, ()) if "index" in item]
+    notes = []
+    for position, row in enumerate(raw_rows):
+        if position < header_no:
+            notes.append(row or ())
+        elif (position == header_no or row is None
+              or any(index < len(row) and _money_cell(row[index]) for index in money)):
+            notes.append(())
+        else:
+            notes.append(row)
+    return _preamble_withholds_cny(notes)
+
+
 def _enum(value):
     # Header normalization is deliberately more permissive than value parsing.
     # Never delete signs or internal characters from a financial enum value.
@@ -6351,10 +6392,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         headers = raw_rows[header_no] if header_no is not None else []
         preamble_currency_row, preamble_currency = (_preamble_foreign_currency(raw_rows[:header_no])
                                                     if header_no else (None, None))
-        # Without a currency column the preamble is read strictly (see
-        # _preamble_withholds_cny); against a CNY column only a label or an
-        # amount statement can contradict it.
-        preamble_withhold_row = _preamble_withholds_cny(raw_rows[:header_no]) if header_no else None
+        # Against a CNY column only a preamble label or amount statement can
+        # contradict it; without a currency column every note of the sheet is
+        # read strictly (_sheet_withholds_cny, below once candidates exist).
         unbound_currency = {}
         if (not archive_member and suffix in {".csv", ".tsv", ".txt", ".xlsx"} and profile != PAYMENT_SOURCE_PROFILE
                 and _payer_role_columns(headers)):
@@ -6364,6 +6404,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             voucher_reference=voucher_reference, profile=profile, tiered_proof=initial_tier,
             manual_mapping_evidence=manual_mapping_evidence, currency_deselected=currency_deselected,
             reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
+        withhold_row = _sheet_withholds_cny(raw_rows, header_no, candidates)
         if verified_reference is not None:
             if (header_no != 0 or verified_reference["header_row"] != 1
                     or active_reference_policy != TRANSACTION_REFERENCE_POLICY
@@ -6622,8 +6663,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             headers, row_candidates, deselected=currency_deselected))
                     if column := unbound_currency["column"]:
                         currency_reason = f"原表第 {column} 列像币种栏，现有依据无法核实，金额待核。"
-                    elif preamble_withhold_row:
-                        currency_reason = f"表前第 {preamble_withhold_row} 行的币种说明不能确认为人民币，金额待核。"
+                    elif withhold_row:
+                        currency_reason = f"原表第 {withhold_row} 行的币种说明不能确认为人民币，金额待核。"
                     else:
                         currency_reason = None
                 elif (result is not None and preamble_currency and result.get("currency") == "CNY"
