@@ -1980,13 +1980,8 @@ def _unreadable_member(payload, path):
     return part
 
 
-# Members up to this size are read once more for currency notes before any
-# member is interpreted (an account sheet beside the transaction files).
-NOTE_SCAN_BYTES = 4 * 1024 * 1024
-
-
 def _note_rows(payload, suffix):
-    """Rows of a small text member for note reading only (never for money)."""
+    """Rows of a text member for note reading only (never for money)."""
     for encoding in ("utf-8-sig", "gb18030"):
         try:
             text = payload.decode(encoding)
@@ -1999,9 +1994,31 @@ def _note_rows(payload, suffix):
     return list(csv.reader(io.StringIO(text), delimiter=delimiter))
 
 
-def parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, member_retention=None,
-          pdf_member_observations=False, narrative_decisions=False, _trial_members=False,
-          transaction_status_policy=None, ordinary_source_posting=False):
+def parse(source, profile=PROFILE, **options):
+    """Parse a package; a second pass applies another member's currency note.
+
+    A member table without a currency column keeps the CNY default only when
+    no other member (an account file, a note) states a foreign currency. The
+    first pass reports each member's note; when one withholds another member's
+    default, the package is parsed once more with that note, inside the same
+    member and byte limits.
+    """
+    found = {"notes": {}, "defaulted": set()}
+    plan = _parse(source, profile, _collect=found, **options)
+    needed = {path: next(other for other in found["notes"] if other != path)
+              for path in found["defaulted"] if any(other != path for other in found["notes"])}
+    if not needed:
+        return plan
+    if plan.get("_details_pool") is not None:
+        plan["_details_pool"].close()
+    if plan.get("_plan_store") is not None:
+        plan["_plan_store"].close()
+    return _parse(source, profile, _member_notes=needed, **options)
+
+
+def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, member_retention=None,
+           pdf_member_observations=False, narrative_decisions=False, _trial_members=False,
+           transaction_status_policy=None, ordinary_source_posting=False, _collect=None, _member_notes=None):
     if profile not in SUPPORTED_PROFILES:
         raise table_import.TableImportError("不支持的反馈包解析规则")
     if transaction_status_policy is not None and (transaction_status_policy != table_import.TRANSACTION_STATUS_POLICY
@@ -2112,37 +2129,10 @@ def parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, mem
                 plan["_plan_store"].member_note_encoded_bytes += details_pool._memory_bytes + details_pool._spool_bytes
                 details_pool.close()
 
-    def foreign_members(archive, prefix):
-        """Small table members of this level that name a non-CNY currency (account sheets, notes)."""
-        found = []
-        for info in archive.infolist():
-            try:
-                # Names and members are validated by the main pass; anything
-                # it would refuse states nothing here.
-                name = _path(info.orig_filename)
-            except table_import.TableImportError:
-                continue
-            suffix = PurePosixPath(name).suffix.lower()
-            if (info.is_dir() or info.flag_bits & 1 or suffix not in {".csv", ".tsv", ".txt", ".xlsx"}
-                    or not 0 <= info.file_size <= NOTE_SCAN_BYTES):
-                continue
-            try:
-                with archive.open(info) as leaf:
-                    payload = leaf.read(NOTE_SCAN_BYTES + 1)
-                rows = (sum((sheet["rows"] for sheet in table_import._excel(payload, ".xlsx")), [])
-                        if suffix == ".xlsx" else _note_rows(payload, suffix))
-            except Exception:
-                # An unreadable member states nothing here; its own parse decides.
-                continue
-            if table_import.foreign_note_row(rows):
-                found.append(f"{prefix}/{name}" if prefix else name)
-        return found
-
-    def visit(stream, prefix="", depth=0, inherited=()):
+    def visit(stream, prefix="", depth=0):
         try:
             with rar_archive.open_archive(stream) as archive:
                 local = set()
-                noted = [*inherited, *foreign_members(archive, prefix)]
                 for info in archive.infolist():
                     budget["members"] += 1
                     if budget["members"] > member_limit:
@@ -2185,7 +2175,7 @@ def parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, mem
                     if suffix == ".zip" or suffix == ".rar" and rar_archive.is_rar(io.BytesIO(payload)):
                         if depth >= MAX_DEPTH:
                             raise table_import.TableImportError("反馈包嵌套层数超出安全处理范围")
-                        visit(io.BytesIO(payload), path, depth + 1, noted)
+                        visit(io.BytesIO(payload), path, depth + 1)
                     elif suffix == ".pdf" and pdf_member_observations and member_retention == MEMBER_RETENTION_POLICY:
                         part = pdf_text_observations.archive_plan(payload, path) or import_attachments.plan(payload, path)
                         merge(part, path, prefix)
@@ -2260,7 +2250,17 @@ def parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, mem
                                             _decoded_csv=decoded_csv,
                                             _trial_archive_member=trial_members and suffix in {".csv", ".xlsx"},
                                             transaction_status_policy=transaction_status_policy,
-                                            _foreign_elsewhere=next((other for other in noted if other != path), None)))
+                                            _foreign_elsewhere=(_member_notes or {}).get(path),
+                                            _report_currency_notes=_collect is not None))
+                            if _collect is not None and not role:
+                                if part.pop("_currency_note", None):
+                                    _collect["notes"][path] = True
+                                if part.pop("_default_cny", False):
+                                    _collect["defaulted"].add(path)
+                            elif _collect is not None and suffix in {".csv", ".tsv", ".txt"}:
+                                # Auxiliary members (account lists, notes) are read whole.
+                                if table_import._preamble_withholds_cny(_note_rows(payload, suffix)):
+                                    _collect["notes"][path] = True
                             if role and profile in table_import.AUXILIARY_ROWS_ARCHIVE_PROFILES:
                                 part["documents"][0]["columns"] = table_import._columns(header, profile)
                             if role and member_retention == MEMBER_RETENTION_POLICY:

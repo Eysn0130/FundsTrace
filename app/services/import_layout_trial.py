@@ -133,7 +133,7 @@ def _region(rows, region, profile, reference_policy, sign_contract, tiered_proof
     # The trial preview applies the same currency guard as parsing: a table
     # reporting a currency it cannot bind never shows the CNY default.
     unbound_currency = (table_import._unbound_currency_heading(headers, candidates)
-                        or table_import._sheet_withholds_cny(rows, region.header_row - 1, candidates))
+                        or table_import._preamble_withholds_cny(rows[:region.header_row - 1]))
     for number in range(region.header_row + 1, region.last_row + 1):
         row = rows[number - 1]
         preview = None
