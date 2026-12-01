@@ -626,8 +626,8 @@ function updateGraphLedgerSummary(summary, observationNote) {
   const node = $('#graphLedgerSummary');
   if (!node) return;
   const count = summary?.count;
-  const text = count != null ? `账面往来 ${fmtCount(count)} 笔 · ${totalLabel(summary.amount_totals).replaceAll('\n', ' / ')}（${fmtCount(summary.observation_count)} 条原行，配对结算待核）`
-    : observationNote ? '同笔对应待核。画布保留两条来源观察，金额为原额合计。' : '';
+  const text = count != null ? `账面往来 ${fmtCount(count)} 笔 · ${totalLabel(summary.amount_totals).replaceAll('\n', ' / ')}（${fmtCount(summary.observation_count)} 条原行）`
+    : '';
   if (node.textContent !== text) node.textContent = text;
 }
 function graphMetric(phase, extra = {}) {
@@ -2583,6 +2583,7 @@ async function loadCanvas(id, { tableQuery = 'binding' } = {}) {
   applyCanvasSnapshot(r.snapshot);
   window.FundsWorkspaceSession?.restore();
   state.canvasName = r.name;
+  requestMirrorJudgment('open');
   toast(`已调阅画布「${r.name}」（如需继续编辑，记得点「保存」）`);
 }
 
@@ -4776,6 +4777,145 @@ function revokeContext(context, token) {
   }).catch(() => { /* A lost revocation cannot admit a queued write from this view. */ });
 }
 
+/* ---------------- 同笔待裁判（工单 P0-2） ----------------
+ * Groups of two-ledger records that may be one transfer count by the least
+ * possible number until judged. Only four user operations request a judgment:
+ * tracking records, bulk tracking, opening a canvas and applying a time window.
+ * State stays in memory per case, canvas and binding generation.
+ */
+const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current: null, decided: new Set(), waiting: false };
+
+function mirrorJudgmentBinding() {
+  return `${state.caseId}:${state.canvasId || 0}:${state.canvasGeneration}`;
+}
+
+function requestMirrorJudgment(trigger, ids = null) {
+  const binding = mirrorJudgmentBinding();
+  if (mirrorJudgment.binding !== binding) {
+    Object.assign(mirrorJudgment, { binding, dismissed: new Set(), queue: [], current: null, decided: new Set(), waiting: false });
+  }
+  const pending = state.lastGraph?.mirror_pending || [];
+  const scope = ids ? new Set(Array.from(ids, String)) : null;
+  if (trigger === 'open') mirrorJudgment.dismissed.clear();
+  // Re-tracking a member brings its group back; only groups touched by this
+  // operation's new records are asked about.
+  const touched = scope && trigger === 'track' ? pending.filter(group => group.member_ids.some(id => scope.has(String(id)))) : pending;
+  if (scope && trigger === 'track') touched.forEach(group => mirrorJudgment.dismissed.delete(group.group_key));
+  const inWindow = scope && trigger === 'window' ? touched.filter(group => group.member_ids.some(id => scope.has(String(id)))) : touched;
+  const queued = new Set(mirrorJudgment.queue);
+  for (const group of inWindow) {
+    if (!mirrorJudgment.dismissed.has(group.group_key) && !queued.has(group.group_key)) mirrorJudgment.queue.push(group.group_key);
+  }
+  pumpMirrorJudgment();
+}
+
+function pumpMirrorJudgment() {
+  if (mirrorJudgment.binding !== mirrorJudgmentBinding()) return;
+  if (!mirrorJudgment.queue.length) return;
+  // Never replace a modal the user is working in, nor interrupt layout or loading.
+  if ($('#ctxModal').style.display !== 'none' || mirrorJudgment.current) { mirrorJudgment.waiting = true; return; }
+  if (state.graphLoading || layoutJob || window.FundsCanvasEditor?.history?.status?.().busy) {
+    setTimeout(pumpMirrorJudgment, 300); return;
+  }
+  const pending = state.lastGraph?.mirror_pending || [];
+  while (mirrorJudgment.queue.length) {
+    const key = mirrorJudgment.queue.shift();
+    const group = pending.find(item => item.group_key === key);
+    if (!group || mirrorJudgment.dismissed.has(key)) continue;
+    const anchor = group.facts?.pairs?.[0]?.kept || group.member_ids[0];
+    mirrorJudgment.current = key;
+    openContext(String(anchor)).then(() => {
+      const selection = state.ctx;
+      if (!selection || selection.closed || mirrorJudgment.current !== key) return;
+      selection.clue = { key: 'mirror-' + key, ids: group.member_ids.map(String) };
+      syncContextSelection();
+      const row = $('#ctxTbody .clue-row'), viewport = $('#ctxTableScroll'), header = $('#ctxTable thead');
+      if (row?.getBoundingClientRect && header) {
+        viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - header.offsetHeight;
+      }
+    }).catch(() => {
+      // A failed open is not retried in this round.
+      mirrorJudgment.dismissed.add(key); mirrorJudgment.current = null;
+    });
+    return;
+  }
+}
+
+function mirrorJudgmentClosed() {
+  const key = mirrorJudgment.current;
+  mirrorJudgment.current = null;
+  if (key && !mirrorJudgment.decided.has(key)) {
+    // Closed without a judgment: this round asks no more.
+    mirrorJudgment.dismissed.add(key);
+    mirrorJudgment.queue.forEach(item => mirrorJudgment.dismissed.add(item));
+    mirrorJudgment.queue = [];
+    return;
+  }
+  if (mirrorJudgment.waiting || key) { mirrorJudgment.waiting = false; setTimeout(pumpMirrorJudgment, 0); }
+}
+
+function mirrorGroupBasis(group) {
+  const facts = group.facts || {}, money = moneyHtml(facts.amount, facts.currency);
+  if ((facts.payer_count || 0) > 1 || (facts.payee_count || 0) > 1) {
+    return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}`;
+  }
+  const pair = facts.pairs?.[0];
+  if (pair?.gap_seconds != null) {
+    const gap = pair.gap_seconds < 3600 ? `${Math.round(pair.gap_seconds / 60)} 分钟` : `${(pair.gap_seconds / 3600).toFixed(1)} 小时`;
+    return `两侧相差 ${esc(gap)} · ${money}`;
+  }
+  return `两侧日期 ${esc((pair?.dates || []).join('／'))} · ${money}`;
+}
+
+function mirrorGroupMarkup(selection, visible) {
+  const groups = selection.data.mirror_groups || [];
+  if (!groups.length) return '';
+  const items = groups.map(group => {
+    const complete = group.member_ids.every(id => visible.has(String(id)));
+    const multi = group.payer_ids.length > 1 || group.payee_ids.length > 1;
+    const score = Number(group.score_same) || 0;
+    const option = (verdict, label, value) => `<button class="sg-item sg-mirror" type="button" data-mirror-verdict="${verdict}"
+        data-group="${esc(group.group_key)}" aria-pressed="${String(group.verdict === verdict)}"${complete ? '' : ' disabled'}>
+        <span class="sg-main"><b>${label}</b></span>
+        <span class="sg-score"><span class="sr-only">评分 </span><b>${esc(`${value}/100`)}</b></span>
+        <span class="sg-basis">${mirrorGroupBasis(group)}</span></button>`;
+    return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
+      ${option('same', multi ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
+      <p class="sg-judgment" role="status">${complete ? '' : '筛选后只显示部分相关流水。'}</p></div>`;
+  }).join('');
+  return `<section class="sgroup"><h3 class="sg-title">同笔</h3>
+    <div class="sg-items" tabindex="0" role="region" aria-label="同笔列表">${items}</div></section>`;
+}
+
+async function submitMirrorDecision(selection, key, verdict) {
+  const context = selection.context, group = (selection.data?.mirror_groups || []).find(item => item.group_key === key);
+  if (!group || selection.mirrorSubmitting) return;
+  selection.mirrorSubmitting = true; syncContextSelection();
+  try {
+    const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-decisions`, {
+      method: 'POST', ...jsonOpts({ group_key: key, member_ids: group.member_ids.map(String), verdict,
+        analysis_revision: selection.data.analysis_revision }) });
+    if (!contextIsCurrent(selection, context) || result?.group_key !== key) return;
+    mirrorJudgment.decided.add(key);
+    // Counts change: refresh the graph, then reload this modal in place with
+    // a fresh token, keeping picks, tab, time range, card filters and scroll.
+    const picks = $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id);
+    const scroll = $('#ctxTableScroll').scrollTop;
+    await loadGraph();
+    if (!contextIsCurrent(selection, context)) return;
+    if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
+      analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
+    selection.keepPicks = picks;
+    await loadContext();
+    if (contextIsCurrent(selection, context)) $('#ctxTableScroll').scrollTop = scroll;
+  } catch (error) {
+    if (contextIsCurrent(selection, context)) toast(error.message || '认定未完成', 'err');
+  } finally {
+    selection.mirrorSubmitting = false;
+    if (state.ctx === selection) syncContextSelection();
+  }
+}
+
 function closeContext() {
   const previous = state.ctx;
   previous?.modelTrialRequest?.abort();
@@ -4787,6 +4927,7 @@ function closeContext() {
   $('#ctxDetailContent').innerHTML = ''; $('#ctxTrackStatus').textContent = '';
   syncContextSelection();
   revokeContext(previous?.context, previous?.data?.review?.token);
+  mirrorJudgmentClosed();
 }
 
 function contextTimeBound(value, end) {
@@ -4846,7 +4987,12 @@ function syncContextSelection() {
   const active = selection?.clue;
   const highlighted = new Set(active?.ids || []);
   $$('#ctxTbody tr[data-flow-id]').forEach(row => row.classList.toggle('clue-row', highlighted.has(row.dataset.flowId)));
-  $$('#ctxSuggest .sg-item').forEach(button => {
+  $$('#ctxSuggest .sg-item').filter(button => button.dataset.mirrorVerdict).forEach(button => {
+    const group = selection?.data?.mirror_groups?.find(item => item.group_key === button.dataset.group);
+    const visible = new Set(visibleContextRows(selection).map(row => String(row.id)));
+    button.disabled = !ready || !!selection?.mirrorSubmitting || !group?.member_ids.every(id => visible.has(String(id)));
+  });
+  $$('#ctxSuggest .sg-item').filter(button => !button.dataset.mirrorVerdict).forEach(button => {
     const selected = active?.key === button.dataset.key;
     button.disabled = !ready;
     button.classList.toggle('picked', selected);
@@ -4921,7 +5067,8 @@ async function loadContext() {
     ? new Map([['all', [anchor, peer]], ['source', []], ['target', [debit]]]) : null;
   const mirror = value.rows.find(row => String(row.id) === anchor)?.mirror_peer_id;
   const defaultPicks = anchorOnCanvas ? [debit] : provedPair ? [anchor, peer] : mirror ? [anchor, mirror] : undefined;
-  renderContext(request.picksByMode ? request.picksByMode.get(request.mode) : defaultPicks);
+  const kept = request.keepPicks; request.keepPicks = null;
+  renderContext(kept ?? (request.picksByMode ? request.picksByMode.get(request.mode) : defaultPicks));
 }
 
 function contextLineTime(times, format) {
@@ -5063,15 +5210,10 @@ function renderContext(initiallyPicked) {
   };
   const pair = value.review.pair || {};
   const ledger = pair.ledger_correspondence;
-  const pairNote = pair.status === 'confirmed' ? '本笔关联已核实' :
-    pair.status === 'conflict' ? '同笔凭据冲突，原记录分别保留' :
-    ledger ? '两条原行已核为一笔账面往来，上图按原币原额计一次。结算待核。' :
-    pair.candidate_ids?.length ? '存在备选配对，仍待核' : '';
   const invalid = contextRangeInvalid(selection.start, selection.end);
-  $('#ctxPos').dataset.visible = String(invalid || !!ledger
-    || value.ordering?.reasons?.includes('edge_context_limit') || pair.status === 'conflict');
+  $('#ctxPos').dataset.visible = String(invalid || value.ordering?.reasons?.includes('edge_context_limit'));
   $('#ctxPos').textContent = invalid ? '起始时间不能晚于结束时间' :
-    [`当前 ${fmtCount(rows.length)} 条来源记录`, pairNote, pair.more ? '配对候选超出显示上限' : '',
+    [`当前 ${fmtCount(rows.length)} 条来源记录`, pair.more ? '配对候选超出显示上限' : '',
       ...(value.ordering?.reasons || []).map(key => notes[key])].filter(Boolean).join(' · ');
   renderCtxRows(rows, picked);
   renderSuggestions(rows);
@@ -5191,7 +5333,13 @@ function renderSuggestions(rows) {
     return `<section class="sgroup"><h3 class="sg-title">${title}</h3>
       <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${observed}${list || (observed ? '' : `<p class="sg-empty">${empty}</p>`)}</div></section>`;
   };
-  wrap.innerHTML = group('source', '来源') + group('target', '去向');
+  wrap.innerHTML = mirrorGroupMarkup(selection, visible) + group('source', '来源') + group('target', '去向');
+  [...wrap.querySelectorAll('.sg-item')].filter(button => button.dataset.mirrorVerdict).forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      void submitMirrorDecision(selection, button.dataset.group, button.dataset.mirrorVerdict);
+    };
+  });
   wrap.querySelectorAll('[data-destination-original]').forEach(button => {
     button.onclick = () => {
       if (contextIsCurrent(selection, context) && contextEdgeIsCurrent(selection) && selection.phase === 'ready' && button.isConnected) {
@@ -5199,7 +5347,7 @@ function renderSuggestions(rows) {
       }
     };
   });
-  const buttons = wrap.querySelectorAll('.sg-item');
+  const buttons = [...wrap.querySelectorAll('.sg-item')].filter(button => !button.dataset.mirrorVerdict);
   const explain = completeWindow ? bindContextExplanations(selection, buttons, suggestions) : null;
   buttons.forEach(button => {
     button.onclick = () => {
@@ -5866,15 +6014,10 @@ function renderContextModelTrial(wrap, selection, detail) {
 
 function renderCtxRows(rows, picked) {
   const selection = state.ctx, tracked = new Set([...state.tracked].map(String));
-  const pair = selection.data.review.pair || {};
-  const verifiedPeer = pair.ledger_correspondence?.peer_id;
-  const pending = new Set(pair.status === 'confirmed' ? [] : (pair.candidate_ids || []).filter(id => id !== verifiedPeer));
   const text = value => esc(value == null || value === '' ? '—' : value);
   $('#ctxTbody').innerHTML = rows.length ? rows.map(row => {
     const id = String(row.id), fields = row.review_fields || {}, relation = row.context_relation;
     const anchor = relation === 'anchor' || relation === 'same_transaction';
-    const pairBadge = row.mirror_role ? '' : id === verifiedPeer ? '账面对侧已核'
-      : row.pair_badge === 'conflict' ? '同笔冲突' : row.pair_badge === 'pending' || pending.has(id) ? '同笔待核' : '';
     const marker = anchor ? '本笔' :
       ({ same_time: '同时间', before: '之前', after: '之后', unordered: '先后不明' })[relation] || '';
     const date = fields.trade_time_source_date;
@@ -5900,7 +6043,7 @@ function renderCtxRows(rows, picked) {
       <td class="mono">${accountPair(fields.counter_card, fields.counter_account)}${counterRole}</td><td class="mono context-account-column">${text(fields.counter_account)}${counterRole}</td>
       <td>${text(fields.counter_name)}</td><td class="context-summary"><span class="context-cell-value">${text(fields.remark)}</span></td><td class="context-summary"><span class="context-cell-value">${text(row.summary)}</span></td>
       <td class="context-row-action"><button type="button" class="btn small ctx-record" data-id="${esc(id)}" aria-label="明细 ${esc(row.trade_time || id)}">明细</button>
-        ${pairBadge ? `<span class="context-row-proof">${pairBadge}</span>` : ''}</td></tr>`;
+</td></tr>`;
   }).join('') : `<tr><td colspan="${contextColumns}" class="context-empty">当前范围暂无可查看的流水</td></tr>`;
 }
 
@@ -5928,25 +6071,13 @@ async function openContextRecord(id, button) {
       const index = comparison.findIndex(row => String(row.id) === ledger.peer_id);
       if (index > 0) comparison.unshift(...comparison.splice(index, 1));
     }
-    const pairReason = {
-      reference_reused: '同一作用域内还有竞争记录',
-      conflicting_event_facts: '参考号一致，但金额、币种、两端或时间不一致',
-      unresolved_or_excluded_observation: '与参考号相关的原记录尚未完成核证',
-      single_posting_independent_balance_proof: '仅有一侧的独立记账证据',
-      no_scoped_event_proof: '缺少可验证的跨账簿凭据',
-      voucher_candidate_only: '同凭证号线索。请逐行核对时间口径、金额币种、双方账卡及收付角色，再排除其他配对。',
-    };
     const fields = contextRow?.review_fields;
     const clock = fields?.trade_time_source_date || contextRow?.trade_time;
     const rowDescription = contextRow ? `<p>${esc(clock || '时间待核')} ·
       ${moneyHtml(contextRow.amount, contextRow.currency)} · 该记录余额 ${contextRow.balance == null ? '—' : moneyHtml(contextRow.balance, contextRow.currency)}</p>` : '';
-    const hasOtherCandidates = ledger && comparison.some(row => String(row.id) !== ledger.peer_id);
-    const comparisonTitle = pair.status === 'confirmed' ? '已核实的另一侧原记录' : ledger
-      ? hasOtherCandidates ? '账面对应与其他候选' : '账面对应已核' : '同笔待核';
+    const comparisonTitle = '对侧原记录';
     const candidates = comparison.length ? `<section class="context-compare"><h4>${comparisonTitle}</h4>
-      ${ledger ? `<p>原第 ${ledger.source_rows.map(esc).join('、')} 行对应同一笔账面往来，交易结算待核。</p>
-        <p>两侧余额可核对原第 ${ledger.witness_rows.map(rows => rows.map(esc).join('、')).join(' 行及第 ')} 行。</p>`
-        : pair.status === 'confirmed' ? '' : `<p>${esc(pairReason[pair.reason] || '同笔关联需核对来源范围与竞争记录')}</p>`}
+      ${ledger ? `<p>两侧余额可核对原第 ${ledger.witness_rows.map(rows => rows.map(esc).join('、')).join(' 行及第 ')} 行。</p>` : ''}
       ${comparison.map(row => `<button type="button" class="btn small ctx-peer-record" data-id="${esc(row.id)}">
         ${ledger ? ledger.peer_id === String(row.id) ? '对应原行 · ' : '其他候选原行 · ' : ''}${esc(row.review_fields?.name || row.review_fields?.account || '另一条原记录')} · ${esc(row.trade_time || '时间待核')} · ${moneyHtml(row.amount, row.currency)}</button>`).join('')}</section>` : '';
     const fieldOriginal = (record.originals || []).find(original => original.citation_scope && original.cells?.length);

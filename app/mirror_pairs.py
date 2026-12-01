@@ -482,3 +482,14 @@ def groups_for_rows(case_id, flow_ids):
                                                     "oversize": row["oversize"], "payer_ids": [], "payee_ids": []})
         item[row["side"] + "_ids"].append(str(row["flow_id"]))
     return [{**item, "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int)} for item in groups.values()]
+
+
+def undecided_count(case_id, canvas_id=None):
+    """Undecided groups (case-wide, or with both sides on a canvas) for export notes."""
+    if canvas_id is not None:
+        return len(pending_on_canvas(case_id, canvas_id))
+    return db.q_raw("select count(*) n from mirror_groups where case_id=? and verdict is null", [case_id])[0]["n"]
+
+
+def least_count_note(count):
+    return f"{count} 组可能为同一笔的两侧记录尚未认定，按最少笔数计" if count else ""

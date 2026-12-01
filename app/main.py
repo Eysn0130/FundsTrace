@@ -1919,6 +1919,9 @@ def export_graph_html(body: GraphHtmlIn):
                 bounds = view.source_funds.count
                 count = str(bounds.lower) if bounds.lower == bounds.upper else f"{bounds.lower}—{bounds.upper}"
                 scope_text += f"；{source_scope}事件数 {count}，原观察 {view.source_funds.observation_count} 条（该统计范围可能大于当前可见子图）"
+        from . import mirror_pairs
+        if body.case_id and (note := mirror_pairs.least_count_note(mirror_pairs.undecided_count(body.case_id))):
+            scope_text += "；" + note
         if view.analysis_revision:
             scope_text += f"；分析修订：{view.analysis_revision}"
         labels = {"auto": "自动分级", "all": "全部", "focus": "仅重点"}
@@ -2079,7 +2082,7 @@ def _png_to_pdf_lossless(png: bytes, description: Optional[str] = None) -> bytes
 @app.get("/api/export/tracked.xlsx")
 def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional[str] = None):
     with db._lock:
-        from . import analysis_snapshot, event_resolution, funds_projection
+        from . import analysis_snapshot, event_resolution, funds_projection, mirror_pairs
         revision = analysis_snapshot.revision(case_id, expected_revision)
         rows, pending = _tracked_export_data(case_id, canvas_id)
         original_rows = rows
@@ -2111,7 +2114,8 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
                 params=[case_id, canvas_id, case_id])
             registry = {item["account"]: item for item in metadata}
     snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows}
-    return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot)
+    return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot,
+                             mirror_note=mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id)))
 
 
 def _tracked_export_data(case_id, canvas_id):
@@ -2129,7 +2133,7 @@ def _tracked_export_data(case_id, canvas_id):
     return rows, _pending_accounts(case_id, canvas_id)
 
 
-def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, registry, snapshot=None):
+def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, registry, snapshot=None, mirror_note=""):
     cols = {"trade_time": "交易时间", "trade_no": "交易流水号",
             "payer_name": "付款户名", "payer_account": "付款账号", "payer_bank": "付款开户行",
             "payee_name": "收款户名", "payee_account": "收款账号", "payee_bank": "收款开户行",
@@ -2242,7 +2246,8 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 ("已导入来源资金语义是否完整", "是" if coverage["financial_interpretation_complete"] else "否"),
                 ("未确定记录", "资金效果未确定的记录未计入流水统计；非资金事件单独保留，不计入金额与交易笔数。"),
                 ("统计策略", "evidence-bounded-funds-v1"),
-            ] + ([("解析修订", current_resolution["revision"]),
+            ] + ([("同笔待认定", mirror_note)] if mirror_note else [])
+              + ([("解析修订", current_resolution["revision"]),
                    ("账务记录口径", "相同有据原件副本共享记录；两侧账本120秒内同端同额的同一笔计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).to_excel(w, index=False, sheet_name="统计口径")
         # openpyxl otherwise interprets user strings beginning '=' as formulas
         # (and strings such as '#N/A' as errors). Preserve their literal value.

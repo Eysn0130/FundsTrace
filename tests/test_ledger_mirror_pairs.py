@@ -91,9 +91,11 @@ def test_records_within_one_ledger_never_fold(client, make_case):
     assert counted(client, cid) == (2, [{"currency": "CNY", "amount": "200.00"}], 1)
 
 
-def test_beyond_the_tolerance_both_records_count(client, make_case):
+def test_beyond_the_tolerance_the_pair_waits_for_judgment_counting_once(client, make_case):
     cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:02:01"])
-    assert counted(client, cid) == (2, [{"currency": "CNY", "amount": "200.00"}], 0)
+    # Not folded by the rule (no light row); registered as a pending group and
+    # counted by the least possible number until judged (P0-2).
+    assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.00"}], 1)
     assert [role for *_, role in roles(client, cid)] == [None, None]
 
 

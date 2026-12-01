@@ -536,6 +536,7 @@
       });
       if (result && isCurrentCase(context)) {
         confirmed = true;
+        window.requestMirrorJudgment?.('track', state.justAdded || []);
         const notMain = (result.skipped_not_main || []).length;
         const uncertain = (result.detail || []).filter(item => item.ordering?.reasons?.length).length;
         const zero = (result.detail || []).filter(item => item.picked === 0 && item.is_main && !item.ordering?.reasons?.length).length;
@@ -601,6 +602,7 @@
       if (result && isCurrentCase(context)) {
         if (remove) closeDrawer();
         toast(remove ? `已移除 ${ids.length} 条记录` : `已上图 ${ids.length} 条记录`);
+        if (!remove) window.requestMirrorJudgment?.('track', ids);
       }
     });
   }

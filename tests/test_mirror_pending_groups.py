@@ -229,3 +229,33 @@ def test_a_sourceless_base_format_two_case_keeps_its_decision(client, database, 
     assert (meta["format"], meta["base_format"]) == (8, 2)
     count, totals, folded = stats(client, restored)
     assert (count["upper"], folded) == (2, 0)
+
+
+def test_exports_state_undecided_groups_only_when_present(client, make_case):
+    import io
+    import openpyxl
+    cid, _ = setup(client, make_case, "Synthetic export note", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    graph = pending(client, cid)
+    revision = graph["analysis_revision"]
+    note = "1 组可能为同一笔的两侧记录尚未认定，按最少笔数计"
+
+    def workbook_note():
+        book = openpyxl.load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={
+            "case_id": cid, "expected_revision": client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]}).content))
+        return dict(list(book["统计口径"].values)[1:]).get("同笔待认定") if "统计口径" in book.sheetnames else None
+
+    def report_text():
+        current = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
+        return client.post("/api/analysis/report", json={"case_id": cid, "expected_revision": current}).text
+
+    def html_text():
+        current = client.get("/api/graph", params={"case_id": cid}).json()
+        snapshot = {"case_name": "Synthetic", "case_id": cid, "nodes": [], "edges": [],
+                    "view": {"scope": "all", "mode": "overview", "total_nodes": 0, "total_edges": 0, "visible_nodes": 0,
+                             "visible_edges": 0, "label_mode": "auto", "analysis_revision": current["analysis_revision"]}}
+        return client.post("/api/export/graph.html", json=snapshot).text
+
+    assert workbook_note() == note and note in report_text() and note in html_text()
+    [group] = graph["mirror_pending"]
+    assert decide(client, cid, group, "same", revision).status_code == 200
+    assert workbook_note() is None and note not in report_text() and note not in html_text()
