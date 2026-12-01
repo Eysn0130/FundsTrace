@@ -4906,13 +4906,18 @@ async function submitMirrorDecision(selection, key, verdict) {
     if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
       analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
     selection.keepPicks = picks;
+    // The reload may replace state.ctx with a copy of this selection.
     await loadContext();
-    if (contextIsCurrent(selection, context)) $('#ctxTableScroll').scrollTop = scroll;
+    const reloaded = state.ctx;
+    if (reloaded && !reloaded.closed && reloaded.flowId === selection.flowId && contextIsCurrent(reloaded, context)) {
+      $('#ctxTableScroll').scrollTop = scroll;
+    }
   } catch (error) {
-    if (contextIsCurrent(selection, context)) toast(error.message || '认定未完成', 'err');
+    if (contextIsCurrent(state.ctx, context)) toast(error.message || '认定未完成', 'err');
   } finally {
     selection.mirrorSubmitting = false;
-    if (state.ctx === selection) syncContextSelection();
+    if (state.ctx) state.ctx.mirrorSubmitting = false;
+    if (state.ctx && !state.ctx.closed) syncContextSelection();
   }
 }
 
