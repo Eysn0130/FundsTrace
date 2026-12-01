@@ -573,7 +573,7 @@ def _norm(value):
     return re.sub(r"[\s_\-]+", "", value)
 
 
-def _unbound_currency_heading(headers, candidates):
+def _unbound_currency_heading(headers, candidates, *, deselected=False):
     """The first original column that reads as a currency column but is not bound as one.
 
     The CNY default belongs to a table without any currency column. A currency
@@ -583,49 +583,95 @@ def _unbound_currency_heading(headers, candidates):
     bound = {item["index"] for item in candidates.get("currency", ())}
     for index, cell in enumerate(headers or ()):
         heading = _norm(_text(cell))
-        # A registered currency heading left unbound is a deliberate reading:
-        # a frozen version that ignored it, or a selection that excluded it.
-        if index not in bound and heading not in _KNOWN_CURRENCY_HEADINGS and _CURRENCY_HEADING_TAIL.search(heading):
+        # A registered currency heading left unbound by a frozen version keeps
+        # that version's reading. A map that deselected it does not make the
+        # table currency-free: the CNY default belongs only to a table without
+        # any currency column, so such rows stay unresolved.
+        if index in bound:
+            continue
+        if heading in _KNOWN_CURRENCY_HEADINGS:
+            if deselected:
+                return index + 1
+        elif _currency_heading(heading):
             return index + 1
     return None
+
+
+def _currency_heading(heading):
+    """A heading naming a currency column, not a money column (交易金额币种 yes, 外币金额 no)."""
+    return bool(_CURRENCY_HEADING_TAIL.search(heading)
+                or _CURRENCY_HEADING_LIKE.search(heading) and not _AMOUNT_HEADING_TAIL.search(heading))
 
 
 _PREAMBLE_CURRENCY_LABEL = re.compile(r"(币种|币别|货币|currency|ccy)(?:名称|代码|类型|单位|符号)?\s*[:：=]?\s*(.*)$", re.I)
 _CNY_LITERALS = frozenset(("人民币", "人民币元", "rmb", "cny", "元"))
 
 
+def _currency_token(value):
+    """Classify a currency value: ('CNY'|ISO code|None for an unknown foreign value, known?)."""
+    token = re.match(r"[^\s,，;；:：()（）\[\]【】/|。]+", value or "")
+    if not token:
+        return None, False
+    word = token[0]
+    if _norm(word) in _CNY_LITERALS:
+        return "CNY", True
+    if word in _CURRENCY:
+        return _CURRENCY[word], True
+    if word.upper() in _ISO_CURRENCIES:
+        return word.upper(), True
+    if word == "外币":
+        return None, True
+    return None, False
+
+
+_PREAMBLE_AMOUNT_CURRENCY = []
+
+
+def _preamble_amount_currency():
+    """An amount statement naming a foreign currency (金额为美元, 以美元计)."""
+    if not _PREAMBLE_AMOUNT_CURRENCY:
+        names = sorted((name for name, code in _CURRENCY.items() if code != "CNY"), key=len, reverse=True)
+        _PREAMBLE_AMOUNT_CURRENCY.append(re.compile(
+            r"(?:金额|单位|计价|记账|结算)[^,，;；。]{0,6}?(?:为|以|是|[:：=])\s*(" + "|".join(names)
+            + r")(?=$|[^\u4e00-\u9fff]|计|为单位|结算|记账)"))
+    return _PREAMBLE_AMOUNT_CURRENCY[0]
+
+
 def _preamble_foreign_currency(rows):
     """The first preamble row whose currency is not plainly CNY.
 
-    A currency label takes its value from the same cell (币种:美元), the cell
-    below it (a label row over a value row) or else the next non-empty cell of
-    its row (账户币种,美元). Any value other than a plain CNY literal,
-    including codes and names this reader does not know (韩元, 外币, 14),
-    withholds the CNY default. A cell that names a known foreign currency
-    (本表金额为美元) does the same.
+    Only a currency label or an amount statement counts; free text that merely
+    contains a currency name (元旦, 不办理美元业务) does not. A label takes its
+    value from the same cell (币种:美元); otherwise from the next cell of its
+    row when that cell is a currency value (账户币种,美元), else from the cell
+    below (a label row over a value row). An unknown value withholds the CNY
+    default only when written in the label's own cell (币种:14).
     """
     texts = [[unicodedata.normalize("NFKC", _text(cell)).strip() for cell in row or ()] for row in rows]
     for number, row in enumerate(texts, 1):
         for column, text in enumerate(row):
             if not text:
                 continue
-            named = {code for name, code in _CURRENCY.items() if name in text}
-            if named - {"CNY"}:
-                return number, (named.pop() if len(named) == 1 else None)
+            statement = _preamble_amount_currency().search(text)
+            if statement:
+                return number, _CURRENCY[statement.group(1)]
             label = _PREAMBLE_CURRENCY_LABEL.search(text)
             if not label or _AMOUNT_HEADING_TAIL.search(label.group(1) + label.group(2)):
                 continue
             value = label.group(2).strip()
-            # A label row over a value row reads the cell below; a single
-            # label/value row reads the next non-empty cell.
-            if not value and number < len(texts) and column < len(texts[number]):
-                value = texts[number][column]
-            if not value:
-                value = next((cell for cell in row[column + 1:] if cell), "")
-            token = re.match(r"[^\s,，;；:：()（）\[\]【】/|。]+", value)
-            if token and _norm(token[0]) not in _CNY_LITERALS:
-                code = token[0].upper()
-                return number, (code if code in _ISO_CURRENCIES else None)
+            if value:
+                code, known = _currency_token(value)
+                if code != "CNY":
+                    return number, code
+                continue
+            following = next((cell for cell in row[column + 1:] if cell), "")
+            below = texts[number][column] if number < len(texts) and column < len(texts[number]) else ""
+            for candidate in (following, below):
+                code, known = _currency_token(candidate)
+                if known:
+                    if code != "CNY":
+                        return number, code
+                    break
     return None, None
 
 
@@ -3859,9 +3905,12 @@ def _region(headers, mode, mapping, *, strict, reference_policy=None, voucher_re
                     item["mapping_evidence_basis"] = (
                         automatic_basis if item["index"] == automatic_index else "manual_override"
                     )
-    if currency_deselected and candidates.get("currency"):
+    if currency_deselected and len(candidates.get("currency", ())) == 1:
         # Repreview is an explicit physical mapping. Do not put a deliberately
-        # deselected transaction-currency column back into this decision.
+        # deselected transaction-currency column back into this decision; its
+        # rows stay unresolved (see _unbound_currency_heading). Several
+        # currency columns never enter an automatic map, so a map without
+        # currency did not deselect them: they keep being read.
         candidates.pop("currency")
     actual_mode = mode or ("B" if coded_bank_csv else _shape(candidates, profile))
     if not actual_mode and source_role == "transaction_query_only":
@@ -6500,7 +6549,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # The default applies with no bound currency column, so the
                     # region's header row alone decides; read it once per region.
                     if unbound_currency.get("headers") is not headers:
-                        unbound_currency.update(headers=headers, column=_unbound_currency_heading(headers, row_candidates))
+                        unbound_currency.update(headers=headers, column=_unbound_currency_heading(
+                            headers, row_candidates, deselected=currency_deselected))
                     if column := unbound_currency["column"]:
                         currency_reason = f"原表第 {column} 列像币种栏，现有依据无法核实，金额待核。"
                     elif preamble_currency_row:
