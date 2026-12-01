@@ -41,3 +41,27 @@ def test_cover_statement_about_posting_effect_withholds_the_rows(cover):
 def test_cover_line_naming_a_table_or_bank_does_not_withhold_the_rows(cover):
     assert read(cover, _ordinary_source_posting=True) == (["1.03"], "accepted", "transaction_valid")
 
+
+
+def read_note(note):
+    raw = "\n".join((HEADER + ",摘要", f"{ROW},{note}", "")).encode()
+    plan = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE,
+                              _ordinary_source_posting=True)
+    [posting] = plan["records"]
+    return [str(row["amount"]) for row in plan["rows"]], posting["disposition"], posting["reason_code"]
+
+
+@pytest.mark.parametrize("note,held", [
+    ("银行已拒付", ("unresolved", "unknown_status")), ("未入账", ("unresolved", "unknown_status")),
+    ("本笔交易失败", ("unresolved", "unknown_status")),
+    ("本笔金额仅为申请金额", ("non_transaction", "failed_transaction")),
+])
+def test_summary_stating_a_posting_effect_withholds_its_row(note, held):
+    assert read_note(note) == ([], *held)
+
+
+@pytest.mark.parametrize("note", [
+    "开户行代发工资", "支付机构代扣", "本次还款", "本笔为工资", "本表取款表示本方收入", "代付失败退回", "交易失败",
+])
+def test_summary_naming_a_bank_row_or_table_does_not_withhold_its_row(note):
+    assert read_note(note) == (["1.03"], "accepted", "transaction_valid")

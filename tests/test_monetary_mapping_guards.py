@@ -148,12 +148,19 @@ def test_saved_monetary_evidence_rejects_missing_and_stale_revision(client, make
 
 
 @pytest.mark.parametrize("currency_heading", ["币种", "交易货币", "货币码", "币种码", "币别码", "币种代码"])
-@pytest.mark.parametrize(("raw_currency", "expected_currency"), [("", "CNY"), ("XX7", None), ("USD", "USD")])
-def test_source_currency_heading_distinguishes_default_invalid_and_explicit(
+@pytest.mark.parametrize(("raw_currency", "expected_currency"), [("", None), ("XX7", None), ("USD", "USD")])
+def test_source_currency_heading_distinguishes_blank_invalid_and_explicit(
         client, make_case, monkeypatch, currency_heading, raw_currency, expected_currency):
+    """A blank cell under a currency heading is not read as CNY.
+
+    The other row of this statement reports USD. Reading the blank cell as
+    CNY would enter 12.00 under a currency the statement never reports. Only
+    a table without any currency column keeps the CNY default (see
+    test_default_currency).
+    """
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
-    case, _, route, ready = _upload(client, make_case, first_currency=raw_currency, first_amount="12.00",
-                                  currency_heading=currency_heading)
+    case, base, route, ready = _upload(client, make_case, first_currency=raw_currency, first_amount="12.00",
+                                     currency_heading=currency_heading)
     client.post(route + "/commit", json=_selection(ready)).raise_for_status()
     assert poll(client, case, ready["import_id"])["result"]["ok"] == (2 if expected_currency else 1)
     rows = client.get(route + "/review", params={"member_path": "table.csv"}).raise_for_status().json()["items"]
@@ -162,10 +169,12 @@ def test_source_currency_heading_distinguishes_default_invalid_and_explicit(
     basis = row["details"].get("currency_basis", "")
     if expected_currency:
         assert row["flow_id"] and row["preview"]["currency"] == expected_currency
-        assert ("来源未提供币种" in basis) == (not raw_currency)
+        assert "来源未提供币种" not in basis
     else:
         assert row["flow_id"] is None and row["reason_code"] == "invalid_currency"
-        assert "来源已报告币种" in basis and "默认" not in basis and "未提供" not in basis
+        assert ("来源已报告币种" in basis) == bool(raw_currency) and "默认" not in basis and "未提供" not in basis
+        flows = client.get(base + "/flows").raise_for_status().json()["items"]
+        assert [(item["amount"], item["currency"]) for item in flows] == [("25.00", "USD")]
 
 
 def _remove_preview_currency_version(database, import_id):
@@ -203,8 +212,9 @@ def test_old_ready_currency_interpretation_requires_a_new_preview(client, databa
     assert json.loads(session["request_json"])[imports.SOURCE_CURRENCY_INTERPRETATION_KEY] == imports.SOURCE_CURRENCY_INTERPRETATION_VERSION
 
 
-def test_old_ready_for_an_unchanged_currency_heading_remains_confirmable(client, database, make_case, monkeypatch):
-    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+def test_old_ready_for_an_unchanged_currency_heading_remains_confirmable(client, database, make_case):
+    # An ordinary preview. A trial preview also stores intake and status
+    # policies, which the equivalence check does not replay.
     case, base, route, ready = _upload(client, make_case, currency_heading="币种代码", first_currency="USD", first_amount="12.00")
     _remove_preview_currency_version(database, ready["import_id"])
     assert client.post(route + "/commit", json=_selection(ready)).raise_for_status().json()["started"]

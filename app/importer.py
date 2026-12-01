@@ -1048,8 +1048,13 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                     join import_source_operations op using(case_id,source_id)
                     join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
                     where f.case_id=flows.case_id and f.flow_id=flows.id and op.active
-                      and s.parser_version=? and json_extract_string(r.details_json,'$.{table_import.TRIAL_MEMBER_PROFILE_FIELD}') is not null)"""
-                parameters.append(table_import.TRIAL_MEMBER_ARCHIVE_PROFILE)
+                      and s.parser_version=? and case when r.case_id=? then
+                        json_extract_string(r.details_json,'$.{table_import.TRIAL_MEMBER_PROFILE_FIELD}') end is not null)"""
+                parameters += [table_import.TRIAL_MEMBER_ARCHIVE_PROFILE, case_id]
+            # The scan of import_records reads every case. Parse a record's
+            # details only inside this case; another case's damaged details
+            # must not fail this import.
+            parameters.append(case_id)
             reference_field = table_import.VERIFIED_REFERENCE_OCCURRENCE
             cursor = con.execute(f"""select id,{key_cols} from flows semi join (
                 select unnest(?::varchar[]) wanted_trade_no,
@@ -1065,7 +1070,8 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                     join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id and op.active
                     where f.case_id=flows.case_id and f.flow_id=flows.id
                       and r.disposition in ('imported','duplicate')
-                      and json_extract_string(r.details_json,'$.{reference_field}') is not null))
+                      and case when r.case_id=? then
+                        json_extract_string(r.details_json,'$.{reference_field}') end is not null))
                 order by id""", parameters)
             del parameters
             names = [column[0] for column in cursor.description]

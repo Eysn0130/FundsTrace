@@ -661,6 +661,7 @@ REASONS[table_sign_declarations.LEG_OUTSIDE] = "原件金额符号说明只适�
 REASONS[table_sign_declarations.LEG_UNPROVED] = "本行的腿别、币种或符号作用范围未能核对"
 REASON_CODES = frozenset(REASONS)
 DEFAULT_CNY_BASIS = "沿用普通表格历史默认币种CNY；来源未提供币种"
+_RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
 DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
@@ -1010,15 +1011,20 @@ def _payment_table_requirement(rows):
             if n > index and c in typed or not isinstance(_raw(cell), str):
                 continue
             text = _enum(_raw(cell))
-            if not text or table_sign_declarations.parse(_raw(cell)):
+            # The closed transaction-time statement has its own row consumer
+            # and says nothing about an amount.
+            if not text or table_sign_declarations.parse(_raw(cell)) or _text(cell) == _RECEIPT_TIME_STATEMENT:
                 continue
             # Routing needs an attributed subject or declaration, not a successful
             # parse of its meaning. Unread declarations must reach the same gate.
-            # A bare amount heading (a later header row or a stray title cell)
-            # is a label, not a statement about this table's amounts.
-            bare_heading = _norm(_text(cell)) in (_ALIASES["amount"] | _FINANCIAL_ALIASES["amount"] | amounts)
+            # A bare amount heading (a later header row, a stray title cell or
+            # an upper heading of a two-tier table) is a label, not a statement
+            # about this table's amounts.
+            if _norm(_text(cell)) in (_ALIASES["amount"] | _FINANCIAL_ALIASES["amount"] | amounts
+                                      | table_tiered_headers.MONEY_PARENT_LABELS):
+                continue
             if (text.startswith(("本表", "本文件", "本行", "本笔", "字段说明"))
-                    or "单位" in text or not bare_heading and any(subject in text for subject in amounts)):
+                    or "单位" in text or any(subject in text for subject in amounts)):
                 return True, True
     return True, False
 
@@ -3132,7 +3138,12 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     # change it at import). A currency column that is blank, invalid or in
     # conflict never nominates a currency; such a movement stays pending.
     default_cny = not currency_candidates and not required_currency
-    if not currencies and not default_cny and (required_currency or amount is not None and amount != 0):
+    # A negative row is retained as a source observation without a money
+    # effect. Its blank currency stays unknown there, as before.
+    observation_only = "negative_amount" in issues and not any(
+        item.get("source_currency_only") for item in currency_candidates)
+    if not currencies and not default_cny and (
+            required_currency or amount is not None and amount != 0 and not observation_only):
         issues.append("invalid_currency")
     currency = currencies[0] if currencies else ("CNY" if default_cny else "")
     unit_currencies = {candidate.get("unit_currency") for name in (*table_financial.MONEY_FIELDS, *(table_contracts.MONEY_FIELDS if source_contract else ())) for candidate in candidates.get(name, []) if candidate.get("unit_currency") and _text(_value(row, candidate))}
@@ -4049,7 +4060,7 @@ def _row_time_declaration(row, candidates):
     # A closed, verbatim source claim is a reason to withhold this row's
     # transaction-time projection. It is not a verified platform codebook and
     # never changes another row, sheet, institution or case.
-    statement = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
+    statement = _RECEIPT_TIME_STATEMENT
     affected = [item for item in candidates.get("trade_time", [])
                 if "time_role" in item and _norm(item.get("source_name", "")) == _norm("交易时间")]
     note_indices = {index for item in affected for index in item.get("time_note_indices", ())

@@ -10,6 +10,7 @@ from app import table_import, table_archive, case_packages
 from app.services import imports
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
+from test_reported_endpoint_refresh import complete_current
 
 
 HEADERS = ('交易卡号 交易账号 交易户名 交易证件号码 交易时间 交易金额 交易余额 收付标志 '
@@ -93,7 +94,9 @@ def test_true_same_role_money_direction_and_identity_conflicts_remain_unresolved
     view = preview(client, cid, payload(extra=extra, changes=changes))
     assert view['table_summary']['accepted'] == 0
     assert view['table_summary']['unresolved'] == 1
-    job = complete(client, cid, view)
+    # Two own-account columns are read by the typed endpoint version, whose
+    # commit names the current preview revision.
+    job = (complete_current if extra[0][0] == '交易账号' else complete)(client, cid, view)
     assert job['stage'] == 'done'
     assert client.get(f'/api/v1/cases/{cid}/flows').json()['total'] == 0
     examples = view['table_summary']['unresolved_examples']

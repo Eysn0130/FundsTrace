@@ -8,6 +8,7 @@ from app import table_import
 from test_reference_roles import payload
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
+from test_reported_endpoint_refresh import complete_current
 
 
 def variant(kind, *, extra=(), changes=None):
@@ -52,7 +53,10 @@ def test_optional_metadata_does_not_discharge_real_conflicts(client, make_case, 
     cid = make_case('Synthetic optional true conflict')
     view = preview(client, cid, variant(kind, extra=extra))
     assert (view['table_summary']['accepted'], view['table_summary']['unresolved']) == (0, 1)
-    assert complete(client, cid, view)['stage'] == 'done'
+    # Two own-account columns are read by the typed endpoint version, whose
+    # commit names the current preview revision.
+    finish = complete_current if extra[0][0] == '交易账号' else complete
+    assert finish(client, cid, view)['stage'] == 'done'
     assert client.get(f'/api/v1/cases/{cid}/flows').json()['total'] == 0
 
 

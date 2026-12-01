@@ -569,11 +569,15 @@ def _registered_feedback_member(case_id, source_id, *, bank32=False):
     return original, locator, document
 
 
-def read_registered_feedback_table(case_id, source_id, *, include_bank32=False):
-    """Read an active, bounded feedback table with its physical columns."""
+def read_registered_feedback_table(case_id, source_id, *, include_bank32=False, typed_endpoints=False):
+    """Read an active, bounded feedback table with its physical columns.
+
+    typed_endpoints also reads the same CSV registered by the typed endpoint
+    version. Use it only for the original cells, not for endpoint facts.
+    """
     with db.read_lock():
         try:
-            registered = _registered_feedback_member(case_id, source_id)
+            registered = _registered_feedback_member(case_id, source_id, bank32=typed_endpoints)
             if registered is None:
                 return None
             original, locator, document = registered

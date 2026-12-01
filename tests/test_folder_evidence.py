@@ -60,9 +60,12 @@ def preview(client, cid, members, *, zipped=False, legacy=False, scope_bank="Syn
     return response.json()
 
 
-def complete(client, cid, view, *, legacy=False):
+def complete(client, cid, view, *, legacy=False, ready=False):
     base = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
     body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}
+    if ready:
+        # The import dialog returns the revision of the preview it displayed.
+        body["ready_revision"] = (view.get("ready_evidence") or view["layout_review"])["revision"]
     if legacy:
         response = client.post("/api/import/commit", json={**body, "case_id": cid, "import_id": view["import_id"], "mark_accounts": ""})
     else:

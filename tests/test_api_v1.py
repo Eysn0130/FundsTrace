@@ -382,7 +382,10 @@ def test_contract_generation_is_current_and_ignores_inherited_data_directory(tmp
     schema = json.loads((root / "contracts/openapi-v1.json").read_text())
     assert all(path.startswith("/api/v1/") for path in schema["paths"])
     operations = [operation for path in schema["paths"].values() for operation in path.values()]
-    assert len(operations) == len({operation["operationId"] for operation in operations}) == 44
+    assert len(operations) == len({operation["operationId"] for operation in operations}) == 48
+    # Four operations were added to the 44 of the previous contract.
+    assert {"v1_opening_name_response", "v1_read_recorded_clock", "v1_reported_residence",
+            "v1_subaccount_source_column"} <= {operation["operationId"] for operation in operations}
     assert {"v1_import_intake", "v1_intake_member_file", "v1_intake_pdf_page", "v1_model_trial_receipt"} <= {
         operation["operationId"] for operation in operations}
     assert {'v1_source_metadata', 'v1_withdraw_source'} <= {operation['operationId'] for operation in operations}

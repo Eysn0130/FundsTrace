@@ -39,6 +39,9 @@ def historical_pre_ledger_container_contract(monkeypatch):
     monkeypatch.setattr(table_archive, "PROFILE", table_archive.ZONED_PROFILE)
 
 
+UNREGISTERED_PROFILE = "funds-trace-table-v999999"
+
+
 def done(client, cid, view):
     job = complete(client, cid, view)
     assert job["stage"] == "done", job
@@ -342,7 +345,9 @@ def test_synthetic_legacy_metadata_cannot_disguise_an_ineligible_source_as_ordin
     if kind == "excel-metadata":
         database.x("update import_sources set filename='legacy.xlsx',sheet='Workbook' where source_id=?", [ordinary["import_id"]])
     elif kind == "unknown-profile":
-        database.x("update import_sources set parser_version='funds-trace-table-v99' where source_id=?", [ordinary["import_id"]])
+        # A version this build does not register. The earlier stand-in, v99, has since become a real profile.
+        assert UNREGISTERED_PROFILE not in table_import.SUPPORTED_PROFILES
+        database.x("update import_sources set parser_version=? where source_id=?", [UNREGISTERED_PROFILE, ordinary["import_id"]])
     else:
         database.x("update import_sources set row_kind='csv_record' where source_id=?", [ordinary["import_id"]])
     original = next(row for row in raw(database, cid) if row["amount"] == Decimal("10.00"))
@@ -420,7 +425,9 @@ def test_shared_proof_does_not_clear_other_durable_diagnostics(
     if diagnosis == "compound":
         details["validation_issues"] = "negative_amount,missing_time"
     elif diagnosis == "future":
-        database.x("update import_sources set parser_version='funds-trace-table-v99' where source_id=?", [ordinary["import_id"]])
+        # A version this build does not register. The earlier stand-in, v99, has since become a real profile.
+        assert UNREGISTERED_PROFILE not in table_import.SUPPORTED_PROFILES
+        database.x("update import_sources set parser_version=? where source_id=?", [UNREGISTERED_PROFILE, ordinary["import_id"]])
     else:
         reason = "conflicting_field"
         details["validation_issues"] = "conflicting_field"

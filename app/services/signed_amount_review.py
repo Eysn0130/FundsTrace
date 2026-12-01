@@ -13,7 +13,7 @@ _EXAMPLES = 8
 
 def review(case_id, source_id, member_path):
     with db.read_lock():
-        material = trial_pair_comparison.read_registered_feedback_table(int(case_id), source_id)
+        material = trial_pair_comparison.read_registered_feedback_table(int(case_id), source_id, typed_endpoints=True)
     if material is None or material["member_path"] != member_path:
         return None
 

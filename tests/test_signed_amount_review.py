@@ -5,6 +5,7 @@ from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 from test_feedback31_reference import payload
 from test_folder_evidence import transaction
+from test_reported_endpoint_refresh import complete_refreshed
 
 
 @pytest.mark.parametrize("short_blank", [False, True])
@@ -31,7 +32,9 @@ def test_original_sign_counts_and_candidates_are_source_bound_and_read_only(clie
         lines = data.splitlines(keepends=True)
         data = b"".join([*lines[:5], b",,\n", *lines[5:]])
     ready = preview(client, case, data, "synthetic-signed.csv")
-    done = complete(client, case, ready)
+    # The first row reports no own account. The trial's earlier endpoint
+    # reading is refused, and the refreshed typed reading is committed.
+    done = complete_refreshed(client, case, ready)
     assert done["stage"] == "done"
     source_id = ready["import_id"]
     base = f"/api/v1/cases/{case}"

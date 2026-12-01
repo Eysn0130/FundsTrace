@@ -102,7 +102,8 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             if col in endpoint_notes.get(pos, ()):
                 continue
             value = source._raw(cell)
-            if not isinstance(value, str):
+            # The closed transaction-time statement has its own row consumer.
+            if not isinstance(value, str) or source._text(cell) == source._RECEIPT_TIME_STATEMENT:
                 continue
             claim = _statement(value)
             if not claim and col in note_columns and _UNBOUND_CUE.search(value):

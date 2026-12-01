@@ -26,6 +26,37 @@ def masked_payers():
                     incoming("Synthetic payer two", "29", "30.00", "147.46")], list(feedback_import.COLUMNS))
 
 
+def current_revision(view):
+    """The revision of a ready preview; both receipts name the same one."""
+    return (view.get("ready_evidence") or view["layout_review"])["revision"]
+
+
+def complete_current(client, cid, view):
+    """Commit a typed endpoint preview with its current revision.
+
+    The import dialog always returns the revision it displayed. A request
+    that omits it is refused first and leaves the ready preview usable.
+    """
+    assert view["table_summary"]["profile"] == table_import.TYPED_ENDPOINT_PROFILE
+    job = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}
+    refused = client.post(job + "/commit", json=body)
+    assert refused.status_code == 409 and refused.json()["error"]["code"] == "preview_changed", refused.text
+    started = client.post(job + "/commit", json={**body, "ready_revision": current_revision(view)})
+    assert started.status_code == 200, started.text
+    return poll(client, cid, view["import_id"])
+
+
+def assert_rows_disposed_as_before(raw, records):
+    """Each registered row keeps the disposition the earlier reader gave it."""
+    plan = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE)
+    assert plan["profile"] == table_import.VOUCHER_REFERENCE_PROFILE
+    written = {"accepted": "imported"}
+    assert [(row["source_row"], row["disposition"], row["reason_code"]) for row in records] == [
+        (row["source_row"], written.get(row["disposition"], row["disposition"]), row["reason_code"])
+        for row in plan["records"]]
+
+
 def complete_refreshed(client, cid, view):
     """Commit a trial preview whose earlier endpoint reading is refused first.
 
@@ -37,11 +68,11 @@ def complete_refreshed(client, cid, view):
     refused = client.post(job + "/commit", json={**body, "mark_accounts": []})
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "preview_changed", refused.text
     fresh = client.post(job + "/preview", json={
-        **body, "ready_revision": view["layout_review"]["revision"]}).raise_for_status().json()
+        **body, "ready_revision": current_revision(view)}).raise_for_status().json()
     assert fresh["table_summary"]["profile"] == table_import.TYPED_ENDPOINT_PROFILE
     started = client.post(job + "/commit", json={
         "mode": fresh["mode"], "mapping": fresh["mapping"], "mark_accounts": [],
-        "ready_revision": fresh["layout_review"]["revision"]})
+        "ready_revision": current_revision(fresh)})
     assert started.status_code == 200, started.text
     return poll(client, cid, view["import_id"])
 
@@ -90,3 +121,35 @@ def test_trial_ready_reading_is_refused_until_the_same_original_is_previewed_aga
     assert sorted((row["payer_account"], row["payee_account"], row["amount"]) for row in flows) == [
         ("", OWN, "17.46"), ("", OWN, "30.00")]
     assert client.get(f"{base}/sources/{view['import_id']}/file").content == raw
+
+
+def test_typed_table_does_not_move_an_endpoint_to_another_column(client, make_case):
+    """A manual choice cannot replace a reported endpoint column.
+
+    The earlier reader followed such a choice. Two payments to two named
+    counterparty accounts were then booked to the one account found in a
+    note column, and neither named counterparty received anything.
+    """
+    from test_automatic_table_import import preview
+    from test_direction_recheck import csv_bytes
+    raw = csv_bytes(
+        ["交易时间", "本方账号", "对方账号", "交易对方卡号", "复核说明账号", "交易金额", "收付标志", "交易币种"],
+        ["2044-05-02 10:00:00", "SYN-OWN", "SYN-PEER-A", "SYN-CARD-A", "SYN-NOTE", "100.00", "出", "CNY"],
+        ["2044-05-02 11:00:00", "SYN-OWN", "SYN-PEER-B", "SYN-CARD-B", "SYN-NOTE", "40.00", "出", "CNY"])
+    cid = make_case("Synthetic moved endpoint")
+    base = f"/api/v1/cases/{cid}"
+    view = preview(client, cid, raw)
+    assert view["table_summary"]["profile"] == table_import.TYPED_ENDPOINT_PROFILE
+    moved = {**view["mapping"], "counter_account": "复核说明账号"}
+    earlier = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE,
+                                 mode="B", mapping=moved)
+    assert sorted((row["payee_account"], str(row["amount"])) for row in earlier["rows"]) == [
+        ("SYN-NOTE", "100.00"), ("SYN-NOTE", "40.00")]
+
+    refused = client.post(f"{base}/imports/{view['import_id']}/preview", json={"mode": "B", "mapping": moved})
+    assert refused.status_code == 400 and refused.json()["error"]["code"] == "invalid_table_file", refused.text
+    assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
+    assert complete_current(client, cid, view)["result"]["ok"] == 2
+    flows = client.get(base + "/flows", params={"granularity": "observations"}).raise_for_status().json()["items"]
+    assert sorted((row["payer_account"], row["raw_payee_account"], row["amount"]) for row in flows) == [
+        ("SYN-OWN", "SYN-PEER-A", "100.00"), ("SYN-OWN", "SYN-PEER-B", "40.00")]
