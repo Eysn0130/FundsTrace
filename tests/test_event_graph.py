@@ -174,8 +174,7 @@ def test_default_graph_table_stats_profile_and_export_share_one_hundred(client, 
     table = client.get("/api/flows", params={"case_id": cid, "tracked": 1}).json()
     v1table = client.get(f"/api/v1/cases/{cid}/flows").json()
     for value in (live, projected, stats, legacy, table, v1table):
-        # v1 always carries the fold count (0 here); legacy omits a zero count.
-        assert {**value["funds"], "folded_observation_count": 0} == {**live["funds"], "folded_observation_count": 0}
+        assert value["funds"] == live["funds"]
         assert value["analysis_revision"] == live["analysis_revision"]
     assert live["funds"]["observation_count"] == 2
     assert live["funds"]["count"] == {"lower": 1, "upper": 1}

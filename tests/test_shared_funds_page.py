@@ -204,9 +204,7 @@ def test_public_page_keeps_unknown_negative_and_exact_cents_outside_page(client,
         response = client.get(f'/api/v1/cases/{cid}/flows', params={'granularity': granularity, 'page': page, 'page_size': 1})
         assert response.status_code == 200
         value = response.json()
-        # The v1 contract always carries the mirror fold count (0 without a fold).
-        assert value['funds'] == {**expected_funds, 'folded_observation_count': 0}
-        assert value['total'] == (5 if granularity == 'observations' else 4)
+        assert value['funds'] == expected_funds and value['total'] == (5 if granularity == 'observations' else 4)
         assert [row['id'] for row in value['items']] == ids
         if page == 1:
             assert value['items'][0]['amount'] == '-1.01'

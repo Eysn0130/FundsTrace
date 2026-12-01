@@ -1,7 +1,7 @@
 """Explicit JSON models: identifiers and decimal amounts never use JS numbers."""
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
 
 Identifier = Annotated[str, Field(pattern=r"^[1-9][0-9]*$")]
@@ -70,9 +70,17 @@ class FundsProjection(ContractModel):
     confirmed_event_count: int
     unresolved_observation_count: int
     # Later records of two-ledger mirror pairs: listed, not counted again.
+    # Omitted when zero, like every other funds producer of this policy.
     folded_observation_count: int = 0
     count: FundsCount
     totals: list[FundsAmount]
+
+    @model_serializer(mode="wrap")
+    def _omit_zero_fold(self, handler):
+        data = handler(self)
+        if data.get("folded_observation_count") == 0:
+            data.pop("folded_observation_count")
+        return data
 
 
 class ImportCoverage(ContractModel):

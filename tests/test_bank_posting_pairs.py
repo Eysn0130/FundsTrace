@@ -198,10 +198,17 @@ def test_missing_or_conflicting_pair_evidence_keeps_two_observations(client, mak
     cid = make_case("SYN non-pairing evidence")
     add_source(client, cid, encoded(rows))
     graph = tracked_graph(client, cid, targets(client, cid))
-    assert graph["transaction_count"] == 2
+    # Without pair proof no event is claimed and both observations stay. Since
+    # ticket P0-1 two own-ledger postings of one transfer within 120 seconds
+    # count once (a fold, not an event) unless the pair contract registered them
+    # as a pending pair (judged in P0-2) or their time bases differ.
+    folded = not pending
+    count, total = (1, "37.41") if folded else (2, "74.82")
+    assert graph["transaction_count"] == count
     assert graph["funds"]["confirmed_event_count"] == 0 and graph["funds"]["observation_count"] == 2
-    assert graph["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "74.82"}]
-    assert graph["edges"][0]["total"] == "74.82"
+    assert graph["funds"].get("folded_observation_count", 0) == int(folded)
+    assert graph["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": total}]
+    assert graph["edges"][0]["total"] == total
     assert bool(graph["edges"][0].get("pending_observation_count")) is pending
     assert not graph["edges"][0].get("time_basis_pending")
 
@@ -322,7 +329,10 @@ def test_currencies_and_members_do_not_create_cross_source_pair_authority(client
         z.writestr("b.csv", encoded(entries()[2:]))
     add_source(client, cid, out.getvalue(), "separate.zip")
     graph = tracked_graph(client, cid, targets(client, cid))
-    assert (graph["transaction_count"], graph["edges"][0]["total"]) == (2, "74.82")
+    # No cross-member pair authority (no event), but the two own-ledger
+    # postings fold under the two-ledger rule (ticket P0-1).
+    assert (graph["transaction_count"], graph["edges"][0]["total"]) == (1, "37.41")
+    assert graph["funds"]["confirmed_event_count"] == 0 and graph["funds"]["folded_observation_count"] == 1
 
 
 def test_generic_primary_field_and_nonreciprocal_parties_do_not_gain_bank_pair_authority(client, make_case):
@@ -333,7 +343,9 @@ def test_generic_primary_field_and_nonreciprocal_parties_do_not_gain_bank_pair_a
     cid = make_case("SYN unregistered source family")
     add_source(client, cid, encoded(rows, headers=generic))
     graph = tracked_graph(client, cid, targets(client, cid))
-    assert (graph["transaction_count"], graph["edges"][0]["total"]) == (2, "74.82")
+    # No bank-pair authority (no event); the two-ledger rule still folds (P0-1).
+    assert (graph["transaction_count"], graph["edges"][0]["total"]) == (1, "37.41")
+    assert graph["funds"]["confirmed_event_count"] == 0
     rows = entries()
     rows[3]["交易对手账卡号"] = "SYN-C"
     cid = make_case("SYN nonreciprocal accounts")
@@ -402,7 +414,10 @@ def test_old_ready_parser_replays_old_interpretation_until_explicit_new_import(c
     assert complete(client, cid, view)["stage"] == "done"
     receipt = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}").json()
     rows = targets(client, cid)
-    assert tracked_graph(client, cid, rows)["edges"][0]["total"] == "74.82"
+    # The old interpretation claims no posting pair; the case-wide two-ledger
+    # fold (P0-1) still counts the transfer once. Import records are unchanged.
+    old_graph = tracked_graph(client, cid, rows)
+    assert old_graph["edges"][0]["total"] == "37.41" and old_graph["funds"]["confirmed_event_count"] == 0
     add_source(client, cid, raw)
     assert client.get("/api/graph", params={"case_id": cid}).json()["edges"][0]["total"] == "37.41"
     assert client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}").json() == receipt

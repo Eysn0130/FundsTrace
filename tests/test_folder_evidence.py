@@ -109,12 +109,16 @@ def entities(client, cid):
     return response.json()
 
 
-def assert_unresolved_funds(funds, observations, totals):
-    """Source identity evidence alone does not confirm economic events."""
+def assert_unresolved_funds(funds, observations, totals, folded=0):
+    """Source identity evidence alone does not confirm economic events.
+
+    folded: later records of two-ledger mirror pairs counted once (P0-1).
+    """
     assert funds == {
         "policy": "evidence-bounded-funds-v1", "status": "bounded",
         "observation_count": observations, "confirmed_event_count": 0,
-        "unresolved_observation_count": observations, "count": {"lower": 0, "upper": observations},
+        "unresolved_observation_count": observations, **({"folded_observation_count": folded} if folded else {}),
+        "count": {"lower": 0, "upper": observations - folded},
         "totals": [{"currency": currency, "amount": None, "lower": "0.00", "upper": amount}
                    for currency, amount in totals],
     }
@@ -308,10 +312,11 @@ def test_new_projection_uses_accepted_ledger_records_without_temporal_mirror_gue
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert len(flows) == 2 and [row["amount"] for row in flows] == ["100.00", "100.00"]
-    assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (2, '200.00')
-    assert graph["edges"][0]["amount_totals"] == [{"currency": "CNY", "amount": '200.00'}]
-    assert_unresolved_funds(graph["edges"][0]["funds"], 2, [("CNY", "200.00")])
-    assert (stats["flows"], stats["amount_total"]) == (2, '200.00')
+    # Not an event, but both own ledgers' records of one transfer fold (P0-1).
+    assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (1, '100.00')
+    assert graph["edges"][0]["amount_totals"] == [{"currency": "CNY", "amount": '100.00'}]
+    assert_unresolved_funds(graph["edges"][0]["funds"], 2, [("CNY", "100.00")], folded=1)
+    assert (stats["flows"], stats["amount_total"]) == (1, '100.00')
     assert stats["funds"] == graph["edges"][0]["funds"]
     assert stats["amount_totals"] == graph["edges"][0]["amount_totals"]
     resolution = graph["resolution"]
@@ -319,7 +324,7 @@ def test_new_projection_uses_accepted_ledger_records_without_temporal_mirror_gue
     investigation = client.post("/api/canvas/investigation/time", json={"case_id": cid, "canvas_id": 0})
     assert investigation.status_code == 200, investigation.text
     body = investigation.json()
-    assert body["summary"]["mirror_duplicate_count"] == 0
+    assert body["summary"]["mirror_duplicate_count"] == 1  # the folded own-ledger record (P0-1)
     assert body["summary"]["amount_totals"] == stats["amount_totals"]
     assert body["summary"]["funds"] == stats["funds"]
 
@@ -339,10 +344,11 @@ def test_mixed_counterparty_card_and_explicit_ledger_share_entity_without_event_
     assert rows[0]["raw_payee_account"] == "SYN-CB" and rows[1]["raw_payee_account"] == "SYN-B"
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in rows]}).status_code == 200
     graph = client.get("/api/graph", params={"case_id": cid}).json()
-    assert len(graph["nodes"]) == 2 and graph["edges"][0]["cnt"] == 2
-    assert graph["edges"][0]["total"] == '20.50'
+    # Shared entity, no event; the two own-ledger records fold (P0-1).
+    assert len(graph["nodes"]) == 2 and graph["edges"][0]["cnt"] == 1
+    assert graph["edges"][0]["total"] == '10.25'
     assert [row["amount"] for row in rows] == ["10.25", "10.25"]
-    assert_unresolved_funds(graph["edges"][0]["funds"], 2, [("CNY", "20.50")])
+    assert_unresolved_funds(graph["edges"][0]["funds"], 2, [("CNY", "10.25")], folded=1)
 
 
 def test_single_observed_bank_is_not_an_institution_proof(client, make_case):
@@ -434,8 +440,9 @@ def test_new_case_policy_covers_legacy_unprojected_rows_and_export_revision(clie
     ids = [row["id"] for row in database.q_raw("select id from flows where case_id=?", [cid])]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     graph = client.get("/api/graph", params={"case_id": cid}).json()
-    assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (2, '200.00')
-    assert_unresolved_funds(graph["edges"][0]["funds"], 2, [("CNY", "200.00")])
+    # Historical rows from both own ledgers fold under the case policy (P0-1).
+    assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (1, '100.00')
+    assert_unresolved_funds(graph["edges"][0]["funds"], 2, [("CNY", "100.00")], folded=1)
     assert [row["amount"] for row in database.q_raw("select amount from flows where case_id=? order by id", [cid])] == [Decimal("100.00"), Decimal("100.00")]
     exported = client.get("/api/export/tracked.xlsx", params={"case_id": cid})
     assert exported.status_code == 200, exported.text
@@ -833,10 +840,10 @@ def test_deleted_auxiliary_policy_survives_package_roundtrip(client, make_case, 
     assert restored.status_code == 200, restored.text
     after = client.get("/api/graph", params={"case_id": restored.json()["case_id"]}).json()
     assert before["statistics_policy"] == after["statistics_policy"] == "selected-transactions-v1"
-    assert before["edges"][0]["cnt"] == after["edges"][0]["cnt"] == 2
-    assert before["edges"][0]["total"] == after["edges"][0]["total"] == '200.00'
+    assert before["edges"][0]["cnt"] == after["edges"][0]["cnt"] == 1
+    assert before["edges"][0]["total"] == after["edges"][0]["total"] == '100.00'
     assert before["edges"][0]["funds"] == after["edges"][0]["funds"]
-    assert_unresolved_funds(before["edges"][0]["funds"], 2, [("CNY", "200.00")])
+    assert_unresolved_funds(before["edges"][0]["funds"], 2, [("CNY", "100.00")], folded=1)
     assert [row["amount"] for row in source_rows] == ["100.00", "100.00"]
 
 

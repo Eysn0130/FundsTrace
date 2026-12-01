@@ -14,6 +14,8 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
    day of either ledger's coverage. The timed record (else the lower ID) is kept.
 
 Confirmed and conflicting event members never enter: reference proof wins.
+Records already registered in a pending pair group (bank posting-pair or trial
+pair adjudication) stay with that registry; P0-2 judges them as pending groups.
 """
 from __future__ import annotations
 
@@ -41,7 +43,7 @@ def _candidates(case_id):
               and f.self_account in (f.payer_account,f.payee_account)
               and coalesce(f.trade_time_utc,f.trade_time) is not null
               and not exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
-                              and m.status in ('confirmed','conflict'))
+                              and (m.status in ('confirmed','conflict') or m.pending_group is not null))
         ), keys as (
             select payer_account,payee_account,amount,currency,basis from base
             group by all having count(distinct self_account)>1
@@ -145,8 +147,15 @@ def pairs(case_id):
 
 
 def rebuild(case_id):
-    """Replace this case's pairs inside the caller's transaction."""
+    """Replace this case's pairs inside the caller's transaction.
+
+    Returns True when the stored pairs changed.
+    """
     found = pairs(case_id)
+    before = {(row["flow_id"], row["kept_id"], row["peer_id"], row["rule"]) for row in db.q_raw(
+        "select flow_id,kept_id,peer_id,rule from mirror_pairs where case_id=?", [case_id])}
+    after = {(folded, kept, kept, rule) for kept, folded, rule in found} | {
+        (kept, kept, folded, rule) for kept, folded, rule in found}
     db.x("delete from mirror_pairs where case_id=?", [case_id])
     if found:
         values = [(case_id, folded, kept, kept, rule) for kept, folded, rule in found]
@@ -154,7 +163,7 @@ def rebuild(case_id):
         db.executemany("insert into mirror_pairs(case_id,flow_id,kept_id,peer_id,rule) values (?,?,?,?,?)", values)
     db.x("insert into mirror_state(case_id,policy) values (?,?) on conflict(case_id) do update set policy=excluded.policy",
          [case_id, POLICY])
-    return len(found)
+    return before != after
 
 
 def ensure():
@@ -165,6 +174,7 @@ def ensure():
     if stale:
         with db.transaction():
             for row in stale:
-                rebuild(row["case_id"])
-                analysis_snapshot.invalidate(row["case_id"])
+                # Only a case whose counts actually change gets a new revision.
+                if rebuild(row["case_id"]):
+                    analysis_snapshot.invalidate(row["case_id"])
         db.con().execute("checkpoint")
