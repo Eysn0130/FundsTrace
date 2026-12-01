@@ -1150,6 +1150,33 @@
             "title": "Id",
             "type": "string"
           },
+          "mirror_peer_id": {
+            "anyOf": [
+              {
+                "pattern": "^[1-9][0-9]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mirror Peer Id"
+          },
+          "mirror_role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "kept",
+                  "folded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mirror Role"
+          },
           "observation_count": {
             "default": 1,
             "title": "Observation Count",
@@ -1781,6 +1808,11 @@
           },
           "count": {
             "$ref": "#/components/schemas/FundsCount"
+          },
+          "folded_observation_count": {
+            "default": 0,
+            "title": "Folded Observation Count",
+            "type": "integer"
           },
           "observation_count": {
             "title": "Observation Count",

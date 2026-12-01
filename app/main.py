@@ -473,7 +473,8 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         off = (page - 1) * size
         rows, page_funds = funds_projection.page_with_summary(
             source, params, size, off, observations=granularity == "observations", unique_source=True)
-        total = page_funds["observation_count"] if granularity == "observations" else page_funds["count"]["upper"]
+        total = (page_funds["observation_count"] if granularity == "observations"
+                 else page_funds["count"]["upper"] + page_funds.get("folded_observation_count", 0))
         # Match db.q's legacy wire conversion after the bounded raw lookup.
         for row in rows:
             if "trade_time" in row and row.get("trade_time_original"):
@@ -487,6 +488,13 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
         memberships = {item["flow_id"]: item for item in event_resolution.members(case_id, [row["id"] for row in rows])}
         for row in rows:
             member = memberships.get(str(row["id"]), {})
+            # Mirror fields appear only on rows of a two-ledger pair whose both
+            # records are listed; other rows keep the previous DTO exactly.
+            if row.get("mirror_role") is None:
+                row.pop("mirror_role", None)
+                row.pop("mirror_peer_id", None)
+            else:
+                row["mirror_peer_id"] = str(row["mirror_peer_id"])
             row.update(event_id=member.get("event_id"), event_state=member.get("status", "unknown"),
                        observation_ids=row.get("observation_ids", [str(row["id"])]),
                        granularity="observation" if granularity == "observations" else "confirmed_event" if row["fact_status"] == "confirmed" else "unresolved_observation")
@@ -624,21 +632,6 @@ def canvas_investigation_paths(body: canvas_investigation.PathInvestigationIn):
         return canvas_investigation.paths(body)
 
 
-def _graph_mirror_duplicate_ids(case_id: int, canvas_id: int):
-    """Pair each tracked row with at most one oldest compatible ledger mirror."""
-    if evidence_resolution.summary(case_id) is not None:
-        return []
-    rows = db.q_raw("""
-        select f.id, f.payer_account, f.payee_account, f.amount,
-               coalesce(f.currency, '') as currency, coalesce(f.self_account, '') as self_account,
-               date_trunc('second', coalesce(f.trade_time_utc,f.trade_time)) as mirror_time,f.trade_time_utc,f.resolution_policy
-        from effective_flows f join tracked_flows tf on tf.flow_id = f.id
-        where tf.case_id = ? and tf.canvas_id = ? and f.case_id = ?
-        order by f.trade_time, f.id
-    """, [case_id, canvas_id, case_id])
-    return [flow_id for ids in canvas_investigation.mirror_groups(rows).values() for flow_id in ids]
-
-
 def _funds_directional(incoming, outgoing):
     from .funds_projection import directional_fields
     return directional_fields(incoming, outgoing)
@@ -774,8 +767,11 @@ def _graph(case_id: int, canvas_id: int, view=None):
     product = getattr(app.state, "desktop_model_trial", None) is not None
     if product or (book_scope.active is None and result["funds"]["observation_count"] > 1):
         observations = {int(flow_id) for edge in edges for flow_id in edge["ids"]}
+        # A two-ledger fold already counts the pair once; its "two observations
+        # at their original sum" notice would contradict the graph (ticket P0-1).
         journals = ({} if product and len(edges) == 1 and len(observations) == 2
-                    and not result["funds"]["confirmed_event_count"] else None)
+                    and not result["funds"]["confirmed_event_count"]
+                    and not result["funds"].get("folded_observation_count") else None)
         if ledger := funds_projection.canvas_ledger_summary(
                 case_id, observations, sources[(3, None, None)], result["funds"]["observation_count"],
                 source_cache=journals, cross_source_only=not product):
@@ -1908,7 +1904,7 @@ def export_graph_html(body: GraphHtmlIn):
             if view.resolution_revision:
                 scope_text += f"；解析修订：{view.resolution_revision}"
         if view.statistics_policy == "selected-transactions-v1":
-            scope_text += "；统计口径：已确认同笔计一次，其他有效流水分别保留，按原币种合计；交易额不等于来源本金"
+            scope_text += "；统计口径：已确认同笔计一次，两侧账本同一笔也计一次，其他有效流水分别保留，按原币种合计；交易额不等于来源本金"
             if view.transaction_count is not None:
                 scope_text += f"；追踪选择 {view.transaction_count} 笔"
             if view.source_funds is not None:
@@ -2244,7 +2240,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 ("未确定记录", "资金效果未确定的记录未计入流水统计；非资金事件单独保留，不计入金额与交易笔数。"),
                 ("统计策略", "evidence-bounded-funds-v1"),
             ] + ([("解析修订", current_resolution["revision"]),
-                   ("账务记录口径", "相同有据原件副本共享记录；双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).to_excel(w, index=False, sheet_name="统计口径")
+                   ("账务记录口径", "相同有据原件副本共享记录；两侧账本120秒内同端同额的同一笔计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).to_excel(w, index=False, sheet_name="统计口径")
         # openpyxl otherwise interprets user strings beginning '=' as formulas
         # (and strings such as '#N/A' as errors). Preserve their literal value.
         for sheet in w.sheets.values():

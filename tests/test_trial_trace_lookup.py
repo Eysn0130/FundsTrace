@@ -409,9 +409,12 @@ def test_native32_registration_lookup_and_selected_rows_keep_original_roles_and_
     assert "source_observation_notice" not in graph(client, case)
     track(client, case, [{"id": ids[1]}])
     canvas = graph(client, case)
-    assert canvas["source_observation_notice"] == {"observation_count": 2}
-    assert canvas["transaction_count"] == 2 and canvas["funds"]["confirmed_event_count"] == 0
-    assert canvas["edges"][0]["total"] == "10.00"
+    # Both own-ledger postings of one transfer fold (ticket P0-1): counted once,
+    # so the "two observations at their original sum" notice no longer applies.
+    assert "source_observation_notice" not in canvas
+    assert canvas["transaction_count"] == 1 and canvas["funds"]["confirmed_event_count"] == 0
+    assert canvas["funds"]["folded_observation_count"] == 1
+    assert canvas["edges"][0]["total"] == "5.00"
     assert client.delete(f"{root}/sources/{reg}/operation",
                          params={"expected_batch_id": registry["batch_id"]}).status_code == 200
     after = client.post(path + "/compare", json=selection).raise_for_status().json()
@@ -419,7 +422,8 @@ def test_native32_registration_lookup_and_selected_rows_keep_original_roles_and_
     withdrawn = search("name", owner_b)
     assert withdrawn["status"] == prior["status"] and withdrawn["choices"] == []
     assert "source_observations" not in withdrawn
-    assert graph(client, case)["source_observation_notice"] == {"observation_count": 2}
+    after_graph = graph(client, case)
+    assert "source_observation_notice" not in after_graph and after_graph["transaction_count"] == 1
 
     # A repeated heading must not let a row from another physical table
     # acquire the scope of the first table.

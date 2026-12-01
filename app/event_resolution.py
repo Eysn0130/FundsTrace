@@ -215,6 +215,19 @@ def _observations(case_id, source_ids=None):
 
 
 def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None):
+    """Maintain events, then two-ledger mirror folds, in the caller's transaction.
+
+    Mirror pairs depend on the final event membership (confirmed and conflict
+    members never fold), so they are recomputed after every return path.
+    """
+    from . import mirror_pairs
+    result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full,
+                             pair_decision=pair_decision)
+    mirror_pairs.rebuild(case_id)
+    return result
+
+
+def _rebuild_events(case_id, *, changed_sources=None, force_full=False, pair_decision=None):
     """Maintain events inside the caller's transaction, with explicit delta scope.
 
     changed_sources must include every journal whose rows, links or activation
@@ -514,7 +527,7 @@ def ensure_bank_projection():
     if stale:
         with db.transaction():
             for row in stale:
-                _full_rebuild(row["case_id"])
+                rebuild(row["case_id"], force_full=True)
                 analysis_snapshot.invalidate(row["case_id"])
         db.con().execute("checkpoint")
 

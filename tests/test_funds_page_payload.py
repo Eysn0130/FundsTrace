@@ -113,7 +113,9 @@ def mixed_case(database, make_case):
 
 
 def wide_reference(database, source, params, size, offset, *, observations=False, unique_source=True):
-    relation = "selected_observations" if observations else "selected_facts"
+    # Event-granularity pages list each unconfirmed observation (P0-1 keeps
+    # both records of a two-ledger mirror pair as rows), so read listed_facts.
+    relation = "selected_observations" if observations else "listed_facts"
     order = transaction_time.sql_order() if unique_source else "trade_time desc nulls last,id desc"
     rows = database.q_raw(funds.cte(source, include_ids=not observations) +
                          f"select * from {relation} order by {order} limit ? offset ?", [*params, size, offset])

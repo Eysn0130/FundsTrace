@@ -13,7 +13,7 @@ from fastapi import HTTPException
 
 from .. import analysis_snapshot, bank_posting_pairs, db, event_resolution, feedback_import, funds_projection
 from .. import import_originals, ledger_navigation, principal_evidence, source_ledger, source_transaction_status
-from .. import table_import, transaction_time
+from .. import table_import, time_precision, transaction_time
 from ..table_mapping import ACCOUNT_CARD_FIELDS, identity_field
 from . import import_layout_trial, import_report, imports, trace_group_evidence
 from .cases import ServiceError
@@ -217,25 +217,7 @@ def _review_book_direction(row, identity, locator, marker, excerpts):
 
 
 def _review_time_precision(row, locator):
-    stamp = transaction_time.parsed(row.get("trade_time"))
-    if stamp is None:
-        return None, None
-    midnight = stamp.time() == time.min
-    source_day = stamp.date().isoformat()
-    unproved_clock = ("date_or_midnight", source_day) if midnight else (None, None)
-    if locator.get("time_evidence_limited"):
-        return unproved_clock
-    evidence = json.loads(locator.get("time_evidence") or "{}")
-    inputs = [entry["raw"] for entry in evidence.get("values", ()) if entry["role"] in {"transaction", "unspecified"}]
-    if not inputs:
-        return unproved_clock
-    if all(table_import._date_only(raw) for raw in inputs):
-        return ("date", source_day) if midnight else (None, None)
-    # Workbook cells with a date format can also be recorded as midnight text.
-    if (locator.get("sheet") and midnight
-            and all(table_import._date_only(raw) or raw == transaction_time.text(stamp) for raw in inputs)):
-        return unproved_clock
-    return "time", None
+    return time_precision.of(row.get("trade_time"), locator)
 
 
 def _recorded_card_posting(row, locator):
@@ -440,6 +422,16 @@ def _outline(row, locator):
 
 def _decorate_rows(case_id, rows, roles):
     locators = {entry["flow_id"]: entry for entry in _locators(case_id, rows, include_ledger=True)}
+    # Two-ledger mirror pairs whose both records are in this view: the later
+    # one renders light and both select together (ticket P0-1).
+    if rows:
+        present = {int(key) for key in rows}
+        for pair in db.q_raw("select flow_id,kept_id,peer_id from mirror_pairs where case_id=? "
+                             "and flow_id in (select unnest(?::bigint[]))", [case_id, sorted(present)]):
+            row = rows.get(pair["flow_id"], rows.get(str(pair["flow_id"])))
+            if row is not None and pair["peer_id"] in present:
+                row["mirror_role"] = "kept" if pair["kept_id"] == pair["flow_id"] else "folded"
+                row["mirror_peer_id"] = str(pair["peer_id"])
     _recorded_counter_columns(case_id, locators)
     for row in rows.values():
         row["review_roles"] = roles.get(row["id"], [])
@@ -1283,12 +1275,17 @@ def _edge_members(case_id, canvas_id, left, right, ids):
 
 def _edge_pair_badges(case_id, rows):
     members = {row["flow_id"]: row for row in event_resolution.members(case_id, rows)}
+    # Two-ledger mirror folds count once already; they carry no pending badge.
+    folded = {item["flow_id"] for item in db.q_raw(
+        "select flow_id from mirror_pairs where case_id=? and flow_id in (select unnest(?::bigint[]))",
+        [case_id, [int(key) for key in rows]])} if rows else set()
     observed = {}
     for row in rows.values():
         member = members.get(str(row["id"]), {})
         if member.get("status") == "conflict":
             row["pair_badge"] = "conflict"
-        if row.get("source_ledger") or member.get("status") == "confirmed" or not transaction_time.clock(row):
+        if (row.get("source_ledger") or member.get("status") == "confirmed" or not transaction_time.clock(row)
+                or int(row["id"]) in folded):
             continue
         key = tuple(row.get(field) for field in ("payer_account", "payee_account", "currency", "amount"))
         observed.setdefault((*key, transaction_time.basis(row), transaction_time.clock(row)), []).append(row)

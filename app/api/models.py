@@ -69,6 +69,8 @@ class FundsProjection(ContractModel):
     observation_count: int
     confirmed_event_count: int
     unresolved_observation_count: int
+    # Later records of two-ledger mirror pairs: listed, not counted again.
+    folded_observation_count: int = 0
     count: FundsCount
     totals: list[FundsAmount]
 
@@ -221,6 +223,9 @@ class Flow(PreviewFlow):
     granularity: Literal["confirmed_event", "unresolved_observation", "observation"] = "observation"
     event_id: str | None = None
     event_state: str = "unknown"
+    # Both records of a two-ledger mirror pair present: kept or folded (light row).
+    mirror_role: Literal["kept", "folded"] | None = None
+    mirror_peer_id: Identifier | None = None
     analysis_revision: str | None = None
     payer_display_account: str = ""
     payee_display_account: str = ""

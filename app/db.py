@@ -383,6 +383,16 @@ create table if not exists event_members (
     primary key (case_id,flow_id)
 );
 alter table event_members add column if not exists pending_group varchar;
+-- Derived two-ledger mirror folds (app/mirror_pairs.py). Rebuilt with events;
+-- case packages exclude both tables and rebuild them after restoration.
+create table if not exists mirror_pairs (
+    case_id integer not null, flow_id bigint not null, kept_id bigint not null,
+    peer_id bigint not null, rule varchar not null,
+    primary key (case_id,flow_id)
+);
+create table if not exists mirror_state (
+    case_id integer primary key, policy varchar not null
+);
 -- Disposable event-maintenance cache. Source journals remain authoritative;
 -- case packages exclude these tables and rebuild them after restoration.
 create table if not exists event_projection_cache_state (
@@ -740,6 +750,8 @@ def con():
                 from . import evidence_resolution, event_resolution
                 evidence_resolution.ensure_card_projection()
                 event_resolution.ensure_bank_projection()
+                from . import mirror_pairs
+                mirror_pairs.ensure()
             except BaseException:
                 _con = None
                 candidate.close()

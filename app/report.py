@@ -172,9 +172,9 @@ def build_report(case_id, results, case_info):
     本报告内嵌可回读的事件、观察粒度和资金范围快照。</p>""")
     add('<p class="note">已匹配的冲正／撤销双方退出有效统计，普通退款仍保留；资金效果未确定记录不计入金额。本报告不代表结算净额或完整清算结果。</p>')
     if stats.get("funds"):
-        add('<p class="note">有据关联的双方流水按同一事件统计；未决观察保留为线索，原账簿记录与余额不变。</p>')
+        add('<p class="note">有据关联的双方流水按同一事件统计；两侧账本120秒内同端同额的同一笔计一次；其余未决观察保留为线索，原账簿记录与余额不变。</p>')
     elif stats.get("statistics_policy") == "typed-account-evidence-v1":
-        add(f'<p class="note">统计口径：已接纳账务记录；相同有据原件副本共享记录，双方反馈尚未证明同一经济事件时各自保留。解析修订：{stats.get("resolution_revision", "")}</p>')
+        add(f'<p class="note">统计口径：已接纳账务记录；相同有据原件副本共享记录，两侧账本120秒内同端同额的同一笔计一次；其余双方反馈尚未证明同一经济事件时各自保留。解析修订：{stats.get("resolution_revision", "")}</p>')
     if coverage is not None:
         add(f"""<p class="note">已导入反馈来源中，资金效果未确定记录 {coverage['unresolved_records']:,} 条，
         未计入流水统计；已匹配冲正／撤销事件 {coverage.get('cancelled_records', 0):,} 条，

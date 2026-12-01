@@ -73,7 +73,14 @@ def canvas_ledger_summary(case_id, observation_ids, transactions, observation_co
         return None
     governed = {int(row["flow_id"]) for row in event_resolution.members(
         case_id, [key for pair in pairs for key in pair["flow_ids"]])}
-    pairs = [pair for pair in pairs if not governed.intersection(pair["flow_ids"])]
+    # A record already folded with its two-ledger mirror inside this selection
+    # is counted once by the projection; deducting its source pair again would
+    # remove a second transaction.
+    mirrored = {int(row["flow_id"]) for row in db.q_raw(
+        "select flow_id from mirror_pairs where case_id=? and flow_id in (select unnest(?::bigint[])) "
+        "and peer_id in (select unnest(?::bigint[]))", [case_id, sorted(selected), sorted(selected)])}
+    pairs = [pair for pair in pairs if not governed.intersection(pair["flow_ids"])
+             and not mirrored.intersection(map(int, pair["flow_ids"]))]
     if not pairs:
         return None
 
@@ -133,6 +140,12 @@ def cte(source_sql, *, include_ids=False):
                 then e.event_id else null end fact_event_id,
             case when m.status='confirmed' and e.event_id is not null
                 and e.amount>0 and e.currency in {_CURRENCIES_SQL}
+                then null else mp.kept_id end fact_kept_id,
+            case when m.status='confirmed' and e.event_id is not null
+                and e.amount>0 and e.currency in {_CURRENCIES_SQL}
+                then null else mp.peer_id end fact_mirror_peer_id,
+            case when m.status='confirmed' and e.event_id is not null
+                and e.amount>0 and e.currency in {_CURRENCIES_SQL}
                 then e.amount else s.amount end fact_amount,
             case when m.status='confirmed' and e.event_id is not null
                 and e.amount>0 and e.currency in {_CURRENCIES_SQL}
@@ -142,20 +155,38 @@ def cte(source_sql, *, include_ids=False):
         left join _funds_pending_references p on p.case_id=s.case_id and p.flow_id=s.id
         left join _funds_pending_groups g on g.case_id=s.case_id and g.reference_key=p.reference_key
         left join resolved_events e on e.case_id=m.case_id and e.event_id=m.event_id
+        left join mirror_pairs mp on mp.case_id=s.case_id and mp.flow_id=s.id
     ), _funds_ranked as (
         select *,
             row_number() over (partition by case_id,fact_event_id,
-                case when fact_event_id is null then id end order by id) _funds_rank,
+                case when fact_event_id is null then coalesce(fact_kept_id,id) end
+                order by id<>coalesce(fact_kept_id,id),id) _funds_rank,
             count(*) over (partition by case_id,fact_event_id,
-                case when fact_event_id is null then id end) observation_count{selected_ids}
+                case when fact_event_id is null then coalesce(fact_kept_id,id) end) observation_count{selected_ids}
         from selected_observations
     ), selected_facts as (
-        select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank),
+        select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank,fact_kept_id,fact_mirror_peer_id),
             amount observation_amount,currency observation_currency,balance observation_balance,
             fact_amount amount,fact_currency currency,
-            case when fact_status='confirmed' and not fact_single_posting then null else balance end balance
+            case when fact_status='confirmed' and not fact_single_posting then null else balance end balance,
+            case when observation_count=2 then fact_kept_id end fact_kept_id
         from _funds_ranked where _funds_rank=1
-    ), ordinary_facts as (select * from selected_facts) """
+    ), ordinary_facts as (select * from selected_facts),
+    listed_facts as (
+        -- Row listings: a confirmed event shows its representative; every other
+        -- observation keeps its own row. A mirror pair present in full marks
+        -- its later (folded) row, which the UI renders light and links.
+        select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank,fact_kept_id,fact_mirror_peer_id)
+                replace (case when fact_status='confirmed' then observation_count else 1 end as observation_count),
+            amount observation_amount,currency observation_currency,balance observation_balance,
+            fact_amount amount,fact_currency currency,
+            case when fact_status='confirmed' and not fact_single_posting then null else balance end balance,
+            cast(null as bigint) fact_kept_id,
+            case when fact_kept_id is not null and observation_count=2
+                then case when id=fact_kept_id then 'kept' else 'folded' end end mirror_role,
+            case when fact_kept_id is not null and observation_count=2 then fact_mirror_peer_id end mirror_peer_id
+        from _funds_ranked where _funds_rank=1 or fact_status<>'confirmed'
+    ) """
 
 
 def _result(aggregates):
@@ -165,6 +196,7 @@ def _result(aggregates):
     observations = int(meta["observations"] or 0)
     confirmed = int(meta["confirmed"] or 0)
     unresolved = int(meta["unresolved"] or 0)
+    folded = int(meta.get("folded") or 0)
     unknown_currency = bool(meta["unknown_currency"])
     unknown_amount = bool(meta["unknown_amount"])
     totals = []
@@ -181,7 +213,9 @@ def _result(aggregates):
             "status": "unknown" if unknown_currency or unknown_amount else "bounded" if unresolved else "exact",
             "observation_count": observations, "confirmed_event_count": confirmed,
             "unresolved_observation_count": unresolved,
-            "count": {"lower": confirmed, "upper": confirmed + unresolved}, "totals": totals}
+            # Present only when a two-ledger mirror fold is in the selection.
+            **({"folded_observation_count": folded} if folded else {}),
+            "count": {"lower": confirmed, "upper": confirmed + unresolved - folded}, "totals": totals}
 
 
 def summary_query(source_sql, group_by=(), *, rollup_groups=None):
@@ -214,6 +248,7 @@ def _summary_parts(group_by=(), *, rollup_groups=None):
         sum(observation_count) observations,
         count(*) filter(where fact_status='confirmed') confirmed,
         sum(case when fact_status='unresolved' then observation_count else 0 end) unresolved,
+        sum(case when fact_status='unresolved' then observation_count-1 else 0 end) folded,
         count(*) filter(where funds_currency is null) unknown_currency,
         count(*) filter(where amount is null or amount<0) unknown_amount,
         sum(case when fact_status='confirmed' then amount else 0 end) lower_amount,
@@ -238,7 +273,7 @@ def page_with_summary(source_sql, params, page_size, offset, *, observations=Fal
         # Bind exact page keys as scalars before fetching payloads. A runtime
         # join can project a whole ID range, including on an empty page.
         narrow = f"select case_id,id,trade_time,trade_time_utc,amount,currency,balance from ({source_sql}) _funds_input"
-        relation = "selected_observations" if observations else "selected_facts"
+        relation = "selected_observations" if observations else "listed_facts"
         page_ids = "" if observations else """,
             _funds_page_ids as materialized (
                 select s.case_id,s.fact_event_id,list(cast(s.id as varchar) order by s.id) observation_ids
@@ -273,15 +308,15 @@ def page_with_summary(source_sql, params, page_size, offset, *, observations=Fal
                 raise ValueError("funds page payload does not match selected keys")
             fields = ("fact_pending_reference", "fact_time_pending", "fact_pair_pending", "fact_single_posting",
                       "fact_status", "fact_event_id")
-            fields += (("fact_amount", "fact_currency") if observations else
+            fields += (("fact_kept_id", "fact_mirror_peer_id", "fact_amount", "fact_currency") if observations else
                        ("observation_count", "observation_ids", "observation_amount", "observation_currency",
-                        "observation_balance", "amount", "currency", "balance"))
+                        "observation_balance", "amount", "currency", "balance", "fact_kept_id", "mirror_role", "mirror_peer_id"))
             excluded = () if observations else ("amount", "currency", "balance")
             rows = [{**{key: value for key, value in indexed[row["case_id"], row["id"]].items()
                          if key not in excluded},
                      **{field: row[field] for field in fields}} for row in page]
             return rows, summary
-    relation = "selected_observations" if observations else "selected_facts"
+    relation = "selected_observations" if observations else "listed_facts"
     query = cte(source_sql, include_ids=not observations) + grouped + f""",
         _funds_summary as ({aggregate}),
         _funds_page as (select * from {relation}
@@ -290,7 +325,11 @@ def page_with_summary(source_sql, params, page_size, offset, *, observations=Fal
                (select list(s) from _funds_summary s) summary"""
     with db._lock:
         result = db.q_raw(query, [*params, page_size, offset])[0]
-        return result["page"] or [], decode_summary(result["summary"])
+        page = result["page"] or []
+        for row in page:
+            if row.get("fact_status") != "confirmed" and "observation_ids" in row:
+                row["observation_ids"] = [str(row["id"])]
+        return page, decode_summary(result["summary"])
 
 
 def decode_summary(aggregates):
@@ -360,7 +399,7 @@ def profile_summaries(source_sql, params, account, *, observations=False, select
 
 def _row_summary(rows):
     groups = {}
-    meta = {"is_total": 1, "observations": 0, "confirmed": 0, "unresolved": 0,
+    meta = {"is_total": 1, "observations": 0, "confirmed": 0, "unresolved": 0, "folded": 0,
             "unknown_currency": 0, "unknown_amount": 0}
     with localcontext() as context:
         context.prec = 50
@@ -374,6 +413,7 @@ def _row_summary(rows):
             meta["observations"] += row["observation_count"]
             meta["confirmed"] += confirmed
             meta["unresolved"] += 0 if confirmed else row["observation_count"]
+            meta["folded"] += 0 if confirmed else row["observation_count"] - 1
             meta["unknown_currency"] += currency is None
             meta["unknown_amount"] += not known_amount
             group["unknown_amount"] += not known_amount
@@ -388,7 +428,8 @@ def summarize_rows(rows):
     for row in rows:
         status, event_id, count = row.get("fact_status"), row.get("fact_event_id"), row.get("observation_count")
         if (status not in {"confirmed", "unresolved"} or type(count) is not int or count < 1
-                or status == "unresolved" and (count != 1 or event_id is not None)
+                or status == "unresolved" and (event_id is not None or count != 1 and not (
+                    count == 2 and row.get("fact_kept_id") is not None))
                 or status == "confirmed" and not event_id):
             raise ValueError("invalid canonical funds fact")
         if row.get("case_id") is not None:
@@ -453,7 +494,7 @@ def from_rows(case_id, rows):
         ids = sorted(selected)
         for start in range(0, len(ids), CHUNK):
             query = cte("select * from flows where case_id=? and id in (select unnest(?::bigint[]))")
-            observed = db.q_raw(query + "select id,amount,currency,balance,fact_status,fact_event_id,fact_amount,fact_currency,fact_time_pending,fact_pending_reference,fact_pair_pending,fact_single_posting "
+            observed = db.q_raw(query + "select id,amount,currency,balance,fact_status,fact_event_id,fact_kept_id,fact_amount,fact_currency,fact_time_pending,fact_pending_reference,fact_pair_pending,fact_single_posting "
                                 "from selected_observations order by id", [case_id, ids[start:start + CHUNK]])
             for fact in observed:
                 original = selected[fact["id"]]
@@ -461,9 +502,15 @@ def from_rows(case_id, rows):
                         or original.get("currency") != fact["currency"]
                         or "balance" in original and not _same_amount(original["balance"], fact["balance"])):
                     raise ValueError("loaded funds rows do not match the current selection snapshot")
-                key = ("event", fact["fact_event_id"]) if fact["fact_status"] == "confirmed" else ("observation", fact["id"])
+                kept = fact.get("fact_kept_id")
+                key = (("event", fact["fact_event_id"]) if fact["fact_status"] == "confirmed"
+                       else ("mirror", kept) if kept is not None else ("observation", fact["id"]))
                 if key in grouped:
                     grouped[key]["observation_count"] += 1
+                    if key[0] == "mirror" and fact["id"] == kept:
+                        # The kept (earlier) record represents the fold.
+                        grouped[key] = {**fact, "amount": fact["fact_amount"], "currency": fact["fact_currency"],
+                                        "observation_count": grouped[key]["observation_count"]}
                     continue
                 grouped[key] = {**fact, "amount": fact["fact_amount"], "currency": fact["fact_currency"],
                                 "observation_count": 1}
@@ -473,6 +520,7 @@ def from_rows(case_id, rows):
         for fact in facts:
             original = selected[fact["id"]]
             canonical.append({**original, "fact_status": fact["fact_status"], "fact_event_id": fact["fact_event_id"],
+                "fact_kept_id": fact.get("fact_kept_id") if fact["observation_count"] == 2 and fact["fact_status"] != "confirmed" else None,
                 "observation_count": fact["observation_count"], "observation_amount": original["amount"],
                 "observation_currency": original["currency"], "observation_balance": original.get("balance"),
                 "amount": _as_input_money(fact["amount"], original["amount"]), "currency": fact["currency"],

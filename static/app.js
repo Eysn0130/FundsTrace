@@ -368,9 +368,9 @@ function updateHeader() {
   const hasCoverageGaps = coverage?.scope === 'source_reported_flows' && [coverage?.unresolved_records, coverage?.cancelled_records, coverage?.excluded_flows, coverage?.non_monetary_records].some(value => value > 0);
   if (coverageNote) {
     coverageNote.hidden = true;
-    $('#statLine').title = s.flows == null && s.funds?.observation_count != null ? '来源观察条数记录来源过账；同笔关系未确定，不能作为确定交易笔数或累计金额。原始时间与各自余额见来源核对。' : coverage?.scope === 'source_reported_flows' ? '原始金额展示合计；已确认同笔只计一次，其余来源逐条保留。经济事件结论见资金统计；原始来源行见案件与导入。' : '';
+    $('#statLine').title = s.flows == null && s.funds?.observation_count != null ? '来源观察条数记录来源过账；同笔关系未确定，不能作为确定交易笔数或累计金额。原始时间与各自余额见来源核对。' : coverage?.scope === 'source_reported_flows' ? '原始金额展示合计；已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留。经济事件结论见资金统计；原始来源行见案件与导入。' : '';
     const transactionScope = s.flows == null ? `当前有效交易笔数未确定${s.funds?.observation_count != null ? `；来源观察 ${fmtCount(s.funds.observation_count)} 条` : ''}。` : `当前流水 ${fundsCount(s.funds, s.flows)}（已确认同笔只计一次）。`;
-    const amountScope = s.flows == null ? '同笔关系未确定，金额是否确定及其范围以当前资金统计为准，不代表结算净额。' : '展示合计保留原始金额；已确认同笔只计一次，其余来源逐条保留。经济事件结论见资金统计，不代表结算净额。';
+    const amountScope = s.flows == null ? '同笔关系未确定，金额是否确定及其范围以当前资金统计为准，不代表结算净额。' : '展示合计保留原始金额；已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留。经济事件结论见资金统计，不代表结算净额。';
     coverageNote.textContent = !hasCoverageGaps ? '' : `${transactionScope}来源审计保留 ${fmtCount(coverage?.unresolved_records ?? 0)} 条资金含义未确定的条目、${fmtCount(coverage?.cancelled_records ?? 0)} 条已配对冲正/撤销记录及 ${fmtCount(coverage?.non_monetary_records ?? 0)} 条无资金变动记录；审计包含历史处理，撤回后仍保留，不表示当前仍有对应流水或历史问题已解决。${amountScope}${(coverage?.excluded_flows ?? 0) > 0 ? `本案有 ${fmtCount(coverage.excluded_flows)} 条留存来源流水未计入有效统计。` : ''}`;
     if (s.resolution?.conflicts) coverageNote.textContent += ` 账户资料有 ${fmtCount(s.resolution.conflicts)} 处冲突，原始记录已保留，可在账户详情中核对。`;
     if (s.event_summary?.conflict_entries) coverageNote.textContent += ` ${fmtCount(s.event_summary.conflict_entries)} 条来源的同笔关联资料存在矛盾，同笔结论未确定；原行、账号、方向与金额仍保留，经济事件结论见资金统计。请在“案件与导入”的导入记录中核对原行与原值。`;
@@ -469,7 +469,7 @@ function sourceLedgerHtml(row) {
 function renderFlows(rows) {
   const tracked = new Set([...state.tracked].map(String));
   $('#flowTbody').innerHTML = rows.length ? rows.map(r => `
-    <tr data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}" class="clickable" tabindex="0" aria-label="流水 ${esc(fmtTime(r.trade_time))}，双击或 Enter 查看详情">
+    <tr data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}" class="clickable${r.mirror_role === 'folded' ? ' mirror-folded' : ''}" tabindex="0" aria-label="流水 ${esc(fmtTime(r.trade_time))}${mirrorRowNote(r)}，双击或 Enter 查看详情">
       <td><label class="flow-anchor"><input type="checkbox" class="flow-ck" data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}"></label></td>
       <td title="${esc(fmtTime(r.trade_time))}">${flowTimeCell(r.trade_time)}</td>
       <td title="${esc([r.payer_name,r.payer_display_account || r.payer_account].filter(Boolean).join('\n'))}">${partyCell(r.payer_name, r.payer_display_account || r.payer_account)}</td>
@@ -489,9 +489,14 @@ function renderFlows(rows) {
 }
 
 function flowObservationIds(row) {
-  if (Array.isArray(row.observation_ids)) return [...new Set(row.observation_ids.map(String))];
+  if (Array.isArray(row.observation_ids)) return [...new Set([...row.observation_ids, ...(row.mirror_peer_id ? [row.mirror_peer_id] : [])].map(String))];
   if (row.dataset?.observationIds !== undefined) return [...new Set(row.dataset.observationIds.split(',').filter(Boolean))];
   return [row.dataset?.id ?? row.id];
+}
+
+// Two-ledger mirror rows (both present) select, track and untrack together.
+function mirrorRowNote(row) {
+  return row.mirror_role === 'folded' ? '，对侧账本记录，与另一行为同一笔' : row.mirror_role === 'kept' ? '，与对侧账本记录为同一笔' : '';
 }
 
 /* ---------------- 追踪上图 ---------------- */
@@ -4111,7 +4116,7 @@ function renderNodeStats(workspace = nodeWorkspace) {
     <div><span>转出 ${esc(fundsCount(values.out_funds, values.out_cnt))}</span><strong>${fundsTotalHtml(values.out_funds, values.out_totals, values.out_amt)}</strong></div>
     <dl><div><dt>首笔时间</dt><dd>${esc(fmtTime(workspace.profile.tmin) || '—')}</dd></div><div><dt>末笔时间</dt><dd>${esc(fmtTime(workspace.profile.tmax) || '—')}</dd></div></dl>`;
   $('#ndStatsScope').hidden = !graph;
-  $('#ndStatsScope').textContent = graph ? '当前图谱范围 · 原始金额展示合计（已确认同笔只计一次，其余来源逐条保留）；首末时间为本案件' : '本案件全部流水';
+  $('#ndStatsScope').textContent = graph ? '当前图谱范围 · 原始金额展示合计（已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留）；首末时间为本案件' : '本案件全部流水';
 }
 function renderNodeWorkspace(workspace) {
   if (!nodeWorkspaceIsCurrent(workspace)) return;
@@ -4588,7 +4593,8 @@ function renderEdgeRows(workspace) {
   }
   $('#edgeTbody').innerHTML = workspace.rows.length ? workspace.rows.map(flow => {
     const time = fmtTime(flow.trade_time).replace('T', ' ').split(' ');
-    return `<tr data-flow-id="${esc(flow.id)}"><td class="edge-time"><time>${esc(time[0] || '—')}<span>${esc(time[1] || '')}</span></time></td>
+    const note = mirrorRowNote(flow);
+    return `<tr data-flow-id="${esc(flow.id)}"${flow.mirror_role === 'folded' ? ' class="mirror-folded"' : ''}><td class="edge-time"><time>${esc(time[0] || '—')}<span>${esc(time[1] || '')}</span></time>${note ? `<span class="sr-only">${esc(note.slice(1))}</span>` : ''}</td>
       <td class="amt">${moneyHtml(flow.amount, flow.currency)}</td><td class="edge-summary">${esc(flow.summary || '—')}</td>
       <td class="edge-row-actions"><button type="button" class="btn edge-context" data-id="${esc(flow.id)}" aria-label="查看流水 ${esc(flow.id)} 的前后流水">前后流水</button><button type="button" class="btn edge-more" data-id="${esc(flow.id)}" aria-haspopup="menu" aria-controls="edgeMenu" aria-expanded="false" aria-label="流水 ${esc(flow.id)} 操作"><img class="ui-icon" src="/static/ui-icons/dots.svg" alt=""></button></td></tr>`;
   }).join('') : '<tr><td colspan="4" class="edge-empty">该流向暂无已追踪流水</td></tr>';
@@ -4913,7 +4919,8 @@ async function loadContext() {
   const pairAvailable = provedPair && (!anchorOnCanvas || !tracked.has(peer));
   request.picksByMode = debit && pairAvailable && peer !== debit
     ? new Map([['all', [anchor, peer]], ['source', []], ['target', [debit]]]) : null;
-  const defaultPicks = anchorOnCanvas ? [debit] : provedPair ? [anchor, peer] : undefined;
+  const mirror = value.rows.find(row => String(row.id) === anchor)?.mirror_peer_id;
+  const defaultPicks = anchorOnCanvas ? [debit] : provedPair ? [anchor, peer] : mirror ? [anchor, mirror] : undefined;
   renderContext(request.picksByMode ? request.picksByMode.get(request.mode) : defaultPicks);
 }
 
@@ -5866,7 +5873,7 @@ function renderCtxRows(rows, picked) {
   $('#ctxTbody').innerHTML = rows.length ? rows.map(row => {
     const id = String(row.id), fields = row.review_fields || {}, relation = row.context_relation;
     const anchor = relation === 'anchor' || relation === 'same_transaction';
-    const pairBadge = id === verifiedPeer ? '账面对侧已核'
+    const pairBadge = row.mirror_role ? '' : id === verifiedPeer ? '账面对侧已核'
       : row.pair_badge === 'conflict' ? '同笔冲突' : row.pair_badge === 'pending' || pending.has(id) ? '同笔待核' : '';
     const marker = anchor ? '本笔' :
       ({ same_time: '同时间', before: '之前', after: '之后', unordered: '先后不明' })[relation] || '';
@@ -5882,9 +5889,10 @@ function renderCtxRows(rows, picked) {
     const counterRole = fields.counter_kind === 'account_or_card' && fields.counter_account ?
       `<span class="context-ownership">${esc(fields.counter_column || '对手账卡号')}</span>` : '';
     const checkbox = tracked.has(id) ? '<span class="ctx-on">已上图</span>' :
-      `<input type="checkbox" class="ctx-ck" data-id="${esc(id)}" ${picked.has(id) ? 'checked' : ''}
-        aria-label="选择流水 ${esc(row.trade_time || '')} ${esc(fields.name || id)}">`;
-    return `<tr class="${anchor ? 'anchor' : ''}" data-flow-id="${esc(id)}">
+      `<input type="checkbox" class="ctx-ck" data-id="${esc(id)}"${row.mirror_peer_id ? ` data-mirror-peer="${esc(row.mirror_peer_id)}"` : ''} ${picked.has(id) ? 'checked' : ''}
+        aria-label="选择流水 ${esc(row.trade_time || '')} ${esc(fields.name || id)}${row.mirror_role ? '，与对侧账本记录为同一笔' : ''}">`;
+    const rowClass = (anchor ? 'anchor' : '') + (row.mirror_role === 'folded' ? ' mirror-folded' : '');
+    return `<tr class="${rowClass.trim()}" data-flow-id="${esc(id)}">
       <td>${checkbox}</td><td class="mono">${accountPair(fields.card, fields.account)}</td><td class="mono context-account-column">${text(fields.account)}</td><td>${text(fields.name)}</td>
       <td class="context-time"><time>${datetime}</time>${uncertainTime}${marker ? `<span class="context-ownership${marker === '先后不明' || anchor ? '' : ' sr-only'}">${marker}</span>` : ''}</td>
       <td>${text(direction)}${directionBasis}</td><td class="amt">${row.amount == null ? '—' : moneyHtml(row.amount, row.currency)}</td>
@@ -6096,7 +6104,12 @@ function bindContextUI() {
     $('#ctxX').value = value; state.ctx.x = value; return loadContext();
   };
   $('#ctxTbody').addEventListener('change', event => {
-    if (event.target.matches('.ctx-ck')) syncContextSelection();
+    if (!event.target.matches('.ctx-ck')) return;
+    // A two-ledger mirror pair is one transfer: its two rows select together.
+    const peer = event.target.dataset.mirrorPeer;
+    const twin = peer && $$('#ctxTbody .ctx-ck').find(box => box.dataset.id === peer);
+    if (twin) twin.checked = event.target.checked;
+    syncContextSelection();
   });
   $('#ctxTbody').addEventListener('click', event => {
     const button = event.target.closest('.ctx-record');

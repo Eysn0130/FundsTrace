@@ -885,9 +885,13 @@ def test_canvas_edge_opens_unanchored_and_uses_only_selected_direction_members(c
     assert funds["annotations"]["forward"]["times"][0].startswith("2026-01-02")
     assert all(row.get("context_relation") != "anchor" and not row["review_roles"] for row in result["rows"])
     assert not any(row["trade_no"] == "SYN-OUTSIDE" for row in result["rows"])
-    mirrors = [row for row in result["rows"] if row.get("pair_badge") == "pending"]
+    # The two own-ledger records of one transfer now fold (ticket P0-1): no
+    # pending badge, one kept and one light (folded) row linked to each other.
+    assert not any(row.get("pair_badge") == "pending" for row in result["rows"])
+    mirrors = [row for row in result["rows"] if row.get("mirror_role")]
     assert {row["balance"] for row in mirrors} == {"8400.00", "10100.00"}
-    assert len(mirrors) == 2
+    assert sorted(row["mirror_role"] for row in mirrors) == ["folded", "kept"]
+    assert {row["mirror_peer_id"] for row in mirrors} == {str(row["id"]) for row in mirrors}
     credit_ids = {row["id"] for row in result["rows"] if row["trade_no"] == "SYN-V6-CREDIT"}
     assert credit_ids and credit_ids <= {key for item in result["suggestions"]["sources"] for key in item["ids"]}
 

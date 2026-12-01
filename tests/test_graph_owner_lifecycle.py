@@ -66,13 +66,13 @@ def case_state(client, database, case_id):
     return state
 
 
-def assert_edge(view, count, amount):
+def assert_edge(view, count, amount, *, observations=None, folded=0):
     assert len(view["edges"]) == 1
     edge = view["edges"][0]
     assert (edge["source"], edge["target"], edge["cnt"], edge["total"]) == (
         "SYN-A", "SYN-B", count, amount)
     assert edge["amount_totals"] == [{"currency": "CNY", "amount": amount}]
-    assert edge["funds"] == view["funds"] == unresolved_funds(count, ("CNY", amount))
+    assert edge["funds"] == view["funds"] == unresolved_funds(observations or count, ("CNY", amount), folded=folded)
 
 
 def assert_restored_state(before, restored):
@@ -117,7 +117,9 @@ def test_unknown_owner_import_append_and_restore_preserve_original_facts_and_sou
     assert appended["stage"] == "done" and (appended["result"]["ok"], appended["result"]["rows_dup"]) == (2, 0)
     all_ids = [row["id"] for row in database.q("select id from flows where case_id=? order by id", [case_id])]
     track(client, case_id, all_ids)
-    assert_edge(graph(client, case_id), 4, "400.00")
+    # K1 (A's own ledger) and K2 (B's own ledger) one second apart are one
+    # transfer booked twice (ticket P0-1); the unknown-owner rows stay separate.
+    assert_edge(graph(client, case_id), 3, "300.00", observations=4, folded=1)
     assert_edge(graph(client, case_id, named), 1, "100.00")
     # The B ledger is not a mirror of this canvas's sole earlier unknown ledger.
     track(client, case_id, all_ids[-1:], named)
@@ -133,9 +135,9 @@ def test_unknown_owner_import_append_and_restore_preserve_original_facts_and_sou
     receipt = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}")
     assert receipt.status_code == 200 and receipt.json()["result"] == first["result"]
     before = case_state(client, database, case_id)
-    assert before["stats"]["flows"] == 4
-    assert before["stats"]["amount_totals"] == [{"currency": "CNY", "amount": '400.00'}]
-    assert before["stats"]["funds"] == unresolved_funds(4, ("CNY", "400.00"))
+    assert before["stats"]["flows"] == 3
+    assert before["stats"]["amount_totals"] == [{"currency": "CNY", "amount": '300.00'}]
+    assert before["stats"]["funds"] == unresolved_funds(4, ("CNY", "300.00"), folded=1)
     content = exported(client, case_id)
     assert json.loads(members(content)["meta.json"])["format"] == 6
     restored = import_package(client, content)
@@ -143,7 +145,7 @@ def test_unknown_owner_import_append_and_restore_preserve_original_facts_and_sou
     restored_id = restored.json()["case_id"]
     assert_restored_state(before, case_state(client, database, restored_id))
     assert case_state(client, database, case_id) == before
-    assert_edge(graph(client, restored_id), 4, "400.00")
+    assert_edge(graph(client, restored_id), 3, "300.00", observations=4, folded=1)
     restored_named = database.q("select id from canvases where case_id=? and name=?", [
         restored_id, "Synthetic independent canvas"])[0]["id"]
     assert_edge(graph(client, restored_id, restored_named), 2, "200.00")
@@ -151,7 +153,7 @@ def test_unknown_owner_import_append_and_restore_preserve_original_facts_and_sou
         repeated = complete(client, restored_id, preview(client, restored_id, content, name))
         assert repeated["stage"] == "done" and (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 2)
     assert database.q_raw("select count(*) n from flows where case_id=?", [restored_id]) == [{"n": 4}]
-    assert_edge(graph(client, restored_id), 4, "400.00")
+    assert_edge(graph(client, restored_id), 3, "300.00", observations=4, folded=1)
 
 
 @pytest.mark.parametrize("format_version", [1, 2, 3, 4])
