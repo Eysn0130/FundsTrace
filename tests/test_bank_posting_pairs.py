@@ -198,15 +198,16 @@ def test_missing_or_conflicting_pair_evidence_keeps_two_observations(client, mak
     cid = make_case("SYN non-pairing evidence")
     add_source(client, cid, encoded(rows))
     graph = tracked_graph(client, cid, targets(client, cid))
-    # Without pair proof no event is claimed and both observations stay. Since
-    # ticket P0-1 two own-ledger postings of one transfer within 120 seconds
-    # count once (a fold, not an event) unless the pair contract registered them
-    # as a pending pair (judged in P0-2) or their time bases differ.
-    folded = not pending
-    count, total = (1, "37.41") if folded else (2, "74.82")
+    # Without pair proof no event is claimed and both observations stay. Two
+    # own-ledger postings of one transfer count once: a rule fold within 120
+    # seconds (P0-1), or, when the pair contract registered them as pending or
+    # their time bases differ, a pending group counted by the least number until
+    # the user judges it (P0-2).
+    count, total = 1, "37.41"
     assert graph["transaction_count"] == count
     assert graph["funds"]["confirmed_event_count"] == 0 and graph["funds"]["observation_count"] == 2
-    assert graph["funds"].get("folded_observation_count", 0) == int(folded)
+    assert graph["funds"]["folded_observation_count"] == 1
+    assert len(graph["mirror_pending"]) == int(pending)
     assert graph["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": total}]
     assert graph["edges"][0]["total"] == total
     assert bool(graph["edges"][0].get("pending_observation_count")) is pending
@@ -268,17 +269,20 @@ def test_balance_ambiguity_keeps_observations_and_ranges_without_certain_money(c
     graph = tracked_graph(client, cid, chosen)
     ambiguous = next(edge for edge in graph["edges"] if edge.get("pending_pair_observation_count"))
     expected_observations = 1 if selection in {"debit", "credit"} else 2
-    expected_amount = "37.41" if expected_observations == 1 else "74.82"
-    assert graph["transaction_count"] == len(chosen) and ambiguous["cnt"] == expected_observations and ambiguous["total"] == expected_amount
+    # The ambiguous pair stays a pending pair (no event); with both sides
+    # selected it is a pending same-pair group counted once until judged (P0-2).
+    expected_amount = "37.41"
+    assert graph["transaction_count"] == len(chosen) - (expected_observations - 1)
+    assert ambiguous["cnt"] == 1 and ambiguous["total"] == expected_amount
     stats = client.get(f"/api/v1/cases/{cid}/stats")
     assert stats.status_code == 200, stats.text
-    assert stats.json()["flows"] == (5 if selection == 'with-known-event' else 4)
-    assert stats.json()["amount_total"] == ('87.95' if selection == 'with-known-event' else '76.82')
+    assert stats.json()["flows"] == (4 if selection == 'with-known-event' else 3)
+    assert stats.json()["amount_total"] == ('50.54' if selection == 'with-known-event' else '39.41')
     assert ambiguous["amount_totals"] == [{"currency": "CNY", "amount": expected_amount}]
-    assert ambiguous["pending_observation_count"] == expected_observations
+    assert ambiguous["pending_observation_count"] == 1
     assert ambiguous["funds"]["observation_count"] == expected_observations and ambiguous["funds_pending"] is True
     assert not ambiguous.get("time_basis_pending")
-    assert ambiguous["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "37.41" if expected_observations == 1 else "74.82"}]
+    assert ambiguous["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "37.41"}]
     if selection == "with-known-event":
         unrelated, = [edge for edge in graph["edges"] if not edge.get("pending_pair_observation_count")]
         assert (unrelated["cnt"], unrelated["total"], unrelated["funds"]["status"]) == (1, "11.13", "exact")
@@ -297,7 +301,8 @@ def test_balance_ambiguity_keeps_observations_and_ranges_without_certain_money(c
     main = list(book["追踪流水"].values)
     projected = [dict(zip(main[0], row)) for row in main[1:]]
     pending = [row for row in projected if row["资金关联说明"]]
-    assert len(pending) == expected_observations and all(row["交易金额"] == '37.41' for row in pending)
+    # Main sheet: one row for the pair counted once; both originals below.
+    assert len(pending) == 1 and all(row["交易金额"] == '37.41' for row in pending)
     original = list(book["原始账簿观察"].values)
     original = [dict(zip(original[0], row)) for row in original[1:]]
     assert sum(row["观察金额"] == "37.41" for row in original) == expected_observations
@@ -308,7 +313,7 @@ def test_balance_ambiguity_keeps_observations_and_ranges_without_certain_money(c
         restored = client.post("/api/cases/import", files={"file": ("pending.fundcase", package.content)})
         assert restored.status_code == 200, restored.text
         reopened = client.get("/api/graph", params={"case_id": restored.json()["case_id"]}).json()
-        assert reopened["transaction_count"] == 2 and reopened["edges"][0]["total"] == '74.82'
+        assert reopened["transaction_count"] == 1 and reopened["edges"][0]["total"] == '37.41'
         assert reopened["funds"] == graph["funds"]
     decisions = database.q_raw("select event_id,status,pending_group from event_members where case_id=? and pending_group is not null", [cid])
     assert len(decisions) == 2 and all(row["event_id"] is None and row["status"] == "unknown" for row in decisions)
@@ -368,13 +373,16 @@ def test_late_third_row_revokes_pair_outside_canvas_and_withdrawal_reassesses(cl
     assert client.get("/api/graph", params={"case_id": cid}).json()["edges"][0]["total"] == "37.41"
     _, late = add_source(client, cid, encoded([third]), "late.csv")
     graph = client.get("/api/graph", params={"case_id": cid}).json()
-    assert (graph["transaction_count"], graph["edges"][0]["total"]) == (2, '74.82')
+    # The competing row revokes the pair proof; the tracked pair now waits for
+    # judgment and counts once (P0-2 pending group of 2 debits and 1 credit).
+    assert (graph["transaction_count"], graph["edges"][0]["total"]) == (1, '37.41')
     assert graph["funds"]["confirmed_event_count"] == 0
     for row in original:
         sources = client.get(f"/api/v1/cases/{cid}/flows/{row['id']}/sources").json()
         assert all("current_bank_posting_pair_proof" not in source["record_details"] for source in sources["items"])
         assert all(source["record_details"].get("current_bank_posting_pair_pending") for source in sources["items"])
-    assert graph["funds"]["totals"][0]["upper"] == "74.82"  # Observation upper bound, not certain money.
+    # Not certain money: the pending pair's upper bound counts the transfer once.
+    assert graph["funds"]["totals"][0]["upper"] == "37.41" and graph["funds"]["totals"][0]["amount"] is None
     response = client.delete(f"/api/batches/{late['result']['batch_id']}", params={"case_id": cid})
     assert response.status_code == 200, response.text
     graph = client.get("/api/graph", params={"case_id": cid}).json()
@@ -443,7 +451,8 @@ def test_repeated_support_cannot_hide_a_retained_independent_reference(client, m
     cid = make_case("SYN independent reference on repeated support")
     add_source(client, cid, encoded(rows))
     graph = tracked_graph(client, cid, targets(client, cid))
-    assert graph["transaction_count"] == 2 and graph["edges"][0]["total"] == '74.82'
+    # No pair proof (no event); the pair is a pending group counted once (P0-2).
+    assert graph["transaction_count"] == 1 and graph["edges"][0]["total"] == '37.41'
     assert graph["funds"]["confirmed_event_count"] == 0
 
 
@@ -508,8 +517,9 @@ def test_earlier_bank_draft_reopens_with_rebuilt_pending_fields_and_unchanged_so
         database._con = None
         database.con()
     graph = client.get("/api/graph", params={"case_id": cid}).json()
-    assert graph["transaction_count"] == 2 and graph["edges"][0]["total"] == '74.82'
-    assert graph["edges"][0]["pending_observation_count"] == 2
+    # Rebuilt pending fields; the pending pair counts once until judged (P0-2).
+    assert graph["transaction_count"] == 1 and graph["edges"][0]["total"] == '37.41'
+    assert graph["edges"][0]["pending_observation_count"] == 1
     assert graph["case_event_summary"]["policy"] == event_resolution.BANK_SUMMARY_POLICY
     assert database.q_raw("select * from import_records where case_id=? order by record_no", [cid]) == before
     assert client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}").json() == receipt
@@ -554,7 +564,7 @@ def test_member_primary_reuse_is_not_split_by_counterparty_bank_and_old_confirma
     graph = tracked_graph(client, cid, observed)
     assert graph["funds"]["confirmed_event_count"] == 0
     pending = next(edge for edge in graph["edges"] if edge.get("pending_pair_observation_count"))
-    assert pending["cnt"] == 2 and pending["total"] == '74.82'
+    assert pending["cnt"] == 1 and pending["total"] == '37.41'  # pending group counted once (P0-2)
     separate = next(edge for edge in graph["edges"] if str(context["id"]) in set(map(str, edge["ids"])))
     assert (separate["cnt"], separate["total"]) == (1, "23.54")
     receipt = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}").json()

@@ -20,10 +20,43 @@ ISO = {"CNY", "USD"}
 
 
 def fold_oracle(rows):
-    """Return the IDs folded into an earlier opposite-ledger record."""
+    """Return the IDs folded or counted once by the rules and pending groups.
+
+    The 120-second FIFO folds first. Records it leaves, of one key on opposite
+    own ledgers within 24 hours, form pending groups that count by the least
+    number (P0-2); these timelines are simple, so in-order matching is maximal.
+    """
+    folded, paired = _rule_folds(rows)
+    rest = [row for row in sorted(rows, key=lambda row: (row["trade_time"] or datetime.max, row["id"]))
+            if row["id"] not in paired and _own_side(row) and row["trade_time"] is not None]
+    used = set()
+    for left in rest:
+        if _own_side(left) != "payer" or left["id"] in used:
+            continue
+        for right in rest:
+            if (right["id"] not in used and _own_side(right) == "payee"
+                    and (right["payer_account"], right["payee_account"], right["amount"], right["currency"])
+                    == (left["payer_account"], left["payee_account"], left["amount"], left["currency"])
+                    and abs(right["trade_time"] - left["trade_time"]) <= timedelta(hours=24)):
+                used.update((left["id"], right["id"]))
+                folded.add(max((left, right), key=lambda row: (row["trade_time"], row["id"]))["id"])
+                break
+    return folded
+
+
+def _own_side(row):
+    own = row.get("self_account") or ""
+    if (row["currency"] not in ISO or not row["payer_account"] or not row["payee_account"]
+            or row["payer_account"] == row["payee_account"] or row["amount"] is None or row["amount"] <= 0):
+        return None
+    return "payer" if own == row["payer_account"] else "payee" if own == row["payee_account"] else None
+
+
+def _rule_folds(rows):
+    """The 120-second FIFO alone: (folded IDs, IDs of both members of each pair)."""
     ordered = sorted((row for row in rows if row["trade_time"] is not None),
                      key=lambda row: (row["trade_time"], row["id"]))
-    queues, folded = {}, set()
+    queues, folded, paired = {}, set(), set()
     for row in ordered:
         own = row.get("self_account") or ""
         if (row["currency"] not in ISO or not row["payer_account"] or not row["payee_account"]
@@ -36,11 +69,12 @@ def fold_oracle(rows):
         while queue and stamp - queue[0][0] > timedelta(seconds=120):
             queue.popleft()
         if queue and queue[0][1] != own:
-            queue.popleft()
+            _, _, kept = queue.popleft()
             folded.add(row["id"])
+            paired.update((kept, row["id"]))
         else:
             queue.append((stamp, own, row["id"]))
-    return folded
+    return folded, paired
 
 
 def rebuild(database, case_id):
@@ -196,13 +230,17 @@ def test_pairing_uses_time_then_id_and_oldest_unmatched_record(client, database,
     assert sum(row["amount"] for row in candidates) == Decimal("200.00")
 
 
-@pytest.mark.parametrize("seconds,expected_count", [(120, 1), (120.9, 1), (121, 2)])
-def test_existing_120_second_boundary_is_preserved(client, database, make_case, seconds, expected_count):
+# 121 s is beyond the rule: the pair is a pending group (P0-2), still counted
+# once until judged, but not a rule fold (no light row).
+@pytest.mark.parametrize("seconds,rule", [(120, "120s"), (120.9, "120s"), (121, "pending")])
+def test_existing_120_second_boundary_is_preserved(client, database, make_case, seconds, rule):
     graph, candidates = seed_graph(client, database, make_case, [
         {"self_account": "SYN-A", "second": 0},
         {"self_account": "SYN-B", "second": seconds},
     ])
-    assert len(candidates) == expected_count
+    assert len(candidates) == 1
+    case_id = database.q_raw("select case_id from flows order by id desc limit 1")[0]["case_id"]
+    assert {row["rule"] for row in database.q_raw("select rule from mirror_pairs where case_id=?", [case_id])} == {rule}
 
 
 # v0.1.14 also paired two blank currencies; P0-1 folds only ISO currencies, so

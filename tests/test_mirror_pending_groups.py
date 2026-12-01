@@ -259,3 +259,47 @@ def test_exports_state_undecided_groups_only_when_present(client, make_case):
     [group] = graph["mirror_pending"]
     assert decide(client, cid, group, "same", revision).status_code == 200
     assert workbook_note() is None and note not in report_text() and note not in html_text()
+
+
+def test_a_partial_selection_of_unmatched_sides_counts_each_record(client, database, make_case):
+    """Pairs are fixed case-wide (as in P0-1): two sides of different pairs count separately."""
+    cid, _ = setup(client, make_case, "Synthetic partial pending selection",
+                   ["2026-01-02 10:00:00", "2026-01-02 11:00:00", "2026-01-02 12:00:00"],
+                   ["2026-01-02 10:30:00", "2026-01-02 11:30:00"])
+    pairs = {int(row["flow_id"]): int(row["peer_id"]) for row in database.q_raw(
+        "select flow_id,peer_id from mirror_pairs where case_id=? and rule='pending'", [cid])}
+    items = listing(client, cid)["items"]
+    payer = next(int(item["id"]) for item in items if item["self_account"] == "SYN-A-0001" and int(item["id"]) in pairs)
+    other_payee = next(int(item["id"]) for item in items if item["self_account"] == "SYN-B-0002"
+                       and int(item["id"]) != pairs[payer])
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": [payer, other_payee]}).status_code == 200
+    edge = client.get("/api/graph", params={"case_id": cid}).json()["edges"][0]
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
+
+
+def test_a_same_source_pair_is_not_deducted_while_pending_and_counts_two_when_separate(client, make_case, monkeypatch):
+    from decimal import Decimal
+    from app import funds_projection
+    from app.services import trial_pair_comparison
+    cid, _ = setup(client, make_case, "Synthetic pending with source pair", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    ids = sorted(int(item["id"]) for item in listing(client, cid)["items"])
+    monkeypatch.setattr(trial_pair_comparison, "canvas_ledger_pairs", lambda *args, **kwargs: [
+        {"flow_ids": ids, "currency": "CNY", "amount": Decimal("100.00")}])
+    one = {"cnt": 1, "amount_totals": [{"currency": "CNY", "amount": "100.00"}]}
+    # Pending: the projection already counts the pair once; no second deduction.
+    assert funds_projection.canvas_ledger_summary(cid, set(ids), one, 2) is None
+    [group] = pending(client, cid)["mirror_pending"]
+    assert decide(client, cid, group, "separate").status_code == 200
+    two = {"cnt": 2, "amount_totals": [{"currency": "CNY", "amount": "200.00"}]}
+    # "Two transfers" by the user outranks the source pairing.
+    assert funds_projection.canvas_ledger_summary(cid, set(ids), two, 2) is None
+
+
+def test_adding_a_repeated_original_invalidates_the_decision(client, make_case):
+    cid, _ = setup(client, make_case, "Synthetic repeated original", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    [group] = pending(client, cid)["mirror_pending"]
+    assert decide(client, cid, group, "separate").status_code == 200
+    assert upper(client, cid)[0] == 2
+    # The same payee file again adds a source to the existing record.
+    register(client, cid, payee("2026-01-02 10:10:00"))
+    assert upper(client, cid) == (1, "100.00", 1)

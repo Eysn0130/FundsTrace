@@ -209,11 +209,13 @@ def test_strong_event_reference_compares_instants_and_keeps_balances(client, mak
         else:
             assert {item["status"] for item in members} == {"unknown"}
             assert {item["reason"] for item in members} == {"time_basis_incomparable"}
-            assert stats["amount_total"] == "200.00"
-            assert stats["flows"] == 2 and stats["funds"]["observation_count"] == 2
+            # Not an event, but a pending same-pair group (different time bases,
+            # same day): counted by the least possible number until judged (P0-2).
+            assert stats["amount_total"] == "100.00"
+            assert stats["flows"] == 1 and stats["funds"]["observation_count"] == 2
             assert stats["funds"]["confirmed_event_count"] == 0 and stats["funds"]["totals"][0]["amount"] is None
             legacy_stats = client.get("/api/stats", params={"case_id": cid}).json()
-            assert legacy_stats["flows"] == 2 and legacy_stats["funds"]["observation_count"] == 2
+            assert legacy_stats["flows"] == 1 and legacy_stats["funds"]["observation_count"] == 2
             assert legacy_stats["funds"]["confirmed_event_count"] == 0
             assert stats["event_summary"]["conflict_entries"] == 0
             for row in observations["items"]:
@@ -222,8 +224,8 @@ def test_strong_event_reference_compares_instants_and_keeps_balances(client, mak
             client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in observations["items"]]})
             graph = client.get("/api/graph", params={"case_id": cid}).json()
             assert len(graph["edges"]) == 1
-            assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (2, "200.00")
-            assert graph["funds"]["confirmed_event_count"] == 0
+            assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (1, "100.00")
+            assert graph["funds"]["confirmed_event_count"] == 0 and len(graph["mirror_pending"]) == 1
             assert graph["edges"][0]["time_basis_pending"] is True
             assert len(set(graph["edges"][0]["ids"])) == 2
             from urllib.parse import quote
