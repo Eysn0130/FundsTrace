@@ -23,22 +23,32 @@ def read(note):
 
 
 @pytest.mark.parametrize("note", ["单位往来款", "本笔货款", "本行转入", "本表共一页", "开户行代发工资",
-                                  "本笔分期", "本行分行转入", "单位分红"])
+                                  "本笔分期", "本行分行转入", "单位分红",
+                                  "本笔按分期还款", "本行按分行汇总", "单位按分红发放"])
 def test_remark_naming_a_row_or_an_organisation_keeps_the_amounts(note):
     assert read(note) == (["1.03", "2.05"], ["transaction_valid", "transaction_valid"])
 
 
 @pytest.mark.parametrize("note", ["单位万元", "本表金额为美元", "计量单位千元", "面额",
                                   # 1.50 yuan recorded as 150 fen would be booked as 150.00.
-                                  "本表以分计", "单位分", "单位(分)", "以分为单位"])
+                                  "本表以分计", "单位分", "单位(分)", "以分为单位",
+                                  "本表金额为分", "本表金额均为分", "本表数字均为分", "本表金额已乘100"])
 def test_remark_that_can_state_a_unit_still_withholds_the_region(note):
     amounts, reasons = read(note)
     assert amounts == [] and set(reasons) == {"unknown_unit"}
 
 
-@pytest.mark.parametrize("cover", ["本表以分计", "本表金额以分计", "单位万元", "金额单位(万元)"])
+@pytest.mark.parametrize("cover", ["本表以分计", "本表金额以分计", "单位万元", "金额单位(万元)",
+                                   "本表金额为分", "本表数字均为分", "本表金额已乘100", "金额放大100倍"])
 def test_cover_line_stating_a_scale_withholds_the_rows(cover):
     raw = "\n".join((cover, HEADER, *(row.format(note="") for row in ROWS), "")).encode()
     plan = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE)
     postings = [record for record in plan["records"] if record["source_row"] in (3, 4)]
     assert plan["rows"] == [] and {record["reason_code"] for record in postings} == {"unknown_unit"}
+
+
+@pytest.mark.parametrize("cover", ["单位:元", "单位：元", "金额单位：元", "金额单位(元)", "单位元", "(单位:元)", "单位：人民币元"])
+def test_cover_line_naming_the_base_unit_keeps_the_amounts(cover):
+    raw = "\n".join((cover, HEADER, *(row.format(note="") for row in ROWS), "")).encode()
+    plan = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE)
+    assert [str(row["amount"]) for row in plan["rows"]] == ["1.03", "2.05"]

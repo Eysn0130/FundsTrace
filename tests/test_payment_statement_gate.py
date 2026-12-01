@@ -41,8 +41,9 @@ def test_unit_statement_without_proof_never_writes_the_raw_amount(monkeypatch, p
         assert "1.50" not in amounts(raw(note, layout), **options)
 
 
-@pytest.mark.parametrize("note", ["本行转入", "单位往来款", "本笔货款", "本表共一页"])
+@pytest.mark.parametrize("note", ["本行转入", "单位往来款", "本笔货款", "本表共一页", "退回多付金额", "订单金额",
+                                  "单位:元"])
 def test_summary_naming_a_row_or_an_organisation_keeps_the_payment_table(note):
-    layout = "before" if note == "本表共一页" else "inline"
+    layout = "before" if note in {"本表共一页", "单位:元"} else "inline"
     expected = ["1.50"] if layout == "before" else ["1.50", "2.50"]
     assert amounts(raw(note, layout)) == expected

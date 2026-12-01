@@ -35,7 +35,9 @@ def test_a_currency_column_never_defaults_to_cny(client, make_case, value):
 
 
 @pytest.mark.parametrize("heading,value", [("货币名称", "USD"), ("账户币种", "美元"), ("记账币种", "USD"),
-                                           ("币种(CCY)", "USD"), ("结算币种", "")])
+                                           ("币种(CCY)", "USD"), ("结算币种", ""), ("交易金额币种", "USD"),
+                                           ("余额币种", "美元"), ("金额币别", "USD"), ("amount currency", "USD"),
+                                           ("货币单位", "美元"), ("原币", "USD"), ("外币", "Y"), ("Curr", "USD")])
 def test_an_unbound_currency_like_column_never_defaults_to_cny(client, make_case, heading, value):
     cid = make_case(f"Synthetic unbound currency {heading}")
     source = register(client, cid, ("plain.csv", f"{HEAD},{heading}\n{ROW},{value}\n".encode()))
@@ -45,15 +47,34 @@ def test_an_unbound_currency_like_column_never_defaults_to_cny(client, make_case
     assert funds(client, cid)[0] == 0
 
 
-@pytest.mark.parametrize("cover", ["币种:美元", "账户币种,美元", "币种：USD"])
+@pytest.mark.parametrize("cover", ["币种:美元", "账户币种,美元", "币种：USD", "币种:韩元", "币种:外币",
+                                   "币种:USDT", "币种:14", "账号,币种\nSYN-A,美元", "本表金额为美元",
+                                   "Currency: GBP"])
 def test_a_preamble_naming_a_foreign_currency_never_defaults_to_cny(client, make_case, cover):
     cid = make_case("Synthetic foreign preamble")
     source = register(client, cid, ("plain.csv", f"{cover}\n{HEAD}\n{ROW}\n".encode()))
-    assert [row["reason_code"] for row in source["rows"].values() if row["disposition"] != "auxiliary"] == ["invalid_currency"]
+    # 本表金额为美元 is also a measure statement, so the unit reader holds it first.
+    expected = "unknown_unit" if cover.startswith("本表") else "invalid_currency"
+    assert [row["reason_code"] for row in source["rows"].values() if row["disposition"] != "auxiliary"] == [expected]
     assert funds(client, cid)[0] == 0
 
 
-def test_a_preamble_naming_cny_keeps_the_default(client, make_case):
+@pytest.mark.parametrize("cover", ["币种:人民币", "交易明细（币种：人民币）", "账户币种,CNY"])
+def test_a_preamble_naming_cny_keeps_the_default(client, make_case, cover):
     cid = make_case("Synthetic CNY preamble")
-    register(client, cid, ("plain.csv", f"币种:人民币\n{HEAD}\n{ROW}\n".encode()))
+    register(client, cid, ("plain.csv", f"{cover}\n{HEAD}\n{ROW}\n".encode()))
     assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
+
+
+@pytest.mark.parametrize("heading", ["转入货币金额", "余额"])
+def test_an_amount_heading_with_a_currency_word_is_not_a_currency_column(client, make_case, heading):
+    cid = make_case(f"Synthetic amount heading {heading}")
+    register(client, cid, ("plain.csv", f"{HEAD},{heading}\n{ROW},1.00\n".encode()))
+    assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
+
+
+def test_a_preamble_naming_one_foreign_currency_contradicts_a_cny_column(client, make_case):
+    cid = make_case("Synthetic preamble against column")
+    source = register(client, cid, ("plain.csv", f"币种:美元\n{HEAD},币种\n{ROW},CNY\n".encode()))
+    assert [row["reason_code"] for row in source["rows"].values() if row["disposition"] != "auxiliary"] == ["invalid_currency"]
+    assert funds(client, cid)[0] == 0

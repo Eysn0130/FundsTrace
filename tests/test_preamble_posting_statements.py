@@ -90,6 +90,11 @@ def test_status_column_reporting_acceptance_or_processing_is_not_booked(status):
     assert plan["rows"] == [] and (posting["disposition"], posting["reason_code"]) == ("unresolved", "unknown_status")
 
 
+@pytest.mark.parametrize("cover", ["失败交易明细", "未成功交易清单"])
+def test_cover_line_titling_failed_transactions_withholds_the_rows(cover):
+    assert read(cover, _ordinary_source_posting=True)[0] == []
+
+
 def test_cover_line_stating_the_table_lists_applications_withholds_the_rows():
     assert read("本表所列均为申请") == (["1.03"], "accepted", "transaction_valid")  # the earlier reader booked it
     assert read("本表所列均为申请", _ordinary_source_posting=True) == ([], "unresolved", "unknown_status")

@@ -38,6 +38,7 @@ _ADDITIONAL_NOTES = {"附注", "资金说明", "金额说明", "交易效力说�
 # 代付失败退回 names the reason of a real movement and is not read this way.
 _FAILURE_LITERAL = re.compile(
     r"(?:交易|支付|扣款|转账|入账|付款|收款|代付|代发|划款|汇款)?(?:失败|未成功|不成功)", re.I)
+_UNSUCCESSFUL = re.compile(r"未成功|不成功")
 # Said of a named row or table, these outcomes withhold its posting
 # (本笔交易不成功, 本笔已撤销, 本表所列均为申请).
 _SUBJECT_OUTCOME = re.compile(
@@ -218,7 +219,7 @@ def _claims(value, row, *, statement_field=True, mention=True, failure_word=True
                    and _SUBJECT_OUTCOME.search(sentence))
         # The word 失败 alone is a status literal. Inside a summary or remark it
         # needs a named row or table to be a statement about a posting.
-        failed = table.source_transaction_status.explicitly_failed(sentence)
+        failed = table.source_transaction_status.explicitly_failed(sentence) or _UNSUCCESSFUL.search(sentence)
         # Naming a row, a table or a bank says nothing about a posting's effect.
         if (events and (adverse or failed)) or (statement_field and (
                 adverse or failure_word and failed or mention and (events or _AGENT.match(sentence)))):
