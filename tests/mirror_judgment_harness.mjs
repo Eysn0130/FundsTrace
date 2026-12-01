@@ -112,3 +112,37 @@ test('a failed open is not retried in the same round', async () => {
   assert.deepEqual(h.opened, []);
   assert.equal(h.run('mirrorJudgment.dismissed.has("g1")'), true);
 });
+
+// The real decision submit with a synthetic receipt: a judgment refreshes the
+// graph and re-reads the transaction table page, whether or not the modal that
+// asked is still open.
+function submitHarness({ current = true } = {}) {
+  const calls = [];
+  const from = app.indexOf('async function refreshMirrorRows(');
+  const to = app.indexOf('function closeContext(', from);
+  const state = { caseId: 1, search: { page: 3 }, graphLoading: false, graphView: {}, lastGraph: {}, ctx: null };
+  const selection = { context: { caseId: 1 }, flowId: '10', data: { analysis_revision: 'r1',
+    mirror_groups: [{ group_key: 'g1', member_ids: ['10', '13'] }] } };
+  state.ctx = selection;
+  const context = vm.createContext({
+    state, console, mirrorJudgment: { decided: new Set() },
+    $: () => ({ scrollTop: 0 }), $$: () => [], syncContextSelection() {}, jsonOpts: body => ({ body }), toast() {},
+    api: async (url, options) => { calls.push(['api', url, options.body.verdict]); return { group_key: 'g1' }; },
+    contextIsCurrent: () => current, isCurrentCase: () => true,
+    loadGraph: async () => { calls.push(['graph']); },
+    doSearch: async (page, options) => { calls.push(['table', page, options?.refresh === true]); },
+    loadContext: async () => { calls.push(['modal']); },
+  });
+  vm.runInContext(app.slice(from, to), context);
+  return { calls, submit: () => context.submitMirrorDecision(selection, 'g1', 'same') };
+}
+
+test('a judgment re-reads the table page so the later row turns light and links', async () => {
+  const open = submitHarness();
+  await open.submit();
+  assert.deepEqual(open.calls.map(call => call[0]), ['api', 'graph', 'table', 'modal']);
+  assert.deepEqual(open.calls[2], ['table', 3, true]);
+  const closed = submitHarness({ current: false });
+  await closed.submit();
+  assert.deepEqual(closed.calls.map(call => call[0]), ['api', 'graph', 'table']);
+});

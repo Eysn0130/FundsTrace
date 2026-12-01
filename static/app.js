@@ -4904,6 +4904,12 @@ function mirrorGroupMarkup(selection, visible) {
     <div class="sg-items" tabindex="0" role="region" aria-label="同笔列表">${items}</div></section>`;
 }
 
+// A judgment changes which transaction-table rows render light and select
+// together; re-read the current page in place.
+async function refreshMirrorRows(context) {
+  if (isCurrentCase(context) && !state.graphLoading) await doSearch(state.search.page || 1, { refresh: true });
+}
+
 async function submitMirrorDecision(selection, key, verdict) {
   const context = selection.context, group = (selection.data?.mirror_groups || []).find(item => item.group_key === key);
   if (!group || selection.mirrorSubmitting) return;
@@ -4915,7 +4921,7 @@ async function submitMirrorDecision(selection, key, verdict) {
     if (result?.group_key !== key) return;
     mirrorJudgment.decided.add(key);
     if (!contextIsCurrent(selection, context)) {
-      if (isCurrentCase(context)) await loadGraph();
+      if (isCurrentCase(context)) { await loadGraph(); await refreshMirrorRows(context); }
       return;
     }
     // Counts change: refresh the graph, then reload this modal in place with
@@ -4923,6 +4929,7 @@ async function submitMirrorDecision(selection, key, verdict) {
     const picks = $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id);
     const scroll = $('#ctxTableScroll').scrollTop;
     await loadGraph();
+    await refreshMirrorRows(context);
     if (!contextIsCurrent(selection, context)) return;
     if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
       analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
