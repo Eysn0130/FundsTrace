@@ -64,7 +64,6 @@ _ACTIVE = re.compile(rf"{_ACTOR}(?:已经|已)?(?:明确|正式|予以)?{_REFUSA
 _NO_REFUSAL = re.compile(rf"(?:(?:未|没有|并未)(?:被{_ACTOR})?|{_ACTOR}(?:未|没有|并未)){_REFUSAL}")
 _ROLE_FRAME = re.compile(rf"{_ACTOR}(?:已经|已)?(?:对|将|把)")
 _REFUSAL_RESULT = re.compile(rf"(?:已|已经)?(?:明确|正式|予以)?{_REFUSAL}(?:了)?")
-# A returned, reversed or voided payment is also an effect on the posting.
 _EFFECT_MARKER = re.compile(r"拒[付绝]|申请金额|未.{0,6}(?:入账|划付|扣款|收付|支付|发生|执行)|"
                             r"(?:入账|收付|付款|划款)(?:待核|未定)|没有.{0,6}(?:发生|收付|扣款)")
 

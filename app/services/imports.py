@@ -1044,7 +1044,9 @@ def _table_summary(plan):
             "cancelled": stats.get("cancelled", 0), "excluded_flows": 0, "effective_added": None,
             **{key: stats[key] for key in ("unresolved", "non_monetary", "non_transaction", "auxiliary", "reason_counts", "currency_totals")},
             "members": plan["members"], "documents": plan["documents"],
-            "column_regions": plan.get("column_regions", []),
+            # Absent when there is none, as in the v1 receipt, so the stored
+            # legacy receipt and its v1 reading stay the same document.
+            **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             "mapping_evidence": [{key: str(value) for key, value in entry.items()}
                                  for entry in plan["mapping_evidence"]],
             "unsupported_attachments": stats["reason_counts"].get("unsupported_attachment", 0),
