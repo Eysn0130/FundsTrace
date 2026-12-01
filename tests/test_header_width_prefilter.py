@@ -127,7 +127,10 @@ def test_late_header_complete_source_and_exact_facts_match_old(old, new, delimit
 @pytest.mark.parametrize('profile', sorted(t.HEADER_WIDTH_PROFILES))
 def test_auxiliary_later_transaction_and_reordered_header_are_retained(profile):
     aux = list(t.table_source_roles._ACCOUNT)
-    raw = csv_bytes([aux, ['SYN'] * len(aux), ['note'], HEAD, ROW,
+    # An account block states its currency; a foreign or unknown one would
+    # withhold the CNY default of the transaction table below it.
+    values = ['人民币' if label == '币种' else 'SYN' for label in aux]
+    raw = csv_bytes([aux, values, ['note'], HEAD, ROW,
                      ['amount', 'date', 'payee_account', 'payer_account', 'balance'],
                      ['2.34', '2026-01-02', '0004', '0003', '0.00']])
     plan = parse(raw, profile)
@@ -233,3 +236,11 @@ def test_complete_collection_limits_still_apply(monkeypatch, profile, limit, val
     monkeypatch.setattr(t, limit, value)
     with pytest.raises(t.TableImportError, match=message):
         parse(raw, profile)
+
+
+def test_auxiliary_account_block_in_a_foreign_currency_withholds_the_cny_default():
+    aux = list(t.table_source_roles._ACCOUNT)
+    values = ['美元' if label == '币种' else 'SYN' for label in aux]
+    plan = parse(csv_bytes([aux, values, ['note'], HEAD, ROW]), sorted(t.HEADER_WIDTH_PROFILES)[0])
+    assert plan['rows'] == []
+    assert {r['reason_code'] for r in plan['records'] if r['source_row'] == 5} == {'invalid_currency'}

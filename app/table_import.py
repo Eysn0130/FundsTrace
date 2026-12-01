@@ -597,9 +597,9 @@ _CNY_LITERALS = frozenset(("人民币", "人民币元", "rmb", "cny", "元"))
 def _preamble_foreign_currency(rows):
     """The first preamble row whose currency is not plainly CNY.
 
-    A currency label takes its value from the same cell (币种:美元), the next
-    non-empty cell of its row (账户币种,美元) or the cell below it (a small
-    label row over a value row). Any value other than a plain CNY literal,
+    A currency label takes its value from the same cell (币种:美元), the cell
+    below it (a label row over a value row) or else the next non-empty cell of
+    its row (账户币种,美元). Any value other than a plain CNY literal,
     including codes and names this reader does not know (韩元, 外币, 14),
     withholds the CNY default. A cell that names a known foreign currency
     (本表金额为美元) does the same.
@@ -616,10 +616,12 @@ def _preamble_foreign_currency(rows):
             if not label or _AMOUNT_HEADING_TAIL.search(label.group(1) + label.group(2)):
                 continue
             value = label.group(2).strip()
-            if not value:
-                value = next((cell for cell in row[column + 1:] if cell), "")
+            # A label row over a value row reads the cell below; a single
+            # label/value row reads the next non-empty cell.
             if not value and number < len(texts) and column < len(texts[number]):
                 value = texts[number][column]
+            if not value:
+                value = next((cell for cell in row[column + 1:] if cell), "")
             token = re.match(r"[^\s,，;；:：()（）\[\]【】/|。]+", value)
             if token and _norm(token[0]) not in _CNY_LITERALS:
                 code = token[0].upper()
