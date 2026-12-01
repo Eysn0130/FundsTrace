@@ -1011,12 +1011,14 @@ def ensure_card_projection():
         left join resolution_projection_versions v on v.case_id=s.case_id
         where coalesce(v.card_version,'')<>?""", [CARD_PROJECTION])
     if stale:
-        from . import mirror_pairs
+        from . import analysis_snapshot, mirror_pairs
         with db.transaction():
             for row in stale:
                 rebuild(row["case_id"])
-                # Endpoints changed: two-ledger folds depend on them.
-                mirror_pairs.rebuild(row["case_id"])
+                # Endpoints changed: two-ledger folds depend on them, and a
+                # changed fold changes the counts, so the revision moves too.
+                if mirror_pairs.rebuild(row["case_id"]):
+                    analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
         db.con().execute("checkpoint")
 
 

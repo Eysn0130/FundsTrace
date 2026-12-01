@@ -1299,10 +1299,11 @@ def _context(flow_id, x, side, case_id, *, for_review=False):
     # Score counterparties on canonical facts: both own-ledger records of one
     # transfer count once, as everywhere else.
     from . import funds_projection
-    canonical_rows = funds_projection.from_rows(case_id, financial_rows)[0] if financial_rows else []
+    canonical_rows, result["funds"] = funds_projection.from_rows(case_id, financial_rows)
+    # The projection orders by ID; scoring takes the first record in time order.
+    position = {str(row["id"]): index for index, row in enumerate(financial_rows)}
+    canonical_rows.sort(key=lambda row: position.get(str(row["id"]), len(position)))
     result["suggestions"] = _suggest_counterparties(canonical_rows, f) if not f.get("source_ledger") else {}
-    from . import funds_projection
-    _, result["funds"] = funds_projection.from_rows(case_id, financial_rows)
     observed_by_id = {str(row["id"]): row for row in rows}
     for items in result["suggestions"].values():
         if isinstance(items,list):

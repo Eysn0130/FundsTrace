@@ -169,6 +169,18 @@ def test_an_existing_database_folds_on_startup_and_changes_the_revision(client, 
     assert analysis_snapshot.revision(cid) != before
 
 
+def test_a_card_projection_upgrade_that_changes_folds_changes_the_revision(client, database, make_case):
+    from app import analysis_snapshot, evidence_resolution
+    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"])
+    database.x("delete from mirror_pairs where case_id=?", [cid])
+    assert counted(client, cid)[0] == 2
+    before = analysis_snapshot.revision(cid)
+    database.x("update resolution_projection_versions set card_version='' where case_id=?", [cid])
+    evidence_resolution.ensure_card_projection()
+    assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.00"}], 1)
+    assert analysis_snapshot.revision(cid) != before
+
+
 def date_ledger(name, account, counter, flag, rows):
     return ledger(name, [f"{stamp},{account},{counter},{flag},{amount},{balance}" for stamp, amount, balance in rows])
 
@@ -340,3 +352,17 @@ def test_a_burst_with_only_unmatched_sides_selected_counts_each(client, database
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [first, other]}).status_code == 200
     edge = client.get("/api/graph", params={"case_id": cid}).json()["edges"][0]
     assert (edge["cnt"], edge["total"]) == (2, "200.00")
+
+
+def test_counterparty_suggestions_keep_the_earliest_time_when_records_were_written_out_of_order(client, database, make_case):
+    # Suggestions score canonical facts (the two-ledger fold applies); the
+    # projection orders them by ID, but the first time is the earliest record.
+    cid = make_case("Synthetic suggestion order")
+    insert = lambda stamp, payer, payee, amount: database.q(
+        "insert into flows(case_id,trade_time,payer_account,payee_account,amount,currency) values (?,?,?,?,?,'CNY') returning id",
+        [cid, stamp, payer, payee, amount])[0]["id"]
+    insert("2026-01-02 11:00:00", "SYN-S", "SYN-P", "60.00")
+    insert("2026-01-02 10:00:00", "SYN-S", "SYN-P", "40.00")
+    anchor = insert("2026-01-02 12:00:00", "SYN-P", "SYN-A", "100.00")
+    sources = client.get(f"/api/context/{anchor}", params={"case_id": cid, "side": "payer"}).json()["suggestions"]["sources"]
+    assert [(item["account"], str(item["first_time"])) for item in sources] == [("SYN-S", "2026-01-02 10:00:00")]

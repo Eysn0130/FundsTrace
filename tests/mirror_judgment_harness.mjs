@@ -53,11 +53,14 @@ test('an open modal or another dialog holds the request until it closes', async 
   assert.deepEqual(h.opened, []);
   h.modal.style.display = 'none'; h.run('mirrorJudgmentClosed()'); await wait();
   assert.deepEqual(h.opened, ['10']);
+  // A shown fixed-position dialog (offsetParent null, as in a real browser)
+  // holds the request; hidden dialogs in the page do not.
   const other = harness([group('g2', '11', '14')]);
-  other.dialogs.push({ id: 'importDialog', offsetParent: {}, closest: () => null });
+  const hidden = { id: 'flowOverview', offsetParent: null, closest: () => null, getClientRects: () => [] };
+  other.dialogs.push(hidden, { id: 'importDialog', offsetParent: null, closest: () => null, getClientRects: () => [{}] });
   other.request('open'); await wait(20);
   assert.deepEqual(other.opened, []);
-  other.dialogs.length = 0; await wait(600);
+  other.dialogs.length = 0; other.dialogs.push(hidden); await wait(600);
   assert.deepEqual(other.opened, ['11']);
 });
 
@@ -145,4 +148,13 @@ test('a judgment re-reads the table page so the later row turns light and links'
   const closed = submitHarness({ current: false });
   await closed.submit();
   assert.deepEqual(closed.calls.map(call => call[0]), ['api', 'graph', 'table']);
+});
+
+test('re-tracking a member of a group waiting in the open round keeps it asked after closing', async () => {
+  const h = harness([group('g1', '10', '13'), group('g2', '11', '14')]);
+  h.request('open'); await wait();
+  assert.deepEqual(h.opened, ['10']);
+  h.request('track', ['14']); await wait();
+  h.close(); await wait();
+  assert.deepEqual(h.opened, ['10', '11']);
 });

@@ -372,7 +372,7 @@ function updateHeader() {
   if (coverageNote) {
     coverageNote.hidden = true;
     $('#statLine').title = s.flows == null && s.funds?.observation_count != null ? '来源观察条数记录来源过账；同笔关系未确定，不能作为确定交易笔数或累计金额。原始时间与各自余额见来源核对。' : coverage?.scope === 'source_reported_flows' ? '原始金额展示合计；已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留。经济事件结论见资金统计；原始来源行见案件与导入。' : '';
-    const transactionScope = s.flows == null ? `当前有效交易笔数未确定${s.funds?.observation_count != null ? `；来源观察 ${fmtCount(s.funds.observation_count)} 条` : ''}。` : `当前流水 ${fundsCount(s.funds, s.flows)}（已确认同笔只计一次）。`;
+    const transactionScope = s.flows == null ? `当前有效交易笔数未确定${s.funds?.observation_count != null ? `；来源观察 ${fmtCount(s.funds.observation_count)} 条` : ''}。` : `当前流水 ${fundsCount(s.funds, s.flows)}（已确认同笔、两侧账本同一笔各只计一次）。`;
     const amountScope = s.flows == null ? '同笔关系未确定，金额是否确定及其范围以当前资金统计为准，不代表结算净额。' : '展示合计保留原始金额；已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留。经济事件结论见资金统计，不代表结算净额。';
     coverageNote.textContent = !hasCoverageGaps ? '' : `${transactionScope}来源审计保留 ${fmtCount(coverage?.unresolved_records ?? 0)} 条资金含义未确定的条目、${fmtCount(coverage?.cancelled_records ?? 0)} 条已配对冲正/撤销记录及 ${fmtCount(coverage?.non_monetary_records ?? 0)} 条无资金变动记录；审计包含历史处理，撤回后仍保留，不表示当前仍有对应流水或历史问题已解决。${amountScope}${(coverage?.excluded_flows ?? 0) > 0 ? `本案有 ${fmtCount(coverage.excluded_flows)} 条留存来源流水未计入有效统计。` : ''}`;
     if (s.resolution?.conflicts) coverageNote.textContent += ` 账户资料有 ${fmtCount(s.resolution.conflicts)} 处冲突，原始记录已保留，可在账户详情中核对。`;
@@ -4797,7 +4797,7 @@ function mirrorJudgmentBinding() {
 function requestMirrorJudgment(trigger, ids = null) {
   const binding = mirrorJudgmentBinding();
   if (mirrorJudgment.binding !== binding) {
-    Object.assign(mirrorJudgment, { binding, dismissed: new Set(), queue: [], current: null, decided: new Set(), waiting: false });
+    Object.assign(mirrorJudgment, { binding, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false });
   }
   const pending = state.lastGraph?.mirror_pending || [];
   const scope = ids ? new Set(Array.from(ids, String)) : null;
@@ -4805,7 +4805,12 @@ function requestMirrorJudgment(trigger, ids = null) {
   // Re-tracking a member brings its group back; only groups touched by this
   // operation's new records are asked about.
   const touched = scope && trigger === 'track' ? pending.filter(group => group.member_ids.some(id => scope.has(String(id)))) : pending;
-  if (scope && trigger === 'track') touched.forEach(group => mirrorJudgment.dismissed.delete(group.group_key));
+  if (scope && trigger === 'track') {
+    // ...also out of the open modal's round, so closing it does not dismiss them.
+    const again = new Set(touched.map(group => group.group_key));
+    again.forEach(key => mirrorJudgment.dismissed.delete(key));
+    mirrorJudgment.round = mirrorJudgment.round.filter(key => !again.has(key));
+  }
   const inWindow = scope && trigger === 'window' ? touched.filter(group => group.payer_ids.some(id => scope.has(String(id)))
     && group.payee_ids.some(id => scope.has(String(id)))) : touched;
   const queued = new Set(mirrorJudgment.queue);
@@ -4819,8 +4824,10 @@ function pumpMirrorJudgment() {
   if (mirrorJudgment.binding !== mirrorJudgmentBinding()) return;
   if (!mirrorJudgment.queue.length) return;
   // Never replace a modal the user is working in, nor interrupt layout or loading.
+  // Dialogs are position:fixed, so offsetParent is always null; a shown one
+  // has layout boxes and a display:none one has none.
   const otherDialog = [...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]')]
-    .some(node => node.id !== 'ctxModal' && !node.closest?.('#ctxModal') && node.offsetParent !== null);
+    .some(node => node.id !== 'ctxModal' && !node.closest?.('#ctxModal') && node.getClientRects().length > 0);
   if ($('#ctxModal').style.display !== 'none' || mirrorJudgment.current || otherDialog) {
     mirrorJudgment.waiting = true;
     if (otherDialog) setTimeout(pumpMirrorJudgment, 500);

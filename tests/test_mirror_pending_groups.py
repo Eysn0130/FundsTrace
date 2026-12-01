@@ -112,8 +112,7 @@ def test_maximum_matching_across_mixed_bases_and_date_precision_is_not_greedy():
     # pass must reach the maximum 2.
     payers = [_node(1, 2, 10), _node(2, 3, 10, basis="utc")]
     payees = [_node(3, 2, 11), _node(4, 3)]
-    matching, bounded = mirror_pairs._matching(payers, payees, dated={4})
-    assert len(matching) == 2 and not bounded
+    assert len(mirror_pairs._matching(payers, payees, dated={4})) == 2
 
 
 def test_a_long_daily_chain_registers_quickly_and_counts_by_the_least_number():
@@ -125,10 +124,35 @@ def test_a_long_daily_chain_registers_quickly_and_counts_by_the_least_number():
                "basis": "unqualified"} for n in range(3000)]
     start = time.perf_counter()
     groups = mirror_pairs._components(payers, payees, set())
-    matching, bounded = mirror_pairs._matching(payers, payees, set())
+    matching = mirror_pairs._matching(payers, payees, set())
     assert time.perf_counter() - start < 5
-    assert len(matching) == 3000 and not bounded
+    assert len(matching) == 3000
     assert sum(len(left) + len(right) for left, right in groups) == 6000
+
+
+def test_imbalanced_groups_across_bases_or_dates_reach_the_maximum_matching():
+    # Every day has more payers than payees and every same-day pair is adjacent
+    # (different time bases, or a date-only side), so each payee can take a
+    # payer of its own day: the maximum matching is the payee count. A bounded
+    # search stopped far short of it and counted hundreds of records too many.
+    import time
+    from datetime import datetime, timedelta
+    day = datetime(2026, 1, 1)
+    mixed_payers = [{"id": n, "trade_time": day + timedelta(days=n // 2, hours=8 + 6 * (n % 2)),
+                     "trade_time_utc": None, "basis": "unqualified"} for n in range(3000)]
+    mixed_payees = [{"id": 10000 + n, "trade_time": day + timedelta(days=n, hours=10),
+                     "trade_time_utc": day + timedelta(days=n, hours=2), "basis": "utc"} for n in range(1500)]
+    timed_payers = [{"id": 20000 + n, "trade_time": day + timedelta(days=n // 3, hours=9 + n % 3),
+                     "trade_time_utc": None, "basis": "unqualified"} for n in range(1200)]
+    dated_payees = [{"id": 30000 + n, "trade_time": day + timedelta(days=n // 2),
+                     "trade_time_utc": None, "basis": "unqualified"} for n in range(800)]
+    start = time.perf_counter()
+    for payers, payees, dated, expected in ((mixed_payers, mixed_payees, set(), 1500),
+                                            (timed_payers, dated_payees, {row["id"] for row in dated_payees}, 800)):
+        assert len(mirror_pairs._components(payers, payees, dated)) == 1
+        matching = mirror_pairs._matching(payers, payees, dated)
+        assert len(matching) == expected and len(set(matching.values())) == expected
+    assert time.perf_counter() - start < 5
 
 
 def test_withdrawing_a_side_invalidates_the_decision(client, make_case):

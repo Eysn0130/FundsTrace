@@ -33,9 +33,6 @@ TOLERANCE = timedelta(seconds=120)
 PENDING_WINDOW = timedelta(hours=24)
 GROUP_LIMIT = 64
 DAY = timedelta(days=1)
-# Augmenting-path steps per rebuild; past it the group keeps the greedy
-# matching, is marked oversize and is never offered for a decision.
-AUGMENT_BUDGET = 2_000_000
 _CURRENCIES_SQL = "(" + ",".join("'" + value + "'" for value in sorted(_ISO_CURRENCIES)) + ")"
 
 
@@ -180,7 +177,7 @@ def _pending_candidates(case_id, used):
               and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
               and f.payer_account<>f.payee_account
               and f.self_account in (f.payer_account,f.payee_account)
-              and coalesce(f.trade_time_utc,f.trade_time) is not null
+              and f.trade_time is not null
               and not exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                               and m.status in ('confirmed','conflict'))
         ), keys as (
@@ -210,12 +207,16 @@ class _Union:
 
 
 class _Run:
-    """A sorted list whose consecutive members are linked at most once."""
+    """A sorted run of payees with a skip-pointer chain.
+
+    Components link consecutive members at most once; matching removes members
+    as they are reached. Both walk the chain to the next unmarked index."""
 
     def __init__(self, items, value):
         self.items = sorted(items, key=lambda node: (value(node), node["id"]))
         self.values = [value(node) for node in self.items]
-        self.skip = list(range(len(self.items)))  # next index not yet linked to its successor
+        self.position = {node["id"]: index for index, node in enumerate(self.items)}
+        self.skip = list(range(len(self.items) + 1))
 
     def _next(self, index):
         root = index
@@ -236,51 +237,71 @@ class _Run:
             self.skip[index] = index + 1
             index = self._next(index + 1)
 
+    def first(self, low, high):
+        """The first member of [low, high) not yet removed, or None."""
+        index = self._next(low)
+        return index if index < high else None
+
+    def remove(self, key):
+        index = self.position.get(key)
+        if index is not None:
+            self.skip[index] = index + 1
+
 
 def _day(node):
     return node["trade_time"].date()
 
 
-def _relation(payers, payees, dated):
-    """Index structures for implicit neighbours of payers (and of payees)."""
-    timed = lambda node: node["id"] not in dated
-    clock_payees = defaultdict(list)
-    for node in payees:
-        if timed(node):
-            clock_payees[node["basis"]].append(node)
-    clock_payees = {basis: _Run(nodes, _clock) for basis, nodes in clock_payees.items()}
-    day_payees = _Run(payees, _day)
-    day_payees_dated = _Run([node for node in payees if not timed(node)], _day)
-    day_payees_basis = defaultdict(list)
-    for node in payees:
-        if timed(node):
-            day_payees_basis[node["basis"]].append(node)
-    day_payees_basis = {basis: _Run(nodes, _day) for basis, nodes in day_payees_basis.items()}
-    return timed, clock_payees, day_payees, day_payees_dated, day_payees_basis
+def _index(payees, dated):
+    """Payee runs, and each payer's adjacent payees as (run, low, high) ranges.
 
+    Same-basis timed records are adjacent within 24 hours; any other pair
+    (a date-only side, or different time bases) on the same or adjacent day."""
+    timed = defaultdict(list)
+    for node in payees:
+        if node["id"] not in dated:
+            timed[node["basis"]].append(node)
+    clock = {basis: _Run(nodes, _clock) for basis, nodes in timed.items()}
+    by_day = {basis: _Run(nodes, _day) for basis, nodes in timed.items()}
+    every_day = _Run(payees, _day)
+    dated_day = _Run([node for node in payees if node["id"] in dated], _day)
 
-def _neighbour_runs(payer, timed, clock_payees, day_payees, day_payees_dated, day_payees_basis):
-    """(run, low, high) ranges holding exactly this payer's adjacent payees."""
-    day = _day(payer)
-    if timed(payer):
-        run = clock_payees.get(payer["basis"])
-        if run is not None:
-            yield (run, *run.range(_clock(payer) - PENDING_WINDOW, _clock(payer) + PENDING_WINDOW))
-        yield (day_payees_dated, *day_payees_dated.range(day - DAY, day + DAY))
-        for basis, run in day_payees_basis.items():
+    def ranges(payer):
+        day = _day(payer)
+        if payer["id"] in dated:
+            yield (every_day, *every_day.range(day - DAY, day + DAY))
+            return
+        same = clock.get(payer["basis"])
+        if same is not None:
+            yield (same, *same.range(_clock(payer) - PENDING_WINDOW, _clock(payer) + PENDING_WINDOW))
+        yield (dated_day, *dated_day.range(day - DAY, day + DAY))
+        for basis, other in by_day.items():
             if basis != payer["basis"]:
-                yield (run, *run.range(day - DAY, day + DAY))
-    else:
-        yield (day_payees, *day_payees.range(day - DAY, day + DAY))
+                yield (other, *other.range(day - DAY, day + DAY))
+
+    return ranges, [*clock.values(), *by_day.values(), every_day, dated_day]
+
+
+def _take(index, payer):
+    """Remove and return the first payee still adjacent to this payer."""
+    ranges, runs = index
+    for run, low, high in ranges(payer):
+        found = run.first(low, high)
+        if found is not None:
+            key = run.items[found]["id"]
+            for each in runs:
+                each.remove(key)
+            return key
+    return None
 
 
 def _components(payers, payees, dated):
     """Connected components of the pending relation, as ([payers], [payees])."""
     union = _Union([node["id"] for node in (*payers, *payees)])
-    relation = _relation(payers, payees, dated)
+    ranges, _ = _index(payees, dated)
     touched = set()
     for payer in payers:
-        for run, low, high in _neighbour_runs(payer, *relation):
+        for run, low, high in ranges(payer):
             if low < high:
                 union.union(payer["id"], run.items[low]["id"])
                 run.link(union, low, high)
@@ -299,16 +320,19 @@ def _components(payers, payees, dated):
 
 
 def _matching(payers, payees, dated):
-    """Maximum matching: Glover's greedy on each basis's equal clock windows,
-    then iterative augmenting paths over implicit neighbours (date rule)."""
-    timed = lambda node: node["id"] not in dated
+    """Maximum matching (payer id -> payee id).
+
+    Glover's greedy seeds each basis's equal clock windows; Hopcroft-Karp then
+    completes it over the implicit neighbour ranges. Payees leave the ranges
+    as a phase reaches them, so each phase is near-linear in the group size
+    and at most about 2*sqrt(V) phases run."""
     match_payer, match_payee = {}, {}
     by_basis = defaultdict(lambda: ([], []))
     for node in payers:
-        if timed(node):
+        if node["id"] not in dated:
             by_basis[node["basis"]][0].append(node)
     for node in payees:
-        if timed(node):
+        if node["id"] not in dated:
             by_basis[node["basis"]][1].append(node)
     for left, right in by_basis.values():
         left.sort(key=lambda node: (_clock(node), node["id"]))
@@ -325,46 +349,58 @@ def _matching(payers, payees, dated):
                 payer = queue.popleft()
                 match_payer[payer["id"]] = payee["id"]
                 match_payee[payee["id"]] = payer["id"]
-    relation = _relation(payers, payees, dated)
     by_id = {node["id"]: node for node in payers}
-    budget = AUGMENT_BUDGET
-    bounded = False
-    for payer in sorted(payers, key=lambda node: (node["trade_time"], node["id"])):
-        if payer["id"] in match_payer:
-            continue
-        # Iterative BFS for an augmenting path from this free payer.
-        parent, seen, frontier, end = {}, set(), deque([payer["id"]]), None
-        while frontier and end is None:
-            current = frontier.popleft()
-            for run, low, high in _neighbour_runs(by_id[current], *relation):
-                for index in range(low, high):
-                    budget -= 1
-                    payee = run.items[index]["id"]
-                    if payee in seen:
-                        continue
-                    seen.add(payee)
-                    parent[payee] = current
-                    if payee not in match_payee:
-                        end = payee
-                        break
-                    frontier.append(match_payee[payee])
-                if end is not None or budget <= 0:
-                    break
-            if budget <= 0:
-                bounded = True
-                break
-        if end is not None:
-            payee = end
-            while True:
-                left = parent[payee]
-                previous = match_payer.get(left)
-                match_payer[left], match_payee[payee] = payee, left
-                if left == payer["id"]:
-                    break
-                payee = previous
-        if bounded:
+    while True:
+        free = [node["id"] for node in payers if node["id"] not in match_payer]
+        if not free:
             break
-    return match_payer, bounded
+        # Breadth-first layers from every free payer; each payee is reached once.
+        reached, depth, frontier, level, found = {}, dict.fromkeys(free, 0), free, 0, False
+        index = _index(payees, dated)
+        while frontier and not found:
+            following = []
+            for payer in frontier:
+                while (payee := _take(index, by_id[payer])) is not None:
+                    reached[payee] = level
+                    partner = match_payee.get(payee)
+                    if partner is None:
+                        found = True
+                    else:
+                        depth[partner] = level + 1
+                        following.append(partner)
+            frontier, level = following, level + 1
+        if not found:
+            break
+        last = level - 1
+        # Each layer keeps only payees reached at that layer (free ones at the
+        # last), so a payer at layer d sees exactly its layered-graph arcs.
+        layers = defaultdict(list)
+        for node in payees:
+            layer = reached.get(node["id"])
+            if layer is not None and (layer < last or node["id"] not in match_payee):
+                layers[layer].append(node)
+        indexes = {layer: _index(nodes, dated) for layer, nodes in layers.items()}
+        augmented = False
+        for start in free:
+            path, payer = [], start
+            while True:
+                layer = depth[payer]
+                payee = _take(indexes[layer], by_id[payer]) if layer in indexes else None
+                if payee is None:
+                    if not path:
+                        break
+                    payer = path.pop()[0]  # dead end: its payee is already removed
+                    continue
+                path.append((payer, payee))
+                if layer == last:
+                    for left, right in path:
+                        match_payer[left], match_payee[right] = right, left
+                    augmented = True
+                    break
+                payer = match_payee[payee]
+        if not augmented:
+            break
+    return match_payer
 
 
 def _sources(case_id, flow_ids):
@@ -418,7 +454,7 @@ def _pending(case_id, used, dated_hint):
             right_rows.sort(key=order)
             members = [row["id"] for row in (*left_rows, *right_rows)]
             rows_by_id = {row["id"]: row for row in (*left_rows, *right_rows)}
-            matching, bounded = _matching(left_rows, right_rows, dated)
+            matching = _matching(left_rows, right_rows, dated)
             matched = []
             for left_id, right_id in sorted(matching.items(), key=lambda item: order(rows_by_id[item[0]])):
                 left, right = rows_by_id[left_id], rows_by_id[right_id]
@@ -431,7 +467,7 @@ def _pending(case_id, used, dated_hint):
                         else min(left, right, key=lambda row: (row["trade_time"], row["id"])))
                 folded = right if kept is left else left
                 matched.append((kept["id"], folded["id"], gap, days))
-            oversize = len(members) > GROUP_LIMIT or bounded
+            oversize = len(members) > GROUP_LIMIT
             score = _score(([row["id"] for row in left_rows], [row["id"] for row in right_rows]), matched, dated)
             facts = {"payer_count": len(left_rows), "payee_count": len(right_rows),
                      "amount": format(left_rows[0]["amount"], ".2f"), "currency": left_rows[0]["currency"],
@@ -440,7 +476,7 @@ def _pending(case_id, used, dated_hint):
                                 "dates": sorted({rows_by_id[kept]["trade_time"].date().isoformat(),
                                                  rows_by_id[folded]["trade_time"].date().isoformat()})}
                                for kept, folded, gap, _ in matched[:GROUP_LIMIT]],
-                     "pair_count": len(matched), "matching_bounded": bounded,
+                     "pair_count": len(matched),
                      "least_count": len(members) - len(matched), "separate_count": len(members)}
             groups.append({"key": group_key(members), "members": members,
                            "sides": {row["id"]: "payer" for row in left_rows} | {row["id"]: "payee" for row in right_rows},
