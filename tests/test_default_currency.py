@@ -5,9 +5,11 @@ A currency column that is blank or carries an unknown value never does: a
 blank cell may belong to a foreign-currency account, so the movement stays
 pending rather than being written as CNY. The same holds for a column that
 reads as a currency column but is not bound by this reader (货币名称 USD would
-otherwise be entered as 12.34 CNY), and for a preamble naming a foreign
-currency (币种:美元).
+otherwise be entered as 12.34 CNY), and for a preamble that names any
+foreign currency or whose currency label cannot be read as CNY.
 """
+import time
+
 import pytest
 
 from test_cross_source_support import funds, register
@@ -59,7 +61,24 @@ def test_a_preamble_naming_a_foreign_currency_never_defaults_to_cny(client, make
     assert funds(client, cid)[0] == 0
 
 
-@pytest.mark.parametrize("cover", ["币种:人民币", "交易明细（币种：人民币）", "账户币种,CNY"])
+@pytest.mark.parametrize("cover", ["币种,韩元,开户行,SYN 支行", "币种,840,开户行,SYN 支行", "币种,14,开户行,SYN 支行",
+                                   "户名,账号,币种\nSYN 户,SYN-A,韩元", "户名,账号,币种\nSYN 户,SYN-A,泰铢",
+                                   "币种：人民币/美元", "币种：人民币 美元", "美元账户交易明细", "交易明细（美元）",
+                                   "本账户为美元账户", "本表以美元计", "本表按港币列示", "以美元结算",
+                                   "注：本账户不办理美元业务", "币种", "Account in HKD"])
+def test_without_a_currency_column_any_foreign_or_unreadable_preamble_withholds_cny(client, make_case, cover):
+    # Nothing else in such a table states its currency, so the preamble is
+    # read strictly; the unit or measure readers may hold a statement first.
+    cid = make_case("Synthetic strict preamble")
+    source = register(client, cid, ("plain.csv", f"{cover}\n{HEAD}\n{ROW}\n".encode()))
+    rows = [row for row in source["rows"].values() if row["disposition"] != "auxiliary"]
+    assert [row["disposition"] for row in rows] == ["unresolved"]
+    assert rows[0]["reason_code"] in {"invalid_currency", "unknown_unit", "conflicting_field"}
+    assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("cover", ["币种:人民币", "交易明细（币种：人民币）", "账户币种,CNY", "币种：人民币（CNY）",
+                                   "户名,账号,币种\nSYN 户,SYN-A,人民币", "币种：人民币；钞汇：现钞"])
 def test_a_preamble_naming_cny_keeps_the_default(client, make_case, cover):
     cid = make_case("Synthetic CNY preamble")
     register(client, cid, ("plain.csv", f"{cover}\n{HEAD}\n{ROW}\n".encode()))
@@ -113,7 +132,7 @@ def test_currency_columns_named_beyond_the_known_tails_never_default(client, mak
 
 
 @pytest.mark.parametrize("cover", ["账号,SYN-A,币种,人民币,开户行,SYN 支行\n起止日期,2026-01-01,至,2026-12-31",
-                                   "查询期间2026年1月1日元旦前后", "注：本账户不办理美元业务"])
+                                   "查询期间2026年1月1日元旦前后", "单位：元"])
 def test_preamble_text_that_is_not_a_currency_statement_keeps_the_default(client, make_case, cover):
     cid = make_case("Synthetic neutral preamble")
     source = register(client, cid, ("plain.csv", f"{cover}\n{HEAD}\n{ROW}\n".encode()))
@@ -136,3 +155,45 @@ def test_frozen_v17_keeps_a_blank_currency_cell_pending():
     plan = table_import.parse(blob, suffix=".csv", profile="funds-trace-table-v17")
     assert not plan["rows"]
     assert [item["reason_code"] for item in plan["records"]] == ["invalid_currency"]
+
+
+def _upload(client, cid, blob):
+    view = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("plain.csv", blob)})
+    assert view.status_code == 200, view.text
+    return view.json()
+
+
+def _repreview_and_commit(client, cid, view, mapping):
+    base = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    repreview = client.post(f"{base}/preview", json={"mode": "A", "mapping": mapping})
+    assert repreview.status_code == 200, repreview.text
+    body = {"mode": "A", "mapping": mapping, "mark_accounts": []}
+    if ready := repreview.json().get("ready_evidence") or repreview.json().get("layout_review"):
+        body["ready_revision"] = ready["revision"]
+    assert client.post(f"{base}/commit", json=body).status_code == 200
+    deadline = time.monotonic() + 30
+    while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert job["stage"] == "done", job
+    return job["result"]
+
+
+def test_v1_repreview_of_two_currency_columns_keeps_reading_them(client, make_case):
+    """Through the public import API: editing another field keeps both currency columns read."""
+    cid = make_case("Synthetic v1 two currency columns")
+    view = _upload(client, cid, f"{HEAD},摘要,交易币种,币种\n{ROW},SYN 货款,USD,USD\n".encode())
+    assert "currency" not in view["mapping"]
+    result = _repreview_and_commit(client, cid, view, {**view["mapping"], "summary": "摘要"})
+    assert result["ok"] == 1
+    assert funds(client, cid) == (1, [{"currency": "USD", "amount": "12.34"}])
+
+
+def test_v1_repreview_that_drops_the_only_currency_column_keeps_rows_pending(client, make_case):
+    """Through the public import API: a map without the single currency column books nothing as CNY."""
+    cid = make_case("Synthetic v1 dropped currency column")
+    view = _upload(client, cid, f"{HEAD},交易币种\n{ROW},USD\n".encode())
+    assert view["mapping"].get("currency") == "交易币种"
+    mapping = {key: value for key, value in view["mapping"].items() if key != "currency"}
+    result = _repreview_and_commit(client, cid, view, mapping)
+    assert result["ok"] == 0
+    assert funds(client, cid)[0] == 0

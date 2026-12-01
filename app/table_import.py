@@ -675,6 +675,71 @@ def _preamble_foreign_currency(rows):
     return None, None
 
 
+# Foreign currency names beyond the parsed ones; a preamble naming any of
+# them withholds the CNY default of a table without a currency column.
+_FOREIGN_CURRENCY_NAMES = ("韩元", "韩币", "泰铢", "新台币", "台币", "澳门元", "澳门币", "澳币", "卢布", "卢比",
+                           "林吉特", "比索", "披索", "里拉", "兰特", "迪拉姆", "里亚尔", "克朗", "兹罗提", "福林",
+                           "印尼盾", "越南盾", "外币", "美金")
+_PREAMBLE_FOREIGN_MENTION = []
+
+
+def _preamble_foreign_mention():
+    """Any foreign currency name, or an upper-case ISO code as a whole word.
+
+    日元 inside a date followed by 元旦 (1月1日元旦) is not a currency."""
+    if not _PREAMBLE_FOREIGN_MENTION:
+        names = {name for name, code in _CURRENCY.items() if code != "CNY"} | set(_FOREIGN_CURRENCY_NAMES)
+        codes = sorted(code for code in _ISO_CURRENCIES if code != "CNY")
+        _PREAMBLE_FOREIGN_MENTION.append(re.compile(
+            "(?:" + "|".join(sorted(names, key=len, reverse=True)) + r")(?!旦)"
+            + r"|(?<![A-Za-z0-9])(?:" + "|".join(codes) + r")(?![A-Za-z0-9])"))
+    return _PREAMBLE_FOREIGN_MENTION[0]
+
+
+_CURRENCY_VALUE_LIKE = re.compile(r"^(?:[A-Za-z]{3}|\d{1,3})$")
+
+
+def _cny_words(value):
+    """Whether every word of a currency value is CNY (人民币, 人民币（CNY）); None when empty."""
+    words = [word for word in re.split(r"[\s,，;；、/|()（）\[\]【】:：。]+", value or "") if word]
+    if not words:
+        return None
+    return all(_norm(word) in _CNY_LITERALS or word.upper() == "CNY" for word in words)
+
+
+def _preamble_withholds_cny(rows):
+    """The first preamble row that keeps a table without a currency column from the CNY default.
+
+    Strict, because nothing else in such a table states its currency: any
+    foreign currency name or ISO code anywhere withholds; a currency label
+    needs a plainly CNY value in its own cell, else in the next cell of its
+    row when that cell reads as a currency value, else in the cell below. An
+    unreadable, unknown or mixed value withholds too (币种,840; 币种：人民币/美元).
+    """
+    texts = [[unicodedata.normalize("NFKC", _text(cell)).strip() for cell in row or ()] for row in rows]
+    mention = _preamble_foreign_mention()
+    for number, row in enumerate(texts, 1):
+        for column, text in enumerate(row):
+            if not text:
+                continue
+            if mention.search(text):
+                return number
+            label = _PREAMBLE_CURRENCY_LABEL.search(text)
+            if not label or _AMOUNT_HEADING_TAIL.search(label.group(1) + label.group(2)):
+                continue
+            # The value ends where the next label of the same cell begins (币种：人民币 钞汇：现钞).
+            plain = _cny_words(re.split(r"[\s;；,，、]+(?=[^\s;；,，、:：=]+[:：=])", label.group(2))[0])
+            if plain is None:
+                following = next((cell for cell in row[column + 1:] if cell), "")
+                below = texts[number][column] if number < len(texts) and column < len(texts[number]) else ""
+                value = following if (_cny_words(following) or following in _CURRENCY
+                                      or _CURRENCY_VALUE_LIKE.match(following)) else below
+                plain = _cny_words(value)
+            if not plain:
+                return number
+    return None
+
+
 def _enum(value):
     # Header normalization is deliberately more permissive than value parsing.
     # Never delete signs or internal characters from a financial enum value.
@@ -6286,6 +6351,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         headers = raw_rows[header_no] if header_no is not None else []
         preamble_currency_row, preamble_currency = (_preamble_foreign_currency(raw_rows[:header_no])
                                                     if header_no else (None, None))
+        # Without a currency column the preamble is read strictly (see
+        # _preamble_withholds_cny); against a CNY column only a label or an
+        # amount statement can contradict it.
+        preamble_withhold_row = _preamble_withholds_cny(raw_rows[:header_no]) if header_no else None
         unbound_currency = {}
         if (not archive_member and suffix in {".csv", ".tsv", ".txt", ".xlsx"} and profile != PAYMENT_SOURCE_PROFILE
                 and _payer_role_columns(headers)):
@@ -6553,8 +6622,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             headers, row_candidates, deselected=currency_deselected))
                     if column := unbound_currency["column"]:
                         currency_reason = f"原表第 {column} 列像币种栏，现有依据无法核实，金额待核。"
-                    elif preamble_currency_row:
-                        currency_reason = f"表前第 {preamble_currency_row} 行写明非人民币币种，金额待核。"
+                    elif preamble_withhold_row:
+                        currency_reason = f"表前第 {preamble_withhold_row} 行的币种说明不能确认为人民币，金额待核。"
                     else:
                         currency_reason = None
                 elif (result is not None and preamble_currency and result.get("currency") == "CNY"
