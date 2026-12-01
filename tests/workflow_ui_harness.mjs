@@ -230,7 +230,11 @@ function harness(search = '') {
     ['let _selItem = null;', '/* ---------------- 交易上下文'],
     ['async function manageNodeMainAccount(', 'function installDataTools('],
     ['let contextTableScroll = null;', 'async function openContext('],
-    ['async function loadContext()', 'function renderContext()']]) {
+    ['async function loadContext()', 'function renderContext('],
+    ['function stopContextExplanations(', 'function bindContextExplanations(']]) {
+    // A missing end marker would silently load the rest of app.js and replace
+    // the harness stubs, so every slice must be found.
+    assert.ok(app.indexOf(start) >= 0 && app.indexOf(end, app.indexOf(start)) > app.indexOf(start), start);
     vm.runInContext(app.slice(app.indexOf(start), app.indexOf(end, app.indexOf(start))), context);
   }
   // Existing workflow cases script an accepted confirmation. The dedicated

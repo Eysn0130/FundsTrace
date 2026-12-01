@@ -1,0 +1,33 @@
+"""A remark withholds a table's amounts only when it can state their unit.
+
+Counterexample kept: a remark such as 单位万元 or 本表金额为美元 can change
+every amount of the region, so the region stays unresolved. A remark that
+only names this row, record or table, or uses 单位 for an organisation
+(单位往来款, 本笔货款, 本行转入), says nothing about a unit and no longer
+withholds the whole region, including rows without a remark.
+"""
+import pytest
+
+from app import table_import
+
+HEADER = "交易时间,本方账号,对方账号,收付标志,交易金额,交易币种,备注"
+ROWS = ("2026-07-03 16:18:19,SYN-BOOK,SYN-PEER,入,1.03,CNY,{note}",
+        "2026-07-04 09:00:00,SYN-BOOK,SYN-PEER,出,2.05,CNY,")
+
+
+def read(note):
+    raw = "\n".join((HEADER, *(row.format(note=note) for row in ROWS), "")).encode()
+    plan = table_import.parse(raw, suffix=".csv", profile=table_import.VOUCHER_REFERENCE_PROFILE)
+    postings = [record for record in plan["records"] if record["source_row"] in (2, 3)]
+    return [str(row["amount"]) for row in plan["rows"]], [record["reason_code"] for record in postings]
+
+
+@pytest.mark.parametrize("note", ["单位往来款", "本笔货款", "本行转入", "本表共一页", "开户行代发工资"])
+def test_remark_naming_a_row_or_an_organisation_keeps_the_amounts(note):
+    assert read(note) == (["1.03", "2.05"], ["transaction_valid", "transaction_valid"])
+
+
+@pytest.mark.parametrize("note", ["单位万元", "本表金额为美元", "计量单位千元", "面额"])
+def test_remark_that_can_state_a_unit_still_withholds_the_region(note):
+    amounts, reasons = read(note)
+    assert amounts == [] and set(reasons) == {"unknown_unit"}

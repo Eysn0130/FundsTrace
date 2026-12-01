@@ -15,6 +15,13 @@ _ASSIGN = re.compile(
 _CUE = re.compile(r"(?:金额|数额|发生额|支出|存入|收入|余额|手续费|费率|币种|amount|balance|fee).*(?:单位|按|以|计价|计量|美分|欧分|cents?)|"
                   r"(?:单位|计量|计价)[:=为是]|(?:美分|欧分|cents?|万元|千元).*(?:计|列示|表示|金额|发生额)")
 _UNBOUND_CUE = re.compile(r"本表|本行|本笔|本文件|单位|面额|计量|计价|currency|denominat|scaled?|计数", re.I)
+# Inside a note column a word that only names this table, row, record or file,
+# or the words 单位 and 计数, describes the business (单位往来款, 本笔货款,
+# 本行转入). It reaches the unit gate together with a scale or currency word
+# (单位万元, 本表金额为美元); the other cues reach it on their own.
+_WEAK_NOTE_CUE = re.compile(r"本表|本行|本笔|本文件|单位|计数")
+_STRONG_NOTE_CUE = re.compile(r"面额|计量|计价|currency|denominat|scaled?", re.I)
+_NOTE_SCALE = re.compile(r"元|角|厘|万|千|百|亿|倍|美分|欧分|cents?|币|USD|CNY|RMB|EUR|HKD|JPY|GBP", re.I)
 _TERMINAL_ACTIVITY = re.compile(
     r"本行(?:ATM|CRS)(?P<modifier>[\u4e00-\u9fff]{0,8})(?:存款|取款)[ \t]*[0-9]+[A-Z][0-9]+[ \t]+[0-9]+",
     re.I)
@@ -39,6 +46,11 @@ def _statement(text):
     if any(mark in value for mark in ",;。"):
         return "", "", ""
     return scope or "", subject, unit
+
+
+def _note_unit_cue(value):
+    text = unicodedata.normalize("NFKC", value)
+    return bool(_STRONG_NOTE_CUE.search(text) or _WEAK_NOTE_CUE.search(text) and _NOTE_SCALE.search(text))
 
 
 def bank_activity_label(value):
@@ -106,7 +118,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             if not isinstance(value, str) or source._text(cell) == source._RECEIPT_TIME_STATEMENT:
                 continue
             claim = _statement(value)
-            if not claim and col in note_columns and _UNBOUND_CUE.search(value):
+            if not claim and col in note_columns and _note_unit_cue(value):
                 if (separate_effects and complete_event_statement(value)
                         or col == bank_summary and len(row) == len(rows[first]) and bank_activity_label(value)):
                     continue
