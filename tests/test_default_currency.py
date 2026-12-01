@@ -345,3 +345,49 @@ def test_a_sibling_transaction_summary_is_not_a_currency_note(client, make_case)
     second = [LEDGER_HEAD.split(","), _ledger_row("2026-01-03 10:00:00", "2.05", "96.92").split(",")]
     _import_all(client, cid, "book.xlsx", _workbook([("A", first), ("B", second)]))
     assert funds(client, cid) == (2, [{"currency": "CNY", "amount": "3.08"}])
+
+
+ACCOUNT_LIST_HEAD = ["户名", "账号", "币种", "开户日期", "余额"]
+ACCOUNT_LIST_ROW = lambda currency: ["SYN 户", "SYN-BOOK-2", currency, "2020-01-01", "1000.00"]
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+def test_an_account_list_block_with_dates_and_balances_withholds_cny(client, make_case, suffix):
+    # An account list row carries an opening date and a balance; it is still
+    # not a transaction of the table, so its 美元 is read.
+    cid = make_case("Synthetic account list block")
+    first = _ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(",")
+    second = _ledger_row("2026-01-03 10:00:00", "2.05", "96.92").split(",")
+    rows = [LEDGER_HEAD.split(","), first, [], ACCOUNT_LIST_HEAD, ACCOUNT_LIST_ROW("美元"),
+            LEDGER_HEAD.split(","), second]
+    source = register(client, cid, ("sheet" + suffix, _encode(rows, suffix)))
+    assert [row for row in source["rows"].values() if row["disposition"] == "imported"] == []
+    assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+def test_a_total_row_naming_a_foreign_currency_withholds_cny(client, make_case, suffix):
+    cid = make_case("Synthetic foreign total row")
+    rows = [LEDGER_HEAD.split(","), _ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(","),
+            ["合计（美元）", "", "", "", "1.03", ""]]
+    source = register(client, cid, ("sheet" + suffix, _encode(rows, suffix)))
+    assert [row for row in source["rows"].values() if row["disposition"] == "imported"] == []
+    assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("currency,booked", [("美元", None), ("人民币", "1.03")])
+def test_an_account_list_sheet_with_dates_and_balances_decides_the_default(client, make_case, currency, booked):
+    cid = make_case(f"Synthetic account list sheet {currency}")
+    _import_all(client, cid, "book.xlsx", _workbook([("账户信息", [ACCOUNT_LIST_HEAD, ACCOUNT_LIST_ROW(currency)]),
+                                                      ("交易明细", LEDGER_SHEET)]))
+    expected = (1, [{"currency": "CNY", "amount": booked}]) if booked else (0, [])
+    assert funds(client, cid) == expected
+
+
+@pytest.mark.parametrize("currency,booked", [("美元", None), ("人民币", "1.03")])
+def test_an_account_list_file_with_dates_and_balances_decides_the_default(client, make_case, currency, booked):
+    cid = make_case(f"Synthetic account list file {currency}")
+    listing = ",".join(ACCOUNT_LIST_HEAD) + "\n" + ",".join(ACCOUNT_LIST_ROW(currency)) + "\n"
+    _import_all(client, cid, "bundle.zip", _zip([("账户信息.csv", listing), ("交易明细.csv", LEDGER_TEXT)]))
+    expected = (1, [{"currency": "CNY", "amount": booked}]) if booked else (0, [])
+    assert funds(client, cid) == expected
