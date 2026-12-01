@@ -715,11 +715,14 @@ def _preamble_withholds_cny(rows):
     needs a plainly CNY value in its own cell, else in the next cell of its
     row when that cell reads as a currency value, else in the cell below. An
     unreadable, unknown or mixed value withholds too (币种,840; 币种：人民币/美元).
+    A None row stands for a transaction row: it is not read, and a label right
+    above it is that table's column heading, not a statement.
     """
-    texts = [[unicodedata.normalize("NFKC", _text(cell)).strip() for cell in row or ()] for row in rows]
+    texts = [None if row is None else [unicodedata.normalize("NFKC", _text(cell)).strip() for cell in row]
+             for row in rows]
     mention = _preamble_foreign_mention()
     for number, row in enumerate(texts, 1):
-        for column, text in enumerate(row):
+        for column, text in enumerate(row or ()):
             if not text:
                 continue
             if mention.search(text):
@@ -731,13 +734,99 @@ def _preamble_withholds_cny(rows):
             plain = _cny_words(re.split(r"[\s;；,，、]+(?=[^\s;；,，、:：=]+[:：=])", label.group(2))[0])
             if plain is None:
                 following = next((cell for cell in row[column + 1:] if cell), "")
-                below = texts[number][column] if number < len(texts) and column < len(texts[number]) else ""
-                value = following if (_cny_words(following) or following in _CURRENCY
-                                      or _CURRENCY_VALUE_LIKE.match(following)) else below
-                plain = _cny_words(value)
+                if _cny_words(following) or following in _CURRENCY or _CURRENCY_VALUE_LIKE.match(following):
+                    plain = _cny_words(following)
+                elif number < len(texts) and texts[number] is None:
+                    continue  # a column heading over transaction rows
+                else:
+                    below = texts[number] if number < len(texts) else []
+                    plain = _cny_words(below[column] if column < len(below) else "")
             if not plain:
                 return number
     return None
+
+
+_MONEY_TEXT = re.compile(r"^[+\-]?[¥$]?[+\-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$")
+
+
+def _money_cell(value):
+    """Whether a cell holds a plain number (the money cell of a transaction row)."""
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float, Decimal)):
+        return True
+    text = unicodedata.normalize("NFKC", _text(value)).replace(" ", "").strip()
+    if len(text) > 2 and text[0] == "(" and text[-1] == ")":
+        text = text[1:-1]
+    return bool(_MONEY_TEXT.match(text))
+
+
+_DATE_TEXT = re.compile(r"^(?:\d{4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:[ T].*)?|\d{8}(?:\d{6})?)$")
+
+
+def _transaction_header(row):
+    """A table header row (trade time and a money column), whose currency column describes its own rows."""
+    found = _candidates([_text(cell) for cell in row or ()])
+    return bool(found.get("trade_time")) and any(found.get(field) for field in ("amount", "income_amt", "expense_amt"))
+
+
+def _transaction_like(row):
+    """A row with a date cell and a different number cell (no mapping needed).
+
+    A cell such as 20260102 can read as either; any two different cells do."""
+    dated, money = [], []
+    for index, cell in enumerate(row or ()):
+        if isinstance(cell, (dt.datetime, dt.date)):
+            dated.append(index)
+            continue
+        if _money_cell(cell):
+            money.append(index)
+        if _DATE_TEXT.match(unicodedata.normalize("NFKC", _text(cell)).strip()):
+            dated.append(index)
+        if dated and money and (len(dated) > 1 or len(money) > 1 or dated[0] != money[0]):
+            return True
+    return False
+
+
+def foreign_note_row(rows):
+    """The first row of another sheet or member that names a non-CNY currency.
+
+    Read like _sheet_withholds_cny without a mapping: rows with a date and a
+    number (transactions, whose summaries may say 购汇美元) and transaction
+    table headers (with their own currency columns) are skipped; account
+    sheets and notes are read strictly."""
+    return _preamble_withholds_cny([None if _transaction_like(row) else () if _transaction_header(row) else (row or ())
+                                    for row in rows])
+
+
+def _sheet_withholds_cny(raw_rows, header_no, candidates):
+    """The first row of a sheet whose notes keep a table without a currency column from CNY.
+
+    The strict preamble reading (_preamble_withholds_cny) covers every row that
+    is not a transaction: the preamble, rows between or after table regions,
+    and rows whose mapped money cells hold no number (a later account block's
+    币种：美元, a closing 以上金额为美元). Cells of transaction rows, such as a
+    summary 购汇美元, are never read. Positions are kept so labels still find
+    the cell below.
+    """
+    if header_no is None:
+        return None
+    money = [item["index"] for field in ("amount", "income_amt", "expense_amt")
+             for item in candidates.get(field, ()) if "index" in item]
+    notes = []
+    for position, row in enumerate(raw_rows):
+        if position < header_no:
+            notes.append(row or ())
+        elif position == header_no or row is None or _transaction_header(row):
+            notes.append(())
+        elif any(index < len(row) and _money_cell(row[index]) for index in money) or _transaction_like(row):
+            # Transactions of any region (a later region may move its money
+            # column) and a later region's own header (with the currency
+            # column over them) describe their own rows, not this table's notes.
+            notes.append(None)
+        else:
+            notes.append(row)
+    return _preamble_withholds_cny(notes)
 
 
 def _enum(value):
@@ -5721,7 +5810,8 @@ def parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vou
           _trial_archive_member=False, _verified_reference=None, transaction_status_policy=None,
           _prove_previous_money=False, _reported_bank_name_roles=False, _retain_physical_csv=False,
           _source_column_edits=None, _direction_alternatives=False, _reported_direction_codes=False,
-          _ordinary_source_posting=False, _posting_selection=None, _transaction_text_columns=False):
+          _ordinary_source_posting=False, _posting_selection=None, _transaction_text_columns=False,
+          _foreign_elsewhere=None):
     if profile is None:
         profile = TIME_ROLE_XLS_PROFILE if suffix.lower() == ".xls" else PROFILE
     # New exact cross-field arithmetic is independent of ambient Decimal
@@ -5741,7 +5831,7 @@ def parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vou
                           retain_physical_csv=_retain_physical_csv, source_column_edits=_source_column_edits,
                           direction_alternatives=_direction_alternatives, reported_direction_codes=_reported_direction_codes,
                           ordinary_source_posting=_ordinary_source_posting, posting_selection=_posting_selection,
-                          transaction_text_columns=_transaction_text_columns)
+                          transaction_text_columns=_transaction_text_columns, foreign_elsewhere=_foreign_elsewhere)
     return _parse(source, suffix=suffix, mode=mode, mapping=mapping,
                   reference_policy=reference_policy, voucher_reference=voucher_reference,
                   profile=profile, details_pool=_details_pool,
@@ -5754,7 +5844,7 @@ def parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vou
                   retain_physical_csv=_retain_physical_csv, source_column_edits=_source_column_edits,
                   direction_alternatives=_direction_alternatives, reported_direction_codes=_reported_direction_codes,
                   ordinary_source_posting=_ordinary_source_posting, posting_selection=_posting_selection,
-                  transaction_text_columns=_transaction_text_columns)
+                  transaction_text_columns=_transaction_text_columns, foreign_elsewhere=_foreign_elsewhere)
 
 
 def _region_row_headers(headers, profile):
@@ -5941,8 +6031,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
            trial_archive_member=False, verified_reference=None, transaction_status_policy=None,
            prove_previous_money=False, reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, ordinary_source_posting=False,
-           posting_selection=None, transaction_text_columns=False):
-    """Interpret every source record and return a write-free versioned plan."""
+           posting_selection=None, transaction_text_columns=False, foreign_elsewhere=None):
+    """Interpret every source record and return a write-free versioned plan.
+
+    foreign_elsewhere names another member of the same upload that states a
+    non-CNY currency; a table without a currency column then keeps no CNY default.
+    """
     suffix = suffix.lower()
     archive_member = ((profile in {ARCHIVE_MEMBER_PROFILE, GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE31_ARCHIVE_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES} and suffix == ".csv"
                        or profile in EVIDENCE_ARCHIVE_PROFILES and suffix in {".csv", ".txt", ".tsv", ".xlsx"}
@@ -6328,8 +6422,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         text_columns = TransactionTextColumns(source_column_edits)
     recorded_tier = False
     selected = False
+    # Another sheet of this workbook naming a foreign currency (an account
+    # sheet 币种：美元) keeps a sheet without a currency column from CNY.
+    sheet_notes = ({sheet["path"]: foreign_note_row(sheet["rows"]) for sheet in sheets}
+                   if len(sheets) > 1 else {})
     for sheet in sheets:
         raw_rows = sheet["rows"]
+        elsewhere = foreign_elsewhere or next((other["name"] or other["path"] for other in sheets
+                                               if other["path"] != sheet["path"] and sheet_notes.get(other["path"])), None)
         sections = confirmed_sections.get(sheet["path"], {})
         if confirmed_layout is not None and not sections:
             _append_auxiliary_sheet(plan, sheet, confirmed_field_description=True,
@@ -6351,10 +6451,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         headers = raw_rows[header_no] if header_no is not None else []
         preamble_currency_row, preamble_currency = (_preamble_foreign_currency(raw_rows[:header_no])
                                                     if header_no else (None, None))
-        # Without a currency column the preamble is read strictly (see
-        # _preamble_withholds_cny); against a CNY column only a label or an
-        # amount statement can contradict it.
-        preamble_withhold_row = _preamble_withholds_cny(raw_rows[:header_no]) if header_no else None
+        # Against a CNY column only a preamble label or amount statement can
+        # contradict it; without a currency column every note of the sheet is
+        # read strictly (_sheet_withholds_cny, below once candidates exist).
         unbound_currency = {}
         if (not archive_member and suffix in {".csv", ".tsv", ".txt", ".xlsx"} and profile != PAYMENT_SOURCE_PROFILE
                 and _payer_role_columns(headers)):
@@ -6364,6 +6463,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             voucher_reference=voucher_reference, profile=profile, tiered_proof=initial_tier,
             manual_mapping_evidence=manual_mapping_evidence, currency_deselected=currency_deselected,
             reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
+        withhold_row = _sheet_withholds_cny(raw_rows, header_no, candidates)
         if verified_reference is not None:
             if (header_no != 0 or verified_reference["header_row"] != 1
                     or active_reference_policy != TRANSACTION_REFERENCE_POLICY
@@ -6622,8 +6722,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             headers, row_candidates, deselected=currency_deselected))
                     if column := unbound_currency["column"]:
                         currency_reason = f"原表第 {column} 列像币种栏，现有依据无法核实，金额待核。"
-                    elif preamble_withhold_row:
-                        currency_reason = f"表前第 {preamble_withhold_row} 行的币种说明不能确认为人民币，金额待核。"
+                    elif withhold_row:
+                        currency_reason = f"原表第 {withhold_row} 行的币种说明不能确认为人民币，金额待核。"
+                    elif elsewhere:
+                        currency_reason = f"同一上传的「{elsewhere}」写明或提到非人民币币种，金额待核。"
                     else:
                         currency_reason = None
                 elif (result is not None and preamble_currency and result.get("currency") == "CNY"

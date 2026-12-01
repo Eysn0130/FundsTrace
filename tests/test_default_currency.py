@@ -197,3 +197,151 @@ def test_v1_repreview_that_drops_the_only_currency_column_keeps_rows_pending(cli
     result = _repreview_and_commit(client, cid, view, mapping)
     assert result["ok"] == 0
     assert funds(client, cid)[0] == 0
+
+
+LEDGER_HEAD = "交易时间,本方账号,对方账号,借贷标志,交易金额,余额"
+
+
+def _ledger_row(stamp, amount, balance):
+    return f"{stamp},SYN-OWN-0001,SYN-OTHER-0002,借,{amount},{balance}"
+
+
+@pytest.mark.parametrize("cover,reason", [("本表以美元计", "invalid_currency"), ("本表按港币列示", "invalid_currency"),
+                                          ("美元账户交易明细", "invalid_currency"), ("币种,韩元,开户行,SYN 支行", "invalid_currency")])
+def test_own_ledger_tables_read_the_preamble_strictly_too(client, make_case, cover, reason):
+    cid = make_case("Synthetic own-ledger strict preamble")
+    blob = f"{cover}\n{LEDGER_HEAD}\n{_ledger_row('2026-01-02 10:00:00', '1.03', '98.97')}\n".encode()
+    source = register(client, cid, ("ledger.csv", blob))
+    rows = [row for row in source["rows"].values() if row["disposition"] != "auxiliary"]
+    assert [(row["disposition"], row["reason_code"]) for row in rows] == [("unresolved", reason)]
+    assert funds(client, cid)[0] == 0
+
+
+def _blocks(layout):
+    """Synthetic sheets whose foreign-currency note sits after the first table header."""
+    first = _ledger_row("2026-01-02 10:00:00", "1.03", "98.97")
+    second = _ledger_row("2026-01-03 10:00:00", "2.05", "96.92")
+    if layout == "account blocks":
+        return [["账号：SYN-BOOK-1 币种：人民币"], LEDGER_HEAD.split(","), first.split(","), [],
+                ["账号：SYN-BOOK-2 币种：美元"], LEDGER_HEAD.split(","), second.split(",")]
+    if layout == "between blocks":
+        return [LEDGER_HEAD.split(","), first.split(","), [], ["美元账户交易明细"],
+                LEDGER_HEAD.split(","), second.split(",")]
+    return [LEDGER_HEAD.split(","), first.split(","), second.split(","), ["注：以上金额为美元"]]
+
+
+def _encode(rows, suffix):
+    if suffix == ".csv":
+        # Pad every line to one width: a ragged CSV is refused before any reading.
+        width = max(len(row) for row in rows)
+        return "\n".join(",".join([*row, *[""] * (width - len(row))]) for row in rows).encode() + b"\n"
+    import io
+    from openpyxl import Workbook
+    book = Workbook()
+    sheet = book.active
+    for row in rows:
+        sheet.append(row)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+@pytest.mark.parametrize("layout", ["account blocks", "between blocks", "closing note"])
+def test_a_foreign_currency_note_anywhere_in_the_sheet_withholds_cny(client, make_case, suffix, layout):
+    # A note after the first header (a later account block, a line between
+    # blocks, a closing note) states the currency as much as a preamble does.
+    cid = make_case(f"Synthetic sheet note {layout}")
+    source = register(client, cid, ("sheet" + suffix, _encode(_blocks(layout), suffix)))
+    booked = [row for row in source["rows"].values() if row["disposition"] == "imported"]
+    assert booked == []
+    assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+def test_a_summary_naming_a_foreign_currency_does_not_withhold_cny(client, make_case, suffix):
+    # Cells of transaction rows are not notes: 购汇美元 is what the CNY movement paid for.
+    cid = make_case("Synthetic summary mention")
+    head = LEDGER_HEAD + ",摘要"
+    rows = [head.split(","), (_ledger_row("2026-01-02 10:00:00", "1.03", "98.97") + ",购汇美元").split(",")]
+    register(client, cid, ("sheet" + suffix, _encode(rows, suffix)))
+    assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "1.03"}])
+
+
+def _workbook(sheets):
+    import io
+    from openpyxl import Workbook
+    book = Workbook()
+    for number, (title, rows) in enumerate(sheets):
+        sheet = book.active if number == 0 else book.create_sheet()
+        sheet.title = title
+        for row in rows:
+            sheet.append(row)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def _zip(members):
+    import io
+    import zipfile
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for name, text in members:
+            archive.writestr(name, text.encode())
+    return out.getvalue()
+
+
+def _import_all(client, cid, name, blob):
+    """Upload, commit the automatic reading and wait (any number of documents)."""
+    view = _upload_named(client, cid, name, blob)
+    base = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}
+    if ready := view.get("ready_evidence") or view.get("layout_review"):
+        body["ready_revision"] = ready["revision"]
+    assert client.post(f"{base}/commit", json=body).status_code == 200
+    deadline = time.monotonic() + 30
+    while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert job["stage"] == "done", job
+    return job["result"]
+
+
+def _upload_named(client, cid, name, blob):
+    view = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": (name, blob)})
+    assert view.status_code == 200, view.text
+    return view.json()
+
+
+ACCOUNT_SHEET = lambda currency: [["账号", "SYN-BOOK-1"], ["币种", currency]]
+LEDGER_SHEET = [LEDGER_HEAD.split(","), _ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(",")]
+LEDGER_TEXT = f"{LEDGER_HEAD}\n{_ledger_row('2026-01-02 10:00:00', '1.03', '98.97')}\n"
+
+
+@pytest.mark.parametrize("currency,booked", [("美元", None), ("人民币", "1.03")])
+def test_an_account_sheet_of_the_same_workbook_decides_the_default(client, make_case, currency, booked):
+    # Bank packages often state the currency on an account sheet beside the
+    # transaction sheet; a foreign one there keeps the sheet from CNY.
+    cid = make_case(f"Synthetic account sheet {currency}")
+    _import_all(client, cid, "book.xlsx", _workbook([("账户信息", ACCOUNT_SHEET(currency)), ("交易明细", LEDGER_SHEET)]))
+    expected = (1, [{"currency": "CNY", "amount": booked}]) if booked else (0, [])
+    assert funds(client, cid) == expected
+
+
+@pytest.mark.parametrize("currency,booked", [("美元", None), ("人民币", "1.03")])
+def test_an_account_file_of_the_same_package_decides_the_default(client, make_case, currency, booked):
+    cid = make_case(f"Synthetic account file {currency}")
+    blob = _zip([("账户信息.csv", f"账号,SYN-BOOK-1\n币种,{currency}\n"), ("交易明细.csv", LEDGER_TEXT)])
+    _import_all(client, cid, "bundle.zip", blob)
+    expected = (1, [{"currency": "CNY", "amount": booked}]) if booked else (0, [])
+    assert funds(client, cid) == expected
+
+
+def test_a_sibling_transaction_summary_is_not_a_currency_note(client, make_case):
+    # Only notes and account sheets are read across sheets; a transaction row's
+    # summary (购汇美元) on another sheet says nothing about this one.
+    cid = make_case("Synthetic sibling summary")
+    first = [[*LEDGER_HEAD.split(","), "摘要"], [*_ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(","), "购汇美元"]]
+    second = [LEDGER_HEAD.split(","), _ledger_row("2026-01-03 10:00:00", "2.05", "96.92").split(",")]
+    _import_all(client, cid, "book.xlsx", _workbook([("A", first), ("B", second)]))
+    assert funds(client, cid) == (2, [{"currency": "CNY", "amount": "3.08"}])
