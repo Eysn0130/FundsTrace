@@ -534,18 +534,24 @@ def rebuild(case_id):
     db.x("delete from mirror_groups where case_id=?", [case_id])
     db.x("delete from mirror_group_members where case_id=?", [case_id])
     if groups:
-        db.executemany("""insert into mirror_groups(case_id,group_key,stage,question,candidates,candidates_complete,
+        rows = [(group["key"], not group["oversize"], json.dumps([str(value) for value in sorted(group["members"])]),
+                 hashlib.sha256(json.dumps(sorted((flow_id, *source) for flow_id in group["members"]
+                                                  for source in sorted(sources.get(flow_id, ()))),
+                                           default=str).encode()).hexdigest()[:32],
+                 group["oversize"], group["score"], json.dumps(group["facts"], ensure_ascii=False), group["verdict"])
+                for group in groups]
+        columns = [list(column) for column in zip(*rows)]
+        # One statement over parallel arrays: executemany writes row by row.
+        db.x("""insert into mirror_groups(case_id,group_key,stage,question,candidates,candidates_complete,
                 location_json,source_revision,oversize,score_same,facts_json,policy,verdict)
-                values (?,?,'same_pair','same_transfer','["same","separate"]',?,?,?,?,?,?,?,?)""",
-            [(case_id, group["key"], not group["oversize"], json.dumps([str(value) for value in sorted(group["members"])]),
-              hashlib.sha256(json.dumps(sorted((flow_id, *source) for flow_id in group["members"]
-                                               for source in sorted(sources.get(flow_id, ()))),
-                                        default=str).encode()).hexdigest()[:32],
-              group["oversize"], group["score"], json.dumps(group["facts"], ensure_ascii=False),
-              POLICY, group["verdict"]) for group in groups])
-        db.executemany("insert into mirror_group_members(case_id,flow_id,group_key,side) values (?,?,?,?)",
-                       [(case_id, flow_id, group["key"], group["sides"][flow_id])
-                        for group in groups for flow_id in group["members"]])
+                select ?,unnest(?::varchar[]),'same_pair','same_transfer','["same","separate"]',unnest(?::boolean[]),
+                    unnest(?::varchar[]),unnest(?::varchar[]),unnest(?::boolean[]),unnest(?::smallint[]),
+                    unnest(?::varchar[]),?,unnest(?::varchar[])""",
+             [case_id, *columns[:7], POLICY, columns[7]])
+        members = [(flow_id, group["key"], group["sides"][flow_id]) for group in groups for flow_id in group["members"]]
+        db.x("""insert into mirror_group_members(case_id,flow_id,group_key,side)
+                select ?,unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::varchar[])""",
+             [case_id, *map(list, zip(*members))])
     changed_groups = stored_groups != {(group["key"], group["verdict"]) for group in groups}
     before = {(row["flow_id"], row["kept_id"], row["peer_id"], row["rule"]) for row in db.q_raw(
         "select flow_id,kept_id,peer_id,rule from mirror_pairs where case_id=?", [case_id])}
@@ -553,9 +559,11 @@ def rebuild(case_id):
         (kept, kept, folded, rule) for kept, folded, rule in found}
     db.x("delete from mirror_pairs where case_id=?", [case_id])
     if found:
-        values = [(case_id, folded, kept, kept, rule) for kept, folded, rule in found]
-        values += [(case_id, kept, kept, folded, rule) for kept, folded, rule in found]
-        db.executemany("insert into mirror_pairs(case_id,flow_id,kept_id,peer_id,rule) values (?,?,?,?,?)", values)
+        values = [(folded, kept, kept, rule) for kept, folded, rule in found]
+        values += [(kept, kept, folded, rule) for kept, folded, rule in found]
+        db.x("""insert into mirror_pairs(case_id,flow_id,kept_id,peer_id,rule)
+                select ?,unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[])""",
+             [case_id, *map(list, zip(*values))])
     db.x("insert into mirror_state(case_id,policy) values (?,?) on conflict(case_id) do update set policy=excluded.policy",
          [case_id, POLICY])
     return before != after or changed_groups
