@@ -391,3 +391,45 @@ def test_an_account_list_file_with_dates_and_balances_decides_the_default(client
     _import_all(client, cid, "bundle.zip", _zip([("账户信息.csv", listing), ("交易明细.csv", LEDGER_TEXT)]))
     expected = (1, [{"currency": "CNY", "amount": booked}]) if booked else (0, [])
     assert funds(client, cid) == expected
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+@pytest.mark.parametrize("note,where", [("英镑账户交易明细", "between"), ("美金账户交易明细", "between"),
+                                        ("泰铢账户交易明细", "between"), ("注：以上金额为英镑", "after")])
+def test_any_foreign_name_in_a_later_note_withholds_cny(client, make_case, suffix, note, where):
+    # The note rows read after the first header use the same foreign names as the preamble.
+    cid = make_case(f"Synthetic later note {note}")
+    first = _ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(",")
+    second = _ledger_row("2026-01-03 10:00:00", "2.05", "96.92").split(",")
+    rows = ([LEDGER_HEAD.split(","), first, [], [note], LEDGER_HEAD.split(","), second] if where == "between"
+            else [LEDGER_HEAD.split(","), first, second, [note]])
+    source = register(client, cid, ("sheet" + suffix, _encode(rows, suffix)))
+    assert [row for row in source["rows"].values() if row["disposition"] == "imported"] == []
+    assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("note", ["本账户为英镑账户", "美金账户"])
+def test_any_foreign_name_on_another_sheet_withholds_cny(client, make_case, note):
+    cid = make_case(f"Synthetic sheet note {note}")
+    _import_all(client, cid, "book.xlsx", _workbook([("说明", [[note]]), ("交易明细", LEDGER_SHEET)]))
+    assert funds(client, cid) == (0, [])
+
+
+def test_any_foreign_name_in_another_file_withholds_cny(client, make_case):
+    cid = make_case("Synthetic file note")
+    _import_all(client, cid, "bundle.zip", _zip([("说明.csv", "本账户为英镑账户\n"), ("交易明细.csv", LEDGER_TEXT)]))
+    assert funds(client, cid) == (0, [])
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+def test_an_account_block_opening_with_its_date_is_still_a_note(client, make_case, suffix):
+    # 开户日期 in the first column reads as a time, but the row has no money
+    # in the table's amount column: it is an account row, not a transaction.
+    cid = make_case("Synthetic dated account block")
+    first = _ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(",")
+    second = _ledger_row("2026-01-03 10:00:00", "2.05", "96.92").split(",")
+    rows = [LEDGER_HEAD.split(","), first, [], ["开户日期", "账号", "币种", "余额"],
+            ["2020-01-01", "SYN-BOOK-2", "美元", "1000.00"], LEDGER_HEAD.split(","), second]
+    source = register(client, cid, ("sheet" + suffix, _encode(rows, suffix)))
+    assert [row for row in source["rows"].values() if row["disposition"] == "imported"] == []
+    assert funds(client, cid)[0] == 0
