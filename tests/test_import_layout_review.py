@@ -1082,6 +1082,36 @@ def test_trial_withholds_a_cny_column_against_a_foreign_preamble(client, make_ca
             ("100.25", "CNY"), ("22.50", "CNY")]
 
 
+# Five kinds of row against one preamble, as in test_default_currency:
+# (currency heading, cell, mapped as currency).
+TRIAL_CNY_CELLS = {"bound CNY": ("交易币种", "CNY", True), "bound blank": ("交易币种", "", True),
+                   "bound yen sign": ("交易币种", "¥", True),
+                   "unbound CNY": ("币种名称", "人民币", False), "unbound blank": ("币种名称", "", False),
+                   "no currency column": (None, None, False)}
+BLANK_KINDS = {"bound blank", "bound yen sign", "unbound blank", "no currency column"}
+
+
+@pytest.mark.parametrize("kind", TRIAL_CNY_CELLS)
+@pytest.mark.parametrize("cover,held", [
+    ("币种：日圆", set(TRIAL_CNY_CELLS)), ("币种：US Dollar", set(TRIAL_CNY_CELLS)), ("币种：US$", set(TRIAL_CNY_CELLS)),
+    ("币种：多币种", BLANK_KINDS), ("币种：840", BLANK_KINDS), ("币种：全部", set()), ("币种：¥", set()),
+    ("户名：张福林", set())])
+def test_trial_reads_the_preamble_against_each_kind_of_cny_row_as_the_parser_does(client, make_case, kind, cover, held):
+    case = make_case()
+    heading, cell, bound = TRIAL_CNY_CELLS[kind]
+    head = "发生时点,已调单账户,对方账号,交易金额,收付标志" + (f",{heading}" if heading else "")
+    row = "2026-01-01 10:00:00,SYN-A,SYN-B,100.25,出" + (f",{cell}" if heading else "")
+    _, url, revision = setup_review(client, case, f"{cover}\n{head}\n{row}\n".encode())
+    fields = FIELDS if bound else {key: value for key, value in FIELDS.items() if key != "currency"}
+    response = client.post(url + "/dry-run", json={**revision, "regions": [region(header=2, last=3, fields=fields)]})
+    assert response.status_code == 200, response.text
+    [result] = response.json()["regions"][0]["rows"]
+    if kind in held:
+        assert (result["preview"], result["reason"]) == (None, "invalid_currency")
+    else:
+        assert (result["preview"]["amount"], result["preview"]["currency"]) == ("100.25", "CNY")
+
+
 def test_explicit_csv_layout_full_preview_and_commit_replays_same_original(client, database, make_case, tmp_path):
     case = make_case()
     raw = ("字段口径：发生时点表示交易时间，已调单账户表示本方账号\n".encode() + UNKNOWN)

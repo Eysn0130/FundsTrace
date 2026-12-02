@@ -368,8 +368,12 @@ def test_yen_symbol_alone_does_not_establish_cny_currency():
     assert plan["rows"][0]["currency"] == "JPY"
 
 
-def test_yen_symbol_is_not_an_unambiguous_currency_column_value():
-    plan = a(["date", "payer_account", "payee_account", "amount", "currency"], [["2026-01-01", "A", "B", "12", "¥"]])
+@pytest.mark.parametrize("sign", ["¥", "￥"])
+def test_a_yen_sign_in_a_currency_column_is_cny(sign):
+    """Maintainer rule (2026-12-02): ¥ and ￥ in a bound currency cell are CNY; JP¥ is not."""
+    plan = a(["date", "payer_account", "payee_account", "amount", "currency"], [["2026-01-01", "A", "B", "12", sign]])
+    assert [(str(row["amount"]), row["currency"]) for row in plan["rows"]] == [("12.00", "CNY")]
+    plan = a(["date", "payer_account", "payee_account", "amount", "currency"], [["2026-01-01", "A", "B", "12", "JP¥"]])
     assert not plan["rows"]
     assert plan["records"][0]["reason_code"] == "invalid_currency"
 
