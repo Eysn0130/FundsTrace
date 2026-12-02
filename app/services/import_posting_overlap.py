@@ -1124,16 +1124,26 @@ def reattribute_withdrawn_ledgers(case, batch, snapshot):
 
     Before each ledger kept its own observation, the payer's row and the
     payee's row of one transfer could share a flow; its own account and name
-    are those of the row that created it. Call this inside the withdrawing
-    transaction, before the batch's links are removed. A flow whose creating
-    row is being withdrawn while other active sources still support it is
-    checked against those sources: the same member bytes and physical row
-    keep it; otherwise the remaining originals must state its own account in
-    their mapped cell. When they all state the other endpoint the flow is
-    attributed to that ledger. Unreadable, unmapped or disagreeing originals
-    prove no owner: the own account and name are cleared and the observation
-    stays pending, with its amount, endpoints and remaining sources intact.
-    Returns ``{flow id: "kept" | "reattributed" | "pending"}``.
+    are those of the row that created it. The withdrawal
+    (``imports._withdraw_batch``) calls this inside its transaction, before
+    the batch's links are removed. A flow whose creating row is being
+    withdrawn while other active sources still support it is checked against
+    those sources: the same member bytes and physical row keep it; otherwise
+    the remaining originals must state its own account in their mapped cell.
+    When they all state the other endpoint the flow is attributed to that
+    ledger. Unreadable, unmapped or disagreeing originals prove no owner: the
+    own account and name are cleared and the observation stays pending, with
+    its amount, endpoints and remaining sources intact.
+
+    The basis is only the cell under the mapped own-account heading of each
+    remaining original, read from a unique column of that name
+    (``_stated_owner``): an own account the importer took from a card column
+    because the account cell was blank, or a heading written twice, states
+    no owner and leaves the flow pending. ``flows.self_account`` and
+    ``self_name`` are overwritten and the former values are not kept; the
+    withdrawal cannot be undone, and importing the withdrawn source again
+    books its row as its own ledger's observation instead of restoring this
+    flow's own account. Returns ``{flow id: "kept" | "reattributed" | "pending"}``.
     """
     cursor = db.con().execute("""
         with gone as (
@@ -1143,7 +1153,8 @@ def reattribute_withdrawn_ledgers(case, batch, snapshot):
                  fs.source_id in (select source_id from gone) withdrawn
           from flow_sources fs
           join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
-          where fs.case_id=?
+          where fs.case_id=? and fs.flow_id in (select flow_id from flow_sources
+            where case_id=? and disposition='imported' and source_id in (select source_id from gone))
         ), shared as (
           select flow_id from links group by flow_id
           having bool_or(withdrawn and disposition='imported') and bool_or(not withdrawn)
@@ -1158,7 +1169,7 @@ def reattribute_withdrawn_ledgers(case, batch, snapshot):
         left join import_records r on r.case_id=f.case_id and r.source_id=l.source_id and r.record_no=l.record_no
         left join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
         where coalesce(f.self_account,'')<>''
-        order by l.flow_id,l.source_id,l.record_no""", [case, batch, case, case])
+        order by l.flow_id,l.source_id,l.record_no""", [case, batch, case, case, case])
     flows, sources = {}, {}
     for (fid, src, withdrawn, disposition, member, number, sha, mapping, profile,
          own, own_name, payer, payer_name, payee, payee_name) in cursor.fetchall():

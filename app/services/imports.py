@@ -3133,6 +3133,12 @@ def _withdraw_batch(case_id, batch_id):
           where s.case_id=? and f.batch_id=?
         union select source_id from import_source_operations where case_id=? and batch_id=?
         """, [case_id, batch_id, case_id, batch_id])]
+    # A flow written by this operation's row and still supported by another
+    # ledger's row (stored before each ledger kept its own observation) takes
+    # the own account that the remaining originals state, or none. It reads
+    # the links this operation is about to remove, inside this transaction.
+    from . import import_posting_overlap
+    import_posting_overlap.reattribute_withdrawn_ledgers(case_id, batch_id, _source)
     # Withdraw this operation's support first. A retained source metadata
     # row alone is not support: require a live operation and its flow link.
     db.x("update import_source_operations set active=false where case_id=? and batch_id=?", [case_id, batch_id])

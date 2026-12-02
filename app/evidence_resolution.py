@@ -903,8 +903,8 @@ _RURAL_FAMILY = (("农村信用", "农村商业银行", "农商银行", "农村�
 # short name (工行, 邮储) then names it by itself; a group name (平安, 中信) only
 # as the whole text, right before a bank word, or with a branch word after a
 # place (平安深圳分行), never after a street or building (平安路支行).
-# Only full names on both sides separate two endpoints: a short or Latin name
-# tells that two names are one bank, never that they are two.
+# Only brands confirmed by a full name separate endpoints: a short or Latin
+# name joins its brand's full name, and never confirms a brand by itself.
 _BRANDS = (
     ("工商银行", ("工商银行",), ("工行",), ("icbc",)), ("农业银行", ("农业银行",), ("农行",), ("abc", "abchina")),
     ("建设银行", ("建设银行",), ("建行",), ("ccb",)), ("交通银行", ("交通银行",), ("交行",), ("bocom", "comm")),
@@ -1028,17 +1028,27 @@ def _institution_relation(left, right):
 def _institution_groups(banks):
     """``({raw: brand}, pending)`` for the names stated for one number.
 
-    The mapping is empty unless every name is a recognized brand, at least
-    two brands are stated, and every two names of different brands are both
-    full names: the label of a separate endpoint is the canonical brand,
-    never a spelling. ``pending`` tells that the names stay together
-    without being known to be one institution.
+    The names are grouped by brand first: a short name joins the full names
+    of its brand. A brand is confirmed when its group holds a full name. The
+    mapping is empty unless at least two brands are confirmed and every
+    name belongs to a confirmed group: a name of no brand, a brand known
+    only by short names, or rural names of places not known to be one keep
+    the number together. ``{中国工商银行, 工行, 建设银行}`` is two
+    endpoints, with 工行 on the 工商银行 one; ``{工行, 建设银行}`` is one
+    endpoint marked for review. The label of a separate endpoint is the
+    canonical brand, never a spelling. ``pending`` tells that the names stay
+    together without being known to be one institution.
     """
     forms = {raw: form for raw in banks if (form := _institution(raw))}
-    relations = {_institution_relation(forms[raw], forms[other])
-                 for index, raw in enumerate(sorted(forms)) for other in sorted(forms)[:index]}
-    if "conflict" in relations and "uncertain" not in relations:
-        return {raw: form[0] for raw, form in forms.items()}, False
+    names = sorted(forms)
+    relations = {_institution_relation(forms[raw], forms[other]) for index, raw in enumerate(names) for other in names[:index]}
+    groups = defaultdict(list)
+    for raw in names:
+        groups[forms[raw][0]].append(forms[raw])
+    if ("" not in groups and len(groups) > 1 and all(any(form[2] for form in group) for group in groups.values())
+            and all(_institution_relation(form, other) == "same"
+                    for group in groups.values() for index, form in enumerate(group) for other in group[:index])):
+        return {raw: forms[raw][0] for raw in names}, False
     return {}, bool(relations - {"same"})
 
 
