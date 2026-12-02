@@ -13,6 +13,7 @@ const { pathToFileURL } = require('node:url');
 const { startupTarget, createInstalledStartupProbe, assertNativeClientGeometry, assertNativeWindowBounds,
   assertNativeMaximizedWindowBounds, assertNativeCaptionState, assertSavedPresentationWindow, expectedStartupBounds } = require('./installed-startup-journey.cjs');
 const { readWindowState } = require('../preferences.cjs');
+const { seedsModelPreference, disableModelDownload } = require('./installed-model-preference.cjs');
 const { HEIGHT: CAPTION_HEIGHT, titlebarTarget, createInstalledTitlebarProbe, runInstalledTitlebarJourney, safeTitlebarFailure,
   safeProtocolMethod, protocolError, safeInstalledFailure, createMainErrorMarkerProbe } = require('./installed-titlebar-journey.cjs');
 const { runInstalledGraphJourney, safeJourneyFailure } = require('./installed-graph-journey.cjs');
@@ -718,6 +719,8 @@ async function restorePresentationPreferences(snapshot) {
     await assertStartupData(userRoot, value.freshStartup);
     if (!value.freshStartup && !value.updateFixture && !value.productionUpdate && !value.presentationBaseline)
       presentationPreferences = await readPresentationPreferences(userRoot);
+    // Synthetic test data: long current-client journeys never start a real model download.
+    if (seedsModelPreference(value)) await disableModelDownload(userRoot);
     for (const output of [value.reportPath, value.screenshot].filter(Boolean)) {
       assert.ok(!within(userRoot, output) && !within(value.installRoot, output));
     }

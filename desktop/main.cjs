@@ -14,6 +14,7 @@ const { createStartup, waitForWorkbench } = require('./startup.cjs');
 const { createWindowShell, HEIGHT: TITLEBAR_HEIGHT } = require('./window-shell.cjs');
 const appearance = require('./appearance.cjs');
 const sourceCopies = require('./source-copies.cjs');
+const models = require('./models.cjs');
 const appIcon = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
 const modelTrial = process.argv.includes('--model-trial');
@@ -31,7 +32,7 @@ app.setAppUserModelId('com.eysn.fundstrace');
 const synthetic = process.argv.includes('--synthetic');
 let backend, preparation, temporaryRoot = trialRoot, quitting = false, shutdownComplete = false, fatalShown = false;
 let updateService, installUpdate = false, updateTimer;
-let sourceCopyService;
+let sourceCopyService, modelService;
 const owned = new Set();
 const windows = new Set();
 const shells = new Map();
@@ -56,6 +57,8 @@ else {
       try {
         await preparation?.catch(() => {});
         await sourceCopyService?.dispose();
+        // Aborts transfers and records resumable progress before the process exits.
+        await modelService?.dispose();
         const graceful = await backend?.stop();
         if (installUpdate && graceful !== true) {
           installUpdate = false;
@@ -398,6 +401,32 @@ else {
         if (['check', 'download', 'install'].includes(action)) return updateService.action(action);
         return null;
       });
+      // Installed builds only: source/synthetic runs never fetch 6 GB of models.
+      let modelSession;
+      modelService = models.modelService({
+        enabled: app.isPackaged && !synthetic && !modelTrial,
+        directory: models.modelDirectory({ platform: process.platform, env: process.env,
+          userData: app.getPath('userData'), appData: app.getPath('appData') }),
+        totalMemory: os.totalmem(), preferences,
+        fetch: (url, init) => (modelSession ||= models.downloadSession(session)).fetch(url, init),
+        chooseFiles: async owner => {
+          const options = { title: '离线导入模型', properties: ['openFile', 'multiSelections'], filters: [{ name: 'GGUF', extensions: ['gguf'] }] };
+          const result = await (owner && !owner.isDestroyed() ? dialog.showOpenDialog(owner, options) : dialog.showOpenDialog(options));
+          return result.canceled ? [] : result.filePaths;
+        },
+        notify: value => {
+          for (const win of windows) {
+            const contents = windowContents(win);
+            if (!win.isDestroyed() && contents && !contents.isDestroyed() && pageAllowed(contents.getURL(), origin)) contents.send(models.CHANNEL, value);
+          }
+        },
+      });
+      ipcMain.handle(models.CHANNEL, (event, action) => {
+        if (!updates.allowed(event, origin, owned) || quitting || !models.ACTIONS.includes(action)) return null;
+        if (action === 'state') return modelService.snapshot();
+        const owner = [...windows].find(win => shells.get(win)?.contents === event.sender) || null;
+        return modelService.action(action, owner);
+      });
       const workbench = waitForWorkbench(primary, origin, { ipcMain, contents: primaryContents });
       try {
         await Promise.all([
@@ -417,6 +446,8 @@ else {
       if (!await startup.finished || quitting || primary.isDestroyed()) return;
       menuReady = true;
       if (process.platform === 'darwin') Menu.setApplicationMenu(Menu.buildFromTemplate(menuTemplate(primary)));
+      // Background model download is considered only once the workbench is shown.
+      void modelService.init();
       if (updatesEnabled) {
         void updateService.action('check');
         updateTimer = setInterval(() => { if (!quitting) void updateService.action('check'); }, 6 * 60 * 60 * 1000);

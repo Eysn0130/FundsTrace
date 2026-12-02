@@ -48,6 +48,21 @@ contextBridge.exposeInMainWorld('FundsDesktopUpdates', Object.freeze({
     return () => ipcRenderer.removeListener(updateChannel, listener);
   },
 }));
+// Fixed model actions only; Main chooses files and never returns paths or URLs.
+const modelChannel = 'funds-trace:models';
+contextBridge.exposeInMainWorld('FundsDesktopModels', Object.freeze({
+  state: () => ipcRenderer.invoke(modelChannel, 'state'),
+  start: () => ipcRenderer.invoke(modelChannel, 'start'),
+  pause: () => ipcRenderer.invoke(modelChannel, 'pause'),
+  import: () => ipcRenderer.invoke(modelChannel, 'import'),
+  setAuto: enabled => ipcRenderer.invoke(modelChannel, enabled === true ? 'auto-on' : 'auto-off'),
+  subscribe: callback => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on(modelChannel, listener);
+    return () => ipcRenderer.removeListener(modelChannel, listener);
+  },
+}));
 const sourceChannel = 'funds-trace:source-copy';
 contextBridge.exposeInMainWorld('FundsDesktopSources', Object.freeze({
   prepare: ({ caseId, sourceId }) => ipcRenderer.invoke(sourceChannel, 'prepare', { caseId, sourceId }),

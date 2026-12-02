@@ -1,5 +1,5 @@
 """Verify the pinned local SDK's two review wire shapes and terminal replies."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import re
 
@@ -10,6 +10,11 @@ CHAT = "openai-completions"
 RESPONSES = "openai-responses"
 PATHS = {CHAT: "/v1/chat/completions", RESPONSES: "/v1/responses"}
 TOOL = "read_source_witness"
+MCP_SERVER = "fundstrace"
+# The host's MCP client presents a served tool to the model under this name.
+MCP_TOOL = f"mcp__{MCP_SERVER}__{TOOL}"
+# The bare name is accepted only while a profile still loads the plugin tool.
+TOOL_NAMES = (MCP_TOOL, TOOL)
 _DESCRIPTION = "Read one registered column page of the active source when more evidence is needed."
 _ID = re.compile(r"[A-Za-z0-9_-]{1,96}")
 _FENCE = re.compile(r"\x60\x60\x60(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60\x60\x60", re.I)
@@ -55,6 +60,7 @@ class WitnessCall:
     call_id: str
     page: str
     item_id: str | None = None
+    name: str = field(kw_only=True)
 
     @property
     def tool_id(self):
@@ -63,22 +69,34 @@ class WitnessCall:
 
 def _witness_call(name, call_id, arguments, item_id=None):
     args = decode(arguments)
-    if (name != TOOL or not isinstance(call_id, str) or not _ID.fullmatch(call_id)
+    if (name not in TOOL_NAMES or not isinstance(call_id, str) or not _ID.fullmatch(call_id)
             or item_id is not None and (not isinstance(item_id, str) or not _ID.fullmatch(item_id))
             or type(args) is not dict or args.keys() != {"page"} or type(args["page"]) is not str):
         raise ValueError("Unexpected review tool call")
-    return WitnessCall(call_id, args["page"], item_id)
+    return WitnessCall(call_id, args["page"], item_id, name=name)
 
 
-def _tool(protocol, pages):
-    function = {"name": TOOL, "description": _DESCRIPTION, "parameters": {
-        "type": "object", "additionalProperties": False, "required": ["page"],
-        "properties": {"page": {"type": "string", "enum": list(pages)}},
-    }}
+def _parameters(pages):
+    return {"type": "object", "additionalProperties": False, "required": ["page"],
+            "properties": {"page": {"type": "string", "enum": list(pages)}}}
+
+
+def mcp_tool(pages):
+    """The tools/list entry. The native request must offer the same text and schema."""
+    return {"name": TOOL, "description": _DESCRIPTION, "inputSchema": _parameters(pages)}
+
+
+def _tool(protocol, pages, *, name):
+    function = {"name": name, "description": _DESCRIPTION, "parameters": _parameters(pages)}
     return {"type": "function", "function": function} if protocol == CHAT else {"type": "function", **function}
 
 
-def allowed_request(payload, protocol, prompt, pages, call=None, witness=None):
+def allowed_request(payload, protocol, prompt, pages, call=None, witness=None, *, tool, earlier=()):
+    """Compare one native request with the only body this review may send.
+
+    `earlier` holds the (call, result) pairs of tool rounds already sent back;
+    `call` and `witness` are the round this request delivers.
+    """
     if type(payload) is not dict or payload.get("stream") is not True or payload.get("store") is not False:
         return False
     is_chat = protocol == CHAT
@@ -100,21 +118,22 @@ def allowed_request(payload, protocol, prompt, pages, call=None, witness=None):
     if is_chat:
         expected["stream_options"] = {"include_usage": True}
     if pages:
-        expected["tools"] = [_tool(protocol, pages)]
-    if call is not None:
-        if witness is None or len(turns) != 3:
+        expected["tools"] = [_tool(protocol, pages, name=tool)]
+    rounds = [] if call is None else [*earlier, (call, witness)]
+    for done, result in rounds:
+        if result is None:
             return False
-        arguments = _json({"page": call.page})
+        arguments = _json({"page": done.page})
         if is_chat:
             expected[slot].extend([
-                {"role": "assistant", "content": None, "tool_calls": [{"id": call.call_id, "type": "function",
-                    "function": {"name": TOOL, "arguments": arguments}}]},
-                {"role": "tool", "content": witness, "tool_call_id": call.call_id},
+                {"role": "assistant", "content": None, "tool_calls": [{"id": done.call_id, "type": "function",
+                    "function": {"name": tool, "arguments": arguments}}]},
+                {"role": "tool", "content": result, "tool_call_id": done.call_id},
             ])
         else:
             expected[slot].extend([
-                {"type": "function_call", "id": call.item_id, "call_id": call.call_id, "name": TOOL, "arguments": arguments},
-                {"type": "function_call_output", "call_id": call.call_id, "output": witness},
+                {"type": "function_call", "id": done.item_id, "call_id": done.call_id, "name": tool, "arguments": arguments},
+                {"type": "function_call_output", "call_id": done.call_id, "output": result},
             ])
     return payload == expected
 
