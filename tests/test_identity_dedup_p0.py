@@ -1,0 +1,366 @@
+"""Case identity and duplicate decisions keep every synthetic source observation."""
+import io
+import time
+
+import openpyxl
+import pytest
+
+
+def _send(client, case_id, name, blob):
+    view = client.post(f"/api/v1/cases/{case_id}/imports/preview", files={"file": (name, blob)})
+    assert view.status_code == 200, view.text
+    return view.json()
+
+
+def _commit(client, case_id, view):
+    base = f"/api/v1/cases/{case_id}/imports/{view['import_id']}"
+    body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}
+    if ready := view.get("ready_evidence") or view.get("layout_review"):
+        body["ready_revision"] = ready["revision"]
+    started = client.post(f"{base}/commit", json=body)
+    assert started.status_code == 200, started.text
+    deadline = time.monotonic() + 30
+    while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert job["stage"] == "done", str(job)[:3000]
+    return job["result"]
+
+
+def _import(client, case_id, name, blob):
+    return _commit(client, case_id, _send(client, case_id, name, blob))
+
+
+def _flows(client, case_id):
+    response = client.get(f"/api/v1/cases/{case_id}/flows")
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
+
+
+def _sources(client, case_id, flow_id):
+    response = client.get(f"/api/v1/cases/{case_id}/flows/{flow_id}/sources")
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
+
+
+def _table(rows, kind):
+    if kind == "xlsx":
+        book = openpyxl.Workbook()
+        sheet = book.active
+        for row in rows:
+            sheet.append(row)
+        for line in sheet.iter_rows():
+            for cell in line:
+                cell.number_format = "@"
+        out = io.BytesIO()
+        book.save(out)
+        return out.getvalue()
+    separator = "\t" if kind == "tsv" else ","
+    return ("\n".join(separator.join(row) for row in rows) + "\n").encode()
+
+
+def _graph(client, case_id, flow_ids):
+    canvas = client.post("/api/canvases/from-flows", json={
+        "case_id": case_id, "name": "synthetic identity", "flow_ids": [int(value) for value in flow_ids], "snapshot": {}})
+    assert canvas.status_code == 200, canvas.text
+    graph = client.get("/api/graph", params={"case_id": case_id, "canvas_id": canvas.json()["canvas_id"]})
+    assert graph.status_code == 200, graph.text
+    return graph.json()
+
+
+PAYMENT_HEAD = ["交易时间", "付款方账号", "收款方账号", "交易金额", "交易币种"]
+PAYMENT_ROW = ["2026-03-04 09:10:11", "SYN-PAY-A", "SYN-PAY-B", "100.00", "CNY"]
+
+
+@pytest.mark.parametrize("kind", ["csv", "tsv", "xlsx"])
+@pytest.mark.parametrize("heading", ["本笔支付唯一编号", "银行记账凭证号"])
+def test_two_payment_instructions_with_distinct_numbers_remain_two_flows(client, make_case, kind, heading):
+    """Two instructions at one second differ only in the issuer's own unique number."""
+    case_id = make_case()
+    blob = _table([[*PAYMENT_HEAD, heading], [*PAYMENT_ROW, "PAY0001"], [*PAYMENT_ROW, "PAY0002"]], kind)
+    result = _import(client, case_id, f"instructions.{kind}", blob)
+    items = _flows(client, case_id)
+    assert (result["ok"], result["rows_dup"]) == (2, 0)
+    assert [item["amount"] for item in items] == ["100.00", "100.00"]
+    graph = _graph(client, case_id, [item["id"] for item in items])
+    [edge] = graph["edges"]
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
+
+    again = _import(client, case_id, f"instructions.{kind}", blob)
+    assert (again["ok"], again["rows_dup"]) == (0, 2)
+    assert len(_flows(client, case_id)) == 2
+
+
+def test_rows_differing_only_in_an_unmapped_remark_stay_one_flow(client, make_case):
+    """A free remark beside the mapped summary is no evidence of a second settlement."""
+    case_id = make_case()
+    blob = _table([[*PAYMENT_HEAD, "摘要", "客户备注"], [*PAYMENT_ROW, "synthetic", "first note"],
+                   [*PAYMENT_ROW, "synthetic", "second note"]], "csv")
+    result = _import(client, case_id, "remarks.csv", blob)
+    assert (result["ok"], result["rows_dup"]) == (1, 1)
+
+
+def test_rows_differing_in_a_column_of_unknown_role_stay_pending(client, make_case):
+    """Nothing says whether a teller code separates two postings: neither row adds money."""
+    case_id = make_case()
+    blob = _table([[*PAYMENT_HEAD, "柜员代码"], [*PAYMENT_ROW, "T01"], [*PAYMENT_ROW, "T02"]], "csv")
+    view = _send(client, case_id, "tellers.csv", blob)
+    result = _commit(client, case_id, view)
+    assert result["ok"] == 0
+    assert _flows(client, case_id) == []
+    records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
+    assert [record["disposition"] for record in records] == ["unresolved", "unresolved"]
+
+
+LEDGER_HEAD = ["交易时间", "交易流水号", "付款方账号", "收款方账号", "交易金额", "交易币种", "余额", "摘要"]
+
+
+def _ledger(moment):
+    return _table([LEDGER_HEAD, [moment, "BANK20261201001234", "SYN-T-A", "SYN-T-B", "100.00", "CNY", "900.00", "synthetic"]], "csv")
+
+
+def test_the_same_row_resaved_with_a_space_for_the_iso_separator_is_one_flow(client, make_case):
+    case_id = make_case()
+    first = _import(client, case_id, "ledger.csv", _ledger("2026-01-02T10:00:00+08:00"))
+    assert (first["ok"], first["rows_dup"]) == (1, 0)
+    second = _import(client, case_id, "ledger.csv", _ledger("2026-01-02 10:00:00+08:00"))
+    assert (second["ok"], second["rows_dup"]) == (0, 1)
+    [item] = _flows(client, case_id)
+    assert item["amount"] == "100.00"
+    originals = {source["source_id"] for source in _sources(client, case_id, item["id"])}
+    assert len(originals) == 2
+
+
+def test_a_different_instant_under_the_same_number_remains_a_second_flow(client, make_case):
+    case_id = make_case()
+    _import(client, case_id, "ledger.csv", _ledger("2026-01-02T10:00:00+08:00"))
+    second = _import(client, case_id, "ledger.csv", _ledger("2026-01-02 10:00:00+09:00"))
+    assert (second["ok"], second["rows_dup"]) == (1, 0)
+
+
+BOOK_HEAD = ["本方账号", "本方户名", "对方账号", "对方户名", "借贷标志", "交易金额", "余额", "交易时间", "交易流水号", "币种", "摘要"]
+
+
+def _book(own, own_name, other, other_name, direction):
+    return _table([BOOK_HEAD, [own, own_name, other, other_name, direction, "100.00", "500.00",
+                               "2026-02-03 11:12:13", "SYN-SHARED-0001", "CNY", "synthetic transfer"]], "csv")
+
+
+@pytest.mark.parametrize("payer_first", [True, False])
+def test_each_ledger_keeps_its_own_observation_after_the_other_is_withdrawn(client, make_case, payer_first):
+    """Payer's book and payee's book state the same number, second, amount and a coincidentally equal balance."""
+    case_id = make_case()
+    books = [("payer.csv", _book("SYN-L-A", "SYN payer", "SYN-L-B", "SYN payee", "借"), "SYN-L-A"),
+             ("payee.csv", _book("SYN-L-B", "SYN payee", "SYN-L-A", "SYN payer", "贷"), "SYN-L-B")]
+    if not payer_first:
+        books.reverse()
+    receipts = [_import(client, case_id, name, blob) for name, blob, _ in books]
+    assert [(receipt["ok"], receipt["rows_dup"]) for receipt in receipts] == [(1, 0), (1, 0)]
+    items = _flows(client, case_id)
+    assert sorted(item["self_account"] for item in items) == ["SYN-L-A", "SYN-L-B"]
+    assert {(item["payer_account"], item["payee_account"], item["amount"]) for item in items} == {("SYN-L-A", "SYN-L-B", "100.00")}
+    # Whether the two books describe one transfer is a statistics decision: counted once, both rows kept.
+    [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+    assert (edge["cnt"], edge["total"], len(edge["ids"])) == (1, "100.00", 2)
+
+    first_owner = books[0][2]
+    first = next(item for item in items if item["self_account"] == first_owner)
+    [origin] = _sources(client, case_id, first["id"])
+    withdrawn = client.delete(f"/api/v1/cases/{case_id}/sources/{origin['source_id']}/operation",
+                              params={"expected_batch_id": str(receipts[0]["batch_id"])})
+    assert withdrawn.status_code == 200, withdrawn.text
+    [remaining] = _flows(client, case_id)
+    assert remaining["self_account"] == books[1][2]
+    assert remaining["balance"] == "500.00"
+
+
+BANK_HEAD = ["交易时间", "交易流水号", "付款方账号", "付款方户名", "付款方开户行", "收款方账号", "收款方户名", "收款方开户行", "交易金额", "交易币种"]
+
+
+def test_equal_account_numbers_at_two_banks_stay_separate_endpoints(client, make_case):
+    """Bank One's 001122 and Bank Two's 001122 are different books; the 7.00 row links them."""
+    case_id = make_case()
+    one, two, third = "合成甲银行", "合成乙银行", "合成丙银行"
+    blob = _table([BANK_HEAD,
+        ["2026-04-01 10:00:00", "SYN-B-1", "001122", "SYN-Alice", one, "SYN-THIRD", "SYN-Carol", third, "10.00", "CNY"],
+        ["2026-04-01 11:00:00", "SYN-B-2", "001122", "SYN-Zed", two, "SYN-THIRD", "SYN-Carol", third, "90.00", "CNY"],
+        ["2026-04-01 12:00:00", "SYN-B-3", "001122", "SYN-Alice", one, "001122", "SYN-Zed", two, "7.00", "CNY"]], "csv")
+    result = _import(client, case_id, "banks.csv", blob)
+    assert result["ok"] == 3
+    graph = _graph(client, case_id, [item["id"] for item in _flows(client, case_id)])
+    assert len(graph["nodes"]) == 3
+    assert len(graph["edges"]) == 3
+    assert sorted((edge["cnt"], edge["total"]) for edge in graph["edges"]) == [(1, "10.00"), (1, "7.00"), (1, "90.00")]
+    seven = next(edge for edge in graph["edges"] if edge["total"] == "7.00")
+    assert seven["source"] != seven["target"]
+    stated = sorted((node.get("display_account") or node["account"], node.get("bank") or "") for node in graph["nodes"])
+    assert stated == sorted([("001122", one), ("001122", two), ("SYN-THIRD", "")])
+    registry = client.get(f"/api/v1/cases/{case_id}/resolution")
+    assert registry.status_code == 200, registry.text
+    assert sorted((entity["account_number"], entity["bank"], entity["status"]) for entity in registry.json()["entities"]) == sorted([
+        ("001122", one, "institution_separated"), ("001122", two, "institution_separated")])
+
+
+def test_two_bank_spellings_of_one_institution_keep_one_endpoint(client, make_case):
+    """A branch name containing its bank's name states the same institution."""
+    case_id = make_case()
+    blob = _table([BANK_HEAD,
+        ["2026-04-02 10:00:00", "SYN-V-1", "003344", "SYN-Dora", "合成丁银行", "SYN-V-THIRD", "SYN-Eve", "合成丙银行", "11.00", "CNY"],
+        ["2026-04-02 11:00:00", "SYN-V-2", "003344", "SYN-Dora", "合成丁银行股份有限公司城南支行", "SYN-V-THIRD", "SYN-Eve", "合成丙银行", "22.00", "CNY"],
+        ["2026-04-02 12:00:00", "SYN-V-3", "003344", "SYN-Dora", "", "SYN-V-THIRD", "SYN-Eve", "合成丙银行", "33.00", "CNY"]], "csv")
+    _import(client, case_id, "spellings.csv", blob)
+    graph = _graph(client, case_id, [item["id"] for item in _flows(client, case_id)])
+    assert sorted(node["account"] for node in graph["nodes"]) == ["003344", "SYN-V-THIRD"]
+    [edge] = graph["edges"]
+    assert (edge["cnt"], edge["total"]) == (3, "66.00")
+
+
+def test_a_row_stating_no_institution_stays_on_the_bare_number(client, make_case):
+    """Nothing attributes an unlabelled row to either of two conflicting books."""
+    case_id = make_case()
+    blob = _table([BANK_HEAD,
+        ["2026-04-03 10:00:00", "SYN-U-1", "005566", "SYN-Finn", "合成甲银行", "SYN-U-THIRD", "SYN-Gus", "", "1.00", "CNY"],
+        ["2026-04-03 11:00:00", "SYN-U-2", "005566", "SYN-Hale", "合成乙银行", "SYN-U-THIRD", "SYN-Gus", "", "2.00", "CNY"],
+        ["2026-04-03 12:00:00", "SYN-U-3", "005566", "SYN-Finn", "", "SYN-U-THIRD", "SYN-Gus", "", "4.00", "CNY"]], "csv")
+    _import(client, case_id, "unlabelled.csv", blob)
+    graph = _graph(client, case_id, [item["id"] for item in _flows(client, case_id)])
+    banks = sorted((node.get("display_account") or node["account"], node.get("bank") or "") for node in graph["nodes"])
+    assert banks == [("005566", ""), ("005566", "合成乙银行"), ("005566", "合成甲银行"), ("SYN-U-THIRD", "")]
+    assert sorted(edge["total"] for edge in graph["edges"]) == ["1.00", "2.00", "4.00"]
+
+
+def test_withdrawing_one_bank_restores_the_single_endpoint(client, make_case):
+    case_id = make_case()
+    row = lambda number, name, bank, amount: _table([BANK_HEAD, [
+        "2026-04-04 10:00:00", number, "007788", name, bank, "SYN-W-THIRD", "SYN-Ivy", "", amount, "CNY"]], "csv")
+    first = _import(client, case_id, "one.csv", row("SYN-W-1", "SYN-Jan", "合成甲银行", "5.00"))
+    second = _send(client, case_id, "two.csv", row("SYN-W-2", "SYN-Kit", "合成乙银行", "6.00"))
+    receipt = _commit(client, case_id, second)
+    assert {item["payer_account"] for item in _flows(client, case_id)} != {"007788"}
+    withdrawn = client.delete(f"/api/v1/cases/{case_id}/sources/{second['import_id']}/operation",
+                              params={"expected_batch_id": str(receipt["batch_id"])})
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert first["ok"] == 1
+    assert [item["payer_account"] for item in _flows(client, case_id)] == ["007788"]
+
+
+def test_a_database_written_before_the_rule_is_separated_when_it_opens(client, make_case, database):
+    from app import evidence_resolution
+    case_id = make_case()
+    blob = _table([BANK_HEAD,
+        ["2026-04-05 10:00:00", "SYN-O-1", "009900", "SYN-Lux", "合成甲银行", "SYN-O-THIRD", "SYN-Moe", "", "3.00", "CNY"],
+        ["2026-04-05 11:00:00", "SYN-O-2", "009900", "SYN-Ned", "合成乙银行", "SYN-O-THIRD", "SYN-Moe", "", "4.00", "CNY"]], "csv")
+    _import(client, case_id, "older.csv", blob)
+    database.x("delete from resolved_endpoints where case_id=?", [case_id])
+    database.x("delete from resolution_entities where case_id=?", [case_id])
+    assert {item["payer_account"] for item in _flows(client, case_id)} == {"009900"}
+    evidence_resolution.ensure_institution_projection()
+    assert len({item["payer_account"] for item in _flows(client, case_id)}) == 2
+    before = database.q("select count(*) n from resolved_endpoints where case_id=?", [case_id])[0]["n"]
+    evidence_resolution.ensure_institution_projection()
+    assert database.q("select count(*) n from resolved_endpoints where case_id=?", [case_id])[0]["n"] == before == 2
+
+
+def _shared_flow(client, case_id, monkeypatch):
+    """Recreate the stored state of the former rule: both books' rows on one flow."""
+    from app import importer
+    with monkeypatch.context() as former:
+        former.setattr(importer, "_ledger_key", lambda books, row, default_currency="": (
+            "ledger", importer._posting_key(row, default_currency), ""))
+        payer = _send(client, case_id, "payer.csv", _book("SYN-L-A", "SYN payer", "SYN-L-B", "SYN payee", "借"))
+        first = _commit(client, case_id, payer)
+        payee = _send(client, case_id, "payee.csv", _book("SYN-L-B", "SYN payee", "SYN-L-A", "SYN payer", "贷"))
+        second = _commit(client, case_id, payee)
+    assert (second["ok"], second["rows_dup"]) == (0, 1)
+    [item] = _flows(client, case_id)
+    assert item["self_account"] == "SYN-L-A"
+    return payer, first, payee
+
+
+def test_a_formerly_shared_flow_follows_the_remaining_ledger_when_its_writer_is_withdrawn(client, make_case, database, monkeypatch):
+    from app.services import import_posting_overlap, imports
+    case_id = make_case()
+    payer, first, _ = _shared_flow(client, case_id, monkeypatch)
+    # The withdrawing transaction calls this before it removes the links.
+    with database.transaction():
+        decisions = import_posting_overlap.reattribute_withdrawn_ledgers(case_id, first["batch_id"], imports._source)
+    assert list(decisions.values()) == ["reattributed"]
+    withdrawn = client.delete(f"/api/v1/cases/{case_id}/sources/{payer['import_id']}/operation",
+                              params={"expected_batch_id": str(first["batch_id"])})
+    assert withdrawn.status_code == 200, withdrawn.text
+    [item] = _flows(client, case_id)
+    assert (item["self_account"], item["self_name"], item["balance"], item["amount"]) == ("SYN-L-B", "SYN payee", "500.00", "100.00")
+
+
+def test_a_formerly_shared_flow_without_a_readable_original_loses_its_owner_only(client, make_case, database, monkeypatch):
+    from app.services import import_posting_overlap, imports
+    case_id = make_case()
+    payer, first, payee = _shared_flow(client, case_id, monkeypatch)
+    database.x("update import_sessions set source_state='removed' where case_id=? and import_id=?", [case_id, payee["import_id"]])
+    with database.transaction():
+        decisions = import_posting_overlap.reattribute_withdrawn_ledgers(case_id, first["batch_id"], imports._source)
+    assert list(decisions.values()) == ["pending"]
+    [item] = _flows(client, case_id)
+    assert (item["self_account"], item["payer_account"], item["payee_account"], item["amount"]) == ("", "SYN-L-A", "SYN-L-B", "100.00")
+
+
+def test_the_same_file_uploaded_twice_keeps_its_ledger_when_the_first_is_withdrawn(client, make_case, database):
+    from app.services import import_posting_overlap, imports
+    case_id = make_case()
+    blob = _book("SYN-L-A", "SYN payer", "SYN-L-B", "SYN payee", "借")
+    first = _import(client, case_id, "payer.csv", blob)
+    again = _import(client, case_id, "payer.csv", blob)
+    assert (again["ok"], again["rows_dup"]) == (0, 1)
+    with database.transaction():
+        decisions = import_posting_overlap.reattribute_withdrawn_ledgers(case_id, first["batch_id"], imports._source)
+    assert list(decisions.values()) == ["kept"]
+    assert [item["self_account"] for item in _flows(client, case_id)] == ["SYN-L-A"]
+
+
+def test_reuploading_two_instructions_folded_by_the_former_rule_restores_the_second(client, make_case, monkeypatch):
+    """The earlier receipt stays; an explicit re-import books the row the former rule folded."""
+    from app.services import import_posting_overlap
+    case_id = make_case()
+    blob = _table([[*PAYMENT_HEAD, "本笔支付唯一编号"], [*PAYMENT_ROW, "PAY0001"], [*PAYMENT_ROW, "PAY0002"]], "csv")
+    with monkeypatch.context() as former:
+        former.setattr(import_posting_overlap, "_unmapped_relation", lambda *args, **kwargs: None)
+        folded = _import(client, case_id, "instructions.csv", blob)
+    assert (folded["ok"], folded["rows_dup"]) == (1, 1)
+    again = _import(client, case_id, "instructions.csv", blob)
+    assert (again["ok"], again["rows_dup"]) == (1, 1)
+    assert [item["amount"] for item in _flows(client, case_id)] == ["100.00", "100.00"]
+
+
+def test_a_later_table_of_other_bytes_supports_each_instruction_by_its_number(client, make_case):
+    case_id = make_case()
+    head = [*PAYMENT_HEAD, "本笔支付唯一编号"]
+    _import(client, case_id, "instructions.csv", _table([head, [*PAYMENT_ROW, "PAY0001"], [*PAYMENT_ROW, "PAY0002"]], "csv"))
+    other = ["2026-03-05 08:00:00", "SYN-PAY-A", "SYN-PAY-C", "30.00", "CNY", "PAY0009"]
+    later = _import(client, case_id, "later.csv", _table(
+        [head, [*PAYMENT_ROW, "PAY0002"], [*PAYMENT_ROW, "PAY0003"], [*PAYMENT_ROW, "PAY0001"], other], "csv"))
+    assert (later["ok"], later["rows_dup"]) == (2, 2)
+    items = _flows(client, case_id)
+    assert sorted(item["amount"] for item in items) == ["100.00", "100.00", "100.00", "30.00"]
+    counts = sorted(len(_sources(client, case_id, item["id"])) for item in items)
+    assert counts == [1, 1, 2, 2]
+
+
+def test_two_instructions_meet_a_registered_row_without_the_number_as_pending(client, make_case):
+    """The registered table never stated the number: nothing says which instruction it recorded."""
+    case_id = make_case()
+    _import(client, case_id, "plain.csv", _table([PAYMENT_HEAD, PAYMENT_ROW], "csv"))
+    head = [*PAYMENT_HEAD, "本笔支付唯一编号"]
+    later = _import(client, case_id, "numbered.csv", _table([head, [*PAYMENT_ROW, "PAY0001"], [*PAYMENT_ROW, "PAY0002"]], "csv"))
+    assert later["ok"] == 0
+    assert [item["amount"] for item in _flows(client, case_id)] == ["100.00"]
+
+
+def test_a_single_later_instruction_is_not_folded_into_a_registered_one(client, make_case):
+    """A third instruction arrives alone in another table: its number differs from both registered rows."""
+    case_id = make_case()
+    head = [*PAYMENT_HEAD, "本笔支付唯一编号"]
+    _import(client, case_id, "instructions.csv", _table([head, [*PAYMENT_ROW, "PAY0001"], [*PAYMENT_ROW, "PAY0002"]], "csv"))
+    third = _import(client, case_id, "third.csv", _table([head, [*PAYMENT_ROW, "PAY0003"]], "csv"))
+    assert (third["ok"], third["rows_dup"]) == (1, 0)
+    second = _import(client, case_id, "second.csv", _table([[*head, "附加栏"], [*PAYMENT_ROW, "PAY0002", "x"]], "csv"))
+    assert (second["ok"], second["rows_dup"]) == (0, 1)
+    assert [item["amount"] for item in _flows(client, case_id)] == ["100.00"] * 3

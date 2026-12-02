@@ -711,6 +711,60 @@ def _row_key(r, default_currency=""):
     return key + ("explicit_offset", _tkey(r["trade_time_utc"]), r.get("trade_time_original"), r.get("trade_time_offset")) if r.get("trade_time_utc") is not None else key
 
 
+_ISO_SEPARATOR = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[Tt]|[ \t]+)(?=\d{2}:)")
+
+
+def comparable_time_original(text):
+    """An explicit-offset time text with its date/clock separator made ``T``."""
+    return _ISO_SEPARATOR.sub(r"\1T", text.strip()) if isinstance(text, str) else text
+
+
+def _posting_key(r, default_currency=""):
+    """The duplicate decision's view of ``_row_key``.
+
+    An explicit-offset time is the same reading whether its date and clock are
+    joined by ``T`` or by spaces; wall clock, instant and offset still have to
+    agree. The stored original text and ``flow_digest`` keep ``_row_key``.
+    """
+    key = _row_key(r, default_currency)
+    if r.get("trade_time_utc") is None:
+        return key
+    return (*key[:-2], comparable_time_original(key[-2]), key[-1])
+
+
+# Marks a standalone row that an issued number in an unmapped source cell
+# separates from a fact-equal row (see services.import_posting_overlap).
+DISTINCT_REFERENCE = "distinct_source_reference"
+
+
+def _ledger_key(books, r, default_currency=""):
+    """One standalone observation per posting and own ledger.
+
+    The payer's book and the payee's book each record their own row, balance
+    and identity for one transfer; whether the two are one transfer is decided
+    by the statistics, not by sharing a flow. Only an own account that is an
+    endpoint of the row names such a book. A row that declares none, or meets
+    a stored one that declares none, keeps the former reuse.
+    ``books`` holds the own accounts of each posting key in arrival order: the
+    one string of the usual single ledger, or a tuple once a second appears.
+    """
+    facts, own = _posting_key(r, default_currency), r.get("self_account") or ""
+    if own not in (r.get("payer_account"), r.get("payee_account")):
+        own = ""
+    known = books.get(facts)
+    if known is None:
+        books[facts] = own
+    elif own != known and (type(known) is str or own not in known):
+        first = known if type(known) is str else known[0]
+        if not own:
+            own = first
+        elif "" in ((known,) if type(known) is str else known):
+            own = ""
+        else:
+            books[facts] = (known, own) if type(known) is str else (*known, own)
+    return "ledger", facts, own
+
+
 def _provenance_metadata(provenance, filename, mode, rows, *, _row_refs=None):
     """Validate trusted parser metadata before any persistent write."""
     source = dict(provenance)
@@ -901,7 +955,7 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                   or source["row_kind"] == "table_record" and source["parser_version"] in table_archive.SUPPORTED_PROFILES)
         from . import evidence_resolution
         evidence_source = source is not None and source["parser_version"] in evidence_resolution.OCCURRENCE_PROFILES
-        existing = {}
+        existing, books = {}, {}
         compact_insert = False
         if evidence_source:
             fields = [name.strip() for name in key_cols.split(",")] + ["self_account", "self_name"]
@@ -1056,7 +1110,7 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
             # must not fail this import.
             parameters.append(case_id)
             reference_field = table_import.VERIFIED_REFERENCE_OCCURRENCE
-            cursor = con.execute(f"""select id,{key_cols} from flows semi join (
+            cursor = con.execute(f"""select id,{key_cols},self_account from flows semi join (
                 select unnest(?::varchar[]) wanted_trade_no,
                        unnest(?::varchar[]) wanted_payer_account,
                        unnest(?::varchar[]) wanted_payee_account
@@ -1078,7 +1132,7 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
             while candidates := cursor.fetchmany(1024):
                 for values in candidates:
                     record = dict(zip(names, values))
-                    existing.setdefault(_row_key(record), record["id"])
+                    existing.setdefault(_ledger_key(books, record), record["id"])
             if reference_rows:
                 by_key = {verified_reference_rows[number]: row for number, row in reference_rows.items()}
                 fields = (*map(str.strip, key_cols.split(",")), "self_account", "self_name")
@@ -1105,13 +1159,19 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
             # Match the value insertion will persist, without reinterpreting
             # genuinely unknown currency values in an existing database.
             k = ((r["_occurrence_key"], r.get("_occurrence_scope") or "", _row_key(r, default_currency="CNY"), r.get("self_account") or "", r.get("self_name") or "")
-                 if evidence_source else r.get("_source_posting_record_key", r["_record_key"]) if archive else _row_key(r, default_currency="CNY"))
+                 if evidence_source else r.get("_source_posting_record_key", r["_record_key"]) if archive else None)
             position = r.get("_source_row")
             if alias := posting_keys.get(position):
                 if evidence_source:
                     k = (alias[1],alias[2] or "",_row_key(r,default_currency="CNY"),r.get("self_account") or "",r.get("self_name") or "")
                 elif archive:
                     k = alias[0]
+                elif alias[0] == DISTINCT_REFERENCE:
+                    k = (DISTINCT_REFERENCE, _posting_key(r, default_currency="CNY"), r.get("self_account") or "", alias[1])
+            if k is None:
+                # Match the value insertion will persist, without reinterpreting
+                # genuinely unknown currency values in an existing database.
+                k = _ledger_key(books, r, default_currency="CNY")
             if position in posting_links:
                 k = ("verified_registered_posting", posting_links[position])
                 existing[k] = posting_links[position]
@@ -1158,7 +1218,7 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
             references[index] = (position, existing.get(key, final_ids.get(key)), disposition)
         if references:
             del position, key, disposition
-        del existing, final_ids, seen
+        del existing, final_ids, seen, books
         if source:
             con.execute("insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,row_kind,origin,imported_at) values (?,?,?,?,?,?,?,?,?,?,'upload',current_timestamp at time zone 'UTC')",
                         [source["source_id"], case_id, filename, source["sha256"], source["size_bytes"], mode,

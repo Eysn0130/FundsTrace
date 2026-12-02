@@ -65,7 +65,11 @@ def _facts(row):
                 or transaction_time.parsed(evidence["wall_clock"]) != timestamp
                 or evidence["utc"] != utc.isoformat(timespec="microseconds") + "Z"):
             raise IntegrityError("explicit time metadata disagrees")
-        extra = [utc.isoformat(timespec="microseconds"), row["trade_time_original"], row["trade_time_offset"]]
+        # A duplicate link may reach a flow whose original text joins the
+        # same date and clock with the other ISO separator (see importer).
+        from .importer import comparable_time_original
+        extra = [utc.isoformat(timespec="microseconds"), comparable_time_original(row["trade_time_original"]),
+                 row["trade_time_offset"]]
     elif row.get("trade_time_original") or row.get("trade_time_offset"):
         raise IntegrityError("partial explicit time metadata")
     return (_hash([*extra, timestamp.isoformat(timespec="microseconds"),

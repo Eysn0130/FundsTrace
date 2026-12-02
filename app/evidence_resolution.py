@@ -853,16 +853,164 @@ def rebuild(case_id):
     """Called inside the importing/deleting transaction; no partial revision."""
     evidence = _load(case_id)
     if (isinstance(evidence, _CaseEvidence) or not evidence) and not db.q_raw(f"select 1 from import_sources where case_id=? and parser_version in ({_PROFILE_SQL}) limit 1", [case_id, *sorted(PROFILES)]):
+        separate_institutions(case_id)
         return None
     with _ResolutionStaging() as staging:
         if isinstance(evidence, _CaseEvidence):
             evidence._validated_values = {}
         try:
-            return _rebuild(case_id, evidence, staging)
+            summary = _rebuild(case_id, evidence, staging)
         finally:
             if isinstance(evidence, _CaseEvidence):
                 evidence._validated_values.clear()
                 evidence._validated_values = None
+    separate_institutions(case_id)
+    return summary
+
+
+# conflicting-institution-endpoints-v1: the entity status and the endpoint
+# state/reason below mark every row this rule writes, and nothing else uses them.
+INSTITUTION_REASON = "conflicting_stated_institution"
+INSTITUTION_STATE = "institution_separated"
+_COMPANY_FORMS = ("股份有限公司", "有限责任公司", "有限公司")
+# A closed list of everyday short names; nothing else is expanded.
+_INSTITUTION_SHORT = {"工行": "工商银行", "农行": "农业银行", "中行": "中国银行", "建行": "建设银行", "交行": "交通银行",
+                      "招行": "招商银行", "邮储": "邮政储蓄银行", "邮储银行": "邮政储蓄银行", "邮政储蓄": "邮政储蓄银行"}
+
+
+def _institution(value):
+    """A stated institution name in comparable form, or "" when it names none.
+
+    A blank cell or a bare code (digits, a routing number) states no name that
+    can contradict another; only spelling forms are removed.
+    """
+    text = "".join(unicodedata.normalize("NFKC", _text(value)).split()).lower()
+    for form in _COMPANY_FORMS:
+        text = text.replace(form, "")
+    if not any("\u3400" <= ch <= "\u9fff" or ch.isalpha() for ch in text):
+        return ""
+    for short, full in sorted(_INSTITUTION_SHORT.items(), key=lambda item: -len(item[0])):
+        if text == short or text.startswith(short) and not text.startswith(full):
+            text = full + text[len(short):]
+            break
+    return text
+
+
+def _institution_groups(banks):
+    """Group stated names that can be one institution; ``{raw: label}``.
+
+    Two names agree when one comparable form contains the other (a branch of
+    its bank). Names that do not are conflicting statements and cannot be
+    reliably made one: each group stays its own endpoint. Returns ``{}``
+    unless at least two groups remain.
+    """
+    forms = {raw: _institution(raw) for raw in banks}
+    named = sorted((raw for raw, form in forms.items() if form), key=lambda raw: (len(forms[raw]), forms[raw], raw))
+    groups = []
+    for raw in named:
+        for group in groups:
+            if all(forms[other] in forms[raw] or forms[raw] in forms[other] for other in group):
+                group.append(raw)
+                break
+        else:
+            groups.append([raw])
+    if len(groups) < 2:
+        return {}
+    return {raw: group[0] for group in groups for raw in group}
+
+
+def _institution_conflicts(rows):
+    """``{account: {raw bank: label}}`` from (account, bank) statements."""
+    stated = defaultdict(set)
+    for account, bank in rows:
+        stated[account].add(bank)
+    conflicts = {}
+    for account, banks in stated.items():
+        if len(banks) > 1 and (groups := _institution_groups(banks)):
+            conflicts[account] = groups
+    return conflicts
+
+
+_STATED_INSTITUTIONS = """with stated as (
+        select case_id,payer_account account,payer_bank bank from flows
+        union all select case_id,payee_account,payee_bank from flows)
+    select distinct case_id,account,bank from stated
+    where {scope} coalesce(account,'')<>'' and coalesce(trim(bank),'')<>''
+    qualify count(distinct bank) over (partition by case_id,account)>1"""
+
+
+def separate_institutions(case_id):
+    """Keep one number under conflicting stated institutions as separate endpoints.
+
+    Without a typed entity, an endpoint was the bare account number: the same
+    number at two banks became one node and a transfer between them a loop.
+    When the rows of a case state institutions for one number that cannot be
+    one institution, each stated (institution, number) is its own account
+    entity under the typed identity scheme, so a later typed declaration of
+    the same pair meets it. Rows stating no institution for that number stay
+    on the bare number: nothing attributes them to either book. The state is
+    not ``resolved``; it never serves as typed identity for event or principal
+    conclusions. Original flows are unchanged, and the projection is rebuilt
+    with every import, withdrawal and package restore.
+    """
+    db.x("delete from resolved_endpoints where case_id=? and reason=?", [case_id, INSTITUTION_REASON])
+    db.x("delete from resolution_entities where case_id=? and json_extract_string(details_json,'$.status')=?",
+         [case_id, INSTITUTION_STATE])
+    conflicts = _institution_conflicts(
+        (row["account"], row["bank"]) for row in db.q_raw(_STATED_INSTITUTIONS.format(scope="case_id=? and"), [case_id]))
+    if not conflicts:
+        return 0
+    accounts = sorted(conflicts)
+    typed = {(row["flow_id"], row["role"]) for row in db.q_raw(
+        """select e.flow_id,e.role from resolved_endpoints e join flows f on f.case_id=e.case_id and f.id=e.flow_id
+           where e.case_id=? and (f.payer_account in (select unnest(?::varchar[]))
+             or f.payee_account in (select unnest(?::varchar[])))""", [case_id, accounts, accounts])}
+    known = {row["entity_id"] for row in db.q_raw("select entity_id from resolution_entities where case_id=?", [case_id])}
+    entities, endpoints = {}, []
+
+    def entity(account, bank, name):
+        label = conflicts[account].get(bank)
+        if label is None:
+            return None
+        key = _entity_id(label, "account", account)
+        if key not in known:
+            item = entities.setdefault(key, {
+                "entity_id": key, "kind": "account", "account_number": account, "display_account": account,
+                "bank": label, "cards": [], "reliable_cards": [], "parent_entity_id": None, "names": set(),
+                "status": INSTITUTION_STATE})
+            if _text(name):
+                item["names"].add(_text(name))
+        return key
+
+    for row in db.q_raw("""select id,payer_account,payer_bank,payer_name,payee_account,payee_bank,payee_name,self_account
+            from flows where case_id=? and (payer_account in (select unnest(?::varchar[]))
+              or payee_account in (select unnest(?::varchar[]))) order by id""", [case_id, accounts, accounts]):
+        flow_id, payer, payer_bank, payer_name, payee, payee_bank, payee_name, own = row.values()
+        sides = {}
+        for role, account, bank, name in (("payer", payer, payer_bank, payer_name), ("payee", payee, payee_bank, payee_name)):
+            if account in conflicts and (key := entity(account, bank, name)):
+                sides[role] = key
+        # The own book follows its side only when the row names that
+        # number on exactly one side.
+        if own and (payer == own) != (payee == own):
+            role = "payer" if payer == own else "payee"
+            if role in sides:
+                sides["self"] = sides[role]
+        for role, key in sides.items():
+            if (flow_id, role) not in typed:
+                endpoints.append([case_id, flow_id, role, key, INSTITUTION_STATE, INSTITUTION_REASON,
+                                  own if role == "self" else payer if role == "payer" else payee, "", "missing"])
+    for item in entities.values():
+        item["names"] = sorted(item["names"])
+        item["name_conflict"] = len(item["names"]) > 1
+    if entities:
+        _insert_projection("resolution_entities", ["case_id", "entity_id", "kind", "account_number", "display_account", "bank", "details_json"],
+                           ([case_id, item["entity_id"], item["kind"], item["account_number"], item["display_account"],
+                             item["bank"], _json(item)] for item in sorted(entities.values(), key=lambda item: item["entity_id"])))
+    if endpoints:
+        _insert_projection("resolved_endpoints", ["case_id", "flow_id", "role", "entity_id", "state", "reason",
+                                                  "endpoint_account", "endpoint_card", "card_state"], endpoints)
+    return len(endpoints)
 
 
 def _rebuild(case_id, evidence, staging):
@@ -1021,6 +1169,36 @@ def ensure_card_projection():
                 # changed fold changes the counts, so the revision moves too.
                 if mirror_pairs.rebuild(row["case_id"]):
                     analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
+        db.con().execute("checkpoint")
+
+
+def ensure_institution_projection():
+    """Separate conflicting institutions once in a database written before the rule.
+
+    One scan of the stated (account, institution) pairs decides which cases
+    lack the projection they should have; a case without such a conflict is
+    not written. The check holds no version mark, so it also repairs a case
+    restored by a path that did not rebuild.
+    """
+    expected = defaultdict(set)
+    by_case = defaultdict(list)
+    for row in db.q_raw(_STATED_INSTITUTIONS.format(scope="")):
+        by_case[row["case_id"]].append((row["account"], row["bank"]))
+    for case_id, rows in by_case.items():
+        for account, groups in _institution_conflicts(rows).items():
+            expected[case_id].update(_entity_id(label, "account", account) for label in groups.values())
+    current = defaultdict(set)
+    for row in db.q_raw("select distinct case_id,entity_id from resolved_endpoints where reason=?", [INSTITUTION_REASON]):
+        current[row["case_id"]].add(row["entity_id"])
+    stale = sorted(case_id for case_id in expected.keys() | current.keys() if expected[case_id] != current[case_id])
+    if stale:
+        from . import analysis_snapshot, mirror_pairs
+        for case_id in stale:
+            with db.transaction():
+                separate_institutions(case_id)
+                # Two-ledger folds read the projected endpoints.
+                mirror_pairs.rebuild(case_id)
+                analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         db.con().execute("checkpoint")
 
 

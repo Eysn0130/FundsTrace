@@ -779,6 +779,7 @@ def con():
                 # immutable earlier revisions and source facts stay untouched.
                 from . import evidence_resolution, event_resolution
                 evidence_resolution.ensure_card_projection()
+                evidence_resolution.ensure_institution_projection()
                 event_resolution.ensure_bank_projection()
                 from . import mirror_pairs
                 mirror_pairs.ensure()

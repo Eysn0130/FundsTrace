@@ -122,24 +122,29 @@ def test_mirrored_source_cards_stay_with_their_own_accounts(client, database, ma
              "C-B,B,2026-01-01 10:00:00,10,90,进,A,,same,T1,CNY,01\n"]
     view = preview(client, cid, (HEADER + "".join(reversed(lines) if reverse else lines)).encode())
     job = complete(client, cid, view)
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (1, 1)
+    # Each ledger keeps its own observation and card; the statistics count the transfer once.
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (2, 0)
     page = client.get(f"/api/v1/cases/{cid}/flows").json()
-    row, = page["items"]
-    assert row["payer_display_account"] == "C-A"
-    assert row["payee_display_account"] == "C-B"
-    assert (row["payer_account"], row["payee_account"], row["amount"]) == ("A", "B", "10.00")
-    assert database.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 1
+    books = {item["self_account"]: item for item in page["items"]}
+    assert sorted(item["mirror_role"] for item in page["items"]) == ["folded", "kept"]
+    assert books["A"]["payer_display_account"] == "C-A"
+    assert books["B"]["payee_display_account"] == "C-B"
+    assert {(item["payer_account"], item["payee_account"], item["amount"]) for item in page["items"]} == {("A", "B", "10.00")}
+    row = next(item for item in page["items"] if item["mirror_role"] == "kept")
+    assert row["self_account"] == ("B" if reverse else "A")
+    assert database.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 2
     for card, account in (("C-A", "A"), ("C-B", "B")):
         candidates = client.get(f"/api/account-suggestions?case_id={cid}&q={card}").json()["items"]
         assert [item["account"] for item in candidates] == [account]
         assert client.get(f"/api/v1/cases/{cid}/flows?account={card}").json()["total"] == 1
         assert client.get(f"/api/flows?case_id={cid}&account={card}").json()["total"] == 1
-    assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"]]}).status_code == 200
+    # The list selects a folded pair together; both books' rows go on the canvas.
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": [item["id"] for item in page["items"]]}).status_code == 200
     graph = client.get(f"/api/graph?case_id={cid}").json()
     nodes = {node["account"]: node for node in graph["nodes"]}
     assert nodes["A"]["display_account"] == "C-A" and nodes["A"]["cards"] == ["C-A"]
     assert nodes["B"]["display_account"] == "C-B" and nodes["B"]["cards"] == ["C-B"]
-    assert graph["edges"][0]["total"] == "10.00"
+    assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (1, "10.00")
     exported, = exported_rows(client, cid)
     assert exported["当笔本方卡号"] == ("C-B" if reverse else "C-A")
 

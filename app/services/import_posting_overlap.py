@@ -2,6 +2,7 @@
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from decimal import Decimal
+import hashlib
 import json
 import re
 from pathlib import PurePosixPath
@@ -254,8 +255,10 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                                 value = source_row[ref]
                                 if _usable_reference(value):
                                     counts[value.strip(),_book_scope(source_row,card)]+=1
-                        layouts[first] = headings, alternatives, ref, any(widths), card, counts
-                    headings, alternatives, ref, has_text, card, counts = layouts[first]
+                        recognized = frozenset(item["index"] for items in columns.values() for item in items
+                                               if isinstance(item.get("index"), int))
+                        layouts[first] = headings, alternatives, ref, any(widths), card, counts, recognized
+                    headings, alternatives, ref, has_text, card, counts, recognized = layouts[first]
                     literals = tuple(table._literal_tier_cell(v) for v in values)
                     invalid = any(isinstance(v, table._XlsxError) or isinstance(v, table._WorkbookValue)
                                   and (v.formula or v.invalid_type) for v in values)
@@ -272,7 +275,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                                     (citations[first], ref, reference[1].strip()))
                     found[path, number] = first, alternatives, None if invalid else (headings, literals), reference, has_text, card, bool(reference and card and _book_scope(literals,card)
                         and counts[reference[1].strip(),_book_scope(literals,card)]==2
-                        and not counts[reference[1].strip(),None]), ref, *citation
+                        and not counts[reference[1].strip(),None]), ref, *citation, recognized
     except (ServiceError, table.TableImportError, ValueError, OSError, BadZipFile):
         return {}
     return found
@@ -288,6 +291,89 @@ def _distinct(row, original, prior, other):
 
 def _alternate(left, right):
     return bool(left and left[1] or right and right[1])
+
+
+# The duplicate rule that reads cells outside the mapped fields. It is named
+# in every note it writes, so a journal shows which rule separated or held a row.
+SOURCE_REFERENCE_POLICY = "unmapped-source-reference-v1"
+DISTINCT_REFERENCE = importer.DISTINCT_REFERENCE
+# A closed list of headings whose values an issuer assigns once per posting.
+_ISSUED_NUMBER = re.compile(r"(?:流水号|流水编号|凭证号|凭证编号|订单号|订单编号|交易单号|交易号|交易编号|指令号|指令编号"
+                            r"|参考号|日志号|传票号|唯一编号|唯一标识|支付编号)$")
+_REMARK_HEADING = re.compile(r"备注|附言|说明|用途|摘要|留言|注释|remark|memo|note|comment", re.IGNORECASE)
+
+
+def _unmapped_cells(original, mapped):
+    """Named cells of a readable original row that no mapped field reads."""
+    if not original or original[2] is None or len(original) < 11:
+        return None
+    headings, literals = original[2]
+    skip = original[10] | mapped
+    cells = {}
+    for index, (heading, literal) in enumerate(zip(headings, literals)):
+        if index in skip:
+            continue
+        name = table._norm(heading)
+        text = literal.strip() if isinstance(literal, str) else "" if literal is None else str(literal)
+        if not name or name.lower().startswith("unnamed") or name in cells:
+            if text:
+                return None
+            continue
+        cells[name] = (index, text)
+    return cells
+
+
+def _issued_numbers(cells):
+    return {name: text for name, (_, text) in cells.items() if _ISSUED_NUMBER.search(name) and text}
+
+
+def _reference_token(numbers):
+    return hashlib.sha256(json.dumps(sorted(numbers.items()), ensure_ascii=False,
+                                              separators=(",", ":")).encode()).hexdigest()
+
+
+def _unmapped_relation(item, original, other, mapped, *, registered=False):
+    """What the unmapped cells of two fact-equal rows say about their postings.
+
+    ``None``: nothing differs, or only an ordinary remark, which is no evidence
+    of a second settlement; or the rows report one running balance after a
+    movement, which a second posting would have changed. ``("distinct",
+    numbers, columns)``: a number the issuer assigns per posting is present on
+    both rows and differs, the rows carry no mapped transaction number, and
+    nothing else differs. ``("unknown", columns)``: any other difference,
+    whose role is not established; the row stays pending.
+    ``registered`` compares with a row of another registered table: only the
+    columns both tables name are read, since one export may simply carry more.
+    """
+    if item.get("balance") not in (None, "") and Decimal(item["amount"]):
+        return None
+    left = _unmapped_cells(original, mapped)
+    right = _unmapped_cells(other, frozenset() if registered else mapped)
+    if left is None or right is None:
+        return None
+    names = left.keys() & right.keys() if registered else left.keys() | right.keys()
+    differing = sorted(name for name in names
+                       if left.get(name, (None, ""))[1] != right.get(name, (None, ""))[1]
+                       and not _REMARK_HEADING.search(name))
+    if not differing:
+        return None
+    cited = [(name, (left.get(name) or right[name])[0] + 1) for name in differing]
+    issued = [name for name in differing if _ISSUED_NUMBER.search(name)]
+    if (len(issued) == len(differing) and not item.get("trade_no")
+            and all(name in left and name in right and _usable_reference(left[name][1])
+                    and _usable_reference(right[name][1]) for name in issued)):
+        return "distinct", _issued_numbers(left), cited
+    return "unknown", cited
+
+
+def _same_issued_numbers(numbers, registered):
+    """Whether a registered row states this posting's issued numbers.
+
+    ``True`` when every number both rows name is equal, ``False`` when one
+    differs, ``None`` when they name none in common.
+    """
+    shared = numbers.keys() & registered.keys()
+    return all(numbers[name] == registered[name] for name in shared) if shared else None
 
 
 def _card_sets(present, roles, plan):
@@ -592,6 +678,7 @@ def held_rows(case, plan, rows, session, snapshot):
     plan.pop("_card_existing_postings",None)
     plan.pop("_card_review_notes",None)
     plan.pop("_card_conflict_notes",None)
+    plan.pop("_source_reference_notes",None)
     if not rows or not session or session["surface"] != "v1" or session["suffix"] not in SUFFIXES:
         return set()
     archived = session["suffix"] == _ZIP
@@ -604,6 +691,9 @@ def held_rows(case, plan, rows, session, snapshot):
     evidence = plan["profile"] in evidence_resolution.OCCURRENCE_PROFILES
     bank_workbook = plan["profile"] in table.BANK_FEEDBACK39_WORKBOOK_PROFILES
     compare_originals = bank_workbook or plan["profile"] in table.CSV_DIRECT_ORIGINAL_PROFILES
+    # A standalone table whose writer folds fact-equal rows without reading
+    # their originals.
+    folding = not container and not evidence and not compare_originals and replayable
     incoming = defaultdict(list)
     for row in rows:
         # The guard only acts on a comparable monetary observation in this
@@ -768,6 +858,17 @@ def held_rows(case, plan, rows, session, snapshot):
         bound = {item["_source_row"]: linked[item["_source_row"]] for item in group
                  if item["_source_row"] in linked and item["_source_row"] not in held}
         signatures, twin_rows = {}, {}
+        # Rows of a standalone table that an issued number separates from a
+        # fact-equal row: {position: its issued numbers}, and the registered
+        # flow each set of numbers already holds.
+        separate, claimed, links = {}, {}, {}
+
+        def separated(pos, numbers, cited, where):
+            separate[pos] = numbers
+            cells = "、".join(f"R{number}C{column}「{name}」" for name, column in cited[:8])
+            plan.setdefault("_source_reference_notes", {})[pos] = (
+                f"{where}另有规范字段相同的原行，未映射的原格{cells}所载编号不同，"
+                f"按各自原行分别登记（{SOURCE_REFERENCE_POLICY}）。")
 
         def facts(row):
             number = row["_source_row"]
@@ -790,10 +891,17 @@ def held_rows(case, plan, rows, session, snapshot):
             identity = importer._row_key(item)
             scope = item.get("_occurrence_scope")
             verified = table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][pos - 1]["details"]
+            mapped = frozenset().union(*roles.get((member, original[0]), {}).values()) if original else frozenset()
             for peer, peer_member, _, other in () if pos in bound or container and pos in replays else present:
                 unreadable_member = archived and (original is None or other is None)
+                # A standalone table folds fact-equal rows of one region. The
+                # cells no field reads may still tell the two rows apart.
+                relation = (_unmapped_relation(item, original, other, mapped)
+                            if folding and peer is not item and original and other and member == peer_member
+                            and original[0] == other[0] and facts(item) == facts(peer) else None)
                 if (peer is item or anchor is not None and membership.get(peer["_source_row"])==anchor
-                        or (not compare_originals and not unreadable_member and not _alternate(original, other))
+                        or (relation is None and not compare_originals and not unreadable_member
+                            and not _alternate(original, other))
                         or _distinct(item, original, peer, other)):
                     continue
                 # Two complete rows in one actual table may have separate
@@ -821,10 +929,33 @@ def held_rows(case, plan, rows, session, snapshot):
                         bool(original and other and member == peer_member and original[0] == other[0]),
                         evidence, container, lambda: twins(item, member)):
                     continue
+                if relation is not None and relation[0] == "distinct":
+                    separated(pos, relation[1], relation[2], "同表")
+                    continue
+                if relation is not None:
+                    cells = "、".join(f"R{number}C{column}「{name}」" for name, column in relation[1][:8])
+                    plan.setdefault("_card_conflict_notes", {})[pos] = (
+                        f"同表另有规范字段相同的原行，未映射的原格{cells}原值不同，"
+                        f"其区分作用未明，本行待核（{SOURCE_REFERENCE_POLICY}）。")
                 held.add(item["_source_row"])
+                separate.pop(pos, None)
                 break
             if item["_source_row"] in held:
                 continue
+            own = (identity, item.get("self_account") or "", item.get("self_name") or "")
+            if folding and original and pos not in separate and pos not in bound:
+                # A registered table of other bytes may hold the same facts
+                # under another issued number: this row is not that posting.
+                for fid, prior, src, old_member, sha, old_number, _ in history.get(key, ()):
+                    if sha == members.get(member) and pos in replays:
+                        continue
+                    if own != (importer._row_key(prior), prior.get("self_account") or "", prior.get("self_name") or ""):
+                        continue
+                    relation = _unmapped_relation(item, original, old.get(src, {}).get((old_member, old_number)),
+                                                  mapped, registered=True)
+                    if relation is not None and relation[0] == "distinct":
+                        separated(pos, relation[1], relation[2], "本案已登记来源")
+                        break
             for fid, prior, src, old_member, sha, old_number, alternate in history.get(key, ()):
                 # Only exact already-linked physical positions can establish a
                 # prior flow for the proved pair. Compare all other competitors.
@@ -841,6 +972,24 @@ def held_rows(case, plan, rows, session, snapshot):
                 if evidence and _declared(scope) and scopes.get((src, old_member, old_number), scope) != scope:
                     continue
                 other = old.get(src,{}).get((old_member,old_number))
+                if pos in separate and own == (
+                        importer._row_key(prior), prior.get("self_account") or "", prior.get("self_name") or ""):
+                    # A registered row of other bytes is this posting only
+                    # when its own original states the same issued number.
+                    registered_cells = _unmapped_cells(other, frozenset())
+                    same = _same_issued_numbers(
+                        separate[pos], _issued_numbers(registered_cells) if registered_cells is not None else {})
+                    if same is not None:
+                        # A flow folded before this rule may carry several
+                        # issued numbers; it stays with the first of them.
+                        token = _reference_token(separate[pos])
+                        if same and claimed.setdefault(fid, token) == token:
+                            links.setdefault(pos, fid)
+                        continue
+                    plan.setdefault("_card_conflict_notes", {})[pos] = (
+                        f"本案已登记的可比原行未载明同一编号，无法核对是否同一笔，本行待核（{SOURCE_REFERENCE_POLICY}）。")
+                    held.add(pos)
+                    break
                 unavailable = (archived and original is None) or (other is None and original and original[4])
                 prior_needs_original = previous[src][2] in table.CSV_DIRECT_ORIGINAL_PROFILES | table.BANK_FEEDBACK39_WORKBOOK_PROFILES
                 if (not compare_originals and not prior_needs_original and not alternate and not unavailable
@@ -856,6 +1005,19 @@ def held_rows(case, plan, rows, session, snapshot):
                 held.add(item["_source_row"])
                 contested[item["_source_row"]]=(item,original,key,number)
                 break
+        for pos, numbers in sorted(separate.items()):
+            if pos in held:
+                continue
+            token = _reference_token(numbers)
+            fid = links.get(pos, replays.get(pos))
+            if fid is not None and claimed.setdefault(fid, token) == token:
+                plan.setdefault("_card_existing_postings", {})[pos] = fid
+            # The writer keeps one flow per issued number of these facts.
+            plan.setdefault("_card_posting_keys", {})[pos] = (DISTINCT_REFERENCE, token, None, pos)
+            details = plan["records"][pos - 1]["details"]
+            note = plan["_source_reference_notes"][pos]
+            if note not in details.get("reason", ""):
+                details["reason"] = (details.get("reason", "") + " " + note).strip()
         for pos,(item,original,key,number) in contested.items():
             fid,reason=support_decision(item,original,history.get(key,()),old,incoming[key],read_only[key])
             if fid is not None:
@@ -882,3 +1044,108 @@ def held_rows(case, plan, rows, session, snapshot):
             for pos, fid, _, _ in members:
                 _support(plan, held, pos, fid)
     return held
+
+
+def _stated_owner(original, mapping):
+    """The own account and name a registered original row states in its mapped cells."""
+    if not original or original[2] is None or not isinstance(mapping, dict):
+        return None
+    headings, literals = original[2]
+    values = []
+    for field in ("self_account", "self_name"):
+        name = mapping.get(field)
+        columns = [index for index, heading in enumerate(headings) if isinstance(name, str) and name and heading == name]
+        literal = literals[columns[0]] if len(columns) == 1 else None
+        values.append(literal.strip() if isinstance(literal, str) else "")
+    return tuple(values) if values[0] else None
+
+
+def reattribute_withdrawn_ledgers(case, batch, snapshot):
+    """Recheck the own ledger of flows that outlive the source that wrote it.
+
+    Before each ledger kept its own observation, the payer's row and the
+    payee's row of one transfer could share a flow; its own account and name
+    are those of the row that created it. Call this inside the withdrawing
+    transaction, before the batch's links are removed. A flow whose creating
+    row is being withdrawn while other active sources still support it is
+    checked against those sources: the same member bytes and physical row
+    keep it; otherwise the remaining originals must state its own account in
+    their mapped cell. When they all state the other endpoint the flow is
+    attributed to that ledger. Unreadable, unmapped or disagreeing originals
+    prove no owner: the own account and name are cleared and the observation
+    stays pending, with its amount, endpoints and remaining sources intact.
+    Returns ``{flow id: "kept" | "reattributed" | "pending"}``.
+    """
+    cursor = db.con().execute("""
+        with gone as (
+          select source_id from import_source_operations where case_id=? and batch_id=?
+        ), links as (
+          select fs.flow_id,fs.source_id,fs.source_row record_no,fs.disposition,
+                 fs.source_id in (select source_id from gone) withdrawn
+          from flow_sources fs
+          join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+          where fs.case_id=?
+        ), shared as (
+          select flow_id from links group by flow_id
+          having bool_or(withdrawn and disposition='imported') and bool_or(not withdrawn)
+             and not bool_or(not withdrawn and disposition='imported')
+        )
+        select l.flow_id,l.source_id,l.withdrawn,l.disposition,r.member_path,r.source_row,m.sha256,
+               s.mapping_json,s.parser_version,
+               f.self_account,f.self_name,f.payer_account,f.payer_name,f.payee_account,f.payee_name
+        from links l join shared using(flow_id)
+        join flows f on f.case_id=? and f.id=l.flow_id
+        join import_sources s on s.case_id=f.case_id and s.source_id=l.source_id
+        left join import_records r on r.case_id=f.case_id and r.source_id=l.source_id and r.record_no=l.record_no
+        left join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        where coalesce(f.self_account,'')<>''
+        order by l.flow_id,l.source_id,l.record_no""", [case, batch, case, case])
+    flows, sources = {}, {}
+    for (fid, src, withdrawn, disposition, member, number, sha, mapping, profile,
+         own, own_name, payer, payer_name, payee, payee_name) in cursor.fetchall():
+        entry = flows.setdefault(fid, {"own": own, "sides": {payer or "": payer_name or "", payee or "": payee_name or ""},
+                                       "created": set(), "remaining": []})
+        if withdrawn:
+            if disposition == "imported" and sha:
+                entry["created"].add((sha, number))
+            continue
+        entry["remaining"].append((src, member, number, sha))
+        members, positions, _, _ = sources.setdefault(src, ({}, defaultdict(set), profile, mapping))
+        if member is not None:
+            members[member] = sha
+            positions[member].add(number)
+    pending = {fid: entry for fid, entry in flows.items()
+               if not any((sha, number) in entry["created"] for _, _, number, sha in entry["remaining"])}
+    decisions = {fid: "kept" for fid in flows.keys() - pending.keys()}
+    originals = {}
+    for src in sorted({src for entry in pending.values() for src, _, _, _ in entry["remaining"]}):
+        members, positions, profile, mapping = sources[src]
+        saved = db.q_raw("""select * from import_sessions
+            where case_id=? and import_id=? and stage='done' and source_state='retained'""", [case, src])
+        if not saved:
+            continue
+        receipt = json.loads(saved[0]["result_json"] or "{}")
+        documents = {d["member_path"]: d for d in (receipt.get("table_summary") or {}).get("documents", ())}
+        try:
+            fallback = json.loads(mapping or "{}")
+        except ValueError:
+            fallback = {}
+        rows = _original_rows(saved[0], members, documents, positions, profile, snapshot)
+        for (member, number), original in rows.items():
+            originals[src, member, number] = _stated_owner(original, (documents.get(member) or {}).get("mapping") or fallback)
+    for fid, entry in sorted(pending.items()):
+        stated = [originals.get((src, member, number)) for src, member, number, _ in entry["remaining"]]
+        owners = {owner[0] for owner in stated if owner}
+        if all(stated) and entry["own"] in owners:
+            decisions[fid] = "kept"
+            continue
+        if all(stated) and len(owners) == 1 and next(iter(owners)) in entry["sides"]:
+            account = next(iter(owners))
+            names = {owner[1] for owner in stated if owner[1]}
+            name = names.pop() if len(names) == 1 else entry["sides"][account]
+            db.x("update flows set self_account=?,self_name=? where case_id=? and id=?", [account, name, case, fid])
+            decisions[fid] = "reattributed"
+            continue
+        db.x("update flows set self_account='',self_name='' where case_id=? and id=?", [case, fid])
+        decisions[fid] = "pending"
+    return decisions
