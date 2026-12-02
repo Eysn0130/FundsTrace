@@ -1038,6 +1038,27 @@ def test_trial_reads_a_blank_currency_cell_as_the_parser_does(client, make_case)
     assert (second["preview"]["amount"], second["preview"]["currency"]) == ("22.50", "CNY")
 
 
+@pytest.mark.parametrize("cover,expected", [
+    ("户名：张福林", [("100.25", "CNY"), ("22.50", "CNY"), None]),
+    ("币种：美元", [None, None, None]), ("美元账户交易明细", [None, None, None])])
+def test_trial_reads_an_unbound_currency_like_column_as_the_parser_does(client, make_case, cover, expected):
+    # Without a bound currency column, 币种名称 is read on each row: 人民币 or
+    # blank is CNY, 美元 is pending. A preamble using a foreign currency as a
+    # currency still withholds; a name containing one does not.
+    case = make_case()
+    raw = (f"{cover}\n发生时点,已调单账户,对方账号,交易金额,收付标志,币种名称\n"
+           "2026-01-01 10:00:00,SYN-A,SYN-B,100.25,出,人民币\n"
+           "2026-01-01 10:05:00,SYN-A,SYN-C,22.50,入,\n"
+           "2026-01-01 10:07:00,SYN-A,SYN-D,7.00,入,美元\n").encode()
+    _, url, revision = setup_review(client, case, raw)
+    fields = {key: value for key, value in FIELDS.items() if key != "currency"}
+    response = client.post(url + "/dry-run", json={**revision, "regions": [region(header=2, last=5, fields=fields)]})
+    assert response.status_code == 200, response.text
+    rows = response.json()["regions"][0]["rows"]
+    assert [row["preview"] and (row["preview"]["amount"], row["preview"]["currency"]) for row in rows] == expected
+    assert [row["reason"] for row in rows if row["preview"] is None] == ["invalid_currency"] * expected.count(None)
+
+
 @pytest.mark.parametrize("cell", ["CNY", ""])
 def test_trial_withholds_a_cny_column_against_a_foreign_preamble(client, make_case, cell):
     case = make_case()

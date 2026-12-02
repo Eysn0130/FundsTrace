@@ -130,15 +130,15 @@ def _region(rows, region, profile, reference_policy, sign_contract, tiered_proof
         table_import.payer_role_note_conflicts(rows, headers, region.header_row, candidates)
         if profile == table_import.PAYMENT_SOURCE_PROFILE else (None, {}))
     result = []
-    # The trial preview applies the same currency guard as parsing: a table
-    # reporting a currency it cannot bind never shows the CNY default.
-    unbound_currency = (table_import._unbound_currency_heading(headers, candidates)
-                        or table_import._preamble_withholds_cny(rows[:region.header_row - 1]))
+    # The trial preview applies the same currency guard as parsing: without a
+    # bound currency column, a currency-like column of the row stating anything
+    # but CNY, or a strict preamble note, keeps the CNY default from showing.
+    preamble_withhold = table_import._preamble_withholds_cny(rows[:region.header_row - 1])
     # A CNY currency column, including a blank cell read as CNY, still yields
     # to a preamble naming one foreign currency, and a blank cell to another
     # currency-like column of its row stating a different currency.
     _, preamble_currency = table_import._preamble_foreign_currency(rows[:region.header_row - 1])
-    blank_columns = {}
+    unbound_columns = {}
     for number in range(region.header_row + 1, region.last_row + 1):
         row = rows[number - 1]
         preview = None
@@ -157,13 +157,14 @@ def _region(rows, region, profile, reference_policy, sign_contract, tiered_proof
                 source_row=number, combined_column=combined,
                 payer_role_conflict=payer_table_conflict or payer_row_conflicts.get(number),
             )
-            if (parsed is not None and unbound_currency
-                    and details.get("currency_basis") == table_import.DEFAULT_CNY_BASIS):
-                parsed, disposition, reason = None, "unresolved", "invalid_currency"
-            elif parsed is not None and details.get("currency_basis") != table_import.DEFAULT_CNY_BASIS and (
+            if parsed is not None and details.get("currency_basis") == table_import.DEFAULT_CNY_BASIS:
+                if preamble_withhold or table_import._unbound_currency_reading(
+                        row, headers, candidates, unbound_columns)[0]:
+                    parsed, disposition, reason = None, "unresolved", "invalid_currency"
+            elif parsed is not None and (
                     preamble_currency and parsed.get("currency") == "CNY"
                     or details.get("currency_basis") == table_import.BLANK_CURRENCY_CNY_BASIS
-                    and table_import._blank_currency_withheld_by(row, headers, candidates, blank_columns)):
+                    and table_import._blank_currency_withheld_by(row, headers, candidates, unbound_columns)):
                 parsed, disposition, reason = None, "unresolved", "invalid_currency"
             if parsed is not None:
                 preview = preview_flow(parsed)
