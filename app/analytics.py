@@ -13,7 +13,7 @@ from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 from itertools import groupby
 
 from .money import money_decimal
-from . import funds_projection, transaction_time
+from . import funds_projection, time_precision, transaction_time
 
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
@@ -23,7 +23,7 @@ MONEY_CONTRACT = {
     "amounts": "exact decimal strings with two fractional digits",
     "currency": "independent groups; no implicit conversion or cross-currency pairing",
     "totals": "evidence-bounded sum of distinct transaction events; unresolved observations are ranges, not conserved principal",
-    "temporal_basis": "explicit UTC and unqualified wall clocks are separate domains; equal instants require shared own-ledger source order; rule candidates, not real-world attribution",
+    "temporal_basis": "explicit UTC and unqualified wall clocks are separate domains; consecutive legs compare the shared account's own entries; equal instants require shared own-ledger source order; date-only entries order only against other days; rule candidates, not real-world attribution",
     "avg_amount": "decimal mean rounded to cents using ROUND_HALF_EVEN",
     "approximate_metrics": ["z", "sigma", "span_days", "max_delay_min", "tolerance", "return_ratio"],
 }
@@ -34,20 +34,28 @@ def _pt(s):
 
 
 def _load_posting_orders(case_id, flows):
-    """Read source order for observations that connect or compete at equal times.
+    """Read source order for entries one ledger cannot order by time alone.
 
-    A confirmed event can have an own entry on either ledger. Its representative
-    ID is only a display choice, so look up the shared account's original entry.
+    That is equal recorded times, and a day holding a date-only entry. A fact
+    joining both ledgers' records is ordered by the shared account's own entry,
+    whichever record represents it.
     """
-    occurrences = defaultdict(int)
+    occurrences, dated = defaultdict(int), set()
+
+    def keys(row):
+        for account in (row["payer_account"], row["payee_account"]):
+            clock = _ledger_clock(row, account) if account else None
+            if clock:
+                yield (account, row["currency"], clock[1], clock[0]), (account, row["currency"], clock[1], clock[0].date()), clock[2]
+
     for row in flows:
-        if row["trade_time"]:
-            for account in (row["payer_account"], row["payee_account"]):
-                if account:
-                    occurrences[account, row["currency"], row["trade_time"]] += 1
-    tied = [row for row in flows if row["trade_time"] and (
-        occurrences[row["payee_account"], row["currency"], row["trade_time"]] > 1
-        or occurrences[row["payer_account"], row["currency"], row["trade_time"]] > 1)]
+        for instant, day, day_only in keys(row):
+            occurrences[instant] += 1
+            occurrences[day] += 1
+            if day_only:
+                dated.add(day)
+    tied = [row for row in flows if any(occurrences[instant] > 1 or day in dated and occurrences[day] > 1
+                                        for instant, day, _ in keys(row))]
     if not tied:
         return
     ids = [row["id"] for row in tied]
@@ -57,30 +65,151 @@ def _load_posting_orders(case_id, flows):
           on m.case_id=f.case_id and m.flow_id=f.id and m.status='confirmed'
         where f.case_id=? and (f.id in (select unnest(?::bigint[]))
             or m.event_id in (select unnest(?::varchar[])))""", [case_id, ids, events])
+    joined = [entry["id"] for row in tied for entry in row.get("_entries", ())]
     from . import event_resolution
-    metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in entries])
+    metadata = event_resolution.ledger_metadata(case_id, list({*(row["id"] for row in entries), *joined}))
     by_fact = defaultdict(lambda: defaultdict(list))
     for row in entries:
         if row["self_account"]:
             key = ("event", row["event_id"]) if row["event_id"] else ("flow", row["id"])
             by_fact[key][row["self_account"]].append({"id": row["id"], **metadata.get(row["id"], {})})
     for row in tied:
+        if "_ledger_entries" in row:
+            row["_ledger_orders"] = {account: {"id": entry["id"], **metadata.get(entry["id"], {})}
+                                     for account, entry in row["_ledger_entries"].items() if entry is not None}
+            continue
         key = ("event", row["fact_event_id"]) if row.get("fact_event_id") else ("flow", str(row["id"]))
         row["_ledger_orders"] = {account: entries[0] for account, entries in by_fact[key].items()
                                   if len(entries) == 1}
 
 
+def _load_ledger_clocks(case_id, flows):
+    """Give each fact the time its own ledgers recorded, at the precision they wrote.
+
+    A fact joining several observations shows its payer-side time whichever
+    record was imported first; comparisons on an account read that account's
+    own entry. A midnight whose source does not prove a time of day is a date.
+    """
+    members = defaultdict(list)
+    events = {row["fact_event_id"]: str(row["id"]) for row in flows
+              if row.get("fact_event_id") and row.get("observation_count", 1) > 1}
+    names = sorted(events)
+    for offset in range(0, len(names), funds_projection.CHUNK):
+        for entry in db_q("""select event_id,cast(flow_id as varchar) flow_id from event_members
+                where case_id=? and status='confirmed' and event_id in (select unnest(?::varchar[]))""",
+                [case_id, names[offset:offset + funds_projection.CHUNK]]):
+            members[events[entry["event_id"]]].append(entry["flow_id"])
+    # A two-ledger mirror fold keeps one record; its peer is the other ledger's entry.
+    kept = [int(row["id"]) for row in flows if row.get("fact_kept_id") is not None]
+    for offset in range(0, len(kept), funds_projection.CHUNK):
+        members.update((row["flow_id"], [row["flow_id"], row["peer_id"]]) for row in db_q(
+            """select cast(flow_id as varchar) flow_id,cast(peer_id as varchar) peer_id from mirror_pairs
+            where case_id=? and flow_id in (select unnest(?::bigint[]))""",
+            [case_id, kept[offset:offset + funds_projection.CHUNK]]))
+    joined = [row for row in flows if str(row["id"]) in members]
+    entries = {}
+    ids = sorted({int(key) for values in members.values() for key in values})
+    for offset in range(0, len(ids), funds_projection.CHUNK):
+        entries.update((row["id"], row) for row in db_q(
+            """select cast(id as varchar) id,self_account,trade_time,trade_time_utc,trade_time_original,trade_time_offset
+            from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
+            [case_id, ids[offset:offset + funds_projection.CHUNK]]))
+    for row in joined:
+        recorded = [entries[key] for key in members[str(row["id"])] if key in entries]
+        if len(recorded) < 2:
+            continue
+        by_account = defaultdict(list)
+        for entry in recorded:
+            by_account[entry["self_account"]].append(entry)
+        # Two entries of one fact on the same ledger name no single time there.
+        row["_ledger_entries"] = {account: values[0] if len(values) == 1 else None
+                                  for account, values in by_account.items() if account}
+        row["_entries"] = recorded
+        shown = row["_ledger_entries"].get(row["payer_account"]) or min(
+            recorded, key=lambda entry: (transaction_time.basis(entry), transaction_time.clock(entry) is None,
+                                        transaction_time.clock(entry) or _dt.min, int(entry["id"])))
+        row.update({field: shown[field] for field in ("trade_time", *transaction_time.FIELDS)})
+        row["_shown_entry"] = shown
+    bare = {str(row["id"]): row["trade_time"] for row in flows if row.get("trade_time_utc") is None}
+    bare.update((key, entry["trade_time"]) for key, entry in entries.items() if entry["trade_time_utc"] is None)
+    dated = time_precision.day_only(case_id, bare)
+    for entry in entries.values():
+        entry["_day_only"] = entry["id"] in dated
+    for row in flows:
+        shown = row.get("_shown_entry")
+        row["_day_only"] = (shown["id"] if shown else str(row["id"])) in dated
+
+
+def _clock(row):
+    if "_clock" not in row:
+        stamp = transaction_time.clock(row) if row.get("trade_time_utc") or row.get("trade_time") else None
+        row["_clock"] = (stamp, transaction_time.basis(row), bool(row.get("_day_only"))) if stamp is not None else None
+    return row["_clock"]
+
+
+def _ledger_clock(row, account):
+    """(time, basis, date only) used for this fact on the account's ledger.
+
+    The account's own entry is read when the fact has one. Among several
+    entries, another ledger's time can be a different clock role, such as
+    payment initiation against credit posting, so it stands in only when every
+    entry agrees. A fact known from a single record keeps that record's time,
+    whichever ledger wrote it; _clock_source names which. None means no time
+    is established for this ledger.
+    """
+    entries = row.get("_ledger_entries")
+    if entries is None:
+        return _clock(row)
+    if entries.get(account) is not None:
+        return _clock(entries[account])
+    clocks = {_clock(entry) for entry in row["_entries"]}
+    return next(iter(clocks)) if len(clocks) == 1 and account not in entries else None
+
+
+def _time_text(row):
+    return transaction_time.public(row)["trade_time_utc"] or transaction_time.text(row["trade_time"]) or ""
+
+
+def _ledger_time_text(row, account):
+    """The time shown for a fact where a result is stated on one account's ledger."""
+    entry = (row.get("_ledger_entries") or {}).get(account)
+    return _time_text(entry) if entry is not None else row["trade_time"]
+
+
+def _clock_source(row, account):
+    """Whose record supplies the time _ledger_clock returns for this account."""
+    entries = row.get("_ledger_entries")
+    if entries is not None:
+        return "own_ledger" if entries.get(account) is not None else "counterparty_ledger"
+    own = row.get("self_account")
+    return "own_ledger" if own == account else "counterparty_ledger" if own else "unattributed"
+
+
+def _clock_fields(row, account, prefix):
+    """The time actually compared on this account, with its precision and source."""
+    clock = _ledger_clock(row, account)
+    if clock is None:
+        return {prefix + "_time": None, prefix + "_time_precision": None, prefix + "_time_source": None}
+    text = _ledger_time_text(row, account)
+    return {prefix + "_time": text[:10] if clock[2] else text, prefix + "_time_precision": "date" if clock[2] else "time",
+            prefix + "_time_source": _clock_source(row, account)}
+
+
 def _time_relation(left, right, account):
-    """-1 means proved earlier, 1 later; equal-time uncertainty stays None."""
-    if not left.get("trade_time") or not right.get("trade_time"):
+    """-1 means proved earlier, 1 later; unproved order stays None.
+
+    Both facts are read on ``account``'s ledger. A date-only entry orders
+    against another day by date; within its day, as for equal times, only a
+    shared source posting order on that ledger decides.
+    """
+    first, second = _ledger_clock(left, account), _ledger_clock(right, account)
+    if first is None or second is None or first[1] != second[1]:
         return None
-    if transaction_time.basis(left) != transaction_time.basis(right):
-        return None
-    a = left.get("_parsed_time") or _pt(left["trade_time"])
-    b = right.get("_parsed_time") or _pt(right["trade_time"])
-    if (a.tzinfo is None) != (b.tzinfo is None):
-        return None
-    if a != b:
+    a, b = first[0], second[0]
+    if first[2] or second[2]:
+        if a.date() != b.date():
+            return -1 if a.date() < b.date() else 1
+    elif a != b:
         return -1 if a < b else 1
     first, second = (row.get("_ledger_orders", {}).get(account) for row in (left, right))
     if not first or not second or first["id"] == second["id"]:
@@ -91,11 +220,19 @@ def _time_relation(left, right, account):
 
 
 def _sequence_timing(flows):
-    relations = [_time_relation(left, right, left["payee_account"])
-                 for left, right in zip(flows, flows[1:])]
+    """Order each consecutive pair on the account between them, and say what was compared."""
+    relations, checks = [], []
+    for left, right in zip(flows, flows[1:]):
+        account = left["payee_account"]
+        relation = _time_relation(left, right, account)
+        relations.append(relation)
+        checks.append({"account": account, "credit_id": left["id"], "debit_id": right["id"],
+                       **_clock_fields(left, account, "credit"), **_clock_fields(right, account, "debit"),
+                       "order": {-1: "credit_first", 1: "debit_first", None: "unknown"}[relation]})
     status = ("reversed" if 1 in relations else "unknown" if None in relations
               or any(not row.get("trade_time") for row in flows) else "continuous")
-    return {"continuous": None if status == "unknown" else status == "continuous", "temporal_status": status}
+    return {"continuous": None if status == "unknown" else status == "continuous", "temporal_status": status,
+            "hop_checks": checks}
 
 
 def load_flows(case_id):
@@ -106,6 +243,7 @@ def load_flows(case_id):
                 "(select e.account_number from resolution_entities e where e.case_id=f.case_id and e.entity_id=f.payer_account) payer_account_number, "
                 "(select e.account_number from resolution_entities e where e.case_id=f.case_id and e.entity_id=f.payee_account) payee_account_number "
                 "from selected_facts f order by f.trade_time, f.id", [case_id])
+    _load_ledger_clocks(case_id, rows)
     for row in rows:
         row["trade_time_wall"] = row["trade_time"]
         if row.get("trade_time_utc") is not None:
@@ -134,11 +272,12 @@ def _project_results(rows, result_key, group):
         value = funds_projection.public_fields(funds)["total"]
         return money_decimal(value) if value is not None else None
 
-    def leg(value):
+    def leg(value, account=None):
         selected = by_id.get(str(value.get("id")))
         if selected is None:
             return
-        value.update({key: value for key, value in transaction_time.public(selected).items() if key != "trade_time"})
+        clock = (selected.get("_ledger_entries") or {}).get(account) or selected
+        value.update({key: value for key, value in transaction_time.public(clock).items() if key != "trade_time"})
         value["funds"] = project([selected])
         value["granularity"] = "confirmed_event" if selected["fact_status"] == "confirmed" else "unresolved_observation"
         value["observation_count"] = selected["observation_count"]
@@ -166,9 +305,9 @@ def _project_results(rows, result_key, group):
             item["funds"] = project([by_id[str(value["id"])] for value in [incoming, *outgoing]])
             item["out_total"] = scalar(item["out_funds"])
             item["metric_basis"] = "confirmed_events" if item["funds"]["status"] == "exact" else "observation_clue"
-            leg(incoming)
+            leg(incoming, item["account"])
             for value in outgoing:
-                leg(value)
+                leg(value, item["account"])
             if item["metric_basis"] != "confirmed_events":
                 item["diff"] = None
         elif result_key == "outliers":
@@ -199,7 +338,7 @@ def _grouped(flows, algorithm, result_key, **options):
             candidates = [row for row in rows if row["amount"] is not None and row["amount"] >= 0
                           and (result_key not in {"cycles", "pairs"} or row.get("trade_time"))]
             group = algorithm(candidates, **options)
-            candidate_ids = {row["id"] for row in candidates}
+            candidate_ids = {row["id"] for row in candidates} - group.pop("_untimed", set())
             group["unassessed_observations"] = sum(row.get("observation_count", 1) for row in rows
                                                    if row["id"] not in candidate_ids)
             _project_results(rows, result_key, group)
@@ -212,6 +351,7 @@ def _grouped(flows, algorithm, result_key, **options):
     base = dict(next((group for group in by_currency if group[result_key]),
                      by_currency[0] if by_currency else algorithm([], **options)))
     base.pop("currency", None)
+    base.pop("_untimed", None)
     if by_currency and "search" in base:
         searches = [group["search"] for group in by_currency]
         base["search"] = {key: all(search[key] for search in searches) if key == "complete"
@@ -613,65 +753,81 @@ def _match_fast_flows(flows, window_minutes, tolerance, min_amount, max_pairs, s
         by_acct = {account: values for account, values in by_acct.items() if account in subjects}
     pairs = []
     used = set()
+    # A minute window needs a time of day for the entry on the account being
+    # examined: its own entry when the fact has one, else the fact's single
+    # record, marked by time_source. A fact stays unassessed only when no
+    # examined side of it has such a time.
+    untimed, timed = set(), set()
     for acct, d in sorted(by_acct.items(), key=lambda kv: -sum((f["amount"] or ZERO for f in kv[1]["in"]), ZERO)):
-        d["in"].sort(key=lambda x: _pt(x["trade_time"]))
-        d["out"].sort(key=lambda x: _pt(x["trade_time"]))
-        incoming = []
-        for _, group in groupby(d["in"], key=lambda row: _pt(row["trade_time"])):
-            ordered = source_order(list(group), acct)
-            # Otherwise reusing an outflow would pick one same-time source
-            # by import ID. Keep the unresolved group out of greedy pairing.
-            if ordered is not None:
-                incoming.extend(ordered)
-        out_groups = []
-        for stamp, group in groupby(d["out"], key=lambda row: _pt(row["trade_time"])):
-            group = list(group)
-            ordered = source_order(group, acct)
-            out_groups.append((stamp, ordered if ordered is not None else group, ordered is not None))
-        out_times = [stamp for stamp, _, _ in out_groups]
-        for fin in incoming:
-            if len(pairs) >= max_pairs:
-                break
-            fid = fin["id"]
-            amt = fin["amount"] or ZERO
-            if amt < min_amount or fid in used:
-                continue
-            t0 = _pt(fin["trade_time"])
-            t_end = t0 + timedelta(minutes=window_minutes)
-            lo = bisect.bisect_left(out_times, t0)
-            hi = bisect.bisect_right(out_times, t_end)
-            acc, chosen = ZERO, []
-            for k in range(lo, hi):   # 只扫窗口内的转出
-                if acc >= amt * (1 + tolerance):
+        clocks = {}
+        for f in (*d["in"], *d["out"]):
+            clock = _ledger_clock(f, acct)
+            if clock is None or clock[2]:
+                untimed.add(f["id"])
+            else:
+                clocks[f["id"]] = clock
+                timed.add(f["id"])
+        for basis in sorted({clock[1] for clock in clocks.values()}):
+            def at(row):
+                return clocks[row["id"]][0]
+            credits, debits = (sorted((f for f in d[side] if f["id"] in clocks and clocks[f["id"]][1] == basis), key=at)
+                               for side in ("in", "out"))
+            incoming = []
+            for _, group in groupby(credits, key=at):
+                ordered = source_order(list(group), acct)
+                # Otherwise reusing an outflow would pick one same-time source
+                # by import ID. Keep the unresolved group out of greedy pairing.
+                if ordered is not None:
+                    incoming.extend(ordered)
+            out_groups = []
+            for stamp, group in groupby(debits, key=at):
+                group = list(group)
+                ordered = source_order(group, acct)
+                out_groups.append((stamp, ordered if ordered is not None else group, ordered is not None))
+            out_times = [stamp for stamp, _, _ in out_groups]
+            for fin in incoming:
+                if len(pairs) >= max_pairs:
                     break
-                _, group, proved = out_groups[k]
-                eligible = [fo for fo in group if fo["id"] != fid and fo["id"] not in used
-                            and _time_relation(fin, fo, acct) == -1]
-                for fo in eligible:
-                    # Unknown same-time outgoing order permits the whole
-                    # eligible group, never an arbitrary matching prefix.
-                    chosen.append(fo)
-                    acc += fo["amount"] or ZERO
-                    if proved and acc >= amt * (1 - tolerance):
+                fid = fin["id"]
+                amt = fin["amount"] or ZERO
+                if amt < min_amount or fid in used:
+                    continue
+                t0 = at(fin)
+                t_end = t0 + timedelta(minutes=window_minutes)
+                lo = bisect.bisect_left(out_times, t0)
+                hi = bisect.bisect_right(out_times, t_end)
+                acc, chosen = ZERO, []
+                for k in range(lo, hi):   # 只扫窗口内的转出
+                    if acc >= amt * (1 + tolerance):
                         break
-                if acc >= amt * (1 - tolerance):
-                    break
-            if chosen and abs(acc - amt) <= amt * tolerance:
-                pairs.append({
-                    "account": acct, "in_flow": {"id": fid, "time": fin["trade_time"],
-                                                 "amount": amt, "from": fin["payer_name"],
-                                                 "from_acct": fin["payer_account"], "currency": fin["currency"]},
-                    "out_flows": [{"id": fo["id"], "time": fo["trade_time"], "amount": fo["amount"],
-                                   "to": fo["payee_name"], "to_acct": fo["payee_account"], "currency": fo["currency"]} for fo in chosen],
-                    "out_total": acc, "diff": acc - amt,
-                    "max_delay_min": round((_pt(chosen[-1]["trade_time"]) - t0).total_seconds() / 60, 1),
-                })
-                used.add(fid)
-                for fo in chosen:
-                    used.add(fo["id"])
+                    _, group, proved = out_groups[k]
+                    eligible = [fo for fo in group if fo["id"] != fid and fo["id"] not in used
+                                and _time_relation(fin, fo, acct) == -1]
+                    for fo in eligible:
+                        # Unknown same-time outgoing order permits the whole
+                        # eligible group, never an arbitrary matching prefix.
+                        chosen.append(fo)
+                        acc += fo["amount"] or ZERO
+                        if proved and acc >= amt * (1 - tolerance):
+                            break
+                    if acc >= amt * (1 - tolerance):
+                        break
+                if chosen and abs(acc - amt) <= amt * tolerance:
+                    pairs.append({
+                        "account": acct, "in_flow": {"id": fid, "time": _ledger_time_text(fin, acct), "time_source": _clock_source(fin, acct),
+                                                     "amount": amt, "from": fin["payer_name"],
+                                                     "from_acct": fin["payer_account"], "currency": fin["currency"]},
+                        "out_flows": [{"id": fo["id"], "time": _ledger_time_text(fo, acct), "time_source": _clock_source(fo, acct), "amount": fo["amount"],
+                                       "to": fo["payee_name"], "to_acct": fo["payee_account"], "currency": fo["currency"]} for fo in chosen],
+                        "out_total": acc, "diff": acc - amt,
+                        "max_delay_min": round((at(chosen[-1]) - t0).total_seconds() / 60, 1),
+                    })
+                    used.add(fid)
+                    for fo in chosen:
+                        used.add(fo["id"])
     pairs.sort(key=lambda p: -p["in_flow"]["amount"])
     return {"count": len(pairs), "window_minutes": window_minutes, "tolerance": float(tolerance),
-            "min_amount": min_amount, "pairs": pairs[:max_pairs]}
+            "min_amount": min_amount, "pairs": pairs[:max_pairs], "_untimed": untimed - timed}
 
 
 # ================= 7. 交易行为画像与离群检测 =================
@@ -708,7 +864,8 @@ def _account_outliers(flows, sigma, top, subjects):
             x["total"] += a
             x["amts"].append(a)
             hour = str(f.get("trade_time_wall", f.get("trade_time")) or "")[11:13]
-            hh = int(hour) if hour.isdigit() else None
+            # A date-only record has no hour; its stored midnight is not a night trade.
+            hh = int(hour) if hour.isdigit() and not f.get("_day_only") else None
             if hh is not None and (hh >= 22 or hh < 6):
                 x["night"] += 1
             if a > 0 and (a % 10000) == 0:
