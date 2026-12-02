@@ -5,7 +5,7 @@ assertions or matching balances. Only own observations carry the account balance
 Matched cancellation journals cannot reconstruct historical availability: fail
 closed until that history is supplied, rather than reading effective_flows.
 """
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal, localcontext
 from itertools import groupby
 import json
@@ -14,7 +14,7 @@ from . import db, time_precision, transaction_time
 
 MAX_LEDGER_ROWS = 100_000
 MAX_WITNESS_CELLS = 500_000
-POLICY = "source-evidence-book-ledger-v2"
+POLICY = "source-evidence-book-ledger-v3"
 EVIDENCE_LIMITATIONS = ("ledger_coverage_unknown", "credit_availability_unknown", "funds_availability_unknown")
 UNKNOWN_CURRENCIES = ("", "unknown", "未知", "未知币种", "n/a", "none", "null", "nan")
 # Parameters: start, end, start, start. An unqualified midnight on the start
@@ -119,10 +119,24 @@ def read(case_id, account, currency, start, end):
                                               if row["trade_time_utc"] is None})
     # A midnight the source wrote as a time of day keeps its exact place,
     # including before the interval; a date competes throughout its day.
+    read = len(rows)
     rows = [row for row in rows if row["trade_time"] is None or row["trade_time"] >= start or row["id"] in dated]
     for row in rows:
         row["day_only"] = row["id"] in dated
     reasons = []
+    # On a boundary day the interval covers only in part, a date-only entry
+    # can fall on either side of the boundary, among that day's timed entries
+    # the interval leaves out. Their order is not readable from this interval.
+    days = {row["trade_time"].date() for row in rows if row["day_only"]}
+    outside = [(low, high) for day, low, high in (
+        (start.date(), datetime.combine(start.date(), time.min), start),
+        (end.date(), end, datetime.combine(end.date(), time.min) + timedelta(days=1))) if day in days]
+    if outside and (read != len(rows) or db.q_raw(f"""select 1 from flows f
+        left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
+        where f.case_id=? and f.currency=? and f.trade_time_utc is null and (f.self_account=? or s.entity_id=?)
+          and ({" or ".join("(f.trade_time>? and f.trade_time<?)" for _ in outside)}) limit 1""",
+        [case_id, currency, account, account, *(bound for pair in outside for bound in pair)])):
+        reasons.append("boundary_date_precision_unknown")
     # An unclassified currency on this own ledger might be the requested one;
     # filtering it away cannot establish that all competing entries were read.
     if db.q_raw("""select 1 from flows f
