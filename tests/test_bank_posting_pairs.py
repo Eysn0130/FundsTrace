@@ -271,7 +271,7 @@ def test_balance_ambiguity_keeps_observations_and_ranges_without_certain_money(c
     ambiguous = next(edge for edge in graph["edges"] if edge.get("pending_pair_observation_count"))
     expected_observations = 1 if selection in {"debit", "credit"} else 2
     # The ambiguous pair stays a pending pair (no event); with both sides
-    # selected it is a pending same-pair group counted once until judged (P0-2).
+    # selected the two own-ledger postings fold once by the 120-second rule (P0-1).
     expected_amount = "37.41"
     assert graph["transaction_count"] == len(chosen) - (expected_observations - 1)
     assert ambiguous["cnt"] == 1 and ambiguous["total"] == expected_amount

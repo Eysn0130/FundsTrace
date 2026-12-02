@@ -1878,6 +1878,7 @@ function initEdgeBendDrag(graph) {
   graph.on('edge:mousedown', e => {
     if (!e.item || !['polyline', 'line'].includes(e.item.getModel().type || graphEdgeType(e.item.getModel()))) return;
     if (isLabelShape(e.target)) return;            // 标签拖拽交给标签逻辑
+    if (MIRROR_DOT_SHAPES.includes(e.target?.get?.('name'))) return;  // 同笔黄点只弹层，不插折点
     if (e.item && e.item.getModel().type === 'loop') return;
     const binding = { context: caseContext(), view: state.graphView, revision: state.graphView.revision };
     const m = e.item.getModel();
@@ -1954,7 +1955,7 @@ function initEdgeBendDrag(graph) {
   graph.on('edge:dblclick', e => {
     if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
     if (!e.item || !['polyline', 'line'].includes(e.item.getModel().type || graphEdgeType(e.item.getModel()))) return;
-    if (isLabelShape(e.target)) return;
+    if (isLabelShape(e.target) || MIRROR_DOT_SHAPES.includes(e.target?.get?.('name'))) return;
     const key = edgeKey(e.item.getModel());
     const cps = state.edgeBendPos[key];
     if (!cps || !cps.length) return;
@@ -4808,12 +4809,12 @@ function revokeContext(context, token) {
 }
 
 /* ---------------- 同笔待裁判（工单 P0-2，P0-3 调整） ----------------
- * Groups of two-ledger records that may be one transfer count by the least
- * possible number until judged; the canvas marks their edges with a small dot.
- * Only clicking 流向追踪 (tracking sources/destinations) asks for a judgment,
- * for the groups its new records touch. Opening a case or canvas, a time window
- * and adding rows from the trace review modal (whose 同笔 column already lists
- * them) never ask. State stays in memory per case, canvas and binding generation.
+ * Groups of two-ledger records that may be one transfer count as recorded
+ * until judged; the canvas marks their edges with a small dot. Only clicking
+ * 流向追踪 (tracking sources/destinations) or the dot asks for a judgment, for
+ * the groups those records touch. Opening a case or canvas, a time window and
+ * adding rows (the trace review modal's 同笔 column already lists them) never
+ * ask. State stays in memory per case, canvas and binding generation.
  */
 const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false };
 

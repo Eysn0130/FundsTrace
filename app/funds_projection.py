@@ -79,11 +79,12 @@ def canvas_ledger_summary(case_id, observation_ids, transactions, observation_co
     mirrored = {int(row["flow_id"]) for row in db.q_raw(
         "select flow_id from mirror_pairs where case_id=? and flow_id in (select unnest(?::bigint[])) "
         "and peer_id in (select unnest(?::bigint[]))", [case_id, sorted(selected), sorted(selected)])}
-    # A user's "two transfers" decision outranks any source pairing (P0-2),
-    # and an undecided possible same transfer stays as recorded (P0-3).
+    # A user's "two transfers" decision outranks any source pairing (P0-2).
+    # An undecided possible same transfer still deducts a pair proven by its
+    # original cells: that proof is a rule judgment, not the 24-hour guess.
     mirrored |= {int(row["flow_id"]) for row in db.q_raw(
         "select m.flow_id from mirror_group_members m join mirror_groups g on g.case_id=m.case_id "
-        "and g.group_key=m.group_key where m.case_id=? and (g.verdict='separate' or g.verdict is null) "
+        "and g.group_key=m.group_key where m.case_id=? and g.verdict='separate' "
         "and m.flow_id in (select unnest(?::bigint[]))", [case_id, sorted(selected)])}
     pairs = [pair for pair in pairs if not governed.intersection(pair["flow_ids"])
              and not mirrored.intersection(map(int, pair["flow_ids"]))]

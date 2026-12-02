@@ -331,7 +331,7 @@ def test_a_partial_selection_of_unmatched_sides_counts_each_record(client, datab
     assert (edge["cnt"], edge["total"]) == (2, "200.00")
 
 
-def test_a_same_source_pair_is_not_deducted_while_pending_and_counts_two_when_separate(client, make_case, monkeypatch):
+def test_a_source_proven_pair_deducts_while_pending_and_counts_two_when_separate(client, make_case, monkeypatch):
     from decimal import Decimal
     from app import funds_projection
     from app.services import trial_pair_comparison
@@ -340,8 +340,11 @@ def test_a_same_source_pair_is_not_deducted_while_pending_and_counts_two_when_se
     monkeypatch.setattr(trial_pair_comparison, "canvas_ledger_pairs", lambda *args, **kwargs: [
         {"flow_ids": ids, "currency": "CNY", "amount": Decimal("100.00")}])
     two = {"cnt": 2, "amount_totals": [{"currency": "CNY", "amount": "200.00"}]}
-    # Pending: both records count as recorded; a source pairing must not fold them.
-    assert funds_projection.canvas_ledger_summary(cid, set(ids), two, 2) is None
+    # Pending: the edge counts both records as recorded, but a pair proven by
+    # its original cells is a rule judgment, so the ledger summary deducts it.
+    assert funds_projection.canvas_ledger_summary(cid, set(ids), two, 2) == {
+        "policy": "selected-ledger-actions-v1", "count": 1, "observation_count": 2, "folded_pairs": 1,
+        "amount_totals": [{"currency": "CNY", "amount": "100.00"}]}
     [group] = pending(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "separate").status_code == 200
     # "Two transfers" by the user outranks the source pairing.

@@ -771,9 +771,14 @@ def _graph(case_id: int, canvas_id: int, view=None):
         observations = {int(flow_id) for edge in edges for flow_id in edge["ids"]}
         # A two-ledger fold already counts the pair once; its "two observations
         # at their original sum" notice would contradict the graph (ticket P0-1).
+        # An undecided possible same transfer shows no text either: only the
+        # edge's dot marks it (P0-3).
+        from . import mirror_pairs as pending_pairs
         journals = ({} if product and len(edges) == 1 and len(observations) == 2
                     and not result["funds"]["confirmed_event_count"]
-                    and not result["funds"].get("folded_observation_count") else None)
+                    and not result["funds"].get("folded_observation_count")
+                    and not any(group["verdict"] is None
+                                for group in pending_pairs.groups_for_rows(case_id, sorted(observations))) else None)
         if ledger := funds_projection.canvas_ledger_summary(
                 case_id, observations, sources[(3, None, None)], result["funds"]["observation_count"],
                 source_cache=journals, cross_source_only=not product):
