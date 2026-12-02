@@ -334,7 +334,16 @@ def test_deleted_old_flow_does_not_block_changed_identity_reimport(client, datab
     changed_view = preview(client, cid, archive([transaction()], owner_name="Synthetic replacement identity"))
     assert changed_view["feedback"]["unresolved"] == 1
     assert client.delete(f"/api/batches/{first['result']['batch_id']}", params={"case_id": cid}).status_code == 200
-    after_delete = complete(client, cid, changed_view)
+    # The confirmed preview showed nothing bookable: it is not written as shown.
+    stale = complete(client, cid, changed_view)
+    assert (stale["stage"], stale["error_code"], stale["result"]) == ("error", "preview_history_changed", None)
+    assert database.q("select count(*) n from flows where case_id=?", [cid]) == [{"n": 0}]
+    response = client.post(f"/api/v1/cases/{cid}/imports/{changed_view['import_id']}/preview",
+                           json={"mode": changed_view["mode"], "mapping": changed_view["mapping"]})
+    assert response.status_code == 200, response.text
+    refreshed = response.json()
+    assert (refreshed["stats"]["ok"], refreshed["feedback"]["unresolved"]) == (1, 0)
+    after_delete = complete(client, cid, refreshed)
     assert after_delete["result"]["ok"] == 1 and after_delete["result"]["feedback"]["unresolved"] == 0
     assert database.q("select count(*) n,sum(amount) amount from flows where case_id=?", [cid]) == [
         {"n": 1, "amount": "10.25"}]

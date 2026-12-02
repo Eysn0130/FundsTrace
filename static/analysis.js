@@ -357,7 +357,7 @@ function renderResultCategory(name) {
   if (name === 'fast_flows') content = card(`快进快出 · ${esc(value.window_minutes)} 分钟内 ±${esc(percent(value.tolerance))}${subjects}`, `短窗口内按币种配对转入与转出，差额与时间仅作为复核线索。${deferredNote}`,
     value.pairs.length ? tbl(['配对账户', '转入', '短窗内转出', '转出合计 / 差额', '最大延迟', '明细'], value.pairs.map(item => {
       const ids = [item.in_flow.id, ...item.out_flows.map(flow => flow.id)].map(String).join(',');
-      return `<tr data-ids="${esc(ids)}"><td class="mono">${esc(item.display_account || item.account)}</td><td class="amt">${fundsMoney(item.in_flow.funds, item.in_flow.amount, item.in_flow.currency)}<br><span class="hint">${esc(item.in_flow.from_display_account || item.in_flow.from || '')} ${esc(String(item.in_flow.time || ''))}</span></td><td>${item.out_flows.map(flow => `${fundsMoney(flow.funds, flow.amount, flow.currency)} → ${esc(flow.to_display_account || flow.to_acct_display_account || flow.to || flow.to_acct)}`).join('<br>')}</td><td class="amt">${fundsMoney(item.out_funds, item.out_total, item.currency)}<br><span class="hint">${item.diff == null ? '差额待核' : `差额 ${money(item.diff, item.currency)}`}</span></td><td>${esc(item.max_delay_min)} 分钟</td><td class="analysis-table-action"><button class="btn small btn-detail" type="button" aria-expanded="false">查看明细</button></td></tr>`;
+      return `<tr data-ids="${esc(ids)}"><td class="mono">${esc(item.display_account || item.account)}</td><td class="amt">${fundsMoney(item.in_flow.funds, item.in_flow.amount, item.in_flow.currency)}<br><span class="hint">${esc(item.in_flow.from_display_account || item.in_flow.from || '')} ${esc(String(item.in_flow.time || ''))}${timeSourceNote(item.in_flow.time_source, '入账')}</span></td><td>${item.out_flows.map(flow => `${fundsMoney(flow.funds, flow.amount, flow.currency)} → ${esc(flow.to_display_account || flow.to_acct_display_account || flow.to || flow.to_acct)}${timeSourceNote(flow.time_source, '出账')}`).join('<br>')}</td><td class="amt">${fundsMoney(item.out_funds, item.out_total, item.currency)}<br><span class="hint">${item.diff == null ? '差额待核' : `差额 ${money(item.diff, item.currency)}`}</span></td><td>${esc(item.max_delay_min)} 分钟</td><td class="analysis-table-action"><button class="btn small btn-detail" type="button" aria-expanded="false">查看明细</button></td></tr>`;
     }).join(''), '快进快出') : '<div class="analysis-empty">当前参数下未发现快进快出配对</div>', value.count);
   if (name === 'outliers') content = card(`离群画像 · 偏离 > ${esc(value.sigma)}σ${subjects}`, `按币种比较账户与案件基准；均值与 Z 分数为近似统计值。${deferredNote}`,
     value.outliers.length ? tbl(['账户', '币种', '异常维度', '数值', 'Z 分数（近似）'], value.outliers.map(item => `<tr><td>${esc(item.name || '')}<br><span class="mono">${esc(item.display_account || item.account)}</span></td><td>${esc(item.currency || '未知币种')}</td><td>${esc(dimensionLabel(item))}</td><td>${dimensionValue(item)}</td><td>${esc(item.z)}</td></tr>`).join(''), '离群画像') : '<div class="analysis-empty">当前参数下未发现离群账户</div>', value.count);
@@ -367,7 +367,7 @@ function renderResultCategory(name) {
       ? `${esc(label)}（户名匹配 ${esc(accounts.length)} 个账号）` : esc(label);
     content = card(`${matched(value.src_name || value.src_display_account || value.src, value.src_accounts)} → ${matched(value.dst_name || value.dst_display_account || value.dst, value.dst_accounts)} · 最大 ${esc(value.max_hops)} 跳 · ${timeOrder ? '时间优先' : '金额优先'}`, boundedScope,
       value.paths.length ? tbl(['序号', '交易边金额合计', '跳数', '首跳 → 末跳', '路径'], value.paths.map((item, index) => {
-        const span = `${esc(item.start_time || '—')} → ${esc(item.end_time || '—')}${timeOrder ? (item.continuous === true ? '（时序连续）' : item.continuous === false ? '（时序不连续）' : '（时序未确定）') : ''}`;
+        const span = `${esc(item.start_time || '—')} → ${esc(item.end_time || '—')}${timeOrder ? (item.continuous === true ? '（时序连续）' : item.continuous === false ? '（时序不连续）' : '（时序未确定）') + hopChecks(item) : ''}`;
         return `<tr><td class="analysis-sequence">${String(index + 1).padStart(2, '0')}</td><td class="amt">${fundsMoney(item.funds, item.total, item.currency)}</td><td class="analysis-hops">${esc(item.hops)} 跳</td><td>${span}</td><td>${item.path.map(leg => `<span class="analysis-path-leg">${esc(leg.from_name || leg.from_display_account || leg.from)}<span class="hint"> —${fundsMoney(leg.funds, leg.amount, leg.currency)}→ </span>${esc(leg.to_name || leg.to_display_account || leg.to)}</span>`).join('')}</td></tr>`;
       }).join(''), '路径追踪') : '<div class="analysis-empty">当前有界搜索未返回可达路径</div>');
   }
@@ -378,6 +378,15 @@ function render(result, algorithms) {
   renderedResults = result; renderedAlgorithms = [...algorithms];
   const preferred = activeResult && algorithms.includes(activeResult) ? activeResult : resultOrder.find(name => algorithms.includes(name) && result[name]?.count > 0) || algorithms[0];
   renderResultCategory(preferred);
+}
+const timeSources = { counterparty_ledger: '时间取自对方账簿', unattributed: '时间所属账簿未标明' };
+const hopOrders = { credit_first: '先入后出', debit_first: '先出后入', unknown: '先后未定' };
+function timeSourceNote(source, label = '') { return timeSources[source] ? `（${label}${timeSources[source]}）` : ''; }
+function hopChecks(item) {
+  return (item.hop_checks || []).map(check => {
+    const side = name => `${esc(check[`${name}_time`] || '未确定')}${check[`${name}_time_precision`] === 'date' ? '（仅日期）' : ''}${timeSourceNote(check[`${name}_time_source`])}`;
+    return `<br><span class="hint">${esc(check.display_account || check.account)}：入账 ${side('credit')} → 出账 ${side('debit')}（${hopOrders[check.order] || '先后未定'}）</span>`;
+  }).join('');
 }
 function detailTable(rows) {
   return `<table class="analysis-table mini"><thead><tr>${['时间', '付款方', '收款方', '金额', '余额', '摘要'].map(label => `<th scope="col">${label}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr><td class="nowrap">${esc(String(row.trade_time || '').replace('T', ' '))}</td><td>${esc(row.payer_name || '')}<br><span class="mono">${esc(row.payer_display_account || row.payer_account)}</span></td><td>${esc(row.payee_name || '')}<br><span class="mono">${esc(row.payee_display_account || row.payee_account)}</span></td><td class="amt">${money(row.amount, row.currency)}</td><td class="amt">${row.balance != null ? money(row.balance, row.currency) : '—'}</td><td>${esc(row.summary || '')}</td></tr>`).join('')}</tbody></table>`;

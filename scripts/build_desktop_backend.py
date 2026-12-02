@@ -35,7 +35,7 @@ UI_ICON_NAMES = (
     "zoom-reset", "eye", "eye-off", "eye-restore", "legend", "map", "calendar",
     "target", "font-text", "home", "folder", "minimap-map", "minimap-minus", "minimap-plus",
     "folder-plus", "hash", "external-open", "withdraw-batch",
-    "rail-navigation", "rail-update",
+    "rail-navigation", "rail-update", "rail-model",
     "import-file-type-xls", "import-file-type-csv", "import-file-type-tsv", "import-file-type-txt", "import-file-type-generic", "import-file-type-pdf", "import-file-zip",
     "import-circle-check", "import-circle-x", "import-circle-alert", "import-circle-filled", "import-circle-minus", "import-circle", "import-circle-dot", "import-clock", "import-loader",
 )
@@ -48,6 +48,7 @@ STATIC_NAMES = (
     "graph-labels.js", "graph-viewport.js", "graph-minimap.js", "minimap-navigation.js", "graph-selection.js", "logo.png", "favicon.ico", "favicon-32.png",
     "vendor/g6.min.js", "vendor/G6-PATCH.md", "vendor/G6-LICENSE",
     "workspace-shell.js", "canvas-history.js", "canvas-editor.js", "canvas-investigation.js", "desktop-updates.js", "desktop-updates.css",
+    "desktop-models.js", "desktop-models.css",
     "graph-relations.js", "graph-presentation.js", "graph-label-geometry.js", "graph-export-geometry.js", "ribbon.js", "ribbon-commands.js",
     "graph-radial-menu.js",
     "toolbar-menu.js", "relation-filter.js", "neighborhood.js", "node-finder.js", "canvas-workspace.js", "data-tools.js", "workspace-camera.js", "main-accounts.js", "main-accounts-view.js",

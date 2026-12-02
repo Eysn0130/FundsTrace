@@ -5,18 +5,24 @@ assertions or matching balances. Only own observations carry the account balance
 Matched cancellation journals cannot reconstruct historical availability: fail
 closed until that history is supplied, rather than reading effective_flows.
 """
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from decimal import Decimal, localcontext
 from itertools import groupby
 import json
 
-from . import db, transaction_time
+from . import db, time_precision, transaction_time
 
 MAX_LEDGER_ROWS = 100_000
 MAX_WITNESS_CELLS = 500_000
-POLICY = "source-evidence-book-ledger-v2"
+POLICY = "source-evidence-book-ledger-v3"
 EVIDENCE_LIMITATIONS = ("ledger_coverage_unknown", "credit_availability_unknown", "funds_availability_unknown")
 UNKNOWN_CURRENCIES = ("", "unknown", "未知", "未知币种", "n/a", "none", "null", "nan")
+# Parameters: start, end, start, start. An unqualified midnight on the start
+# day may be a date-only entry posted inside the interval; callers that can
+# read its source evidence drop the ones proved to be a time of day.
+_WINDOW = """(coalesce(f.trade_time_utc,f.trade_time) between ? and ? or coalesce(f.trade_time_utc,f.trade_time) is null
+            or (f.trade_time_utc is null and f.trade_time=date_trunc('day',f.trade_time)
+                and f.trade_time>=date_trunc('day',?::timestamp) and f.trade_time<?))"""
 
 
 def units(value):
@@ -92,6 +98,7 @@ def read(case_id, account, currency, start, end):
     source_start, source_end = start, end
     if kinds["zoned"]:
         start, end = (value.astimezone(timezone.utc).replace(tzinfo=None) for value in (start, end))
+    window = [start, end, start, start]
     # Filter the narrow original ledger before identity joins. No graph or
     # effective/net cancellation predicate is allowed to remove competitors.
     rows = db.q_raw("""select cast(f.id as varchar) id,coalesce(f.trade_time_utc,f.trade_time) trade_time,f.trade_time_utc,f.trade_time trade_time_wall,f.trade_time_original,f.trade_time_offset,f.amount,f.balance,
@@ -103,20 +110,41 @@ def read(case_id, account, currency, start, end):
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
         left join resolved_endpoints p on p.case_id=f.case_id and p.flow_id=f.id and p.role='payer'
         left join resolved_endpoints q on q.case_id=f.case_id and q.flow_id=f.id and q.role='payee'
-        where f.case_id=? and f.currency=? and (coalesce(f.trade_time_utc,f.trade_time) between ? and ? or coalesce(f.trade_time_utc,f.trade_time) is null)
+        where f.case_id=? and f.currency=? and """ + _WINDOW + """
           and (f.self_account=? or s.entity_id=?)
-        order by coalesce(f.trade_time_utc,f.trade_time),f.id limit ?""", [case_id,currency,start,end,account,account,MAX_LEDGER_ROWS + 1])
+        order by coalesce(f.trade_time_utc,f.trade_time),f.id limit ?""", [case_id,currency,*window,account,account,MAX_LEDGER_ROWS + 1])
     if len(rows) > MAX_LEDGER_ROWS:
         return {"status": "limited", "reasons": ["account_interval_resource_limit"], "rows": []}
+    dated = time_precision.day_only(case_id, {row["id"]: row["trade_time_wall"] for row in rows
+                                              if row["trade_time_utc"] is None})
+    # A midnight the source wrote as a time of day keeps its exact place,
+    # including before the interval; a date competes throughout its day.
+    read = len(rows)
+    rows = [row for row in rows if row["trade_time"] is None or row["trade_time"] >= start or row["id"] in dated]
+    for row in rows:
+        row["day_only"] = row["id"] in dated
     reasons = []
+    # On a boundary day the interval covers only in part, a date-only entry
+    # can fall on either side of the boundary, among that day's timed entries
+    # the interval leaves out. Their order is not readable from this interval.
+    days = {row["trade_time"].date() for row in rows if row["day_only"]}
+    outside = [(low, high) for day, low, high in (
+        (start.date(), datetime.combine(start.date(), time.min), start),
+        (end.date(), end, datetime.combine(end.date(), time.min) + timedelta(days=1))) if day in days]
+    if outside and (read != len(rows) or db.q_raw(f"""select 1 from flows f
+        left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
+        where f.case_id=? and f.currency=? and f.trade_time_utc is null and (f.self_account=? or s.entity_id=?)
+          and ({" or ".join("(f.trade_time>? and f.trade_time<?)" for _ in outside)}) limit 1""",
+        [case_id, currency, account, account, *(bound for pair in outside for bound in pair)])):
+        reasons.append("boundary_date_precision_unknown")
     # An unclassified currency on this own ledger might be the requested one;
     # filtering it away cannot establish that all competing entries were read.
     if db.q_raw("""select 1 from flows f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
         where f.case_id=? and lower(trim(coalesce(f.currency,''))) in (select unnest(?::varchar[]))
-          and (coalesce(f.trade_time_utc,f.trade_time) between ? and ? or coalesce(f.trade_time_utc,f.trade_time) is null)
+          and """ + _WINDOW + """
           and (f.self_account=? or s.entity_id=?) limit 1""",
-        [case_id,list(UNKNOWN_CURRENCIES),start,end,account,account]):
+        [case_id,list(UNKNOWN_CURRENCIES),*window,account,account]):
         reasons.append("currency_evidence_unknown")
     # When the last observed posting has only a possible date, an exact
     # midnight query would omit currency gaps later on the same source day.
@@ -137,10 +165,10 @@ def read(case_id, account, currency, start, end):
         left join resolution_entities e on e.case_id=s.case_id and e.entity_id=s.entity_id
         where s.case_id=? and s.role='self'
           and (f.currency=? or lower(trim(coalesce(f.currency,''))) in (select unnest(?::varchar[])))
-          and (coalesce(f.trade_time_utc,f.trade_time) between ? and ? or coalesce(f.trade_time_utc,f.trade_time) is null)
+          and """ + _WINDOW + """
           and (s.state<>'resolved' or coalesce(e.kind,'') not in ('account','subaccount')
                or coalesce(json_extract_string(e.details_json,'$.status'),'') not in ('resolved','name_conflict'))
-        limit 1""", [case_id,currency,list(UNKNOWN_CURRENCIES),start,end]):
+        limit 1""", [case_id,currency,list(UNKNOWN_CURRENCIES),*window]):
         reasons.append("account_ledger_identity_unknown")
     # Cancelled originals may exist only in the journal, with no flow_id or
     # reliable interval/account binding. Do not silently remove their history.
@@ -184,12 +212,16 @@ def source_order(group, metadata):
 
 
 def has_day_only_order_conflict(rows):
-    """Historical bare midnight values can stand for any time that day."""
+    """A date-only entry can stand for any time that day.
+
+    Rows read here carry ``day_only`` from their source evidence; other callers'
+    bare midnight values keep the historical any-time reading.
+    """
     midnight, timed = set(), set()
     for row in rows:
         stamp = row["trade_time"]
         if stamp is not None and row.get("trade_time_utc") is None:
-            (midnight if stamp.time() == time.min else timed).add(stamp.date())
+            (midnight if row.get("day_only", stamp.time() == time.min) else timed).add(stamp.date())
     return not midnight.isdisjoint(timed)
 
 
@@ -266,6 +298,8 @@ def calculate(case_id, request, *, prepared=None):
     reasons = [item["reason"] for item in assessment if item["status"] == "inconsistency"]
     if reasons:
         return {**output, "status": "inconsistency", "reasons": reasons}
+    if has_day_only_order_conflict(rows):
+        return {**output, "status": "unknown", "reasons": ["boundary_date_precision_unknown"]}
     if conditions["opening_balance"] is None:
         return {**output, "status": "unknown", "reasons": [*EVIDENCE_LIMITATIONS, "opening_balance_unknown"]}
     if len(rows) * (2 * len(request.target_flow_ids) + 1) > MAX_WITNESS_CELLS:

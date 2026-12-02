@@ -4,6 +4,7 @@ from datetime import time
 from decimal import Decimal
 from hashlib import file_digest
 import csv
+import io
 import json
 from time import monotonic
 from uuid import uuid4
@@ -1402,6 +1403,112 @@ def edge(body, context_reader, *, product=False):
                                                    **({"recorded_destination": destination} if destination else {})}}
 
 
+def _legacy_csv_locator(case_id, flow_id):
+    """A source registered before the per-record journal: only its row number is stored."""
+    rows = db.q_raw("""select fs.source_row,s.source_id,s.filename,s.mapping_json,session.suffix,session.columns_json
+        from flow_sources fs
+        join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+        left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
+            and session.sha256=s.sha256 and session.size_bytes=s.size_bytes
+        where fs.case_id=? and fs.flow_id=? and s.row_kind='csv_record' and fs.source_row is not null
+          and not exists (select 1 from import_records r where r.case_id=fs.case_id and r.source_id=fs.source_id)
+        order by (session.source_state='retained') desc nulls last,(session.suffix is not null) desc,
+            (fs.disposition='imported') desc,s.imported_at,
+            s.source_id,fs.source_row limit 1""", [case_id, flow_id])
+    return rows[0] if rows else None
+
+
+def _legacy_csv_cells(stream, locator):
+    """The registered logical CSV record under its header, or nothing.
+
+    Records are counted as the original parser counted them: csv.reader
+    records from 1, the header and empty records included, a quoted multiline
+    value being one record. Cells are shown only when one reading of the
+    verified bytes reproduces the registered column names exactly, without
+    blank or repeated names; otherwise the row number and the original remain.
+    """
+    with stream:
+        try:
+            columns = json.loads(locator["columns_json"] or "[]")
+            mapping = json.loads(locator["mapping_json"] or "{}")
+        except ValueError:
+            return []
+        # The old reader joined a separate date or time column, registered
+        # as _time2, into the transaction time. Its other internal keys name
+        # no field.
+        roles = [("trade_time" if key == "_time2" else key, column) for key, column in mapping.items()
+                 if key == "_time2" or not key.startswith("_")]
+        position = locator["source_row"]
+        if not columns or len(set(columns)) != len(columns) or not all(columns):
+            return []
+        for encoding in ("utf-8-sig", "gbk", "gb18030", "utf-8", "utf-16"):
+            for separator in (",", "\t", ";", "|", None):
+                try:
+                    stream.seek(0)
+                    text = io.TextIOWrapper(stream, encoding=encoding, newline="")
+                    try:
+                        if separator is None:
+                            sample = text.read(65536)
+                            text.seek(0)
+                            separator = csv.Sniffer().sniff(sample).delimiter
+                        header = None
+                        for number, record in enumerate(csv.reader(text, delimiter=separator), 1):
+                            if header is None:
+                                if number >= position or number > 20:
+                                    break
+                                if [value.strip() for value in record] == columns:
+                                    header = record
+                            elif number == position:
+                                if len(record) > len(header):
+                                    return []
+                                if (any(len(value) > 16384 for value in record) or sum(
+                                        len(value.encode()) + len(name.encode()) for name, value in zip(columns, record)
+                                        ) > import_originals.MAX_PAGE_BYTES):
+                                    return []
+                                return [{"column": index, "header": name, "value": value, "kind": "text",
+                                         "fields": list(dict.fromkeys(
+                                             field for field, column in roles if column == name))}
+                                        for index, (name, value) in enumerate(zip(columns, record), 1)]
+                    finally:
+                        text.detach()
+                except (OSError, ValueError, csv.Error):
+                    continue
+    return []
+
+
+def _legacy_csv_open(case_id, flow_id):
+    """Called under the DB lock: the registered position and, if intact, the original."""
+    locator = _legacy_csv_locator(case_id, flow_id)
+    if locator is None:
+        return None
+    stream = None
+    if locator["suffix"]:
+        try:
+            # Opens a private snapshot only after the stored digest matches.
+            stream, _ = imports.get_source_file(case_id, locator["source_id"])
+        except ServiceError as error:
+            if error.status not in (404, 409):
+                raise
+    return locator, stream
+
+
+def _legacy_csv_display(locator):
+    # Like the flow source reader: such a source has no member.
+    return {"filename": locator["filename"], "member_path": None, "sheet": "", "source_row": locator["source_row"]}
+
+
+def _finish_original(case_id, canvas_id, anchor_id, flow_id, token, pair, cells, message, *, product):
+    """The review must still be current after the original was read outside the lock."""
+    with db._lock:
+        review = _require(token, case_id, canvas_id, anchor_id=anchor_id)
+        if product and cells and flow_id in review.limited_principal_targets:
+            finding = "该原行可以回查已记录的往来。先后顺序不足以确定本金归属，本次未核定资金份额。"
+            message = f"{message} {finding}" if message else finding
+    if window := pair.get("source_observation_window"):
+        message = (message + " " if message else "") + window["message"]
+    return message
+
+
 def _original_layout(case_id, locator):
     receipt = db.q_raw("select result_json,request_json from import_sessions where case_id=? and import_id=?",
                        [case_id, locator["source_id"]])
@@ -1487,22 +1594,37 @@ def original(case_id, canvas_id, anchor_id, flow_id, token, *, product=False):
         if not visible_ids:
             pair.pop("account_pair_lead", None)
         locators = _locators(case_id, [flow_id])
-        if not locators:
+        legacy = None if locators else _legacy_csv_open(case_id, flow_id)
+        if not locators and legacy is None:
             return {"pair": pair, "originals": [], "message": "这条流水没有已登记的原行位置。"}
-        locator = locators[0]
-        source_id, position = locator["source_id"], locator["source_row"]
-        document, evidence = _original_layout(case_id, locator)
-        display = {key: locator[key] for key in ("filename", "member_path", "sheet", "source_row")}
-        unavailable = {"pair": pair, "originals": [{**display, "cells": [], "download_url": None}],
-                       "message": "原行位置仍可核对，原件字节当前不可用。"}
-        if not locator["suffix"]:
-            return unavailable
-        try:
-            stream, _ = imports.get_source_file(case_id, source_id)
-        except ServiceError as error:
-            if error.status not in (404, 409):
-                raise
-            return unavailable
+        if legacy is not None and legacy[1] is None:
+            return {"pair": pair, "originals": [{**_legacy_csv_display(legacy[0]), "cells": [], "download_url": None}],
+                    "message": "原行位置仍可核对，原件字节当前不可用。"}
+        if locators:
+            locator = locators[0]
+            source_id, position = locator["source_id"], locator["source_row"]
+            document, evidence = _original_layout(case_id, locator)
+            display = {key: locator[key] for key in ("filename", "member_path", "sheet", "source_row")}
+            unavailable = {"pair": pair, "originals": [{**display, "cells": [], "download_url": None}],
+                           "message": "原行位置仍可核对，原件字节当前不可用。"}
+            if not locator["suffix"]:
+                return unavailable
+            try:
+                stream, _ = imports.get_source_file(case_id, source_id)
+            except ServiceError as error:
+                if error.status not in (404, 409):
+                    raise
+                return unavailable
+    if legacy is not None:
+        # Read outside the lock, like the journalled originals below.
+        locator, stream = legacy
+        cells = _legacy_csv_cells(stream, locator)
+        message = _finish_original(
+            case_id, canvas_id, anchor_id, flow_id, token, pair, cells,
+            "" if cells else "该来源只登记了原行位置，本次未复原原始单元格，可另存原件核对。", product=product)
+        return {"pair": pair, "message": message, "originals": [{
+            **_legacy_csv_display(locator), "cells": cells, "citation_scope": None,
+            "download_url": None if books else f"/api/v1/cases/{case_id}/sources/{locator['source_id']}/file"}]}
     download_url = None if books else f"/api/v1/cases/{case_id}/sources/{source_id}/file"
     cells = _original_cells(stream, locator, document, evidence, {position}).get(position, [])
     message = "" if cells else "本次无法读取原始单元格，可另存原件核对。"
@@ -1570,13 +1692,7 @@ def original(case_id, canvas_id, anchor_id, flow_id, token, *, product=False):
         message += "两条原观察分别计量。"
     region = _counterparty_region(locator, evidence)
     can_verify = bool(cells) and any(_counterparty_heading_kind(entry) for entry in region)
-    with db._lock:
-        review = _require(token, case_id, canvas_id, anchor_id=anchor_id)
-        if product and cells and flow_id in review.limited_principal_targets:
-            finding = "该原行可以回查已记录的往来。先后顺序不足以确定本金归属，本次未核定资金份额。"
-            message = f"{message} {finding}" if message else finding
-    if window := pair.get("source_observation_window"):
-        message = (message + " " if message else "") + window["message"]
+    message = _finish_original(case_id, canvas_id, anchor_id, flow_id, token, pair, cells, message, product=product)
     return {"pair": pair, "originals": [{**display, "cells": cells, "download_url": download_url,
             "citation_scope": _citation_scope(locator) if can_verify else None}], "message": message}
 
