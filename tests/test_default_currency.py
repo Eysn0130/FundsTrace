@@ -64,14 +64,18 @@ def test_blank_and_stated_currencies_of_one_table_stay_apart(client, make_case):
 
 # A preamble stating a foreign currency, in one cell or two, under any label.
 FOREIGN_LABELS = ["币种:美元", "币种：USD", "Currency: GBP", "币种：韩元", "币种：泰铢", "币种：外币", "币种,韩元",
-                  "币别：韩元", "原币：美元", "账户类型：美元活期"]
-# A list or numeric code naming a foreign currency: only a blank cell yields to it.
-BLANK_ONLY_LABELS = ["币种：840", "币种：人民币/美元"]
+                  "币别：韩元", "原币：美元", "账户类型：美元活期",
+                  # A qualifier written on, or a numeric code beside the name.
+                  "币种：美元现汇", "币种：美元现钞", "币种：USD美元", "币种：美元USD", "币种：美元户", "币种：港币钞",
+                  "币种：外币现汇", "币种,美元现汇", "币种：840 美元", "币种：840-美元"]
+# A foreign currency beside CNY in either order, or only a numeric code: only a blank cell yields to it.
+BLANK_ONLY_LABELS = ["币种：840", "币种：人民币/美元", "币种：USD/人民币", "币种：美元/人民币"]
 # Values that do not read as CNY but state no foreign currency, and titles.
 NEUTRAL_PREAMBLES = ["币种：全部", "查询条件：币种：全部 起始日期：2026-01-01", "币种：156", "币种：人民币(156)",
                      "本对账单币种为人民币", "产品名称：某某货币市场基金", "币种：人民币 第1页", "币种/钞汇：人民币/钞",
                      "币种：01", "CNY-人民币", "01-人民币", "币种：CNY-人民币", "Currency: ALL", "币种：多币种",
-                     "币种：--", "货币资金：1,000.00", "美元账户交易明细", "户名：张福林"]
+                     "币种：--", "货币资金：1,000.00", "币种：人民币现钞", "币种：CNY人民币", "币种：USDT",
+                     "美元账户交易明细", "户名：张福林"]
 # The CNY cells a preamble can contradict: (currency heading, cell, recorded basis).
 CNY_CELLS = {"bound CNY": ("币种", "人民币", None), "bound blank": ("币种", "", BLANK_BASIS),
              "unbound CNY": ("币种名称", "人民币", "原表类币种栏本行写明人民币，按人民币计"),

@@ -656,23 +656,6 @@ _PREAMBLE_CURRENCY_LABEL = re.compile(r"(币种|币别|货币|原币种?|currenc
 _CNY_LITERALS = frozenset(("人民币", "人民币元", "rmb", "cny", "元"))
 
 
-def _currency_token(value):
-    """Classify a currency value: ('CNY'|ISO code|None for an unknown foreign value, known?)."""
-    token = re.match(r"[^\s,，;；:：()（）\[\]【】/|。]+", value or "")
-    if not token:
-        return None, False
-    word = token[0]
-    if _norm(word) in _CNY_LITERALS:
-        return "CNY", True
-    if word in _CURRENCY:
-        return _CURRENCY[word], True
-    if word.upper() in _ISO_CURRENCIES:
-        return word.upper(), True
-    if word in _FOREIGN_CURRENCY_NAMES:
-        return None, True
-    return None, False
-
-
 _PREAMBLE_AMOUNT_CURRENCY = []
 
 
@@ -715,7 +698,8 @@ def _preamble_foreign_currency(rows):
                     following = next((cell for cell in row[column + 1:] if cell), "")
                     below = texts[number][column] if number < len(texts) and column < len(texts[number]) else ""
                     value = next((cell for cell in (following, below)
-                                  if _currency_token(cell)[1] or _CURRENCY_VALUE_LIKE.match(cell)), "")
+                                  if _currency_word_kind(next(iter(_currency_words(cell)), ""))
+                                  or _CURRENCY_VALUE_LIKE.match(cell)), "")
                 level = _stated_currency_level(value)
             else:
                 continue
@@ -734,25 +718,44 @@ _ISO_NUMERIC_CURRENCIES = {
     348: "HUF", 949: "TRY", 360: "IDR", 608: "PHP", 704: "VND", 484: "MXN", 376: "ILS"}
 
 
+def _currency_words(value):
+    return [word for word in re.split(r"[\s,，;；、/|()（）\[\]【】:：。\-]+", value or "") if word]
+
+
+def _currency_word_kind(word):
+    """'CNY', 'foreign' or 'numeric' (a foreign ISO numeric code) for a word starting with a currency, else None.
+
+    A word is read by its start, so a qualifier written on keeps its currency
+    (美元现汇, 港币钞, 外币现汇, USD美元, 人民币现钞, CNY人民币); a letter code
+    must not run on into more letters (USDT).
+    """
+    upper = word.upper()
+    if _norm(word) in _CNY_LITERALS or word.startswith("人民币") or upper.startswith(("CNY", "RMB")):
+        return "CNY"
+    if any(word.startswith(name) for name in _foreign_currency_names()):
+        return "foreign"
+    if (code := re.match(r"[A-Z]{3}(?![A-Z])", upper)) and code[0] in _ISO_CURRENCIES:
+        return "foreign"
+    if re.fullmatch(r"\d{3}", word) and (code := _ISO_NUMERIC_CURRENCIES.get(int(word))):
+        return "CNY" if code == "CNY" else "numeric"
+    return None
+
+
 def _stated_currency_level(value):
     """How a preamble currency value bears on a CNY cell: 'foreign', 'blank' or None.
 
-    'foreign' when its first currency word is a foreign name or letter code
-    (美元, 韩元, 外币, USD); 'blank' when it otherwise names a foreign currency,
-    in a list or as a three-digit ISO numeric code (人民币/美元, 840); None
-    for anything else (全部, ALL, 多币种, --, 01, 156, 人民币(156), CNY-人民币).
+    'foreign' when it names a foreign currency and no CNY (美元, 韩元, 外币,
+    USD, 美元现汇, 840 美元); 'blank' when it names one beside CNY, in either
+    order, or only as a three-digit ISO numeric code (人民币/美元, USD/人民币,
+    840); None for anything else (全部, ALL, 多币种, --, 01, 156, 人民币(156),
+    CNY-人民币, 人民币现钞).
     """
-    kinds = []
-    for word in re.split(r"[\s,，;；、/|()（）\[\]【】:：。\-]+", value or ""):
-        if _norm(word) in _CNY_LITERALS or word.upper() == "CNY":
-            kinds.append("CNY")
-        elif word in _foreign_currency_names() or word.upper() in _ISO_CURRENCIES:
-            kinds.append("foreign")
-        elif re.fullmatch(r"\d{3}", word) and (code := _ISO_NUMERIC_CURRENCIES.get(int(word))):
-            kinds.append("CNY" if code == "CNY" else "numeric")
-    if kinds and kinds[0] == "foreign":
+    kinds = {kind for word in _currency_words(value) if (kind := _currency_word_kind(word))}
+    if "CNY" in kinds:
+        return "blank" if kinds & {"foreign", "numeric"} else None
+    if "foreign" in kinds:
         return "foreign"
-    return "blank" if {"foreign", "numeric"} & set(kinds) else None
+    return "blank" if "numeric" in kinds else None
 
 
 def _label_value(label):
