@@ -22,7 +22,7 @@
 - 保留 FUND_DATA_DIR、FUND_PORT、数据库／文件名及 .fundcase 边界。schema、解析版本或包格式变化需兼容／回滚证据；旧会话／来源按冻结版本解释，不改旧回执。当前派生可按 policy/analysis_revision 重建但不改原观察。归档拒绝格式外路径，临时状态按操作隔离清理；私有数据边界见 `docs/source-boundaries.md`。
 - `contracts/` 只从 Python schema 生成；v1 变更执行 `.venv/bin/python scripts/export_api_contract.py --check`，有意 schema 改变同步生成两份输出，不手改类型。后端与 React 共守无损 ID／金额契约。
 - `desktop/` 与根 `desktop_backend.py` 共守独立 FundsTrace 身份、数据及进程所有权，不借用 Analytix 的 appId、目录、认证或清理权。bootstrap token 只经父进程 stdin 和 Main 持有的精确 origin 请求头传递，不进 URL、renderer、IPC、日志或导出。冻结／分发后端拒绝 source-only synthetic，不带 seed／业务数据。
-- 当前 v0.1.x 正常 Python／API／UI／包内启动免激活，不能用 synthetic 或共享测试许可代替正常启动；桌面认证、更新完整性和案件隔离仍有效。保留历史 alpha FT2／HMAC、签发材料及已有数据，免激活不授权删密钥；客户端只可带 SPKI 公钥，不含私钥、共享秘密或默认受信测试钥。见 `docs/activation-history.md`、`docs/desktop-delivery.md`。
+- 当前 v0.1.x 与 v0.2.x 正常 Python／API／UI／包内启动免激活，不能用 synthetic 或共享测试许可代替正常启动；桌面认证、更新完整性和案件隔离仍有效。保留历史 alpha FT2／HMAC、签发材料及已有数据，免激活不授权删密钥；客户端只可带 SPKI 公钥，不含私钥、共享秘密或默认受信测试钥。见 `docs/activation-history.md`、`docs/desktop-delivery.md`。
 - 许可统一读 LICENSE、`docs/licensing.md`／英文版及 THIRD_PARTY_NOTICES，中文 LICENSE 优先。保留源码可见许可、历史 MIT、第三方权利／来源／通知及 CodeHaven969、linzijie6524 已确认特别许可，不扩大授予或推定未确认权属。外部贡献授权留证依 CONTRIBUTING，PR 不等于版权转让；法律许可与免激活分开，私有授权记录不入仓。
 
 ## 目录与权威入口
@@ -36,7 +36,7 @@
 
 - 所有本文件／子规则中的相对验证命令从选定 checkout 根目录执行；基线 Python 3.11、Node 22.22.1，安装和锁文件依 CONTRIBUTING。后端入口 `.venv/bin/python scripts/test.py`，React／Desktop 用所属 build/test。按受影响公共行为选择最小充分检查并满足现有 CI；规则文件不能按纯 Markdown 豁免，路径变化联查 imports、HTML、配置、文档及源码抽取测试。
 - 仓库回归仅使用合成交易、临时库和隔离服务，不接现有业务实例、不运行历史 dbg_*／patch_*／恢复脚本。UI 补实际受影响流程，分发补目标系统安装入口；源码／API／VM 不替代浏览器、Windows GUI／DPI／恢复及安装后证据。性能采样按 `docs/performance.md` 串行，benchmark.py --check 只证正确性冒烟。
-- 每个获准发布的 v0.1.x Tag 对应带 Windows x64 NSIS .exe 的 Release，保留 appId／数据／升级身份及默认卸载留数据，只关闭 FundsTrace 所属服务。发行须单独当前授权，公开说明依 CONTRIBUTING，国内同步核同版同说明；计划／配置／旧检查不是交付证明。
+- 每个获准发布的 v0.1.x 与 v0.2.x Tag 对应带 Windows x64 NSIS .exe 的 Release，保留 appId／数据／升级身份及默认卸载留数据，只关闭 FundsTrace 所属服务。发行须单独当前授权，公开说明依 CONTRIBUTING，国内同步核同版同说明；计划／配置／旧检查不是交付证明。
 - 汇报候选、输入／环境、实际检查及未验证边界；独立期望覆盖受影响精度／币种、跨案拒绝、回滚、撤回或兼容，不弱化断言。条件未变复用证据，相关检查通过且无新疑点后停止。Issue／PR／截图／日志不含真实案件、身份、账户、交易、凭据、许可或签名材料；Analytix 接入仍是研究，UI port／独立 API 不授予宿主数据库或受保护显示权。
 
 ## 三域后台模型决策与验收

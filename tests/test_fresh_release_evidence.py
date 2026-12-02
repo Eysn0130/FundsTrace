@@ -82,6 +82,9 @@ def test_fresh_archive_roundtrip_and_historical_contract(candidate, tmp_path):
     assert evidence.fresh_declaration({"checks": {}}, "v0.1.12") is False
     with pytest.raises(ValueError, match="requires fresh"):
         evidence.fresh_declaration({"checks": {}}, "v0.1.13")
+    # A v0.2.x release requires every evidence set introduced during v0.1.x.
+    with pytest.raises(ValueError, match="requires fresh"):
+        evidence.fresh_declaration({"checks": {}}, "v0.2.1")
 
 
 @pytest.mark.parametrize("field", ["check", "digest"])

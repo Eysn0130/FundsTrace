@@ -47,7 +47,7 @@ jobs:
           if (!response.ok) throw new Error('Cannot resolve the latest public release');
           const latest = selectRelease(await response.json());
           const tag = process.env.REQUESTED_TAG || `v${latest.version}`;
-          if (!/^v0\.1\.(0|[1-9]\d*)$/.test(tag)) throw new Error('Invalid expected tag');
+          if (!/^v0\.([1-9]\d*)\.(0|[1-9]\d*)$/.test(tag)) throw new Error('Invalid expected tag');
           appendFileSync(process.env.GITHUB_ENV, `EXPECTED_TAG=${tag}\n`);
           console.log(`Read-only metadata check for ${tag}; no installer download or publication`);
           NODE

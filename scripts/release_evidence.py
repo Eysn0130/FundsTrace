@@ -113,8 +113,18 @@ def _regular(root, relative):
     return path
 
 
+_TAG = re.compile(r"v0\.([1-9]\d*)\.(0|[1-9]\d*)")
+
+
+def _version(tag):
+    """(0, minor, patch) of a stable v0.x tag; evidence gates compare these."""
+    match = _TAG.fullmatch(tag) if isinstance(tag, str) else None
+    _require(match is not None, "Invalid release tag")
+    return 0, int(match[1]), int(match[2])
+
+
 def _identity(tag, source_commit, source_run):
-    _require(isinstance(tag, str) and re.fullmatch(r"v0\.1\.(?:0|[1-9]\d*)", tag), "Invalid release tag")
+    _version(tag)
     _require(isinstance(source_commit, str) and re.fullmatch(r"[0-9a-f]{40}", source_commit), "Invalid source commit")
     _require(isinstance(source_run, str) and re.fullmatch(r"[1-9]\d*", source_run), "Invalid source run")
 
@@ -169,7 +179,7 @@ def _icon_declaration(candidate, tag):
     has_check = "nativeIconResources" in candidate["checks"]
     has_digest = "iconResourcesReportSha256" in candidate
     _require(has_check == has_digest, "Native icon declaration must include its check and report digest")
-    _require(int(tag.removeprefix("v0.1.")) < 9 or has_check,
+    _require(_version(tag) < (0, 1, 9) or has_check,
              "This candidate version requires native icon evidence")
     if has_check:
         _require(candidate["checks"]["nativeIconResources"] == "passed"
@@ -239,7 +249,7 @@ def _taskbar_capture(app, *, required, account):
 
 def _startup_captures(app, tag, account):
     """Bind the v0.1.10 startup capture set to each installed account's report."""
-    if int(tag.removeprefix("v0.1.")) < 10:
+    if _version(tag) < (0, 1, 10):
         return {}
     _require(isinstance(app, dict) and isinstance(app.get("startup"), dict),
              f"Startup report is missing: {account}")
@@ -292,7 +302,7 @@ def fresh_declaration(candidate, tag):
     has_check = "freshInstallerLifecycle" in checks
     has_digest = "freshUserCompatibilitySha256" in candidate
     _require(has_check == has_digest, "Fresh declaration requires its check and report digest")
-    _require(int(tag.removeprefix("v0.1.")) < 13 or has_check,
+    _require(_version(tag) < (0, 1, 13) or has_check,
              "This candidate version requires fresh-user evidence")
     if has_check:
         _require(checks["freshInstallerLifecycle"] == "passed"
