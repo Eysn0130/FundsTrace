@@ -3340,9 +3340,15 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
             if len(direction) == 1 and str(direction[0]["header_row"]) == "1":
                 book_column = int(direction[0]["column_index"])
                 active_book_batch = _registered_original(cid, source_id)["active_batch_id"]
-        if not evidence:
+        feedback_transaction = (source['parser_version'] in feedback_import.SUPPORTED_PROFILES
+                                and members[0]['role'] == 'transaction')
+        # Only a receipt that predates per-region evidence falls back to the
+        # source mapping, and only for its transaction table: an auxiliary
+        # member or another region never borrows a transaction role by name.
+        if (not evidence and not summary.get('documents') and not summary.get('mapping_evidence')
+                and (feedback_transaction or members[0]['role'] == 'table')):
             evidence = [{'field': field, 'column': column} for field, column in json.loads(source['mapping_json']).items()]
-        if source['parser_version'] in feedback_import.SUPPORTED_PROFILES:
+        if feedback_transaction:
             # The closed feedback schema reads this status independently of its
             # fixed financial MAPPING. This is display evidence, not a remap.
             evidence.append({'field': 'status', 'column': '交易是否成功'})
