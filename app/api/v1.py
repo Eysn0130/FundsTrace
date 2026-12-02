@@ -12,7 +12,7 @@ from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException
 
 from app.services import assistance, cases, imports, import_ready_evidence, import_report
-from app import evidence_resolution, table_import
+from app import diagnostics, evidence_resolution, table_import
 from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningReplyAction
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
                      CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest,
@@ -71,7 +71,10 @@ class ContractRoute(APIRoute):
                 return error_response(422, "invalid_request", "请求参数无效，请检查案件、页码和必填字段")
             except HTTPException as error:
                 return http_error_response(error)
-            except Exception:
+            except Exception as error:
+                route = request.scope.get("route")
+                diagnostics.record("api_failed", error=error, method=request.method,
+                                   route=getattr(route, "path", None))
                 return error_response(500, "internal_error", "操作失败，请重试；若持续失败，请联系维护人员")
         return wrapped
 

@@ -26,7 +26,7 @@ from urllib.parse import urlencode
 import anyio
 
 from app import db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
-from app import import_preview_cache, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
+from app import diagnostics, import_preview_cache, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_ready_evidence
@@ -445,7 +445,10 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
         raise failure from None
     except ServiceError:
         raise
-    except Exception:
+    except Exception as error:
+        # A reader defect surfaces as an unreadable file; keep its class and
+        # location (never its message) so a report can be diagnosed.
+        diagnostics.record("import_read_failed", error=error)
         raise _invalid_file() from None
 
 
@@ -2343,6 +2346,7 @@ def _run(import_id):
     except Exception as error:
         code = ("import_integrity_failed" if isinstance(error, import_validation.IntegrityError) else
                 error.code if isinstance(error, ServiceError) and error.code in _errors else "import_failed")
+        diagnostics.record("import_failed", error=error, import_id=import_id, code=code)
         with db.transaction():
             now = _now()
             # A committed receipt is never turned into a failure.
@@ -3565,10 +3569,14 @@ def recover_interrupted():
         # report was lost. Never replay writes.
         db.x("""update import_sessions set stage='done',updated_at=? where stage='importing' and result_json is not null
                 and (owner_token is null or owner_token<>?)""", [now, OWNER_TOKEN])
+        interrupted = db.q_raw("""select import_id,stage from import_sessions where stage in ('parsing','importing')
+                                  and (owner_token is null or owner_token<>?)""", [OWNER_TOKEN])
         rows = db.q_raw("""update import_sessions set stage='error',done=0,result_json=null,error_code='import_interrupted',
                            updated_at=?,expires_at=? where stage in ('parsing','importing')
                            and (owner_token is null or owner_token<>?) returning import_id""",
                         [now, now + dt.timedelta(days=30), OWNER_TOKEN])
+    for row in interrupted:
+        diagnostics.record("import_interrupted", import_id=row["import_id"], stage=row["stage"])
     return {"recovered": len(rows)}
 
 
