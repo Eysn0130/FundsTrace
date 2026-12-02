@@ -452,13 +452,46 @@ def _score(sides, matched, dated):
     return 30
 
 
-def _group(left_rows, right_rows, dated):
-    """One judgment group (payer rows, payee rows) with its maximum matching."""
+def _matching_apart(left_rows, right_rows, dated, apart):
+    """Maximum matching that never pairs two records the user told apart.
+
+    Augmenting paths over the explicit adjacent pairs, payers and payees in
+    time order: used only for decidable groups (at most GROUP_LIMIT members)."""
+    ranges, _ = _index(right_rows, dated)
+    order = {row["id"]: (row["trade_time"], row["id"]) for row in right_rows}
+    adjacent = {payer["id"]: sorted({run.items[position]["id"] for run, low, high in ranges(payer) for position in range(low, high)
+                                     if frozenset((payer["id"], run.items[position]["id"])) not in apart}, key=order.get)
+                for payer in left_rows}
+    taken = {}
+
+    def place(payer, seen):
+        for payee in adjacent[payer]:
+            if payee not in seen:
+                seen.add(payee)
+                if payee not in taken or place(taken[payee], seen):
+                    taken[payee] = payer
+                    return True
+        return False
+
+    for payer in left_rows:
+        place(payer["id"], set())
+    return {payer: payee for payee, payer in taken.items()}
+
+
+def _group(left_rows, right_rows, dated, apart=frozenset()):
+    """One judgment group (payer rows, payee rows) with its maximum matching.
+
+    The matching is what a "same" answer states pair by pair, so it skips
+    pairs the user already judged separate: only the user naming those two as
+    one transfer may replace that. Members it leaves unmatched are stated
+    nothing about."""
     order = lambda row: (row["trade_time"], row["id"])
     left_rows, right_rows = sorted(left_rows, key=order), sorted(right_rows, key=order)
     members = [row["id"] for row in (*left_rows, *right_rows)]
     rows_by_id = {row["id"]: row for row in (*left_rows, *right_rows)}
-    matching = _matching(left_rows, right_rows, dated)
+    told_apart = len(members) <= GROUP_LIMIT and any(pair <= set(members) for pair in apart)
+    matching = (_matching_apart(left_rows, right_rows, dated, apart) if told_apart
+                else _matching(left_rows, right_rows, dated))
     matched = []
     for left_id, right_id in sorted(matching.items(), key=lambda item: order(rows_by_id[item[0]])):
         left, right = rows_by_id[left_id], rows_by_id[right_id]
@@ -518,9 +551,14 @@ def _pending(case_id, used, dated_hint, apart=frozenset()):
         if not payers or not payees:
             continue
         for left_rows, right_rows in _components(payers, payees, dated):
-            group = _group(left_rows, right_rows, dated)
-            group["verdict"] = ("separate" if judged and all(row["id"] in judged for row in (*left_rows, *right_rows))
-                                and _judged_apart(left_rows, right_rows, dated, apart) else None)
+            answered = (judged and all(row["id"] in judged for row in (*left_rows, *right_rows))
+                        and _judged_apart(left_rows, right_rows, dated, apart))
+            # A group the user answered "separate" as a whole shows that answer
+            # with its full matching: switching it to "same" is the user's own
+            # change of mind about these very pairs. In any other group the
+            # matching skips the pairs already told apart.
+            group = _group(left_rows, right_rows, dated, frozenset() if answered or not judged else apart)
+            group["verdict"] = "separate" if answered else None
             groups.append(group)
     return [], groups
 
@@ -713,7 +751,9 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         # two records; unmatched members of the batch are stated nothing about.
         stated = ([sorted(members)] if verdict == "separate" else
                   [[int(pair["kept"]), int(pair["folded"])] for pair in facts.get("pairs", ())])
-        if not stated or any(flow_id not in members for pair in stated for flow_id in pair):
+        if not stated:
+            raise HTTPException(409, "这些记录此前已逐对认定为不是同一笔，没有可按同一笔合并的配对")
+        if any(flow_id not in members for pair in stated for flow_id in pair):
             raise HTTPException(409, "同笔分组已变化，请重新打开追踪核对")
         standing, _ = _standing_facts(case_id)
         seq = db.q_raw("select coalesce(max(seq),0)+1 n from mirror_decisions where case_id=?", [case_id])[0]["n"]

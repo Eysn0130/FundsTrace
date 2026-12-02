@@ -253,6 +253,36 @@ def test_withdrawing_a_neighbour_judged_independent_leaves_the_pair_separate(cli
     assert client.get("/api/graph", params={"case_id": again}).json()["mirror_pending"] == []
 
 
+def test_a_same_batch_answer_does_not_pair_records_already_told_apart(client, make_case):
+    cid, _ = neighbour_case(client, make_case, "Synthetic same batch around a separate pair")
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    [group] = graph["mirror_pending"]
+    hundred = {item["id"]: item["trade_time"] for item in listing(client, cid)["items"] if item["amount"] == "100.00"}
+    # One outgoing (3 January, date only) against two incoming. The pair shown
+    # for "same batch" is not the one the user told apart (3 January 15:00):
+    # it is the 4 January record.
+    [shown] = group["facts"]["pairs"]
+    assert sorted(hundred[key] for key in (shown["kept"], shown["folded"])) == ["2026-01-03 00:00:00", "2026-01-04 11:00:00"]
+    assert decide(client, cid, group, "same").status_code == 200
+    roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"] if item["amount"] == "100.00"}
+    assert roles["2026-01-03 15:00:00"] is None
+    assert {roles["2026-01-03 00:00:00"], roles["2026-01-04 11:00:00"]} == {"kept", "folded"}
+    # 1 + 2 + 100 (outgoing with the 4 January incoming) + 100 (3 January 15:00) + 3 + 4.
+    assert case_counted(client, cid) == (6, "210.00", 1)
+    # The canvas holds the outgoing record and the 15:00 one: still two transfers, nothing asked.
+    assert canvas(client, cid) == (4, "203.00", 0)
+    assert decisions(cid) == [("separate", "user"), ("same", "user")]
+
+
+def test_a_one_to_one_same_answer_is_the_users_own_change_of_mind(client, make_case):
+    cid = judged_pair(client, make_case, "Synthetic changed mind", "separate",
+                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-02 10:10:00", "100.00", "600.00"))
+    [group] = mirror_pairs.groups_for_rows(cid, [int(item["id"]) for item in listing(client, cid)["items"]])
+    assert group["verdict"] == "separate" and len(group["facts"]["pairs"]) == 1
+    assert decide(client, cid, group, "same").status_code == 200
+    assert canvas(client, cid) == (1, "100.00", 0)
+
+
 def test_withdrawing_a_neighbour_after_a_same_batch_answer_keeps_the_stated_pair(client, make_case):
     cid = make_case("Synthetic same batch then withdrawal")
     register(client, cid, out("payer.csv", ("2026-01-02 10:00:00", "100.00", "900.00")))
