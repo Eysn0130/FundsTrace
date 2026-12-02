@@ -842,3 +842,105 @@ def test_unrelated_zero_amount_v4_source_does_not_make_superseded_v5_history_sti
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     assert facts(database, restored) == facts(database, cid)
     assert coverage(client, restored) == value
+
+
+def withdraw(client, cid, job):
+    response = client.delete(f"/api/batches/{job['result']['batch_id']}", params={"case_id": cid})
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("reason", ["invalid_currency", "ambiguous_region_header"])
+def test_a_withdrawn_v4_assessment_no_longer_holds_the_rows_another_reading_books(
+        client, database, make_case, monkeypatch, reason):
+    """Withdraw, then upload again: a withdrawn source holds nothing, its held rows included."""
+    cid = make_case("Synthetic withdrawn v4 assessment")
+    if reason == "invalid_currency":
+        payload = csv_data([
+            ["date", "payer_account", "payee_account", "amount", "币种代码", "currency"],
+            ["2026-02-01", "SYN-NO", "SYN-NO2", "9.99", "USD", "CNY"],
+            ["2026-02-02", "SYN-A", "SYN-B", "1.23", "CNY", "RMB"],
+        ])
+        accepted, held = 1, 1
+    else:
+        payload = region_data()
+        accepted, held = 2, 2
+    content = archive_bytes([("bank/header-proof.csv", payload)], nested=True)
+    old = old_ready(client, cid, payload, content, monkeypatch)
+    current = preview(client, cid, content, "current.zip")
+    initial = commit_view(client, cid, current)
+    assert initial["result"]["ok"] == accepted
+    withdraw(client, cid, initial)
+    frozen = source_snapshot(database, cid, current["import_id"])
+    old = refresh(client, cid, old)
+    assert old["table_summary"]["accepted"] == accepted + held
+    again = commit_view(client, cid, old)
+    assert (again["result"]["ok"], again["result"]["rows_dup"]) == (accepted + held, 0)
+    assert all(record["reason_code"] != "conflicting_field" for record in source_records(client, cid, old["import_id"]))
+    assert len(case_flows(database, cid)) == accepted + held
+    assert source_snapshot(database, cid, current["import_id"]) == frozen
+    assert receipt(client, cid, current["import_id"]) == initial["result"]
+
+
+ALL_CURRENCIES = [["币种：全部", "", "", ""], ["date", "payer_account", "payee_account", "amount"],
+                  ["2026-05-01", "SYN-A", "SYN-B", "1.23"], ["2026-05-02", "SYN-C", "SYN-D", "4.56"]]
+
+
+def held_under_v4(client, database, cid, content, monkeypatch):
+    """Commit 币种：全部 as currency interpretation 4 read it: every row pending."""
+    with monkeypatch.context() as v4:
+        v4.setattr(table_import, "_permitted_currency_value", lambda value: table_import._cny_words(value) is True)
+        view = preview(client, cid, content, "held.zip")
+        assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (0, 2)
+        job = commit_view(client, cid, view)
+    assert job["result"]["ok"] == 0
+    assert [record["reason_code"] for record in source_records(client, cid, view["import_id"])
+            if record["source_row"] > 2] == ["invalid_currency"] * 2
+    return view, job
+
+
+@pytest.mark.parametrize("carrier", ["archive", "csv"])
+@pytest.mark.parametrize("withdrawn", [False, True])
+def test_currency_all_held_under_v4_books_after_withdrawal_and_upload_again(
+        client, database, make_case, monkeypatch, carrier, withdrawn):
+    """币种：全部 now reads as CNY; the v4 receipt that held it only yields once withdrawn.
+
+    Without withdrawal the same archive, or a plain CSV of the same bytes,
+    still meets that history and is kept as a field conflict.
+    """
+    cid = make_case(f"Synthetic currency all {carrier} withdrawn={withdrawn}")
+    payload = csv_data(ALL_CURRENCIES)
+    content = archive_bytes([("bank/all.csv", payload)], nested=True)
+    held, job = held_under_v4(client, database, cid, content, monkeypatch)
+    if withdrawn:
+        withdraw(client, cid, job)
+    frozen = source_snapshot(database, cid, held["import_id"])
+    again = preview(client, cid, *((content, "again.zip") if carrier == "archive" else (payload, "standalone.csv")))
+    assert again["table_summary"]["accepted"] == (2 if withdrawn else 0)
+    result = commit_view(client, cid, again)["result"]
+    records = [record for record in source_records(client, cid, again["import_id"]) if record["source_row"] > 2]
+    if withdrawn:
+        assert (result["ok"], [record["reason_code"] for record in records]) == (2, ["transaction_valid"] * 2)
+        assert {(row["amount"], row["currency"]) for row in case_flows(database, cid)} == {
+            (Decimal("1.23"), "CNY"), (Decimal("4.56"), "CNY")}
+    else:
+        assert result["ok"] == 0
+        assert_history_conflicts(records, [0, 1])
+        assert case_flows(database, cid) == []
+    assert source_snapshot(database, cid, held["import_id"]) == frozen
+    assert receipt(client, cid, held["import_id"]) == job["result"]
+
+
+def test_a_legacy_source_without_an_operation_record_still_holds_after_its_batch_is_removed(
+        client, database, make_case, monkeypatch):
+    """Without an operation record a source keeps its existing rule: it still holds the rows."""
+    cid = make_case("Synthetic legacy held source")
+    payload = csv_data(ALL_CURRENCIES)
+    content = archive_bytes([("bank/all.csv", payload)], nested=True)
+    held, job = held_under_v4(client, database, cid, content, monkeypatch)
+    database.x("delete from import_source_operations where case_id=? and source_id=?", [cid, held["import_id"]])
+    withdraw(client, cid, job)
+    again = preview(client, cid, content, "again.zip")
+    result = commit_view(client, cid, again)["result"]
+    assert result["ok"] == 0
+    assert_history_conflicts([record for record in source_records(client, cid, again["import_id"])
+                              if record["source_row"] > 2], [0, 1])

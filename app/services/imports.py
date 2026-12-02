@@ -626,7 +626,11 @@ def _bind_archive_header_history(case_id, plan, rows, stats, source):
 
     Aggregate history once per identity. A plain CSV bridge does not make two
     different archive member paths equivalent, and no historical fact changes.
+    A withdrawn source no longer holds a row, its held rows (invalid currency,
+    ambiguous region header) included: withdraw, then upload again. A legacy
+    source without an operation record keeps holding (active_support_sql).
     """
+    from app.table_cancellation_links import active_support_sql
     if not rows:
         return
     archive = plan["profile"] in table_archive.SUPPORTED_PROFILES
@@ -654,6 +658,7 @@ def _bind_archive_header_history(case_id, plan, rows, stats, source):
         where r.case_id=? and i.row_kind=? and i.parser_version in ({','.join('?' for _ in profiles)})
           and m.sha256 in ({','.join('?' for _ in digests)})
           and (i.parser_version in ({','.join('?' for _ in header_profiles)}) or r.disposition in ('imported','duplicate') and f.id is not null)
+          and {active_support_sql('i')}
         """, [case_id, table_import.ROW_KIND, *profiles, *digests, *header_profiles])
     batch = cursor.fetchmany(1024)
     if not batch:
