@@ -39,7 +39,6 @@ def tracked_graph(client, make_case):
     return cid, ids, graph
 
 
-@pytest.mark.xfail(strict=True, reason="待修复，审查条号 8：前端边键 source=>target 可碰撞，HTML 导出重复一条边并丢失另一条")
 def test_html_export_keeps_both_edges_whose_frontend_keys_collide(client, make_case):
     cid, ids, graph = tracked_graph(client, make_case)
     result = subprocess.run(

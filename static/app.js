@@ -1990,7 +1990,18 @@ function initEdgeBendDrag(graph) {
 }
 
 /* ---------------- 边标签拖拽（沿线上平移） ---------------- */
-function edgeKey(m) { return m.source + '=>' + m.target; }
+/* One directed endpoint pair, recoverable without ambiguity: '%' and '=>'
+ * inside an endpoint are escaped, so the first '=>' is always the separator
+ * and two different pairs never share a key. Ordinary account texts keep the
+ * historical `source=>target` form. graph-view.js, graph-relations.js,
+ * graph-viewport.js, graph-routing.js and graph-export-geometry.js build the
+ * same key. */
+function edgeKey(m) { return edgeKeyPart(m.source) + '=>' + edgeKeyPart(m.target); }
+function edgeKeyPart(value) { return String(value).replace(/%/g, '%25').replace(/=>/g, '=%3E'); }
+function edgeKeyEndpoints(key) {
+  const at = String(key).indexOf('=>'), decode = value => value.replace(/=%3E/g, '=>').replace(/%25/g, '%');
+  return at < 0 ? null : { source: decode(key.slice(0, at)), target: decode(key.slice(at + 2)) };
+}
 function graphEdgeType(edge) {
   if (edge.source === edge.target) return 'loop';
   const type = state.edgeTypes[edgeKey(edge)] || state.edgeType;
@@ -2539,7 +2550,8 @@ async function refreshCanvasList(keepId) {
 
 function applyCanvasSnapshot(snap) {
   resetGraphView();
-  state.presentation = newGraphPresentation(snap.presentation);
+  state.presentation = newGraphPresentation(snap.display?.edgeKeys === EDGE_KEY_FORMAT ? snap.presentation
+    : legacyEdgeStyleKeys(snap.presentation, [...(snap.edges || []), ...(state.lastGraph?.edges || [])]));
   if ((snap.view?.resolution_revision ?? null) !== (state.lastGraph.resolution_revision ?? null)) {
     state.presentation = newGraphPresentation({ ...state.presentation, hiddenAccounts: [], onlyAccounts: null });
   }
@@ -2557,7 +2569,7 @@ function applyCanvasSnapshot(snap) {
   state.edgeBendPos = {}; state.edgeTypes = {};
   state.edgeSnapshotLabels = {};
   for (const e of (snap.edges || [])) {
-    const k = e.source + '=>' + e.target;
+    const k = edgeKey(e);
     if (Number.isFinite(e.lx) && Number.isFinite(e.ly)) state.edgeSnapshotLabels[k] = { lx:e.lx, ly:e.ly, bw:e.bw, bh:e.bh, manual:e.labelManual!==false };
     if(Number.isFinite(e.labelRatio)&&e.labelRatio>=0&&e.labelRatio<=1)state.edgeLabelPos[k]=e.labelRatio;
     const automatic=e.routeManual===false||e.routeManual!==true&&['screen-right','compact-arc'].includes(e.curvePolicy);
@@ -2575,6 +2587,36 @@ function applyCanvasSnapshot(snap) {
   window.FundsCanvasEditor?.syncControls?.();
   renderGraph();
   scheduleCanvasOpeningFit();
+}
+
+/* Canvases saved before the unambiguous edge key stored edge label and line
+ * styles under the plain `source=>target` text. Such a key is restored only
+ * when it names exactly one endpoint pair among the saved and current
+ * relations; a key two pairs share, or one that cannot be read one way, is
+ * dropped rather than applied to a guessed relation. Bend points, routes and
+ * label positions are saved with explicit endpoints and need no translation. */
+const EDGE_KEY_FORMAT = 'endpoint-pair-v2';
+function legacyEdgeStyleKeys(presentation, edges) {
+  if (!presentation || typeof presentation !== 'object') return presentation;
+  const named = new Map();
+  for (const edge of edges) {
+    if (edge?.source == null || edge?.target == null) continue;
+    const legacy = edge.source + '=>' + edge.target;
+    if (!named.has(legacy)) named.set(legacy, new Set());
+    named.get(legacy).add(edgeKey(edge));
+  }
+  const translate = styles => {
+    if (!styles || typeof styles !== 'object') return styles;
+    const entries = [];
+    for (const [key, value] of Object.entries(styles)) {
+      const pairs = named.get(key);
+      if (pairs?.size === 1) entries.push([[...pairs][0], value]);
+      // A relation not on the canvas now: keep a key with a single reading.
+      else if (!pairs && key.split('=>').length === 2 && !key.includes('%')) entries.push([key, value]);
+    }
+    return Object.fromEntries(entries);
+  };
+  return { ...presentation, edgeLabels: translate(presentation.edgeLabels), edgeStyles: translate(presentation.edgeStyles) };
 }
 
 function scheduleCanvasOpeningFit() {
@@ -7560,7 +7602,7 @@ function bindUI() {
     return current() ? { case_id: context.caseId, case_name: caseName, w: width, h: height, nodes: prepared.map(entry => entry.node), edges,
       presentation: newGraphPresentation(state.presentation),
       display: { layout:state.layout,edgeType:state.edgeType,edgeLabels:[...state.edgeLabels],showIds:state.showIds,showPhotos:state.showPhotos,
-        labelMode:view.labelMode,labelRenderPolicy:'clean-midpoint-v1' },
+        labelMode:view.labelMode,labelRenderPolicy:'clean-midpoint-v1',edgeKeys:EDGE_KEY_FORMAT },
       view: {scope, ...projectionMetadata, ...(state.lastGraph.resolution ? { statistics_policy: state.lastGraph.statistics_policy, resolution_revision: state.lastGraph.resolution.revision } : {}), mode: graphViewIsFiltered() ? 'filtered' : state.graphView.visibleIds ? 'neighborhood' : 'overview',
         ...(scope==='visible'&&window.FundsInvestigation?.exportWindow?.()?{time_window:window.FundsInvestigation.exportWindow()}:{}),
         ...(snapshotWidths?{amount_width:graphAmountWidthMetadata(snapshotWidths)}:{}),

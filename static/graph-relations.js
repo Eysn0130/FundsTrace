@@ -12,7 +12,8 @@
   const own = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
   // Match app.js/graph-view.js: an API relation is one directed account pair.
   // Ignore G6-generated IDs, which can change when rebuilding the visible graph.
-  const edgeKey = edge => edge.source + '=>' + edge.target;
+  const edgeKeyPart = value => String(value).replace(/%/g, '%25').replace(/=>/g, '=%3E');
+  const edgeKey = edge => edgeKeyPart(edge.source) + '=>' + edgeKeyPart(edge.target);
   const nodeId = node => typeof node.account === 'string' ? node.account
     : typeof node.id === 'string' ? node.id : null;
 

@@ -579,7 +579,7 @@
       if (token.item.destroyed) return false;
       const model = token.item.getModel();
       const member = token.kind === 'node' ? s.graph.findById(String(model.id))
-        : s.graphView.edgeItems.get(typeof edgeKey === 'function' ? edgeKey(model) : `${model.source}=>${model.target}`);
+        : s.graphView.edgeItems.get(typeof edgeKey === 'function' ? edgeKey(model) : null);
       if (member !== token.item) return false;
     }
     return true;

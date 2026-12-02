@@ -35,8 +35,10 @@ const expectedFacts = graph => {
     { source: 'SYN-A', target: 'SYN-B=>SYN-C', ids: eight.ids.map(String), total: '8.00' },
   ];
 };
-const factsOf = edges => edges.map(edge => ({ source: edge.source, target: edge.target,
-  ids: (edge.data?.ids || []).map(String), total: edge.data?.total }))
+// The snapshot is built inside the app's VM realm; copy its ID arrays into this
+// realm so deepStrictEqual compares values, not array prototypes.
+const factsOf = edges => Array.from(edges, edge => ({ source: edge.source, target: edge.target,
+  ids: Array.from(edge.data?.ids || [], String), total: edge.data?.total }))
   .sort((a, b) => a.total.localeCompare(b.total));
 const sortFacts = facts => [...facts].sort((a, b) => a.total.localeCompare(b.total));
 
@@ -114,4 +116,74 @@ test('core trace review 8: current-view snapshot and HTML export request keep ea
   const expected = sortFacts(expectedFacts(graph));
   assert.deepEqual(factsOf(snapshot.edges), expected, 'current-view snapshot');
   assert.deepEqual(factsOf(posted[0].edges), expected, 'HTML export request');
+});
+
+// ---- the key itself, and canvases saved before it -------------------------------------------
+const own = value => JSON.parse(JSON.stringify(value));   // copy VM-realm values into this realm
+
+test('the edge key is an endpoint pair that reads back one way and keeps ordinary keys', () => {
+  const { h } = scene(synthetic);
+  const key = (source, target) => h.run(`edgeKey(${JSON.stringify({ source, target })})`);
+  assert.equal(key('SYN-A', 'SYN-B'), 'SYN-A=>SYN-B', 'ordinary accounts keep the historical text');
+  const pairs = [['SYN-A=>SYN-B', 'SYN-C'], ['SYN-A', 'SYN-B=>SYN-C'], ['SYN-A=', '>SYN-B'], ['SYN-A', '=>SYN-B'], ['SYN-A=>', 'SYN-B'],
+    ['50%', 'SYN-B'], ['SYN-A=%3ESYN-B', 'SYN-C'], ['%25', '%'], ['=', '>'], ['', '=>']];
+  const keys = pairs.map(pair => key(...pair));
+  assert.equal(new Set(keys).size, pairs.length, 'no two endpoint pairs share a key');
+  for (const [index, [source, target]] of pairs.entries()) {
+    assert.deepEqual(own(h.run(`edgeKeyEndpoints(${JSON.stringify(keys[index])})`)), { source, target });
+  }
+  // Every module that keys relations builds the same text.
+  const edge = { source: 'SYN-A=>SYN-B', target: '50%' }, expected = key(edge.source, edge.target);
+  const env = h.run('globalThis');
+  assert.equal(env.FundsGraphRelations.edgeKey(edge), expected);
+  const node = id => ({ account: id, id, x: 0, y: 0, size: 32 });
+  assert.deepEqual([...env.FundsGraphView.createIndex({ nodes: [node(edge.source), node(edge.target)], edges: [edge] }).edgeKeys], [expected]);
+});
+
+const legacySnapshot = (edges, presentation, display = {}) => ({
+  nodes: synthetic.nodes.map((item, index) => ({ id: item.account, x: 100 + index * 150, y: 100 })),
+  edges, presentation, display: { layout: 'auto', edgeType: 'polyline', ...display }, view: {} });
+const style = color => ({ stroke: color, lineWidth: 2 });
+// Opening a saved canvas rebuilds the G6 stand-in; the DOM stub only lacks this listener removal.
+const apply = (h, snapshot) => { h.run('document.removeEventListener = document.removeEventListener || (() => {})');
+  h.run(`applyCanvasSnapshot(${JSON.stringify(snapshot)})`); };
+
+test('an old canvas restores styles only for keys that name one endpoint pair', () => {
+  const { h, state } = scene(synthetic);
+  const shared = 'SYN-A=>SYN-B=>SYN-C';   // the old text of both synthetic relations
+  apply(h, legacySnapshot(
+    [{ source: 'SYN-A=>SYN-B', target: 'SYN-C', type: 'polyline', routeManual: true, controlPoints: [{ x: 10, y: 20 }] },
+     { source: 'SYN-A', target: 'SYN-B=>SYN-C', type: 'line', routeManual: true, controlPoints: [] }],
+    { edgeStyles: { [shared]: style('#ff0000'), 'SYN-X=>SYN-Y': style('#00ff00'), 'SYN-P=>SYN-Q=>SYN-R': style('#0000ff'), '50%=>SYN-Y': style('#123456') },
+      edgeLabels: { [shared]: { underline: true } } }));
+  // The shared key cannot say which relation was styled: neither gets it.
+  assert.deepEqual(Object.keys(own(state.presentation.edgeStyles)), ['SYN-X=>SYN-Y'],
+    'an absent ordinary relation keeps its style; ambiguous or unreadable keys are dropped');
+  assert.deepEqual(own(state.presentation.edgeLabels), {});
+  // Bend points and line types were saved with explicit endpoints: each relation keeps its own.
+  assert.deepEqual(own(state.edgeBendPos), { 'SYN-A=%3ESYN-B=>SYN-C': [{ x: 10, y: 20 }] });
+  assert.deepEqual(own(state.edgeTypes), { 'SYN-A=%3ESYN-B=>SYN-C': 'polyline', 'SYN-A=>SYN-B=%3ESYN-C': 'line' });
+});
+
+test('an old key naming exactly one relation follows it to the new key', () => {
+  const one = { ...synthetic, nodes: synthetic.nodes.filter(item => item.account !== 'SYN-A' && item.account !== 'SYN-B=>SYN-C'),
+    edges: [synthetic.edges[0]], tracked_ids: [1], transaction_count: 1 };
+  const { h, state } = scene(one);
+  apply(h, legacySnapshot([{ source: 'SYN-A=>SYN-B', target: 'SYN-C' }],
+    { edgeStyles: { 'SYN-A=>SYN-B=>SYN-C': style('#ff0000') }, edgeLabels: { 'SYN-A=>SYN-B=>SYN-C': { underline: true } } }));
+  assert.deepEqual(Object.keys(own(state.presentation.edgeStyles)), ['SYN-A=%3ESYN-B=>SYN-C']);
+  assert.deepEqual(Object.keys(own(state.presentation.edgeLabels)), ['SYN-A=%3ESYN-B=>SYN-C']);
+});
+
+test('a canvas saved with the new key keeps both relations\' own styles', async () => {
+  const { h, state } = scene(synthetic);
+  state.presentation.edgeStyles = { 'SYN-A=%3ESYN-B=>SYN-C': style('#ff0000'), 'SYN-A=>SYN-B=%3ESYN-C': style('#00ff00') };
+  h.run('renderGraph()');
+  const saved = own(await h.run("window.__collectSnapshot({ scope: 'all', embedPhotos: false })"));
+  assert.equal(saved.display.edgeKeys, 'endpoint-pair-v2');
+  assert.deepEqual(saved.edges.map(edge => [edge.source, edge.target, edge.style.stroke]).sort(),
+    [['SYN-A', 'SYN-B=>SYN-C', '#00ff00'], ['SYN-A=>SYN-B', 'SYN-C', '#ff0000']]);
+  state.presentation.edgeStyles = {};
+  apply(h, saved);
+  assert.deepEqual(own(state.presentation.edgeStyles), { 'SYN-A=%3ESYN-B=>SYN-C': style('#ff0000'), 'SYN-A=>SYN-B=%3ESYN-C': style('#00ff00') });
 });
