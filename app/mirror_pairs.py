@@ -576,8 +576,10 @@ def ensure():
     stale = db.q_raw("""select c.id case_id from cases c left join mirror_state m on m.case_id=c.id
         where coalesce(m.policy,'')<>? and exists(select 1 from flows f where f.case_id=c.id)""", [POLICY])
     if stale:
-        with db.transaction():
-            for row in stale:
+        # One case per transaction: a startup stopped midway keeps the cases
+        # already done, and the next start continues with the rest.
+        for row in stale:
+            with db.transaction():
                 # Only a case whose counts actually change gets a new revision.
                 if rebuild(row["case_id"]):
                     analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
