@@ -1085,9 +1085,10 @@ def test_trial_withholds_a_cny_column_against_a_foreign_preamble(client, make_ca
 # Five kinds of row against one preamble, as in test_default_currency:
 # (currency heading, cell, mapped as currency).
 TRIAL_CNY_CELLS = {"bound CNY": ("交易币种", "CNY", True), "bound blank": ("交易币种", "", True),
+                   "bound yen sign": ("交易币种", "¥", True),
                    "unbound CNY": ("币种名称", "人民币", False), "unbound blank": ("币种名称", "", False),
                    "no currency column": (None, None, False)}
-BLANK_KINDS = {"bound blank", "unbound blank", "no currency column"}
+BLANK_KINDS = {"bound blank", "bound yen sign", "unbound blank", "no currency column"}
 
 
 @pytest.mark.parametrize("kind", TRIAL_CNY_CELLS)

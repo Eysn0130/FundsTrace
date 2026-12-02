@@ -72,7 +72,11 @@ FOREIGN_LABELS = ["币种:美元", "币种：USD", "Currency: GBP", "币种：�
                   "币种：日圆", "币种：港幣", "币种：加拿大元", "币种：US Dollar", "币种：US$", "币种：€", "币种：JP¥",
                   "币种：USDT",
                   # Labels written without a colon, with a copula or an English gloss.
-                  "币种美元", "本对账单币种为美元", "币种(Currency):USD", "币种（美元）"]
+                  "币种美元", "本对账单币种为美元", "币种(Currency):USD", "币种（美元）",
+                  # A value beside its label whose first currency word is foreign.
+                  "币种,美元（旧）", "币种,美元 活期",
+                  # Compound words heading a value of their own.
+                  "数字货币：美元", "币种说明：美元", "货币基金：美元", "货币兑换：美元"]
 # A foreign currency beside CNY in either order, only a numeric code, or several currencies:
 # only a blank cell yields to it.
 BLANK_ONLY_LABELS = ["币种：840", "币种：人民币/美元", "币种：USD/人民币", "币种：美元/人民币", "币种：多币种",
@@ -87,9 +91,12 @@ NEUTRAL_PREAMBLES = ["币种：全部", "查询条件：币种：全部 起始�
                      "货币基金申购", "货币兑换服务"]
 # A table without any currency column reads its notes strictly (the closed
 # list): these neutral preambles still hold it.
-STRICTLY_HELD = {"币种：人民币 第1页", "币种：CNH", "币种：$", "美元账户交易明细"}
+STRICTLY_HELD = {"币种：人民币 第1页", "币种：CNH", "币种：$", "美元账户交易明细", "币种说明：见附表",
+                 "货币资金：1,000.00"}
 # The CNY cells a preamble can contradict: (currency heading, cell, recorded basis).
 CNY_CELLS = {"bound CNY": ("币种", "人民币", None), "bound blank": ("币种", "", BLANK_BASIS),
+             # ¥ is also the yen sign: it yields to what a blank cell yields to.
+             "bound yen sign": ("币种", "¥", "原表币种栏本行写¥，按人民币计"),
              "unbound CNY": ("币种名称", "人民币", "原表类币种栏本行写明人民币，按人民币计"),
              "unbound blank": ("币种名称", "", BLANK_BASIS),
              "no currency column": (None, None, "沿用普通表格历史默认币种CNY；来源未提供币种")}
@@ -111,7 +118,7 @@ def test_a_preamble_contradicts_a_cny_cell_only_by_stating_a_foreign_currency(cl
         held = cover in FOREIGN_LABELS or cover in BLANK_ONLY_LABELS or cover in STRICTLY_HELD
         reason = "原表第 1 行的币种说明不能确认为人民币，金额待核。"
     else:
-        held = cover in FOREIGN_LABELS or cover in BLANK_ONLY_LABELS and kind.endswith("blank")
+        held = cover in FOREIGN_LABELS or cover in BLANK_ONLY_LABELS and kind.endswith(("blank", "sign"))
         reason = "表前第 1 行写明的币种与原列不一致，金额待核。"
     if held:
         assert [(row["reason_code"], row["details"]["reason"]) for row in rows] == [("invalid_currency", reason)]
@@ -780,8 +787,8 @@ def test_cny_signs_and_unlisted_words_state_no_foreign_currency(value):
 
 
 @pytest.mark.parametrize("cell", ["US", "C", "A", "S", "金额单位：C", "Account in Europe", "in Dongguan", "in France",
-                                  "UxSx Dollar account", "币种说明：见附表", "货币兑换", "货币基金", "货币资金",
-                                  "货币市场", "数字货币", "虚拟货币"])
+                                  "UxSx Dollar account", "货币兑换服务", "货币基金申购", "货币资金余额", "货币市场基金",
+                                  "数字货币钱包明细", "虚拟货币兑换记录", "币种说明见附表"])
 def test_escaped_names_and_compound_words_never_hold_a_table_without_a_currency_column(cell):
     """Names are escaped and bounded (US$ is not "US" at the end, U.S. Dollar not UxSx Dollar); compounds are not labels."""
     from app import table_import
@@ -843,3 +850,54 @@ def test_a_preview_saved_under_interpretation_4_asks_for_a_new_preview(client, d
     result = _repreview_and_commit(client, cid, view, view["mapping"])
     assert result["ok"] == 1
     assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
+
+
+@pytest.mark.parametrize("cover,booked", [
+    ("币种,缅元", False), ("币种,泰达币", False), ("币种,USDC", False), ("币种,Dollar", False), ("币种,巴基斯坦卢比", False),
+    ("户名,账号,币种\n张三,SYN-A,缅元", False), ("币种,户名\n缅元,张三", False), ("币种：现汇", False),
+    ("币种,现汇", False), ("币种：本币", False),
+    ("币种,\n开户行,某支行", True), ("币种", True), ("币种,福林贸易公司", True)])
+def test_a_written_label_value_is_read_beside_or_below_its_label(client, make_case, cover, booked):
+    """Without a currency column, whatever is written as a label's value must be on the closed list.
+
+    The value beside the label, else below it, counts even unread (缅元, USDC);
+    another label of the block (户名, 开户行) is not a value, nor is a name that
+    only starts like a currency (福林贸易公司). A qualifier alone (现汇) is not CNY.
+    """
+    cid = make_case("Synthetic label value beside or below")
+    source = register(client, cid, ("plain.csv", f"{cover}\n{HEAD}\n{ROW}\n".encode()))
+    rows = [row for row in source["rows"].values() if row["disposition"] != "auxiliary"]
+    if booked:
+        assert [row["reason_code"] for row in rows] == ["transaction_valid"]
+        assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
+    else:
+        assert [row["reason_code"] for row in rows] == ["invalid_currency"]
+        assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("cover,label", [
+    ("数字货币：USDT", True), ("数字货币钱包明细", False), ("虚拟货币名称：USDT", True), ("虚拟货币：泰达币", True),
+    ("虚拟货币兑换记录", False), ("数字货币类型,USDT", True), ("数字货币钱包明细（USDT）", True),
+    ("币种说明：美元", True), ("币种说明见附表", False), ("货币兑换：美元", True), ("货币兑换服务", False),
+    ("货币基金：美元", True), ("货币基金申购", False), ("货币资金：美元", True), ("货币资金余额", False),
+    ("货币市场：美元", True), ("某某货币市场基金", False)])
+def test_a_compound_word_heads_a_value_only_before_a_colon_or_alone(client, make_case, cover, label):
+    """数字货币：USDT is a label with an unlisted value; 数字货币钱包明细 is running text (（USDT） holds by brackets)."""
+    cid = make_case("Synthetic compound currency label")
+    source = register(client, cid, ("plain.csv", f"{cover}\n{HEAD}\n{ROW}\n".encode()))
+    rows = [row for row in source["rows"].values() if row["disposition"] != "auxiliary"]
+    assert [row["reason_code"] for row in rows] == ["invalid_currency" if label else "transaction_valid"]
+
+
+@pytest.mark.parametrize("cover,head,cell,booked", [
+    ("", "币种,币种名称", "¥,日元", False), ("币种：人民币/日元", "币种", "¥", False), ("币种：日元", "币种", "¥", False),
+    ("币种：人民币/日元", "币种", "人民币", True), ("日元账户交易明细", "币种", "¥", True), ("", "币种名称", "¥", True),
+    ("币种：人民币/日元", "币种名称", "¥", False)])
+def test_a_yen_sign_cell_yields_to_what_a_blank_cell_yields_to(client, make_case, cover, head, cell, booked):
+    """¥ is CNY but also the yen sign: a currency-like column of its row, or a preamble label listing
+    a foreign currency, holds it as it holds a blank cell. A title does not, as for a blank cell."""
+    cid = make_case("Synthetic yen sign cell")
+    blob = (f"{cover}\n" if cover else "") + f"{HEAD},{head}\n{ROW},{cell}\n"
+    source = register(client, cid, ("plain.csv", blob.encode()))
+    rows = [row for row in source["rows"].values() if row["disposition"] != "auxiliary"]
+    assert [row["reason_code"] for row in rows] == ["transaction_valid" if booked else "invalid_currency"]
