@@ -445,6 +445,7 @@ def test_review_does_not_label_card_fallback_as_an_account(client, make_case):
 
 @pytest.mark.parametrize("layout", ["automatic_account", "mapped_note", "two_accounts", "equal_card", "mapped_card"])
 def test_review_checks_old_manual_mapping_roles_without_rewriting_the_receipt(client, database, make_case, monkeypatch, layout):
+    from app import table_import
     from app.services import imports
     from test_automatic_table_import import preview
     from test_direction_recheck import csv_bytes
@@ -461,13 +462,9 @@ def test_review_checks_old_manual_mapping_roles_without_rewriting_the_receipt(cl
         headings.append("对手账号")
         cells.append("SYN-COMPETING-PEER")
     raw = csv_bytes(headings, cells)
-    view = preview(client, case, raw)
-    assert view["table_summary"]["profile"] == "funds-trace-table-v69"
-    path = f"/api/v1/cases/{case}/imports/{view['import_id']}"
     trusted = layout == "automatic_account"
     field = "counter_card" if layout == "mapped_card" else "counter_account"
     old_column = "对方账号" if layout in {"automatic_account", "two_accounts"} else "复核说明账号"
-    mapping = {**view["mapping"], "self_name": "户名说明", field: old_column}
 
     # Write a real completion through the public workflow with the historical
     # producer's evidence encoding and request shape.
@@ -478,6 +475,14 @@ def test_review_checks_old_manual_mapping_roles_without_rewriting_the_receipt(cl
 
     with monkeypatch.context() as historical:
         historical.setattr(imports, "_parse", historical_parse)
+        # That producer had one delimited reader. The typed endpoint version
+        # now reads the two-account and card layouts, and it does not follow
+        # a manual endpoint choice (see test_reported_endpoint_refresh).
+        historical.setattr(table_import, "_checked_endpoint_profile", lambda rows: None)
+        view = preview(client, case, raw)
+        assert view["table_summary"]["profile"] == "funds-trace-table-v69"
+        path = f"/api/v1/cases/{case}/imports/{view['import_id']}"
+        mapping = {**view["mapping"], "self_name": "户名说明", field: old_column}
         if not trusted:
             ready = client.post(path + "/preview", json={"mode": "B", "mapping": mapping})
             assert ready.status_code == 200, ready.text
@@ -880,9 +885,13 @@ def test_canvas_edge_opens_unanchored_and_uses_only_selected_direction_members(c
     assert funds["annotations"]["forward"]["times"][0].startswith("2026-01-02")
     assert all(row.get("context_relation") != "anchor" and not row["review_roles"] for row in result["rows"])
     assert not any(row["trade_no"] == "SYN-OUTSIDE" for row in result["rows"])
-    mirrors = [row for row in result["rows"] if row.get("pair_badge") == "pending"]
+    # The two own-ledger records of one transfer now fold (ticket P0-1): no
+    # pending badge, one kept and one light (folded) row linked to each other.
+    assert not any(row.get("pair_badge") == "pending" for row in result["rows"])
+    mirrors = [row for row in result["rows"] if row.get("mirror_role")]
     assert {row["balance"] for row in mirrors} == {"8400.00", "10100.00"}
-    assert len(mirrors) == 2
+    assert sorted(row["mirror_role"] for row in mirrors) == ["folded", "kept"]
+    assert {row["mirror_peer_id"] for row in mirrors} == {str(row["id"]) for row in mirrors}
     credit_ids = {row["id"] for row in result["rows"] if row["trade_no"] == "SYN-V6-CREDIT"}
     assert credit_ids and credit_ids <= {key for item in result["suggestions"]["sources"] for key in item["ids"]}
 

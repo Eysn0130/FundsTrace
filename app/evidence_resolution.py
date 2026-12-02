@@ -29,6 +29,7 @@ ARCHIVE_PROFILE = "funds-trace-table-archive-v6"
 FEEDBACK_PROFILE = "funds-trace-bank-feedback-v6"
 PROFILES = frozenset((PAYMENT_SOURCE_PROFILE, TRIAL_MEMBER_ARCHIVE_PROFILE, *CSV_TAIL_FINANCIAL_PROFILES, *TRIAL_TABLE_PROFILES, *DEPOSIT_CSV_TRIAL_PROFILES, table_direction_recheck.PROFILE, table_tiered_headers.PROFILE, "funds-trace-table-archive-v66", "funds-trace-table-archive-v67", "funds-trace-table-archive-v68",
                      "funds-trace-table-v78", "funds-trace-table-v79", "funds-trace-table-v80",
+                     "funds-trace-table-v186", "funds-trace-table-v187", "funds-trace-table-v188",
                      "funds-trace-table-archive-v63", "funds-trace-table-archive-v64", "funds-trace-table-archive-v65",
                      "funds-trace-table-v75", "funds-trace-table-v76", "funds-trace-table-v77",
                      "funds-trace-table-archive-v60", "funds-trace-table-archive-v61", "funds-trace-table-archive-v62", "funds-trace-table-v69", "funds-trace-table-v110", "funds-trace-table-v72", "funds-trace-table-v70", "funds-trace-table-v73", "funds-trace-table-v71", "funds-trace-table-v74", "funds-trace-table-v66", "funds-trace-table-v67", "funds-trace-table-archive-v57", "funds-trace-table-v68", "funds-trace-table-archive-v58", "funds-trace-table-archive-v59", "funds-trace-table-v65","funds-trace-table-v62", "funds-trace-table-archive-v55","funds-trace-table-archive-v52", "funds-trace-table-archive-v56","funds-trace-table-archive-v53", "funds-trace-table-v59", "funds-trace-table-archive-v49", "funds-trace-table-archive-v50", TABLE_PROFILE, ARCHIVE_PROFILE, FEEDBACK_PROFILE, "funds-trace-table-v19", "funds-trace-table-archive-v5", "funds-trace-table-archive-v7", "funds-trace-table-archive-v8", "funds-trace-table-archive-v9", "funds-trace-table-archive-v10", "funds-trace-table-archive-v11", "funds-trace-table-v23", "funds-trace-table-archive-v13", "funds-trace-table-archive-v14", "funds-trace-table-v26", "funds-trace-table-v29", "funds-trace-table-v32", "funds-trace-table-v35", "funds-trace-table-v38", "funds-trace-table-v41", "funds-trace-table-v44", "funds-trace-table-v47", "funds-trace-table-v50", "funds-trace-table-v53", "funds-trace-table-v56", "funds-trace-table-archive-v46", "funds-trace-table-archive-v47", "funds-trace-table-archive-v43", "funds-trace-table-archive-v44", "funds-trace-table-archive-v40", "funds-trace-table-archive-v41", "funds-trace-table-archive-v37", "funds-trace-table-archive-v38", "funds-trace-table-archive-v34", "funds-trace-table-archive-v35", "funds-trace-table-archive-v31", "funds-trace-table-archive-v32", "funds-trace-table-archive-v28", "funds-trace-table-archive-v29", "funds-trace-table-archive-v25", "funds-trace-table-archive-v26", "funds-trace-table-archive-v16", "funds-trace-table-archive-v17", "funds-trace-table-archive-v19", "funds-trace-table-archive-v20", "funds-trace-table-archive-v22", "funds-trace-table-archive-v23", "funds-trace-bank-feedback-v8"))
@@ -36,6 +37,7 @@ _PROFILE_SQL = ",".join("?" for _ in PROFILES)
 # Neutral source endpoints participate in identity replay without changing the
 # ordinary profiles' financial occurrence identity or historical CSV bridge.
 OCCURRENCE_PROFILES = PROFILES - {PAYMENT_SOURCE_PROFILE, *CSV_TAIL_FINANCIAL_PROFILES, *TRIAL_TABLE_PROFILES, *DEPOSIT_CSV_TRIAL_PROFILES, table_direction_recheck.PROFILE, table_tiered_headers.PROFILE, "funds-trace-table-archive-v66", "funds-trace-table-v78", "funds-trace-table-v79",
+                                  "funds-trace-table-v186", "funds-trace-table-v187",
                                   "funds-trace-table-archive-v63", "funds-trace-table-v75", "funds-trace-table-v76",
                                   "funds-trace-table-v69", "funds-trace-table-v110", "funds-trace-table-v72", "funds-trace-table-v70", "funds-trace-table-v73", "funds-trace-table-v66", "funds-trace-table-v67", "funds-trace-table-archive-v57", "funds-trace-table-archive-v60"}
 _MAX_TEXT = 512
@@ -310,11 +312,11 @@ def bind_occurrences(plan, *, operation_scopes=False):
                 scope = _operation_scope(record, unscoped)
             position = record["source_row"]
             from . import table_import
-            if row.get("_source_posting_repeat_key") and plan["profile"] in table_import.SOURCE_CONTRACT_PROFILES:
+            if row.get("_source_posting_repeat_key") and plan.get("profile") in table_import.SOURCE_CONTRACT_PROFILES:
                 posting = family, record["member_path"], members[record["member_path"]], row["_source_posting_repeat_key"]
                 position = repeated_postings.setdefault(posting, position)
             leaf = (trial_leaf_occurrence_key(record["details"].get(table_import.TRIAL_MEMBER_PROFILE_FIELD), family)
-                    if plan["profile"] == TRIAL_MEMBER_ARCHIVE_PROFILE else None)
+                    if plan.get("profile") == TRIAL_MEMBER_ARCHIVE_PROFILE else None)
             bind_occurrence_fields(row, record, leaf or occurrence_key(members[record["member_path"]], position), scope)
         return plan
     finally:
@@ -1009,9 +1011,14 @@ def ensure_card_projection():
         left join resolution_projection_versions v on v.case_id=s.case_id
         where coalesce(v.card_version,'')<>?""", [CARD_PROJECTION])
     if stale:
+        from . import analysis_snapshot, mirror_pairs
         with db.transaction():
             for row in stale:
                 rebuild(row["case_id"])
+                # Endpoints changed: two-ledger folds depend on them, and a
+                # changed fold changes the counts, so the revision moves too.
+                if mirror_pairs.rebuild(row["case_id"]):
+                    analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
         db.con().execute("checkpoint")
 
 
@@ -1645,7 +1652,7 @@ def bind_families(plan):
         path = member["member_path"]
         container = contexts.get(path, "")
         within = path[len(container) + 1:] if container and path.startswith(container + "/") else path
-        if plan["profile"] == TRIAL_MEMBER_ARCHIVE_PROFILE and path == container:
+        if plan.get("profile") == TRIAL_MEMBER_ARCHIVE_PROFILE and path == container:
             within = "table.csv"
         relative[path] = within
         canonical_role = "table" if member["role"] in {"table", "transaction"} else "attachment" if member["role"] == "attachment" else "auxiliary"

@@ -348,9 +348,11 @@ def test_known_default_currency_competitor_is_scoped_to_its_possible_time(client
 def test_historical_default_currency_has_no_evidence_weight_and_can_be_withdrawn(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic historical currency evidence")
     old = "funds-trace-table-v17"
-    source = profile_preview(client, cid, table_bytes([
-        ["2026-01-01 10:01:00", "SYN-A", "SYN-B", "100.00", "", "SYN-B", "SYN-OLD-CREDIT"],
-    ]), monkeypatch, old)
+    # Only a table without a currency column keeps the historical CNY default.
+    # A blank cell under a currency heading is held (see test_default_currency).
+    source = profile_preview(client, cid, (
+        b"date,payer_account,payee_account,amount,self_account,trade_no\n"
+        b"2026-01-01 10:01:00,SYN-A,SYN-B,100.00,SYN-B,SYN-OLD-CREDIT\n"), monkeypatch, old)
     saved = complete(client, cid, source)
     assert saved["stage"] == "done" and saved["result"]["ok"] == 1
     target = profile_preview(client, cid, table_bytes([

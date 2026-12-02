@@ -67,9 +67,25 @@ def test_committed_member_results_and_filtered_pages_are_case_bound(client, data
 
 def test_v1_file_rejection_preserves_machine_classification(client, make_case):
     cid = make_case("Synthetic bad table")
-    response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("bad.csv", b"date,payer_account,payee_account,amount\n2026-01-01,SYN-A,SYN-B,1.01,unexpected\n")})
+    # A broken quote still cannot be split safely, so the file is refused.
+    broken = b'date,payer_account,payee_account,amount\n2026-01-01,SYN-A,SYN-B,"1.01\n'
+    response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("bad.csv", broken)})
     assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_table_file"
     assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
+    # A row with one extra physical cell is no longer refused: the ordinary
+    # entry keeps the original by physical position and books nothing from it.
+    ragged = b"date,payer_account,payee_account,amount\n2026-01-01,SYN-A,SYN-B,1.01,unexpected\n"
+    view = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("ragged.csv", ragged)}).raise_for_status().json()
+    assert view["mapping"] == {} and view["table_summary"]["accepted"] == 0
+    assert view["table_summary"]["profile"] == "funds-trace-table-v167"
+    assert view["table_summary"]["reason_counts"] == {"csv_physical_source_only": 1}
+    job = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    assert client.post(job + "/commit", json={"mode": view["mode"], "mapping": {}, "mark_accounts": [],
+                                              "ready_revision": view["layout_review"]["revision"]}).status_code == 200
+    from test_reported_endpoint_refresh import poll
+    assert poll(client, cid, view["import_id"])["result"]["ok"] == 0
+    assert client.get(f"/api/v1/cases/{cid}/flows").raise_for_status().json()["total"] == 0
 
 
 def test_generated_file_icons_are_small_real_vectors_without_embedded_bitmaps():

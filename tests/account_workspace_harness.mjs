@@ -246,7 +246,7 @@ function harness() {
   vm.runInContext(section('function activateCanvas(id)', 'function graphMetric('), context);
   vm.runInContext(section('function edgeKey(', 'function graphEdgeType('), context);
   vm.runInContext(section('let _selItem = null;', '/* ---------------- 交易上下文'), context);
-  vm.runInContext(section('async function loadCanvas(id)', 'let graphRequestSequence = 0;'), context);
+  vm.runInContext(section('async function loadCanvas(id', 'let graphRequestSequence = 0;'), context);
   vm.runInContext(section("  $('#btnCloseDrawer').onclick = () => {", '  // 上下文弹窗'), context);
   vm.runInContext(section('async function openManagedCase(', 'function installCaseWorkspace('), context);
   vm.runInContext(section('async function caseRequest(', 'let managedCaseListRequest = 0;'), context);

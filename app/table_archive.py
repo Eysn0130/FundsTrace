@@ -1980,9 +1980,45 @@ def _unreadable_member(payload, path):
     return part
 
 
-def parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, member_retention=None,
-          pdf_member_observations=False, narrative_decisions=False, _trial_members=False,
-          transaction_status_policy=None, ordinary_source_posting=False):
+def _note_rows(payload, suffix):
+    """Rows of a text member for note reading only (never for money)."""
+    for encoding in ("utf-8-sig", "gb18030"):
+        try:
+            text = payload.decode(encoding)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        return []
+    delimiter = "\t" if suffix == ".tsv" or "\t" in text.split("\n", 1)[0] else ","
+    return list(csv.reader(io.StringIO(text), delimiter=delimiter))
+
+
+def parse(source, profile=PROFILE, **options):
+    """Parse a package; a second pass applies another member's currency note.
+
+    A member table without a currency column keeps the CNY default only when
+    no other member (an account file, a note) states a foreign currency. The
+    first pass reports each member's note; when one withholds another member's
+    default, the package is parsed once more with that note, inside the same
+    member and byte limits.
+    """
+    found = {"notes": {}, "defaulted": set()}
+    plan = _parse(source, profile, _collect=found, **options)
+    needed = {path: next(other for other in found["notes"] if other != path)
+              for path in found["defaulted"] if any(other != path for other in found["notes"])}
+    if not needed:
+        return plan
+    if plan.get("_details_pool") is not None:
+        plan["_details_pool"].close()
+    if plan.get("_plan_store") is not None:
+        plan["_plan_store"].close()
+    return _parse(source, profile, _member_notes=needed, **options)
+
+
+def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, member_retention=None,
+           pdf_member_observations=False, narrative_decisions=False, _trial_members=False,
+           transaction_status_policy=None, ordinary_source_posting=False, _collect=None, _member_notes=None):
     if profile not in SUPPORTED_PROFILES:
         raise table_import.TableImportError("不支持的反馈包解析规则")
     if transaction_status_policy is not None and (transaction_status_policy != table_import.TRANSACTION_STATUS_POLICY
@@ -2213,7 +2249,18 @@ def parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, mem
                                             _retain_csv_format=profile in CANCELLATION_PROFILES and suffix == ".csv",
                                             _decoded_csv=decoded_csv,
                                             _trial_archive_member=trial_members and suffix in {".csv", ".xlsx"},
-                                            transaction_status_policy=transaction_status_policy))
+                                            transaction_status_policy=transaction_status_policy,
+                                            _foreign_elsewhere=(_member_notes or {}).get(path),
+                                            _report_currency_notes=_collect is not None))
+                            if _collect is not None and not role:
+                                if part.pop("_currency_note", None):
+                                    _collect["notes"][path] = True
+                                if part.pop("_default_cny", False):
+                                    _collect["defaulted"].add(path)
+                            elif _collect is not None and suffix in {".csv", ".tsv", ".txt"}:
+                                # Auxiliary members (account lists, notes) are read whole.
+                                if table_import._preamble_withholds_cny(_note_rows(payload, suffix)):
+                                    _collect["notes"][path] = True
                             if role and profile in table_import.AUXILIARY_ROWS_ARCHIVE_PROFILES:
                                 part["documents"][0]["columns"] = table_import._columns(header, profile)
                             if role and member_retention == MEMBER_RETENTION_POLICY:

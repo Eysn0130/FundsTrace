@@ -1150,6 +1150,33 @@
             "title": "Id",
             "type": "string"
           },
+          "mirror_peer_id": {
+            "anyOf": [
+              {
+                "pattern": "^[1-9][0-9]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mirror Peer Id"
+          },
+          "mirror_role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "kept",
+                  "folded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mirror Role"
+          },
           "observation_count": {
             "default": 1,
             "title": "Observation Count",
@@ -1781,6 +1808,11 @@
           },
           "count": {
             "$ref": "#/components/schemas/FundsCount"
+          },
+          "folded_observation_count": {
+            "default": 0,
+            "title": "Folded Observation Count",
+            "type": "integer"
           },
           "observation_count": {
             "title": "Observation Count",
@@ -8165,6 +8197,81 @@
           "items"
         ],
         "title": "IntakeReceipt",
+        "type": "object"
+      },
+      "MirrorDecisionRequest": {
+        "additionalProperties": false,
+        "description": "A user's decision on one pending same-pair group (ticket P0-2).",
+        "properties": {
+          "analysis_revision": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Analysis Revision",
+            "type": "string"
+          },
+          "group_key": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Group Key",
+            "type": "string"
+          },
+          "member_ids": {
+            "items": {
+              "pattern": "^[1-9][0-9]*$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 2,
+            "title": "Member Ids",
+            "type": "array"
+          },
+          "verdict": {
+            "enum": [
+              "same",
+              "separate"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_key",
+          "member_ids",
+          "verdict",
+          "analysis_revision"
+        ],
+        "title": "MirrorDecisionRequest",
+        "type": "object"
+      },
+      "MirrorDecisionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "analysis_revision": {
+            "title": "Analysis Revision",
+            "type": "string"
+          },
+          "decision_id": {
+            "title": "Decision Id",
+            "type": "string"
+          },
+          "group_key": {
+            "title": "Group Key",
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "same",
+              "separate"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision_id",
+          "group_key",
+          "verdict",
+          "analysis_revision"
+        ],
+        "title": "MirrorDecisionResult",
         "type": "object"
       },
       "ModelTrialResult": {
@@ -15370,6 +15477,120 @@
           }
         },
         "summary": "Import Review Signed Amounts",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/mirror-decisions": {
+      "post": {
+        "description": "Decide whether a pending group of two-ledger records is one transfer.",
+        "operationId": "v1_mirror_decision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MirrorDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorDecisionResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Mirror Decision",
         "tags": [
           "v1"
         ]

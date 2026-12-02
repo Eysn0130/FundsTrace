@@ -207,15 +207,19 @@ def test_bank31_conflicting_extension_preserves_source_currency_after_repreview(
         (2, "unresolved", "conflicting_field"), (3, "unresolved", "conflicting_field"),
         (4, "unresolved", "conflicting_field"), (5, "imported", "transaction_valid")]
     assert [row["flow_id"] for row in records[:3]] == [None, None, None]
+    # The first two rows report no readable currency under a currency
+    # heading. Neither is read as CNY (the statement reports JPY), so each
+    # names the missing currency and has none to agree with the yuan balance.
     assert [row["details"]["validation_issues"] for row in records[:3]] == [
-        "conflicting_field", "conflicting_field,invalid_currency", "conflicting_field"]
+        "conflicting_field,invalid_currency,currency_unit_conflict",
+        "conflicting_field,invalid_currency,currency_unit_conflict", "conflicting_field"]
     snapshots = [json.loads(row["details"]["source_ledger_evidence"]) for row in records]
     assert [(value["source_currency"], value["row"]["currency"], value["row"]["amount"])
             for value in snapshots] == [
         ("", "", "12.34"), ("", "", "12.34"), ("JPY", "JPY", "12.34"),
         ("JPY", "JPY", "90071992547409.91")]
     assert [row["details"]["currency_basis"] for row in records[:2]] == [
-        "来源币种未明确，按原始记录保留", "来源币种未明确，按原始记录保留"]
+        "来源币种未明确，按原始记录保留", "来源已报告币种，现有依据无法核实，按原始记录保留"]
     flows = client.get(case + "/flows").json()["items"]
     expected = {"SYN-4": ("JPY", "90071992547409.91")}
     if route == "xlsx-evidence":
@@ -271,7 +275,10 @@ def test_frozen_bank31_extension_currency_survives_reopen_and_package(database, 
             assert (record["member_path"], record["source_row"], record["flow_id"], record["reason_code"]) == (
                 member, 2, None, "conflicting_field")
             assert ledger["source_currency"] == ""
-            assert ledger["row"]["currency"] == ("CNY" if profile == previous else "")
+            # The earlier profile used to retain this blank cell as CNY in a
+            # statement that reports JPY. A blank cell under a currency
+            # heading is no longer read as CNY by any profile.
+            assert ledger["row"]["currency"] == ""
 
         original = client.get(f"/api/cases/{cid}/export")
         assert original.status_code == 200, original.text

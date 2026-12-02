@@ -14,6 +14,7 @@ import pytest
 from app import table_import as tables
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
+from test_reported_endpoint_refresh import assert_rows_disposed_as_before, complete_current
 
 
 def encoded_table(headers, rows):
@@ -228,9 +229,12 @@ def test_public_import_automates_new_headers_and_retains_unresolved_sources_with
     content = encoded_table(headers, [valid, negative, conflicting, unknown_status])
     view = preview(client, cid, content)
     assert view["automatic"] is True
-    assert view["table_summary"]["profile"] == tables.PROFILE
+    # Two counterparty account columns are read by the typed endpoint version,
+    # whose commit names the current preview revision. Each row is disposed
+    # as before.
+    assert view["table_summary"]["profile"] == tables.TYPED_ENDPOINT_PROFILE
     assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (1, 3)
-    job = complete(client, cid, view)
+    job = complete_current(client, cid, view)
     assert job["stage"] == "done", job
     assert job["result"]["ok"] == 1
     rows = database.q_raw("select payer_account,payee_account,amount,currency from flows where case_id=?", [cid])
@@ -240,6 +244,7 @@ def test_public_import_automates_new_headers_and_retains_unresolved_sources_with
     report = client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/report").json()
     assert [record["source_row"] for record in report["items"]] == [2, 3, 4, 5]
     assert [record["disposition"] for record in report["items"]] == ["imported", "unresolved", "unresolved", "unresolved"]
+    assert_rows_disposed_as_before(content, report["items"])
     for record, issue in zip(report["items"][1:], ("negative_amount", "conflicting_field", "unknown_status")):
         assert_issue(record, issue)
         assert (record["flow_id"] is not None) == (issue == "negative_amount")
@@ -247,7 +252,7 @@ def test_public_import_automates_new_headers_and_retains_unresolved_sources_with
     coverage = client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"]
     assert coverage["unresolved_records"] == 3
     assert coverage["financial_interpretation_complete"] is False
-    repeated = complete(client, cid, preview(client, cid, content, "same-source.csv"))
+    repeated = complete_current(client, cid, preview(client, cid, content, "same-source.csv"))
     assert repeated["stage"] == "done"
     assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 1)
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"] == coverage

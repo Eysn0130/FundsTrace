@@ -7,7 +7,7 @@ from decimal import Decimal
 
 import pytest
 
-from app import evidence_resolution, import_staging as staging, table_archive
+from app import evidence_resolution, import_staging as staging, table_archive, table_import
 from test_folder_evidence import account, archive, complete, preview, table, transaction
 from test_table_cancellations import source
 
@@ -416,8 +416,19 @@ def test_operation_context_skips_bound_payloads_but_keeps_late_edits_and_broken_
         close(actual)
 
 
+# The trial member profile only replays registered directory leaves; an
+# ordinary synthetic archive is rejected for it by design (see below).
+ORDINARY_EVIDENCE_PROFILES = sorted(table_archive.EVIDENCE_PROFILES - {table_archive.TRIAL_MEMBER_PROFILE})
+
+
+def test_trial_member_profile_rejects_an_ordinary_archive():
+    from test_archive_binding_once import members
+    with pytest.raises(table_import.TableImportError, match='冻结解析版本'):
+        table_archive.parse(io.BytesIO(archive(members('nested'))), profile=table_archive.TRIAL_MEMBER_PROFILE)
+
+
 @pytest.mark.parametrize('kind', ['cancellation', 'duplicate-bytes', 'auxiliary-only', 'omitted-bank', 'parent-child', 'nested'])
-@pytest.mark.parametrize('profile', sorted(table_archive.EVIDENCE_PROFILES))
+@pytest.mark.parametrize('profile', ORDINARY_EVIDENCE_PROFILES)
 def test_runtime_scope_fusion_equals_full_decode_path(database, monkeypatch, kind, profile):
     from types import SimpleNamespace
     from test_archive_binding_once import members
