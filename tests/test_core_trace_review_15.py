@@ -64,7 +64,6 @@ def test_same_scoped_global_order_counts_one_transfer(client, make_case):
     assert_counted(edge, 1, "100.00")
 
 
-@pytest.mark.xfail(strict=True, reason="待修复，审查条号 15：120 秒规则把同一权威范围内编号相冲突的两张订单折叠为一笔")
 def test_contradicting_scoped_global_orders_are_two_transfers(client, make_case):
     edge = canvas(client, make_case,
                   transaction("SYN-A", **SCOPE, **{"跨账簿事件参考号": "PAY-0001", "交易流水号": "SYN-A-LOCAL-0001",

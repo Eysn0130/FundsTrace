@@ -9,6 +9,10 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
    Records within one ledger never pair. Each record pairs at most once.
 2. Timed records pair FIFO in (clock, id) order within 120 seconds (seconds
    truncated). The earlier record is kept, the later one folded.
+   Two records that both declare a scoped event reference of the same scope
+   (issuer, channel, business scope) with different numbers are two orders
+   of one numbering authority and never pair by rule; numbers in free summary
+   text or ordinary local serials carry no such scope and do not block.
 3. Remaining records pair on the same source date when at least one side has
    date precision only, in record order, unless that date is the first or last
    day of either ledger's coverage. The timed record (else the lower ID) is kept.
@@ -133,6 +137,14 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
     if not rows:
         return []
     dated = _precision(case_id, rows)
+    from . import event_resolution
+    references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
+
+    def contradict(left, right):
+        """Both declare a reference in one scope, and no number is shared."""
+        ours, theirs = references.get(left), references.get(right)
+        return bool(ours and theirs) and any(scope in theirs and not numbers & theirs[scope] for scope, numbers in ours.items())
+
     result, used = [], set()
     queues = defaultdict(deque)
     for row in rows:
@@ -144,7 +156,7 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
         while queue and stamp - queue[0][0] > TOLERANCE:
             queue.popleft()
         partner = next((item for item in queue if item[1] != row["self_account"]
-                        and frozenset((item[2], row["id"])) not in apart), None)
+                        and frozenset((item[2], row["id"])) not in apart and not contradict(item[2], row["id"])), None)
         if partner is not None:
             queue.remove(partner)
             kept = partner[2]
@@ -168,7 +180,8 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
             for row in sorted(members, key=lambda item: item["id"]):
                 partner = next((item for item in waiting if item["self_account"] != row["self_account"]
                                 and (item["id"] in dated or row["id"] in dated)
-                                and frozenset((item["id"], row["id"])) not in apart), None)
+                                and frozenset((item["id"], row["id"])) not in apart
+                                and not contradict(item["id"], row["id"])), None)
                 if partner is None:
                     waiting.append(row)
                     continue
