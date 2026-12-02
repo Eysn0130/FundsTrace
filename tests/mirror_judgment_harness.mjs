@@ -243,3 +243,31 @@ test('the dot anchors at the pair on the edge, not at a pair of the group left o
   clickDot(h, { source: 'A', target: 'B', ids: [21, 23] }); await wait();
   assert.deepEqual(h.opened, ['21']);
 });
+
+test('a queued dot group is re-anchored when the window changed before its turn', async () => {
+  // A 2+2 group and a plain pair share the edge; the dot queues both.
+  const four = { group_key: 'g4', payer_ids: ['20', '21'], payee_ids: ['22', '23'], member_ids: ['20', '21', '22', '23'],
+    facts: { pairs: [{ kept: '20', folded: '22' }, { kept: '21', folded: '23' }] } };
+  const pending = [group('g1', '10', '13'), four];
+  const h = harness(pending);
+  clickDot(h, { source: 'A', target: 'B', ids: [10, 13, 20, 21, 22, 23] }); await wait();
+  assert.deepEqual(h.opened, ['10']);
+  // While the first modal is open the window narrows: pair 20/22 leaves the edge, 21/23 stays.
+  h.run(`state.graphView.mirrorDotEdges = mirrorDotEdgeHits(${JSON.stringify([{ source: 'A', target: 'B', ids: [10, 13, 21, 23] }])}, ${JSON.stringify(pending)})`);
+  h.decide('g1'); h.state.lastGraph.mirror_pending = [four];
+  h.close(); await wait();
+  assert.deepEqual(h.opened, ['10', '21'], 'opened at the pair the current window still shows');
+});
+
+test('a queued dot group whose dot left the display opens at a member row still shown', async () => {
+  const pending = [group('g1', '10', '13'), group('g2', '11', '14')];
+  const h = harness(pending);
+  clickDot(h, { source: 'A', target: 'B', ids: [10, 11, 13, 14] }); await wait();
+  assert.deepEqual(h.opened, ['10']);
+  // The window now shows only the incoming row of g2: no dot for it any more.
+  h.state.graphView.mirrorDotEdges = new Map();
+  h.state.graph = { getEdges: () => [{ getModel: () => ({ source: 'A', target: 'B', data: { ids: [10, 13, 14] } }) }] };
+  h.decide('g1'); h.state.lastGraph.mirror_pending = [pending[1]];
+  h.close(); await wait();
+  assert.deepEqual(h.opened, ['10', '14']);
+});

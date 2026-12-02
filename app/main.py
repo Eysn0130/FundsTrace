@@ -1880,7 +1880,10 @@ class GraphHtmlIn(BaseModel):
 @app.post("/api/export/graph.html")
 def export_graph_html(body: GraphHtmlIn):
     """按前端画布快照导出可交互 HTML：与原图完全一致，节点可拖拽（自包含单文件）"""
-    pending_note = _export_basis(body.case_id, body.view.analysis_revision if body.view else None, body.canvas_id)
+    # With the exported canvas named, the same-pair note covers the records
+    # behind the snapshot's relations, as for PNG and PDF.
+    pending_note = _export_basis(body.case_id, body.view.analysis_revision if body.view else None, body.canvas_id,
+                                 _snapshot_flow_ids(body.edges) if body.canvas_id is not None else None)
     g6 = (STATIC_DIR / "vendor" / "g6.min.js").read_text(encoding="utf-8")
     g6 = g6.replace("</script", "<\\/script")
     presentation = (STATIC_DIR / "graph-presentation.js").read_text(encoding="utf-8")
@@ -1989,13 +1992,27 @@ class GraphPdfIn(BaseModel):
     # The exported canvas and the records its picture shows: the scope of the
     # same-pair note. Without them the description is kept as sent.
     canvas_id: Optional[int] = Field(default=None, ge=0)
-    flow_ids: Optional[list[int]] = None
+    flow_ids: Optional[list[Annotated[int, Field(ge=1, le=2**63 - 1)]]] = None
 
     def described(self):
         """The description with the undecided same-pair basis of this scope."""
         note = _export_basis(self.case_id, self.expected_revision, self.canvas_id, self.flow_ids,
                              note=self.canvas_id is not None and self.flow_ids is not None)
         return "\n".join(text for text in (self.description, note) if text) or self.description
+
+
+def _snapshot_flow_ids(edges):
+    """Record IDs behind an HTML snapshot's money relations (its note scope)."""
+    found = set()
+    for edge in edges:
+        data = edge.get("data") if isinstance(edge, dict) else None
+        if not isinstance(data, dict) or data.get("kind") == "source_ledger" or not isinstance(data.get("ids"), list):
+            continue
+        for value in data["ids"]:
+            if type(value) is int or isinstance(value, str) and value.isascii() and value.isdigit():
+                if 1 <= int(value) <= 2**63 - 1:
+                    found.add(int(value))
+    return sorted(found)
 
 
 def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True):

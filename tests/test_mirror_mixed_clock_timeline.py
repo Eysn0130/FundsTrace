@@ -44,6 +44,10 @@ def test_a_same_verdict_across_time_bases_keeps_the_timeline_unavailable(client,
     paths = client.post("/api/canvas/investigation/paths", json={
         "case_id": cid, "start_account": A, "end_account": B}).json()
     assert paths["summary"]["time_basis"] == "mixed"
+    [path] = paths["paths"]
+    [step] = path["steps"]
+    # The step counts one transfer; its two observations give no common range.
+    assert (step["funds"]["count"]["upper"], step["first_time"], step["last_time"]) == (1, None, None)
 
 
 def test_a_same_verdict_within_one_basis_stays_playable(client, make_case):
@@ -57,3 +61,5 @@ def test_a_same_verdict_within_one_basis_stays_playable(client, make_case):
     after = projection(client, cid)
     assert after["summary"]["time_basis"] == "unqualified"
     assert [item["time"] for item in after["timeline"]] == ["2026-01-02 11:00:00"]
+    [path] = client.post("/api/canvas/investigation/paths", json={"case_id": cid, "start_account": A, "end_account": B}).json()["paths"]
+    assert (path["steps"][0]["first_time"], path["steps"][0]["last_time"]) == ("2026-01-02 11:00:00", "2026-01-02 11:00:00")

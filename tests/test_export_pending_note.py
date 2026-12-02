@@ -38,6 +38,39 @@ def descriptions(client, cid, flow_ids, *, canvas_id=0):
         return exported.info["Description"], read_pdf_info(pdf.content)["Subject"]
 
 
+def html_snapshot(cid, revision, ids, *, kind=None):
+    edge = {"source": A, "target": B, "data": {"ids": ids, **({"kind": kind} if kind else {})}}
+    return {"case_name": "Synthetic", "case_id": cid, "canvas_id": 0, "nodes": [], "edges": [edge],
+            "view": {"scope": "visible", "mode": "filtered", "total_nodes": 2, "total_edges": 1, "visible_nodes": 0,
+                     "visible_edges": 1, "label_mode": "auto", "analysis_revision": revision}}
+
+
+def test_html_states_the_basis_of_the_records_in_its_snapshot(client, make_case):
+    cid = pending_case(client, make_case, "Synthetic HTML export note scope")
+    current = graph(client, cid)
+    revision, [edge] = current["analysis_revision"], current["edges"]
+    post = lambda body: client.post("/api/export/graph.html", json=body)
+    assert NOTE in post(html_snapshot(cid, revision, edge["ids"])).text
+    assert NOTE in post(html_snapshot(cid, revision, [str(value) for value in edge["ids"]])).text  # projection IDs are strings
+    # A window snapshot holding the incoming record only, a source-ledger relation, or unreadable IDs: nothing undecided in it.
+    assert NOTE not in post(html_snapshot(cid, revision, edge["ids"][1:])).text
+    assert NOTE not in post(html_snapshot(cid, revision, edge["ids"], kind="source_ledger")).text
+    assert NOTE not in post(html_snapshot(cid, revision, [True, 1.5, "x", -1, 2**63, None])).text
+    # A request that names no canvas keeps the case-wide note.
+    body = html_snapshot(cid, revision, [])
+    del body["canvas_id"]
+    assert NOTE in post(body).text
+
+
+@pytest.mark.parametrize("flow_ids", [[0], [-5], [2**63], ["x"], [1.5]])
+def test_image_exports_refuse_record_ids_outside_the_id_range(client, make_case, flow_ids):
+    cid = pending_case(client, make_case, "Synthetic image export id range")
+    body = {"image": image_url(synthetic_image()), "description": LINE, "case_id": cid, "canvas_id": 0,
+            "expected_revision": graph(client, cid)["analysis_revision"], "flow_ids": flow_ids}
+    assert client.post("/api/export/graph.png", json=body).status_code == 422
+    assert client.post("/api/export/graph.pdf", json=body).status_code == 422
+
+
 def test_png_and_pdf_keep_the_undecided_basis_of_the_exported_records(client, make_case):
     cid = pending_case(client, make_case, "Synthetic image export note")
     current = graph(client, cid)
@@ -92,10 +125,7 @@ def test_a_verdict_arriving_during_an_export_never_yields_a_mixed_file(client, m
 
     monkeypatch.setattr(mirror_pairs, "undecided_count", count_after_a_concurrent_verdict)
     if endpoint == "html":
-        response = client.post("/api/export/graph.html", json={
-            "case_name": "Synthetic", "case_id": cid, "canvas_id": 0, "nodes": [], "edges": [],
-            "view": {"scope": "all", "mode": "overview", "total_nodes": 0, "total_edges": 0, "visible_nodes": 0,
-                     "visible_edges": 0, "label_mode": "auto", "analysis_revision": revision}})
+        response = client.post("/api/export/graph.html", json=html_snapshot(cid, revision, current["edges"][0]["ids"]))
         delivered = response.text
     else:
         response = client.post(f"/api/export/graph.{endpoint}", json={

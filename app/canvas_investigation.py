@@ -419,9 +419,11 @@ def paths(body):
                                   "count": funds_projection.public_fields(funds_projection.summarize_rows(values))["cnt"],
                                   "amount": funds_projection.public_fields(funds_projection.summarize_rows(values))["total"],
                                   "flow_ids": [str(row["id"]) for row in values],
-                                  "first_time": transaction_time.summary(values)["time_min"],
-                                  "last_time": transaction_time.summary(values)["time_max"]}
-                                 for source, target, step_currency, values in steps]})
+                                  "first_time": clocks["time_min"], "last_time": clocks["time_max"]}
+                                 for source, target, step_currency, values in steps
+                                 # Folded observations keep their own clock: mixed bases give no range.
+                                 for clocks in [_clock_summary(values, [by_id[flow_id] for row in values
+                                                                        for flow_id in [row["id"], *mirrors.get(row["id"], [])]])]]})
         from . import principal_evidence
         result[-1]["principal"] = principal_evidence.path_result(
             body.case_id, body, result[-1], by_id, budget=principal_budget)

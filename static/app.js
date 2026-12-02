@@ -4885,6 +4885,26 @@ function requestMirrorJudgment(trigger, scope = null) {
   pumpMirrorJudgment();
 }
 
+/* The row a queued group opens at. A dot's anchor was taken when the dot was
+ * clicked; the time window may have changed while the group waited, so it is
+ * confirmed against the dots of the current display and taken again from them
+ * (or from a member row a displayed relation still holds) when it left. */
+function mirrorJudgmentAnchor(key, group) {
+  const fallback = group.facts?.pairs?.[0]?.kept || group.member_ids[0];
+  if (!mirrorJudgment.anchors.has(key)) return fallback;
+  for (const hits of state.graphView?.mirrorDotEdges?.values?.() || []) {
+    const hit = hits.find(item => item.group_key === key);
+    if (hit) return String(hit.anchor);
+  }
+  const members = new Set(group.member_ids.map(String));
+  for (const item of state.graph?.getEdges?.() || []) {
+    const model = item.getModel(), data = model.data || model;
+    const shown = data.kind === 'source_ledger' ? null : (data.ids || []).map(String).find(id => members.has(id));
+    if (shown != null) return shown;
+  }
+  return fallback;
+}
+
 function pumpMirrorJudgment() {
   if (mirrorJudgment.binding !== mirrorJudgmentBinding()) return;
   if (!mirrorJudgment.queue.length) return;
@@ -4906,7 +4926,7 @@ function pumpMirrorJudgment() {
     const key = mirrorJudgment.queue.shift();
     const group = pending.find(item => item.group_key === key);
     if (!group || mirrorJudgment.dismissed.has(key)) continue;
-    const anchor = mirrorJudgment.anchors.get(key) || group.facts?.pairs?.[0]?.kept || group.member_ids[0];
+    const anchor = mirrorJudgmentAnchor(key, group);
     mirrorJudgment.current = key;
     // Groups queued before this modal opened form its round; groups that
     // tracking inside the modal adds later stay queued.
