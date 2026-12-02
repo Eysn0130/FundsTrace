@@ -1,0 +1,115 @@
+"""Graph exports state the undecided same-pair basis for exactly what they deliver."""
+import io
+import threading
+
+from PIL import Image
+import pytest
+
+from app import mirror_pairs
+from test_cross_source_support import register
+from test_graph_image_export import image_url, read_pdf_info, synthetic_image
+from test_ledger_mirror_pairs import ledger, track_all
+from test_mirror_pending_groups import decide
+
+A, B = "SYN-A-0001", "SYN-B-0002"
+NOTE = "1 组可能为同一笔的两侧记录尚未认定，暂按原始记录分别计"
+LINE = "FundsTrace · 全部图谱 2/2 个账户 · 1/1 条关系"
+
+
+def pending_case(client, make_case, name):
+    cid = make_case(name)
+    register(client, cid, ledger("payer.csv", [f"2026-01-02 10:00:00,{A},{B},借,100.00,900.00"]))
+    register(client, cid, ledger("payee.csv", [f"2026-01-02 10:10:00,{B},{A},贷,100.00,600.00"]))
+    track_all(client, cid)
+    return cid
+
+
+def graph(client, cid):
+    return client.get("/api/graph", params={"case_id": cid}).json()
+
+
+def descriptions(client, cid, flow_ids, *, canvas_id=0):
+    body = {"image": image_url(synthetic_image()), "description": LINE, "case_id": cid, "canvas_id": canvas_id,
+            "expected_revision": graph(client, cid)["analysis_revision"], "flow_ids": flow_ids}
+    png = client.post("/api/export/graph.png", json=body)
+    pdf = client.post("/api/export/graph.pdf", json=body)
+    assert png.status_code == 200 and pdf.status_code == 200, png.text + pdf.text
+    with Image.open(io.BytesIO(png.content)) as exported:
+        return exported.info["Description"], read_pdf_info(pdf.content)["Subject"]
+
+
+def test_png_and_pdf_keep_the_undecided_basis_of_the_exported_records(client, make_case):
+    cid = pending_case(client, make_case, "Synthetic image export note")
+    current = graph(client, cid)
+    [edge] = current["edges"]
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
+    # Both records are in the picture: its 2 笔 200.00 needs the basis.
+    assert descriptions(client, cid, edge["ids"]) == (LINE + "\n" + NOTE,) * 2
+
+    # A window that leaves only the incoming record: 1 笔 100.00, nothing undecided in it.
+    window = client.post("/api/canvas/investigation/time", json={
+        "case_id": cid, "start": "2026-01-02T10:05:00", "end": "2026-01-02T10:15:00", "include_undated": False}).json()
+    [narrow] = window["edges"]
+    assert (narrow["cnt"], narrow["total"], len(narrow["ids"])) == (1, "100.00", 1)
+    assert descriptions(client, cid, narrow["ids"]) == (LINE, LINE)
+    # Another canvas of the case does not hold these records.
+    assert descriptions(client, cid, edge["ids"], canvas_id=7) == (LINE, LINE)
+
+    [group] = current["mirror_pending"]
+    assert decide(client, cid, group, "separate").status_code == 200
+    assert descriptions(client, cid, edge["ids"]) == (LINE, LINE)
+
+
+def test_an_image_export_without_a_description_still_states_the_basis(client, make_case):
+    cid = pending_case(client, make_case, "Synthetic image export note only")
+    current = graph(client, cid)
+    body = {"image": image_url(synthetic_image()), "case_id": cid, "canvas_id": 0,
+            "expected_revision": current["analysis_revision"], "flow_ids": current["edges"][0]["ids"]}
+    with Image.open(io.BytesIO(client.post("/api/export/graph.png", json=body).content)) as exported:
+        assert exported.info["Description"] == NOTE
+    assert read_pdf_info(client.post("/api/export/graph.pdf", json=body).content)["Subject"] == NOTE
+
+
+@pytest.mark.parametrize("endpoint", ["html", "png", "pdf"])
+def test_a_verdict_arriving_during_an_export_never_yields_a_mixed_file(client, make_case, monkeypatch, endpoint):
+    cid = pending_case(client, make_case, "Synthetic export race")
+    current = graph(client, cid)
+    [group] = current["mirror_pending"]
+    revision = current["analysis_revision"]
+    counted, verdict = mirror_pairs.undecided_count, {}
+
+    def decide_now():
+        verdict["response"] = decide(client, cid, group, "same", revision)
+
+    def count_after_a_concurrent_verdict(*args, **kwargs):
+        # The other window's verdict arrives after the export checked its
+        # revision. An export that reads one view simply keeps it waiting.
+        if "thread" not in verdict:
+            verdict["thread"] = threading.Thread(target=decide_now)
+            verdict["thread"].start()
+            verdict["thread"].join(2)
+        return counted(*args, **kwargs)
+
+    monkeypatch.setattr(mirror_pairs, "undecided_count", count_after_a_concurrent_verdict)
+    if endpoint == "html":
+        response = client.post("/api/export/graph.html", json={
+            "case_name": "Synthetic", "case_id": cid, "canvas_id": 0, "nodes": [], "edges": [],
+            "view": {"scope": "all", "mode": "overview", "total_nodes": 0, "total_edges": 0, "visible_nodes": 0,
+                     "visible_edges": 0, "label_mode": "auto", "analysis_revision": revision}})
+        delivered = response.text
+    else:
+        response = client.post(f"/api/export/graph.{endpoint}", json={
+            "image": image_url(synthetic_image()), "description": LINE, "case_id": cid, "canvas_id": 0,
+            "expected_revision": revision, "flow_ids": current["edges"][0]["ids"]})
+        if endpoint == "png" and response.status_code == 200:
+            with Image.open(io.BytesIO(response.content)) as exported:
+                delivered = exported.info["Description"]
+        elif response.status_code == 200:
+            delivered = read_pdf_info(response.content)["Subject"]
+    verdict["thread"].join(30)
+    assert verdict["response"].status_code == 200, verdict["response"].text
+    # The request carried the 2 笔 200.00 snapshot of the old revision: either
+    # it is refused, or the file states that snapshot's undecided basis.
+    assert response.status_code == 409 or (response.status_code == 200 and NOTE in delivered)
+    [edge] = graph(client, cid)["edges"]
+    assert (edge["cnt"], edge["total"]) == (1, "100.00")

@@ -466,3 +466,20 @@ test('canvas revocation invalidates a pending task even when the numeric canvas 
   h.switchBinding(1, 8); h.switchBinding(1, 7); assert.equal(task.isCurrent(), false); pending.resolve({ downloadStarted: true }); await submitting;
   assert.equal(h.controller.status().pending, false);
 });
+
+test('an image export sends the records of the relations in the picture as its note scope', () => {
+  const start = source.indexOf('function graphImageExportFlowIds()'), end = source.indexOf('function newGraphView(', start);
+  assert.ok(start >= 0 && end > start);
+  const edge = model => ({ getModel: () => model });
+  const context = { state: { graph: { getEdges: () => [
+    edge({ source: 'A', target: 'B', data: { ids: [3, 4] } }),            // legacy numeric IDs
+    edge({ source: 'B', target: 'C', ids: ['4', '9007199254740993'] }),   // a time-window projection's string IDs
+    edge({ source: 'L', target: 'A', data: { kind: 'source_ledger', ids: [70] } }),
+  ] } } };
+  const ids = vm.runInNewContext(source.slice(start, end) + ';graphImageExportFlowIds()', context);
+  assert.deepEqual([...ids], ['3', '4', '9007199254740993']);
+  assert.deepEqual([...vm.runInNewContext(source.slice(start, end) + ';graphImageExportFlowIds()', { state: {} })], []);
+  // PNG and PDF share one request: the canvas and those records travel with the description.
+  const request = source.slice(source.indexOf('fetch(`/api/export/graph.${format}`'));
+  assert.match(request.slice(0, 400), /canvas_id:context\.canvasId \|\| 0, flow_ids:flowIds/);
+});

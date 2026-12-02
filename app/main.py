@@ -1880,7 +1880,7 @@ class GraphHtmlIn(BaseModel):
 @app.post("/api/export/graph.html")
 def export_graph_html(body: GraphHtmlIn):
     """按前端画布快照导出可交互 HTML：与原图完全一致，节点可拖拽（自包含单文件）"""
-    _check_export_revision(body.case_id, body.view.analysis_revision if body.view else None)
+    pending_note = _export_basis(body.case_id, body.view.analysis_revision if body.view else None, body.canvas_id)
     g6 = (STATIC_DIR / "vendor" / "g6.min.js").read_text(encoding="utf-8")
     g6 = g6.replace("</script", "<\\/script")
     presentation = (STATIC_DIR / "graph-presentation.js").read_text(encoding="utf-8")
@@ -1939,10 +1939,8 @@ def export_graph_html(body: GraphHtmlIn):
                 bounds = view.source_funds.count
                 count = str(bounds.lower) if bounds.lower == bounds.upper else f"{bounds.lower}—{bounds.upper}"
                 scope_text += f"；{source_scope}事件数 {count}，原观察 {view.source_funds.observation_count} 条（该统计范围可能大于当前可见子图）"
-        from . import mirror_pairs
-        if body.case_id and (note := mirror_pairs.least_count_note(mirror_pairs.undecided_count(
-                body.case_id, body.canvas_id if body.canvas_id is not None else None))):
-            scope_text += "；" + note
+        if pending_note:
+            scope_text += "；" + pending_note
         if view.analysis_revision:
             scope_text += f"；分析修订：{view.analysis_revision}"
         labels = {"auto": "自动分级", "all": "全部", "focus": "仅重点"}
@@ -1988,15 +1986,33 @@ class GraphPdfIn(BaseModel):
     description: Optional[str] = Field(default=None, max_length=8192, strict=True)
     case_id: Optional[int] = Field(default=None, gt=0)
     expected_revision: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    # The exported canvas and the records its picture shows: the scope of the
+    # same-pair note. Without them the description is kept as sent.
+    canvas_id: Optional[int] = Field(default=None, ge=0)
+    flow_ids: Optional[list[int]] = None
+
+    def described(self):
+        """The description with the undecided same-pair basis of this scope."""
+        note = _export_basis(self.case_id, self.expected_revision, self.canvas_id, self.flow_ids,
+                             note=self.canvas_id is not None and self.flow_ids is not None)
+        return "\n".join(text for text in (self.description, note) if text) or self.description
 
 
-def _check_export_revision(case_id, expected):
-    if expected is not None:
-        if case_id is None:
-            raise HTTPException(422, "带分析修订的导出必须指定案件")
-        from . import analysis_snapshot
-        with db._lock:
+def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True):
+    """Check the export's revision and read its same-pair note in one view.
+
+    Both happen under the writer lock: a verdict or import arriving meanwhile
+    either precedes the check (the export is refused) or follows the read (the
+    file states the basis of the snapshot it carries)."""
+    if expected is not None and case_id is None:
+        raise HTTPException(422, "带分析修订的导出必须指定案件")
+    if case_id is None:
+        return ""
+    from . import analysis_snapshot, mirror_pairs
+    with db._lock:
+        if expected is not None:
             analysis_snapshot.revision(case_id, expected)
+        return mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)) if note else ""
 
 
 def _graph_png_bytes(image: str) -> bytes:
@@ -2016,13 +2032,13 @@ def _graph_png_bytes(image: str) -> bytes:
 @app.post("/api/export/graph.png")
 def export_graph_png(body: GraphPdfIn):
     """Keep view scope in PNG metadata, leaving the canvas pixels unchanged."""
-    _check_export_revision(body.case_id, body.expected_revision)
+    description = body.described()
     from PIL import Image, PngImagePlugin
     try:
         png = _graph_png_bytes(body.image)
         metadata = PngImagePlugin.PngInfo()
-        if body.description is not None:
-            metadata.add_itxt("Description", body.description)
+        if description is not None:
+            metadata.add_itxt("Description", description)
         out = io.BytesIO()
         with Image.open(io.BytesIO(png)) as image:
             image.save(out, "PNG", pnginfo=metadata)
@@ -2036,10 +2052,10 @@ def export_graph_png(body: GraphPdfIn):
 @app.post("/api/export/graph.pdf")
 def export_graph_pdf(body: GraphPdfIn):
     """把前端高清图谱 PNG 包装为单页 PDF，并保存范围元数据。"""
-    _check_export_revision(body.case_id, body.expected_revision)
+    description = body.described()
     try:
         png = _graph_png_bytes(body.image)
-        pdf = _png_to_pdf_lossless(png, body.description)
+        pdf = _png_to_pdf_lossless(png, description)
     except Exception:
         raise HTTPException(400, "图像转换失败：请提供有效的 PNG 图像") from None
     fname = urllib.parse.quote("资金图谱.pdf")

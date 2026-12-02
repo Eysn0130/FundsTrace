@@ -569,6 +569,17 @@ function graphImageExportLines() {
   const temporal=window.FundsInvestigation?.description?.();if(temporal)lines.push(temporal);
   return lines;
 }
+/* Records behind the relations in the picture: the scope of an image export's
+ * undecided same-pair note. The picture draws no dot; the server writes the
+ * note for exactly these records into the PNG and PDF metadata. */
+function graphImageExportFlowIds() {
+  const ids=new Set();
+  for(const item of state.graph?.getEdges?.()||[]) {
+    const model=item.getModel(),data=model.data||model;
+    if(data.kind!=='source_ledger')for(const id of data.ids||[])ids.add(String(id));
+  }
+  return [...ids];
+}
 function newGraphView(labelMode) {
   const requested = labelMode || new URLSearchParams(window.location.search).get('label_mode');
   return { labelMode: ['auto', 'focus', 'all'].includes(requested) ? requested : 'auto',
@@ -1727,9 +1738,9 @@ function initGraph() {
     const source = ev.originalEvent || ev;
     if (source.button != null && source.button !== 0) return;
     if (MIRROR_DOT_SHAPES.includes(ev.target?.get?.('name'))) {
-      // The dot asks about the edge's undecided same-pair group (P0-3).
-      const model = ev.item.getModel();
-      requestMirrorJudgment('dot', model.data?.ids ?? model.ids ?? []);
+      // The dot asks about the undecided same-pair groups it was drawn for (P0-3).
+      const hits = state.graphView.mirrorDotEdges?.get(edgeKey(ev.item.getModel()));
+      requestMirrorJudgment('dot', hits);
       return;
     }
     c.focus?.({ preventScroll: true });
@@ -3120,7 +3131,7 @@ function renderGraph(rebinding = null) {
   const filtered = typeof FundsGraphPresentation !== 'undefined'
     ? FundsGraphPresentation.displayData(scoped, state.presentation) : scoped;
   const g = window.FundsInvestigation?.scopeGraph?.(filtered, projected) || filtered;
-  view.mirrorDotEdges = mirrorDotEdgeKeys(g.edges, full.mirror_pending);
+  view.mirrorDotEdges = mirrorDotEdgeHits(g.edges, full.mirror_pending);
   updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice));
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
     : (view.fullIndex || FundsGraphView.createIndex(g));
@@ -4816,44 +4827,53 @@ function revokeContext(context, token) {
  * adding rows (the trace review modal's 同笔 column already lists them) never
  * ask. State stays in memory per case, canvas and binding generation.
  */
-const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false };
+const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false, anchors: new Map() };
 
 /* Edges of this display that hold both rows of an undecided pair (counted
- * as recorded until judged). A window showing one side has no dot. */
-function mirrorDotEdgeKeys(edges, pending) {
-  const partners = new Map(), keys = new Set();
+ * as recorded until judged), each with the groups that put the dot there and
+ * a row of that pair on the edge. A window showing one side has no dot. */
+function mirrorDotEdgeHits(edges, pending) {
+  const partners = new Map(), hits = new Map();
   for (const group of pending || []) for (const pair of group?.facts?.pairs || []) {
     if (pair?.kept == null || pair?.folded == null) continue;
     const kept = String(pair.kept);
-    partners.set(kept, [...(partners.get(kept) || []), String(pair.folded)]);
+    partners.set(kept, [...(partners.get(kept) || []), { folded: String(pair.folded), group_key: group.group_key }]);
   }
-  if (!partners.size) return keys;
+  if (!partners.size) return hits;
   for (const edge of edges || []) {
     if (!edge || edge.kind === 'source_ledger') continue;
-    const ids = new Set((edge.ids || []).map(String));
-    for (const id of ids) {
-      if ((partners.get(id) || []).some(other => ids.has(other))) { keys.add(edgeKey(edge)); break; }
+    const ids = new Set((edge.ids || []).map(String)), found = new Map();
+    for (const id of ids) for (const partner of partners.get(id) || []) {
+      if (ids.has(partner.folded) && !found.has(partner.group_key)) found.set(partner.group_key, id);
     }
+    if (found.size) hits.set(edgeKey(edge), Array.from(found, ([group_key, anchor]) => ({ group_key, anchor })));
   }
-  return keys;
+  return hits;
 }
 
 function mirrorJudgmentBinding() {
   return `${state.caseId}:${state.canvasId || 0}:${state.canvasGeneration}`;
 }
 
-function requestMirrorJudgment(trigger, ids = null) {
-  // Only 流向追踪 and clicking an edge's dot ask, and only about the groups
-  // those records touch.
-  if (!['track', 'dot'].includes(trigger) || !ids) return;
+function requestMirrorJudgment(trigger, scope = null) {
+  // Only 流向追踪 (with the tracked record IDs) and clicking an edge's dot
+  // (with the hits that dot was drawn for) ask, and only about those groups.
+  if (!['track', 'dot'].includes(trigger) || !scope) return;
   const binding = mirrorJudgmentBinding();
   if (mirrorJudgment.binding !== binding) {
-    Object.assign(mirrorJudgment, { binding, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false });
+    Object.assign(mirrorJudgment, { binding, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false, anchors: new Map() });
   }
   const pending = state.lastGraph?.mirror_pending || [];
-  const scope = new Set(Array.from(ids, String));
+  // A dot opens each of its groups at that pair's row on the edge; another
+  // group that merely has a row on the same edge is not asked about.
+  const hits = trigger === 'dot' ? new Map(Array.from(scope, hit => [hit.group_key, String(hit.anchor)])) : null;
+  const ids = hits ? null : new Set(Array.from(scope, String));
   // Re-tracking a member brings its group back...
-  const touched = pending.filter(group => group.member_ids.some(id => scope.has(String(id))));
+  const touched = pending.filter(group => hits ? hits.has(group.group_key) : group.member_ids.some(id => ids.has(String(id))));
+  for (const group of touched) {
+    if (hits) mirrorJudgment.anchors.set(group.group_key, hits.get(group.group_key));
+    else mirrorJudgment.anchors.delete(group.group_key);
+  }
   // ...also out of the open modal's round, so closing it does not dismiss them.
   const again = new Set(touched.map(group => group.group_key));
   again.forEach(key => mirrorJudgment.dismissed.delete(key));
@@ -4886,7 +4906,7 @@ function pumpMirrorJudgment() {
     const key = mirrorJudgment.queue.shift();
     const group = pending.find(item => item.group_key === key);
     if (!group || mirrorJudgment.dismissed.has(key)) continue;
-    const anchor = group.facts?.pairs?.[0]?.kept || group.member_ids[0];
+    const anchor = mirrorJudgment.anchors.get(key) || group.facts?.pairs?.[0]?.kept || group.member_ids[0];
     mirrorJudgment.current = key;
     // Groups queued before this modal opened form its round; groups that
     // tracking inside the modal adds later stay queued.
@@ -7553,12 +7573,13 @@ function bindUI() {
       if (blob) downloadBlob(blob, `${snapshot.case_name || '资金图谱'}_图谱.html`);
       return;
     }
-    const description = graphImageExportLines().join('\n');
+    const description = graphImageExportLines().join('\n'), flowIds = graphImageExportFlowIds();
     const url = await exportHiResPng(format === 'pdf' ? 3 : 2, current);
     if (!assertGraph()) return;
     if (!url?.startsWith('data:image/png')) throw new Error('未获得图像数据，请重试');
     task.setPhase('generating');
-    const response = await fetch(`/api/export/graph.${format}`, { method: 'POST', ...jsonOpts({ image: url, description, case_id:context.caseId, expected_revision:state.lastGraph.analysis_revision }) });
+    const response = await fetch(`/api/export/graph.${format}`, { method: 'POST', ...jsonOpts({ image: url, description, case_id:context.caseId, canvas_id:context.canvasId || 0, flow_ids:flowIds,
+      expected_revision:state.lastGraph.analysis_revision }) });
     const blob = await exportResponse(response, current);
     if (!assertGraph()) return;
     if (blob) downloadBlob(blob, `${filename}.${format}`);
