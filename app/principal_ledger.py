@@ -119,8 +119,9 @@ def read(case_id, account, currency, start, end):
                                               if row["trade_time_utc"] is None})
     # A midnight the source wrote as a time of day keeps its exact place,
     # including before the interval; a date competes throughout its day.
-    read = len(rows)
+    fetched = len(rows)
     rows = [row for row in rows if row["trade_time"] is None or row["trade_time"] >= start or row["id"] in dated]
+    explicit_before_start = len(rows) != fetched
     for row in rows:
         row["day_only"] = row["id"] in dated
     reasons = []
@@ -131,7 +132,8 @@ def read(case_id, account, currency, start, end):
     outside = [(low, high) for day, low, high in (
         (start.date(), datetime.combine(start.date(), time.min), start),
         (end.date(), end, datetime.combine(end.date(), time.min) + timedelta(days=1))) if day in days]
-    if outside and (read != len(rows) or db.q_raw(f"""select 1 from flows f
+    # An explicit midnight left before the start is a timed entry of the start day only.
+    if outside and (explicit_before_start and start.date() in days or db.q_raw(f"""select 1 from flows f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
         where f.case_id=? and f.currency=? and f.trade_time_utc is null and (f.self_account=? or s.entity_id=?)
           and ({" or ".join("(f.trade_time>? and f.trade_time<?)" for _ in outside)}) limit 1""",

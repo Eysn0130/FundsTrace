@@ -144,6 +144,14 @@ BOUNDARY_DAYS = {
                             ("LATE-IN", "W", "B", "50.00", "50.00", "2026-01-02 12:00:00"),
                             ("LATE-OUT", "B", "Y", "50.00", "0.00", "2026-01-02")],
                            "2026-01-01T09:00:00", "2026-01-02T08:00:00", UNKNOWN),
+    # The explicit midnight before the start is exact and belongs to the start day; the end day's
+    # date-only debit is alone on its day. The target takes 100 of 150: at least 50 from the source.
+    "end_day_alone_after_explicit_midnight": ([("EARLY", "W", "B", "50.00", "50.00", "2026-01-01 00:00:00"),
+                                               ("SOURCE", "X", "B", "100.00", "150.00", "2026-01-01 09:05:00"),
+                                               ("TARGET", "B", "Z", "100.00", "50.00", "2026-01-01 09:15:00"),
+                                               ("LATE-OUT", "B", "Y", "50.00", "0.00", "2026-01-02")],
+                                              "2026-01-01T09:00:00", "2026-01-02T08:00:00",
+                                              ("ok", [], [("50.00", "100.00", "50.00")])),
     # No timed entry shares the date-only day: days alone order the entries.
     "start_day_alone": ([("SOURCE", "W", "B", "100.00", "100.00", "2026-01-01"),
                          ("TARGET", "B", "Z", "100.00", "0.00", "2026-01-02 09:15:00")],

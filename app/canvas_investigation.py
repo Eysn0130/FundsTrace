@@ -363,15 +363,21 @@ def paths(body):
     end_accounts = _resolve_account(body.end_account, metadata)
     # A path always stays within one currency, including explicitly unknown "".
     # Topology traverses aggregated directed relations; chronology traverses
-    # original canonical occurrences with strictly increasing local timestamps.
+    # original canonical occurrences, each proved later than the one before it
+    # on the transit account's ledger, as the whole-case analysis orders them.
+    chronological = body.mode == "chronological"
+    if chronological:
+        from . import analytics
+        analytics.ledger_clocks(body.case_id, selected)
+    unproved = set()
     grouped = defaultdict(list)
     for row in selected:
         grouped[(row["payer_account"], row["payee_account"], row["currency"])].append(row)
     adjacency = defaultdict(list)
     for (source, target, currency), values in sorted(grouped.items(), key=lambda item: (item[0][0], item[0][1], item[0][2] or "")):
-        if body.mode == "chronological":
+        if chronological:
             for row in values:
-                adjacency[source].append((target, currency, [row], row["trade_time"]))
+                adjacency[source].append((target, currency, [row], row))
         else:
             adjacency[source].append((target, currency, values, None))
     queue = deque((account, [account], [], None, None) for account in sorted(start_accounts))
@@ -379,18 +385,24 @@ def paths(body):
     if len(queue) > MAX_SEARCH_STATES:
         reason = "search_state_limit"
     while queue and reason is None:
-        account, visited, steps, currency, last_time = queue.popleft()
+        account, visited, steps, currency, previous = queue.popleft()
         if len(steps) >= body.max_hops:
             continue
-        for target, edge_currency, values, stamp in adjacency.get(account, []):
+        for target, edge_currency, values, entry in adjacency.get(account, []):
             examined += 1
             if examined > MAX_SEARCH_STEPS:
                 reason = "search_step_limit"
                 break
             if target in visited or (steps and currency != edge_currency):
                 continue
-            if body.mode == "chronological" and last_time is not None and ((stamp.tzinfo is None) != (last_time.tzinfo is None) or stamp <= last_time):
-                continue
+            if chronological and previous is not None:
+                # The credit into this account must be proved earlier than the debit
+                # out of it; an order the records leave open is not a strict step.
+                relation = analytics.time_relation(previous, entry, account)
+                if relation != -1:
+                    if relation is None:
+                        unproved.add((previous["id"], entry["id"]))
+                    continue
             next_steps = steps + [(account, target, edge_currency, values)]
             next_visited = visited + [target]
             if target in end_accounts:
@@ -403,7 +415,7 @@ def paths(body):
                 if len(queue) >= MAX_SEARCH_STATES:
                     reason = "search_state_limit"
                     break
-                queue.append((target, next_visited, next_steps, edge_currency, stamp))
+                queue.append((target, next_visited, next_steps, edge_currency, entry))
     original_ids = {flow_id for _, steps, _ in found for _, _, _, values in steps for row in values
                     for flow_id in [row["id"], *mirrors.get(row["id"], [])]}
     references = _provenance(body.case_id, original_ids)
@@ -426,9 +438,18 @@ def paths(body):
                                  # Folded observations keep their own clock: mixed bases give no range.
                                  for clocks in [_clock_summary(values, [by_id[flow_id] for row in values
                                                                         for flow_id in [row["id"], *mirrors.get(row["id"], [])]])]]})
+        if chronological:
+            # The pair of times each step was ordered by, and whose ledger wrote them.
+            result[-1]["hop_checks"] = [
+                {**check, "credit_id": str(check["credit_id"]), "debit_id": str(check["debit_id"]),
+                 "display_account": _display_account(check["account"], metadata)}
+                for check in analytics.hop_checks([values[0] for _, _, _, values in steps])]
         from . import principal_evidence
         result[-1]["principal"] = principal_evidence.path_result(
             body.case_id, body, result[-1], by_id, budget=principal_budget)
+    if chronological:
+        # Distinct credit-then-debit pairs left out only because the records do not settle their order.
+        summary["excluded_unproved_order_step_count"] = len(unproved)
     evidence_ids = {row["id"] for _, steps, _ in found for _, _, _, values in steps for row in values}
     return {"case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": body.scope,
             "start_accounts": sorted(start_accounts), "end_accounts": sorted(end_accounts),
@@ -443,5 +464,5 @@ def paths(body):
                        "max_canvas_flows": MAX_FLOWS},
             **_resolution_metadata(body.case_id),
             "semantics": "simple_directed_paths; same_currency; " +
-                         ("strictly_increasing_local_times; " if body.mode == "chronological" else "topological_only; ") +
+                         ("strictly_increasing_transit_ledger_times; " if chronological else "topological_only; ") +
                          "relationship_amounts_are_not_principal; separate_recorded_book_first_exit_attribution"}

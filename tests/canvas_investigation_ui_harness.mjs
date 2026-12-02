@@ -415,6 +415,32 @@ test('path step displays unresolved bounds instead of an observation sum', async
   assert.match(h.element('pathResults').innerHTML, /CNY 0\.00–200\.00（待核）/);
 });
 
+test('strict paths print each compared credit and debit time and count the steps whose order stays open', async () => {
+  const h = fixture(); await h.api.execute('findGraphPaths');
+  h.element('pathSource').value = 'A'; h.element('pathTarget').value = 'C'; h.element('pathMode').value = 'chronological';
+  const search = h.element('pathSearch').click(); await flush();
+  assert.equal(h.calls[0].body.mode, 'chronological');
+  const check = { account: 'B', display_account: 'SYN-B<卡>', credit_time: '2026-01-02', credit_time_precision: 'date',
+    credit_time_source: 'counterparty_ledger', debit_time: '2026-01-02 00:05:00', debit_time_precision: 'time',
+    debit_time_source: 'unattributed', order: 'credit_first' };
+  h.respond(0, { complete: true, summary: { excluded_unproved_order_step_count: 2 }, flows: [], paths: [{ accounts: ['A', 'B', 'C'], currency: 'CNY',
+    hop_checks: [check], steps: [{ source: 'A', target: 'B', amount: '0.01', flow_ids: [] }, { source: 'B', target: 'C', amount: '0.01', flow_ids: [] }] }] });
+  await search;
+  const html = h.element('pathResults').innerHTML;
+  assert.match(html, /每一跳按中转账户自身账簿的入账、出账时刻比较/);
+  assert.match(html, /SYN-B&lt;卡&gt;：入账 2026-01-02（仅日期）（时间取自对方账簿） → 出账 2026-01-02 00:05:00（时间所属账簿未标明）（先入后出）/);
+  assert.doesNotMatch(html, /<卡>/, 'account labels are escaped');
+  assert.match(h.element('investigationStatus').textContent, /另有 2 处相邻交易的先后未能确定/);
+  h.element('pathMode').value = 'topological';
+  const relation = h.element('pathSearch').click(); await flush();
+  assert.equal(h.calls[1].body.mode, 'topological');
+  h.respond(1, { complete: true, summary: {}, flows: [], paths: [{ accounts: ['A', 'B', 'C'], currency: 'CNY',
+    steps: [{ source: 'A', target: 'B', amount: '0.01', flow_ids: [] }, { source: 'B', target: 'C', amount: '0.01', flow_ids: [] }] }] });
+  await relation;
+  assert.doesNotMatch(h.element('pathResults').innerHTML, /入账 /, 'a relation path states no compared times');
+  assert.doesNotMatch(h.element('investigationStatus').textContent, /先后未能确定/);
+});
+
 test('ZIP path evidence distinguishes member line from archive record number', async () => {
   const h = fixture(); await h.api.execute('findGraphPaths');
   h.element('pathSource').value = 'A'; h.element('pathTarget').value = 'B';
