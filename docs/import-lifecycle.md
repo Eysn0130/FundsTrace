@@ -78,7 +78,7 @@ error／ready → 用原文件重新预览 → ready → 用户确认后再次�
 重启发现旧进程其余 parsing／importing → error(import_interrupted)
 ```
 
-流水、批次、主账号、来源关联与回执在同一数据事务提交，但该事务内会话仍为 importing；数据提交返回后，才在同一写锁下用一个小事务改为 done。DuckDB 对超过 `checkpoint_threshold` 的大事务在提交内做 checkpoint，完成前其它连接已可见，此时退出会整笔丢失；因此不在数据事务里报完成。done 之前进度与导入记录不返回回执。完成标记本身失败时会话保持 importing、回执保留（不改为失败），重启后补为 done。
+流水、批次、主账号、来源关联与回执在同一数据事务提交，但该事务内会话仍为 importing；数据提交返回后，才在同一写锁下用一个小事务改为 done。DuckDB 1.5.6 的合成复现中，WAL 将超过 `checkpoint_threshold` 时在提交内做 checkpoint；完成前其它连接可能已读到该事务，此时退出可能整笔丢失。因此不在数据事务里报完成。done 之前进度与导入记录不返回回执。完成标记本身失败时会话保持 importing、回执保留（不改为失败），重启后补为 done；重启前任务一直显示写入中，不能再次提交，撤回返回 409 `source_operation_changed`。
 
 提交保存本次模式、映射和主账号选项，`attempt` 加一。活动或已完成会话再提交返回 `started:false`，不覆盖冻结请求、不启动第二个任务。回执区分新增、重复、跳过与批次；进度 `done/total` 是处理量，不能当新增笔数。
 
