@@ -459,7 +459,9 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
         if field not in fields:
             fields.append(field)
     # Historical name-only evidence identifies a column only in one recorded
-    # header where its display label occurs exactly once.
+    # header where its display label occurs exactly once. Positional evidence
+    # wins whole: name-only entries (the feedback mapping fallback and its
+    # status column) are only read for receipts that record no positions.
     if named and not bindings and not by_position and len(headers) == 1:
         labels = table_import._columns(rows.get(headers[0], []), profile)
         counts = Counter(labels)

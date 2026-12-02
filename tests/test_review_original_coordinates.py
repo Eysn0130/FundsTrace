@@ -138,8 +138,9 @@ def test_workbook_auxiliary_review_does_not_inherit_another_sheets_mapping(clien
     item, = page['items']
     assert (item['source_row'], item['reason_code']) == (2, 'auxiliary_table')
     # The current reader also reports each cell's physical presence and header row.
-    assert {key: item['original'][14][key] for key in ('column', 'header', 'value', 'fields', 'kind')} == {
-        'column': 15, 'header': '备注', 'value': 'SYN-AUX-REMARK', 'fields': [], 'kind': 'text'}
+    assert item['original'][14] == {
+        'column': 15, 'header': '备注', 'value': 'SYN-AUX-REMARK', 'fields': [], 'kind': 'text',
+        'present': True, 'header_row': 1}
 
 
 def test_historical_feedback_mapping_belongs_to_the_transaction_member(client, make_case, legacy_feedback_reader):
