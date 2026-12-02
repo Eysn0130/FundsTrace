@@ -181,6 +181,34 @@ def test_restart_recovery_marks_old_owner_only_and_does_not_replay(database, mak
     assert database.q("select count(*) n from batches")[0]["n"] == 0
 
 
+def test_restart_completes_a_committed_receipt_and_progress_hides_it_until_done(database, make_case):
+    # The data and its receipt commit together before completion is reported;
+    # a restart in between finishes the report and never replays writes.
+    cid = make_case()
+    complete = upload(cid)
+    imports.commit(str(cid), complete["import_id"], body(complete))
+    finished = poll(cid, complete["import_id"])
+    assert finished["stage"] == "done" and finished["result"]["ok"] == 2
+    receipt = database.q_raw("select result_json from import_sessions where import_id=?", [complete["import_id"]])[0]["result_json"]
+    flows = database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"]
+    assert flows > 0
+    old = upload(cid)["import_id"]
+    current = upload(cid)["import_id"]
+    database.x("update import_sessions set stage='importing',owner_token='previous-process',result_json=? where import_id=?",
+               [receipt, old])
+    database.x("update import_sessions set stage='importing',owner_token=?,result_json=? where import_id=?",
+               [imports.OWNER_TOKEN, receipt, current])
+    for job in (imports.progress(str(cid), old), imports.progress(str(cid), current)):
+        assert job["stage"] == "importing" and job["result"] is None
+    assert all(item["result"] is None for item in imports.list_sessions(str(cid))["items"]
+               if item["import_id"] in (old, current))
+    assert imports.recover_interrupted() == {"recovered": 0}
+    job = imports.progress(str(cid), old)
+    assert job["stage"] == "done" and job["error_code"] is None and job["result"] == finished["result"]
+    assert imports.progress(str(cid), current)["stage"] == "importing"
+    assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == flows
+
+
 def expire(database, iid):
     database.x("update import_sessions set expires_at=? where import_id=?", [imports._now()-dt.timedelta(seconds=1), iid])
 
