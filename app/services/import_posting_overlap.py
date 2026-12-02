@@ -300,6 +300,9 @@ DISTINCT_REFERENCE = importer.DISTINCT_REFERENCE
 # A closed list of headings whose values an issuer assigns once per posting.
 _ISSUED_NUMBER = re.compile(r"(?:流水号|流水编号|凭证号|凭证编号|订单号|订单编号|交易单号|交易号|交易编号|指令号|指令编号"
                             r"|参考号|日志号|传票号|唯一编号|唯一标识|支付编号)$")
+# Per-row numbering of one table: it tells the rows of that table apart and
+# says nothing about a row of another table.
+_ROW_ORDINAL = frozenset(("序号", "行号", "顺序号", "笔号", "记录号", "流水序号"))
 _REMARK_HEADING = re.compile(r"备注|附言|说明|用途|摘要|留言|注释|remark|memo|note|comment", re.IGNORECASE)
 
 
@@ -324,12 +327,17 @@ def _unmapped_cells(original, mapped):
 
 
 def _issued_numbers(cells):
-    return {name: text for name, (_, text) in cells.items() if _ISSUED_NUMBER.search(name) and text}
+    return {name: text for name, (_, text) in cells.items()
+            if name not in _ROW_ORDINAL and _ISSUED_NUMBER.search(name) and text}
+
+
+def _row_ordinals(cells):
+    return {name: text for name, (_, text) in cells.items() if name in _ROW_ORDINAL and text}
 
 
 def _reference_token(numbers):
-    return hashlib.sha256(json.dumps(sorted(numbers.items()), ensure_ascii=False,
-                                              separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(json.dumps([sorted(part.items()) for part in numbers], ensure_ascii=False,
+                                     separators=(",", ":")).encode()).hexdigest()
 
 
 def _unmapped_relation(item, original, other, mapped, *, registered=False):
@@ -340,10 +348,13 @@ def _unmapped_relation(item, original, other, mapped, *, registered=False):
     movement, which a second posting would have changed. ``("distinct",
     numbers, columns)``: a number the issuer assigns per posting is present on
     both rows and differs, the rows carry no mapped transaction number, and
-    nothing else differs. ``("unknown", columns)``: any other difference,
-    whose role is not established; the row stays pending.
+    nothing else differs; within one table region a differing row ordinal
+    (序号, 行号 ...) counts the same way. ``numbers`` is ``(issued numbers,
+    row ordinals)`` of the first row. ``("unknown", columns)``: any other
+    difference, whose role is not established; the row stays pending.
     ``registered`` compares with a row of another registered table: only the
-    columns both tables name are read, since one export may simply carry more.
+    columns both tables name are read, since one export may simply carry
+    more, and its row ordinals are not read at all.
     """
     if item.get("balance") not in (None, "") and Decimal(item["amount"]):
         return None
@@ -351,18 +362,18 @@ def _unmapped_relation(item, original, other, mapped, *, registered=False):
     right = _unmapped_cells(other, frozenset() if registered else mapped)
     if left is None or right is None:
         return None
-    names = left.keys() & right.keys() if registered else left.keys() | right.keys()
+    names = left.keys() & right.keys() - _ROW_ORDINAL if registered else left.keys() | right.keys()
     differing = sorted(name for name in names
                        if left.get(name, (None, ""))[1] != right.get(name, (None, ""))[1]
                        and not _REMARK_HEADING.search(name))
     if not differing:
         return None
     cited = [(name, (left.get(name) or right[name])[0] + 1) for name in differing]
-    issued = [name for name in differing if _ISSUED_NUMBER.search(name)]
+    issued = [name for name in differing if name in _ROW_ORDINAL or _ISSUED_NUMBER.search(name)]
     if (len(issued) == len(differing) and not item.get("trade_no")
             and all(name in left and name in right and _usable_reference(left[name][1])
                     and _usable_reference(right[name][1]) for name in issued)):
-        return "distinct", _issued_numbers(left), cited
+        return "distinct", (_issued_numbers(left), _row_ordinals(left)), cited
     return "unknown", cited
 
 
@@ -944,6 +955,8 @@ def held_rows(case, plan, rows, session, snapshot):
                 continue
             own = (identity, item.get("self_account") or "", item.get("self_name") or "")
             if folding and original and pos not in separate and pos not in bound:
+                own_cells = _unmapped_cells(original, mapped)
+                own_numbers, numbered = _issued_numbers(own_cells) if own_cells is not None else {}, set()
                 # A registered table of other bytes may hold the same facts
                 # under another issued number: this row is not that posting.
                 for fid, prior, src, old_member, sha, old_number, _ in history.get(key, ()):
@@ -951,11 +964,24 @@ def held_rows(case, plan, rows, session, snapshot):
                         continue
                     if own != (importer._row_key(prior), prior.get("self_account") or "", prior.get("self_name") or ""):
                         continue
-                    relation = _unmapped_relation(item, original, old.get(src, {}).get((old_member, old_number)),
-                                                  mapped, registered=True)
+                    registered_row = old.get(src, {}).get((old_member, old_number))
+                    relation = _unmapped_relation(item, original, registered_row, mapped, registered=True)
                     if relation is not None and relation[0] == "distinct":
                         separated(pos, relation[1], relation[2], "本案已登记来源")
                         break
+                    registered_cells = _unmapped_cells(registered_row, frozenset())
+                    numbers = _issued_numbers(registered_cells) if registered_cells is not None else {}
+                    if numbers and _same_issued_numbers(own_numbers, numbers) is None:
+                        numbered.add(fid)
+                else:
+                    if len(numbered) > 1:
+                        # Several registered postings of these facts are told
+                        # apart by a number this row does not state.
+                        plan.setdefault("_card_conflict_notes", {})[pos] = (
+                            "本案已有多条规范字段相同、按各自编号分别登记的原行，本行未载明该编号，"
+                            f"无法核对属于哪一条，本行待核（{SOURCE_REFERENCE_POLICY}）。")
+                        held.add(pos)
+                        continue
             for fid, prior, src, old_member, sha, old_number, alternate in history.get(key, ()):
                 # Only exact already-linked physical positions can establish a
                 # prior flow for the proved pair. Compare all other competitors.
@@ -978,7 +1004,7 @@ def held_rows(case, plan, rows, session, snapshot):
                     # when its own original states the same issued number.
                     registered_cells = _unmapped_cells(other, frozenset())
                     same = _same_issued_numbers(
-                        separate[pos], _issued_numbers(registered_cells) if registered_cells is not None else {})
+                        separate[pos][0], _issued_numbers(registered_cells) if registered_cells is not None else {})
                     if same is not None:
                         # A flow folded before this rule may carry several
                         # issued numbers; it stays with the first of them.

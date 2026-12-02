@@ -179,7 +179,7 @@ BANK_HEAD = ["交易时间", "交易流水号", "付款方账号", "付款方户
 def test_equal_account_numbers_at_two_banks_stay_separate_endpoints(client, make_case):
     """Bank One's 001122 and Bank Two's 001122 are different books; the 7.00 row links them."""
     case_id = make_case()
-    one, two, third = "合成甲银行", "合成乙银行", "合成丙银行"
+    one, two, third = "中国工商银行", "建设银行城南支行", "合成丙银行"
     blob = _table([BANK_HEAD,
         ["2026-04-01 10:00:00", "SYN-B-1", "001122", "SYN-Alice", one, "SYN-THIRD", "SYN-Carol", third, "10.00", "CNY"],
         ["2026-04-01 11:00:00", "SYN-B-2", "001122", "SYN-Zed", two, "SYN-THIRD", "SYN-Carol", third, "90.00", "CNY"],
@@ -218,13 +218,13 @@ def test_a_row_stating_no_institution_stays_on_the_bare_number(client, make_case
     """Nothing attributes an unlabelled row to either of two conflicting books."""
     case_id = make_case()
     blob = _table([BANK_HEAD,
-        ["2026-04-03 10:00:00", "SYN-U-1", "005566", "SYN-Finn", "合成甲银行", "SYN-U-THIRD", "SYN-Gus", "", "1.00", "CNY"],
-        ["2026-04-03 11:00:00", "SYN-U-2", "005566", "SYN-Hale", "合成乙银行", "SYN-U-THIRD", "SYN-Gus", "", "2.00", "CNY"],
+        ["2026-04-03 10:00:00", "SYN-U-1", "005566", "SYN-Finn", "中国工商银行", "SYN-U-THIRD", "SYN-Gus", "", "1.00", "CNY"],
+        ["2026-04-03 11:00:00", "SYN-U-2", "005566", "SYN-Hale", "建设银行城南支行", "SYN-U-THIRD", "SYN-Gus", "", "2.00", "CNY"],
         ["2026-04-03 12:00:00", "SYN-U-3", "005566", "SYN-Finn", "", "SYN-U-THIRD", "SYN-Gus", "", "4.00", "CNY"]], "csv")
     _import(client, case_id, "unlabelled.csv", blob)
     graph = _graph(client, case_id, [item["id"] for item in _flows(client, case_id)])
     banks = sorted((node.get("display_account") or node["account"], node.get("bank") or "") for node in graph["nodes"])
-    assert banks == [("005566", ""), ("005566", "合成乙银行"), ("005566", "合成甲银行"), ("SYN-U-THIRD", "")]
+    assert banks == sorted([("005566", ""), ("005566", "建设银行城南支行"), ("005566", "中国工商银行"), ("SYN-U-THIRD", "")])
     assert sorted(edge["total"] for edge in graph["edges"]) == ["1.00", "2.00", "4.00"]
 
 
@@ -232,8 +232,8 @@ def test_withdrawing_one_bank_restores_the_single_endpoint(client, make_case):
     case_id = make_case()
     row = lambda number, name, bank, amount: _table([BANK_HEAD, [
         "2026-04-04 10:00:00", number, "007788", name, bank, "SYN-W-THIRD", "SYN-Ivy", "", amount, "CNY"]], "csv")
-    first = _import(client, case_id, "one.csv", row("SYN-W-1", "SYN-Jan", "合成甲银行", "5.00"))
-    second = _send(client, case_id, "two.csv", row("SYN-W-2", "SYN-Kit", "合成乙银行", "6.00"))
+    first = _import(client, case_id, "one.csv", row("SYN-W-1", "SYN-Jan", "中国工商银行", "5.00"))
+    second = _send(client, case_id, "two.csv", row("SYN-W-2", "SYN-Kit", "建设银行城南支行", "6.00"))
     receipt = _commit(client, case_id, second)
     assert {item["payer_account"] for item in _flows(client, case_id)} != {"007788"}
     withdrawn = client.delete(f"/api/v1/cases/{case_id}/sources/{second['import_id']}/operation",
@@ -247,17 +247,106 @@ def test_a_database_written_before_the_rule_is_separated_when_it_opens(client, m
     from app import evidence_resolution
     case_id = make_case()
     blob = _table([BANK_HEAD,
-        ["2026-04-05 10:00:00", "SYN-O-1", "009900", "SYN-Lux", "合成甲银行", "SYN-O-THIRD", "SYN-Moe", "", "3.00", "CNY"],
-        ["2026-04-05 11:00:00", "SYN-O-2", "009900", "SYN-Ned", "合成乙银行", "SYN-O-THIRD", "SYN-Moe", "", "4.00", "CNY"]], "csv")
+        ["2026-04-05 10:00:00", "SYN-O-1", "009900", "SYN-Lux", "中国工商银行", "SYN-O-THIRD", "SYN-Moe", "", "3.00", "CNY"],
+        ["2026-04-05 11:00:00", "SYN-O-2", "009900", "SYN-Ned", "建设银行城南支行", "SYN-O-THIRD", "SYN-Moe", "", "4.00", "CNY"]], "csv")
     _import(client, case_id, "older.csv", blob)
     database.x("delete from resolved_endpoints where case_id=?", [case_id])
     database.x("delete from resolution_entities where case_id=?", [case_id])
     assert {item["payer_account"] for item in _flows(client, case_id)} == {"009900"}
-    evidence_resolution.ensure_institution_projection()
+    database.x("delete from resolution_projection_versions where case_id=0")
+    assert evidence_resolution.ensure_institution_projection() is True
     assert len({item["payer_account"] for item in _flows(client, case_id)}) == 2
-    before = database.q("select count(*) n from resolved_endpoints where case_id=?", [case_id])[0]["n"]
-    evidence_resolution.ensure_institution_projection()
-    assert database.q("select count(*) n from resolved_endpoints where case_id=?", [case_id])[0]["n"] == before == 2
+    assert database.q("select count(*) n from resolved_endpoints where case_id=?", [case_id])[0]["n"] == 2
+
+
+def test_the_one_time_scan_is_skipped_once_its_mark_exists(client, make_case, database, monkeypatch):
+    from app import evidence_resolution
+    make_case()
+    assert database.q("select card_version from resolution_projection_versions where case_id=0") == [
+        {"card_version": evidence_resolution.INSTITUTION_SCAN}]
+    scans = []
+    monkeypatch.setattr(evidence_resolution, "_institution_conflicts", lambda rows: scans.append(1) or ({}, set()))
+    monkeypatch.setattr(evidence_resolution, "_STATED_INSTITUTIONS", "select error('the scan must not run') {scope}")
+    assert evidence_resolution.ensure_institution_projection() is False
+    assert scans == []
+
+
+@pytest.mark.parametrize("names", [
+    ("中国农业银行", "农业银行城南支行", "农行"),
+    ("中国工商银行股份有限公司", "工行合成路分理处"),
+    ("合成县农村信用合作联社", "合成农村商业银行股份有限公司", "合成农商行营业部"),
+    ("中国邮政储蓄银行", "邮储银行合成营业室"),
+])
+def test_spellings_of_one_institution_are_never_separated(client, make_case, names):
+    case_id = make_case()
+    blob = _table([BANK_HEAD, *(
+        [f"2026-04-06 1{index}:00:00", f"SYN-S-{index}", "002211", "SYN-Pat", name, "SYN-S-THIRD", "SYN-Quin", "", "5.00", "CNY"]
+        for index, name in enumerate(names))], "csv")
+    _import(client, case_id, "spellings.csv", blob)
+    graph = _graph(client, case_id, [item["id"] for item in _flows(client, case_id)])
+    assert sorted(node["account"] for node in graph["nodes"]) == ["002211", "SYN-S-THIRD"]
+    assert [node.get("status") for node in graph["nodes"] if node["account"] == "002211"] == [None]
+    assert [edge["cnt"] for edge in graph["edges"]] == [len(names)]
+
+
+def test_names_that_may_be_two_institutions_stay_together_marked_for_review(client, make_case):
+    """Neither name is a recognized bank and they share part of their wording: not certainly two."""
+    case_id = make_case()
+    blob = _table([BANK_HEAD,
+        ["2026-04-07 10:00:00", "SYN-M-1", "004455", "SYN-Rae", "合成甲银行", "SYN-M-THIRD", "SYN-Sol", "", "8.00", "CNY"],
+        ["2026-04-07 11:00:00", "SYN-M-2", "004455", "SYN-Rae", "合成乙银行", "SYN-M-THIRD", "SYN-Sol", "", "9.00", "CNY"]], "csv")
+    _import(client, case_id, "maybe.csv", blob)
+    graph = _graph(client, case_id, [item["id"] for item in _flows(client, case_id)])
+    nodes = {node["account"]: node for node in graph["nodes"]}
+    assert sorted(nodes) == ["004455", "SYN-M-THIRD"]
+    assert nodes["004455"]["status"] == "institution_pending"
+    assert nodes["004455"]["name"] == "SYN-Rae" and nodes["SYN-M-THIRD"].get("status") is None
+    [edge] = graph["edges"]
+    assert (edge["cnt"], edge["total"]) == (2, "17.00")
+    for path in (f"/api/v1/cases/{case_id}/resolution", f"/api/account-registry?case_id={case_id}&q=004455",
+                 f"/api/account-registry/profile?case_id={case_id}&account=004455",
+                 f"/api/accounts/004455/profile?case_id={case_id}", f"/api/main-accounts/candidates?case_id={case_id}"):
+        assert client.get(path).status_code == 200, path
+    registry = client.get(f"/api/account-registry?case_id={case_id}&q=004455").json()["items"]
+    assert [item["account"] for item in registry] == ["004455"]
+    suggested = client.get(f"/api/account-suggestions?case_id={case_id}&q=004455").json()["items"]
+    assert [item["account"] for item in suggested] == ["004455"]
+
+
+def test_two_unrelated_unrecognized_names_are_separated(client, make_case):
+    case_id = make_case()
+    blob = _table([BANK_HEAD,
+        ["2026-04-08 10:00:00", "SYN-X-1", "006677", "SYN-Tia", "虚构银行", "SYN-X-THIRD", "SYN-Uma", "", "8.00", "CNY"],
+        ["2026-04-08 11:00:00", "SYN-X-2", "006677", "SYN-Val", "合成甲银行", "SYN-X-THIRD", "SYN-Uma", "", "9.00", "CNY"]], "csv")
+    _import(client, case_id, "unrelated.csv", blob)
+    graph = _graph(client, case_id, [item["id"] for item in _flows(client, case_id)])
+    assert len(graph["nodes"]) == 3 and len(graph["edges"]) == 2
+
+
+@pytest.mark.parametrize("heading", ["序号", "行号", "顺序号", "笔号", "记录号", "流水序号"])
+def test_rows_numbered_apart_by_the_table_are_two_flows(client, make_case, heading):
+    case_id = make_case()
+    blob = _table([[heading, *PAYMENT_HEAD], ["1", *PAYMENT_ROW], ["2", *PAYMENT_ROW]], "csv")
+    result = _import(client, case_id, "numbered.csv", blob)
+    assert (result["ok"], result["rows_dup"]) == (2, 0)
+    assert [item["amount"] for item in _flows(client, case_id)] == ["100.00", "100.00"]
+    again = _import(client, case_id, "numbered.csv", blob)
+    assert (again["ok"], again["rows_dup"]) == (0, 2)
+
+
+def test_a_row_without_the_number_meets_two_numbered_flows_as_pending(client, make_case):
+    """Two instructions are registered apart; a later table without the number cannot say which it repeats."""
+    case_id = make_case()
+    head = [*PAYMENT_HEAD, "本笔支付唯一编号"]
+    _import(client, case_id, "instructions.csv", _table([head, [*PAYMENT_ROW, "PAY0001"], [*PAYMENT_ROW, "PAY0002"]], "csv"))
+    view = _send(client, case_id, "plain.csv", _table([PAYMENT_HEAD, PAYMENT_ROW], "csv"))
+    later = _commit(client, case_id, view)
+    assert (later["ok"], later["rows_dup"]) == (0, 0)
+    items = _flows(client, case_id)
+    assert [item["amount"] for item in items] == ["100.00", "100.00"]
+    assert sorted(len(_sources(client, case_id, item["id"])) for item in items) == [1, 1]
+    records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
+    assert [record["disposition"] for record in records] == ["unresolved"]
 
 
 def _shared_flow(client, case_id, monkeypatch):

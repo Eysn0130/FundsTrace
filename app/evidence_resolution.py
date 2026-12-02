@@ -868,67 +868,122 @@ def rebuild(case_id):
     return summary
 
 
-# conflicting-institution-endpoints-v1: the entity status and the endpoint
+# conflicting-institution-endpoints-v2: the entity statuses and the endpoint
 # state/reason below mark every row this rule writes, and nothing else uses them.
 INSTITUTION_REASON = "conflicting_stated_institution"
 INSTITUTION_STATE = "institution_separated"
+# One number under names that may or may not be one institution: kept on one
+# endpoint and marked for review ("同号不同机构，待核").
+INSTITUTION_PENDING = "institution_pending"
+# The database-level mark of the one-time scan, kept as case 0 of the existing
+# projection-version table (no case has that id).
+INSTITUTION_SCAN = "institution-endpoints-scan-v2"
 _COMPANY_FORMS = ("股份有限公司", "有限责任公司", "有限公司")
-# A closed list of everyday short names; nothing else is expanded.
-_INSTITUTION_SHORT = {"工行": "工商银行", "农行": "农业银行", "中行": "中国银行", "建行": "建设银行", "交行": "交通银行",
-                      "招行": "招商银行", "邮储": "邮政储蓄银行", "邮储银行": "邮政储蓄银行", "邮政储蓄": "邮政储蓄银行"}
+_BRANCH_FORMS = ("分行", "支行", "营业部", "分理处", "储蓄所", "营业室")
+# Before and after restructuring these are one family of rural institutions.
+_RURAL_FAMILY = ("农村信用", "信用社", "信用联社", "农信", "农村商业银行", "农商银行", "农商行", "农村合作银行", "农合行")
+# Brand: (names found anywhere in the text, short names found at its start).
+_BRANDS = (
+    ("工商银行", ("工商银行",), ("工行",)), ("农业银行", ("农业银行",), ("农行",)),
+    ("建设银行", ("建设银行",), ("建行",)), ("交通银行", ("交通银行",), ("交行",)),
+    ("招商银行", ("招商银行",), ("招行",)), ("邮政储蓄银行", ("邮政储蓄", "邮储"), ()),
+    ("浦发银行", ("浦东发展银行", "浦发银行"), ("浦发",)), ("民生银行", ("民生银行",), ("民生",)),
+    ("兴业银行", ("兴业银行",), ("兴业",)), ("中信银行", ("中信银行",), ("中信",)),
+    ("光大银行", ("光大银行",), ("光大",)), ("华夏银行", ("华夏银行",), ("华夏",)),
+    ("平安银行", ("平安银行",), ("平安",)), ("广发银行", ("广发银行", "广东发展银行"), ("广发",)),
+    ("中国银行", ("中国银行",), ("中行",)),
+    ("浙商银行", ("浙商银行",), ("浙商",)), ("渤海银行", ("渤海银行",), ("渤海",)),
+    ("恒丰银行", ("恒丰银行",), ("恒丰",)), ("徽商银行", ("徽商银行",), ("徽商",)),
+    *((name, (name,), ()) for name in ("北京银行", "上海银行", "江苏银行", "南京银行", "宁波银行", "杭州银行", "天津银行",
+                                      "重庆银行", "成都银行", "长沙银行", "广州银行", "盛京银行")),
+)
 
 
 def _institution(value):
-    """A stated institution name in comparable form, or "" when it names none.
+    """``(brand, core)`` of a stated institution name, or ``None`` when it names none.
 
     A blank cell or a bare code (digits, a routing number) states no name that
-    can contradict another; only spelling forms are removed.
+    can contradict another. ``brand`` is a recognized head office or the rural
+    family, else ``""``; ``core`` is the name without "中国", company forms
+    and the branch part.
     """
     text = "".join(unicodedata.normalize("NFKC", _text(value)).split()).lower()
+    if not any("\u3400" <= ch <= "\u9fff" or ch.isalpha() for ch in text):
+        return None
     for form in _COMPANY_FORMS:
         text = text.replace(form, "")
-    if not any("\u3400" <= ch <= "\u9fff" or ch.isalpha() for ch in text):
-        return ""
-    for short, full in sorted(_INSTITUTION_SHORT.items(), key=lambda item: -len(item[0])):
-        if text == short or text.startswith(short) and not text.startswith(full):
-            text = full + text[len(short):]
+    brand = "农村金融机构" if any(name in text for name in _RURAL_FAMILY) else ""
+    bare = text[2:] if text.startswith("中国") else text
+    for name, anywhere, leading in () if brand else _BRANDS:
+        if any(alias in text for alias in anywhere) or any(bare.startswith(alias) for alias in leading):
+            brand = name
             break
-    return text
+    head = bare.find("银行")
+    if head >= 0:
+        core = bare[:head + 2]
+    else:
+        cut = min((bare.find(form) for form in _BRANCH_FORMS if form in bare), default=len(bare))
+        core = bare[:cut] or bare
+    return brand, core
+
+
+def _institution_relation(left, right):
+    """``same``, ``conflict`` or ``uncertain`` for two comparable names.
+
+    Only certainty separates: two different recognized brands, or names that
+    share no character beyond "银行". One brand, equal cores or one core
+    inside the other are one institution. Anything else is not known.
+    """
+    if left[0] and right[0]:
+        return "same" if left[0] == right[0] else "conflict"
+    if left[1] in right[1] or right[1] in left[1]:
+        return "same"
+    if not (set(left[1]) - set("银行")) & (set(right[1]) - set("银行")):
+        return "conflict"
+    return "uncertain"
 
 
 def _institution_groups(banks):
-    """Group stated names that can be one institution; ``{raw: label}``.
+    """``({raw: label}, pending)`` for the names stated for one number.
 
-    Two names agree when one comparable form contains the other (a branch of
-    its bank). Names that do not are conflicting statements and cannot be
-    reliably made one: each group stays its own endpoint. Returns ``{}``
-    unless at least two groups remain.
+    Names that are, or may be, one institution stay together. The mapping is
+    empty unless at least two groups are certainly different institutions.
+    ``pending`` tells that some pair kept together is not known to be one.
     """
-    forms = {raw: _institution(raw) for raw in banks}
-    named = sorted((raw for raw, form in forms.items() if form), key=lambda raw: (len(forms[raw]), forms[raw], raw))
-    groups = []
-    for raw in named:
-        for group in groups:
-            if all(forms[other] in forms[raw] or forms[raw] in forms[other] for other in group):
-                group.append(raw)
-                break
-        else:
-            groups.append([raw])
-    if len(groups) < 2:
-        return {}
-    return {raw: group[0] for group in groups for raw in group}
+    forms = {raw: form for raw in banks if (form := _institution(raw))}
+    named = sorted(forms, key=lambda raw: (len(forms[raw][1]), forms[raw][1], raw))
+    group_of = {raw: raw for raw in named}
+
+    def find(raw):
+        while group_of[raw] != raw:
+            raw = group_of[raw]
+        return raw
+
+    pending = False
+    for index, raw in enumerate(named):
+        for other in named[:index]:
+            relation = _institution_relation(forms[raw], forms[other])
+            pending = pending or relation == "uncertain"
+            if relation != "conflict" and find(raw) != find(other):
+                group_of[find(raw)] = find(other)
+    labels = {raw: find(raw) for raw in named}
+    return (labels if len(set(labels.values())) > 1 else {}), pending
 
 
 def _institution_conflicts(rows):
-    """``{account: {raw bank: label}}`` from (account, bank) statements."""
+    """``({account: {raw bank: label}}, pending accounts)`` from (account, bank) statements."""
     stated = defaultdict(set)
     for account, bank in rows:
         stated[account].add(bank)
-    conflicts = {}
+    conflicts, pending = {}, set()
     for account, banks in stated.items():
-        if len(banks) > 1 and (groups := _institution_groups(banks)):
-            conflicts[account] = groups
-    return conflicts
+        if len(banks) > 1:
+            groups, uncertain = _institution_groups(banks)
+            if groups:
+                conflicts[account] = groups
+            elif uncertain:
+                pending.add(account)
+    return conflicts, pending
 
 
 _STATED_INSTITUTIONS = """with stated as (
@@ -944,22 +999,34 @@ def separate_institutions(case_id):
 
     Without a typed entity, an endpoint was the bare account number: the same
     number at two banks became one node and a transfer between them a loop.
-    When the rows of a case state institutions for one number that cannot be
-    one institution, each stated (institution, number) is its own account
+    When the rows of a case state institutions for one number that are
+    certainly different, each stated (institution, number) is its own account
     entity under the typed identity scheme, so a later typed declaration of
     the same pair meets it. Rows stating no institution for that number stay
-    on the bare number: nothing attributes them to either book. The state is
+    on the bare number: nothing attributes them to either book. Names that
+    are only possibly different keep one endpoint, which carries the status
+    ``institution_pending`` as an entity record of the bare number. The state is
     not ``resolved``; it never serves as typed identity for event or principal
     conclusions. Original flows are unchanged, and the projection is rebuilt
     with every import, withdrawal and package restore.
     """
     db.x("delete from resolved_endpoints where case_id=? and reason=?", [case_id, INSTITUTION_REASON])
-    db.x("delete from resolution_entities where case_id=? and json_extract_string(details_json,'$.status')=?",
-         [case_id, INSTITUTION_STATE])
-    conflicts = _institution_conflicts(
+    db.x("delete from resolution_entities where case_id=? and json_extract_string(details_json,'$.status') in (?,?)",
+         [case_id, INSTITUTION_STATE, INSTITUTION_PENDING])
+    conflicts, pending = _institution_conflicts(
         (row["account"], row["bank"]) for row in db.q_raw(_STATED_INSTITUTIONS.format(scope="case_id=? and"), [case_id]))
+    if pending:
+        taken = {row["entity_id"] for row in db.q_raw(
+            "select entity_id from resolution_entities where case_id=? and entity_id in (select unnest(?::varchar[]))",
+            [case_id, sorted(pending)])}
+        _insert_projection("resolution_entities", ["case_id", "entity_id", "kind", "account_number", "display_account", "bank", "details_json"],
+                           ([case_id, account, "account", account, account, "", _json({
+                               "entity_id": account, "kind": "account", "account_number": account, "display_account": account,
+                               "bank": "", "cards": [], "reliable_cards": [], "parent_entity_id": None, "names": [],
+                               "status": INSTITUTION_PENDING, "name_conflict": False})]
+                            for account in sorted(pending - taken)))
     if not conflicts:
-        return 0
+        return len(pending)
     accounts = sorted(conflicts)
     typed = {(row["flow_id"], row["role"]) for row in db.q_raw(
         """select e.flow_id,e.role from resolved_endpoints e join flows f on f.case_id=e.case_id and f.id=e.flow_id
@@ -1010,7 +1077,7 @@ def separate_institutions(case_id):
     if endpoints:
         _insert_projection("resolved_endpoints", ["case_id", "flow_id", "role", "entity_id", "state", "reason",
                                                   "endpoint_account", "endpoint_card", "card_state"], endpoints)
-    return len(endpoints)
+    return len(endpoints) + len(pending)
 
 
 def _rebuild(case_id, evidence, staging):
@@ -1173,33 +1240,31 @@ def ensure_card_projection():
 
 
 def ensure_institution_projection():
-    """Separate conflicting institutions once in a database written before the rule.
+    """Apply the institution rule once to a database written before it.
 
-    One scan of the stated (account, institution) pairs decides which cases
-    lack the projection they should have; a case without such a conflict is
-    not written. The check holds no version mark, so it also repairs a case
-    restored by a path that did not rebuild.
+    The scan reads every stated (account, institution) pair, so it runs once:
+    its mark is case 0 of ``resolution_projection_versions``. Later openings
+    skip it; imports, withdrawals and package restores rebuild their own case.
     """
-    expected = defaultdict(set)
+    if db.q_raw("select 1 from resolution_projection_versions where case_id=0 and card_version=?", [INSTITUTION_SCAN]):
+        return False
     by_case = defaultdict(list)
     for row in db.q_raw(_STATED_INSTITUTIONS.format(scope="")):
         by_case[row["case_id"]].append((row["account"], row["bank"]))
-    for case_id, rows in by_case.items():
-        for account, groups in _institution_conflicts(rows).items():
-            expected[case_id].update(_entity_id(label, "account", account) for label in groups.values())
-    current = defaultdict(set)
-    for row in db.q_raw("select distinct case_id,entity_id from resolved_endpoints where reason=?", [INSTITUTION_REASON]):
-        current[row["case_id"]].add(row["entity_id"])
-    stale = sorted(case_id for case_id in expected.keys() | current.keys() if expected[case_id] != current[case_id])
-    if stale:
-        from . import analysis_snapshot, mirror_pairs
-        for case_id in stale:
-            with db.transaction():
-                separate_institutions(case_id)
-                # Two-ledger folds read the projected endpoints.
-                mirror_pairs.rebuild(case_id)
-                analysis_snapshot.invalidate(case_id, refresh_source_index=False)
-        db.con().execute("checkpoint")
+    from . import analysis_snapshot, mirror_pairs
+    for case_id, rows in sorted(by_case.items()):
+        if not any(_institution_conflicts(rows)):
+            continue
+        with db.transaction():
+            separate_institutions(case_id)
+            # Two-ledger folds read the projected endpoints.
+            mirror_pairs.rebuild(case_id)
+            analysis_snapshot.invalidate(case_id, refresh_source_index=False)
+    with db.transaction():
+        db.x("insert into resolution_projection_versions values (0,?) on conflict(case_id) do update set card_version=excluded.card_version",
+             [INSTITUTION_SCAN])
+    db.con().execute("checkpoint")
+    return True
 
 
 def summary(case_id):
@@ -1304,6 +1369,10 @@ def decorate_accounts(case_id, rows, *, key="account", source_sql=None, params=N
         account = row.get(key) or ""
         item = details.get(account)
         if item is None:
+            continue
+        if item.get("status") == INSTITUTION_PENDING:
+            # The bare number stays the endpoint; only the review mark is added.
+            row["status"] = INSTITUTION_PENDING
             continue
         row.update({field: item[field] if item else (account if field in {"display_account", "account_number"} else "" if field in {"bank", "kind", "status"} else [])
                     for field in ("display_account", "account_number", "bank", "kind", "cards", "names", "status")})
