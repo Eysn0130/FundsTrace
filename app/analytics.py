@@ -83,16 +83,26 @@ def _load_posting_orders(case_id, flows):
                                   if len(entries) == 1}
 
 
-def ledger_clocks(case_id, flows):
-    """Prepare a selection's facts for time_relation and hop_checks.
+def ledger_clocks(case_id, flows, *, orders=True):
+    """Prepare a selection's facts for time_relation, hop_checks and display_record.
 
     The selection may hold only some records of a fact, as a canvas or a time
     window can. A confirmed event or a two-ledger pair still reads every record
     the case joins into it, so the transit account's own entry is compared
-    wherever it falls. The rows keep their own displayed time.
+    wherever it falls. The rows keep their own time; ``orders`` also reads the
+    posting orders that equal or date-only times need.
     """
     _load_ledger_clocks(case_id, flows, _fact_members(case_id, flows, partial=True), show_payer_time=False)
-    _load_posting_orders(case_id, flows)
+    if orders:
+        _load_posting_orders(case_id, flows)
+
+
+def display_record(row):
+    """The record a fact's time is displayed from: its payer's own record when it has one.
+
+    load_flows already shows it on the row. Either carries ``_day_only``.
+    """
+    return row.get("_display_entry") or row
 
 
 def _fact_members(case_id, flows, *, partial=False):
@@ -154,6 +164,7 @@ def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
         shown = row["_ledger_entries"].get(row["payer_account"]) or min(
             recorded, key=lambda entry: (transaction_time.basis(entry), transaction_time.clock(entry) is None,
                                         transaction_time.clock(entry) or _dt.min, int(entry["id"])))
+        row["_display_entry"] = shown
         if show_payer_time:
             row.update({field: shown[field] for field in ("trade_time", *transaction_time.FIELDS)})
             row["_shown_entry"] = shown
