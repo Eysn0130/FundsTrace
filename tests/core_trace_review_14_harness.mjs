@@ -62,9 +62,17 @@ test('mixed clocks: the listing order is the Excel order and ignores display tex
     zoned(3, '2026-01-02T11:00:00.000001+08:00', '2026-01-02T03:00:00.000001Z', '+08:00', '2026-01-02 11:00:00.000001', '1.00'),
     wall(4, '2026-01-02 01:30:00', '6.00')];
   assert.deepEqual([...order(rows)], ['1.00', '2.00', '6.00', '5.00']);
-  // A whole second sorts before its fractions; undated rows come last; equal clocks keep the existing string-ID order.
+  // A whole second sorts before its fractions; undated rows come last; equal clocks follow the ID as the workbook orders it (shorter first, then by text; never Number).
   assert.deepEqual([...order([
     { id: '10', trade_time: null, amount: 'undated' },
     zoned('9', 'x', '2026-01-02T03:00:00.5Z', '+00:00', 'x', 'half'), zoned('8', 'x', '2026-01-02T03:00:00Z', '+00:00', 'x', 'whole'),
-    zoned('10', 'x', '2026-01-02T03:00:00Z', '+00:00', 'x', 'whole-later-id')])], ['whole-later-id', 'whole', 'half', 'undated']);
+    zoned('10', 'x', '2026-01-02T03:00:00Z', '+00:00', 'x', 'whole-later-id')])], ['whole', 'whole-later-id', 'half', 'undated']);
+});
+
+test('mixed clocks: IDs beyond 2**53 at one instant keep their numeric order', () => {
+  const h = harness('app.js');
+  const at = id => zoned(id, 'x', '2026-01-02T03:00:00Z', '+00:00', 'x', id);
+  const ids = ['9007199254740993', '9007199254740992', '10', '9', '9007199254740994'];
+  assert.deepEqual([...h.run(`(${JSON.stringify(ids.map(at))}).sort(flowTimeOrder).map(row => row.amount)`)],
+    ['9', '10', '9007199254740992', '9007199254740993', '9007199254740994']);
 });

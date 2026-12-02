@@ -1561,6 +1561,7 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 .edge-time time span { display: block; margin-top: 2px; }
 #edgeTable .amt { color: var(--text-primary); min-width: 158px; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
 #edgeTable .edge-summary { min-width: 120px; max-width: 220px; overflow-wrap: anywhere; }
+#edgeTable .edge-row-names { display: block; color: var(--muted); font-size: 12px; }
 #edgeTable .edge-row-actions { position: sticky; right: 0; z-index: 1; min-width: 172px; width: 172px; white-space: nowrap; background: var(--surface-raised); border-left: 1px solid var(--border); }
 #edgeTable th:last-child { position: sticky; right: 0; z-index: 2; }
 .edge-row-actions .btn { min-height: 36px; padding: 6px 12px; border-radius: var(--control-radius); font-size: 13px; }

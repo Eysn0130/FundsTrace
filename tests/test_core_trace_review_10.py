@@ -114,3 +114,16 @@ def test_graph_file_exports_check_the_same_displayed_membership(client, make_cas
     assert "membership_digest" not in client.post("/api/export/graph.html", json={
         "case_name": "Synthetic", "case_id": cid, "canvas_id": 0, "membership_digest": shown(client, cid)[1],
         "nodes": [], "edges": []}).text
+
+
+def test_the_export_function_called_in_process_needs_no_digest(client, make_case):
+    """Benchmarks call the route function directly; an omitted digest must be None, not a parameter object."""
+    from app import main
+    cid, ids = seeded(client, make_case)
+    track(client, cid, [ids["SYN-R10-1"]])
+    response = main.export_tracked(case_id=cid, canvas_id=0)
+    assert response.status_code == 200 and exported_amounts(type("R", (), {"content": response.body})) == ["10.00"]
+    revision, digest = shown(client, cid)
+    assert export(client, cid, revision, "not-a-digest").status_code == 422
+    assert export(client, cid, revision, "0" * 64).status_code == 409
+    assert export(client, cid, revision, digest).status_code == 200

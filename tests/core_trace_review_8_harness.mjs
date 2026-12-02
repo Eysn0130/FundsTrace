@@ -157,8 +157,9 @@ test('an old canvas restores styles only for keys that name one endpoint pair', 
     { edgeStyles: { [shared]: style('#ff0000'), 'SYN-X=>SYN-Y': style('#00ff00'), 'SYN-P=>SYN-Q=>SYN-R': style('#0000ff'), '50%=>SYN-Y': style('#123456') },
       edgeLabels: { [shared]: { underline: true } } }));
   // The shared key cannot say which relation was styled: neither gets it.
-  assert.deepEqual(Object.keys(own(state.presentation.edgeStyles)), ['SYN-X=>SYN-Y'],
-    'an absent ordinary relation keeps its style; ambiguous or unreadable keys are dropped');
+  // An absent relation whose old key reads one way moves to its new key ('%' is escaped there);
+  // the key two relations shared and the key with two separators are dropped.
+  assert.deepEqual(Object.keys(own(state.presentation.edgeStyles)).sort(), ['50%25=>SYN-Y', 'SYN-X=>SYN-Y']);
   assert.deepEqual(own(state.presentation.edgeLabels), {});
   // Bend points and line types were saved with explicit endpoints: each relation keeps its own.
   assert.deepEqual(own(state.edgeBendPos), { 'SYN-A=%3ESYN-B=>SYN-C': [{ x: 10, y: 20 }] });

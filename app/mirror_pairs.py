@@ -34,7 +34,7 @@ import json
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v4"
+POLICY = "ledger-mirror-pairs-v5"
 TOLERANCE = timedelta(seconds=120)
 PENDING_WINDOW = timedelta(hours=24)
 GROUP_LIMIT = 64
@@ -127,6 +127,12 @@ def _coverage(case_id, accounts):
           and trade_time is not null group by self_account""", [case_id, sorted(accounts)])}
 
 
+def _references_contradict(references, left, right):
+    """Both records declare a reference in one scope, and no number is shared."""
+    ours, theirs = references.get(left), references.get(right)
+    return bool(ours and theirs) and any(scope in theirs and not numbers & theirs[scope] for scope, numbers in ours.items())
+
+
 def pairs(case_id, held=frozenset(), apart=frozenset()):
     """Return [(kept_id, folded_id, rule)] for the current effective case.
 
@@ -140,10 +146,7 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
     from . import event_resolution
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
 
-    def contradict(left, right):
-        """Both declare a reference in one scope, and no number is shared."""
-        ours, theirs = references.get(left), references.get(right)
-        return bool(ours and theirs) and any(scope in theirs and not numbers & theirs[scope] for scope, numbers in ours.items())
+    contradict = lambda left, right: _references_contradict(references, left, right)
 
     result, used = [], set()
     queues = defaultdict(deque)
@@ -209,8 +212,11 @@ def _pending_candidates(case_id, used):
               and f.payer_account<>f.payee_account
               and f.self_account in (f.payer_account,f.payee_account)
               and f.trade_time is not null
+              -- Two records sharing one scoped reference whose stated facts
+              -- differ (a second apart, say) are no confirmed event and no
+              -- rule pair, but the user may still judge them.
               and not exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
-                              and m.status in ('confirmed','conflict'))
+                              and (m.status='confirmed' or m.status='conflict' and m.reason<>'conflicting_event_facts'))
         ), keys as (
             select payer_account,payee_account,amount,currency from base
             group by all having count(distinct self_account)>1
@@ -554,6 +560,8 @@ def _pending(case_id, used, dated_hint, apart=frozenset()):
     if not rows:
         return [], []
     dated = dated_hint | _precision(case_id, rows)
+    from . import event_resolution
+    references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
     judged = {flow_id for pair in apart for flow_id in pair}
     by_key = defaultdict(lambda: ([], []))
     for row in rows:
@@ -571,6 +579,10 @@ def _pending(case_id, used, dated_hint, apart=frozenset()):
             # change of mind about these very pairs. In any other group the
             # matching skips the pairs already told apart.
             group = _group(left_rows, right_rows, dated, frozenset() if answered or not judged else apart)
+            if any(_references_contradict(references, kept, folded) for kept, folded in group["pairs"]):
+                # Two numbers of one numbering scope: unlikely one transfer.
+                group["score"] = min(group["score"], 15)
+                group["facts"]["reference_conflict"] = True
             group["verdict"] = "separate" if answered else None
             groups.append(group)
     return [], groups

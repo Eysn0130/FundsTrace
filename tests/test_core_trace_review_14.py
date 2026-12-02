@@ -88,6 +88,8 @@ def test_microseconds_decide_and_unqualified_rows_are_not_interleaved(client, ma
     listed = records(book["追踪流水"])
     assert [row["交易金额"] for row in listed] == ["1.00", "2.00", "6.00", "5.00"]
     assert listed[0]["来源时间原文"] == "2026-01-02T11:00:00.000001+08:00"  # the reported text is kept
+    # The observation sheet of the same workbook lists the same rows in the same order.
+    assert [row["观察金额"] for row in records(book["原始账簿观察"])] == ["1.00", "2.00", "6.00", "5.00"]
     rows = client.get("/api/flows", params={"case_id": cid, "ids": ",".join(map(str, edge["ids"])),
                                             "size": 500, "granularity": "events"}).json()["rows"]
     result = subprocess.run(

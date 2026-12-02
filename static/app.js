@@ -2611,8 +2611,9 @@ function legacyEdgeStyleKeys(presentation, edges) {
     for (const [key, value] of Object.entries(styles)) {
       const pairs = named.get(key);
       if (pairs?.size === 1) entries.push([[...pairs][0], value]);
-      // A relation not on the canvas now: keep a key with a single reading.
-      else if (!pairs && key.split('=>').length === 2 && !key.includes('%')) entries.push([key, value]);
+      // A relation not on the canvas now: an old key with a single reading
+      // (one separator) names its endpoints and moves to their new key.
+      else if (!pairs && key.split('=>').length === 2) entries.push([edgeKey({ source: key.split('=>')[0], target: key.split('=>')[1] }), value]);
     }
     return Object.fromEntries(entries);
   };
@@ -4684,7 +4685,9 @@ function flowTimeOrder(a, b) {
   const [domainA, clockA] = key(a), [domainB, clockB] = key(b);
   if (domainA !== domainB) return domainA - domainB;
   if (clockA !== clockB) return clockA < clockB ? -1 : 1;
-  return String(a.id).localeCompare(String(b.id));
+  // Equal clocks: by ID as the workbook orders them, without Number (IDs exceed 2**53).
+  const idA = String(a.id), idB = String(b.id);
+  return idA.length - idB.length || (idA < idB ? -1 : idA > idB ? 1 : 0);
 }
 
 function renderEdgeRows(workspace) {
@@ -4697,8 +4700,11 @@ function renderEdgeRows(workspace) {
   $('#edgeTbody').innerHTML = workspace.rows.length ? workspace.rows.map(flow => {
     const time = fmtTime(flow.trade_time).replace('T', ' ').split(' ');
     const note = mirrorRowNote(flow);
+    // When the relation's rows report different names, each row states its own.
+    const names = [workspace.data.source_names?.length > 1 && `付款户名 ${flow.payer_name || '未提供'}`,
+      workspace.data.target_names?.length > 1 && `收款户名 ${flow.payee_name || '未提供'}`].filter(Boolean).join(' · ');
     return `<tr data-flow-id="${esc(flow.id)}"${flow.mirror_role === 'folded' ? ' class="mirror-folded"' : ''}><td class="edge-time"><time>${esc(time[0] || '—')}<span>${esc(time[1] || '')}</span></time>${note ? `<span class="sr-only">${esc(note.slice(1))}</span>` : ''}</td>
-      <td class="amt">${moneyHtml(flow.amount, flow.currency)}</td><td class="edge-summary">${esc(flow.summary || '—')}</td>
+      <td class="amt">${moneyHtml(flow.amount, flow.currency)}</td><td class="edge-summary">${names ? `<span class="edge-row-names">${esc(names)}</span>` : ''}${esc(flow.summary || '—')}</td>
       <td class="edge-row-actions"><button type="button" class="btn edge-context" data-id="${esc(flow.id)}" aria-label="查看流水 ${esc(flow.id)} 的前后流水">前后流水</button><button type="button" class="btn edge-more" data-id="${esc(flow.id)}" aria-haspopup="menu" aria-controls="edgeMenu" aria-expanded="false" aria-label="流水 ${esc(flow.id)} 操作"><img class="ui-icon" src="/static/ui-icons/dots.svg" alt=""></button></td></tr>`;
   }).join('') : '<tr><td colspan="4" class="edge-empty">该流向暂无已追踪流水</td></tr>';
   $('#edgeDisplayed').textContent = `已显示 ${fmtCount(workspace.rows.length)} / ${fmtCount(workspace.total)} 条记录`;
@@ -4757,7 +4763,7 @@ async function showEdgeDrawer(model, item) {
   $('#drawer').classList.add('edge-detail', 'open'); $('#drawer').inert = false;
   $('#drawer').setAttribute('aria-hidden', 'false');
   // Several reported names for one endpoint are a stated conflict; each row keeps its own name below.
-  const edgePartyNames = names => names?.length > 1 ? `<span class="edge-party-names">所选流水报有 ${names.length} 个户名：${esc(names.join('、'))}；各笔户名见明细</span>` : '';
+  const edgePartyNames = names => names?.length > 1 ? `<span class="edge-party-names">所选流水报有 ${names.length} 个户名：${esc(names.join('、'))}；各笔户名见下方明细各行</span>` : '';
   $('#drawerBody').innerHTML = `<div class="edge-parties"><div><span>${data.kind === 'source_ledger' ? '来源标注付款方' : '付款方'}</span><b>${esc(data.source_name || '未提供户名')}</b>${edgePartyNames(data.source_names)}<span class="mono">${esc(displayAccount(data.source || model.source))}</span></div><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt="转至"><div><span>${data.kind === 'source_ledger' ? '来源标注收款方' : '收款方'}</span><b>${esc(data.target_name || '未提供户名')}</b>${edgePartyNames(data.target_names)}<span class="mono">${esc(displayAccount(data.target || model.target))}</span></div></div>
     <dl class="edge-facts"><div class="edge-coverage"><dt>${hasSource ? '有效交易' : '已追踪'}</dt><dd>${esc(fundsCount(data.funds, data.cnt))}${data.funds?.observation_count > data.cnt ? `（来源 ${fmtCount(data.funds.observation_count)} 条）` : ''}</dd></div>${hasSource ? '<div><dt>可查明细</dt><dd id="edgeSourceCounts">正在读取…</dd></div>' : ''}<div class="edge-totals"><dt class="sr-only">记录金额合计</dt><dd>${totals}</dd></div><div class="edge-span"><dt>时间跨度</dt><dd>${esc(span)}</dd></div></dl>
     ${data.source_ledger_label ? `<p class="source-ledger-note">${esc(data.source_ledger_label)}；关系沿用来源标注方向，不按负号反转。${data.kind === 'source_ledger' ? '端点的付款／收款角色依来源标注，不表示已证实资金转移。' : ''}</p>` : ''}
@@ -5027,14 +5033,14 @@ function mirrorJudgmentClosed() {
 function mirrorGroupBasis(group) {
   const facts = group.facts || {}, money = moneyHtml(facts.amount, facts.currency);
   if ((facts.payer_count || 0) > 1 || (facts.payee_count || 0) > 1) {
-    return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}`;
+    return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${facts.reference_conflict ? ' · 含同域不同号的参考号' : ''}`;
   }
   const pair = facts.pairs?.[0];
   if (pair?.gap_seconds != null) {
     const gap = pair.gap_seconds < 3600 ? `${Math.round(pair.gap_seconds / 60)} 分钟` : `${(pair.gap_seconds / 3600).toFixed(1)} 小时`;
-    return `两侧相差 ${esc(gap)} · ${money}`;
+    return `两侧相差 ${esc(gap)} · ${money}${facts.reference_conflict ? ' · 两侧参考号同域不同号' : ''}`;
   }
-  return `两侧日期 ${esc((pair?.dates || []).join('／'))} · ${money}`;
+  return `两侧日期 ${esc((pair?.dates || []).join('／'))} · ${money}${facts.reference_conflict ? ' · 两侧参考号同域不同号' : ''}`;
 }
 
 function mirrorGroupMarkup(selection, visible) {

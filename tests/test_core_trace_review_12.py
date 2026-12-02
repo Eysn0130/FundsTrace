@@ -60,5 +60,8 @@ def test_the_source_ledger_counterparty_row_keeps_the_sign_and_adds_no_money(cli
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"]]}).status_code == 200
     book = openpyxl.load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": cid}).content))
     item, = records(book["待调取账号"])
-    assert (item["户名"], item["转入笔数"], item["转出笔数"], item["交易总额"]) == ("SYN counterparty", "0", "0", "0.00")
+    # No effective transaction: no currency, and no zero money invented for it.
+    assert (item["户名"], item["币种"], item["转入笔数"], item["转出笔数"]) == ("SYN counterparty", None, "0", "0")
+    assert (item["转入金额"], item["转出金额"], item["交易总额"]) == ("—", "—", "—")
     assert "仅见来源记账，资金效果待核" in item["备注"] and "-100.05" in item["备注"] and "进" in item["备注"]
+    assert f"本方账号 {OWN} 的账簿记为来源标注付款方" in item["备注"]  # an incoming row: the counterparty pays

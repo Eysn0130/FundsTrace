@@ -89,3 +89,59 @@ def test_two_banks_different_local_serials_still_fold_as_one_transfer(client, ma
                   ordinary(transaction("SYN-A", **{"交易流水号": "SYN-BANK-A-0001", "交易时间": "2026-01-01 10:00:00"})),
                   ordinary(transaction("SYN-B", **{"交易流水号": "SYN-BANK-B-7788", "交易时间": "2026-01-01 10:00:01"})))
     assert_counted(edge, 1, "100.00")
+
+
+def test_a_database_folded_under_the_previous_policy_is_recounted_at_startup(client, database, make_case):
+    # v4 folded the contradicting orders by the 120-second rule; v5 does not.
+    from app import analysis_snapshot, mirror_pairs
+    edge = canvas(client, make_case,
+                  transaction("SYN-A", **SCOPE, **{"跨账簿事件参考号": "PAY-0001", "交易流水号": "SYN-A-LOCAL-0001",
+                                                   "交易时间": "2026-01-01 10:00:00"}),
+                  transaction("SYN-B", **SCOPE, **{"跨账簿事件参考号": "PAY-0002", "交易流水号": "SYN-B-LOCAL-7788",
+                                                   "交易时间": "2026-01-01 10:00:01"}))
+    assert_counted(edge, 2, "200.00")
+    cid = database.q_raw("select max(id) id from cases")[0]["id"]
+    first, second = sorted(int(value) for value in edge["ids"])
+    database.x("insert into mirror_pairs(case_id,flow_id,kept_id,peer_id,rule) values (?,?,?,?,'120s'),(?,?,?,?,'120s')",
+               [cid, first, first, second, cid, second, first, first])
+    database.x("update mirror_state set policy='ledger-mirror-pairs-v4' where case_id=?", [cid])
+    stale, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
+    assert (stale["cnt"], stale["total"]) == (1, "100.00")
+    before = analysis_snapshot.revision(cid)
+    mirror_pairs.ensure()
+    fresh, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
+    assert_counted(fresh, 2, "200.00")
+    assert analysis_snapshot.revision(cid) != before
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v5"
+
+
+def test_contradicting_orders_are_offered_for_judgment_with_a_low_score_and_the_reason(client, make_case, database):
+    edge = canvas(client, make_case,
+                  transaction("SYN-A", **SCOPE, **{"跨账簿事件参考号": "PAY-0001", "交易流水号": "SYN-A-LOCAL-0001",
+                                                   "交易时间": "2026-01-01 10:00:00"}),
+                  transaction("SYN-B", **SCOPE, **{"跨账簿事件参考号": "PAY-0002", "交易流水号": "SYN-B-LOCAL-7788",
+                                                   "交易时间": "2026-01-01 10:00:01"}))
+    cid = database.q_raw("select max(id) id from cases")[0]["id"]
+    group, = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert sorted(group["member_ids"]) == sorted(map(str, edge["ids"]))
+    assert group["score_same"] <= 15 and group["facts"]["reference_conflict"] is True
+
+
+def test_the_same_scoped_order_a_second_apart_is_left_to_the_user(client, make_case, database):
+    # One order number on both ledgers, but the stated times differ by a
+    # second: not a confirmed event, not a rule pair, and still askable.
+    order = {**SCOPE, "跨账簿事件参考号": "PAY-0001"}
+    edge = canvas(client, make_case,
+                  transaction("SYN-A", **order, **{"交易流水号": "SYN-A-LOCAL-0001", "交易时间": "2026-01-01 10:00:00"}),
+                  transaction("SYN-B", **order, **{"交易流水号": "SYN-B-LOCAL-7788", "交易时间": "2026-01-01 10:00:01"}))
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
+    cid = database.q_raw("select max(id) id from cases")[0]["id"]
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    group, = graph["mirror_pending"]
+    assert sorted(group["member_ids"]) == sorted(map(str, edge["ids"])) and "reference_conflict" not in group["facts"]
+    decided = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+        "group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": "same",
+        "analysis_revision": graph["analysis_revision"]})
+    assert decided.status_code == 200, decided.text
+    judged, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
+    assert (judged["cnt"], judged["total"]) == (1, "100.00")

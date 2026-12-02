@@ -2154,13 +2154,14 @@ def _png_to_pdf_lossless(png: bytes, description: Optional[str] = None) -> bytes
 
 @app.get("/api/export/tracked.xlsx")
 def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional[str] = None,
-                   membership_digest: Optional[str] = Query(default=None, pattern=r"^[0-9a-f]{64}$")):
+                   membership_digest: Annotated[Optional[str], Query(pattern=r"^[0-9a-f]{64}$")] = None):
     with db._lock:
         from . import analysis_snapshot, event_resolution, funds_projection, mirror_pairs
         revision = analysis_snapshot.revision(case_id, expected_revision)
         _check_canvas_membership(case_id, canvas_id, membership_digest)
         rows, pending = _tracked_export_data(case_id, canvas_id)
-        original_rows = rows
+        # 「原始账簿观察」 lists the selected observations in the same order as 「追踪流水」.
+        original_rows = sorted(rows, key=lambda row: (*transaction_time.order_key(row), row["id"]))
         from . import source_ledger
         source_ledger.decorate(case_id, rows)
         ledger_rows = [row for row in rows if row.get("source_ledger")]
@@ -2381,7 +2382,9 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
             if account and account not in ledgers:
                 item = located.setdefault(account, {"names": set(), "records": []})
                 item["names"].add(row[side + "_name"] or "")
-                item["records"].append(f"{source_ledger.label(info)} {row['currency'] or '未标注币种'}")
+                role = {"source_counter": "来源对手", "payer": "来源标注付款方", "payee": "来源标注收款方", "self": "本方"}[side]
+                book = row.get("raw_self_account") or row.get("self_account") or "未标明本方账号"
+                item["records"].append(f"本方账号 {book} 的账簿记为{role}，{source_ledger.label(info)} {row['currency'] or '未标注币种'}")
     if not pending and not located:
         return pd.DataFrame([{"序号": 1, "户名": "（无待调取账号：图谱中的对手账户均已导入流水）"}])
     out = []
@@ -2411,8 +2414,9 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
         name, names = evidence_resolution.reported_names(seen["names"])
         shown = "；".join(seen["records"][:3]) + (f" 等{len(seen['records'])}条" if len(seen["records"]) > 3 else "")
         out.append({
+            # No effective transaction and so no currency: amounts are not zero money, they are absent.
             "序号": len(out) + 1, "户名": name, "账号": account, "币种": "",
-            "转出笔数": "0", "转出金额": "0.00", "转入笔数": "0", "转入金额": "0.00", "交易总额": "0.00",
+            "转出笔数": "0", "转出金额": "—", "转入笔数": "0", "转入金额": "—", "交易总额": "—",
             "首次交易": None, "末次交易": None,
             "备注": f"仅见来源记账，资金效果待核（{shown}）；原值与方向依来源标注，未计入有效交易合计。"
                     + (f"来源户名不一致（{'、'.join(names)}）。" if len(names) > 1 else ""),
