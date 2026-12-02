@@ -1040,7 +1040,8 @@ def test_trial_reads_a_blank_currency_cell_as_the_parser_does(client, make_case)
 
 @pytest.mark.parametrize("cover,expected", [
     ("户名：张福林", [("100.25", "CNY"), ("22.50", "CNY"), None]),
-    ("币种：美元", [None, None, None]), ("美元账户交易明细", [("100.25", "CNY"), ("22.50", "CNY"), None])])
+    ("币种：美元", [None, None, None]), ("币种：泰铢", [None, None, None]), ("币种：840", [None, None, None]),
+    ("美元账户交易明细", [("100.25", "CNY"), ("22.50", "CNY"), None])])
 def test_trial_reads_an_unbound_currency_like_column_as_the_parser_does(client, make_case, cover, expected):
     # Without a bound currency column, 币种名称 is read on each row: 人民币 or
     # blank reads as a CNY column, 美元 is pending. Only a preamble label or
@@ -1059,10 +1060,11 @@ def test_trial_reads_an_unbound_currency_like_column_as_the_parser_does(client, 
     assert [row["reason"] for row in rows if row["preview"] is None] == ["invalid_currency"] * expected.count(None)
 
 
+@pytest.mark.parametrize("cover", ["币种:美元", "币种:韩元", "币种:840"])
 @pytest.mark.parametrize("cell", ["CNY", ""])
-def test_trial_withholds_a_cny_column_against_a_foreign_preamble(client, make_case, cell):
+def test_trial_withholds_a_cny_column_against_a_foreign_preamble(client, make_case, cell, cover):
     case = make_case()
-    raw = ("币种:美元\n发生时点,已调单账户,对方账号,交易金额,收付标志,交易币种,证件号\n"
+    raw = (f"{cover}\n发生时点,已调单账户,对方账号,交易金额,收付标志,交易币种,证件号\n"
            f"2026-01-01 10:00:00,SYN-A,SYN-B,100.25,出,{cell},SYN-A\n"
            f"2026-01-01 10:05:00,SYN-A,SYN-C,22.50,入,{cell},SYN-A\n").encode()
     _, url, revision = setup_review(client, case, raw)

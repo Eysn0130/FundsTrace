@@ -137,9 +137,9 @@ def _region(rows, region, profile, reference_policy, sign_contract, tiered_proof
     preamble_withhold = table_import._preamble_withholds_cny(rows[:region.header_row - 1])
     # A CNY currency column, including a blank cell read as CNY and an unbound
     # currency-like column stating CNY or blank, still yields to a preamble
-    # naming one foreign currency, and a blank cell to another currency-like
-    # column of its row stating a different currency.
-    _, preamble_currency = table_import._preamble_foreign_currency(rows[:region.header_row - 1])
+    # label or amount statement that is not plainly CNY, and a blank cell to
+    # another currency-like column of its row stating a different currency.
+    preamble_currency = table_import._preamble_foreign_currency(rows[:region.header_row - 1])
     unbound_columns = {}
     for number in range(region.header_row + 1, region.last_row + 1):
         row = rows[number - 1]
