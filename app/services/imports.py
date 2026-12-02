@@ -7,7 +7,7 @@ import asyncio
 from bisect import bisect_right
 import datetime as dt
 import csv
-from contextlib import closing, nullcontext
+from contextlib import ExitStack, closing, nullcontext
 from copy import deepcopy
 from decimal import Decimal, localcontext
 import hashlib
@@ -2096,6 +2096,8 @@ def _receipt(raw):
 def _run(import_id):
     journal_records = None
     parsed = None
+    # Holds the write lock from the data commit through the completion report.
+    completing = ExitStack()
     try:
         with db._lock:
             found = db.q_raw("select * from import_sessions where import_id=? and owner_token=? and stage='parsing'",
@@ -2177,6 +2179,10 @@ def _run(import_id):
                  [processed_total, _now(), import_id])
         # One shared transaction includes the receipt, provenance and account
         # changes. Restart can never observe durable rows without their receipt.
+        # No other write may run between the data commit and the completion
+        # report: another import reading this session as still active would
+        # persist a schedule-dependent review decision.
+        completing.enter_context(db._lock)
         with db.import_transaction() as con:
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
@@ -2322,18 +2328,29 @@ def _run(import_id):
                 request.pop("_pdf_plan", None)
             if is_pdf or request.get(_INTAKE_KEY) == _INTAKE_POLICY:
                 db.x("update import_sessions set request_json=? where import_id=?", [_json(request), import_id])
-            db.x("""update import_sessions set stage='done',done=?,total=?,result_json=?,error_code=null,
+            # The durable receipt commits with the facts, but the job stays
+            # active: DuckDB can show a large commit to other connections
+            # while its commit-time checkpoint is still writing it, and an
+            # exit then loses the whole transaction.
+            db.x("""update import_sessions set done=?,total=?,result_json=?,error_code=null,
                       updated_at=?,expires_at=? where import_id=? and owner_token=?""",
                  [processed_total, processed_total, _json(receipt), _now(), _now() + dt.timedelta(days=30), import_id, OWNER_TOKEN])
+        # Report completion only after the data commit has returned.
+        with db.transaction():
+            db.x("""update import_sessions set stage='done',updated_at=? where import_id=? and owner_token=?
+                      and stage='importing' and result_json is not null""", [_now(), import_id, OWNER_TOKEN])
+        completing.close()
     except Exception as error:
         code = ("import_integrity_failed" if isinstance(error, import_validation.IntegrityError) else
                 error.code if isinstance(error, ServiceError) and error.code in _errors else "import_failed")
         with db.transaction():
             now = _now()
+            # A committed receipt is never turned into a failure.
             db.x("""update import_sessions set stage='error',done=0,result_json=null,error_code=?,updated_at=?,expires_at=?
-                      where import_id=? and owner_token=? and stage in ('parsing','importing')""",
+                      where import_id=? and owner_token=? and stage in ('parsing','importing') and result_json is null""",
                  [code, now, now + dt.timedelta(days=30), import_id, OWNER_TOKEN])
     finally:
+        completing.close()
         import_preview_cache.discard(import_id)
         _close_staging(parsed)
         if journal_records is not None:
@@ -2823,7 +2840,8 @@ def _progress(case_id, import_id, surface):
     stage, error_code = session["stage"], session["error_code"]
     error = _errors.get(error_code, _messages["error"]) if stage == "error" else None
     result = {"import_id": import_id, "stage": stage, "done": session["done"], "total": session["total"],
-              "message": error or _messages[stage], "result": json.loads(session["result_json"]) if session["result_json"] else None,
+              "message": error or _messages[stage],
+              "result": json.loads(session["result_json"]) if session["result_json"] and stage == "done" else None,
               "error": error, "error_code": error_code,
               "source_available": _source_available(session),
               "recoverable": stage == "error" and _source_available(session)}
@@ -3528,7 +3546,7 @@ def list_sessions(case_id, limit=100, import_id=None):
                       "source_available": available, "recoverable": row["stage"] == "error" and available,
                       "request": {k: v for k, v in json.loads(row["request_json"]).items() if not k.startswith("_")}
                                  if row["request_json"] and "mode" in json.loads(row["request_json"]) else None,
-                      "result": json.loads(row["result_json"]) if row["result_json"] else None})
+                      "result": json.loads(row["result_json"]) if row["result_json"] and row["stage"] == "done" else None})
     return {"case_id": str(cid), "items": items}
 
 
@@ -3537,6 +3555,10 @@ def recover_interrupted():
     import_preview_cache.discard()
     with db.transaction():
         now = _now()
+        # The receipt and its facts committed together; only the completion
+        # report was lost. Never replay writes.
+        db.x("""update import_sessions set stage='done',updated_at=? where stage='importing' and result_json is not null
+                and (owner_token is null or owner_token<>?)""", [now, OWNER_TOKEN])
         rows = db.q_raw("""update import_sessions set stage='error',done=0,result_json=null,error_code='import_interrupted',
                            updated_at=?,expires_at=? where stage in ('parsing','importing')
                            and (owner_token is null or owner_token<>?) returning import_id""",
