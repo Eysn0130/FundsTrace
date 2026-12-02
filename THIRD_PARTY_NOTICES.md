@@ -26,7 +26,17 @@ The import file menu and resizable grids also bundle the unmodified outline `inf
 
 The additional compact ribbon icons in `static/ui-icons/` (`network`, `selection`, `selection-clear`, `swap`, `list`, `group`, `link`, `layers`, `chart`, `route`, `play`, `star`, `shape`, `photo`, `align-left`, `align-top`, `distribute-vertical`, `lock`, `focus`, `zoom-out`, `zoom-in`, `zoom-reset`, `eye`, `eye-off`, `eye-restore`, `legend`, `map`, `calendar`, `target`, and `font-text`) were drawn for FundsTrace on 2026-10-16. Their recorded MIT license is retained in `LICENSES/MIT.txt`; they use the same 24px outline grammar as the retained Tabler controls. No external icon service or runtime dependency is used.
 
-The paired rail symbols in `static/ui-icons/rail-navigation.svg` and the update action in `static/ui-icons/rail-update.svg` were drawn for FundsTrace. The desktop backend bundles both SVG assets locally.
+The paired rail symbols in `static/ui-icons/rail-navigation.svg`, the update action in `static/ui-icons/rail-update.svg` and the local-model download entry in `static/ui-icons/rail-model.svg` were drawn for FundsTrace. The desktop backend bundles these SVG assets locally.
+
+## Local review model weights (downloaded on the user's device, not distributed)
+
+The desktop host downloads three GGUF model weight files from their upstream public repositories on the user's device: 由用户设备从上游下载，安装包不分发权重. Installers, releases and this repository do not contain or redistribute the weights; `desktop/model-manifest.json` lists only names, sizes, SHA-256 digests and source URLs. The license names below were read on 2026-12-02 from the public repository metadata on ModelScope and hf-mirror.
+
+| Weight file | Publisher repository | Pinned revision (ModelScope / hf-mirror and Hugging Face) | Declared license | Declared base model and its license |
+| --- | --- | --- | --- | --- |
+| `d1-2B-Q4_K_M.gguf` | `LiquidAI/d1-2B-GGUF` | `ace8031da47325da4d96fb02cfa46ce2cef1d6be` / `4a181094d1b6addfaa3a0956f78e7ab2aa406a0c` | `other`, license name `lfm1.0`, license file `LICENSE` (same on both mirrors) | `LiquidAI/d1-2B`: `other`, `lfm1.0`, file `LICENSE` |
+| `vllm-d3-nano-Q8_0.gguf` | `ggml-org/vllm-d3-nano-GGUF` | `8a150f40468d8408be1664cb875e98560a7ed2f3` / `f2256dfaff5b8337e8bf67ca064aeef18ee14a79` | `apache-2.0` (no license file in this repository) | `vllm-sr/d3-nano`: `apache-2.0`, files `LICENSE`, `NOTICE` |
+| `Qwen3.5-4B-Q4_K_M.gguf` | `ggml-org/Qwen3.5-4B-GGUF` | `e95dc6ff966680b31bbaccdc6edfe258e6db09b8` / `8d43d974efc48399cb58957ad49c8b26bf5a109c` | `apache-2.0` (no license file in this repository) | `Qwen/Qwen3.5-4B`: `apache-2.0`, file `LICENSE` |
 
 ## Windows updater and release publisher
 
