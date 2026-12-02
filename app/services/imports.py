@@ -3120,6 +3120,9 @@ def withdraw_source(case_id, source_id, expected_batch_id):
 
 
 def withdraw_batch(case_id, batch_id):
+    # As the v1 withdrawal: a lost completion report is published first, so
+    # the withdrawal reads every committed session as the import left it.
+    _report_committed()
     with db.transaction():
         _withdraw_batch(_cid(case_id), batch_id)
     return {"ok": True}

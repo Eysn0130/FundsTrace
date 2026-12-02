@@ -561,30 +561,45 @@ def test_a_formerly_shared_flow_follows_the_remaining_ledger_when_its_writer_is_
     assert (copy["self_account"], copy["self_name"], copy["amount"]) == ("SYN-L-B", "SYN payee", "100.00")
 
 
-def test_a_formerly_shared_flow_without_a_readable_original_loses_its_owner_only(client, make_case, database, monkeypatch):
+def test_a_formerly_shared_flow_follows_the_ledger_its_remaining_record_keeps(client, make_case, database, monkeypatch):
+    """The remaining record's own source ledger evidence speaks for it; its original is not needed."""
     case_id = make_case()
     payer, first, payee = _shared_flow(client, case_id, monkeypatch)
-    # The remaining source's retained original is gone: nothing states an owner.
     database.x("update import_sessions set source_state='removed' where case_id=? and import_id=?", [case_id, payee["import_id"]])
+    assert _withdraw(client, case_id, payer, first, monkeypatch) == ["reattributed"]
+    [item] = _flows(client, case_id)
+    assert (item["self_account"], item["self_name"], item["amount"], item["balance"]) == ("SYN-L-B", "SYN payee", "100.00", "500.00")
+
+
+def test_two_remaining_ledgers_that_each_claim_the_flow_leave_it_pending(client, make_case, monkeypatch):
+    """The payer's other export and the payee's book both remain: no single own account can be named."""
+    case_id = make_case()
+    payer, first, payee = _shared_flow(client, case_id, monkeypatch)
+    copy = _import(client, case_id, "payer.xlsx", _table([BOOK_HEAD, ["SYN-L-A", "SYN payer", "SYN-L-B", "SYN payee", "借", "100.00",
+                   "500.00", "2026-02-03 11:12:13", "SYN-SHARED-0001", "CNY", "synthetic transfer"]], "xlsx"))
+    assert (copy["ok"], copy["rows_dup"]) == (0, 1)
     assert _withdraw(client, case_id, payer, first, monkeypatch) == ["pending"]
     [item] = _flows(client, case_id)
     assert (item["self_account"], item["self_name"]) == ("", "")
     assert (item["payer_account"], item["payee_account"], item["amount"], item["balance"]) == ("SYN-L-A", "SYN-L-B", "100.00", "500.00")
-    assert [source["source_id"] for source in _sources(client, case_id, item["id"])] == [payee["import_id"]]
+    assert len(_sources(client, case_id, item["id"])) == 2
 
 
-def _card_book(account, card):
-    """A payee's feedback book: its own number under 本方账号 or only under 本方卡号."""
+def _card_book(account, card, rows=(("2026-02-03 11:12:13", "SYN-SHARED-0001"),), counter="SYN-L-A"):
+    """A feedback book: its own number under 本方账号, or only under 本方卡号."""
     from test_table_source_roles import TRANSACTION_EXPLICIT
-    row = {"本方账号": account, "本方卡号": card, "姓名(查询条件)": "SYN payee", "交易时间": "2026-02-03 11:12:13",
-           "交易金额": "100.00", "借贷标志": "贷", "交易余额": "500.00", "交易对方名称": "SYN payer",
-           "交易对方账号": "SYN-L-A", "交易摘要": "synthetic transfer", "交易流水号": "SYN-SHARED-0001",
-           "交易是否成功": "成功", "币种": "CNY"}
-    return _table([TRANSACTION_EXPLICIT, [row.get(heading, "") for heading in TRANSACTION_EXPLICIT]], "csv")
+    lines = []
+    for moment, number in rows:
+        row = {"本方账号": account, "本方卡号": card, "姓名(查询条件)": "SYN payee", "交易时间": moment,
+               "交易金额": "100.00", "借贷标志": "贷", "交易余额": "500.00", "交易对方名称": "SYN payer",
+               "交易对方账号": counter, "交易摘要": "synthetic transfer", "交易流水号": number,
+               "交易是否成功": "成功", "币种": "CNY"}
+        lines.append([row.get(heading, "") for heading in TRANSACTION_EXPLICIT])
+    return _table([TRANSACTION_EXPLICIT, *lines], "csv")
 
 
-def test_an_own_account_read_from_the_card_column_proves_no_owner(client, make_case, database, monkeypatch):
-    """The remaining book's own number came from its card column: the mapped account cell is blank."""
+def _card_shared_flow(client, make_case, database, monkeypatch):
+    """The payer's book and a v12 payee feedback book whose own number came from its card column, on one flow."""
     from app import table_import
     from app.services import imports
     case_id = make_case()
@@ -597,14 +612,99 @@ def test_an_own_account_read_from_the_card_column_proves_no_owner(client, make_c
         _commit(client, case_id, payee)
     [record] = client.get(f"/api/v1/cases/{case_id}/imports/{payee['import_id']}/records").json()["items"]
     assert record["details"]["source_account_column"] == "本方卡号"
+    assert "source_ledger_evidence" not in record["details"]
     # The stored state of the former rule, which folded this row onto the payer's flow.
     [flow] = _flows(client, case_id)
     database.x("insert into flow_sources(case_id,source_id,source_row,flow_id,disposition) values (?,?,?,?,'duplicate')",
                [case_id, payee["import_id"], record["record_no"], int(flow["id"])])
-    assert _withdraw(client, case_id, payer, first, monkeypatch) == ["pending"]
+    return case_id, payer, first, payee, flow
+
+
+def test_an_own_account_is_read_from_the_card_column_its_record_names(client, make_case, database, monkeypatch):
+    """Without ledger evidence the original is read again, at the card column the importer used."""
+    case_id, payer, first, payee, flow = _card_shared_flow(client, make_case, database, monkeypatch)
+    assert _withdraw(client, case_id, payer, first, monkeypatch) == ["reattributed"]
     [item] = _flows(client, case_id)
-    assert (item["id"], item["self_account"], item["self_name"], item["amount"]) == (flow["id"], "", "", "100.00")
-    assert (item["payer_account"], item["payee_account"]) == ("SYN-L-A", "SYN-L-B")
+    assert (item["id"], item["self_account"], item["amount"]) == (flow["id"], "SYN-L-B", "100.00")
+
+
+def test_a_record_without_evidence_and_without_its_original_changes_nothing(client, make_case, database, monkeypatch):
+    case_id, payer, first, payee, flow = _card_shared_flow(client, make_case, database, monkeypatch)
+    database.x("update import_sessions set source_state='removed' where case_id=? and import_id=?", [case_id, payee["import_id"]])
+    assert _withdraw(client, case_id, payer, first, monkeypatch) == ["kept"]
+    [item] = _flows(client, case_id)
+    assert (item["self_account"], item["self_name"]) == ("SYN-L-A", "SYN payer")
+
+
+def test_a_failed_read_keeps_the_flow_and_leaves_a_value_free_diagnostic(client, make_case, database, monkeypatch):
+    import json
+    from app import diagnostics
+    from app.services import import_posting_overlap
+    case_id, payer, first, payee, flow = _card_shared_flow(client, make_case, database, monkeypatch)
+
+    def broken(*args, **kwargs):
+        raise OSError("synthetic unreadable original")
+        yield
+
+    monkeypatch.setattr(import_posting_overlap, "_registered_sheets", broken)
+    assert _withdraw(client, case_id, payer, first, monkeypatch) == ["kept"]
+    [item] = _flows(client, case_id)
+    assert (item["self_account"], item["self_name"]) == ("SYN-L-A", "SYN payer")
+    text = diagnostics.path().read_text()
+    [entry] = [json.loads(line) for line in text.splitlines() if "withdraw_ledger_recheck_failed" in line]
+    assert (entry["import_id"], entry["error"]) == (payee["import_id"], "OSError")
+    assert "synthetic" not in text and "payee.csv" not in text
+
+
+def test_a_restored_ledger_exported_twice_keeps_its_owner_when_one_batch_is_deleted(client, make_case, monkeypatch):
+    """W1: the case of a package has no retained originals; the record's own ledger evidence keeps the owner."""
+    case_id = make_case()
+    _import(client, case_id, "payer.csv", _book("SYN-L-A", "SYN payer", "SYN-L-B", "SYN payee", "借"))
+    again = _import(client, case_id, "payer.xlsx", _table([BOOK_HEAD, ["SYN-L-A", "SYN payer", "SYN-L-B", "SYN payee", "借",
+                    "100.00", "500.00", "2026-02-03 11:12:13", "SYN-SHARED-0001", "CNY", "synthetic transfer"]], "xlsx"))
+    assert (again["ok"], again["rows_dup"]) == (0, 1)
+    package = client.get(f"/api/cases/{case_id}/export")
+    assert package.status_code == 200, package.text
+    restored = client.post("/api/cases/import", files={"file": ("ledger.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    restored_id = restored.json()["case_id"]
+    [batch] = [item["id"] for item in client.get("/api/batches", params={"case_id": restored_id}).json()
+               if item["filename"] == "payer.csv"]
+    from app.services import import_posting_overlap
+    decisions, recheck = [], import_posting_overlap.reattribute_withdrawn_ledgers
+    with monkeypatch.context() as spy:
+        spy.setattr(import_posting_overlap, "reattribute_withdrawn_ledgers",
+                    lambda *args: decisions.append(recheck(*args)) or decisions[-1])
+        deleted = client.delete(f"/api/batches/{batch}", params={"case_id": restored_id})
+    assert deleted.status_code == 200, deleted.text
+    assert [sorted(made.values()) for made in decisions] == [["kept"]]
+    [item] = _flows(client, restored_id)
+    assert (item["self_account"], item["self_name"], item["amount"]) == ("SYN-L-A", "SYN payer", "100.00")
+    package = client.get(f"/api/cases/{restored_id}/export")
+    assert package.status_code == 200, package.text
+    again = client.post("/api/cases/import", files={"file": ("ledger-again.fundcase", package.content)})
+    assert again.status_code == 200, again.text
+    [copy] = _flows(client, again.json()["case_id"])
+    assert (copy["self_account"], copy["amount"]) == ("SYN-L-A", "100.00")
+
+
+def test_overlapping_exports_of_one_card_ledger_keep_their_owner_when_one_is_withdrawn(client, make_case, monkeypatch):
+    """W4: two feedback exports of one card ledger overlap by a row; their own number came from the card column."""
+    from app import table_import
+    from app.services import imports
+    case_id = make_case()
+    rows = [("2026-02-03 10:00:00", "SYN-W4-1"), ("2026-02-03 11:00:00", "SYN-W4-2"), ("2026-02-03 12:00:00", "SYN-W4-3")]
+    with monkeypatch.context() as historical:
+        historical.setattr(imports, "TABLE_PROFILE", table_import.SOURCE_ROLE_PROFILE)
+        first_view = _send(client, case_id, "first.csv", _card_book("", "SYN-W4-CARD", rows[:2], "SYN-W4-OTHER"))
+        first = _commit(client, case_id, first_view)
+        second = _import(client, case_id, "second.csv", _card_book("", "SYN-W4-CARD", rows[1:], "SYN-W4-OTHER"))
+    assert (first["ok"], second["ok"], second["rows_dup"]) == (2, 1, 1)
+    assert {item["self_account"] for item in _flows(client, case_id)} == {"SYN-W4-CARD"}
+    assert _withdraw(client, case_id, first_view, first, monkeypatch) == ["kept"]
+    items = _flows(client, case_id)
+    assert sorted((item["trade_no"], item["self_account"]) for item in items) == [
+        ("SYN-W4-2", "SYN-W4-CARD"), ("SYN-W4-3", "SYN-W4-CARD")]
 
 
 def test_an_own_account_heading_written_twice_proves_no_owner(client, make_case):
@@ -612,7 +712,8 @@ def test_an_own_account_heading_written_twice_proves_no_owner(client, make_case)
 
     Import never registers a mapping onto a heading written twice (it leaves
     the field unmapped, and an explicit choice is refused), so no withdrawal
-    meets one; the recheck reads such a row as stating no owner all the same.
+    meets one; the recheck reads no owner from such a row and never changes a
+    flow on it.
     """
     from app.services.import_posting_overlap import _stated_owner
     case_id = make_case()
@@ -628,9 +729,12 @@ def test_an_own_account_heading_written_twice_proves_no_owner(client, make_case)
     mapping = {"self_account": "本方账号", "self_name": "本方户名"}
     assert _stated_owner((1, False, (tuple(head), tuple(row))), mapping) is None
     assert _stated_owner((1, False, (tuple(BOOK_HEAD), tuple(row[:-1]))), mapping) == ("SYN-L-B", "SYN payee")
-    # The account cell is blank and only the card column names the number.
+    # A blank own cell states no own account; the card column its record names is read instead.
     blank = (tuple(BOOK_HEAD), ("", *row[1:-1]))
-    assert _stated_owner((1, False, blank), mapping) is None
+    assert _stated_owner((1, False, blank), mapping) == ""
+    card = ((*BOOK_HEAD, "本方卡号"), ("", *row[1:-1], "SYN-L-B"))
+    assert _stated_owner((1, False, card), mapping, "本方卡号") == ("SYN-L-B", "SYN payee")
+    assert _stated_owner((1, False, card), {"self_name": "本方户名"}) == ""
 
 
 @pytest.mark.parametrize("kind", ["csv", "xlsx"])
@@ -817,6 +921,12 @@ def test_a_mark_stays_with_its_brand_when_every_row_of_that_brand_is_withdrawn(c
     assert next(item["payer_account"] for item in items if item["trade_no"] == "SYN-V-1") == first
     graph = _graph(client, case_id, [item["id"] for item in items])
     assert {node["account"]: node["is_main"] for node in graph["nodes"]}[first] == 1
+
+
+@pytest.mark.parametrize("account", ["008844", 'SYN"quote', "SYN\\back", "合成账号", "tab\there", "\x01", "e\u2028x", ""])
+def test_the_brand_keys_of_a_number_are_its_entity_keys(account):
+    from app.evidence_resolution import _LABELS, _brand_keys, _entity_id
+    assert list(_brand_keys(account)) == [_entity_id(label, "account", account) for label in _LABELS]
 
 
 def test_a_mark_follows_the_bare_number_that_keeps_rows_stating_no_institution(client, make_case):

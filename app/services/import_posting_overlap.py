@@ -9,6 +9,7 @@ from pathlib import PurePosixPath
 from zipfile import BadZipFile
 
 from app import bank_posting_pairs, db, evidence_resolution, import_originals, importer, table_archive, table_import as table
+from app.source_ledger import FIELD as SOURCE_LEDGER_FIELD
 from app.table_cancellation_links import ordinary_csv_member
 from .cases import ServiceError
 
@@ -205,8 +206,12 @@ class _RegionCitations:
         return "column_repeat" if repeated else "exclusive"
 
 
-def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False):
-    """Only decode originals of rows that already have posting competitors."""
+def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False):
+    """Only decode originals of rows that already have posting competitors.
+
+    A read failure yields no rows, or is raised to a caller that must tell it
+    from a row it could not place.
+    """
     suffix = session["suffix"]
     if suffix not in SUFFIXES:
         return {}
@@ -277,6 +282,8 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                         and counts[reference[1].strip(),_book_scope(literals,card)]==2
                         and not counts[reference[1].strip(),None]), ref, *citation, recognized
     except (ServiceError, table.TableImportError, ValueError, OSError, BadZipFile):
+        if raising:
+            raise
         return {}
     return found
 
@@ -1105,45 +1112,88 @@ def held_rows(case, plan, rows, session, snapshot):
     return held
 
 
-def _stated_owner(original, mapping):
-    """The own account and name a registered original row states in its mapped cells."""
-    if not original or original[2] is None or not isinstance(mapping, dict):
+# A record whose own account came from the mapped own-account column.
+_MAPPED_OWNER = "mapped_self_account"
+
+
+def _cell(original, heading):
+    """The text under the one column of a readable original row named ``heading``, or None."""
+    if not original or original[2] is None or not isinstance(heading, str) or not heading:
         return None
     headings, literals = original[2]
-    values = []
-    for field in ("self_account", "self_name"):
-        name = mapping.get(field)
-        columns = [index for index, heading in enumerate(headings) if isinstance(name, str) and name and heading == name]
-        literal = literals[columns[0]] if len(columns) == 1 else None
-        values.append(literal.strip() if isinstance(literal, str) else "")
-    return tuple(values) if values[0] else None
+    columns = [index for index, name in enumerate(headings) if name == heading]
+    if len(columns) != 1:
+        return None
+    literal = literals[columns[0]]
+    return literal.strip() if isinstance(literal, str) else ""
+
+
+def _stated_owner(original, mapping, column=None):
+    """The ``(account, name)`` a registered original row states as its own, ``""`` for none, None when unknown.
+
+    ``column`` is the heading the row's record names as the source of its
+    own account (a card column when the account cell was blank); otherwise
+    the mapped own-account heading is read. Only a unique column of that name
+    counts. A row whose mapping names no own column, or whose own cell is
+    blank, states no own account.
+    """
+    if not isinstance(mapping, dict):
+        return None
+    heading = mapping.get("self_account") if column in (None, "", _MAPPED_OWNER) else column
+    if not heading:
+        return ""
+    account = _cell(original, heading)
+    if not account:
+        return account
+    return account, _cell(original, mapping.get("self_name")) or ""
+
+
+def _recorded_owner(details):
+    """The own account a record's source ledger evidence keeps, or None without one.
+
+    This is the field a case package compares with the flow it names.
+    """
+    encoded = details.get(SOURCE_LEDGER_FIELD) if isinstance(details, dict) else None
+    if not isinstance(encoded, str):
+        return None
+    row = json.loads(encoded)["row"]
+    if not isinstance(row.get("self_account"), str) or not row["self_account"]:
+        raise ValueError("source ledger evidence names no own account")
+    return row["self_account"], row.get("self_name") if isinstance(row.get("self_name"), str) else ""
 
 
 def reattribute_withdrawn_ledgers(case, batch, snapshot):
-    """Recheck the own ledger of flows that outlive the source that wrote it.
+    """Recheck the own account of flows that outlive the source row that wrote it.
 
-    Before each ledger kept its own observation, the payer's row and the
-    payee's row of one transfer could share a flow; its own account and name
-    are those of the row that created it. The withdrawal
-    (``imports._withdraw_batch``) calls this inside its transaction, before
-    the batch's links are removed. A flow whose creating row is being
-    withdrawn while other active sources still support it is checked against
-    those sources: the same member bytes and physical row keep it; otherwise
-    the remaining originals must state its own account in their mapped cell.
-    When they all state the other endpoint the flow is attributed to that
-    ledger. Unreadable, unmapped or disagreeing originals prove no owner: the
-    own account and name are cleared and the observation stays pending, with
-    its amount, endpoints and remaining sources intact.
+    The withdrawal (``imports._withdraw_batch``) calls this inside its
+    transaction, before the batch's links are removed. It reads every flow a
+    withdrawn row created that another active source still supports: the
+    same ledger exported twice, a two-ended table, or (stored before each
+    ledger kept its own observation) the other ledger of the same transfer.
 
-    The basis is only the cell under the mapped own-account heading of each
-    remaining original, read from a unique column of that name
-    (``_stated_owner``): an own account the importer took from a card column
-    because the account cell was blank, or a heading written twice, states
-    no owner and leaves the flow pending. ``flows.self_account`` and
-    ``self_name`` are overwritten and the former values are not kept; the
-    withdrawal cannot be undone, and importing the withdrawn source again
-    books its row as its own ledger's observation instead of restoring this
-    flow's own account. Returns ``{flow id: "kept" | "reattributed" | "pending"}``.
+    Each remaining record first speaks for itself: the own account in its
+    source ledger evidence (the field a case package checks), else the cell
+    its record names as the source of its own account (the mapped own
+    column, or the card column the importer fell back to), read again from
+    the retained original. A record that maps no own account, or whose own
+    cell is blank, states none.
+
+    - ``kept``: the same member bytes and physical row remain, every record
+      that states an own account states the flow's, or nothing can be read.
+      An original that is not retained, a record without evidence, or a read
+      error never clears an own account; a read error is recorded as a
+      value-free diagnostic.
+    - ``reattributed``: every remaining record is known and those that state
+      an own account all state the flow's other endpoint.
+    - ``pending``: the records state different own accounts, or one that is
+      not an endpoint of the flow. The own account and name are cleared; the
+      amount, endpoints and remaining sources stay.
+
+    ``flows.self_account`` and ``self_name`` are overwritten and the former
+    values are not kept; the withdrawal cannot be undone, and importing the
+    withdrawn source again books its row as its own ledger's observation
+    instead of restoring this flow's own account.
+    Returns ``{flow id: "kept" | "reattributed" | "pending"}``.
     """
     cursor = db.con().execute("""
         with gone as (
@@ -1160,8 +1210,8 @@ def reattribute_withdrawn_ledgers(case, batch, snapshot):
           having bool_or(withdrawn and disposition='imported') and bool_or(not withdrawn)
              and not bool_or(not withdrawn and disposition='imported')
         )
-        select l.flow_id,l.source_id,l.withdrawn,l.disposition,r.member_path,r.source_row,m.sha256,
-               s.mapping_json,s.parser_version,
+        select l.flow_id,l.source_id,l.withdrawn,l.disposition,r.member_path,r.source_row,m.sha256,r.details_json,
+               s.mapping_json,s.parser_version,s.sha256 source_sha256,s.size_bytes,
                f.self_account,f.self_name,f.payer_account,f.payer_name,f.payee_account,f.payee_name
         from links l join shared using(flow_id)
         join flows f on f.case_id=? and f.id=l.flow_id
@@ -1170,8 +1220,8 @@ def reattribute_withdrawn_ledgers(case, batch, snapshot):
         left join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
         where coalesce(f.self_account,'')<>''
         order by l.flow_id,l.source_id,l.record_no""", [case, batch, case, case, case])
-    flows, sources = {}, {}
-    for (fid, src, withdrawn, disposition, member, number, sha, mapping, profile,
+    flows, sources, stated = {}, {}, {}
+    for (fid, src, withdrawn, disposition, member, number, sha, details, mapping, profile, source_sha, size,
          own, own_name, payer, payer_name, payee, payee_name) in cursor.fetchall():
         entry = flows.setdefault(fid, {"own": own, "sides": {payer or "": payer_name or "", payee or "": payee_name or ""},
                                        "created": set(), "remaining": []})
@@ -1180,18 +1230,28 @@ def reattribute_withdrawn_ledgers(case, batch, snapshot):
                 entry["created"].add((sha, number))
             continue
         entry["remaining"].append((src, member, number, sha))
-        members, positions, _, _ = sources.setdefault(src, ({}, defaultdict(set), profile, mapping))
+        try:
+            details = json.loads(details) if details else {}
+            recorded = _recorded_owner(details)
+        except (ValueError, KeyError, TypeError) as error:
+            _recheck_failed(src, error)
+            continue
+        if recorded is not None:
+            stated[src, member, number] = recorded
+            continue
+        members, positions, columns, _ = sources.setdefault(src, ({}, defaultdict(set), {}, (profile, mapping, source_sha, size)))
         if member is not None:
             members[member] = sha
             positions[member].add(number)
-    pending = {fid: entry for fid, entry in flows.items()
+            columns[member, number] = details.get("source_account_column")
+    checked = {fid: entry for fid, entry in flows.items()
                if not any((sha, number) in entry["created"] for _, _, number, sha in entry["remaining"])}
-    decisions = {fid: "kept" for fid in flows.keys() - pending.keys()}
-    originals = {}
-    for src in sorted({src for entry in pending.values() for src, _, _, _ in entry["remaining"]}):
-        members, positions, profile, mapping = sources[src]
-        saved = db.q_raw("""select * from import_sessions
-            where case_id=? and import_id=? and stage='done' and source_state='retained'""", [case, src])
+    decisions = {fid: "kept" for fid in flows.keys() - checked.keys()}
+    for src in sorted({src for entry in checked.values() for src, _, _, _ in entry["remaining"]} & sources.keys()):
+        members, positions, columns, (profile, mapping, source_sha, size) = sources[src]
+        # A retained original of this registered source, whatever its session stage.
+        saved = db.q_raw("""select * from import_sessions where case_id=? and import_id=? and sha256=? and size_bytes=?
+            and source_state='retained' and result_json is not null""", [case, src, source_sha, size])
         if not saved:
             continue
         receipt = json.loads(saved[0]["result_json"] or "{}")
@@ -1200,22 +1260,33 @@ def reattribute_withdrawn_ledgers(case, batch, snapshot):
             fallback = json.loads(mapping or "{}")
         except ValueError:
             fallback = {}
-        rows = _original_rows(saved[0], members, documents, positions, profile, snapshot)
-        for (member, number), original in rows.items():
-            originals[src, member, number] = _stated_owner(original, (documents.get(member) or {}).get("mapping") or fallback)
-    for fid, entry in sorted(pending.items()):
-        stated = [originals.get((src, member, number)) for src, member, number, _ in entry["remaining"]]
-        owners = {owner[0] for owner in stated if owner}
-        if all(stated) and entry["own"] in owners:
-            decisions[fid] = "kept"
+        try:
+            rows = _original_rows(saved[0], members, documents, positions, profile, snapshot, raising=True)
+        except Exception as error:
+            _recheck_failed(src, error)
             continue
-        if all(stated) and len(owners) == 1 and next(iter(owners)) in entry["sides"]:
+        for (member, number), original in rows.items():
+            owner = _stated_owner(original, (documents.get(member) or {}).get("mapping") or fallback,
+                                  columns.get((member, number)))
+            if owner is not None:
+                stated[src, member, number] = owner
+    for fid, entry in sorted(checked.items()):
+        known = [stated.get((src, member, number)) for src, member, number, _ in entry["remaining"]]
+        owners = {owner[0] for owner in known if owner}
+        if len(owners) > 1 or owners and next(iter(owners)) not in entry["sides"]:
+            db.x("update flows set self_account='',self_name='' where case_id=? and id=?", [case, fid])
+            decisions[fid] = "pending"
+        elif owners and entry["own"] not in owners and None not in known:
             account = next(iter(owners))
-            names = {owner[1] for owner in stated if owner[1]}
+            names = {owner[1] for owner in known if owner and owner[1]}
             name = names.pop() if len(names) == 1 else entry["sides"][account]
             db.x("update flows set self_account=?,self_name=? where case_id=? and id=?", [account, name, case, fid])
             decisions[fid] = "reattributed"
-            continue
-        db.x("update flows set self_account='',self_name='' where case_id=? and id=?", [case, fid])
-        decisions[fid] = "pending"
+        else:
+            decisions[fid] = "kept"
     return decisions
+
+
+def _recheck_failed(source_id, error):
+    from app import diagnostics
+    diagnostics.record("withdraw_ledger_recheck_failed", error=error, import_id=source_id)
