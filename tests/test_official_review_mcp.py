@@ -71,6 +71,16 @@ def _native_request(turns, *, pages=tuple(OFFERS), name=TOOL):
     return request
 
 
+def _sent(request):
+    """What the model must receive for a request the host sent: the gate's own body.
+
+    The opening chat turn is plain text and the fixed decoding fields come last.
+    """
+    slot = "messages" if "messages" in request else "input"
+    first = {"role": "user", "content": PROMPT} if slot == "messages" else RESPONSES_USER
+    return {**request, slot: [first, *request[slot][1:]], "temperature": 0, "seed": 20261122, "cache_prompt": False}
+
+
 def _round(page, call_id="call_1", name=TOOL):
     return [{"role": "assistant", "content": None, "tool_calls": [{
                 "id": call_id, "type": "function", "function": {"name": name, "arguments": _compact({"page": page})}}]},
@@ -133,17 +143,27 @@ def requests_page(page, number, name):
                          "arguments": json.dumps({"page": page}), "status": "completed"})
 
 
+class _Seen(list):
+    def __init__(self):
+        super().__init__()
+        self.raw = []
+
+
 @contextmanager
 def _model(replies):
-    """A local model endpoint that plays the given streams in order."""
-    seen, queue = [], list(replies)
+    """A local model endpoint that plays the given streams in order.
+
+    `seen` holds each request as parsed JSON and `seen.raw` the bytes as they arrived.
+    """
+    seen, queue = _Seen(), list(replies)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass
 
         def do_POST(self):
-            seen.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            seen.raw.append(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(json.loads(seen.raw[-1]))
             body = queue.pop(0)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -196,7 +216,8 @@ class Session:
         """The sequence expected of the pinned client before the first model turn: a version
         probe, the handshake it falls back to, a request for an event stream and the tool listing.
 
-        It follows a read-only check of the upstream 0.2.3-alpha.2 source and MCP SDK 2.2.0.
+        It follows a read-only check of the upstream 0.2.3-alpha.2 source and MCP SDK 2.2.0
+        (the client and core packages), the versions behind the 4b399c39 pin of the host module.
         No run with the pinned host has confirmed it yet.
         """
         assert self.rpc("server/discover", {"_meta": {}})[1]["error"]["code"] == -32601
@@ -293,7 +314,7 @@ def test_review_decides_directly_without_reading_the_source():
     done = _review([says(ANSWER)])
 
     assert (done.answer, done.stage, done.reads) == (ANSWER, "terminal_matched", [])
-    assert done.seen == [_native_request([USER])]
+    assert done.seen == [_sent(_native_request([USER]))]
     assert (done.receipt["tool_count"], done.receipt["tool_budget"]) == (0, 1)
     assert "witness" not in done.receipt
     assert done.receipt["mcp_methods"] == {
@@ -310,14 +331,14 @@ def test_review_without_registered_pages_is_listed_no_tool():
     done = _review([says(ANSWER)], script, offers={})
 
     assert (done.answer, listed) == (ANSWER, [])
-    assert done.seen == [_native_request([USER], pages=())]
+    assert done.seen == [_sent(_native_request([USER], pages=()))]
 
 
 def test_review_reads_one_registered_page_through_mcp_then_decides():
     done = _review([asks("P17"), says(ANSWER)])
 
     assert (done.answer, done.stage, done.reads) == (ANSWER, "terminal_matched", ["P17"])
-    assert done.seen == [_native_request([USER]), _native_request([USER, *_round("P17")])]
+    assert done.seen == [_sent(_native_request([USER])), _sent(_native_request([USER, *_round("P17")]))]
     assert done.receipt["tool_count"] == 1
     assert done.receipt["witness"] == {
         "tool": TOOL, "mcp_method": "tools/call", "page": "P17", "call_id_sha256": _digest("call_1"),
@@ -371,7 +392,7 @@ def test_domain_budget_of_two_allows_two_reads_and_refuses_a_third():
     done = _review([asks("P17"), asks("P33", "call_2"), says(ANSWER)], tool_budget=2)
 
     assert (done.answer, done.reads) == (ANSWER, ["P17", "P33"])
-    assert done.seen[2] == _native_request([USER, *_round("P17"), *_round("P33", "call_2")])
+    assert done.seen[2] == _sent(_native_request([USER, *_round("P17"), *_round("P33", "call_2")]))
     assert (done.receipt["tool_count"], done.receipt["tool_budget"]) == (2, 2)
     assert [item["page"] for item in done.receipt["witnesses"]] == ["P17", "P33"]
     assert done.receipt["witness"] == done.receipt["witnesses"][0]
@@ -607,7 +628,7 @@ def test_missing_or_wrong_authorization_is_refused_and_serves_nothing(authorizat
 
     assert refused == [REFUSED] * 5
     # Only the key holder can advance or fail the review.
-    assert (done.answer, done.reads, done.seen) == (ANSWER, [], [_native_request([USER])])
+    assert (done.answer, done.reads, done.seen) == (ANSWER, [], [_sent(_native_request([USER]))])
     assert done.receipt["mcp_methods"]["tools/list"] == 1
 
 
@@ -630,8 +651,8 @@ def test_plugin_tool_name_is_still_accepted_during_the_transition():
     done = _review([asks("P17", name=PLUGIN_TOOL), says(ANSWER)], _plugin_review)
 
     assert (done.answer, done.reads) == (ANSWER, ["P17"])
-    assert done.seen == [_native_request([USER], name=PLUGIN_TOOL),
-                         _native_request([USER, *_round("P17", name=PLUGIN_TOOL)], name=PLUGIN_TOOL)]
+    assert done.seen == [_sent(_native_request([USER], name=PLUGIN_TOOL)),
+                         _sent(_native_request([USER, *_round("P17", name=PLUGIN_TOOL)], name=PLUGIN_TOOL))]
     assert done.receipt["witness"] == {
         "tool": PLUGIN_TOOL, "page": "P17", "call_id_sha256": _digest("call_1"),
         "result_sha256": _digest(_witness_text("P17")), "headers": 2, "data_cells": 3,
@@ -692,7 +713,7 @@ def test_tool_call_in_a_review_that_offers_no_tool_stays_review_unavailable(name
     done = _review([asks("P17", name=name)], lambda session: session.review([]), offers={})
 
     assert (done.answer, done.stage, done.reads) == (None, "review_unavailable", [])
-    assert done.seen == [_native_request([USER], pages=())]
+    assert done.seen == [_sent(_native_request([USER], pages=()))]
 
 
 def _responses_review(session, name):
@@ -732,8 +753,8 @@ def test_responses_protocol_reads_through_the_gate(name, pages):
                    protocol=wire.RESPONSES, tool_budget=len(pages))
 
     assert (done.answer, done.stage, done.reads) == (ANSWER, "terminal_matched", pages)
-    assert done.seen[0] == _responses_request([RESPONSES_USER], name=name)
-    assert done.seen[-1] == _responses_request([RESPONSES_USER, *rounds], name=name)
+    assert done.seen[0] == _sent(_responses_request([RESPONSES_USER], name=name))
+    assert done.seen[-1] == _sent(_responses_request([RESPONSES_USER, *rounds], name=name))
     assert (done.receipt["protocol"], done.receipt["tool_count"], done.receipt["tool_budget"]) == (
         "openai-responses", len(pages), len(pages))
     read = done.receipt.get("witnesses", [done.receipt["witness"]])

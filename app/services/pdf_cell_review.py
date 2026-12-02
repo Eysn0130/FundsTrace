@@ -152,23 +152,31 @@ class PixelExchange(_ReviewExchange):
     # The image reply is delivered by the plugin tool only.
     tool_names = (wire.TOOL,)
 
-    def allowed_request(self,payload,protocol,prompt,pages,call,witness):
-        if protocol!=wire.CHAT or tuple(pages)!=(LABEL,):return False
+    def approved_request(self,payload,protocol,prompt,pages,call,witness):
+        # The gate forwards its own serialization of the body returned here, as for text reviews.
+        if protocol!=wire.CHAT or tuple(pages)!=(LABEL,):return None
         expected_tool=wire._tool(protocol,pages,name=self.tool)
         expected_tool['function']['description']=DESCRIPTION
-        if payload.get('tools')!=([] if call is not None else [expected_tool]):return False
+        if payload.get('tools')!=([] if call is not None else [expected_tool]):return None
         plain={**payload,'tools':[wire._tool(protocol,pages,name=self.tool)]}
         if call is not None:
             turns=payload.get('messages')
-            if not isinstance(turns,list) or len(turns)!=4 or self.witness is None:return False
+            if not isinstance(turns,list) or len(turns)!=4 or self.witness is None:return None
             encoded,size,sha=self.witness
             text=(f'Image sha256:{sha}; request preview {size[0]}x{size[1]}px. '
                   'It may be resized or re-encoded; source dimensions, format, and byte size may differ.')
             image_turn={'role':'user','content':[{'type':'text','text':'Attached image(s) from tool result:'},
                 {'type':'image_url','image_url':{'url':'data:image/png;base64,'+encoded}}]}
-            if turns[3]!=image_turn:return False
-            return wire.allowed_request({**plain,'messages':turns[:3]},protocol,prompt,pages,call,text,tool=self.tool)
-        return wire.allowed_request(plain,protocol,prompt,pages,tool=self.tool)
+            if turns[3]!=image_turn:return None
+            expected=wire.approved_request({**plain,'messages':turns[:3]},protocol,prompt,pages,call,text,tool=self.tool)
+            if expected is None:return None
+            expected['messages'].append(image_turn)
+            expected['tools']=[]
+        else:
+            expected=wire.approved_request(plain,protocol,prompt,pages,tool=self.tool)
+            if expected is None:return None
+            expected['tools']=[expected_tool]
+        return expected if payload==expected else None
 
     def _witness(self,payload):
         if self.call is None or self.read_attempted or len(self.requests)!=1 or payload!={
