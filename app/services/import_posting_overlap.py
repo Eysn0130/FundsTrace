@@ -308,10 +308,13 @@ def needs_new_preview(request, plan):
     """Whether a ready saved under an earlier duplicate reading must be previewed again.
 
     Its preview accepted rows that this reading now keeps pending for their
-    unmapped cells. A preview never showed which rows would be duplicates, so
-    a changed duplicate count alone asks for nothing.
+    unmapped cells. A row that preview already held (``request[HOLD]``) was
+    never accepted and asks for nothing. A preview never showed which rows
+    would be duplicates, so a changed duplicate count alone asks for nothing.
     """
-    return bool(plan and plan.get(_REFERENCE_HOLDS)) and request.get(POSTING_IDENTITY_KEY) != POSTING_IDENTITY_VERSION
+    if not plan or request.get(POSTING_IDENTITY_KEY) == POSTING_IDENTITY_VERSION:
+        return False
+    return bool(set(plan.get(_REFERENCE_HOLDS, ())) - set(request.get(HOLD, ())))
 DISTINCT_REFERENCE = importer.DISTINCT_REFERENCE
 # A closed list of headings whose values an issuer assigns once per posting.
 _ISSUED_NUMBER = re.compile(r"(?:流水号|流水编号|凭证号|凭证编号|订单号|订单编号|交易单号|交易号|交易编号|指令号|指令编号"

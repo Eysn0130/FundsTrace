@@ -148,9 +148,16 @@ def list_main_accounts(case_id: int = 1):
 
 
 def clear_auto_main_accounts(case_id: int):
-    """清除本案件全部"自动识别"的主账号标记（手动标记保留）"""
+    """清除本案件主账号列表中可见的"自动识别"标记（手动标记保留）。
+
+    只删除列表能看到的自动声明：品牌端点已不存在、列表不显示的内部键标记
+    留在原键上，随端点恢复（届时可再清除）。返回的数量是列表中因此消失的
+    自动条目数，与确认时显示的数量同一口径。
+    """
     n = len(db.q("select account from effective_main_accounts where case_id = ? and source = 'auto'", [case_id]))
-    db.x("delete from main_accounts where case_id = ? and source = 'auto'", [case_id])
+    db.x("""delete from main_accounts where case_id = ? and source = 'auto' and account in (
+              select raw_account from effective_main_account_declarations where case_id = ? and source = 'auto')""",
+         [case_id, case_id])
     return {"cleared": n}
 
 
