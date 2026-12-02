@@ -113,7 +113,7 @@ def _regular(root, relative):
     return path
 
 
-_TAG = re.compile(r"v0\.(0|[1-9]\d*)\.(0|[1-9]\d*)")
+_TAG = re.compile(r"v0\.([1-9]\d*)\.(0|[1-9]\d*)")
 
 
 def _version(tag):

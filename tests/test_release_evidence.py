@@ -853,11 +853,11 @@ def test_modern_snapshot_uses_actual_archive_set(candidate, tmp_path):
 
 @pytest.mark.parametrize("tag,valid", [("v0.1.17", True), ("v0.2.1", True), ("v0.10.0", True),
                                        ("v0.2", False), ("v0.02.1", False), ("v0.2.01", False), ("v1.0.0", False),
-                                       ("0.2.1", False), ("v0.2.1-rc1", False)])
+                                       ("0.2.1", False), ("v0.2.1-rc1", False), ("v0.0.5", False)])
 def test_release_tags_are_stable_v0_versions(tag, valid):
     if valid:
         release_evidence._identity(tag, "a" * 40, "1")
-        assert release_evidence._version(tag) > (0, 1, 13) or tag == "v0.1.17"
+        assert release_evidence._version(tag) > (0, 1, 13)
     else:
         with pytest.raises(ValueError, match="Invalid release tag"):
             release_evidence._identity(tag, "a" * 40, "1")

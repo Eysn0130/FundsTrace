@@ -137,6 +137,7 @@ def test_transfer_report_identity_rejects_another_pair_installer_or_missing_evid
     ({"TRANSFER_RUN_ID": "123", "DRAFT_TAG": "v0.2.1"}, True),
     ({"TRANSFER_RUN_ID": "123", "DRAFT_TAG": "v0.02.1"}, False),
     ({"TRANSFER_RUN_ID": "123", "DRAFT_TAG": "v1.0.0"}, False),
+    ({"TRANSFER_RUN_ID": "123", "DRAFT_TAG": "v0.0.5"}, False),
     ({"TRANSFER_RUN_ID": "123"}, False),
     ({"DRAFT_TAG": "v0.1.9"}, False),
     ({"TARGET_SHA256": "a" * 64, "TARGET_BYTES": "1234"}, True),

@@ -370,7 +370,7 @@ def main():
     parser.add_argument("--tag", required=True)
     args = parser.parse_args()
     assert re.fullmatch(r"[1-9]\d*", args.run_id)
-    assert re.fullmatch(r"v0\.(0|[1-9]\d*)\.(0|[1-9]\d*)", args.tag)
+    assert re.fullmatch(r"v0\.([1-9]\d*)\.(0|[1-9]\d*)", args.tag)
     run = json.loads(gh("api", f"repos/{REPO}/actions/runs/{args.run_id}"))
     assert run["conclusion"] == "success" and run["event"] == "workflow_dispatch"
     assert run["path"] == ".github/workflows/windows-candidate.yml"
