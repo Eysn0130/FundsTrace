@@ -103,6 +103,25 @@ def _search_note(result):
     return "结果按币种分别排序，顺序限于本次有界搜索候选。" + "；".join(limits) + ("。" if limits else "")
 
 
+_TIME_SOURCES = {"counterparty_ledger": "时间取自对方账簿", "unattributed": "时间所属账簿未标明"}
+_HOP_ORDERS = {"credit_first": "先入后出", "debit_first": "先出后入", "unknown": "先后未定"}
+
+
+def _time_source_note(source, label=""):
+    return f"（{label}{_TIME_SOURCES[source]}）" if source in _TIME_SOURCES else ""
+
+
+def _hop_checks(item):
+    """The pair of times compared on each transit account, as the conclusion used them."""
+    lines = []
+    for check in item.get("hop_checks") or []:
+        sides = [(check.get(f"{side}_time") or "未确定") + ("（仅日期）" if check.get(f"{side}_time_precision") == "date" else "")
+                 + _time_source_note(check.get(f"{side}_time_source")) for side in ("credit", "debit")]
+        lines.append(f"<br><span class='small'>{check.get('display_account', check['account'])}：入账 {sides[0]} → 出账 {sides[1]}"
+                     f"（{_HOP_ORDERS[check['order']]}）</span>")
+    return "".join(lines)
+
+
 def _funds_money(funds, fallback=None, currency=None):
     if not funds:
         return f"{currency or '未标明币种'} {money_display(fallback)}"
@@ -205,7 +224,7 @@ def build_report(case_id, results, case_info):
             if time_order:
                 span = f"{item.get('start_time') or '—'} → {item.get('end_time') or '—'}"
                 timing_label = "时序未确定" if item.get("continuous") is None else "时序连续" if item["continuous"] else "时序不连续"
-                timing = f"<td>{span}（{timing_label}）</td>"
+                timing = f"<td>{span}（{timing_label}）{_hop_checks(item)}</td>"
             rows += (f"<tr><td>{index + 1}</td><td>{steps}</td><td>{item['hops']} 跳</td>"
                      f"<td>{_funds_money(item.get('funds'), item['total'], item.get('currency'))}</td>{timing}</tr>")
 
@@ -221,7 +240,7 @@ def build_report(case_id, results, case_info):
         最多 {paths['max_hops']} 跳，本次返回 {paths['count']} 条同币种路径。{order_note}各边金额合计不等于守恒本金。
         {_search_note(paths)}</p>""")
         if rows:
-            timing_head = "<th>首跳 → 末跳</th>" if time_order else ""
+            timing_head = "<th>首跳 → 末跳；各中转账户比较的入账、出账时刻</th>" if time_order else ""
             add(f"<table><tr><th>#</th><th>交易路径及金额</th><th>跳数</th><th>各边金额合计</th>{timing_head}</tr>{rows}</table>")
         else:
             add("<p>当前搜索范围内未找到同币种可达路径。</p>")
@@ -254,8 +273,8 @@ def build_report(case_id, results, case_info):
         rows = ""
         for p in ff["pairs"]:
             currency = p.get('currency') or '未标明币种'
-            ins = f"{_funds_money(p['in_flow'].get('funds'), p['in_flow']['amount'], p['in_flow'].get('currency'))}（{p['in_flow']['time'][5:16]} 来自 {p['in_flow']['from'] or p['in_flow'].get('from_acct_display_account', p['in_flow']['from_acct']) or '—'}）"
-            outs = "<br>".join(f"{_funds_money(o.get('funds'), o['amount'], o.get('currency'))} → {o['to'] or o.get('to_acct_display_account', o['to_acct'])}" for o in p["out_flows"])
+            ins = f"{_funds_money(p['in_flow'].get('funds'), p['in_flow']['amount'], p['in_flow'].get('currency'))}（{p['in_flow']['time'][5:16]} 来自 {p['in_flow']['from'] or p['in_flow'].get('from_acct_display_account', p['in_flow']['from_acct']) or '—'}）{_time_source_note(p['in_flow'].get('time_source'), '入账')}"
+            outs = "<br>".join(f"{_funds_money(o.get('funds'), o['amount'], o.get('currency'))} → {o['to'] or o.get('to_acct_display_account', o['to_acct'])}{_time_source_note(o.get('time_source'), '出账')}" for o in p["out_flows"])
             rows += (f"<tr><td>{p.get('display_account', p['account'])[-6:]}<br><span class='mono'>{p.get('display_account', p['account'])}</span></td>"
                      f"<td>{ins}</td><td>{outs}</td><td>{_funds_money(p.get('out_funds'), p['out_total'], p.get('currency'))}"
                      f"<br><span class='small'>{'差额待核' if p['diff'] is None else '差额 ' + money_display(p['diff'])}</span></td>"
