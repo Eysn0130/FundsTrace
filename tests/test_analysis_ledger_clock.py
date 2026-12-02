@@ -82,6 +82,8 @@ def test_confirmed_delayed_credit_is_timed_on_the_transit_ledger(client, make_ca
     assert (check["credit_time_source"], check["debit_time_source"]) == ("own_ledger", "own_ledger")
     # The original records behind the two times are B's own, whichever record represents the event.
     assert (check["credit_entry_id"], check["debit_entry_id"]) == (rows["SYN-B1"]["id"], rows["SYN-B0"]["id"])
+    # The historical fact IDs stay integers; the original record IDs are strings.
+    assert isinstance(check["credit_id"], int) and isinstance(check["debit_id"], int)
     assert "SYN-B：入账 2026-06-02 10:03:00 → 出账 2026-06-02 10:01:00（先出后入）" in html
     assert result["fast_flows"]["pairs"] == [] and result["fast_flows"]["unassessed_observations"] == 0
     assert "（时序不连续）" in html and "（时序连续）" not in html

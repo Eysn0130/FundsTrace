@@ -152,6 +152,12 @@ BOUNDARY_DAYS = {
                                                ("LATE-OUT", "B", "Y", "50.00", "0.00", "2026-01-02")],
                                               "2026-01-01T09:00:00", "2026-01-02T08:00:00",
                                               ("ok", [], [("50.00", "100.00", "50.00")])),
+    # The explicit midnight before the start is a timed entry of the start day, where the date-only
+    # source may fall before or after it; no other timed entry is on that day.
+    "start_day_after_explicit_midnight": ([("EARLY", "W", "B", "50.00", "50.00", "2026-01-01 00:00:00"),
+                                           ("SOURCE", "X", "B", "100.00", "150.00", "2026-01-01"),
+                                           ("TARGET", "B", "Z", "100.00", "50.00", "2026-01-02 07:00:00")],
+                                          "2026-01-01T09:00:00", "2026-01-02T08:00:00", UNKNOWN),
     # No timed entry shares the date-only day: days alone order the entries.
     "start_day_alone": ([("SOURCE", "W", "B", "100.00", "100.00", "2026-01-01"),
                          ("TARGET", "B", "Z", "100.00", "0.00", "2026-01-02 09:15:00")],

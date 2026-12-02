@@ -13,7 +13,7 @@ from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 from itertools import groupby
 
 from .money import money_decimal
-from . import funds_projection, time_precision, transaction_time
+from . import db, funds_projection, time_precision, transaction_time
 
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
@@ -60,7 +60,7 @@ def _load_posting_orders(case_id, flows):
         return
     ids = [row["id"] for row in tied]
     events = list({row["fact_event_id"] for row in tied if row.get("fact_event_id")})
-    entries = db_q("""select cast(f.id as varchar) id,f.self_account,m.event_id
+    entries = db.q_raw("""select cast(f.id as varchar) id,f.self_account,m.event_id
         from effective_flows f left join event_members m
           on m.case_id=f.case_id and m.flow_id=f.id and m.status='confirmed'
         where f.case_id=? and (f.id in (select unnest(?::bigint[]))
@@ -84,25 +84,18 @@ def _load_posting_orders(case_id, flows):
 
 
 def ledger_clocks(case_id, flows, *, orders=True):
-    """Prepare a selection's facts for time_relation, hop_checks and display_record.
+    """Prepare a selection's facts for time_relation and hop_checks.
 
     The selection may hold only some records of a fact, as a canvas or a time
     window can. A confirmed event or a two-ledger pair still reads every record
     the case joins into it, so the transit account's own entry is compared
     wherever it falls. The rows keep their own time; ``orders`` also reads the
-    posting orders that equal or date-only times need.
+    posting orders that equal or date-only times need. These reads use ``db``
+    directly: the canvas needs them even when the analysis routes do not load.
     """
     _load_ledger_clocks(case_id, flows, _fact_members(case_id, flows, partial=True), show_payer_time=False)
     if orders:
         _load_posting_orders(case_id, flows)
-
-
-def display_record(row):
-    """The record a fact's time is displayed from: its payer's own record when it has one.
-
-    load_flows already shows it on the row. Either carries ``_day_only``.
-    """
-    return row.get("_display_entry") or row
 
 
 def _fact_members(case_id, flows, *, partial=False):
@@ -117,7 +110,7 @@ def _fact_members(case_id, flows, *, partial=False):
                                                else row.get("observation_count", 1) > 1)}
     names = sorted(events)
     for offset in range(0, len(names), funds_projection.CHUNK):
-        for entry in db_q("""select event_id,cast(flow_id as varchar) flow_id from event_members
+        for entry in db.q_raw("""select event_id,cast(flow_id as varchar) flow_id from event_members
                 where case_id=? and status='confirmed' and event_id in (select unnest(?::varchar[]))""",
                 [case_id, names[offset:offset + funds_projection.CHUNK]]):
             members[events[entry["event_id"]]].append(entry["flow_id"])
@@ -125,7 +118,7 @@ def _fact_members(case_id, flows, *, partial=False):
     kept = [int(row["id"]) for row in flows if (str(row["id"]) not in members if partial
                                                 else row.get("fact_kept_id") is not None)]
     for offset in range(0, len(kept), funds_projection.CHUNK):
-        members.update((row["flow_id"], [row["flow_id"], row["peer_id"]]) for row in db_q(
+        members.update((row["flow_id"], [row["flow_id"], row["peer_id"]]) for row in db.q_raw(
             """select cast(flow_id as varchar) flow_id,cast(peer_id as varchar) peer_id from mirror_pairs
             where case_id=? and flow_id in (select unnest(?::bigint[]))""",
             [case_id, kept[offset:offset + funds_projection.CHUNK]]))
@@ -146,7 +139,7 @@ def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
     entries = {}
     ids = sorted({int(key) for values in members.values() for key in values})
     for offset in range(0, len(ids), funds_projection.CHUNK):
-        entries.update((row["id"], row) for row in db_q(
+        entries.update((row["id"], row) for row in db.q_raw(
             """select cast(id as varchar) id,self_account,trade_time,trade_time_utc,trade_time_original,trade_time_offset
             from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
             [case_id, ids[offset:offset + funds_projection.CHUNK]]))
@@ -164,7 +157,6 @@ def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
         shown = row["_ledger_entries"].get(row["payer_account"]) or min(
             recorded, key=lambda entry: (transaction_time.basis(entry), transaction_time.clock(entry) is None,
                                         transaction_time.clock(entry) or _dt.min, int(entry["id"])))
-        row["_display_entry"] = shown
         if show_payer_time:
             row.update({field: shown[field] for field in ("trade_time", *transaction_time.FIELDS)})
             row["_shown_entry"] = shown

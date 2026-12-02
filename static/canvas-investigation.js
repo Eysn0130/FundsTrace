@@ -419,10 +419,20 @@
     const paths = result.paths || [];
     const complete = result.search?.complete ?? result.complete;
     const unproved = result.summary?.excluded_unproved_order_step_count || 0, reversed = result.summary?.excluded_reversed_order_step_count || 0;
-    dialogStatus(`找到 ${paths.length} 条候选路径${complete === false || result.search?.result_limited ? ' · 搜索或展示已达上限，结果并不完整' : ' · 仅限本次范围、跳数和搜索条件'}。零结果不代表全案不存在路径。${unproved ? `另有 ${unproved} 处相邻交易的先后未能确定（只有日期、同一时刻没有记账顺序或时间依据不同），未列入严格时间路径，可改用“有向关系可达”查看。` : ''}${reversed ? `另有 ${reversed} 处相邻交易按中转账户的入账、出账时刻比对为先出后入，未列入严格时间路径。` : ''}`);
+    // Only consecutive pairs whose debit could still reach the end within the hops left are counted.
+    const leftOut = [unproved ? `${unproved} 处先后未能确定（只有日期、同一时刻没有记账顺序或时间依据不同）` : '',
+      reversed ? `${reversed} 处按中转账户的入账、出账时刻比对为出账在前` : ''].filter(Boolean);
+    dialogStatus(`找到 ${paths.length} 条候选路径${complete === false || result.search?.result_limited ? ' · 搜索或展示已达上限，结果并不完整' : ' · 仅限本次范围、跳数和搜索条件'}。零结果不代表全案不存在路径。${leftOut.length ? `可在剩余跳数内通向终点的相邻交易中，另有 ${leftOut.join('，')}，未列入严格时间路径，可改用“有向关系可达”查看${result.summary?.excluded_order_counts_complete === false ? '；搜索未完成，以上计数只含已检查部分' : ''}。` : ''}`);
     const timeSources = { counterparty_ledger: '时间取自对方账簿', unattributed: '时间所属账簿未标明' }, hopOrders = { credit_first: '先入后出', debit_first: '先出后入', unknown: '先后未定' };
     const hopChecks = path => (path.hop_checks || []).map(check => {
-      const side = name => `${esc(check[`${name}_time`] || '未确定')}${check[`${name}_time_precision`] === 'date' ? '（仅日期）' : ''}${timeSources[check[`${name}_time_source`]] ? `（${timeSources[check[`${name}_time_source`]]}）` : ''}`;
+      // A compared record the canvas or window left out still names its source file and row.
+      const outside = name => {
+        if (check[`${name}_entry_in_scope`] !== false) return '';
+        const source = (check[`${name}_entry_provenance`]?.sources || [])[0];
+        const where = source ? ` · ${source.member_path || source.filename || '来源未登记'} 行 ${source.member_path ? source.member_row ?? '未登记' : source.source_row ?? '未登记'}` : '';
+        return `（原记录 ${check[`${name}_entry_id`]} 不在当前画布或时间窗内${where}）`;
+      };
+      const side = name => `${esc(check[`${name}_time`] || '未确定')}${check[`${name}_time_precision`] === 'date' ? '（仅日期）' : ''}${timeSources[check[`${name}_time_source`]] ? `（${timeSources[check[`${name}_time_source`]]}）` : ''}${esc(outside(name))}`;
       return `<p class="muted">${esc(check.display_account || accountLabel(check.account))}：入账 ${side('credit')} → 出账 ${side('debit')}（${hopOrders[check.order] || '先后未定'}）</p>`;
     }).join('');
     // A date-only record shows its date, never the midnight it is stored at.
@@ -430,14 +440,14 @@
     const flowById = new Map((result.flows || []).map(flow => [flow.id, flow]));
     const evidence = hop => {
       const ids = hop.flow_ids || hop.ids || [], rows = ids.slice(0,50).map(id => flowById.get(String(id))).filter(Boolean);
-      return `<details class="investigation-evidence"><summary>核查 ${ids.length} 笔依据${ids.length>50?'（屏幕前 50 笔）':''}</summary>${rows.map(f => `<p><b>流水 ${esc(f.id)}</b> · ${esc(f.amount ?? '金额待定')} ${esc(f.currency || '未标注币种')} · ${esc(stamp(f.trade_time, f.trade_time_precision) || '无时间')}<br>${esc(f.summary || '无摘要')}<br>原始记录：${esc((f.original_ids || [f.id]).join('、'))}</p><ul>${(f.provenance || []).flatMap(record => (record.sources || []).map(source => `<li>${esc(source.filename || '来源未登记')} · ${esc(source.member_path || source.sheet || '')} · 行 ${esc(source.member_path ? source.member_row ?? '未登记' : source.source_row ?? '未登记')}${source.member_path ? ` · 包内记录 ${esc(source.source_row ?? '未登记')}` : ''} · 原记录 ${esc(record.flow_id)}<br><small>解析器 ${esc(source.parser_version || '未登记')} · SHA-256 ${esc(source.sha256 || '未登记')}</small></li>`)).join('') || '<li>未登记原始文件来源</li>'}</ul>`).join('')}</details>`;
+      return `<details class="investigation-evidence"><summary>核查 ${ids.length} 笔依据${ids.length>50?'（屏幕前 50 笔）':''}</summary>${rows.map(f => `<p><b>流水 ${esc(f.id)}</b> · ${esc(f.amount ?? '金额待定')} ${esc(f.currency || '未标注币种')} · ${esc(stamp(f.trade_time, f.trade_time_precision) || '无时间')}${f.trade_time_entry_id && ((f.original_ids || []).length > 1 || String(f.trade_time_entry_id) !== String(f.id)) ? `（时间取自原记录 ${esc(f.trade_time_entry_id)}）` : ''}<br>${esc(f.summary || '无摘要')}<br>原始记录：${esc((f.original_ids || [f.id]).join('、'))}</p><ul>${(f.provenance || []).flatMap(record => (record.sources || []).map(source => `<li>${esc(source.filename || '来源未登记')} · ${esc(source.member_path || source.sheet || '')} · 行 ${esc(source.member_path ? source.member_row ?? '未登记' : source.source_row ?? '未登记')}${source.member_path ? ` · 包内记录 ${esc(source.source_row ?? '未登记')}` : ''} · 原记录 ${esc(record.flow_id)}<br><small>解析器 ${esc(source.parser_version || '未登记')} · SHA-256 ${esc(source.sha256 || '未登记')}</small></li>`)).join('') || '<li>未登记原始文件来源</li>'}</ul>`).join('')}</details>`;
     };
     el('pathResults').innerHTML = `<p class="muted">${esc(accountLabel(parameters.start_account))} → ${esc(accountLabel(parameters.end_account))} · 最多 ${parameters.max_hops} 跳 · ${parameters.mode === 'chronological' ? '严格时间递增：每一跳按中转账户自身账簿的入账、出账时刻比较；排除无时间、未知币种、非正金额及先后未能确定的交易' : '有向关系可达'} · ${parameters.scope === 'visible' ? '当前显示范围' : '完整追踪图'} · ${esc(parameters.start || '不限起点')} — ${esc(parameters.end || '不限终点')}</p>${button('pathDownload','保存本次结果与完整依据 JSON')}` + paths.map((path,index) => {
       const hops = path.steps || path.edges || [], accounts = path.accounts || path.nodes || [hops[0]?.source, ...hops.map(h=>h.target)].filter(Boolean);
       return `<section class="investigation-path"><h3>路径 ${index+1} · ${esc(path.currency || '未标注币种')} · ${hops.length} 跳</h3>
         <p class="investigation-chain">${(path.display_accounts || accounts.map(accountLabel)).map(esc).join(' → ')}</p>${hopChecks(path)}
         ${path.principal ? `<details class="investigation-evidence"><summary>核查来源份额与限制</summary><p>${esc(root.FundsFacts?.principal(path.principal) || '本次来源份额尚未确定').replaceAll('\n','<br>')}</p></details>` : ''}
-        <div class="investigation-table-scroll"><table><thead><tr><th>有向交易</th><th>金额 / 币种</th><th>交易时间<br><small class="muted">同一笔显示付款方原行</small></th><th>流水依据</th></tr></thead><tbody>${hops.map(h => `<tr><td>${esc(h.source_display_account || accountLabel(h.source))} → ${esc(h.target_display_account || accountLabel(h.target))}</td><td>${esc(h.funds && root.FundsFacts ? root.FundsFacts.totals(h.funds) : `${h.amount ?? h.total ?? '金额待定'} ${path.currency ?? h.currency ?? ''}`)}</td><td>${esc(h.trade_time || h.time || `${stamp(h.first_time || h.tmin, h.first_time_precision) || '—'} — ${stamp(h.last_time || h.tmax, h.last_time_precision) || '—'}`)}</td><td>${evidence(h)}</td></tr>`).join('')}</tbody></table></div>
+        <div class="investigation-table-scroll"><table><thead><tr><th>有向交易</th><th>金额 / 币种</th><th>交易时间<br><small class="muted">同一笔优先取本次范围内的付款方原行</small></th><th>流水依据</th></tr></thead><tbody>${hops.map(h => `<tr><td>${esc(h.source_display_account || accountLabel(h.source))} → ${esc(h.target_display_account || accountLabel(h.target))}</td><td>${esc(h.funds && root.FundsFacts ? root.FundsFacts.totals(h.funds) : `${h.amount ?? h.total ?? '金额待定'} ${path.currency ?? h.currency ?? ''}`)}</td><td>${esc(h.trade_time || h.time || `${stamp(h.first_time || h.tmin, h.first_time_precision) || '—'} — ${stamp(h.last_time || h.tmax, h.last_time_precision) || '—'}`)}</td><td>${evidence(h)}</td></tr>`).join('')}</tbody></table></div>
         <footer><button type="button" class="btn small" data-path-focus="${index}">定位并选中路径账户</button><button type="button" class="btn small" data-path-group="${index}">用路径账户新建分组</button></footer></section>`;
     }).join('');
     el('pathDownload').addEventListener('click', () => {
