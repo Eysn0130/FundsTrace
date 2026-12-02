@@ -60,7 +60,6 @@ def refused_or_as_displayed(response, displayed):
     assert exported_amounts(response) == displayed
 
 
-@pytest.mark.xfail(strict=True, reason="待修复，审查条号 10：同一画布在另一窗口新增流水后，旧画布仍成功导出另一组金额")
 def test_stale_window_cannot_export_a_member_added_elsewhere(client, make_case):
     cid, ids = seeded(client, make_case)
     track(client, cid, [ids["SYN-R10-1"]])
@@ -69,7 +68,6 @@ def test_stale_window_cannot_export_a_member_added_elsewhere(client, make_case):
     refused_or_as_displayed(export(client, cid, revision, digest), ["10.00"])
 
 
-@pytest.mark.xfail(strict=True, reason="待修复，审查条号 10：同一画布在另一窗口移出流水后，旧画布仍成功导出另一组金额")
 def test_stale_window_cannot_export_after_a_member_was_removed_elsewhere(client, make_case):
     cid, ids = seeded(client, make_case)
     track(client, cid, list(ids.values()))
@@ -91,3 +89,28 @@ def test_another_canvas_change_does_not_refuse_the_unchanged_canvas(client, make
     response = export(client, cid, revision, digest)
     assert response.status_code == 200, response.text
     assert exported_amounts(response) == ["10.00"]
+
+
+def test_graph_file_exports_check_the_same_displayed_membership(client, make_case):
+    """HTML, PNG and PDF carry the digest too; the workbook is not a special case."""
+    from test_graph_image_export import image_url, synthetic_image
+    cid, ids = seeded(client, make_case)
+    track(client, cid, [ids["SYN-R10-1"]])
+    revision, digest = shown(client, cid)
+
+    def responses():
+        html = client.post("/api/export/graph.html", json={
+            "case_name": "Synthetic", "case_id": cid, "canvas_id": 0, "membership_digest": digest, "nodes": [], "edges": [],
+            "view": {"scope": "all", "mode": "overview", "total_nodes": 0, "total_edges": 0, "visible_nodes": 0,
+                     "visible_edges": 0, "label_mode": "auto", "analysis_revision": revision}})
+        image = {"image": image_url(synthetic_image()), "case_id": cid, "canvas_id": 0, "flow_ids": [ids["SYN-R10-1"]],
+                 "expected_revision": revision, "membership_digest": digest}
+        return [html.status_code, client.post("/api/export/graph.png", json=image).status_code,
+                client.post("/api/export/graph.pdf", json=image).status_code]
+
+    assert responses() == [200, 200, 200]
+    track(client, cid, [ids["SYN-R10-2"]])
+    assert responses() == [409, 409, 409]
+    assert "membership_digest" not in client.post("/api/export/graph.html", json={
+        "case_name": "Synthetic", "case_id": cid, "canvas_id": 0, "membership_digest": shown(client, cid)[1],
+        "nodes": [], "edges": []}).text

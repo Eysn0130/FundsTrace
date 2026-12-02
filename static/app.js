@@ -7570,8 +7570,8 @@ function bindUI() {
     state.graphView.openingFit?.cancel();
     if (format === 'xlsx') {
       task.setPhase('generating');
-      const expected=state.lastGraph.analysis_revision;
-      const response = await fetch(`/api/export/tracked.xlsx?case_id=${context.caseId}&canvas_id=${context.canvasId || 0}${expected?`&expected_revision=${encodeURIComponent(expected)}`:''}`);
+      const expected=state.lastGraph.analysis_revision, membership=state.lastGraph.membership_digest;
+      const response = await fetch(`/api/export/tracked.xlsx?case_id=${context.caseId}&canvas_id=${context.canvasId || 0}${expected?`&expected_revision=${encodeURIComponent(expected)}`:''}${membership?`&membership_digest=${encodeURIComponent(membership)}`:''}`);
       const blob = await exportResponse(response, task.isCurrent);
       if (blob && task.isCurrent()) downloadBlob(blob, `资金追踪流水_案件${context.caseId}_画布${context.canvasId || 0}.xlsx`);
       return;
@@ -7587,7 +7587,8 @@ function bindUI() {
       const snapshot = await window.__collectSnapshot();
       if (!assertGraph()) return;
       if (!snapshot?.nodes?.length) throw new Error('当前范围暂无图谱');
-      const response = await fetch('/api/export/graph.html', { method: 'POST', ...jsonOpts({ ...snapshot, canvas_id: context.canvasId || 0 }) });
+      const response = await fetch('/api/export/graph.html', { method: 'POST', ...jsonOpts({ ...snapshot, canvas_id: context.canvasId || 0,
+        ...(state.lastGraph.membership_digest ? { membership_digest: state.lastGraph.membership_digest } : {}) }) });
       const blob = await exportResponse(response, current);
       if (!assertGraph()) return;
       if (blob) downloadBlob(blob, `${snapshot.case_name || '资金图谱'}_图谱.html`);
@@ -7599,7 +7600,7 @@ function bindUI() {
     if (!url?.startsWith('data:image/png')) throw new Error('未获得图像数据，请重试');
     task.setPhase('generating');
     const response = await fetch(`/api/export/graph.${format}`, { method: 'POST', ...jsonOpts({ image: url, description, case_id:context.caseId, canvas_id:context.canvasId || 0, flow_ids:flowIds,
-      expected_revision:state.lastGraph.analysis_revision }) });
+      expected_revision:state.lastGraph.analysis_revision, ...(state.lastGraph.membership_digest ? { membership_digest: state.lastGraph.membership_digest } : {}) }) });
     const blob = await exportResponse(response, current);
     if (!assertGraph()) return;
     if (blob) downloadBlob(blob, `${filename}.${format}`);

@@ -1859,6 +1859,8 @@ class GraphHtmlIn(BaseModel):
     case_id: Optional[int] = Field(default=None, gt=0)
     # The exported canvas; with it the same-pair note counts only this canvas.
     canvas_id: Optional[int] = Field(default=None, ge=0)
+    # The canvas membership the snapshot was taken from (/api/graph's digest).
+    membership_digest: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     w: int = 1200
     h: int = 800
     nodes: list = []
@@ -1883,7 +1885,8 @@ def export_graph_html(body: GraphHtmlIn):
     # With the exported canvas named, the same-pair note covers the records
     # behind the snapshot's relations, as for PNG and PDF.
     pending_note = _export_basis(body.case_id, body.view.analysis_revision if body.view else None, body.canvas_id,
-                                 _snapshot_flow_ids(body.edges) if body.canvas_id is not None else None)
+                                 _snapshot_flow_ids(body.edges) if body.canvas_id is not None else None,
+                                 membership=body.membership_digest)
     g6 = (STATIC_DIR / "vendor" / "g6.min.js").read_text(encoding="utf-8")
     g6 = g6.replace("</script", "<\\/script")
     presentation = (STATIC_DIR / "graph-presentation.js").read_text(encoding="utf-8")
@@ -1896,6 +1899,7 @@ def export_graph_html(body: GraphHtmlIn):
     route_quality = re.sub(r"</script", r"<\\/script", route_quality, flags=re.I)
     data = body.model_dump()
     data.pop("canvas_id", None)  # scope for the same-pair note only, not display data
+    data.pop("membership_digest", None)
     # Keep older export payloads unchanged when optional display metadata is absent.
     if body.view is not None:
         for key in ("relation_filter", "amount_width", "time_window", "statistics_policy", "resolution_revision", "analysis_revision", "source_funds", "source_funds_scope", "transaction_count"):
@@ -1993,11 +1997,13 @@ class GraphPdfIn(BaseModel):
     # same-pair note. Without them the description is kept as sent.
     canvas_id: Optional[int] = Field(default=None, ge=0)
     flow_ids: Optional[list[Annotated[int, Field(ge=1, le=2**63 - 1)]]] = None
+    membership_digest: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
     def described(self):
         """The description with the undecided same-pair basis of this scope."""
         note = _export_basis(self.case_id, self.expected_revision, self.canvas_id, self.flow_ids,
-                             note=self.canvas_id is not None and self.flow_ids is not None)
+                             note=self.canvas_id is not None and self.flow_ids is not None,
+                             membership=self.membership_digest)
         return "\n".join(text for text in (self.description, note) if text) or self.description
 
 
@@ -2015,20 +2021,30 @@ def _snapshot_flow_ids(edges):
     return sorted(found)
 
 
-def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True):
+def _check_canvas_membership(case_id, canvas_id, membership):
+    """Refuse an export whose displayed canvas gained or lost records since.
+
+    Tracking on a canvas does not move the case's analysis revision; the digest
+    /api/graph returned is the canvas's own version. Call under db._lock."""
+    if membership is not None and trace_review.canvas_membership(case_id, canvas_id or 0) != membership:
+        raise HTTPException(409, "画布上的流水已在其他窗口变化，请刷新画布后再导出")
+
+
+def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None):
     """Check the export's revision and read its same-pair note in one view.
 
     Both happen under the writer lock: a verdict or import arriving meanwhile
     either precedes the check (the export is refused) or follows the read (the
     file states the basis of the snapshot it carries)."""
-    if expected is not None and case_id is None:
-        raise HTTPException(422, "带分析修订的导出必须指定案件")
+    if (expected is not None or membership is not None) and case_id is None:
+        raise HTTPException(422, "带分析修订或画布成员摘要的导出必须指定案件")
     if case_id is None:
         return ""
     from . import analysis_snapshot, mirror_pairs
     with db._lock:
         if expected is not None:
             analysis_snapshot.revision(case_id, expected)
+        _check_canvas_membership(case_id, canvas_id, membership)
         return mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)) if note else ""
 
 
@@ -2134,10 +2150,12 @@ def _png_to_pdf_lossless(png: bytes, description: Optional[str] = None) -> bytes
 
 
 @app.get("/api/export/tracked.xlsx")
-def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional[str] = None):
+def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional[str] = None,
+                   membership_digest: Optional[str] = Query(default=None, pattern=r"^[0-9a-f]{64}$")):
     with db._lock:
         from . import analysis_snapshot, event_resolution, funds_projection, mirror_pairs
         revision = analysis_snapshot.revision(case_id, expected_revision)
+        _check_canvas_membership(case_id, canvas_id, membership_digest)
         rows, pending = _tracked_export_data(case_id, canvas_id)
         original_rows = rows
         from . import source_ledger

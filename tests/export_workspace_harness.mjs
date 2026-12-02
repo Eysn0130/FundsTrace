@@ -483,3 +483,13 @@ test('an image export sends the records of the relations in the picture as its n
   const request = source.slice(source.indexOf('fetch(`/api/export/graph.${format}`'));
   assert.match(request.slice(0, 400), /canvas_id:context\.canvasId \|\| 0, flow_ids:flowIds/);
 });
+
+test('every canvas export names the membership digest the displayed graph carried', () => {
+  const start = source.indexOf('  async function executeExportFormat(format, task)'), end = source.indexOf('  exportWorkspace = installExportWorkspace(', start);
+  const body = source.slice(start, end);
+  assert.equal(body.match(/fetch\(/g).length, 3);
+  assert.equal(body.match(/membership_digest/g).length >= 6, true);
+  assert.match(body, /tracked\.xlsx\?[^;]*membership_digest=\$\{encodeURIComponent\(membership\)\}/);
+  assert.match(body, /graph\.html'[^;]*membership_digest: state\.lastGraph\.membership_digest/);
+  assert.match(body, /graph\.\$\{format\}`[^;]*membership_digest: state\.lastGraph\.membership_digest/);
+});
