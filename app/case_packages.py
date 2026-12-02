@@ -2294,7 +2294,7 @@ def import_package(content):
 
 
 def delete_package_case(case_id):
-    from .services import trial_review_receipts
+    from .services import imports, trial_review_receipts
 
     if case_id == 1:
         raise HTTPException(400, "默认案件不可删除")
@@ -2323,6 +2323,14 @@ def delete_package_case(case_id):
             if had_photos:
                 shutil.copytree(backup, photo_dir, dirs_exist_ok=True)
             raise
+        # The case is gone; remove its original uploads now rather than leave
+        # them for a global run the desktop never makes. Outside the restore
+        # block above: a failed removal stays queued for the next deletion or
+        # cleanup and never undoes the deletion or restores its photos.
+        try:
+            imports.purge_deleted_case_uploads()
+        except Exception:
+            pass
     return {"ok": True, "deleted_flows": deleted}
 
 

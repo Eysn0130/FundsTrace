@@ -511,3 +511,98 @@ def test_background_parser_reads_verified_snapshot_after_canonical_path_replaced
     assert job["stage"] == "done", job
     assert database.q_raw("select sum(amount) n from flows where case_id=?", [cid])[0]["n"] == 10_000_000_000_000_000
     assert path.is_symlink()
+
+
+def test_deleting_a_case_removes_its_original_uploads_at_once(database, make_case):
+    from app import case_packages
+    cid, other = make_case("Synthetic deleted case"), make_case("Synthetic kept case")
+    ready = upload(cid)["import_id"]
+    complete = upload(cid)
+    imports.commit(str(cid), complete["import_id"], body(complete))
+    assert poll(cid, complete["import_id"])["stage"] == "done"
+    kept = upload(other)["import_id"]
+    expired = upload(other)["import_id"]
+    expire(database, expired)
+    uploads = database.DATA_DIR / "uploads"
+    assert all((uploads / f"{iid}.csv").exists() for iid in (ready, complete["import_id"], kept, expired))
+    case_packages.delete_package_case(cid)
+    assert not (uploads / f"{ready}.csv").exists() and not (uploads / f"{complete['import_id']}.csv").exists()
+    assert database.q("select count(*) n from import_file_gc")[0]["n"] == 0
+    # Another case's uploads, even expired and unqueued, are left to its own cleanup.
+    assert (uploads / f"{kept}.csv").read_bytes() == CSV and (uploads / f"{expired}.csv").read_bytes() == CSV
+    assert database.q("select count(*) n from import_sessions where case_id=?", [other])[0]["n"] == 2
+
+
+def test_a_failed_removal_keeps_the_deletion_and_a_later_deletion_finishes_it(database, make_case, monkeypatch):
+    from app import case_packages
+    cid, later = make_case("Synthetic deleted case"), make_case("Synthetic later case")
+    iid = upload(cid)["import_id"]
+    original_unlink = Path.unlink
+    def fail(path, *args, **kwargs):
+        if path.name == f"{iid}.csv":
+            raise OSError("synthetic unlink denied")
+        return original_unlink(path, *args, **kwargs)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "unlink", fail)
+        assert case_packages.delete_package_case(cid)["ok"]
+    assert database.q("select count(*) n from cases where id=?", [cid])[0]["n"] == 0
+    assert database.q("select import_id from import_file_gc") == [{"import_id": iid}]
+    assert (database.DATA_DIR / "uploads" / f"{iid}.csv").exists()
+    # A case's own cleanup never reaches another (deleted) case's queue.
+    assert imports.cleanup_uploads(str(later), dry_run=False)["queued"] == 0
+    assert (database.DATA_DIR / "uploads" / f"{iid}.csv").exists()
+    case_packages.delete_package_case(later)
+    assert not (database.DATA_DIR / "uploads" / f"{iid}.csv").exists()
+    assert database.q("select count(*) n from import_file_gc")[0]["n"] == 0
+
+
+def test_a_removal_error_never_fails_the_deletion_or_restores_its_photos(database, make_case, monkeypatch):
+    from app import case_packages
+    cid = make_case("Synthetic deleted case")
+    iid = upload(cid)["import_id"]
+    photos = database.DATA_DIR / "photos" / f"c{cid}"
+    photos.mkdir(parents=True)
+    (photos / "synthetic.png").write_bytes(b"synthetic photo")
+    def broken(*args, **kwargs):
+        raise RuntimeError("synthetic database failure during removal")
+    monkeypatch.setattr(imports, "_purge_queued", broken)
+    assert case_packages.delete_package_case(cid)["ok"]
+    assert not photos.exists()
+    assert database.q("select count(*) n from cases where id=?", [cid])[0]["n"] == 0
+    assert database.q("select import_id from import_file_gc") == [{"import_id": iid}]
+
+
+def test_a_deletion_inside_an_enclosing_transaction_keeps_the_files_until_it_commits(database, make_case):
+    from app import case_packages
+    cid = make_case("Synthetic deleted case")
+    iid = upload(cid)["import_id"]
+    with database.transaction():
+        case_packages.delete_package_case(cid)
+        assert (database.DATA_DIR / "uploads" / f"{iid}.csv").exists()
+    assert imports.purge_deleted_case_uploads()["deleted"] == 1
+    assert not (database.DATA_DIR / "uploads" / f"{iid}.csv").exists()
+
+
+def test_removal_leaves_an_unbound_legacy_session_and_a_replaced_original(database, make_case):
+    from app import case_packages
+    cid = make_case("Synthetic deleted case")
+    legacy = upload(cid, legacy=True)["import_id"]
+    database.x("update import_sessions set case_id=null where import_id=?", [legacy])
+    database.x("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,? from import_sessions where import_id=?",
+               [imports._now(), legacy])
+    replaced = upload(cid)["import_id"]
+    source = database.DATA_DIR / "uploads" / f"{replaced}.csv"
+    source.write_bytes(b"synthetic replacement")
+    case_packages.delete_package_case(cid)
+    assert (database.DATA_DIR / "uploads" / f"{legacy}.csv").read_bytes() == CSV
+    assert source.read_bytes() == b"synthetic replacement"
+    assert {row["import_id"] for row in database.q("select import_id from import_file_gc")} == {legacy, replaced}
+
+
+def test_a_session_still_parsing_when_its_case_is_deleted_loses_its_original(database, make_case):
+    from app import case_packages
+    cid = make_case("Synthetic deleted case")
+    iid = upload(cid)["import_id"]
+    database.x("update import_sessions set stage='parsing' where import_id=?", [iid])
+    case_packages.delete_package_case(cid)
+    assert not (database.DATA_DIR / "uploads" / f"{iid}.csv").exists()

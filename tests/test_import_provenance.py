@@ -295,7 +295,7 @@ def test_invalid_package_lineage_never_creates_partial_case(database, make_case,
     assert database.q("select count(*) n from cases") == before
 
 
-def test_case_delete_queues_only_its_managed_uploads_and_is_atomic(database, make_case, tmp_path, monkeypatch):
+def test_case_delete_removes_only_its_managed_uploads_and_is_atomic(database, make_case, tmp_path, monkeypatch):
     case_id, other = make_case("Delete"), make_case("Keep")
     parsed = read_rows(csv_source(tmp_path))
     commit_source(case_id, parsed)
@@ -314,8 +314,14 @@ def test_case_delete_queues_only_its_managed_uploads_and_is_atomic(database, mak
     assert database.q("select count(*) n from import_file_gc") == [{"n": 0}]
     assert database.q("select count(*) n from flow_sources where case_id=?", [case_id]) == [{"n": 1}]
     monkeypatch.setattr(database, "transaction", original)
+    uploads = database.DATA_DIR / "uploads"
+    uploads.mkdir(parents=True, exist_ok=True)
+    upload = uploads / f"{parsed[2]['source_id']}.csv"
+    upload.write_bytes((tmp_path / "synthetic.csv").read_bytes())
     case_packages.delete_package_case(case_id)
-    assert database.q("select import_id from import_file_gc") == [{"import_id": parsed[2]["source_id"]}]
+    # The committed deletion removes the case's queued original at once.
+    assert not upload.exists()
+    assert database.q("select count(*) n from import_file_gc") == [{"n": 0}]
     for table in ("flows", "batches", "import_sources", "flow_sources", "import_sessions"):
         assert database.q(f"select count(*) n from {table} where case_id=?", [case_id]) == [{"n": 0}]
     assert database.q("select count(*) n from import_sessions where case_id=?", [other]) == [{"n": 1}]
