@@ -329,10 +329,9 @@
     on('investigationTimeClear', async () => { resetPreview(); await edit('清除时间窗口', p => { p.timeWindow = emptyWindow(); }, context, source); });
     on('investigationTimeApply', async (_, t) => {
       const w = readWindow(); dialogStatus('正在核对窗口内流水…');
-      const projected = hasWindow(w) ? await loadProjection(w) : null;
+      if (hasWindow(w)) await loadProjection(w);
       if (!currentDialog(t)) return;
       resetPreview(); await edit('设置时间窗口', p => { p.timeWindow = w; }, context, source); toast('时间窗口已应用；已追踪流水完整保留');
-      window.requestMirrorJudgment?.('window', projected ? (projected.edges || []).flatMap(edge => edge.ids || []) : null);
     });
     on('investigationStartPlayback', async (_, t) => {
       const w = { ...readWindow(), includeUndated: false };

@@ -247,7 +247,6 @@ window.addEventListener('DOMContentLoaded', async () => {
     const startupContext = caseContext();
     if (!(scopedCanvas > 0)) {
       await loadGraph(true, startupContext, { tableQuery: 'caller' });
-      if (isCurrentCase(startupContext)) window.requestMirrorJudgment?.('open');
     }
     try {
       await applyPendingFocusEdge();
@@ -2243,6 +2242,22 @@ function syncGraphEdgeLabel(item,outline,anchorOverride) {
   outline?.toBack?.();
   model.labelPlacement=result.mode==='above'?'above':'inline';
   if(state.presentation.edgeLabels[key]?.underline===true)FundsGraphPresentation.decorateLabel?.(item,effectiveGraphLabelStyle('edge',key));
+  syncMirrorDot(item,key,model,result);
+}
+/* P0-3: a small dot at the amount's top-right corner marks an undecided
+ * same-pair edge. Display only: never in the label text, saved canvas or
+ * image exports (whose notes carry the count basis instead). */
+function syncMirrorDot(item,key,model,placed) {
+  const group=item.getContainer?.(), existing=(group?.get?.('children')||[]).find(shape=>shape.get('name')==='funds-mirror-dot');
+  const box=placed?.bbox, view=state.graphView;
+  if(!view.mirrorDotEdges?.has(key)||view.exportDepth||model.label===undefined||!box
+    ||![box.minX,box.maxX,box.minY].every(Number.isFinite)) { existing?.remove?.(true); return; }
+  const lines=String(model.label).split('\n');
+  // The label is centred: with time or summary lines, the amount line is narrower.
+  const right=lines.length>1?(box.minX+box.maxX)/2+Math.max(0,graphTextSize(lines[0],effectiveGraphLabelStyle('edge',key)).width-12)/2:box.maxX;
+  const attrs={x:right+2,y:box.minY+1,r:2.5,fill:'#ffb81c',stroke:'#7a4b00',lineWidth:.8};
+  if(existing){existing.attr(attrs);existing.show?.();}
+  else group?.addShape?.('circle',{name:'funds-mirror-dot',capture:false,attrs});
 }
 function syncGraphEdgeLabels() {
   for(const item of state.graph?.getEdges?.()||[])syncGraphEdgeLabel(item);
@@ -2586,7 +2601,6 @@ async function loadCanvas(id, { tableQuery = 'binding' } = {}) {
   applyCanvasSnapshot(r.snapshot);
   window.FundsWorkspaceSession?.restore();
   state.canvasName = r.name;
-  window.requestMirrorJudgment?.('open');
   toast(`已调阅画布「${r.name}」（如需继续编辑，记得点「保存」）`);
 }
 
@@ -2664,9 +2678,8 @@ function bindCanvases() {
         await loadGraph(true, activated, action === 'delete' ? { tableQuery: 'caller' } : {});
         if (!isCurrentCase(activated)) return;
         if (action === 'clone') applyCanvasSnapshot(snapshot);
-        if (action !== 'delete') window.requestMirrorJudgment?.('open');
         if (action === 'delete') {
-          try { window.FundsWorkspaceSession?.restore(); window.requestMirrorJudgment?.('open'); }
+          try { window.FundsWorkspaceSession?.restore(); }
           catch (error) {
             try { if (isCurrentCase(activated) && !state.graphLoading) await doSearch(1); }
             finally { throw error; }
@@ -2714,7 +2727,6 @@ function bindCanvases() {
       try {
         if (snapshot) applyCanvasSnapshot(snapshot);
         window.FundsWorkspaceSession?.restore();
-        window.requestMirrorJudgment?.('open');
       } catch (error) {
         try { if (isCurrentCase(activated) && !state.graphLoading) await doSearch(1); }
         finally { throw error; }
@@ -3095,6 +3107,7 @@ function renderGraph(rebinding = null) {
   const filtered = typeof FundsGraphPresentation !== 'undefined'
     ? FundsGraphPresentation.displayData(scoped, state.presentation) : scoped;
   const g = window.FundsInvestigation?.scopeGraph?.(filtered, projected) || filtered;
+  view.mirrorDotEdges = mirrorDotEdgeKeys(g.edges, full.mirror_pending);
   updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice));
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
     : (view.fullIndex || FundsGraphView.createIndex(g));
@@ -4782,39 +4795,57 @@ function revokeContext(context, token) {
   }).catch(() => { /* A lost revocation cannot admit a queued write from this view. */ });
 }
 
-/* ---------------- 同笔待裁判（工单 P0-2） ----------------
+/* ---------------- 同笔待裁判（工单 P0-2，P0-3 调整） ----------------
  * Groups of two-ledger records that may be one transfer count by the least
- * possible number until judged. Only four user operations request a judgment:
- * tracking records, bulk tracking, opening a canvas and applying a time window.
- * State stays in memory per case, canvas and binding generation.
+ * possible number until judged; the canvas marks their edges with a small dot.
+ * Only clicking 流向追踪 (tracking sources/destinations) asks for a judgment,
+ * for the groups its new records touch. Opening a case or canvas, a time window
+ * and adding rows from the trace review modal (whose 同笔 column already lists
+ * them) never ask. State stays in memory per case, canvas and binding generation.
  */
 const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false };
+
+/* Edges of this display that hold both rows of an undecided pair: the same
+ * rows the least-number count folds. A window showing one side has no dot. */
+function mirrorDotEdgeKeys(edges, pending) {
+  const partners = new Map(), keys = new Set();
+  for (const group of pending || []) for (const pair of group?.facts?.pairs || []) {
+    if (pair?.kept == null || pair?.folded == null) continue;
+    const kept = String(pair.kept);
+    partners.set(kept, [...(partners.get(kept) || []), String(pair.folded)]);
+  }
+  if (!partners.size) return keys;
+  for (const edge of edges || []) {
+    if (!edge || edge.kind === 'source_ledger') continue;
+    const ids = new Set((edge.ids || []).map(String));
+    for (const id of ids) {
+      if ((partners.get(id) || []).some(other => ids.has(other))) { keys.add(edgeKey(edge)); break; }
+    }
+  }
+  return keys;
+}
 
 function mirrorJudgmentBinding() {
   return `${state.caseId}:${state.canvasId || 0}:${state.canvasGeneration}`;
 }
 
 function requestMirrorJudgment(trigger, ids = null) {
+  // Only 流向追踪 asks, and only about the groups its new records touch.
+  if (trigger !== 'track' || !ids) return;
   const binding = mirrorJudgmentBinding();
   if (mirrorJudgment.binding !== binding) {
     Object.assign(mirrorJudgment, { binding, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false });
   }
   const pending = state.lastGraph?.mirror_pending || [];
-  const scope = ids ? new Set(Array.from(ids, String)) : null;
-  if (trigger === 'open') mirrorJudgment.dismissed.clear();
-  // Re-tracking a member brings its group back; only groups touched by this
-  // operation's new records are asked about.
-  const touched = scope && trigger === 'track' ? pending.filter(group => group.member_ids.some(id => scope.has(String(id)))) : pending;
-  if (scope && trigger === 'track') {
-    // ...also out of the open modal's round, so closing it does not dismiss them.
-    const again = new Set(touched.map(group => group.group_key));
-    again.forEach(key => mirrorJudgment.dismissed.delete(key));
-    mirrorJudgment.round = mirrorJudgment.round.filter(key => !again.has(key));
-  }
-  const inWindow = scope && trigger === 'window' ? touched.filter(group => group.payer_ids.some(id => scope.has(String(id)))
-    && group.payee_ids.some(id => scope.has(String(id)))) : touched;
+  const scope = new Set(Array.from(ids, String));
+  // Re-tracking a member brings its group back...
+  const touched = pending.filter(group => group.member_ids.some(id => scope.has(String(id))));
+  // ...also out of the open modal's round, so closing it does not dismiss them.
+  const again = new Set(touched.map(group => group.group_key));
+  again.forEach(key => mirrorJudgment.dismissed.delete(key));
+  mirrorJudgment.round = mirrorJudgment.round.filter(key => !again.has(key));
   const queued = new Set(mirrorJudgment.queue);
-  for (const group of inWindow) {
+  for (const group of touched) {
     if (!mirrorJudgment.dismissed.has(group.group_key) && !queued.has(group.group_key)) mirrorJudgment.queue.push(group.group_key);
   }
   pumpMirrorJudgment();
@@ -6725,7 +6756,6 @@ async function openManagedCase(id, context, options = {}) {
     try {
       if (snapshot) applyCanvasSnapshot(snapshot);
       window.FundsWorkspaceSession?.restore();
-      window.requestMirrorJudgment?.('open');
     } catch (error) {
       try { if (isCurrentCase(canvasBinding) && !state.graphLoading) await doSearch(1); }
       finally { throw error; }
