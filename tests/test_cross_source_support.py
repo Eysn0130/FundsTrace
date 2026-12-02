@@ -1,0 +1,385 @@
+"""A second export may independently support an existing ledger observation.
+
+Synthetic public controls modeled on two carriers of one bank detail: a
+37-column uniform feedback CSV and the same 35 named columns as a workbook.
+A later carrier row may only add row-level, withdrawable support when its own
+original cells prove every stored field of the one existing observation.
+"""
+import csv
+import io
+import time
+from decimal import Decimal
+
+import pytest
+from openpyxl import Workbook
+
+HEADERS = ("IP地址 MAC地址 交易余额 交易发生地 交易对手余额 交易对方卡号 交易对方名称 交易对方证件号码 "
+           "交易对方账号 交易对方账号开户行 交易摘要 交易时间 交易是否成功 交易柜员号 交易流水号 交易类型 "
+           "交易网点代码 交易网点名称 交易金额 传票号 借贷标志 凭证号 凭证种类 商户号 商户名称 备注 "
+           "姓名(查询条件) 币种 日志号 本方卡号 本方账号 查询卡号 查询账号 终端号 证件号码(查询条件)").split()
+CSV_HEADERS = HEADERS[:2] + ["Unnamed: 35", "Unnamed: 36"] + HEADERS[2:]
+
+
+def posting(number, time_text, amount, side, currency="CNY", counter="10002", **changes):
+    row = {"交易余额": "200.00", "交易对方名称": "工程对照", "交易对方账号": counter, "交易时间": time_text,
+           "交易是否成功": "1", "交易流水号": number, "交易金额": amount, "借贷标志": side, "币种": currency,
+           "本方卡号": "000820", "本方账号": "000810"}
+    row.update(changes)
+    return row
+
+
+def base_rows():
+    return [posting("PUBLIC-2", "2032-06-07 09:00:00", "40.21", "收"),
+            posting("PUBLIC-3", "2032-06-07 09:00:08", "13.44", "支", counter="10003"),
+            posting("PUBLIC-4", "2032-06-07 09:00:04", "11.16", "支", counter="10004"),
+            posting("PUBLIC-5", "2032-06-07 09:00:02", "9.36", "支", currency="USD", counter="10005")]
+
+
+def csv_carrier(rows):
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    writer.writerow(CSV_HEADERS)
+    for row in rows:
+        writer.writerow([row.get(name, "") for name in CSV_HEADERS])
+    return "parallel.csv", stream.getvalue().encode("utf-8")
+
+
+def workbook_carrier(rows, name="parallel.xlsx", *, padded=False):
+    """The same named columns as a workbook; ``padded`` adds the two empty
+    trailing columns a workbook writer leaves for "Unnamed: 35/36"."""
+    tail = ["", ""] if padded else []
+    book = Workbook()
+    sheet = book.active
+    sheet.append([*HEADERS, *tail])
+    for row in rows:
+        sheet.append([*(row.get(column, "") for column in HEADERS), *tail])
+    stream = io.BytesIO()
+    book.save(stream)
+    return name, stream.getvalue()
+
+
+def register(client, cid, carrier):
+    name, blob = carrier
+    base = f"/api/v1/cases/{cid}"
+    view = client.post(base + "/imports/preview", files={"file": (name, blob)})
+    assert view.status_code == 200, view.text
+    view = view.json()
+    url = f"{base}/imports/{view['import_id']}"
+    body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}
+    if ready := view.get("ready_evidence") or view.get("layout_review"):
+        body["ready_revision"] = ready["revision"]
+    response = client.post(url + "/commit", json=body)
+    assert response.status_code == 200, response.text
+    deadline = time.monotonic() + 30
+    while time.monotonic() < deadline:
+        job = client.get(url).json()
+        if job["stage"] in {"done", "error"}:
+            break
+        time.sleep(.01)
+    assert job["stage"] == "done", job
+    result = job["result"]
+    [document] = result["table_summary"]["documents"]
+    journal = client.get(url + "/records", params={"member_path": document["member_path"],
+                                                   "include_preview": False, "page_size": 100}).json()
+    return {"source_id": result["source_id"], "batch_id": result["batch_id"], "profile": result["table_summary"]["profile"],
+            "rows": {item["source_row"]: item for item in journal["items"]}}
+
+
+def funds(client, cid):
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    return stats["funds"]["observation_count"], stats["amount_totals"]
+
+
+def supports(client, cid, flow_id):
+    return client.get(f"/api/v1/cases/{cid}/flows/{flow_id}/sources", params={"page_size": 100}).json()["total"]
+
+
+def withdraw(client, cid, source):
+    return client.delete(f"/api/batches/{source['batch_id']}", params={"case_id": cid}).status_code
+
+
+def summary(source):
+    return {n: (row["disposition"], bool(row["flow_id"]), row.get("reason_code")) for n, row in sorted(source["rows"].items())}
+
+
+def flows(client, cid):
+    return {row["trade_no"]: row for row in client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 100}).json()["items"]}
+
+
+def cold_reopen(database):
+    with database._lock:
+        database._con.close()
+        database._con = None
+
+
+CNY_USD = [{"currency": "CNY", "amount": "64.81"}, {"currency": "USD", "amount": "9.36"}]
+
+
+def pair(client, cid, csv_first, workbook_rows=None):
+    carriers = [csv_carrier(base_rows()), workbook_carrier(workbook_rows or base_rows(), "equivalent.xlsx")]
+    if not csv_first:
+        carriers.reverse()
+    first = register(client, cid, carriers[0])
+    assert all(row["disposition"] == "imported" for row in first["rows"].values())
+    return first, register(client, cid, carriers[1])
+
+
+@pytest.mark.parametrize("csv_first", [True, False])
+@pytest.mark.parametrize("withdraw_first", [True, False])
+def test_second_carrier_supports_each_observation_once_and_survives_either_withdrawal(
+        client, database, make_case, csv_first, withdraw_first):
+    cid = make_case("Synthetic two carriers")
+    first, second = pair(client, cid, csv_first)
+    assert {n: row["disposition"] for n, row in second["rows"].items()} == dict.fromkeys((2, 3, 4, 5), "duplicate")
+    assert all(second["rows"][n]["flow_id"] == first["rows"][n]["flow_id"] for n in (2, 3, 4, 5))
+    assert funds(client, cid) == (4, CNY_USD)
+    ids = [first["rows"][n]["flow_id"] for n in (2, 3, 4, 5)]
+    assert [supports(client, cid, fid) for fid in ids] == [2, 2, 2, 2]
+
+    cold_reopen(database)
+    assert funds(client, cid) == (4, CNY_USD)
+    removed, kept = (first, second) if withdraw_first else (second, first)
+    assert withdraw(client, cid, removed) == 200
+    assert funds(client, cid) == (4, CNY_USD)
+    assert [supports(client, cid, fid) for fid in ids] == [1, 1, 1, 1]
+    remaining = client.get(f"/api/v1/cases/{cid}/flows/{ids[0]}/sources", params={"page_size": 100}).json()["items"]
+    assert [item["source_id"] for item in remaining] == [kept["source_id"]]
+
+    cold_reopen(database)
+    assert funds(client, cid) == (4, CNY_USD)
+    assert withdraw(client, cid, kept) == 200
+    assert funds(client, cid)[0] == 0
+
+
+def test_a_different_independent_number_stays_a_separate_observation(client, make_case):
+    cid = make_case("Synthetic separate number")
+    rows = base_rows()
+    rows[0]["交易流水号"] = "SEPARATE-2"
+    first, second = pair(client, cid, True, rows)
+    assert second["rows"][2]["disposition"] == "imported" and second["rows"][2]["flow_id"] != first["rows"][2]["flow_id"]
+    assert [second["rows"][n]["disposition"] for n in (3, 4, 5)] == ["duplicate"] * 3
+    assert funds(client, cid)[0] == 5
+
+
+@pytest.mark.parametrize("change", [
+    {"交易网点名称": "只更改公开原网点"},                 # a shared original column differs
+    {"交易流水号": "", "凭证号": "VOUCHER-219"},          # a voucher is not the transaction number
+])
+def test_row_without_complete_own_proof_stays_pending(client, make_case, change):
+    cid = make_case("Synthetic incomplete proof")
+    rows = base_rows()
+    rows[0].update(change)
+    first, second = pair(client, cid, True, rows)
+    assert second["rows"][2]["disposition"] == "unresolved" and not second["rows"][2]["flow_id"]
+    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+    assert [second["rows"][n]["disposition"] for n in (3, 4, 5)] == ["duplicate"] * 3
+    assert funds(client, cid) == (4, CNY_USD)
+
+
+@pytest.mark.parametrize("position,note", [
+    (3, "PUBLIC-3仅用于查询前笔，不是本笔流水号"),   # the number is restated elsewhere
+    (3, "见PUBLIC-3.该号只作查询"),                  # restated inside a longer token
+    (3, "NO.PUBLIC-3仅查询前笔"),
+    (3, "O3所列流水号只供查询上一笔"),                # a cell address points at row 3
+    (3, "见R3C15，该号仅作前笔查询"),                  # RC coordinates
+    (3, "O2:O4区间流水号只供查询"),                    # an A1 range covering row 3
+    (3, "第3行流水号仅查询上笔"),                      # an ordinal row reference
+    (1, "本行流水号仅用于查询前笔"),                   # the row's own note limits its number
+    (1, "本笔流水号仅供查询"),
+])
+@pytest.mark.parametrize("both_carriers", [True, False])
+def test_identifier_cited_by_another_cell_cannot_prove_the_row(client, make_case, position, note, both_carriers):
+    cid = make_case("Synthetic cited identifier")
+    rows = base_rows()
+    rows[position]["备注"] = note
+    first = register(client, cid, csv_carrier(rows if both_carriers else base_rows()))
+    admitted = funds(client, cid)
+    second = register(client, cid, workbook_carrier(rows))
+    assert second["rows"][3]["disposition"] == "unresolved" and not second["rows"][3]["flow_id"]
+    if first["rows"][3]["flow_id"]:
+        assert supports(client, cid, first["rows"][3]["flow_id"]) == 1
+    assert funds(client, cid) == admitted
+
+
+def test_identifier_reused_on_another_row_cannot_prove_the_row(client, make_case):
+    cid = make_case("Synthetic reused identifier")
+    rows = base_rows() + [posting("PUBLIC-2", "2032-06-07 09:20:00", "40.21", "收")]
+    first, second = pair(client, cid, True, rows)
+    assert second["rows"][2]["disposition"] == "unresolved" and not second["rows"][2]["flow_id"]
+    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+
+
+def test_repeated_identifier_in_the_later_carrier_keeps_both_rows_pending(client, make_case):
+    cid = make_case("Synthetic repeated identifier")
+    rows = base_rows()
+    rows[1]["交易流水号"] = " PUBLIC-2 "
+    first, second = pair(client, cid, True, rows)
+    assert second["rows"][2]["disposition"] == "unresolved" and second["rows"][3]["disposition"] == "unresolved"
+    assert supports(client, cid, first["rows"][2]["flow_id"]) == supports(client, cid, first["rows"][3]["flow_id"]) == 1
+
+
+def test_blank_own_card_on_both_carriers_still_supports(client, make_case):
+    cid = make_case("Synthetic blank card")
+    rows = [dict(row, 本方卡号="") for row in base_rows()]
+    first = register(client, cid, csv_carrier(rows))
+    second = register(client, cid, workbook_carrier(rows))
+    assert [second["rows"][n]["disposition"] for n in (2, 3, 4, 5)] == ["duplicate"] * 4
+    assert funds(client, cid) == (4, CNY_USD)
+
+
+def test_another_case_is_never_supported(client, make_case):
+    left, right = make_case("Synthetic left"), make_case("Synthetic right")
+    register(client, left, csv_carrier(base_rows()))
+    other = register(client, right, workbook_carrier(base_rows()))
+    assert [other["rows"][n]["disposition"] for n in (2, 3, 4, 5)] == ["imported"] * 4
+    assert funds(client, left) == funds(client, right) == (4, CNY_USD)
+
+
+def test_first_carrier_withdrawn_after_preview_fails_without_partial_write(client, make_case):
+    cid = make_case("Synthetic stale preview")
+    first = register(client, cid, csv_carrier(base_rows()))
+    name, blob = workbook_carrier(base_rows())
+    base = f"/api/v1/cases/{cid}"
+    view = client.post(base + "/imports/preview", files={"file": (name, blob)}).json()
+    assert withdraw(client, cid, first) == 200
+    url = f"{base}/imports/{view['import_id']}"
+    body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}
+    if ready := view.get("ready_evidence") or view.get("layout_review"):
+        body["ready_revision"] = ready["revision"]
+    response = client.post(url + "/commit", json=body)
+    if response.status_code == 200:
+        deadline = time.monotonic() + 30
+        while (job := client.get(url).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
+            time.sleep(.01)
+    observations = funds(client, cid)[0]
+    # Either the stale link is refused as a whole, or the confirmation re-binds
+    # to the current state and imports each row once. Never a link to a
+    # withdrawn observation, never double money.
+    assert observations in (0, 4)
+    if observations == 4:
+        assert all(supports(client, cid, row["id"]) == 1 for row in flows(client, cid).values())
+
+
+def test_third_carrier_adds_a_third_support_and_withdrawals_keep_one_observation(client, make_case):
+    cid = make_case("Synthetic three carriers")
+    first = register(client, cid, csv_carrier(base_rows()))
+    second = register(client, cid, workbook_carrier(base_rows()))
+    rows = [dict(row, 附注="") for row in base_rows()]
+    book = Workbook()
+    book.active.append([*HEADERS, "附注"])
+    for row in rows:
+        book.active.append([row.get(column, "") for column in [*HEADERS, "附注"]])
+    stream = io.BytesIO()
+    book.save(stream)
+    third = register(client, cid, ("third.xlsx", stream.getvalue()))
+    ids = [first["rows"][n]["flow_id"] for n in (2, 3, 4, 5)]
+    assert [third["rows"][n]["flow_id"] for n in (2, 3, 4, 5)] == ids
+    assert [supports(client, cid, fid) for fid in ids] == [3, 3, 3, 3]
+    for source, remaining in ((second, 2), (first, 1)):
+        assert withdraw(client, cid, source) == 200
+        assert funds(client, cid) == (4, CNY_USD)
+        assert [supports(client, cid, fid) for fid in ids] == [remaining] * 4
+    assert withdraw(client, cid, third) == 200
+    assert funds(client, cid)[0] == 0
+
+
+def test_stale_link_is_refused_inside_the_write_transaction(client, database, make_case):
+    from app import importer
+    from app.services.cases import ServiceError
+    cid = make_case("Synthetic stale link")
+    first = register(client, cid, csv_carrier(base_rows()))
+    fid = first["rows"][2]["flow_id"]
+    stored = database.q_raw("select * from flows where case_id=? and id=?", [cid, fid])[0]
+    row = {**{key: stored[key] for key in ("trade_no", "trade_time", "payer_name", "payer_account", "payer_bank",
+                                           "payee_name", "payee_account", "payee_bank", "amount", "balance",
+                                           "currency", "summary", "channel", "self_account", "self_name")},
+           "trade_time_utc": None, "_source_row": 1}
+    batches = database.q_raw("select count(*) n from batches where case_id=?", [cid])
+    for link, changed in ((fid, {"amount": str(Decimal(stored["amount"]) + 1)}), (int(fid) + 10_000, {})):
+        with pytest.raises(ServiceError) as refused:
+            importer.commit_rows("stale.csv", "A", [{**row, **changed}], case_id=cid, posting_links={1: link})
+        assert refused.value.status == 409 and refused.value.code == "posting_link_stale"
+    assert database.q_raw("select count(*) n from batches where case_id=?", [cid]) == batches
+    assert funds(client, cid) == (4, CNY_USD) and supports(client, cid, fid) == 1
+    assert withdraw(client, cid, first) == 200
+    with pytest.raises(ServiceError):
+        importer.commit_rows("stale.csv", "A", [row], case_id=cid, posting_links={1: fid})
+    assert funds(client, cid)[0] == 0
+
+
+def test_citation_index_stays_linear_on_a_large_region():
+    from app.services.import_posting_overlap import _RegionCitations
+    rows = [["2026-01-05 10:00:00", f"2026{n:08d}", "转账 往来款"] for n in range(60_000)]
+    rows[59_999][2] = "202600000123仅用于查询前笔；O50:O60只供查询"
+    started = time.monotonic()
+    index = _RegionCitations(rows, 1, len(rows), {1})
+    assert time.monotonic() - started < 30
+    assert index.status(124, rows[123], 1, [(1, rows[123][1])]) == "reference_in_note"
+    assert index.status(55, rows[54], 1, [(1, rows[54][1])]) == "row_addressed"
+    assert index.status(2, rows[1], 1, [(1, rows[1][1])]) == "exclusive"
+    rows[0][2] = "O2:O150000只供查询"
+    wide = _RegionCitations(rows[:10], 1, 10, {1})
+    assert wide.status(5, rows[4], 1, [(1, rows[4][1])]) == "row_addressed"   # clipped, not dropped
+
+
+def two_postings_one_number():
+    rows = base_rows()
+    rows[1].update({"交易流水号": "PUBLIC-2"})          # rows 2 and 3 share one number
+    return rows
+
+
+def test_a_number_shared_by_whole_matching_groups_is_released_together(client, make_case):
+    cid = make_case("Synthetic shared number groups")
+    first = register(client, cid, csv_carrier(two_postings_one_number()))
+    second = register(client, cid, workbook_carrier(two_postings_one_number()))
+    assert [second["rows"][n]["disposition"] for n in (2, 3, 4, 5)] == ["duplicate"] * 4
+    assert [second["rows"][n]["flow_id"] for n in (2, 3)] == [first["rows"][n]["flow_id"] for n in (2, 3)]
+    assert funds(client, cid) == (4, CNY_USD)
+
+
+def test_a_shared_number_with_an_unmatched_member_keeps_the_whole_group_pending(client, make_case):
+    cid = make_case("Synthetic batch payout")
+    first = register(client, cid, csv_carrier(base_rows()))
+    later = base_rows() + [posting("PUBLIC-2", "2032-06-07 09:00:00", "40.21", "收", counter="20002")]
+    second = register(client, cid, workbook_carrier(later))
+    assert second["rows"][2]["disposition"] == "unresolved" and not second["rows"][2]["flow_id"]
+    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+
+
+def test_a_group_larger_on_the_registered_side_stays_pending(client, make_case):
+    cid = make_case("Synthetic unequal groups")
+    first = register(client, cid, csv_carrier(two_postings_one_number()))
+    later = [row for n, row in enumerate(two_postings_one_number()) if n != 1]
+    second = register(client, cid, workbook_carrier(later))
+    assert second["rows"][2]["disposition"] == "unresolved"
+    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
+
+
+def test_a_number_repeated_in_another_column_stays_pending(client, make_case):
+    cid = make_case("Synthetic other column")
+    rows = base_rows()
+    rows[2]["传票号"] = "PUBLIC-2"
+    first = register(client, cid, csv_carrier(rows))
+    second = register(client, cid, workbook_carrier(rows))
+    assert second["rows"][2]["disposition"] == "unresolved"
+    assert second["rows"][3]["disposition"] == "duplicate"
+
+
+def test_a_voucher_repeated_only_in_its_column_does_not_hold_the_row(client, make_case):
+    cid = make_case("Synthetic shared voucher")
+    rows = [dict(row, 凭证号="VOUCHER-COMMON") for row in base_rows()]
+    first = register(client, cid, csv_carrier(rows))
+    second = register(client, cid, workbook_carrier(rows, padded=True))
+    assert [second["rows"][n]["disposition"] for n in (2, 3, 4, 5)] == ["duplicate"] * 4
+
+
+def test_a_short_number_stays_pending_with_its_reason(client, make_case):
+    cid = make_case("Synthetic short number")
+    rows = base_rows()
+    rows[0]["交易流水号"] = "P2"
+    first = register(client, cid, csv_carrier(rows))
+    second = register(client, cid, workbook_carrier(rows))
+    assert second["rows"][2]["disposition"] == "unresolved"
+    assert "原号不足四位" in second["rows"][2]["details"]["reason"]
+    assert [second["rows"][n]["disposition"] for n in (3, 4, 5)] == ["duplicate"] * 3
+    assert supports(client, cid, first["rows"][2]["flow_id"]) == 1

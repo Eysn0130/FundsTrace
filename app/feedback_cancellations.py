@@ -31,6 +31,11 @@ _ANNOTATION = re.compile(
 )
 
 
+def has_reported_cancellation_fragment(text):
+    """An affirmative source fragment can conflict with validity without proving a completed cancellation."""
+    return any(_ANNOTATION.fullmatch(part.strip()) for part in _FRAGMENTS.split(text))
+
+
 def cancellation_text(source):
     found = False
     for column in ("摘要说明", "备注", "交易类型"):

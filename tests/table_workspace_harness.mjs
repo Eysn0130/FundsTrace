@@ -311,7 +311,7 @@ function harness({ entityInputs = false, geometry = false, columnStorage = null,
       const traceEnd = editor.indexOf('  window.FundsCanvasEditor =', traceStart);
       assert.ok(traceStart >= 0 && traceEnd > traceStart);
       vm.runInContext(editor.slice(traceStart, traceEnd), context);
-      vm.runInContext(editor.slice(editor.indexOf('  function track(ids, remove)'), editor.indexOf('  const neighborhood =')), context);
+      vm.runInContext(editor.slice(editor.indexOf('  function track(ids, remove, review)'), editor.indexOf('  const neighborhood =')), context);
       const bulkStart = editor.indexOf("    $('#btnBulkTrack').onclick = () => {");
       const bulkEnd = editor.indexOf("    $('#btnClearGraph').onclick =", bulkStart);
       assert.ok(bulkStart >= 0 && bulkEnd > bulkStart);
@@ -440,6 +440,7 @@ function lifecycleHarness({ canvas = 0 } = {}) {
     },
   };
   vm.runInContext(section('async function openManagedCase(', 'function installCaseWorkspace('), f.context);
+  vm.runInContext(section('let modelTrialCapability;', 'function renderContextModelTrial('), f.context);
   return { ...f, lifecycleCalls: calls, async start() {
     let start;
     const listen = f.context.window.addEventListener;
@@ -1651,4 +1652,24 @@ test('horizontal wheel and Shift scrolling plus native scroll events never fetch
   viewport.scrollLeft = 200; viewport.fire('scroll'); viewport.fire('scroll'); await flush();
   assert.equal(f.requests.length, 2, 'the compensated baseline also ignores later horizontal and programmatic scroll events');
   assert.equal(viewport.scrollTop, compensated); assert.equal(viewport.scrollLeft, 200);
+});
+
+test('both rows of a two-ledger mirror pair select and clear together and are announced as one transfer', async () => {
+  const f = harness();
+  const kept = { ...flow(7), observation_ids: ['7'], mirror_role: 'kept', mirror_peer_id: '9', granularity: 'unresolved_observation' };
+  const folded = { ...flow(9), observation_ids: ['9'], mirror_role: 'folded', mirror_peer_id: '7', granularity: 'unresolved_observation' };
+  f.network(async () => ({ page: 1, size: 50, total: 3, rows: [flow(8), folded, kept] }));
+  await f.search();
+  const row = id => f.rows().find(node => node.dataset.id === String(id));
+  // This DOM keeps data attributes only; the light style and spoken note are
+  // covered by the browser check. Here: one observation set links the rows.
+  assert.deepEqual(row(9).dataset.observationIds.split(',').sort(), ['7', '9']);
+  assert.deepEqual(row(8).dataset.observationIds.split(','), ['8']);
+  f.toggleAnchor(9, true);
+  assert.equal(f.box(9).checked, true); assert.equal(f.box(7).checked, true); assert.equal(f.box(8).checked, false);
+  assert.equal(f.element('flowCkCount').textContent, '已选锚点 2 条记录');
+  f.toggleAnchor(7, false);
+  assert.equal(f.box(9).checked, false); assert.equal(f.box(7).checked, false);
+  assert.equal(f.element('flowCkCount').textContent, '已选锚点 0 条记录');
+  assert.equal(f.membershipCalls.length, 0);
 });

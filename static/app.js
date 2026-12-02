@@ -130,6 +130,7 @@ window.addEventListener('unhandledrejection', event => {
   toast(error.message || '当前操作未完成，请重试读取或查看详情。', 'err', error.feedbackScope);
 });
 function selectCase(caseId) {
+  if (state.ctx) closeContext();
   revokePendingGraphTarget();
   window.FundsMainAccountsActions?.revoke();
   window.FundsDataToolsActions?.revoke();
@@ -233,6 +234,7 @@ window.addEventListener('DOMContentLoaded', async () => {
   try {
     initWatermark();
     bindUI();
+    bindTrialLedgerLookup();
     installNeighborhood();
     installNodeFinder();
     initGraph();
@@ -240,8 +242,13 @@ window.addEventListener('DOMContentLoaded', async () => {
     await loadCases();
     void window.FundsImportWorkflow?.restore();
     await refreshStats();
+    const scopedCanvas = state.cases.find(entry => entry.id === state.caseId)?.scoped_canvas_id;
+    if (scopedCanvas > 0) await loadCanvas(scopedCanvas, { tableQuery: 'caller' });
     const startupContext = caseContext();
-    await loadGraph(true, startupContext, { tableQuery: 'caller' });
+    if (!(scopedCanvas > 0)) {
+      await loadGraph(true, startupContext, { tableQuery: 'caller' });
+      if (isCurrentCase(startupContext)) window.requestMirrorJudgment?.('open');
+    }
     try {
       await applyPendingFocusEdge();
       await refreshCanvasList(null).catch(() => {});
@@ -364,9 +371,9 @@ function updateHeader() {
   const hasCoverageGaps = coverage?.scope === 'source_reported_flows' && [coverage?.unresolved_records, coverage?.cancelled_records, coverage?.excluded_flows, coverage?.non_monetary_records].some(value => value > 0);
   if (coverageNote) {
     coverageNote.hidden = true;
-    $('#statLine').title = s.flows == null && s.funds?.observation_count != null ? '来源观察条数记录来源过账；同笔关系未确定，不能作为确定交易笔数或累计金额。原始时间与各自余额见来源核对。' : coverage?.scope === 'source_reported_flows' ? '原始金额展示合计；已确认同笔只计一次，其余来源逐条保留。经济事件结论见资金统计；原始来源行见案件与导入。' : '';
-    const transactionScope = s.flows == null ? `当前有效交易笔数未确定${s.funds?.observation_count != null ? `；来源观察 ${fmtCount(s.funds.observation_count)} 条` : ''}。` : `当前流水 ${fundsCount(s.funds, s.flows)}（已确认同笔只计一次）。`;
-    const amountScope = s.flows == null ? '同笔关系未确定，金额是否确定及其范围以当前资金统计为准，不代表结算净额。' : '展示合计保留原始金额；已确认同笔只计一次，其余来源逐条保留。经济事件结论见资金统计，不代表结算净额。';
+    $('#statLine').title = s.flows == null && s.funds?.observation_count != null ? '来源观察条数记录来源过账；同笔关系未确定，不能作为确定交易笔数或累计金额。原始时间与各自余额见来源核对。' : coverage?.scope === 'source_reported_flows' ? '原始金额展示合计；已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留。经济事件结论见资金统计；原始来源行见案件与导入。' : '';
+    const transactionScope = s.flows == null ? `当前有效交易笔数未确定${s.funds?.observation_count != null ? `；来源观察 ${fmtCount(s.funds.observation_count)} 条` : ''}。` : `当前流水 ${fundsCount(s.funds, s.flows)}（已确认同笔、两侧账本同一笔各只计一次）。`;
+    const amountScope = s.flows == null ? '同笔关系未确定，金额是否确定及其范围以当前资金统计为准，不代表结算净额。' : '展示合计保留原始金额；已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留。经济事件结论见资金统计，不代表结算净额。';
     coverageNote.textContent = !hasCoverageGaps ? '' : `${transactionScope}来源审计保留 ${fmtCount(coverage?.unresolved_records ?? 0)} 条资金含义未确定的条目、${fmtCount(coverage?.cancelled_records ?? 0)} 条已配对冲正/撤销记录及 ${fmtCount(coverage?.non_monetary_records ?? 0)} 条无资金变动记录；审计包含历史处理，撤回后仍保留，不表示当前仍有对应流水或历史问题已解决。${amountScope}${(coverage?.excluded_flows ?? 0) > 0 ? `本案有 ${fmtCount(coverage.excluded_flows)} 条留存来源流水未计入有效统计。` : ''}`;
     if (s.resolution?.conflicts) coverageNote.textContent += ` 账户资料有 ${fmtCount(s.resolution.conflicts)} 处冲突，原始记录已保留，可在账户详情中核对。`;
     if (s.event_summary?.conflict_entries) coverageNote.textContent += ` ${fmtCount(s.event_summary.conflict_entries)} 条来源的同笔关联资料存在矛盾，同笔结论未确定；原行、账号、方向与金额仍保留，经济事件结论见资金统计。请在“案件与导入”的导入记录中核对原行与原值。`;
@@ -465,7 +472,7 @@ function sourceLedgerHtml(row) {
 function renderFlows(rows) {
   const tracked = new Set([...state.tracked].map(String));
   $('#flowTbody').innerHTML = rows.length ? rows.map(r => `
-    <tr data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}" class="clickable" tabindex="0" aria-label="流水 ${esc(fmtTime(r.trade_time))}，双击或 Enter 查看详情">
+    <tr data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}" class="clickable${r.mirror_role === 'folded' ? ' mirror-folded' : ''}" tabindex="0" aria-label="流水 ${esc(fmtTime(r.trade_time))}${mirrorRowNote(r)}，双击或 Enter 查看详情">
       <td><label class="flow-anchor"><input type="checkbox" class="flow-ck" data-id="${esc(r.id)}" data-observation-ids="${esc(flowObservationIds(r).join(','))}"></label></td>
       <td title="${esc(fmtTime(r.trade_time))}">${flowTimeCell(r.trade_time)}</td>
       <td title="${esc([r.payer_name,r.payer_display_account || r.payer_account].filter(Boolean).join('\n'))}">${partyCell(r.payer_name, r.payer_display_account || r.payer_account)}</td>
@@ -485,9 +492,14 @@ function renderFlows(rows) {
 }
 
 function flowObservationIds(row) {
-  if (Array.isArray(row.observation_ids)) return [...new Set(row.observation_ids.map(String))];
+  if (Array.isArray(row.observation_ids)) return [...new Set([...row.observation_ids, ...(row.mirror_peer_id ? [row.mirror_peer_id] : [])].map(String))];
   if (row.dataset?.observationIds !== undefined) return [...new Set(row.dataset.observationIds.split(',').filter(Boolean))];
   return [row.dataset?.id ?? row.id];
+}
+
+// Two-ledger mirror rows (both present) select, track and untrack together.
+function mirrorRowNote(row) {
+  return row.mirror_role === 'folded' ? '，对侧账本记录，与另一行为同一笔' : row.mirror_role === 'kept' ? '，与对侧账本记录为同一笔' : '';
 }
 
 /* ---------------- 追踪上图 ---------------- */
@@ -569,6 +581,7 @@ function newGraphView(labelMode) {
     drawnNodes: 0, drawnEdges: 0, exportDepth: 0, amountWidths: null, recentNodeIds: new Set(), autoRoutes: {} };
 }
 function resetGraphView() {
+  updateGraphLedgerSummary();
   closeEdgeTraceDialog(false);
   state.graphView.openingFit?.cancel();
   cancelAnnotationDrag?.(); closeAnnotationEditor();
@@ -586,6 +599,7 @@ function resetGraphView() {
   graphMetric('reset');
 }
 function activateCanvas(id) {
+  if (state.ctx && !state.ctx.closed) closeContext();
   if (pendingGraphContext && requestedCanvasId !== id) revokePendingGraphTarget();
   window.FundsCanvasActions?.revoke();
   caseWorkspace?.revoke();
@@ -610,6 +624,14 @@ function activateCanvas(id) {
   state.graphInited = false;
   state.canvasId = id; state.canvasGeneration += 1; bindFeedback(); resetGraphView(); revokePhotoCrop(true);
   updateHeader(); updateGraphViewStatus();
+}
+function updateGraphLedgerSummary(summary, observationNote) {
+  const node = $('#graphLedgerSummary');
+  if (!node) return;
+  const count = summary?.count;
+  const text = count != null ? `账面往来 ${fmtCount(count)} 笔 · ${totalLabel(summary.amount_totals).replaceAll('\n', ' / ')}（${fmtCount(summary.observation_count)} 条原行）`
+    : '';
+  if (node.textContent !== text) node.textContent = text;
 }
 function graphMetric(phase, extra = {}) {
   syncMinimapNavigation();
@@ -2552,18 +2574,19 @@ function scheduleCanvasOpeningFit() {
   timer=setTimeout(consume,250);
 }
 
-async function loadCanvas(id) {
+async function loadCanvas(id, { tableQuery = 'binding' } = {}) {
   if (hasNodeDrafts() && !await leaveNodeDrafts()) return;
   const context = caseContext();
   const r = await api(`/api/canvases/${id}?case_id=${context.caseId}`);
   if (!isCurrentCase(context)) return;
   activateCanvas(r.id);
   const activated = caseContext();
-  await loadGraph();
+  await loadGraph(true, activated, { tableQuery });
   if (!isCurrentCase(activated)) return;
   applyCanvasSnapshot(r.snapshot);
   window.FundsWorkspaceSession?.restore();
   state.canvasName = r.name;
+  window.requestMirrorJudgment?.('open');
   toast(`已调阅画布「${r.name}」（如需继续编辑，记得点「保存」）`);
 }
 
@@ -2641,8 +2664,9 @@ function bindCanvases() {
         await loadGraph(true, activated, action === 'delete' ? { tableQuery: 'caller' } : {});
         if (!isCurrentCase(activated)) return;
         if (action === 'clone') applyCanvasSnapshot(snapshot);
+        if (action !== 'delete') window.requestMirrorJudgment?.('open');
         if (action === 'delete') {
-          try { window.FundsWorkspaceSession?.restore(); }
+          try { window.FundsWorkspaceSession?.restore(); window.requestMirrorJudgment?.('open'); }
           catch (error) {
             try { if (isCurrentCase(activated) && !state.graphLoading) await doSearch(1); }
             finally { throw error; }
@@ -2690,6 +2714,7 @@ function bindCanvases() {
       try {
         if (snapshot) applyCanvasSnapshot(snapshot);
         window.FundsWorkspaceSession?.restore();
+        window.requestMirrorJudgment?.('open');
       } catch (error) {
         try { if (isCurrentCase(activated) && !state.graphLoading) await doSearch(1); }
         finally { throw error; }
@@ -3009,7 +3034,10 @@ function edgeLabel(e) {
   if (e.kind === 'source_ledger') return '';
   const lines = [];
   const s = state.edgeLabels;
-  if (s.has('money') && (e.cnt != null || e.total != null || e.amount_totals?.some(item => item.amount != null))) lines.push(`${fundsCount(e.funds, e.cnt).replace(/ /g, '')}·${totalLabel(e.amount_totals, e.total, e.currencies?.[0])}`);
+  const pendingPair = Boolean(e.source_observation_notice);
+  const count = fundsCount(e.funds, e.cnt).replace(/ /g, '');
+  const countLabel = pendingPair ? `${count}（同笔待核）` : count;
+  if (s.has('money') && (e.cnt != null || e.total != null || e.amount_totals?.some(item => item.amount != null))) lines.push(`${countLabel}·${pendingPair ? '原额合计' : ''}${totalLabel(e.amount_totals, e.total, e.currencies?.[0])}`);
   else if (s.has('currency') && e.currencies?.length) lines.push(e.currencies.join(' / '));
   if (s.has('summary')) {
     const summaries=e.summaries || [], full=summaries.slice(0,2).join(' / '), chars=Array.from(full);
@@ -3020,7 +3048,7 @@ function edgeLabel(e) {
     const t = fmtEdgeSpan(e.tmin, e.tmax);
     if (t) lines.push(t);
   }
-  return lines.join('\n') || (e.cnt == null ? '' : fundsCount(e.funds, e.cnt).replace(/ /g, ''));
+  return lines.join('\n') || (e.cnt == null ? '' : countLabel);
 }
 
 function renderGraph(rebinding = null) {
@@ -3067,6 +3095,7 @@ function renderGraph(rebinding = null) {
   const filtered = typeof FundsGraphPresentation !== 'undefined'
     ? FundsGraphPresentation.displayData(scoped, state.presentation) : scoped;
   const g = window.FundsInvestigation?.scopeGraph?.(filtered, projected) || filtered;
+  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice));
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
     : (view.fullIndex || FundsGraphView.createIndex(g));
   view.amountWidths = typeof FundsGraphRelations !== 'undefined' && state.presentation.amountWidth.enabled
@@ -4093,7 +4122,7 @@ function renderNodeStats(workspace = nodeWorkspace) {
     <div><span>转出 ${esc(fundsCount(values.out_funds, values.out_cnt))}</span><strong>${fundsTotalHtml(values.out_funds, values.out_totals, values.out_amt)}</strong></div>
     <dl><div><dt>首笔时间</dt><dd>${esc(fmtTime(workspace.profile.tmin) || '—')}</dd></div><div><dt>末笔时间</dt><dd>${esc(fmtTime(workspace.profile.tmax) || '—')}</dd></div></dl>`;
   $('#ndStatsScope').hidden = !graph;
-  $('#ndStatsScope').textContent = graph ? '当前图谱范围 · 原始金额展示合计（已确认同笔只计一次，其余来源逐条保留）；首末时间为本案件' : '本案件全部流水';
+  $('#ndStatsScope').textContent = graph ? '当前图谱范围 · 原始金额展示合计（已确认同笔只计一次，两侧账本同一笔也只计一次，其余来源逐条保留）；首末时间为本案件' : '本案件全部流水';
 }
 function renderNodeWorkspace(workspace) {
   if (!nodeWorkspaceIsCurrent(workspace)) return;
@@ -4555,6 +4584,8 @@ function syncEdgeWorkspaceControls(workspace) {
   const busy = workspace.phase === 'loading' || workspace.phase === 'removing';
   $('#drawer').setAttribute('aria-busy', String(busy));
   $$('#edgeTbody button').forEach(button => { button.disabled = workspace.phase !== 'ready'; });
+  const review = $('#edgeReview');
+  if (review) review.disabled = workspace.phase !== 'ready' || !workspace.ids.length;
   if ($('#edgeRemove')) $('#edgeRemove').disabled = workspace.phase !== 'ready';
   workspace.scroll?.sync();
 }
@@ -4568,7 +4599,8 @@ function renderEdgeRows(workspace) {
   }
   $('#edgeTbody').innerHTML = workspace.rows.length ? workspace.rows.map(flow => {
     const time = fmtTime(flow.trade_time).replace('T', ' ').split(' ');
-    return `<tr data-flow-id="${esc(flow.id)}"><td class="edge-time"><time>${esc(time[0] || '—')}<span>${esc(time[1] || '')}</span></time></td>
+    const note = mirrorRowNote(flow);
+    return `<tr data-flow-id="${esc(flow.id)}"${flow.mirror_role === 'folded' ? ' class="mirror-folded"' : ''}><td class="edge-time"><time>${esc(time[0] || '—')}<span>${esc(time[1] || '')}</span></time>${note ? `<span class="sr-only">${esc(note.slice(1))}</span>` : ''}</td>
       <td class="amt">${moneyHtml(flow.amount, flow.currency)}</td><td class="edge-summary">${esc(flow.summary || '—')}</td>
       <td class="edge-row-actions"><button type="button" class="btn edge-context" data-id="${esc(flow.id)}" aria-label="查看流水 ${esc(flow.id)} 的前后流水">前后流水</button><button type="button" class="btn edge-more" data-id="${esc(flow.id)}" aria-haspopup="menu" aria-controls="edgeMenu" aria-expanded="false" aria-label="流水 ${esc(flow.id)} 操作"><img class="ui-icon" src="/static/ui-icons/dots.svg" alt=""></button></td></tr>`;
   }).join('') : '<tr><td colspan="4" class="edge-empty">该流向暂无已追踪流水</td></tr>';
@@ -4615,9 +4647,11 @@ async function showEdgeDrawer(model, item) {
   const displayAccount = account => (state.lastGraph?.nodes || []).find(node => String(node.account) === String(account))?.display_account || account;
   const start = fmtTime(data.tmin), end = fmtTime(data.tmax);
   const span = start && end ? `${start} — ${start.slice(0, 10) === end.slice(0, 10) ? end.slice(11) : end}` : start || end || '—';
-  const totals = `<span>${fundsTotalHtml(data.funds, data.amount_totals, data.total, data.currencies?.[0])}</span>`;
+  const amountBasis = data.source_observation_notice ? '<span>同笔待核，金额为所选原行合计</span>' : '';
+  const totals = `${amountBasis}<span>${fundsTotalHtml(data.funds, data.amount_totals, data.total, data.currencies?.[0])}</span>`;
   const workspace = edgeWorkspace = { context: caseContext(), sequence: ++drawerSequence, view,
     revision: view.revision, key: edgeKey(model), data, ids: [...(model.ids || data.ids || [])],
+    source: String(model.source), target: String(model.target),
     rows: [], total: data.cnt || 0, readSequence: 0, phase: 'loading', menu: null, closed: false };
   $('#drawerTitle').textContent = data.kind === 'source_ledger' ? '来源记账关系' : '资金流向';
   $('#drawerContext').textContent = state.caseName || $('#caseSelect')?.selectedOptions?.[0]?.textContent || '';
@@ -4629,7 +4663,8 @@ async function showEdgeDrawer(model, item) {
   $('#drawerBody').innerHTML = `<div class="edge-parties"><div><span>${data.kind === 'source_ledger' ? '来源标注付款方' : '付款方'}</span><b>${esc(data.source_name || '未提供户名')}</b><span class="mono">${esc(displayAccount(data.source || model.source))}</span></div><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt="转至"><div><span>${data.kind === 'source_ledger' ? '来源标注收款方' : '收款方'}</span><b>${esc(data.target_name || '未提供户名')}</b><span class="mono">${esc(displayAccount(data.target || model.target))}</span></div></div>
     <dl class="edge-facts"><div class="edge-coverage"><dt>${hasSource ? '有效交易' : '已追踪'}</dt><dd>${esc(fundsCount(data.funds, data.cnt))}${data.funds?.observation_count > data.cnt ? `（来源 ${fmtCount(data.funds.observation_count)} 条）` : ''}</dd></div>${hasSource ? '<div><dt>可查明细</dt><dd id="edgeSourceCounts">正在读取…</dd></div>' : ''}<div class="edge-totals"><dt class="sr-only">记录金额合计</dt><dd>${totals}</dd></div><div class="edge-span"><dt>时间跨度</dt><dd>${esc(span)}</dd></div></dl>
     ${data.source_ledger_label ? `<p class="source-ledger-note">${esc(data.source_ledger_label)}；关系沿用来源标注方向，不按负号反转。${data.kind === 'source_ledger' ? '端点的付款／收款角色依来源标注，不表示已证实资金转移。' : ''}</p>` : ''}
-    <section class="edge-ledger" aria-labelledby="edgeLedgerTitle"><h3 id="edgeLedgerTitle">${hasSource ? '已追踪明细' : '已追踪流水'}<span${hasSource ? ' id="edgeLedgerCount"' : ''}>${hasSource ? '正在读取…' : esc(fundsCount(data.funds, data.cnt))}</span></h3>
+    <section class="edge-ledger" aria-labelledby="edgeLedgerTitle"><h3 id="edgeLedgerTitle">${hasSource ? '已追踪明细' : '已追踪流水'}<span${hasSource ? ' id="edgeLedgerCount"' : ''}>${hasSource ? '正在读取…' : esc(fundsCount(data.funds, data.cnt))}</span>
+      ${hasSource ? '' : '<button type="button" class="btn small" id="edgeReview" disabled>追踪核对</button>'}</h3>
       <div class="edge-table-scroll" id="edgeTableScroll" tabindex="0" role="region" aria-label="资金流向已追踪流水，可水平滚动"><table class="tbl" id="edgeTable"><thead><tr><th scope="col">时间</th><th scope="col" class="amt">金额</th><th scope="col">摘要</th><th scope="col">操作</th></tr></thead><tbody id="edgeTbody"></tbody></table></div>
       <div class="flow-horizontal-scroll edge-horizontal-scroll" role="group" aria-label="资金流向表格水平滚动"><button class="btn small" id="edgeScrollLeft" type="button" aria-label="资金流向向左滚动"><img class="ui-icon" src="/static/ui-icons/chevron-left.svg" alt=""></button><input id="edgeHorizontalPosition" type="range" min="0" max="0" value="0" step="1" disabled aria-label="资金流向水平位置" aria-controls="edgeTableScroll"><button class="btn small" id="edgeScrollRight" type="button" aria-label="资金流向向右滚动"><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt=""></button></div>
     </section><p class="workflow-status" id="edgeStatus" role="status" aria-live="polite"></p><footer class="edge-footer"><span id="edgeDisplayed"></span><span>仅当前图谱</span></footer>`;
@@ -4683,6 +4718,20 @@ function bindEdgeWorkspaceUI() {
     if (button.classList.contains('edge-retry')) { void loadEdgeWorkspace(workspace); return; }
     if (button.id === 'edgeRemove') { void removeEdgeFlow(); return; }
     if (workspace.phase !== 'ready') return;
+    if (button.id === 'edgeReview') {
+      const reversed = workspace.view.index?.edgeByKey?.get(edgeKey({ source: workspace.target, target: workspace.source }));
+      const reverseIds = workspace.source !== workspace.target && reversed?.kind !== 'source_ledger' ? reversed?.ids || [] : [];
+      if (workspace.ids.length > 1024 || reverseIds.length > 1024) {
+        toast('该关系超过单次核对上限，请先缩小画布筛选范围。');
+        return;
+      }
+      closeEdgeMenu(false);
+      void openContext(null, { view: workspace.view, revision: workspace.revision,
+        source: workspace.source, target: workspace.target, forward_ids: workspace.ids.map(String),
+        reverse_ids: reverseIds.map(String), analysis_revision: state.lastGraph.analysis_revision,
+        membership_digest: state.lastGraph.membership_digest });
+      return;
+    }
     if (button.classList.contains('edge-more')) openEdgeMenu(button);
     else if (button.classList.contains('edge-context')) {
       const flow = workspace.rows.find(row => String(row.id) === button.dataset.id);
@@ -4707,229 +4756,1607 @@ function bindEdgeWorkspaceUI() {
   window.addEventListener('resize', () => closeEdgeMenu(false));
 }
 
-/* ---------------- 交易上下文（对手前后 X 笔） ---------------- */
-/* 系统结算类户名：不是真实交易对手，其"视角"无追踪意义 */
-const SYSTEM_ACCOUNT_NAMES = ['正常', '利息', '手续费', '小额费', '待报解', '税', '佣金', '年费'];
-
-function isSystemAccount(name) {
-  const nm = (name || '').trim();
-  if (!nm) return false;
-  return SYSTEM_ACCOUNT_NAMES.some(sys => nm === sys || nm.includes(sys));
-}
-
+/* ---------------- 交易上下文与追踪核对 ---------------- */
 let contextTableScroll = null;
+const contextColumns = 14;
 
 function contextIsCurrent(request, context) {
   return !!request && state.ctx === request && !request.closed && isCurrentCase(context)
     && $('#ctxModal').style.display !== 'none';
 }
 
+function contextEdgeIsCurrent(request) {
+  const edge = request.edge;
+  return !edge || (edge.view === state.graphView && edge.revision === state.graphView.revision
+    && edge.analysis_revision === state.lastGraph.analysis_revision && edge.membership_digest === state.lastGraph.membership_digest);
+}
+
+function contextQuery(context) {
+  return `case_id=${encodeURIComponent(context.caseId)}&canvas_id=${encodeURIComponent(context.canvasId || 0)}`;
+}
+
+function revokeContext(context, token) {
+  if (!context || !token) return;
+  void fetch('/api/context/review?' + contextQuery(context), {
+    method: 'DELETE', headers: { 'X-FundsTrace-Review': token }, keepalive: true,
+  }).catch(() => { /* A lost revocation cannot admit a queued write from this view. */ });
+}
+
+/* ---------------- 同笔待裁判（工单 P0-2） ----------------
+ * Groups of two-ledger records that may be one transfer count by the least
+ * possible number until judged. Only four user operations request a judgment:
+ * tracking records, bulk tracking, opening a canvas and applying a time window.
+ * State stays in memory per case, canvas and binding generation.
+ */
+const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false };
+
+function mirrorJudgmentBinding() {
+  return `${state.caseId}:${state.canvasId || 0}:${state.canvasGeneration}`;
+}
+
+function requestMirrorJudgment(trigger, ids = null) {
+  const binding = mirrorJudgmentBinding();
+  if (mirrorJudgment.binding !== binding) {
+    Object.assign(mirrorJudgment, { binding, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false });
+  }
+  const pending = state.lastGraph?.mirror_pending || [];
+  const scope = ids ? new Set(Array.from(ids, String)) : null;
+  if (trigger === 'open') mirrorJudgment.dismissed.clear();
+  // Re-tracking a member brings its group back; only groups touched by this
+  // operation's new records are asked about.
+  const touched = scope && trigger === 'track' ? pending.filter(group => group.member_ids.some(id => scope.has(String(id)))) : pending;
+  if (scope && trigger === 'track') {
+    // ...also out of the open modal's round, so closing it does not dismiss them.
+    const again = new Set(touched.map(group => group.group_key));
+    again.forEach(key => mirrorJudgment.dismissed.delete(key));
+    mirrorJudgment.round = mirrorJudgment.round.filter(key => !again.has(key));
+  }
+  const inWindow = scope && trigger === 'window' ? touched.filter(group => group.payer_ids.some(id => scope.has(String(id)))
+    && group.payee_ids.some(id => scope.has(String(id)))) : touched;
+  const queued = new Set(mirrorJudgment.queue);
+  for (const group of inWindow) {
+    if (!mirrorJudgment.dismissed.has(group.group_key) && !queued.has(group.group_key)) mirrorJudgment.queue.push(group.group_key);
+  }
+  pumpMirrorJudgment();
+}
+
+function pumpMirrorJudgment() {
+  if (mirrorJudgment.binding !== mirrorJudgmentBinding()) return;
+  if (!mirrorJudgment.queue.length) return;
+  // Never replace a modal the user is working in, nor interrupt layout or loading.
+  // Dialogs are position:fixed, so offsetParent is always null; a shown one
+  // has layout boxes and a display:none one has none.
+  const otherDialog = [...document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]')]
+    .some(node => node.id !== 'ctxModal' && !node.closest?.('#ctxModal') && node.getClientRects().length > 0);
+  if ($('#ctxModal').style.display !== 'none' || mirrorJudgment.current || otherDialog) {
+    mirrorJudgment.waiting = true;
+    if (otherDialog) setTimeout(pumpMirrorJudgment, 500);
+    return;
+  }
+  if (state.graphLoading || layoutJob || window.FundsCanvasEditor?.history?.status?.().busy) {
+    setTimeout(pumpMirrorJudgment, 300); return;
+  }
+  const pending = state.lastGraph?.mirror_pending || [];
+  while (mirrorJudgment.queue.length) {
+    const key = mirrorJudgment.queue.shift();
+    const group = pending.find(item => item.group_key === key);
+    if (!group || mirrorJudgment.dismissed.has(key)) continue;
+    const anchor = group.facts?.pairs?.[0]?.kept || group.member_ids[0];
+    mirrorJudgment.current = key;
+    // Groups queued before this modal opened form its round; groups that
+    // tracking inside the modal adds later stay queued.
+    mirrorJudgment.round = [...mirrorJudgment.queue];
+    openContext(String(anchor)).then(() => {
+      const selection = state.ctx;
+      if (!selection || selection.closed || mirrorJudgment.current !== key) return;
+      selection.clue = { key: 'mirror-' + key, ids: group.member_ids.map(String) };
+      syncContextSelection();
+      const row = $('#ctxTbody .clue-row'), viewport = $('#ctxTableScroll'), header = $('#ctxTable thead');
+      if (row?.getBoundingClientRect && header) {
+        viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - header.offsetHeight;
+      }
+    }).catch(() => {
+      // A failed open is not retried in this round.
+      mirrorJudgment.dismissed.add(key); mirrorJudgment.current = null;
+    });
+    return;
+  }
+}
+
+function mirrorJudgmentClosed() {
+  const key = mirrorJudgment.current;
+  mirrorJudgment.current = null;
+  const round = new Set(mirrorJudgment.round); mirrorJudgment.round = [];
+  if (key && !mirrorJudgment.decided.has(key)) {
+    // Closed without a judgment: this round asks no more.
+    mirrorJudgment.dismissed.add(key);
+    round.forEach(item => mirrorJudgment.dismissed.add(item));
+    mirrorJudgment.queue = mirrorJudgment.queue.filter(item => !round.has(item));
+    if (mirrorJudgment.queue.length) setTimeout(pumpMirrorJudgment, 0);
+    return;
+  }
+  if (mirrorJudgment.waiting || key) { mirrorJudgment.waiting = false; setTimeout(pumpMirrorJudgment, 0); }
+}
+
+function mirrorGroupBasis(group) {
+  const facts = group.facts || {}, money = moneyHtml(facts.amount, facts.currency);
+  if ((facts.payer_count || 0) > 1 || (facts.payee_count || 0) > 1) {
+    return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}`;
+  }
+  const pair = facts.pairs?.[0];
+  if (pair?.gap_seconds != null) {
+    const gap = pair.gap_seconds < 3600 ? `${Math.round(pair.gap_seconds / 60)} 分钟` : `${(pair.gap_seconds / 3600).toFixed(1)} 小时`;
+    return `两侧相差 ${esc(gap)} · ${money}`;
+  }
+  return `两侧日期 ${esc((pair?.dates || []).join('／'))} · ${money}`;
+}
+
+function mirrorGroupMarkup(selection, visible) {
+  const groups = selection.data.mirror_groups || [];
+  if (!groups.length) return '';
+  const items = groups.map(group => {
+    const complete = group.member_ids.every(id => visible.has(String(id)));
+    const multi = group.payer_ids.length > 1 || group.payee_ids.length > 1;
+    const score = Number(group.score_same) || 0;
+    const option = (verdict, label, value) => `<button class="sg-item sg-mirror" type="button" data-mirror-verdict="${verdict}"
+        data-group="${esc(group.group_key)}" aria-pressed="${String(group.verdict === verdict)}"${complete ? '' : ' disabled'}>
+        <span class="sg-main"><b>${label}</b></span>
+        <span class="sg-score"><span class="sr-only">评分 </span><b>${esc(`${value}/100`)}</b></span>
+        <span class="sg-basis">${mirrorGroupBasis(group)}</span></button>`;
+    return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
+      ${option('same', multi ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
+      <p class="sg-judgment" role="status">${complete ? '' : '筛选后只显示部分相关流水。'}</p></div>`;
+  }).join('');
+  return `<section class="sgroup"><h3 class="sg-title">同笔</h3>
+    <div class="sg-items" tabindex="0" role="region" aria-label="同笔列表">${items}</div></section>`;
+}
+
+// A judgment changes which transaction-table rows render light and select
+// together; re-read the current page in place.
+async function refreshMirrorRows(context) {
+  if (isCurrentCase(context) && !state.graphLoading) await doSearch(state.search.page || 1, { refresh: true });
+}
+
+async function submitMirrorDecision(selection, key, verdict) {
+  const context = selection.context, group = (selection.data?.mirror_groups || []).find(item => item.group_key === key);
+  if (!group || selection.mirrorSubmitting) return;
+  selection.mirrorSubmitting = true; syncContextSelection();
+  try {
+    const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-decisions`, {
+      method: 'POST', ...jsonOpts({ group_key: key, member_ids: group.member_ids.map(String), verdict,
+        analysis_revision: selection.data.analysis_revision }) });
+    if (result?.group_key !== key) return;
+    mirrorJudgment.decided.add(key);
+    if (!contextIsCurrent(selection, context)) {
+      if (isCurrentCase(context)) { await loadGraph(); await refreshMirrorRows(context); }
+      return;
+    }
+    // Counts change: refresh the graph, then reload this modal in place with
+    // a fresh token, keeping picks, tab, time range, card filters and scroll.
+    const picks = $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id);
+    const scroll = $('#ctxTableScroll').scrollTop;
+    await loadGraph();
+    await refreshMirrorRows(context);
+    if (!contextIsCurrent(selection, context)) return;
+    if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
+      analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
+    selection.keepPicks = picks;
+    // The reload may replace state.ctx with a copy of this selection.
+    await loadContext();
+    const reloaded = state.ctx;
+    if (reloaded && !reloaded.closed && reloaded.flowId === selection.flowId && contextIsCurrent(reloaded, context)) {
+      $('#ctxTableScroll').scrollTop = scroll;
+    }
+  } catch (error) {
+    if (contextIsCurrent(state.ctx, context)) toast(error.message || '认定未完成', 'err');
+  } finally {
+    selection.mirrorSubmitting = false;
+    if (state.ctx) state.ctx.mirrorSubmitting = false;
+    if (state.ctx && !state.ctx.closed) syncContextSelection();
+  }
+}
+
 function closeContext() {
-  if (state.ctx) state.ctx = { ...state.ctx, closed: true, phase: 'closed', data: null, submission: null };
+  const previous = state.ctx;
+  previous?.modelTrialRequest?.abort();
+  stopContextExplanations(previous);
+  if (previous) state.ctx = { ...previous, closed: true, phase: 'closed', data: null, detail: null,
+    fieldReceipt: null, submission: null };
   $('#ctxModal').style.display = 'none';
   $('#ctxTbody').innerHTML = ''; $('#ctxSuggest').innerHTML = '';
-  $('#ctxTrackStatus').textContent = '';
+  $('#ctxDetailContent').innerHTML = ''; $('#ctxTrackStatus').textContent = '';
   syncContextSelection();
+  revokeContext(previous?.context, previous?.data?.review?.token);
+  mirrorJudgmentClosed();
+}
+
+function contextTimeBound(value, end) {
+  if (value.length === 10) return value + (end ? 'T23:59:59.999999999' : 'T00:00:00');
+  if (value.length === 16) return value + (end ? ':59.999999999' : ':00');
+  return value;
+}
+
+function contextRangeInvalid(start, end) {
+  return !!(start && end && contextTimeBound(start, false) > contextTimeBound(end, true));
+}
+
+function contextRecordedDebit({ anchor, review }) {
+  const proof = review.source_recorded_destination || review.reported_destination;
+  return proof?.anchor.id === String(anchor.id) ? proof.debit.id : null;
+}
+
+function visibleContextRows(selection) {
+  const { data, mode, start, end, cards } = selection || {};
+  if (!data || contextRangeInvalid(start, end)) return [];
+  const recordedDebit = mode === 'target' ? contextRecordedDebit(data) : null;
+  return data.rows.filter(row => {
+    if (mode !== 'all' && !row.review_roles?.includes(mode) && String(row.id) !== recordedDebit) return false;
+    if (cards && ['payer', 'payee'].some(side => cards[side].size && !cards[side].has(row.review_cards?.[side]))) return false;
+    const stamp = /^(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}:\d{2}(?:\.\d+)?))?/.exec(row.trade_time || '');
+    const wallClock = stamp?.[2] ? stamp[1] + 'T' + stamp[2] : null;
+    const inside = (bound, upper) => {
+      if (!bound) return true;
+      if (bound.length === 10) return !!stamp && (upper ? stamp[1] <= bound : stamp[1] >= bound);
+      const limit = contextTimeBound(bound, upper);
+      return !!wallClock && (upper ? wallClock <= limit : wallClock >= limit);
+    };
+    return inside(start, false) && inside(end, true);
+  });
 }
 
 function syncContextSelection() {
   const selection = state.ctx, ready = selection?.phase === 'ready' && !selection.closed
     && (!selection.context || isCurrentCase(selection.context));
-  const tracking = selection?.phase === 'tracking';
+  const tracking = selection?.phase === 'tracking', detail = !!selection?.detail;
   const boxes = $$('#ctxTbody .ctx-ck'), picked = boxes.filter(box => box.checked);
-  $('#ctxSelected').textContent = `已选 ${fmtCount(picked.length)} 条记录`;
-  const rows = selection?.data?.rows || [];
-  const shown = rows.filter(row => selection.book === 'all' || row.book === selection.book);
-  $('#ctxTrackedCount').textContent = `已上图 ${fmtCount(shown.filter(row => state.tracked.has(row.id)).length)} 条记录`;
-  $('#ctxTrack').disabled = !ready || !picked.length;
+  const visible = visibleContextRows(selection);
+  $('#ctxSelected').textContent = `已选 ${fmtCount(picked.length)} 条`;
+  if ($('#ctxTotal')) $('#ctxTotal').textContent = `共 ${fmtCount(visible.length)} 条记录，`;
+  const trackedIds = new Set([...state.tracked].map(String));
+  $('#ctxTrackedCount').textContent = `已上图 ${fmtCount(visible.filter(row => trackedIds.has(String(row.id))).length)} 条记录`;
+  $('#ctxTrack').disabled = !ready || detail || !picked.length;
   $('#ctxTrackLabel').textContent = tracking ? '正在上图…' : picked.length ? `加入图谱（${fmtCount(picked.length)}）` : '加入图谱';
   $('#ctxModal').setAttribute('aria-busy', String(selection?.phase === 'loading' || tracking));
-  $$('#ctxTabs .stab').forEach(button => { button.disabled = tracking; });
-  $('#ctxX').disabled = tracking; $('#ctxBook').disabled = !ready;
+  $$('#ctxTabs .stab').forEach(button => { button.disabled = !ready || !!selection?.edge && button.dataset.mode !== 'all'; });
+  $('#ctxStart').disabled = !ready; $('#ctxEnd').disabled = !ready; $('#ctxX').disabled = tracking;
   boxes.forEach(box => {
     box.disabled = !ready;
     box.closest('tr').classList.toggle('picked-row', box.checked);
   });
-  $$('#ctxSuggest .sg-item').forEach(button => {
-    const ids = new Set(button.dataset.ids.split(','));
-    const eligible = boxes.filter(box => ids.has(box.dataset.id));
-    const checked = eligible.filter(box => box.checked).length;
-    const all = !!eligible.length && checked === eligible.length;
-    button.disabled = !ready || !eligible.length;
-    button.classList.toggle('picked', all);
-    button.setAttribute('aria-pressed', checked && !all ? 'mixed' : String(all));
-    const mark = button.querySelector('.ctx-match-check'); if (mark) mark.hidden = !all;
-    const onGraph = button.querySelector('.ctx-match-on'); if (onGraph) onGraph.hidden = !!eligible.length;
+  $$('#ctxTbody .ctx-record').forEach(button => { button.disabled = !ready; });
+  const active = selection?.clue;
+  const highlighted = new Set(active?.ids || []);
+  $$('#ctxTbody tr[data-flow-id]').forEach(row => row.classList.toggle('clue-row', highlighted.has(row.dataset.flowId)));
+  $$('#ctxSuggest .sg-item').filter(button => button.dataset.mirrorVerdict).forEach(button => {
+    const group = selection?.data?.mirror_groups?.find(item => item.group_key === button.dataset.group);
+    const visible = new Set(visibleContextRows(selection).map(row => String(row.id)));
+    button.disabled = !ready || !!selection?.mirrorSubmitting || !group?.member_ids.every(id => visible.has(String(id)));
+  });
+  $$('#ctxSuggest .sg-item').filter(button => !button.dataset.mirrorVerdict).forEach(button => {
+    const selected = active?.key === button.dataset.key;
+    button.disabled = !ready;
+    button.classList.toggle('picked', selected);
+    button.setAttribute('aria-pressed', String(selected));
+    const evidence = button.querySelector('.sg-evidence');
+    if (evidence) evidence.hidden = !selected;
   });
   contextTableScroll?.sync();
 }
 
-async function openContext(flowId) {
-  const side = state.ctx?.side || 'payee';
-  state.ctx = { flowId, side, x: Math.max(1, Math.min(50, Math.floor(Number($('#ctxX').value) || 5))),
-    autoSwitch: true, book: 'all', phase: 'loading', closed: false };
-  $('#ctxX').value = state.ctx.x; $('#ctxBook').value = 'all';
+async function openContext(flowId, edge = null, parentEdge = null, ledgerBinding = null) {
+  const previous = state.ctx;
+  const x = Math.max(1, Math.min(50, Math.floor(Number($('#ctxX').value) || 5)));
+  state.ctx = { flowId, edge, parentEdge, ledgerBinding, x, mode: 'all', start: '', end: '', cards: { payer: new Set(), payee: new Set() },
+    lineOptions: { dual: true, time: false, remark: false, summary: false, format: 'short' },
+    phase: 'loading', closed: false };
+  $('#ctxX').value = x; $('#ctxStart').value = ''; $('#ctxEnd').value = '';
   $('#ctxCaseName').textContent = state.cases.find(item => item.id === state.caseId)?.name || `案件 ${state.caseId}`;
-  $('#ctxAnchor').textContent = '本笔交易';
+  $('#ctxAnchor').textContent = '';
+  const range = $('#ctxX').closest?.('.context-range-size');
+  if (range) range.hidden = !!edge;
+  for (const input of [$('#ctxStart'), $('#ctxEnd')]) {
+    const group = input.closest?.('.context-date');
+    if (group) group.dataset.empty = 'true';
+  }
   $('#ctxTableScroll').scrollLeft = 0; $('#ctxTableScroll').scrollTop = 0;
   $('#ctxModal').style.display = 'flex';
-  $$('#ctxTabs .stab').forEach(button => button.classList.toggle('active', button.dataset.side === side));
+  revokeContext(previous?.context, previous?.data?.review?.token);
   await loadContext();
 }
 
 async function loadContext() {
   if (!state.ctx || state.ctx.closed || state.ctx.phase === 'tracking') return;
-  const context = caseContext(), request = state.ctx;
-  const { flowId, side, x } = request;
-  request.context = context; request.phase = 'loading'; request.data = null;
+  const context = caseContext(), request = state.ctx, load = {};
+  const previous = request.context, previousToken = request.data?.review?.token;
+  request.modelTrialRequest?.abort();
+  stopContextExplanations(request);
+  Object.assign(request, { context, load, phase: 'loading', data: null, clue: null, detail: null, fieldReceipt: null });
+  $('#ctxBody').hidden = false; $('#ctxDetail').hidden = true; $('#ctxDetailContent').innerHTML = '';
   $('#ctxTrackStatus').textContent = '';
   $('#ctxPos').textContent = '正在读取流水…';
-  $('#ctxTbody').innerHTML = '<tr><td colspan="8" class="context-empty" role="status">正在读取流水…</td></tr>';
-  $('#ctxSuggest').innerHTML = '<p class="context-empty">正在读取匹配线索…</p>';
+  $('#ctxTbody').innerHTML = `<tr><td colspan="${contextColumns}" class="context-empty" role="status">正在读取流水…</td></tr>`;
+  $('#ctxSuggest').innerHTML = '';
   syncContextSelection();
-  // Report failures inside this bound dialog, never through a stale global toast.
-  const response = await fetch(`/api/context/${encodeURIComponent(flowId)}?x=${x}&side=${side}&case_id=${encodeURIComponent(context.caseId)}`);
-  if (!response.ok) {
-    let message = await response.text();
-    try { message = JSON.parse(message).detail || message; } catch (_) { /* plain text */ }
-    throw new Error(String(message).slice(0, 200));
+  revokeContext(previous, previousToken);
+  let value;
+  if (request.edge) {
+    if (!contextEdgeIsCurrent(request)) throw new Error('图谱已更新，请重新打开追踪核对');
+    const { source, target, forward_ids, reverse_ids, analysis_revision, membership_digest } = request.edge;
+    value = await api('/api/context/edge', { method: 'POST', ...jsonOpts({
+      case_id: context.caseId, canvas_id: context.canvasId || 0, source, target, forward_ids, reverse_ids, analysis_revision, membership_digest,
+    }) });
+  } else {
+    value = await api(`/api/context/${encodeURIComponent(request.flowId)}?review=true&x=${request.x}&${contextQuery(context)}`);
   }
-  const r = await response.json();
-  if (!contextIsCurrent(request, context)) return;
-  if (!r?.anchor || !Array.isArray(r.rows)) throw new Error('流水明细格式无效');
-  if (r.side && r.side !== side) {
-    request.side = r.side;
-    $$('#ctxTabs .stab').forEach(button => button.classList.toggle('active', button.dataset.side === r.side));
-    return loadContext();
-  }
-  if (request.autoSwitch) {
-    request.autoSwitch = false;
-    const a = r.anchor;
-    const counterName = side === 'payee' ? a.payee_name : a.payer_name;
-    const selfName = side === 'payee' ? a.payer_name : a.payee_name;
-    const counterAcct = side === 'payee' ? a.payee_account : a.payer_account;
-    if (isSystemAccount(counterName) || isSystemAccount(counterAcct)) {
-      const other = side === 'payee' ? 'payer' : 'payee';
-      toast(`对手方“${counterName}”为系统结算账户，已切换到${other === 'payer' ? '付款' : '收款'}方视角（${selfName || '本人账户'}）`);
-      request.side = other;
-      $$('#ctxTabs .stab').forEach(button => button.classList.toggle('active', button.dataset.side === other));
-      return loadContext();
-    }
-  }
-  request.data = r; request.phase = 'ready';
-  const a = r.anchor;
-  $('#ctxAnchor').innerHTML = `<div class="context-anchor-id"><h3>本笔交易 <span>#${esc(a.id)}</span></h3><time>${esc(fmtTime(a.trade_time))}</time></div>
-    <div class="context-party"><span>付款方</span><b>${esc(a.payer_name || '未提供户名')}</b><span class="mono">${esc(a.payer_display_account ?? a.payer_account ?? '—')}</span></div>
-    <img class="ui-icon context-arrow" src="/static/ui-icons/chevron-right.svg" alt="转至">
-    <div class="context-party"><span>收款方</span><b>${esc(a.payee_name || '未提供户名')}</b><span class="mono">${esc(a.payee_display_account ?? a.payee_account ?? '—')}</span></div>
-    <div class="context-amount"><span>${a.source_ledger ? '来源记账原值' : '交易金额'}</span><b>${moneyHtml(a.amount, a.currency)}</b>${a.source_ledger ? sourceLedgerHtml(a) : ''}</div>`;
-  const name = side === 'payee' ? a.payee_name : a.payer_name;
-  $('#ctxPos').textContent = `${name || (side === 'payee' ? '收款方' : '付款方')} · ${r.display_account || a[side + '_display_account'] || r.account} · 共 ${fmtCount(r.total)} 条来源记录`;
-  const orderingNotes = {
-    posting_order_unknown: '同刻记录先后未确定，并列记录单独展示',
-    neighbor_boundary_order_unknown: '边界同刻记录无法排序，未任意截取；可增加前后笔数查看',
-    anchor_tie_window_limit: '本笔同刻记录超过窗口上限，暂仅展示本笔',
-    neighbor_interval_resource_limit: '附近记录超过本次读取上限，暂仅展示本笔',
-    anchor_time_unknown: '本笔时间缺失，无法确定前后流水',
-    undated_context_entries: '存在缺少时间的记录，未纳入前后顺序'
-  };
-  const orderingNote = (r.ordering?.reasons || []).map(key => orderingNotes[key]).filter(Boolean).join('；');
-  if (orderingNote) $('#ctxPos').textContent += ' · ' + orderingNote;
-  renderCtxRows(r); renderSuggestions(r);
+  const token = value?.review?.token;
+  if (!contextIsCurrent(request, context) || request.load !== load) { revokeContext(context, token); return; }
+  if (!contextEdgeIsCurrent(request)) { revokeContext(context, token); throw new Error('图谱已更新，请重新打开追踪核对'); }
+  if (!value?.anchor || !Array.isArray(value.rows) || !token) throw new Error('流水核对格式无效');
+  request.data = value; request.phase = 'ready';
+  renderContextRelation(value);
+  const ledger = value.review.pair?.ledger_correspondence;
+  const anchor = String(value.anchor.id);
+  const peer = ledger?.peer_id;
+  const provedPair = !request.edge && anchor === String(request.flowId) && peer && peer !== anchor
+    && value.review.pair.candidate_ids.includes(peer) && value.rows.some(row => String(row.id) === peer);
+  const debit = !request.edge && !value.anchor.source_ledger && contextRecordedDebit(value);
+  const tracked = debit ? new Set(Array.from(state.tracked, String)) : null;
+  const anchorOnCanvas = tracked?.has(anchor);
+  const pairAvailable = provedPair && (!anchorOnCanvas || !tracked.has(peer));
+  request.picksByMode = debit && pairAvailable && peer !== debit
+    ? new Map([['all', [anchor, peer]], ['source', []], ['target', [debit]]]) : null;
+  const mirror = value.rows.find(row => String(row.id) === anchor)?.mirror_peer_id;
+  const defaultPicks = anchorOnCanvas ? [debit] : provedPair ? [anchor, peer] : mirror ? [anchor, mirror] : undefined;
+  const kept = request.keepPicks; request.keepPicks = null;
+  renderContext(kept ?? (request.picksByMode ? request.picksByMode.get(request.mode) : defaultPicks));
 }
 
-/* ---------------- 智能推荐（疑似来源 / 去向） ---------------- */
-function renderSuggestions(r) {
-  const wrap = $('#ctxSuggest'), book = state.ctx?.book || 'all';
-  const selection = state.ctx, context = caseContext();
-  const visibleIds = new Set(r.rows.filter(row => book === 'all' || row.book === book).map(row => String(row.id)));
-  const suggestions = r.suggestions || {};
-  const item = suggestion => {
-    const ids = (suggestion.ids || []).map(String).filter(id => visibleIds.has(id));
-    const displayAccount = suggestion.display_account || suggestion.account;
-    return `<div class="sg-entry"><button class="sg-item" type="button" data-ids="${esc(ids.join(','))}" aria-pressed="false" aria-label="勾选推荐流水：${esc(suggestion.name || '未知户名')} ${esc(displayAccount)}">
-      <span class="sg-main"><b>${esc(suggestion.name || '未知户名')}</b><span class="mono">${esc(displayAccount)}</span></span>
-      <span class="sg-score">评分 <b>${esc(suggestion.score)}</b></span>
-      <img class="ui-icon ctx-match-check" src="/static/ui-icons/check.svg" alt="已选" hidden><span class="ctx-match-on" hidden>已上图</span>
-      <span class="sg-reason">${(suggestion.reasons || []).map(esc).join(' · ')}</span></button>
-      ${(suggestion.tags || []).length ? `<details class="sg-details"><summary>补充依据</summary><div class="sg-tags">${suggestion.tags.map(tag => `<p class="sg-tag">${esc(tag)}</p>`).join('')}</div></details>` : ''}</div>`;
+function contextLineTime(times, format) {
+  if (!times?.length) return '—';
+  const formatStamp = stamp => {
+    const text = fmtTime(stamp);
+    const iso = /^(\d{4})-(\d{2})-(\d{2})(.*)$/.exec(text);
+    if (!iso) return text;
+    return `${iso[1]}年${iso[2]}月${iso[3]}日${format === 'long' ? iso[4] : ''}`;
   };
-  const group = (title, note, list) => {
-    const visible = (list || []).filter(suggestion => (suggestion.ids || []).some(id => visibleIds.has(String(id))));
-    return `<section class="sgroup"><h4 class="sg-title">${title}<span>${note}</span></h4>${visible.length
-      ? `<div class="sg-items">${visible.map(item).join('')}</div>` : '<p class="sg-empty">当前范围暂无匹配线索</p>'}</section>`;
+  return [...new Set(times.map(formatStamp))].join(' – ');
+}
+
+function contextFundsMarkup(directions, options = {}, aggregate = true) {
+  const line = (direction, description) => {
+    const booked = directions?.booked?.[direction], meta = directions?.annotations?.[direction];
+    const countLabel = booked ? `${fmtCount(booked.cnt)} 笔` : '—';
+    const amountLabel = booked?.amount_totals.map(total => total.amount != null && total.currency
+      ? moneyLabel(total.amount, total.currency) : '—').join(' / ')
+      || booked?.total || '—';
+    const time = options.time ? `<small>${esc(contextLineTime(meta?.times, options.format))}</small>` : '';
+    const remark = options.remark ? `<small>备注 ${esc(meta?.remarks?.join(' / ') || '—')}</small>` : '';
+    const summary = options.summary ? `<small>摘要 ${esc(meta?.summaries?.join(' / ') || '—')}</small>` : '';
+    return `<span class="context-fund-line ${direction}">
+      <span class="context-line-caption"><b><span class="sr-only">${description}账面流水 </span>${esc(countLabel)} <span>${esc(amountLabel)}</span></b>
+      ${time}${remark}${summary}</span><span class="context-line" aria-hidden="true"></span></span>`;
   };
-  const principalNote = window.FundsFacts?.principal(r.principal) || '';
-  wrap.innerHTML = group('疑似来源', '锚点前转入', suggestions.sources) + group('疑似去向', '锚点后转出', suggestions.targets)
-    + (principalNote ? `<p class="context-score-note">${esc(principalNote).replaceAll('\n', '<br>')}</p>` : '');
-  wrap.querySelectorAll('.sg-item').forEach(button => {
+  return line('forward', '左侧至右侧') + (aggregate && options.dual !== false ? line('reverse', '右侧至左侧') : '');
+}
+
+function contextAccount(row, role) {
+  return row[role + '_source_account'] || row['raw_' + role + '_account'] || '—';
+}
+
+function renderContextRelation(value) {
+  const a = value.anchor, selection = state.ctx;
+  selection.lineFunds = value.review.directional_funds;
+  const side = role => {
+    const cards = value.review.cards?.[role] || [];
+    const accounts = new Map();
+    for (const card of cards) {
+      if (!accounts.has(card.account)) accounts.set(card.account, []);
+      accounts.get(card.account).push(card);
+    }
+    const options = [...accounts].map(([account, members]) => `<div class="context-account-group">
+      ${account && members.length > 1 ? `<label class="context-account-filter"><input type="checkbox" data-context-account="${esc(members.map(item => item.id).join(','))}"><b>${esc(account)}</b></label>` : ''}
+      ${members.map(card => `<label><input type="checkbox" data-context-card value="${esc(card.id)}" data-label="${esc(card.card || card.account)}">
+        <span>${esc(card.card || card.account)}${card.card && card.account ? `<small>${esc(card.account)}</small>` : ''}</span></label>`).join('')}</div>`).join('');
+    return `<div class="context-party ${role}"><span class="context-avatar" aria-hidden="true"></span>
+      <b>${esc(a[role + '_name'] || '未提供户名')}</b>
+      ${cards.length ? `<details class="context-cardset" data-side="${role}"><summary>卡号（合集）</summary>
+        <div class="context-cardset-panel"><div class="context-card-tools">
+          <button type="button" class="context-card-action" data-action="all">全选</button>
+          <button type="button" class="context-card-action" data-action="clear">清除</button></div>
+        ${options}</div></details>` :
+        `<span class="mono">${esc(contextAccount(a, role))}</span>`}</div>`;
+  };
+  const aggregate = value.review.kind === 'edge';
+  $('#ctxAnchor').innerHTML = side('payer') + `<div class="context-relation-tools">
+    <details class="context-line-settings"><summary class="context-links" aria-label="关系线条设置">${contextFundsMarkup(selection.lineFunds, selection.lineOptions, aggregate)}</summary>
+      <div class="context-line-options">
+        ${aggregate ? `<fieldset><legend>连线方向</legend><label><input type="radio" name="ctx-lines-direction" data-line-option="dual" value="no">单向</label>
+          <label><input type="radio" name="ctx-lines-direction" data-line-option="dual" value="yes" checked>双向</label></fieldset>` : ''}
+        <fieldset><legend>连线显示内容</legend>
+          <label><input type="checkbox" data-line-option="time">时间</label>
+          <label><input type="checkbox" data-line-option="remark">备注</label>
+          <label><input type="checkbox" data-line-option="summary">摘要</label>
+          <select data-line-option="format" aria-label="时间格式" disabled><option value="short">短时间</option><option value="long">长时间</option></select>
+        </fieldset>
+        ${aggregate ? '<dl id="ctxLineTotals" class="context-line-totals"></dl>' : ''}
+      </div></details>
+    ${selection.parentEdge ? '<button type="button" class="context-card-action" id="ctxReturnEdge">返回汇总边</button>' : ''}</div>` + side('payee');
+  renderContextLines(selection);
+}
+
+function renderContextLines(selection) {
+  const links = $('#ctxAnchor .context-links');
+  if (!links) return;
+  const funds = selection.lineFunds;
+  links.innerHTML = contextFundsMarkup(funds, selection.lineOptions, selection.data.review.kind === 'edge');
+  const totals = $('#ctxLineTotals'), amount = funds?.totals;
+  if (totals) {
+    const direction = {forward:'左 → 右', reverse:'右 → 左', balanced:'持平'}[amount?.direction];
+    totals.innerHTML = `<div><dt>总额</dt><dd>${amount ? moneyHtml(amount.total, amount.currency) : '待核'}</dd></div>
+      <div><dt>净值</dt><dd>${amount ? esc(direction) + ' ' + moneyHtml(amount.net, amount.currency) : '待核'}</dd></div>`;
+  }
+}
+
+async function refreshContextFunds(selection) {
+  const links = $('#ctxAnchor .context-links');
+  if (!links) return;
+  const sequence = selection.fundsRequest = (selection.fundsRequest || 0) + 1;
+  const current = () => contextIsCurrent(selection, selection.context) && contextEdgeIsCurrent(selection)
+    && selection.fundsRequest === sequence && links.isConnected;
+  if (!selection.start && !selection.end && !Object.values(selection.cards || {}).some(items => items.size)) {
+    selection.lineFunds = selection.data.review.directional_funds;
+    renderContextLines(selection);
+    return;
+  }
+  selection.lineFunds = null;
+  renderContextLines(selection);
+  if (contextRangeInvalid(selection.start, selection.end)) {
+    return;
+  }
+  try {
+    const { caseId, canvasId } = selection.context;
+    const result = await api('/api/context/summary', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-FundsTrace-Review': selection.data.review.token },
+      body: JSON.stringify({ case_id: caseId, canvas_id: canvasId || 0,
+        flow_ids: visibleContextRows({ ...selection, mode: 'all' }).map(row => String(row.id)) }),
+    });
+    if (current()) { selection.lineFunds = result; renderContextLines(selection); }
+  } catch (_) {
+    if (current()) $('#ctxTrackStatus').textContent = '连线范围暂无法核证，请重新打开核对。';
+  }
+}
+
+function contextPickedIds() {
+  return $$('#ctxTbody .ctx-ck:checked').map(box => box.dataset.id);
+}
+
+function renderContext(initiallyPicked) {
+  const selection = state.ctx, rows = visibleContextRows(selection), value = selection.data;
+  const picked = new Set(initiallyPicked ?? contextPickedIds());
+  $$('#ctxTabs .stab').forEach(button => {
+    const active = button.dataset.mode === selection.mode;
+    button.classList.toggle('active', active); button.setAttribute('aria-pressed', String(active));
+  });
+  const notes = {
+    posting_order_unknown: '同刻记录先后未确定，并列记录单独展示',
+    neighbor_boundary_order_unknown: '边界同刻记录无法排序，未任意截取',
+    anchor_tie_window_limit: '本笔同刻记录超过窗口上限',
+    neighbor_interval_resource_limit: '附近记录超过本次读取上限',
+    anchor_time_unknown: '本笔时间缺失，无法确定前后流水',
+    undated_context_entries: '存在缺少时间的记录',
+    undated_context_limit: '缺少时间的记录较多，可增大窗口查看',
+    mixed_time_basis: '两种时间口径无法直接排序',
+    edge_context_limit: '关联原行较多，当前仅显示部分账簿流水',
+  };
+  const pair = value.review.pair || {};
+  const ledger = pair.ledger_correspondence;
+  const invalid = contextRangeInvalid(selection.start, selection.end);
+  $('#ctxPos').dataset.visible = String(invalid || value.ordering?.reasons?.includes('edge_context_limit'));
+  $('#ctxPos').textContent = invalid ? '起始时间不能晚于结束时间' :
+    [`当前 ${fmtCount(rows.length)} 条来源记录`, pair.more ? '配对候选超出显示上限' : '',
+      ...(value.ordering?.reasons || []).map(key => notes[key])].filter(Boolean).join(' · ');
+  renderCtxRows(rows, picked);
+  renderSuggestions(rows);
+  syncContextSelection();
+}
+
+function recordedDestinationMarkup(value, visible) {
+  if (!value) return '';
+  const { debit, bridges, other_credits: other, currency } = value;
+  const ids = [debit.id, ...bridges.flatMap(item => [item.payer_id, item.receiver_id]), ...other.map(item => item.id)];
+  if (ids.some(id => !visible.has(id))) return '';
+  const original = (label, id) => `<button type="button" class="btn small" data-destination-original="${esc(id)}">${esc(label)}</button>`;
+  const sources = bridges.map(item => `<li>${original(`付款原行 ${item.payer_row}`, item.payer_id)}
+    → ${original(`接收原行 ${item.receiver_row}`, item.receiver_id)}，单独至多承接 ${moneyHtml(item.upper, currency)}。</li>`);
+  const alternatives = other.length ? `<p>期间另有入账 ${other.map(item => original(`原行 ${item.source_row}`, item.id)).join(' ')}</p>` : '';
+  return `<section>
+    <h4>账面去向</h4>
+    <p>同一来源表区内，接收账 ${esc(value.receiver_account)} 按原报时钟严格在后最早的已记录支出为
+      ${original(`支出原行 ${debit.source_row}`, debit.id)}，金额 ${moneyHtml(debit.amount, currency)}。
+      第 ${esc(debit.counterparty_column)} 列原报对手账卡号 ${esc(debit.counterparty)}。</p>
+    <p>若所涉记录有效且原交易时钟反映资金可用先后，所选来源合计至多承接 ${moneyHtml(value.joint_upper, currency)}。</p>
+    <ul>${sources.join('')}</ul>${alternatives}
+    <p>这笔支出的金额只计一次。实际资金份额和交易结算待核。</p>
+  </section>`;
+}
+
+function sourceRecordedDestinationMarkup(value, visible) {
+  if (!value || !visible.has(value.anchor.id) || !visible.has(value.debit.id)) return '';
+  const { debit } = value;
+  return `<section>
+    <h4>原表记载的下一笔出账</h4>
+    <p>按同账同币的原报交易时间核对，最早的后续出账见
+      <button type="button" class="btn small" data-destination-original="${esc(debit.id)}">出账原行 ${esc(debit.source_row)}</button>。</p>
+  </section>`;
+}
+
+function pendingRecordedDestinationMarkup(value) {
+  if (!value) return '';
+  const rows = (value.physical_source_rows || []).filter(row => Number.isSafeInteger(row) && row > 0);
+  const locations = rows.length ? `涉及原表第 ${esc(rows.join('、'))} 行${value.position_count > rows.length ? '等' : ''}。` : '';
+  const reason = value.reason === 'clock_or_source_role_competition' ? '这些原行的交易钟或收付依据仍需核对。' : '';
+  return `<p>原表记载的下一笔出账待核。${locations}${reason}</p>`;
+}
+
+function reportedDestinationMarkup(value, visible) {
+  if (!value) return '';
+  const { anchor, debit, other_credits: credits, conditional_upper: upper } = value;
+  if ([anchor, debit, ...credits].some(row => !visible.has(row.id))) return '';
+  const original = (label, row) => `<button type="button" class="btn small" data-destination-original="${esc(row.id)}">${esc(label)} ${esc(row.source_row)}</button>`;
+  const { counterparty_account: account, counterparty_name: name } = debit;
+  return `<section>
+    <h4>原表记载的下一笔出账</h4>
+    <p>在原表第 ${esc(value.first_row)} 至 ${esc(value.last_row)} 行内，按第 ${esc(value.clock_column)} 列的原报交易时间，
+    ${original('所选入账原行', anchor)}之后，同账同币最早的已记录出账见${original('出账原行', debit)}。</p>
+    <p>第 ${esc(account.column)} 列的原报对端账号 ${esc(account.value)} 与本方账号同值。
+    ${name ? `第 ${esc(name.column)} 列的原报对端户名为 ${esc(name.value)}。` : ''}</p>
+    ${credits.length ? `<p>同期另有原表入账 ${credits.map(row => original('入账原行', row)).join(' ')}</p>` : ''}
+    ${upper ? `<p>若入账和出账均实际有效、原报时钟反映资金可用先后，且两个金额采用同一币种与单位，
+      所选入账对这笔出账最多可解释 ${moneyHtml(upper.amount, upper.currency)}。
+      ${upper.header_declares_unit ? '' : `第 ${esc(upper.amount_column)} 列表头未标单位，金额按当前导入使用的基础单位计算。`}</p>` : ''}
+    <p>实际对端身份、结算和本金归属待核。</p>
+  </section>`;
+}
+
+function renderSuggestions(rows) {
+  const wrap = $('#ctxSuggest'), selection = state.ctx, context = selection.context;
+  stopContextExplanations(selection);
+  const visible = new Set(rows.map(row => String(row.id))), suggestions = selection.data.suggestions || {};
+  const anchorScope = selection.mode === 'all' ? visible : new Set(
+    visibleContextRows({ ...selection, mode: 'all' }).map(row => String(row.id)));
+  const completeWindow = anchorScope.size === selection.data.rows.length;
+  const { review } = selection.data;
+  const ref = review.reference;
+  const recorded = selection.mode === 'source' ? '' :
+    recordedDestinationMarkup(review.recorded_destination, anchorScope)
+    || reportedDestinationMarkup(review.reported_destination, anchorScope);
+  const sourceDestination = selection.mode === 'source' ? '' :
+    sourceRecordedDestinationMarkup(review.source_recorded_destination, anchorScope)
+    || (completeWindow ? pendingRecordedDestinationMarkup(review.source_recorded_destination_pending) : '');
+  const describeLocation = item => `${item.filename} · ${item.sheet || item.member_path} · 原行 ${item.source_row}`;
+  const checkNames = { ledger_roles: '收付角色', currency_amount: '同币金额', order: '时序',
+    own_balance: '本方余额', adjacent_balances: '对侧余额', interval_records: '区间流水' };
+  const group = (role, title) => {
+    const list = (suggestions[role + 's'] || []).map((item, index) => {
+      const ids = (item.ids || []).map(String).filter(id => visible.has(id));
+      const complete = ids.length === item.ids.length && (item.anchor_ids || []).every(id => anchorScope.has(String(id)));
+      const scopeNotice = complete ? '' : ids.length ? '筛选后只显示部分相关流水。' : '当前范围没有对应流水。';
+      const basis = complete ? item.evidence?.basis : '';
+      const locations = complete ? (item.evidence?.locations || []).slice(0, 2).map(describeLocation) : [];
+      const checks = complete && item.score != null ? Object.entries(item.evidence?.checks || {}) : [];
+      const gaps = checks.filter(([name, passed]) => !passed && checkNames[name]).map(([name]) => checkNames[name]);
+      const scoreNote = checks.length ? ` 核对通过 ${checks.filter(([, passed]) => passed).length}/${checks.length} 项${gaps.length ? `，待核${gaps.join('、')}` : ''}。` : '';
+      const receipt = selection.fieldReceipt;
+      const fieldCheck = receipt && ids.includes(receipt.flow_id)
+        ? `<span class="sg-field-receipt">${esc(contextFieldReviewLabel(receipt))}</span>` : '';
+      const description = `ctx-clue-${role}-${index}`;
+      return `<div class="sg-entry"><button class="sg-item" type="button" data-key="${role}-${index}" data-ids="${esc(ids.join(','))}"
+        aria-pressed="false" aria-describedby="${description}"><span class="sg-main"><b>${esc(item.name || '未提供户名')}</b></span>
+        <span class="sg-score"><span class="sr-only">证据评分 </span><b>${esc(complete && item.score != null ? `${item.score}/100` : '—')}</b></span>
+        <span class="sg-basis">${role === 'source' ? '转入 ' : '转出 '}${esc(contextAccount(selection.data.anchor, role === 'source' ? 'payer' : 'payee'))}${complete && item.total != null ? ` · ${fmtCount(item.cnt)} 笔 ${moneyHtml(item.total, item.currency)}` : ''}</span>
+        <span class="sg-evidence" hidden>${esc((basis || '可回查高亮的原始记录。') + scoreNote)}${locations.length ? `<br>${esc(locations.join('；'))}` : ''}
+        ${fieldCheck}</span></button>
+        <p id="${description}" class="sg-judgment" role="status">${esc(scopeNotice)}</p></div>`;
+    }).join('');
+    const empty = selection.edge && !ref ? '在明细中选择「以此笔追踪」'
+      : completeWindow && selection.data.review.principal?.[role]?.reasons?.includes('own_ledger_anchor_missing')
+        ? `缺少可核实的${role === 'source' ? '付款方' : '收款方'}本方账簿。` : '当前范围没有相应流水。';
+    const absence = role === 'target' && !sourceDestination && !recorded && !list && completeWindow && selection.mode !== 'source'
+      ? review.recorded_destination_absence : null;
+    const scoped = absence && anchorScope.has(String(selection.data.anchor.id)) ? `<section>
+      <p>原表第 ${esc(absence.first_row)} 至 ${esc(absence.last_row)} 行已查阅。
+      依同一本方账簿、同币种和第 ${esc(absence.clock_column)} 列原报交易时间核对 ${esc(absence.matching_rows)} 条原行，
+      在此范围内未找到本笔之后的已记录出账。账期覆盖和实际资金归属仍待核。</p>
+      <button type="button" class="btn small" data-destination-original="${esc(selection.data.anchor.id)}">查看原第 ${esc(absence.anchor_row)} 行</button>
+    </section>` : '';
+    const observed = role === 'target' ? sourceDestination + (recorded || scoped) : '';
+    return `<section class="sgroup"><h3 class="sg-title">${title}</h3>
+      <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${observed}${list || (observed ? '' : `<p class="sg-empty">${empty}</p>`)}</div></section>`;
+  };
+  wrap.innerHTML = mirrorGroupMarkup(selection, visible) + group('source', '来源') + group('target', '去向');
+  [...wrap.querySelectorAll('.sg-item')].filter(button => button.dataset.mirrorVerdict).forEach(button => {
     button.onclick = () => {
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
-      const ids = new Set(button.dataset.ids.split(','));
-      const boxes = $$('#ctxTbody .ctx-ck').filter(box => ids.has(box.dataset.id) && !box.disabled);
-      const checked = !boxes.every(box => box.checked);
-      boxes.forEach(box => { box.checked = checked; });
-      syncContextSelection();
+      void submitMirrorDecision(selection, button.dataset.group, button.dataset.mirrorVerdict);
     };
   });
-  syncContextSelection();
+  wrap.querySelectorAll('[data-destination-original]').forEach(button => {
+    button.onclick = () => {
+      if (contextIsCurrent(selection, context) && contextEdgeIsCurrent(selection) && selection.phase === 'ready' && button.isConnected) {
+        void openContextRecord(button.dataset.destinationOriginal, button);
+      }
+    };
+  });
+  const buttons = [...wrap.querySelectorAll('.sg-item')].filter(button => !button.dataset.mirrorVerdict);
+  const explain = completeWindow ? bindContextExplanations(selection, buttons, suggestions) : null;
+  buttons.forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || !contextEdgeIsCurrent(selection)
+        || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      if (selection.clue?.key === button.dataset.key) selection.clue = null;
+      else selection.clue = { key: button.dataset.key, ids: button.dataset.ids.split(',').filter(Boolean) };
+      syncContextSelection();
+      $('#ctxTrackStatus').textContent = !selection.clue ? '' : selection.clue.ids.length
+        ? `已定位 ${selection.clue.ids.length} 条流水` : '当前范围没有对应流水。';
+      const row = $('#ctxTbody .clue-row'), viewport = $('#ctxTableScroll'), header = $('#ctxTable thead');
+      if (row?.getBoundingClientRect && header) {
+        viewport.scrollTop += row.getBoundingClientRect().top - viewport.getBoundingClientRect().top - header.offsetHeight;
+      }
+      if (selection.clue) explain?.(button, true);
+    };
+  });
 }
 
-function renderCtxRows(r) {
-  const book = state.ctx?.book || 'all';
-  const groups = new Map();
-  for (const row of r.rows.filter(row => book === 'all' || row.book === book)) {
-    const key = row.event_state === 'confirmed' && row.event_id ? (row.context_group || `event:${row.event_id}`) : `record:${row.id}`;
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(row);
+let modelTrialCapability;
+let trialLedgerLookupRequest;
+
+function contextModelTrialStatus() {
+  modelTrialCapability ??= fetch('/api/v1/model-trial/status')
+    .then(response => response.ok ? response.json() : null).catch(() => null);
+  return modelTrialCapability;
+}
+
+async function trialEnabled() {
+  return (await contextModelTrialStatus())?.enabled === true;
+}
+
+async function requestContextReview(selection, body, signal, ordinary = false) {
+  const { caseId } = selection.context;
+  const action = ordinary ? 'review-assistance' : 'review-model-trial';
+  const response = await fetch(`/api/v1/cases/${encodeURIComponent(caseId)}/${action}`,
+    { method: 'POST', ...jsonOpts(body), signal });
+  const data = await response.json();
+  if (!response.ok) {
+    throw Object.assign(new Error(data.error?.message || '本机复核暂不可用。'), { status: response.status });
   }
-  const rows = [...groups.values()].flat(), trackedIds = new Set([...state.tracked].map(String));
+  const value = ordinary ? { packet: data } : data;
+  const facts = value.packet.facts;
+  if (String(facts.case_id) !== String(caseId) || facts.kind !== body.kind
+    || facts.revision !== selection.data.analysis_revision || facts.anchor_id !== (body.anchor_id ?? null)
+    || (facts.group_flow_id ?? null) !== (body.group_flow_id ?? null)
+    || JSON.stringify(facts.group_flow_ids ?? []) !== JSON.stringify(body.group_flow_ids ?? [])
+    || JSON.stringify(facts.selected_source_flow_ids ?? []) !== JSON.stringify(body.source_flow_ids ?? [])
+    || JSON.stringify(facts.selected_target_flow_ids ?? []) !== JSON.stringify(body.target_flow_ids ?? [])
+    || (facts.ledger_scope_id ?? null) !== (body.ledger_binding?.scope_id ?? null)
+    || String(facts.canvas_id ?? 0) !== body.canvas_id) throw new Error('核对范围已变化，请重新打开。');
+  return value;
+}
+
+function stopContextExplanations(selection) {
+  const batch = selection?.explanationBatch;
+  if (!batch) return;
+  batch.observer?.disconnect();
+  batch.controller.abort();
+  selection.explanationBatch = null;
+}
+
+function bindContextExplanations(selection, buttons, suggestions) {
+  if (!window.FundsDesktopPreferences || !buttons.length || !selection.data.review.token) return null;
+  const batch = { controller: new AbortController(), observer: null };
+  selection.explanationBatch = batch;
+  const { context, load } = selection, reviewToken = selection.data.review.token;
+  const completed = selection.clueReviews ??= new Map();
+  const queued = new Map(), visible = new Set();
+  let queue = Promise.resolve();
+  const current = button => button.isConnected && contextIsCurrent(selection, context) && contextEdgeIsCurrent(selection)
+    && selection.phase === 'ready' && selection.load === load && selection.data.review.token === reviewToken
+    && selection.explanationBatch === batch && !batch.controller.signal.aborted;
+  const schedule = (button, selected = false) => {
+    if (!current(button)) return;
+    const [role, index] = button.dataset.key.split('-');
+    const clue = suggestions[role + 's']?.[Number(index)];
+    if (!clue?.ids?.length || !button.dataset.ids || button.dataset.ids.split(',').length !== clue.ids.length) return;
+    const identity = JSON.stringify([reviewToken, role, clue.ids, selection.ledgerBinding ?? null]);
+    const output = button.parentElement.querySelector('.sg-judgment');
+    if (completed.has(identity)) {
+      output.textContent = completed.get(identity);
+      return;
+    }
+    if (queued.has(identity)) {
+      if (selected) queued.set(identity, true);
+      return;
+    }
+    queued.set(identity, selected);
+    queue = queue.then(async () => {
+      const status = await contextModelTrialStatus();
+      if (!status?.enabled || !status.configured || !current(button) || !queued.get(identity) && !visible.has(button)) return;
+      const body = { kind: 'trace_' + role, explain: true, review_token: reviewToken, canvas_id: String(context.canvasId || 0),
+        group_flow_id: String(clue.ids[0]), ...(selection.edge ? {} : { anchor_id: String(selection.flowId) }),
+        ...(selection.ledgerBinding ? { ledger_binding: selection.ledgerBinding } : {}) };
+      const value = await requestContextReview(selection, body, batch.controller.signal);
+      if (!current(button)) return;
+      if (value.explanation_model === 'qwen35-4b' && value.explanation_calls > 0 && value.explanation) {
+        completed.set(identity, value.explanation);
+        output.textContent = value.explanation;
+      } else {
+        output.textContent = '说明暂未通过核对。';
+      }
+    }).catch(() => {
+      if (current(button)) output.textContent = '说明暂不可用。';
+    }).finally(() => { queued.delete(identity); });
+  };
+  if (typeof IntersectionObserver === 'function') {
+    batch.observer = new IntersectionObserver(entries => {
+      for (const { target, isIntersecting, intersectionRatio } of entries) {
+        if (isIntersecting && intersectionRatio >= 0.5) {
+          visible.add(target);
+          schedule(target);
+        } else visible.delete(target);
+      }
+    }, { threshold: 0.5 });
+    buttons.forEach(button => batch.observer.observe(button));
+  }
+  return schedule;
+}
+
+function resetTrialLedgerLookup(resetFields = true) {
+  trialLedgerLookupRequest?.abort();
+  trialLedgerLookupRequest = null;
+  if (resetFields) $('#trialLedgerForm')?.reset?.();
+  const button = $('#trialLedgerForm button[type=submit]');
+  if (button) button.disabled = false;
+  const status = $('#trialLedgerStatus');
+  if (status) status.textContent = '';
+  $('#trialLedgerResults')?.replaceChildren?.();
+}
+
+function bindTrialLedgerLookup() {
+  const section = $('#trialLedgerLookup'), form = $('#trialLedgerForm');
+  if (!section || !form || !window.FundsDesktopPreferences) return;
+  let generation = caseContext().generation;
+  window.addEventListener('funds:feedback-binding', event => {
+    if (event.detail.generation === generation) return;
+    generation = event.detail.generation;
+    resetTrialLedgerLookup();
+  });
+  void trialEnabled().then(enabled => { section.hidden = !enabled; });
+  const status = $('#trialLedgerStatus'), output = $('#trialLedgerResults'), submit = form.querySelector('button[type=submit]');
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const context = caseContext(), lookup = Object.fromEntries(new FormData(form));
+    const url = `/api/v1/cases/${encodeURIComponent(context.caseId)}/trace-ledgers`;
+    form.action = url;
+    trialLedgerLookupRequest?.abort();
+    const controller = new AbortController();
+    trialLedgerLookupRequest = controller;
+    const live = () => isCurrentCase(context, false) && trialLedgerLookupRequest === controller && !controller.signal.aborted;
+    output.replaceChildren(); status.textContent = '正在回查本案账簿登记…'; submit.disabled = true;
+    try {
+      const response = await fetch(url, { method: 'POST', ...jsonOpts(lookup), signal: controller.signal });
+      const data = await response.json();
+      if (!live()) return;
+      if (!response.ok) { status.textContent = data.error?.message || '账簿查询未完成。'; return; }
+      if (String(data.case_id) !== String(context.caseId)) return;
+      const labels = {found: '已查到有登记原据的账簿。', multiple_ledgers: '有多个登记，请选择实际要查的账簿。',
+        scope_limited: '登记原件范围未查全，留待核。', evidence_missing: '缺少该卡号或户名的有效账簿登记。',
+        period_unproved: '原件未证明所选完整期间的账簿关系。', book_unavailable: '已找到登记，该期间尚无对应原账流水。',
+        partial_card: '卡号不完整，请输入登记原件中的完整卡号。'};
+      status.textContent = labels[data.status] || '账簿关系待核。';
+      const observations = data.source_observations;
+      if (observations) {
+        for (const match of observations.matches) {
+          if (!/^[0-9a-f]{32}$/.test(match.source_id)) continue;
+          const branch = document.createElement('details'), title = document.createElement('summary');
+          branch.open = true;
+          const snapshot = match.role === 'account_snapshot';
+          const accountScope = match.account_column
+            ? `，原卡号第 ${match.card_column} 列、原账号第 ${match.account_column} 列` : '';
+          title.textContent = snapshot ? `开户资料 · ${match.matching_rows} 条原行`
+            : match.role === 'matching_card_account' ? `卡号和账号均相符 · ${match.matching_rows} 条流水原行`
+            : match.role === 'matching_registered_account' ? `同开户资料账号与币种 · ${match.matching_rows} 条流水原行${match.rows_without_full_card ? `，其中 ${match.rows_without_full_card} 行缺完整本方卡号` : ''}`
+            : match.role === 'query_name'
+            ? `查询姓名列命中 ${match.matching_rows} 条原行，涉及 ${match.distinct_cards} 个本方卡号${match.rows_without_full_card ? `，其中 ${match.rows_without_full_card} 行缺完整卡号` : ''}`
+            : `本方卡号列命中 ${match.matching_rows} 条原行`;
+          if (match.distinct_accounts > 1) title.textContent += `，涉及 ${match.distinct_accounts} 个原账号`;
+          const scope = document.createElement('p'), original = document.createElement('a');
+          const scopeTitle = snapshot ? '关系有效期待核' : match.account_column ? '所查日期内的原流水' : '所选期间';
+          scope.textContent = `${scopeTitle} · 表头第 ${match.header_row} 行第 ${match.match_column} 列${accountScope || (match.role === 'query_name' ? `，本方卡号第 ${match.card_column} 列` : '')} · `;
+          original.href = `/api/v1/cases/${encodeURIComponent(context.caseId)}/sources/${encodeURIComponent(match.source_id)}/member-file?${new URLSearchParams({ member_path: match.member_path })}`;
+          original.download = ''; original.textContent = match.account_column ? '查看来源原件' : '查看来源工作簿';
+          scope.append(original); branch.append(title, scope);
+          const examples = document.createElement('ul');
+          for (const row of match.examples) {
+            const item = document.createElement('li');
+            const label = [`原始第 ${row.source_row} 行`,
+              (match.role === 'query_name' || accountScope) && row.card_suffix && `卡号尾号 ${row.card_suffix}`,
+              row.account && `原账号 ${row.account}`,
+              row.card_equals_account && '开户资料的卡号和账号原值相同',
+              row.clock, row.direction === 'in' ? '入账' : row.direction === 'out' ? '出账' : ''].filter(Boolean).join(' · ');
+            if (/^[1-9][0-9]*$/.test(row.flow_id ?? '')) {
+              const button = document.createElement('button');
+              button.type = 'button'; button.className = 'btn small'; button.textContent = label;
+              button.onclick = () => live() && openContext(row.flow_id);
+              item.append(button);
+            } else item.textContent = label;
+            examples.append(item);
+          }
+          branch.append(examples);
+          if (snapshot && match.registration_columns) {
+            const cols = match.registration_columns, note = document.createElement('p');
+            note.textContent = `第 ${cols.opening}、${cols.closing}、${cols.last_transaction} 列各记开户、销户及最后交易时间。交易时的卡账适用关系待核。`;
+            branch.append(note);
+          }
+          if (match.account_column && match.matching_rows > match.examples.length) {
+            const sample = document.createElement('p');
+            sample.textContent = `当前列出 ${match.examples.length} 条原行，其余可查来源原件。`;
+            branch.append(sample);
+          }
+          output.append(branch);
+        }
+        if (!observations.complete) {
+          const note = document.createElement('p');
+          note.textContent = '原件查找范围未查全，以上为已核位置。';
+          output.append(note);
+        }
+      }
+      for (const choice of data.choices) {
+        const branch = document.createElement('details'), title = document.createElement('summary');
+        title.textContent = `${choice.name} · ${choice.issuer} · ${choice.account}`;
+        branch.append(title);
+        for (const proof of choice.proofs) {
+          const origin = document.createElement('p'), link = document.createElement('a');
+          origin.textContent = `${proof.member_path} · 原行 ${proof.source_row} · ${proof.valid_from} 至 ${proof.valid_until} · `;
+          link.href = `/api/v1/cases/${encodeURIComponent(context.caseId)}/sources/${encodeURIComponent(proof.source_id)}/member-file?${new URLSearchParams({ member_path: proof.member_path })}`;
+          link.download = ''; link.textContent = '下载登记原件';
+          origin.append(link); branch.append(origin);
+        }
+        if (data.coverage_complete && choice.covers_period) {
+          for (const row of choice.rows) {
+            const button = document.createElement('button');
+            button.type = 'button'; button.className = 'btn small';
+            button.textContent = `${row.clock} · ${row.direction === 'out' ? '出账' : '入账'} ${row.currency} ${row.amount}`;
+            button.onclick = () => live() && openContext(row.id, null, null, { lookup, scope_id: choice.scope_id });
+            branch.append(button);
+          }
+        }
+        output.append(branch);
+      }
+    } catch (error) {
+      if (live()) status.textContent = '账簿查询未完成，请重新读取。';
+    } finally {
+      if (live()) submit.disabled = false;
+    }
+  };
+  form.oninput = () => {
+    trialLedgerLookupRequest?.abort();
+    output.replaceChildren(); status.textContent = ''; submit.disabled = false;
+  };
+}
+
+function readContextRecord(selection, id, signal) {
+  const anchor = encodeURIComponent(selection.flowId ?? 0);
+  return api(`/api/context/${anchor}/record/${encodeURIComponent(id)}?${contextQuery(selection.context)}`,
+    { signal, headers: { 'X-FundsTrace-Review': selection.data.review.token } });
+}
+
+function contextOriginalMarkup(original) {
+  return `<article>
+    <p>${esc(original.filename)} · ${esc(original.sheet || original.member_path)} · 原行 ${esc(original.source_row)}</p>
+    ${original.download_url ? `<a class="btn small" href="${esc(original.download_url)}" download>查看原件</a>` : ''}
+    <dl>${(original.cells || []).map(cell => `<dt>${esc(cell.header)}</dt><dd>${esc(cell.value || '—')}</dd>`).join('')}</dl></article>`;
+}
+
+function renderContextModelTrial(wrap, selection, detail) {
+  if (!window.FundsDesktopPreferences || !selection.data.review?.token) return;
+  const completeWindow = visibleContextRows({ ...selection, mode: 'all' }).length === selection.data.rows.length;
+  if (!completeWindow || (!selection.edge && detail.id !== String(selection.flowId))) return;
+  const context = selection.context, review = selection.data.review, load = selection.load;
+  const choices = selection.edge ? [] : [{ kind: 'pair', label: '同笔候选' }];
+  const singleClues = [];
+  for (const direction of ['source', 'target']) {
+    const items = selection.data.suggestions?.[direction + 's'] || [];
+    const name = direction === 'source' ? '来源' : '去向';
+    const grouped = [...new Set(items.flatMap(item => (item.ids || []).map(String)))];
+    if (items.length > 1 && grouped.length <= 50)
+      choices.push({ kind: 'trace_' + direction, group_flow_ids: grouped, label: `合并核证当前 ${grouped.length} 笔${name}` });
+    if (!selection.edge) items.forEach((clue, index) => {
+      if (clue.ids?.length === 1 && clue.anchor_ids?.length === 1) {
+        singleClues.push({ kind: 'trace_' + direction, group_flow_id: String(clue.ids[0]),
+          label: `核对第 ${index + 1} 项${name}线索` });
+      }
+    });
+  }
+  const anchor = selection.data.anchor;
+  const jointRows = [...new Map([anchor, ...(selection.data.rows || [])].filter(row =>
+    row?.id && anchor?.self_account && row.self_account === anchor.self_account
+    && ((row.payer_account === anchor.self_account) !== (row.payee_account === anchor.self_account)))
+    .map(row => [String(row.id), row])).values()];
+  const incoming = jointRows.filter(row => row.payee_account === anchor.self_account);
+  const outgoing = jointRows.filter(row => row.payer_account === anchor.self_account);
+  const positive = row => typeof row?.amount === 'string' && /^\d+\.\d{2}$/.test(row.amount) && /[1-9]/.test(row.amount);
+  const zero = row => row?.amount === '0.00';
+  const ordinaryJoint = !selection.edge && !selection.ledgerBinding
+    && (positive(anchor) || (zero(anchor) && outgoing.some(row => row.id === anchor.id)))
+    && incoming.filter(positive).length >= 2 && outgoing.filter(row => positive(row) || zero(row)).length >= 2;
+  if (!selection.edge && incoming.length && outgoing.length && jointRows.length > 2) {
+    const kind = anchor.payer_account === anchor.self_account ? 'trace_source' : 'trace_target';
+    choices.push({ kind, joint: true, label: '合并核证所选入账与出账' });
+  }
+  choices.push(...singleClues);
+  if (!choices.length) return;
+  const section = document.createElement('details');
+  section.className = 'context-review-actions';
+  section.hidden = true;
+  const title = document.createElement('summary');
+  title.textContent = '同笔与组合核证';
+  const label = document.createElement('label'), picker = document.createElement('select');
+  label.textContent = '核对事项 ';
+  choices.forEach((choice, index) => {
+    const option = document.createElement('option');
+    option.value = String(index); option.textContent = choice.label; picker.append(option);
+  });
+  label.append(picker);
+  const button = document.createElement('button'), status = document.createElement('p'), result = document.createElement('div');
+  button.className = 'btn small';
+  button.type = 'button';
+  button.textContent = '核证当前事项';
+  status.setAttribute('role', 'status');
+  const joint = document.createElement('div');
+  const unavailableOrdinary = [];
+  joint.hidden = true;
+  for (const [role, label, rows] of [['source', '本账入账', incoming], ['target', '本账出账', outgoing]]) {
+    const fieldset = document.createElement('fieldset'), legend = document.createElement('legend');
+    legend.textContent = label; fieldset.append(legend);
+    for (const row of rows) {
+      const item = document.createElement('label'), input = document.createElement('input');
+      input.type = 'checkbox'; input.name = role; input.value = String(row.id);
+      input.checked = input.disabled = String(row.id) === String(selection.flowId);
+      item.append(input, ` ${row.trade_time || '时刻待核'} · ${row.currency} ${row.amount}`);
+      if (!positive(row) && !(role === 'target' && zero(row))) unavailableOrdinary.push(item);
+      fieldset.append(item);
+    }
+    joint.append(fieldset);
+  }
+  section.append(title, label, joint, button, status, result);
+  wrap.append(section);
+  const scopeCurrent = () => section.isConnected && contextIsCurrent(selection, context)
+    && contextEdgeIsCurrent(selection) && selection.load === load && selection.detail === detail
+    && selection.data?.review?.token === review.token;
+
+  function upperBoundOriginal(target, packet, refs = packet.facts.target_refs) {
+    const id = /^F([1-9]\d*)$/.exec(target.ref)?.[1];
+    const locator = packet.records.find(record => record.id === target.ref)?.locator;
+    if (!id || !refs?.includes(target.ref)
+      || !(id === String(selection.flowId) || selection.data.rows.some(row => String(row.id) === id))
+      || !locator?.file_url || locator.source_row !== target.source_row) return null;
+
+    const open = document.createElement('button');
+    open.type = 'button'; open.className = 'btn small';
+    open.textContent = `查看原行 ${target.source_row}`;
+    open.onclick = async () => {
+      if (!scopeCurrent() || !open.isConnected || selection.phase !== 'ready' || open.disabled) return;
+      selection.modelTrialRequest?.abort();
+      const request = new AbortController();
+      selection.modelTrialRequest = request;
+      const current = () => scopeCurrent() && selection.modelTrialRequest === request && !request.signal.aborted;
+      open.disabled = true;
+      try {
+        const record = await readContextRecord(selection, id, request.signal);
+        if (!current()) return;
+        const original = record.originals?.find(row => row.download_url === locator.file_url
+          && row.member_path === locator.member_path && row.source_row === locator.source_row && row.cells?.length);
+        if (!original) {
+          toast('所引原行当前无法回查。', 'warn', context);
+          return;
+        }
+        const previous = [...result.children], back = document.createElement('button'), content = document.createElement('div');
+        back.type = 'button'; back.className = 'btn small'; back.textContent = '返回核证结果';
+        content.innerHTML = contextOriginalMarkup(original);
+        result.replaceChildren(back, content);
+        back.focus();
+        back.onclick = () => {
+          if (!scopeCurrent() || !back.isConnected) return;
+          result.replaceChildren(...previous);
+          open.focus();
+        };
+      } catch (error) {
+        if (!current()) return;
+        if ([404, 409].includes(error.status)) {
+          closeContext();
+          toast('原件或核对范围已更新，请重新打开核对。', 'warn', context);
+        } else toast('原始记录暂不可用。', 'warn', context);
+      } finally {
+        if (selection.modelTrialRequest === request) selection.modelTrialRequest = null;
+        open.disabled = false;
+      }
+    };
+    return open;
+  }
+
+  let ordinary = false;
+  void trialEnabled().then(enabled => {
+    if (!scopeCurrent()) return;
+    if (enabled) {
+      section.hidden = false;
+      return;
+    }
+    if (!ordinaryJoint) return;
+    ordinary = true;
+    picker.value = String(choices.findIndex(choice => choice.joint));
+    label.hidden = true;
+    joint.hidden = false;
+    unavailableOrdinary.forEach(item => { item.hidden = true; });
+    title.textContent = '所选入账承接上界';
+    button.textContent = '核对所选上界';
+    section.hidden = false;
+  });
+  picker.onchange = () => {
+    selection.modelTrialRequest?.abort();
+    selection.modelTrialRequest = null;
+    status.textContent = ''; result.replaceChildren(); button.disabled = false;
+    joint.hidden = !choices[Number(picker.value)]?.joint;
+  };
+  joint.onchange = picker.onchange;
+  button.onclick = async () => {
+    if (!scopeCurrent() || selection.phase !== 'ready') return;
+    selection.modelTrialRequest?.abort();
+    const controller = new AbortController();
+    selection.modelTrialRequest = controller;
+    const current = () => scopeCurrent() && selection.modelTrialRequest === controller && !controller.signal.aborted;
+    const { kind, group_flow_id, group_flow_ids, joint: useJoint } = choices[Number(picker.value)];
+    const selected = role => [...joint.querySelectorAll(`input[name=${role}]:checked`)].map(input => input.value);
+    const source_flow_ids = useJoint ? selected('source') : [];
+    const target_flow_ids = useJoint ? selected('target') : [];
+    if (ordinary && !useJoint || useJoint && (ordinary ? source_flow_ids.length !== 2 || target_flow_ids.length !== 2
+      : !source_flow_ids.length || !target_flow_ids.length || source_flow_ids.length > 50 || target_flow_ids.length > 50)) {
+      status.textContent = ordinary ? '请选择两条入账和两条出账。' : '请选择至少一笔入账和一笔出账，每组最多 50 笔。';
+      selection.modelTrialRequest = null;
+      return;
+    }
+    status.textContent = '正在核对当前卡…';
+    result.replaceChildren(); button.disabled = true;
+    const body = { kind, review_token: review.token, canvas_id: String(context.canvasId || 0),
+      ...(selection.edge ? {} : { anchor_id: String(selection.flowId) }), ...(group_flow_id ? { group_flow_id } : {}),
+      ...(group_flow_ids ? { group_flow_ids } : {}),
+      ...(useJoint ? { source_flow_ids, target_flow_ids } : {}),
+      ...(kind !== 'pair' && selection.ledgerBinding ? { ledger_binding: selection.ledgerBinding } : {}) };
+    try {
+      const value = await requestContextReview(selection, body, controller.signal, ordinary);
+      if (!current()) return;
+      const facts = value.packet.facts;
+      if (ordinary) {
+        const targetBound = facts.selected_target_amount_bound;
+        const upper = targetBound || facts.selected_order_upper_bound;
+        const refs = [...(facts.source_refs ?? []), ...(facts.target_refs ?? [])];
+        const chosen = new Set([...source_flow_ids, ...target_flow_ids].map(id => `F${id}`));
+        const originals = refs.map(ref => {
+          const position = targetBound ? targetBound.observations.find(row => row.ref === ref)?.source_row :
+            value.packet.records.find(record => record.id === ref)?.locator?.source_row;
+          return upperBoundOriginal({ ref, source_row: position }, value.packet, refs);
+        });
+        if (!upper || refs.length !== 4 || refs.some(ref => !chosen.delete(ref)) || originals.some(item => !item)) {
+          status.textContent = '所选上界或四条原位缺少可核证依据，保留待核。';
+          return;
+        }
+        const subject = targetBound ? '所选两条出账' : '所选两条入账';
+        status.textContent = upper.joint_upper == null ? '所选上界待核。请核对原行的状态或冲正记载。' :
+          `${subject}合计至多承接 ${upper.currency} ${upper.joint_upper}。完整资金区间与实际本金归属待核。`;
+        const condition = document.createElement('p'), locations = document.createElement('ul');
+        condition.textContent = targetBound
+          ? '条件是四条所选原记录有效，采用同一币种与原报金额尺度，两条出账的原报金额均为零。状态记载效力、同刻先后及结算待核。'
+          : '条件是所选记录有效，金额采用同一币种及原报尺度，原报交易时钟反映资金可用先后。同一来源容量只计一次。';
+        originals.forEach((original, i) => {
+          const item = document.createElement('li');
+          item.append(i < 2 ? '入账 ' : '出账 ', original);
+          locations.append(item);
+        });
+        result.append(condition, locations);
+        return;
+      }
+      const receipt = value.receipt;
+      const range = receipt?.status === 'accepted' && receipt.proposition === 'conditional_range';
+      const paired = receipt?.status === 'accepted' && receipt.proposition === 'same_transaction';
+      const timeExclusion = value.reason === 'trace_time_exclusion';
+      const orderUpper = !range && value.reason !== 'source_unavailable' ? facts.selected_order_upper_bound : null;
+      const clockWindow = kind === 'pair' && Number.isInteger(facts.source_card_clock_window_seconds)
+        ? facts.source_card_clock_window_seconds : null;
+      const windowNote = clockWindow === null ? '' :
+        `本案活动来源中，原报时刻差 ${clockWindow} 秒以内且两侧原格互指的候选${facts.candidate_total_exact ? '共' : '至少'} ${facts.candidate_total} 个，已列 ${value.packet.candidates.length} 个。`;
+      const ledger = value.state === 'rule' && value.reason === 'ledger_observations_linked' && facts.ledger_correspondence;
+      const otherCandidates = ledger && (facts.more_candidates ||
+        value.packet.candidates.some(candidate => candidate.id !== `F${ledger.peer_id}`));
+      status.textContent = range ? `按可核账面条件，可关联 ${receipt.currency} ${receipt.lower}–${receipt.upper}，实际本金归属待核。` :
+        orderUpper ? `按下列条件，所选入账合计至多承接 ${orderUpper.currency} ${orderUpper.joint_upper}。实际份额待核。` :
+        paired ? `已核证同笔。保留 ${receipt.observations} 条原始观察，统计一笔 ${receipt.currency} ${receipt.amount}。` :
+        ledger ? ['已核实两条原行对应同一笔账面往来，交易结算待核。', windowNote,
+          otherCandidates ? '其他候选的对应关系待核。' : ''].filter(Boolean).join(' ') :
+        windowNote ? `${windowNote} 同笔对应待核。` :
+        facts.account_pair_lead ? '两条原行按本方账号互指，账面余额各自衔接。同笔对应待核。' :
+        facts.rule_reason === 'settlement_bridge_missing_correspondence' ? '缺独立清算对应表，留待核。' :
+        facts.rule_reason === 'settlement_bridge_missing_scope_statement' ? '清算对应表缺适用范围及双方时钟说明，留待核。' :
+        facts.rule_reason === 'source_reference_scope_nonunique' ? '原说明表明该范围的参考号可复用，缺独立对应凭据，留待核。' :
+        facts.rule_reason === 'source_reference_scope_unavailable' ? '已登记的参考号适用说明无法核证，留待核。' :
+        facts.rule_reason === 'source_reference_scope_unreviewed' ? '已找到本范围的参考号说明，仍需核清适用条件，留待核。' :
+        facts.rule_reason === 'settlement_bridge_missing_posting_payer' ? '清算声明对应的付款原行缺失，留待核。' :
+        facts.rule_reason === 'settlement_bridge_missing_posting_payee' ? '清算声明对应的收款原行缺失，留待核。' :
+        facts.rule_reason?.startsWith('settlement_bridge_currency_conflict_') ? '清算原行与对应账簿原行的币种不一致，留待核。' :
+        facts.rule_reason?.startsWith('settlement_bridge_amount_conflict_') ? '清算原行与对应账簿原行的金额不一致，留待核。' :
+        value.reason === 'source_clock_scope_unproved' ? '原件没有证明使用同一时基，区间留待核。' :
+        value.reason === 'candidate_scope_incomplete' ? '当前候选范围不完整，留待核。' :
+        timeExclusion ? '原表交易时钟显示，所选出账早于所选入账。若这一时钟反映资金可用顺序，可排除这组入账为这些出账提供资金。' :
+        value.reason === 'ledger_evidence_missing' ? '本方账面余额依据不足，区间保留待核。' :
+        value.reason === 'source_unavailable' ? '原件无法核证，保留待核。' :
+        value.state === 'rule' ? '规则已有依据。' :
+        value.state === 'proposal' ? '已定位建议复查的原行。' : value.state === 'pending' ? '证据不足，保留待核。' :
+          '本机模型暂不可用，可继续手动核对。';
+      if (value.reason === 'source_unavailable') return;
+      if (orderUpper) {
+        const condition = document.createElement('p'), limits = document.createElement('ul');
+        condition.textContent = '假设所选记录有效，原交易时钟反映资金可用顺序。同笔入账分给各目标的金额合计不超过该笔金额。';
+        if (orderUpper.same_direction_ties) {
+          condition.textContent += '所选同刻同向的原行各自保留，先后不影响上界。';
+        }
+        for (const target of orderUpper.targets) {
+          const item = document.createElement('li');
+          const original = upperBoundOriginal(target, value.packet);
+          item.append(original || `原行 ${target.source_row}`,
+            ` 出账单独核算，至多承接 ${orderUpper.currency} ${target.upper}。`);
+          const later = target.later_source_rows;
+          if (later.length) {
+            const listed = later.slice(0, 3).join('、');
+            item.append(`可排除较晚的入账原行 ${listed}${later.length > 3 ? ` 等 ${later.length} 行` : ''}。`);
+          }
+          limits.append(item);
+        }
+        result.append(condition, limits);
+        if (useJoint && (await contextModelTrialStatus())?.configured && current()) {
+          const explain = document.createElement('button'), output = document.createElement('p');
+          explain.type = 'button';
+          explain.className = 'btn small';
+          explain.textContent = '解释这组上界';
+          output.setAttribute('role', 'status');
+          output.setAttribute('aria-label', '条件上界说明');
+          result.append(explain, output);
+          explain.onclick = async () => {
+            if (!scopeCurrent() || !explain.isConnected || selection.phase !== 'ready') return;
+            selection.modelTrialRequest?.abort();
+            const request = new AbortController();
+            selection.modelTrialRequest = request;
+            const owns = () => scopeCurrent() && explain.isConnected && selection.modelTrialRequest === request
+              && !request.signal.aborted;
+            explain.disabled = true;
+            output.textContent = '正在生成说明…';
+            request.signal.addEventListener('abort', () => {
+              explain.disabled = false;
+              output.textContent = '';
+            }, { once: true });
+            const stale = () => {
+              selection.modelTrialRequest = null;
+              result.replaceChildren();
+              status.textContent = '原件或所选流水已更新，请重新核对。';
+            };
+            try {
+              const reply = await requestContextReview(selection, { ...body, explain: true }, request.signal);
+              if (!owns()) return;
+              if (reply.packet.packet_sha256 !== value.packet.packet_sha256) {
+                stale();
+              } else {
+                output.textContent = reply.explanation_model === 'qwen35-4b' && reply.explanation_calls > 0 && reply.explanation
+                  ? reply.explanation : '说明暂未通过核对。';
+              }
+            } catch (error) {
+              if (!owns()) return;
+              if ([404, 409].includes(error.status)) stale();
+              else output.textContent = '说明暂不可用。';
+            } finally {
+              if (owns()) { selection.modelTrialRequest = null; explain.disabled = false; }
+            }
+          };
+        }
+      }
+      if (!current()) return;
+      const hasCandidateTotal = Number.isInteger(facts.candidate_total);
+      if (kind === 'pair' && !paired && clockWindow === null && (!facts.local_pair_read_only || hasCandidateTotal)) {
+        const note = document.createElement('p');
+        const count = value.packet.candidates.length;
+        note.textContent = hasCandidateTotal
+          ? `已列 ${count} 个候选，共${facts.candidate_total_exact ? '' : '至少'} ${facts.candidate_total} 个。可在来源记录按原行查看。`
+          : `系统在当前范围召回 ${count} 个候选${facts.more_candidates ? '（还有原行未列出）' : ''}。指定两条原行的比较可在来源记录中查看。`;
+        result.append(note);
+      }
+      if (kind !== 'pair' && !range) {
+        const checks = facts.checks || {}, reasons = facts.reasons || [], missing = [];
+        if (Number.isInteger(facts.source_count) && Number.isInteger(facts.target_count)
+          && facts.source_count + facts.target_count > 2) {
+          const group = document.createElement('p');
+          group.textContent = `本次核对 ${facts.source_count} 笔入账和 ${facts.target_count} 笔出账。`;
+          result.append(group);
+        }
+        if (checks.own_balance === false) missing.push('本方余额是否为笔后账面余额');
+        if (checks.interval_records === false) missing.push('区间内收支是否完整');
+        if (checks.order === false || reasons.includes('source_clock_scope_unproved')) missing.push('可比时基或原账记账顺序');
+        if (reasons.includes('cancellation_availability_not_established')) missing.push('冲正前金额的可用时点');
+        if (missing.length) {
+          const note = document.createElement('p');
+          note.textContent = `${orderUpper ? '实际份额需核清' : '资金份额待核，需核清'}${missing.join('、')}。`;
+          result.append(note);
+        }
+        if (reasons.includes('unresolved_source_records')) {
+          const note = document.createElement('p');
+          note.textContent = '案内有尚未界定账簿或时段的来源记录。';
+          result.append(note);
+        }
+      }
+      if (paired && facts.proof_clock_basis === 'incomparable') {
+        const note = document.createElement('p');
+        note.textContent = '清算凭据已逐侧核回。双方时钟口径不可直接比较。';
+        result.append(note);
+      }
+      const advisory = value.packet.selection;
+      const refs = range || paired ? receipt.refs
+        : kind !== 'pair' ? [...(facts.source_refs || []), ...(facts.target_refs || []), ...(advisory?.refs || [])]
+        : facts.ledger_correspondence ? [facts.anchor_ref, `F${facts.ledger_correspondence.peer_id}`]
+        : advisory ? [advisory.choice, ...advisory.refs] : value.state === 'rule'
+        ? value.packet.records.filter(item => item.id === facts.anchor_ref || item.id.startsWith('W')
+          || item.structured.official_candidate).map(item => item.id)
+        : [];
+      if (range && receipt.evidence_window_truncated) {
+        const coverage = document.createElement('p');
+        coverage.textContent = `区间核证覆盖 ${receipt.ledger_rows} 条账簿原行，下列为部分回查入口。`;
+        result.append(coverage);
+      }
+      const separate = paired && Array.isArray(facts.open_book_postings) ? facts.open_book_postings : [];
+      if (paired && facts.more_open_book_postings) {
+        const coverage = document.createElement('p');
+        coverage.textContent = '还有其他过账待核。当前仅显示部分位置。';
+        result.append(coverage);
+      }
+      const pendingRefs = new Set(separate.map(item => item.ref));
+      for (const ref of new Set([...refs, ...pendingRefs])) {
+        const entry = value.packet.records.find(item => item.id === ref), original = entry?.locator;
+        if (!original?.file_url || !/^[0-9a-f]{32}$/.test(original.source_id)
+          || !Number.isInteger(original.source_row) || original.source_row < 1) continue;
+        const source = document.createElement('p'), link = document.createElement('a');
+        const bookSide = kind !== 'pair' && (facts.source_refs?.includes(ref) ? '入账' : facts.target_refs?.includes(ref) ? '出账' : '');
+        const clock = bookSide && (entry.raw.trade_time_wall || entry.raw.trade_time);
+        source.textContent = `${original.sheet || original.member_path} · 原行 ${original.source_row} · ${bookSide ? `${bookSide} · ` : ''}${clock ? `${clock} · ` : ''}`;
+        if (pendingRefs.has(ref)) {
+          const { reference, reason } = separate.find(item => item.ref === ref);
+          const { currency, amount, balance } = entry.raw;
+          const missing = reason === 'settlement_bridge_missing_posting_payer' ? '缺付款原行' :
+            reason === 'settlement_bridge_missing_posting_payee' ? '缺收款原行' : '缺对向核证';
+          source.textContent += `另有账面过账 ${currency} ${amount}，账面余额 ${balance}，参考号 ${reference}，${missing} · `;
+        }
+        const registered = `/api/v1/cases/${encodeURIComponent(context.caseId)}/sources/${original.source_id}`;
+        link.href = facts.pair_proof_kind ? registered + '/member-file?' + new URLSearchParams({ member_path: original.member_path }) :
+          registered + '/file';
+        link.download = '';
+        link.textContent = '查看原件';
+        source.append(link); result.append(source);
+      }
+    } catch (error) {
+      if (current()) status.textContent = error.message || '本机辅助暂不可用。';
+    } finally {
+      if (current()) { selection.modelTrialRequest = null; button.disabled = false; }
+    }
+  };
+}
+
+function renderCtxRows(rows, picked) {
+  const selection = state.ctx, tracked = new Set([...state.tracked].map(String));
+  const text = value => esc(value == null || value === '' ? '—' : value);
   $('#ctxTbody').innerHTML = rows.length ? rows.map(row => {
-    const relation = row.context_relation || (String(row.id) === String(r.anchor.id) ? 'anchor'
-      : !row.trade_time || !r.anchor.trade_time ? 'unordered' : row.trade_time === r.anchor.trade_time ? 'same_time'
-      : row.trade_time < r.anchor.trade_time ? 'before' : 'after');
+    const id = String(row.id), fields = row.review_fields || {}, relation = row.context_relation;
     const anchor = relation === 'anchor' || relation === 'same_transaction';
-    const relative = ({anchor: '本笔', same_transaction: '本笔', same_time: '同时间', before: '之前', after: '之后'})[relation] || '—';
-    const tracked = trackedIds.has(String(row.id)), direction = row.dir === 'in' ? '转入' : '转出';
-    const owner = row.self_display_account || row.self_account;
-    const ownership = owner ? `${row.self_account === row.payer_account ? '付款方' : row.self_account === row.payee_account ? '收款方' : '本方'}记录 · ${owner}` : '来源账户未标注';
-    const counter = row.dir === 'in' ? 'payer' : 'payee';
-    const time = fmtTime(row.trade_time).replace('T', ' ').split(' ');
-    const checkbox = tracked ? '<span class="ctx-on">已上图</span>'
-      : `<input type="checkbox" class="ctx-ck" data-id="${esc(row.id)}" aria-label="选择${esc(relative)}流水：${esc(fmtTime(row.trade_time))} ${esc(row[counter + '_name'] || row[counter + '_display_account'] || row[counter + '_account'] || '')}">`;
-    return `<tr class="${anchor ? 'anchor' : ''}" data-flow-id="${esc(row.id)}"><td>${checkbox}</td><td class="context-relative">${relative}</td>
-      <td class="context-direction">${direction}${ownership ? `<span class="context-ownership">${ownership}</span>` : ''}</td>
-      <td class="context-time"><time>${esc(time[0] || '—')}<span>${esc(time[1] || '')}</span></time></td>
-      <td class="amt">${moneyHtml(row.amount, row.currency)}</td><td class="amt">${row.balance == null || row.balance === '' ? '—' : moneyHtml(row.balance, row.currency)}</td>
-      <td class="context-counter"><b>${esc(row[counter + '_name'] || '未提供户名')}</b><span class="mono">${esc(row[counter + '_display_account'] ?? row[counter + '_account'] ?? '—')}</span></td><td class="context-summary">${esc(row.summary || '')}${row.source_ledger ? sourceLedgerHtml(row) : ''}</td></tr>`;
-  }).join('') : '<tr><td colspan="8" class="context-empty">该流水归属下暂无前后流水</td></tr>';
+    const marker = anchor ? '本笔' :
+      ({ same_time: '同时间', before: '之前', after: '之后', unordered: '先后不明' })[relation] || '';
+    const date = fields.trade_time_source_date;
+    const stamp = !date && /^(\d{4}-\d{2}-\d{2})[ T](.*)$/.exec(row.trade_time || '');
+    const datetime = stamp ? `<span>${esc(stamp[1])}</span><span class="context-time-second">${esc(stamp[2])}</span>` : text(date || row.trade_time);
+    const uncertainTime = fields.trade_time_precision === 'date_or_midnight' ? '<span class="context-ownership">时刻未证</span>' : '';
+    const direction = { in: '入账', out: '出账' }[fields.book_direction];
+    const directionBasis = direction && fields.book_direction_basis === 'source_own_endpoint'
+      ? `<span class="context-ownership">${fields.book_direction === 'in' ? '据收款方' : '据付款方'}</span>` : '';
+    const accountPair = (card, account) => `<span class="context-account-pair"><span>${text(card)}</span>
+      <span class="context-overview-only"><span class="sr-only">账号 </span>${text(account)}</span></span>`;
+    const counterRole = fields.counter_kind === 'account_or_card' && fields.counter_account ?
+      `<span class="context-ownership">${esc(fields.counter_column || '对手账卡号')}</span>` : '';
+    const checkbox = tracked.has(id) ? '<span class="ctx-on">已上图</span>' :
+      `<input type="checkbox" class="ctx-ck" data-id="${esc(id)}"${row.mirror_peer_id ? ` data-mirror-peer="${esc(row.mirror_peer_id)}"` : ''} ${picked.has(id) ? 'checked' : ''}
+        aria-label="选择流水 ${esc(row.trade_time || '')} ${esc(fields.name || id)}${row.mirror_role ? '，与对侧账本记录为同一笔' : ''}">`;
+    const rowClass = (anchor ? 'anchor' : '') + (row.mirror_role === 'folded' ? ' mirror-folded' : '');
+    return `<tr class="${rowClass.trim()}" data-flow-id="${esc(id)}">
+      <td>${checkbox}</td><td class="mono">${accountPair(fields.card, fields.account)}</td><td class="mono context-account-column">${text(fields.account)}</td><td>${text(fields.name)}</td>
+      <td class="context-time"><time>${datetime}</time>${uncertainTime}${marker ? `<span class="context-ownership${marker === '先后不明' || anchor ? '' : ' sr-only'}">${marker}</span>` : ''}</td>
+      <td>${text(direction)}${directionBasis}</td><td class="amt">${row.amount == null ? '—' : moneyHtml(row.amount, row.currency)}</td>
+      <td class="amt">${row.balance == null ? '—' : moneyHtml(row.balance, row.currency)}</td>
+      <td class="mono">${accountPair(fields.counter_card, fields.counter_account)}${counterRole}</td><td class="mono context-account-column">${text(fields.counter_account)}${counterRole}</td>
+      <td>${text(fields.counter_name)}</td><td class="context-summary"><span class="context-cell-value">${text(fields.remark)}</span></td><td class="context-summary"><span class="context-cell-value">${text(row.summary)}</span></td>
+      <td class="context-row-action"><button type="button" class="btn small ctx-record" data-id="${esc(id)}" aria-label="明细 ${esc(row.trade_time || id)}">明细</button>
+</td></tr>`;
+  }).join('') : `<tr><td colspan="${contextColumns}" class="context-empty">当前范围暂无可查看的流水</td></tr>`;
+}
+
+async function openContextRecord(id, button) {
+  const selection = state.ctx, context = selection.context, token = selection.data.review.token;
+  selection.modelTrialRequest?.abort();
+  stopContextExplanations(selection);
+  const detail = { button, id };
+  selection.detail = detail;
+  $('#ctxBody').hidden = true; $('#ctxDetail').hidden = false;
+  $('#ctxDetailContent').textContent = '正在回查原始记录…';
+  $('#ctxDetailBack').focus();
   syncContextSelection();
+  const current = () => contextIsCurrent(selection, context) && contextEdgeIsCurrent(selection) && selection.detail === detail;
+  try {
+    const record = await readContextRecord(selection, id);
+    if (!current()) return;
+    const raw = (record.originals || []).map(contextOriginalMarkup).join('');
+    const pair = record.pair || selection.data.review.pair || {};
+    const candidateIds = new Set(pair.candidate_ids || []);
+    const ledger = pair.status === 'confirmed' ? null : pair.ledger_correspondence;
+    const contextRow = selection.data.rows.find(row => String(row.id) === detail.id);
+    const comparison = selection.data.rows.filter(row => String(row.id) !== detail.id && candidateIds.has(String(row.id)));
+    if (ledger) {
+      const index = comparison.findIndex(row => String(row.id) === ledger.peer_id);
+      if (index > 0) comparison.unshift(...comparison.splice(index, 1));
+    }
+    const fields = contextRow?.review_fields;
+    const clock = fields?.trade_time_source_date || contextRow?.trade_time;
+    const rowDescription = contextRow ? `<p>${esc(clock || '时间待核')} ·
+      ${moneyHtml(contextRow.amount, contextRow.currency)} · 该记录余额 ${contextRow.balance == null ? '—' : moneyHtml(contextRow.balance, contextRow.currency)}</p>` : '';
+    const comparisonTitle = '对侧原记录';
+    const candidates = comparison.length ? `<section class="context-compare"><h4>${comparisonTitle}</h4>
+      ${ledger ? `<p>两侧余额可核对原第 ${ledger.witness_rows.map(rows => rows.map(esc).join('、')).join(' 行及第 ')} 行。</p>` : ''}
+      ${comparison.map(row => `<button type="button" class="btn small ctx-peer-record" data-id="${esc(row.id)}">
+        ${ledger ? ledger.peer_id === String(row.id) ? '对应原行 · ' : '其他候选原行 · ' : ''}${esc(row.review_fields?.name || row.review_fields?.account || '另一条原记录')} · ${esc(row.trade_time || '时间待核')} · ${moneyHtml(row.amount, row.currency)}</button>`).join('')}</section>` : '';
+    const fieldOriginal = (record.originals || []).find(original => original.citation_scope && original.cells?.length);
+    const fieldReview = fieldOriginal ? `<section class="context-compare" aria-label="对手标识原列核证">
+      <label>对手标识来源 <select id="ctxFieldCandidate"><option value="">选择类型</option><option value="account">账号列</option><option value="card">卡号列</option></select></label>
+      <label>引文位置 <select id="ctxFieldColumn"><option value="">选择原列</option>
+        ${fieldOriginal.cells.map(cell => `<option value="${esc(cell.column)}">第 ${esc(cell.column)} 列 · ${esc(cell.header)}</option>`).join('')}
+      </select></label>
+      <button type="button" class="btn small" id="ctxVerifyField" disabled>核证所引原列</button>
+      <p id="ctxFieldStatus" role="status"></p></section>` : '';
+    $('#ctxDetailContent').innerHTML = rowDescription + fieldReview + raw
+      + (record.message ? `<p role="status">${esc(record.message)}</p>` : '') + candidates;
+    if (fieldOriginal) bindContextFieldReview(selection, detail, token, current, fieldOriginal.citation_scope);
+    renderContextModelTrial($('#ctxDetailContent'), selection, detail);
+    $$('#ctxDetailContent .ctx-peer-record').forEach(peer => {
+      peer.onclick = () => { if (current()) return openContextRecord(peer.dataset.id, detail.button); };
+    });
+  } catch (error) {
+    if (current()) $('#ctxDetailContent').textContent = error.message || '原始记录暂不可用';
+  }
+}
+
+function contextFieldReviewLabel(receipt) {
+  const { source_row, column } = receipt.citation;
+  if (receipt.evidence_status === 'supported') {
+    const kind = receipt.candidate === 'account' ? '账号' : '卡号';
+    return `核证时的修订支持原第 ${source_row} 行第 ${column} 列为对手${kind}来源。业务判断待核。`;
+  }
+  return receipt.evidence_status === 'refuted' ? '核证时的修订拒绝所引原列。业务判断待核。' : '原列证据不足，业务判断待核。';
+}
+
+function bindContextFieldReview(selection, detail, token, current, scope) {
+  const candidateSelect = $('#ctxFieldCandidate'), columnSelect = $('#ctxFieldColumn');
+  const button = $('#ctxVerifyField'), status = $('#ctxFieldStatus');
+  const previous = selection.fieldReceipt;
+  if (previous?.flow_id === detail.id) status.textContent = contextFieldReviewLabel(previous);
+  candidateSelect.onchange = columnSelect.onchange = () => {
+    button.disabled = !candidateSelect.value || !columnSelect.value;
+  };
+  button.onclick = async () => {
+    if (!current() || !button.isConnected || button.disabled) return;
+    const candidate = candidateSelect.value, citation = { ...scope, column: Number(columnSelect.value) };
+    const revision = selection.data.analysis_revision;
+    const { caseId, canvasId } = selection.context;
+    const path = `/api/context/${encodeURIComponent(selection.flowId ?? 0)}/record/${encodeURIComponent(detail.id)}/verify`;
+    candidateSelect.disabled = columnSelect.disabled = button.disabled = true;
+    selection.fieldReceipt = null;
+    status.textContent = '正在核证所引原列…';
+    try {
+      const receipt = await api(path, { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-FundsTrace-Review': token },
+        body: JSON.stringify({ case_id: caseId, canvas_id: canvasId || 0, analysis_revision: revision, candidate, citation }),
+      });
+      if (!current() || !status.isConnected) return;
+      if (receipt?.analysis_revision !== revision || receipt?.flow_id !== detail.id || receipt?.candidate !== candidate
+          || receipt?.classification !== 'rule_control' || receipt?.business_status !== 'pending'
+          || !['supported', 'refuted', 'insufficient'].includes(receipt?.evidence_status)
+          || !Object.entries(citation).every(([key, value]) => receipt?.citation?.[key] === value)) {
+        throw new Error('原列核证回执与当前选择不一致');
+      }
+      selection.fieldReceipt = receipt;
+      status.textContent = contextFieldReviewLabel(receipt);
+    } catch (error) {
+      if (current() && status.isConnected) status.textContent = error.status === 409
+        ? '核对范围已变化，请重新打开核对。业务判断待核。' : '原列暂无法核证，业务判断待核。';
+    } finally {
+      if (current() && button.isConnected) candidateSelect.disabled = columnSelect.disabled = button.disabled = false;
+    }
+  };
 }
 
 function bindContextUI() {
   $('#ctxClose').onclick = closeContext; $('#ctxCancel').onclick = closeContext;
-  const editable = () => state.ctx && !state.ctx.closed && state.ctx.phase !== 'tracking';
-  $$('#ctxTabs .stab').forEach(button => { button.onclick = async () => {
+  const editable = () => !!state.ctx && contextIsCurrent(state.ctx, state.ctx.context) && state.ctx.phase === 'ready';
+  function filter(patch, updateFunds = false) {
     if (!editable()) return;
-    $$('#ctxTabs .stab').forEach(item => item.classList.toggle('active', item === button));
-    state.ctx.side = button.dataset.side; await loadContext();
+    const selection = state.ctx, { mode, picksByMode } = selection;
+    let picked;
+    if (picksByMode && patch.mode && patch.mode !== mode) {
+      picksByMode.set(mode, contextPickedIds());
+      picked = picksByMode.get(patch.mode);
+    }
+    Object.assign(selection, patch, { clue: null });
+    $('#ctxTrackStatus').textContent = '';
+    renderContext(picked);
+    if (updateFunds) void refreshContextFunds(selection);
+  }
+  $$('#ctxTabs .stab').forEach(button => { button.onclick = () => {
+    if (!state.ctx?.edge || button.dataset.mode === 'all') filter({ mode: button.dataset.mode });
   }; });
-  $('#ctxX').onchange = async () => {
+  for (const [key, input] of [['start', $('#ctxStart')], ['end', $('#ctxEnd')]]) {
+    input.onchange = () => {
+      const group = input.closest?.('.context-date');
+      if (group) group.dataset.empty = String(!input.value);
+      filter({ [key]: input.value }, true);
+    };
+  }
+  function applyCards(group) {
+    if (!editable() || !group) return;
+    const selected = [...group.querySelectorAll('[data-context-card]:checked')];
+    state.ctx.cards[group.dataset.side] = new Set(selected.map(input => input.value));
+    for (const input of group.querySelectorAll('[data-context-account]')) {
+      const ids = input.dataset.contextAccount.split(',');
+      const selectedCount = ids.filter(id => state.ctx.cards[group.dataset.side].has(id)).length;
+      input.checked = selectedCount === ids.length;
+      input.indeterminate = selectedCount > 0 && selectedCount < ids.length;
+    }
+    group.querySelector('summary').textContent = selected.length === 1 ? selected[0].dataset.label
+      : selected.length ? `已选 ${selected.length} 项` : '卡号（合集）';
+    filter({}, true);
+  }
+  const relation = $('#ctxAnchor');
+  relation.addEventListener('change', event => {
     if (!editable()) return;
+    const input = event.target, field = input.dataset.lineOption;
+    if (field) {
+      const options = state.ctx.lineOptions;
+      options[field] = field === 'dual' ? input.value === 'yes' : field === 'format' ? input.value : input.checked;
+      relation.querySelector('[data-line-option="format"]').disabled = !options.time;
+      renderContextLines(state.ctx);
+      return;
+    }
+    const group = input.closest?.('.context-cardset');
+    if (input.dataset.contextAccount && group) {
+      const ids = new Set(input.dataset.contextAccount.split(','));
+      group.querySelectorAll('[data-context-card]').forEach(card => {
+        if (ids.has(card.value)) card.checked = input.checked;
+      });
+    }
+    if (group) applyCards(group);
+  });
+  $('#ctxAnchor').addEventListener('click', event => {
+    if (event.target.closest?.('#ctxReturnEdge') && editable() && state.ctx.parentEdge) {
+      const edge = state.ctx.parentEdge;
+      if (!contextEdgeIsCurrent({ edge })) {
+        $('#ctxTrackStatus').textContent = '汇总边已更新，请从画布重新打开核对。';
+        return;
+      }
+      return openContext(null, edge);
+    }
+    const action = event.target.closest?.('.context-card-action');
+    if (!action?.dataset.action || !editable()) return;
+    const group = action.closest('.context-cardset');
+    group.querySelectorAll('[data-context-card]').forEach(input => { input.checked = action.dataset.action === 'all'; });
+    applyCards(group);
+  });
+  $('#ctxModal').addEventListener('pointerdown', event => {
+    relation.querySelectorAll('details[open]').forEach(details => {
+      if (!details.contains(event.target)) details.open = false;
+    });
+  });
+  $('#ctxX').onchange = () => {
+    if (!state.ctx || state.ctx.closed || state.ctx.phase === 'tracking') return;
     const value = Math.max(1, Math.min(50, Math.floor(Number($('#ctxX').value) || 5)));
-    $('#ctxX').value = value; state.ctx.x = value; await loadContext();
-  };
-  $('#ctxBook').onchange = () => {
-    if (!editable() || state.ctx.phase !== 'ready') return;
-    state.ctx.book = $('#ctxBook').value;
-    renderCtxRows(state.ctx.data); renderSuggestions(state.ctx.data);
+    $('#ctxX').value = value; state.ctx.x = value; return loadContext();
   };
   $('#ctxTbody').addEventListener('change', event => {
-    if (event.target.matches('.ctx-ck')) syncContextSelection();
+    if (!event.target.matches('.ctx-ck')) return;
+    // A two-ledger mirror pair is one transfer: its two rows select together.
+    const peer = event.target.dataset.mirrorPeer;
+    const twin = peer && $$('#ctxTbody .ctx-ck').find(box => box.dataset.id === peer);
+    if (twin) twin.checked = event.target.checked;
+    syncContextSelection();
   });
+  $('#ctxTbody').addEventListener('click', event => {
+    const button = event.target.closest('.ctx-record');
+    if (button && editable()) return openContextRecord(button.dataset.id, button);
+  });
+  $('#ctxDetailBack').onclick = () => {
+    const detail = state.ctx?.detail;
+    if (!detail || !editable()) return;
+    state.ctx.modelTrialRequest?.abort();
+    state.ctx.detail = null;
+    $('#ctxBody').hidden = false; $('#ctxDetail').hidden = true;
+    $('#ctxDetailContent').innerHTML = ''; renderSuggestions(visibleContextRows(state.ctx)); syncContextSelection();
+    detail.button.focus({ preventScroll: true });
+  };
+  $('#ctxTraceThis').onclick = () => {
+    if (state.ctx?.detail && editable()) return openContext(state.ctx.detail.id, null, state.ctx.edge || state.ctx.parentEdge);
+  };
   contextTableScroll = bindTableHorizontalScroll({ viewport: $('#ctxTableScroll'), range: $('#ctxHorizontalPosition'),
     left: $('#ctxScrollLeft'), right: $('#ctxScrollRight'), table: $('#ctxTable') });
+  bindContextDisplay();
 }
+
+function bindContextDisplay() {
+  const table = $('#ctxTable'), viewport = $('#ctxTableScroll'), body = $('#ctxBody');
+  const density = $('#ctxDensity'), text = $('#ctxTextMode'), reset = $('#ctxResetWidth'), expand = $('#ctxExpand');
+  if (density) density.onchange = () => { viewport.dataset.density = density.value; contextTableScroll?.sync(); };
+  if (text) text.onchange = () => { viewport.dataset.textMode = text.value; contextTableScroll?.sync(); };
+  if (expand) expand.onclick = () => {
+    const on = body.classList.toggle('is-expanded');
+    expand.setAttribute('aria-pressed', String(on));
+    expand.setAttribute('aria-label', on ? '恢复双栏' : '展开流水表');
+    contextTableScroll?.sync();
+  };
+  const columns = new Map([...table.querySelectorAll('col[data-field]')].map(col => [col.dataset.field, col]));
+  for (const head of table.querySelectorAll('th[data-field]')) {
+    const col = columns.get(head.dataset.field);
+    if (!col || ['select', 'actions'].includes(head.dataset.field)) continue;
+    const handle = document.createElement('span');
+    handle.className = 'context-column-resize'; handle.tabIndex = 0;
+    handle.setAttribute('role', 'separator'); handle.setAttribute('aria-orientation', 'vertical');
+    handle.setAttribute('aria-label', '调整' + head.textContent.trim() + '列宽');
+    handle.setAttribute('aria-valuemin', '44'); handle.setAttribute('aria-valuemax', '420');
+    handle.setAttribute('aria-valuenow', String(head.offsetWidth || 88));
+    head.append(handle);
+    function setWidth(value) {
+      if (value == null) col.style.removeProperty('width');
+      else col.style.width = Math.max(44, Math.min(420, value)) + 'px';
+      handle.setAttribute('aria-valuenow', String(head.offsetWidth || 88));
+      contextTableScroll?.sync();
+    }
+    let drag = null;
+    handle.onpointerdown = event => {
+      if (event.button !== 0) return;
+      drag = { x: event.clientX, width: head.offsetWidth };
+      handle.setPointerCapture(event.pointerId);
+    };
+    handle.onpointermove = event => {
+      if (drag && handle.hasPointerCapture(event.pointerId)) setWidth(drag.width + event.clientX - drag.x);
+    };
+    handle.onlostpointercapture = () => { drag = null; };
+    handle.ondblclick = () => setWidth(null);
+    handle.onkeydown = event => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home'].includes(event.key)) return;
+      event.preventDefault();
+      setWidth(event.key === 'Home' ? null : head.offsetWidth + (event.key === 'ArrowLeft' ? -8 : 8));
+    };
+  }
+  if (reset) reset.onclick = () => {
+    columns.forEach(col => col.style.removeProperty('width'));
+    table.querySelectorAll('.context-column-resize').forEach(handle =>
+      handle.setAttribute('aria-valuenow', String(handle.parentElement.offsetWidth || 88)));
+    viewport.scrollLeft = 0;
+    contextTableScroll?.sync();
+  };
+}
+
 
 async function loadBatches() {
   const context = caseContext(), sequence = ++batchView.request;
@@ -5048,6 +6475,7 @@ async function deleteBatch(batch, context) {
     const accepted = await confirmFeedback({ title: '删除导入批次', message: `删除批次「${batch.filename}」？\n\n将撤回这次导入的流水和资料。其他导入仍有支持的流水及其图谱引用会保留；失去最后一份有效支持的流水会移除。此操作无法撤销。`, accept: '删除批次', danger: true, scope: context });
     if (!current() || !accepted || window.FundsMainAccountsActions?.blocked(context) || window.FundsAccountActions?.blocked(context)) return;
     showBatchFeedback('正在删除批次…');
+    if (state.ctx?.context?.caseId === context.caseId && !state.ctx.closed) closeContext();
     await batchRequest(`/api/batches/${encodeURIComponent(batch.id)}?case_id=${encodeURIComponent(context.caseId)}`, { method: 'DELETE' });
     if (!current()) return;
     deleted = true;
@@ -5297,6 +6725,7 @@ async function openManagedCase(id, context, options = {}) {
     try {
       if (snapshot) applyCanvasSnapshot(snapshot);
       window.FundsWorkspaceSession?.restore();
+      window.requestMirrorJudgment?.('open');
     } catch (error) {
       try { if (isCurrentCase(canvasBinding) && !state.graphLoading) await doSearch(1); }
       finally { throw error; }
@@ -5705,6 +7134,7 @@ function bindUI() {
       let msg = `批量追踪完成：${r.anchors} 条起点记录及其${dirLabel}记录共上图 ${r.tracked} 条`;
       if (notMain) msg += `；${notMain} 条起点记录被跳过（${dirLabel === '来源' ? '付款' : '收款'}方不是主账号，无法追踪）`;
       if (zero) msg += `；${zero} 条起点记录在本方账单中无${dirLabel}流水（仅上图了该记录）`;
+      if (r.recorded_destination) msg += '。已找到共同下游原行，可在画布追踪核对查看资金上限。';
       toast(msg);
       state.forceFit = false;
       await loadGraph();
@@ -6073,7 +7503,7 @@ function bindUI() {
       const snapshot = await window.__collectSnapshot();
       if (!assertGraph()) return;
       if (!snapshot?.nodes?.length) throw new Error('当前范围暂无图谱');
-      const response = await fetch('/api/export/graph.html', { method: 'POST', ...jsonOpts(snapshot) });
+      const response = await fetch('/api/export/graph.html', { method: 'POST', ...jsonOpts({ ...snapshot, canvas_id: context.canvasId || 0 }) });
       const blob = await exportResponse(response, current);
       if (!assertGraph()) return;
       if (blob) downloadBlob(blob, `${snapshot.case_name || '资金图谱'}_图谱.html`);

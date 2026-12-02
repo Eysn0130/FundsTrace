@@ -33,6 +33,26 @@ if os.environ['CRASH_PHASE']=='during_write':
         real_insert(*args)
         os._exit(79)
     db.insert_dataframe=crash_insert
+if os.environ['CRASH_PHASE']=='after_data_commit':
+    # The import's own data transaction must not already say done: DuckDB can
+    # show a large commit to other connections before it is durable. Exit as
+    # soon as that commit returns, before completion is reported.
+    from contextlib import contextmanager
+    # Make even this small import take DuckDB's commit-time checkpoint path.
+    db.con().execute("set checkpoint_threshold='1KB'")
+    real_transaction=db.import_transaction
+    @contextmanager
+    def exit_after_commit():
+        outermost=not getattr(db._transaction_state,'depth',0)
+        with real_transaction() as c:
+            yield c
+            if outermost:
+                stage=c.execute('select stage from import_sessions where import_id=?',[preview['import_id']]).fetchone()[0]
+                if stage=='done':
+                    os._exit(83)
+        if outermost:
+            os._exit(82)
+    db.import_transaction=exit_after_commit
 imports.commit(str(cid),preview['import_id'],CommitRequest(mode=preview['mode'],mapping=preview['mapping'],mark_accounts=[]))
 for _ in range(1000):
     job=imports.progress(str(cid),preview['import_id'])
@@ -138,7 +158,8 @@ def test_preview_parser_process_exit_never_persists_an_unregistered_original(tmp
     assert reopened.returncode == 0, reopened.stdout + reopened.stderr
 
 
-@pytest.mark.parametrize("phase,exit_code,initial", [("during_write", 79, "error"), ("after_receipt", 80, "done")])
+@pytest.mark.parametrize("phase,exit_code,initial", [("during_write", 79, "error"), ("after_receipt", 80, "done"),
+                                                     ("after_data_commit", 82, "done")])
 @pytest.mark.parametrize("legacy_schema", [False, True], ids=["fresh", "upgraded"])
 def test_real_process_interruption_and_committed_receipt_reopen(tmp_path, phase, exit_code, initial, legacy_schema):
     runtime = tmp_path / "中文 空格 任务"

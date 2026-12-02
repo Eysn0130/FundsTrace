@@ -38,6 +38,16 @@
   const selectedRows = () => $$('#flowTbody .flow-ck');
   const member = () => membership?.snapshot() || { confirmedIds: [], desiredIds: [], pendingIds: [], failures: {}, available: false };
 
+  // Rows of one two-ledger mirror pair carry the same observation set: a
+  // change to one row's anchor applies to its twin before anchors are read.
+  function linkTwins(box) {
+    const key = flowObservationIds(box).map(id).sort().join(',');
+    selectedRows().forEach(other => {
+      if (other !== box && flowObservationIds(other).map(id).sort().join(',') === key) {
+        other.checked = box.checked; other.indeterminate = false;
+      }
+    });
+  }
   function rememberAnchors() {
     if (open || rendering) return;
     // A wider filter can display a whole event for a previously selected single
@@ -891,7 +901,7 @@
       const box = event.target;
       if (!box.matches('.flow-ck')) return;
       if (open) { event.stopImmediatePropagation(); membership.set(flowObservationIds(box), box.checked); }
-      else { box.indeterminate = false; rememberAnchors(); anchorStatus(); }
+      else { box.indeterminate = false; linkTwins(box); rememberAnchors(); anchorStatus(); }
     }, true);
     $('#flowTableScroll').addEventListener('keydown', event => {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -936,7 +946,7 @@
         const box = tr.querySelector('.flow-ck');
         if (!box.disabled) {
           if (open) membership.set(flowObservationIds(tr), !box.checked);
-          else { box.checked = !box.checked; box.indeterminate = false; rememberAnchors(); anchorStatus(); }
+          else { box.checked = !box.checked; box.indeterminate = false; linkTwins(box); rememberAnchors(); anchorStatus(); }
         }
       }
     }, true);
