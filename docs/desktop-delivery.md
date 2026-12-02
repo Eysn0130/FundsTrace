@@ -57,6 +57,8 @@ Main 继续丢弃 sidecar 的 stderr，不把未经清理的 traceback 落盘。
 
 Mac 隔离验证宿主可在进程内授权特定原值核对，绑定案件、修订、原件摘要和物理取证范围，并提供经宿主验证的本机推理端点。余额核对只返回可回查的来源角色，笔后时点仍按原件核定。同笔核对可就现有原行进行只读对照，正式事件沿产品原核证。原值授权由隔离宿主登记，普通桌面启动和 HTTP 请求均不登记该权限。
 
+复审宿主经按次回环网关取用补证工具，工具契约为 MCP。网关在 `/mcp` 以 streamable HTTP 应答，每个 POST 一条 JSON-RPC 消息，回普通 JSON；没有事件流、批量和服务端会话，GET 与 DELETE 回 405，鉴权沿用同一把按次 Bearer 密钥。已登记的方法为 `initialize`、`notifications/initialized`、`ping`、`tools/list` 和 `tools/call`；客户端握手前的 `server/discover` 版本探测回 JSON-RPC `-32601`，不影响本次复审；其余方法、其余通知和未登记的工具一律拒绝，本次复审失败，失败阶段 `last_review_stage` 记 `mcp_request_unregistered`。`tools/list` 只列本次复审获准的工具，目前仅 `read_source_witness`，入参 `page` 的枚举即本次登记的列页；宿主以 `mcp__fundstrace__read_source_witness` 呈现给模型，请求形态白名单按此名逐字核对。`tools/call` 只应答模型刚提出的那一次调用且须同页，沿用范围绑定、时效核对和 64 KiB 上限。每次复审可取证的次数由调用域在 `review_counterparty(..., tool_budget=N)` 给定，默认 1；超出预算的调用被拒绝，本次复审失败，失败阶段记 `tool_budget_exceeded`，失败的复审不出回执。成功回执沿用原结构并补记 `tool_budget` 与 `mcp_methods`（各方法次数），`witness` 记 `tool`、`mcp_method`、`page`、`source_sha256`、`revision_sha256`、`headers` 和 `data_cells`，多于一次时全部列入 `witnesses`。过渡期内仍装载插件工具的 profile 以旧名 `read_source_witness` 经 `/read_source_witness` 取证，网关同时接受，两个名称各自只能走自己的通道；图像原格核对暂只走插件通道。这一契约目前由合成回归以宿主替身驱动真实网关验证，尚未随固定版本的官方宿主实跑。
+
 隔离试用首次上传可先用已核实的表区说明或交易表中的唯一「本端账号」类原列准备完整映射。产品须验证原件覆盖、竞争列、方向、币种和正式试算的每笔两端，随后沿原有物理映射确认与新修订提交。预览保留原件摘要、表区和用于直判的原列及说明位置。物理映射的历史解释与重放合同继续适用。交易日期与同一原行的交易时刻可由现行解析规则合成，记账时间保持独立来源角色。
 
 材料分类可独立回查各成员、物理表区和 PDF 原页。试用表区可读取有界全列统计、末行与首次分歧位置。模型提出的原列和说明通过完整试算后可生成新的正式预览，提交成功的导入回执记录决定来源和物理位置。
