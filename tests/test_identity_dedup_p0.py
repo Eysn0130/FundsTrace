@@ -693,8 +693,8 @@ def test_short_names_never_name_a_bank_beside_a_non_bank_word(name):
     assert _institution(name)[0] == ""
 
 
-def test_a_mark_never_shows_an_internal_key_after_its_brand_source_is_withdrawn(client, make_case):
-    """The row that stated the marked brand is itself withdrawn: the mark is shown on the bare number."""
+def test_a_mark_stays_with_its_brand_when_every_row_of_that_brand_is_withdrawn(client, make_case):
+    """Only the other bank's rows remain on the bare number: it is another account and takes no mark."""
     case_id = make_case()
     row = lambda number, bank: _table([BANK_HEAD, [
         "2026-04-14 10:00:00", number, "008833", "SYN-Dee", bank, "SYN-V-THIRD", "SYN-Eli", "", "5.00", "CNY"]], "csv")
@@ -706,10 +706,38 @@ def test_a_mark_never_shows_an_internal_key_after_its_brand_source_is_withdrawn(
     withdrawn = client.delete(f"/api/v1/cases/{case_id}/sources/{marked_source['import_id']}/operation",
                               params={"expected_batch_id": str(receipt["batch_id"])})
     assert withdrawn.status_code == 200, withdrawn.text
-    for attempt in range(2):
-        listed = client.get("/api/main-accounts", params={"case_id": case_id})
+    items = _flows(client, case_id)
+    assert [item["payer_account"] for item in items] == ["008833"]
+    graph = _graph(client, case_id, [item["id"] for item in items])
+    assert {node["account"]: node["is_main"] for node in graph["nodes"]}["008833"] == 0
+    for path in ("/api/main-accounts", "/api/main-accounts/candidates"):
+        listed = client.get(path, params={"case_id": case_id})
         assert listed.status_code == 200, listed.text
-        assert "008833" in listed.text and "fte_" not in listed.text, attempt
-        # A later import rebuilds the projection; the record of the entity must survive it.
-        _import(client, case_id, f"later{attempt}.csv", _table([PAYMENT_HEAD, [
-            f"2026-05-0{attempt + 1} 09:10:11", "SYN-PAY-A", "SYN-PAY-B", "1.00", "CNY"]], "csv"))
+        assert "fte_" not in listed.text, path
+    assert "SYN-Dee" not in client.get("/api/main-accounts", params={"case_id": case_id}).text
+    _import(client, case_id, "one.csv", row("SYN-V-1", "中国工商银行"))
+    items = _flows(client, case_id)
+    assert next(item["payer_account"] for item in items if item["trade_no"] == "SYN-V-1") == first
+    graph = _graph(client, case_id, [item["id"] for item in items])
+    assert {node["account"]: node["is_main"] for node in graph["nodes"]}[first] == 1
+
+
+def test_a_mark_follows_the_bare_number_that_keeps_rows_stating_no_institution(client, make_case):
+    case_id = make_case()
+    row = lambda number, bank: _table([BANK_HEAD, [
+        "2026-04-15 10:00:00", number, "008844", "SYN-Fay", bank, "SYN-Y-THIRD", "SYN-Gil", "", "5.00", "CNY"]], "csv")
+    marked_source = _send(client, case_id, "one.csv", row("SYN-Y-1", "中国工商银行"))
+    receipt = _commit(client, case_id, marked_source)
+    other = _send(client, case_id, "two.csv", row("SYN-Y-2", "建设银行"))
+    other_receipt = _commit(client, case_id, other)
+    _import(client, case_id, "three.csv", row("SYN-Y-3", ""))
+    first = next(item["payer_account"] for item in _flows(client, case_id) if item["trade_no"] == "SYN-Y-1")
+    assert client.post("/api/main-accounts", json={"case_id": case_id, "account": first, "name": "SYN-Fay"}).status_code == 200
+    for source, batch in ((other, other_receipt), (marked_source, receipt)):
+        assert client.delete(f"/api/v1/cases/{case_id}/sources/{source['import_id']}/operation",
+                             params={"expected_batch_id": str(batch["batch_id"])}).status_code == 200
+    items = _flows(client, case_id)
+    assert [item["payer_account"] for item in items] == ["008844"]
+    graph = _graph(client, case_id, [item["id"] for item in items])
+    assert {node["account"]: node["is_main"] for node in graph["nodes"]}["008844"] == 1
+    assert "fte_" not in client.get("/api/main-accounts", params={"case_id": case_id}).text

@@ -1067,11 +1067,15 @@ def _follow_declarations(case_id, conflicts, known, earlier):
     """Lead what was declared on a brand entity back to its bare number.
 
     A main-account mark, identity or photo is stored under the endpoint it
-    was made on. When that brand endpoint no longer exists (the number's own
-    ledger arrived, or a source was withdrawn), the declaration follows the
-    bare number as an alias: by a remaining row that states the brand, else
-    by ``earlier``, the record of the entity before this rebuild. No list
-    then shows the internal key. Only declared keys are looked up.
+    was made on. When the number is no longer separated (its own ledger
+    arrived, or a conflicting source was withdrawn), the declaration follows
+    the bare number as an alias only while that number still has a row
+    stating the brand, or a row stating no institution (found through
+    ``earlier``, the record of the entity before this rebuild). When every
+    row of that brand is gone and the others name another institution, the
+    bare number is another account: the declaration stays under its key,
+    hidden by the declaration views, and returns with the entity. Only
+    declared keys are looked up.
     """
     declared = {row["account"] for row in db.q_raw("""
         select account from (select case_id,account from main_accounts union select case_id,account from account_ids
@@ -1083,21 +1087,25 @@ def _follow_declarations(case_id, conflicts, known, earlier):
         return
     aliased = {row["raw_account"] for row in db.q_raw(
         "select raw_account from resolution_subject_aliases where case_id=?", [case_id])}
-    aliases = set()
+    aliases, unlabelled = set(), set()
     for row in db.q_raw("""select distinct account,bank from (
             select payer_account account,payer_bank bank from flows where case_id=?
             union all select payee_account,payee_bank from flows where case_id=?)
-          where coalesce(account,'')<>'' and coalesce(trim(bank),'')<>''""", [case_id, case_id]):
-        if row["account"] in conflicts or not (form := _institution(row["bank"])) or not form[0]:
+          where coalesce(account,'')<>''""", [case_id, case_id]):
+        if row["account"] in conflicts:
             continue
-        key = _entity_id(form[0], "account", row["account"])
-        if key in declared and key not in aliased:
-            aliases.add((key, row["account"]))
+        form = _institution(row["bank"])
+        if form is None:
+            unlabelled.add(row["account"])
+        elif form[0]:
+            key = _entity_id(form[0], "account", row["account"])
+            if key in declared and key not in aliased:
+                aliases.add((key, row["account"]))
     targets = defaultdict(set)
     for key, account in aliases:
         targets[key].add(account)
     for key in declared - aliased - targets.keys():
-        if key in earlier:
+        if earlier.get(key) in unlabelled:
             targets[key].add(earlier[key])
     rows = [[case_id, key, next(iter(accounts))] for key, accounts in sorted(targets.items()) if len(accounts) == 1]
     if rows:
