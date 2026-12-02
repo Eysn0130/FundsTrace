@@ -35,6 +35,14 @@ def clock(row):
     return value.replace(tzinfo=None) if value is not None else None
 
 
+def order_key(row):
+    """Listing order: zoned rows by UTC instant, then unqualified rows by wall
+    clock, then undated rows. The two clocks are never interleaved, because
+    their relative order is unknown; within one, microseconds decide."""
+    value = clock(row)
+    return value is None, basis(row) != "utc", value
+
+
 def text(value):
     return value.isoformat(sep=" ") if isinstance(value, datetime) else value
 

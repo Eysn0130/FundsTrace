@@ -284,8 +284,10 @@ def _graph(rows, mirrors, by_id):
         dated = [row["trade_time"] for row in values if row["trade_time"] is not None]
         funds = funds_projection.summarize_rows(values)
         clocks = _clock_summary(values, [by_id[flow_id] for row in values for flow_id in [row["id"], *mirrors.get(row["id"], [])]])
-        edges.append({"source": source, "target": target, "source_name": max(row["payer_name"] or "" for row in values),
-                      "target_name": max(row["payee_name"] or "" for row in values),
+        source_name, source_names = evidence_resolution.reported_names(row["payer_name"] for row in values)
+        target_name, target_names = evidence_resolution.reported_names(row["payee_name"] for row in values)
+        edges.append({"source": source, "target": target, "source_name": source_name, "target_name": target_name,
+                      "source_names": source_names, "target_names": target_names,
                       "funds": funds, **funds_projection.transaction_fields(values),
                       **({"time_basis_pending": True} if any(row.get("fact_time_pending") for row in values) else {}),
                       **({"funds_pending": True} if any(row.get("fact_pair_pending") for row in values) else {}),

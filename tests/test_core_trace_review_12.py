@@ -32,7 +32,6 @@ def payload():
     return stream.getvalue().encode("utf-8-sig")
 
 
-@pytest.mark.xfail(strict=True, reason="待修复，审查条号 12：图上有未取得本账的来源记账对手，Excel 却称对手账户均已导入流水")
 def test_pending_sheet_lists_a_source_ledger_counterparty_without_its_own_ledger(client, make_case):
     cid = make_case("Synthetic review 12 source-ledger counterparty")
     add_source(client, cid, payload())
@@ -52,3 +51,14 @@ def test_pending_sheet_lists_a_source_ledger_counterparty_without_its_own_ledger
     pending = records(openpyxl.load_workbook(io.BytesIO(response.content))["待调取账号"])
     assert not any("均已导入流水" in str(item.get("户名") or "") for item in pending)
     assert {item.get("账号") for item in pending} == {COUNTER}
+
+
+def test_the_source_ledger_counterparty_row_keeps_the_sign_and_adds_no_money(client, make_case):
+    cid = make_case("Synthetic review 12 source-ledger note")
+    add_source(client, cid, payload())
+    row, = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"]]}).status_code == 200
+    book = openpyxl.load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": cid}).content))
+    item, = records(book["待调取账号"])
+    assert (item["户名"], item["转入笔数"], item["转出笔数"], item["交易总额"]) == ("SYN counterparty", "0", "0", "0.00")
+    assert "仅见来源记账，资金效果待核" in item["备注"] and "-100.05" in item["备注"] and "进" in item["备注"]

@@ -1539,7 +1539,7 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 .edge-parties > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .edge-parties > div > span:first-child { color: var(--muted); font-size: 12px; }
 .edge-parties b { color: var(--text-primary); font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
-.edge-parties .mono { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.edge-parties .mono, .edge-parties .edge-party-names { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .edge-parties > img { width: 24px; height: 24px; }
 .edge-facts { display: grid; grid-template-columns: 1fr 2fr; flex: none; border-top: 1px solid var(--border); margin-bottom: 24px; font-size: 14px; }
 .edge-facts > div { display: flex; align-items: baseline; gap: 8px; padding: 12px 10px; min-width: 0; border-bottom: 1px solid var(--border); }

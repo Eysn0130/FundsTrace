@@ -4627,6 +4627,24 @@ function syncEdgeWorkspaceControls(workspace) {
   workspace.scroll?.sync();
 }
 
+/* Listing order shared with the Excel export: zoned rows by UTC instant, then
+ * unqualified rows by source wall clock, then undated rows. The displayed
+ * source text and the device time zone are never sort keys, and the two
+ * clocks are not interleaved because their relative order is unknown. */
+function flowTimeOrder(a, b) {
+  const key = flow => {
+    const zoned = flow.trade_time_utc != null && flow.trade_time_utc !== '';
+    const value = zoned ? flow.trade_time_utc : flow.trade_time_wall ?? flow.trade_time;
+    if (value == null || value === '') return [2, ''];
+    const [clock, fraction = ''] = String(value).replace('T', ' ').replace(/Z$/, '').split('.');
+    return [zoned ? 0 : 1, `${clock.length === 16 ? clock + ':00' : clock}.${fraction.padEnd(6, '0')}`];
+  };
+  const [domainA, clockA] = key(a), [domainB, clockB] = key(b);
+  if (domainA !== domainB) return domainA - domainB;
+  if (clockA !== clockB) return clockA < clockB ? -1 : 1;
+  return String(a.id).localeCompare(String(b.id));
+}
+
 function renderEdgeRows(workspace) {
   if (!edgeWorkspaceIsCurrent(workspace)) return;
   if (workspace.data.source_ledger?.count > 0) {
@@ -4657,8 +4675,7 @@ async function loadEdgeWorkspace(workspace = edgeWorkspace) {
     const result = await api(`/api/flows?case_id=${encodeURIComponent(workspace.context.caseId)}&ids=${encodeURIComponent(workspace.ids.join(','))}&size=500&granularity=events`);
     if (!edgeWorkspaceIsCurrent(workspace) || request !== workspace.readSequence) return;
     if (!Array.isArray(result.rows)) throw new Error('流水响应不完整');
-    workspace.rows = [...result.rows].sort((a, b) => fmtTime(a.trade_time).localeCompare(fmtTime(b.trade_time))
-      || String(a.id).localeCompare(String(b.id)));
+    workspace.rows = [...result.rows].sort(flowTimeOrder);
     workspace.total = result.total ?? workspace.data.cnt ?? result.rows.length;
     workspace.phase = 'ready'; renderEdgeRows(workspace);
   } catch (error) {
@@ -4697,7 +4714,9 @@ async function showEdgeDrawer(model, item) {
   $('#drawer').classList.remove('account-detail');
   $('#drawer').classList.add('edge-detail', 'open'); $('#drawer').inert = false;
   $('#drawer').setAttribute('aria-hidden', 'false');
-  $('#drawerBody').innerHTML = `<div class="edge-parties"><div><span>${data.kind === 'source_ledger' ? '来源标注付款方' : '付款方'}</span><b>${esc(data.source_name || '未提供户名')}</b><span class="mono">${esc(displayAccount(data.source || model.source))}</span></div><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt="转至"><div><span>${data.kind === 'source_ledger' ? '来源标注收款方' : '收款方'}</span><b>${esc(data.target_name || '未提供户名')}</b><span class="mono">${esc(displayAccount(data.target || model.target))}</span></div></div>
+  // Several reported names for one endpoint are a stated conflict; each row keeps its own name below.
+  const edgePartyNames = names => names?.length > 1 ? `<span class="edge-party-names">所选流水报有 ${names.length} 个户名：${esc(names.join('、'))}；各笔户名见明细</span>` : '';
+  $('#drawerBody').innerHTML = `<div class="edge-parties"><div><span>${data.kind === 'source_ledger' ? '来源标注付款方' : '付款方'}</span><b>${esc(data.source_name || '未提供户名')}</b>${edgePartyNames(data.source_names)}<span class="mono">${esc(displayAccount(data.source || model.source))}</span></div><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt="转至"><div><span>${data.kind === 'source_ledger' ? '来源标注收款方' : '收款方'}</span><b>${esc(data.target_name || '未提供户名')}</b>${edgePartyNames(data.target_names)}<span class="mono">${esc(displayAccount(data.target || model.target))}</span></div></div>
     <dl class="edge-facts"><div class="edge-coverage"><dt>${hasSource ? '有效交易' : '已追踪'}</dt><dd>${esc(fundsCount(data.funds, data.cnt))}${data.funds?.observation_count > data.cnt ? `（来源 ${fmtCount(data.funds.observation_count)} 条）` : ''}</dd></div>${hasSource ? '<div><dt>可查明细</dt><dd id="edgeSourceCounts">正在读取…</dd></div>' : ''}<div class="edge-totals"><dt class="sr-only">记录金额合计</dt><dd>${totals}</dd></div><div class="edge-span"><dt>时间跨度</dt><dd>${esc(span)}</dd></div></dl>
     ${data.source_ledger_label ? `<p class="source-ledger-note">${esc(data.source_ledger_label)}；关系沿用来源标注方向，不按负号反转。${data.kind === 'source_ledger' ? '端点的付款／收款角色依来源标注，不表示已证实资金转移。' : ''}</p>` : ''}
     <section class="edge-ledger" aria-labelledby="edgeLedgerTitle"><h3 id="edgeLedgerTitle">${hasSource ? '已追踪明细' : '已追踪流水'}<span${hasSource ? ' id="edgeLedgerCount"' : ''}>${hasSource ? '正在读取…' : esc(fundsCount(data.funds, data.cnt))}</span>

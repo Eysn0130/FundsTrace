@@ -51,3 +51,20 @@ test('core trace review 14: edge detail lists explicit-offset rows by absolute i
   // 12.00 at 01:00Z, then 8.00 at 03:00Z, then 4.00 at 11:00Z.
   assert.deepEqual(shown, ['12.00', '8.00', '4.00']);
 });
+
+test('mixed clocks: the listing order is the Excel order and ignores display text and device zone', () => {
+  const h = harness('app.js');
+  const order = rows => h.run(`(${JSON.stringify(rows)}).sort(flowTimeOrder).map(row => row.amount)`);
+  const wall = (id, stamp, amount) => ({ id, trade_time: stamp, trade_time_wall: stamp, trade_time_utc: null, trade_time_basis: 'unqualified', amount });
+  const rows = process.env.FT_REVIEW14_MIXED ? JSON.parse(process.env.FT_REVIEW14_MIXED) : [
+    zoned(1, '2026-01-02T03:00:00.000002+00:00', '2026-01-02T03:00:00.000002Z', '+00:00', '2026-01-02 03:00:00.000002', '2.00'),
+    wall(2, '2026-01-02 02:00:00', '5.00'),
+    zoned(3, '2026-01-02T11:00:00.000001+08:00', '2026-01-02T03:00:00.000001Z', '+08:00', '2026-01-02 11:00:00.000001', '1.00'),
+    wall(4, '2026-01-02 01:30:00', '6.00')];
+  assert.deepEqual([...order(rows)], ['1.00', '2.00', '6.00', '5.00']);
+  // A whole second sorts before its fractions; undated rows come last; equal clocks keep the existing string-ID order.
+  assert.deepEqual([...order([
+    { id: '10', trade_time: null, amount: 'undated' },
+    zoned('9', 'x', '2026-01-02T03:00:00.5Z', '+00:00', 'x', 'half'), zoned('8', 'x', '2026-01-02T03:00:00Z', '+00:00', 'x', 'whole'),
+    zoned('10', 'x', '2026-01-02T03:00:00Z', '+00:00', 'x', 'whole-later-id')])], ['whole-later-id', 'whole', 'half', 'undated']);
+});

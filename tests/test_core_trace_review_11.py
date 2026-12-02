@@ -38,7 +38,6 @@ def tracked(client, make_case):
     return cid, graph, payee
 
 
-@pytest.mark.xfail(strict=True, reason="待修复，审查条号 11：节点已标户名冲突，连线详情仍以单一户名作收款方")
 def test_edge_detail_name_does_not_pick_one_reported_name(client, make_case):
     _, graph, payee = tracked(client, make_case)
     edge, = graph["edges"]
@@ -47,7 +46,6 @@ def test_edge_detail_name_does_not_pick_one_reported_name(client, make_case):
     assert edge["target_name"] not in BY_NAME
 
 
-@pytest.mark.xfail(strict=True, reason="待修复，审查条号 11：Excel 待调取账号把冲突户名下的全部收款归到一个户名")
 def test_pending_sheet_does_not_assign_all_receipts_to_one_reported_name(client, make_case):
     cid, _, _ = tracked(client, make_case)
     response = client.get("/api/export/tracked.xlsx", params={"case_id": cid})
@@ -60,3 +58,22 @@ def test_pending_sheet_does_not_assign_all_receipts_to_one_reported_name(client,
         if row["户名"] in BY_NAME:
             count, amount = BY_NAME[row["户名"]]
             assert (int(row["转入笔数"]), Decimal(row["转入金额"])) == (count, amount), row
+
+
+def test_the_conflict_is_stated_and_single_rows_keep_their_reported_names(client, make_case):
+    cid, graph, payee = tracked(client, make_case)
+    edge, = graph["edges"]
+    assert (edge["target_name"], edge["target_names"]) == ("多个来源户名", ["SYN-Anne", "SYN-Zhou"])
+    assert (edge["source_name"], edge["source_names"]) == ("SYN-Payer", ["SYN-Payer"])
+    # The time-window projection draws the same relation from the same rows.
+    projected, = client.post("/api/canvas/investigation/time", json={"case_id": cid}).json()["edges"]
+    assert (projected["target_name"], projected["target_names"]) == ("多个来源户名", ["SYN-Anne", "SYN-Zhou"])
+    # A window holding one row shows that row's own name.
+    single, = client.post("/api/canvas/investigation/time", json={
+        "case_id": cid, "start": "2026-01-02T10:30:00", "end": "2026-01-02T11:30:00", "include_undated": False}).json()["edges"]
+    assert (single["target_name"], single["total"]) == ("SYN-Zhou", "90.00")
+    book = openpyxl.load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": cid}).content))
+    row, = [item for item in records(book["待调取账号"]) if item["账号"] == "000SYN-B"]
+    assert (row["户名"], row["转入笔数"], row["转入金额"]) == ("多个来源户名", "2", "100.25")
+    assert "SYN-Anne、SYN-Zhou" in row["备注"]
+    assert sorted((item["收款户名"], item["交易金额"]) for item in records(book["追踪流水"])) == [("SYN-Anne", "10.25"), ("SYN-Zhou", "90.00")]

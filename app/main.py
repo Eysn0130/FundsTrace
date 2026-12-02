@@ -718,8 +718,8 @@ def _graph(case_id: int, canvas_id: int, view=None):
                 union all select payee_account,payee_name from canvas)
                 select account,max(name) as name from subjects where account in (select unnest(?::varchar[]))
                 group by account""", [case_id, canvas_id, missing]))
-    edges = db.q(prefix + f"""select payer_account as source,max(payer_name) as source_name,
-        payee_account as target,max(payee_name) as target_name,{transaction_time.sql_bounds()},
+    edges = db.q(prefix + f"""select payer_account as source,list(distinct payer_name) as source_names,
+        payee_account as target,list(distinct payee_name) as target_names,{transaction_time.sql_bounds()},
         list(distinct summary) filter(where summary is not null and summary<>'') summaries,
         list(id order by id) ids
         from selected_observations
@@ -730,6 +730,9 @@ def _graph(case_id: int, canvas_id: int, view=None):
     sources = funds_projection.account_summaries(source, params, selected=True)
     source_empty = funds_projection.empty_source_summary()
     for edge in edges:
+        # The selected rows' own names; several are a stated conflict, not one of them.
+        for side in ("source", "target"):
+            edge[side + "_name"], edge[side + "_names"] = evidence_resolution.reported_names(edge[side + "_names"])
         funds = rollups[(0, edge["source"], edge["target"])]
         edge.update(funds=funds, **sources[(0, edge["source"], edge["target"])])
         edge["currencies"] = [item["currency"] for item in edge["amount_totals"] if item["currency"]]
@@ -2163,7 +2166,7 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         ledger_rows = [row for row in rows if row.get("source_ledger")]
         rows, funds = funds_projection.from_rows(case_id, [row for row in rows if not row.get("source_ledger")])
         rows = [*rows, *ledger_rows]
-        rows.sort(key=lambda row: (row["trade_time"] is None, row["trade_time"], row["id"]))
+        rows.sort(key=lambda row: (*transaction_time.order_key(row), row["id"]))
         # Preserve the existing CSV/Excel export shape. The additional coverage
         # sheet applies only when this case has versioned import evidence.
         coverage = import_coverage(case_id) if db.q_raw(
@@ -2349,7 +2352,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
     source = """select f.* exclude(currency),coalesce(f.currency,'') currency from effective_flows f join tracked_flows tf on tf.flow_id=f.id
         where tf.case_id=? and tf.canvas_id=? and f.case_id=?"""
     nodes = db.q_raw(funds_projection.cte(source) + f""", t as (select * from selected_facts)
-        select x.account as account, coalesce(x.currency, '') currency, max(x.name) as name,
+        select x.account as account, coalesce(x.currency, '') currency, list(distinct x.name) as names,
                sum(case when x.ispay = 1 then 1 else 0 end) as out_cnt,
                coalesce(sum(case when x.ispay = 1 then x.amount else 0 end), 0) as out_amt,
                sum(case when x.ispay = 0 then 1 else 0 end) as in_cnt,
@@ -2366,11 +2369,30 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
     """, [case_id, canvas_id, case_id, case_id, case_id])
     pending = [n for n in nodes if n["account"] not in ledgers]
     pending.sort(key=lambda x: (x["currency"], -((x["out_amt"] or 0) + (x["in_amt"] or 0)), x["account"]))
-    if not pending:
+    # Accounts the canvas locates only through source-ledger rows (the graph
+    # draws them too) are candidates as well; their signed source amounts stay
+    # out of the effective-transaction totals.
+    from . import source_ledger
+    located = {}
+    for row in source_ledger.selected_rows(case_id, canvas_id=canvas_id):
+        info = row["source_ledger"]
+        for side in (("self", "source_counter") if info["direction"] == "unknown" else ("payer", "payee")):
+            account = row["source_counter_id"] if side == "source_counter" else row[side + "_account"]
+            if account and account not in ledgers:
+                item = located.setdefault(account, {"names": set(), "records": []})
+                item["names"].add(row[side + "_name"] or "")
+                item["records"].append(f"{source_ledger.label(info)} {row['currency'] or '未标注币种'}")
+    if not pending and not located:
         return pd.DataFrame([{"序号": 1, "户名": "（无待调取账号：图谱中的对手账户均已导入流水）"}])
     out = []
     for i, n in enumerate(pending, 1):
         note = "同户名主账号的关联账号（其流水尚未导入）" if n.get("is_same_name") == 1 else ""
+        n["name"], names = evidence_resolution.reported_names(n["names"])
+        if len(names) > 1:
+            note = f"所选流水对该账号报有不同户名（{'、'.join(names)}），合计未按户名拆分，各笔户名见追踪流水" + ("；" + note if note else "")
+        seen = located.pop(n["account"], None)
+        if seen:
+            note += ("；" if note else "") + f"另见来源记账 {len(seen['records'])} 条，资金效果待核，未计入本行合计"
         out.append({
             "序号": i,
             "户名": n.get("name") or "",
@@ -2384,6 +2406,16 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
             "首次交易": n["tmin"],
             "末次交易": n["tmax"],
             "备注": note + "；来源记录合计，确认同笔计一次；经济事件结论见资金统计；收支合计不代表本金。",
+        })
+    for account, seen in sorted(located.items()):
+        name, names = evidence_resolution.reported_names(seen["names"])
+        shown = "；".join(seen["records"][:3]) + (f" 等{len(seen['records'])}条" if len(seen["records"]) > 3 else "")
+        out.append({
+            "序号": len(out) + 1, "户名": name, "账号": account, "币种": "",
+            "转出笔数": "0", "转出金额": "0.00", "转入笔数": "0", "转入金额": "0.00", "交易总额": "0.00",
+            "首次交易": None, "末次交易": None,
+            "备注": f"仅见来源记账，资金效果待核（{shown}）；原值与方向依来源标注，未计入有效交易合计。"
+                    + (f"来源户名不一致（{'、'.join(names)}）。" if len(names) > 1 else ""),
         })
     return pd.DataFrame(out)
 

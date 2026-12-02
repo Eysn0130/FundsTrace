@@ -45,7 +45,6 @@ def tracked(client, make_case):
     return cid, edge
 
 
-@pytest.mark.xfail(strict=True, reason="待修复，审查条号 14：同为有区记录时，Excel 追踪流水按来源壁钟而非 UTC 瞬间排序")
 def test_excel_tracked_rows_follow_absolute_instant(client, make_case):
     cid, _ = tracked(client, make_case)
     response = client.get("/api/export/tracked.xlsx", params={"case_id": cid})
@@ -54,7 +53,6 @@ def test_excel_tracked_rows_follow_absolute_instant(client, make_case):
     assert [row["交易金额"] for row in rows] == BY_INSTANT
 
 
-@pytest.mark.xfail(strict=True, reason="待修复，审查条号 14：同为有区记录时，前端边明细按显示文本而非 UTC 瞬间排序")
 def test_edge_detail_rows_follow_absolute_instant(client, make_case):
     cid, edge = tracked(client, make_case)
     # The exact request the edge drawer makes (static/app.js loadEdgeWorkspace).
@@ -64,4 +62,36 @@ def test_edge_detail_rows_follow_absolute_instant(client, make_case):
     result = subprocess.run(
         ["node", "--test", "--test-name-pattern=core trace review 14", str(ROOT / "tests/core_trace_review_14_harness.mjs")],
         cwd=ROOT, capture_output=True, text=True, timeout=90, env={**os.environ, "FT_REVIEW14_ROWS": json.dumps(rows)})
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_microseconds_decide_and_unqualified_rows_are_not_interleaved(client, make_case):
+    """03:00:00.000001Z (reported 11:00:00.000001+08:00) precedes 03:00:00.000002Z; a wall-clock
+    02:00:00 without a zone is not placed among instants it cannot be compared with."""
+    cid = make_case("Synthetic review 14 mixed clocks")
+    source = [("2026-01-02T03:00:00.000002+00:00", "2.00"), ("2026-01-02 02:00:00", "5.00"),
+              ("2026-01-02T11:00:00.000001+08:00", "1.00"), ("2026-01-02 01:30:00", "6.00")]
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    writer.writerow(["交易时间", "付款账号", "收款账号", "交易金额", "币种", "交易流水号"])
+    for index, (stamp, amount) in enumerate(source):
+        writer.writerow([stamp, "SYN-A", "SYN-B", amount, "CNY", f"SYN-R14M-{index}"])
+    view = client.post(f"/api/v1/cases/{cid}/imports/preview",
+                       files={"file": ("mixed.csv", stream.getvalue().encode("utf-8-sig"))}).json()
+    assert complete(client, cid, view)["stage"] == "done"
+    flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert sorted(row["trade_time_basis"] for row in flows) == ["unqualified", "unqualified", "utc", "utc"]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in flows]}).status_code == 200
+    edge, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
+    assert edge["time_basis"] == "mixed"
+    book = openpyxl.load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={"case_id": cid}).content))
+    listed = records(book["追踪流水"])
+    assert [row["交易金额"] for row in listed] == ["1.00", "2.00", "6.00", "5.00"]
+    assert listed[0]["来源时间原文"] == "2026-01-02T11:00:00.000001+08:00"  # the reported text is kept
+    rows = client.get("/api/flows", params={"case_id": cid, "ids": ",".join(map(str, edge["ids"])),
+                                            "size": 500, "granularity": "events"}).json()["rows"]
+    result = subprocess.run(
+        ["node", "--test", "--test-name-pattern=mixed clocks", str(ROOT / "tests/core_trace_review_14_harness.mjs")],
+        cwd=ROOT, capture_output=True, text=True, timeout=90,
+        env={**os.environ, "FT_REVIEW14_MIXED": json.dumps(rows), "TZ": "Pacific/Kiritimati"})
     assert result.returncode == 0, result.stdout + result.stderr
