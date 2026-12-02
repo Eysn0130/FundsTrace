@@ -9,7 +9,8 @@
       "sha256": "adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b",
       "sources": [
         { "id": "modelscope", "check": "E0 v3", "url": "https://modelscope.cn/models/LiquidAI/d1-2B-GGUF/resolve/ace8031da47325da4d96fb02cfa46ce2cef1d6be/d1-2B-Q4_K_M.gguf" },
-        { "id": "hf-mirror", "check": "E0 v3", "url": "https://hf-mirror.com/LiquidAI/d1-2B-GGUF/resolve/4a181094d1b6addfaa3a0956f78e7ab2aa406a0c/d1-2B-Q4_K_M.gguf" }
+        { "id": "hf-mirror", "check": "E0 v3", "url": "https://hf-mirror.com/LiquidAI/d1-2B-GGUF/resolve/4a181094d1b6addfaa3a0956f78e7ab2aa406a0c/d1-2B-Q4_K_M.gguf" },
+        { "id": "huggingface", "check": "Range 2026-12-02", "url": "https://huggingface.co/LiquidAI/d1-2B-GGUF/resolve/4a181094d1b6addfaa3a0956f78e7ab2aa406a0c/d1-2B-Q4_K_M.gguf" }
       ]
     },
     {
@@ -19,7 +20,8 @@
       "sha256": "a4d7563d9622a4c34cc7276a3381c3e27a25bbf8d4c0f5ee2f1404fc89ce2ab9",
       "sources": [
         { "id": "modelscope", "check": "E0 v3", "url": "https://modelscope.cn/models/ggml-org/vllm-d3-nano-GGUF/resolve/8a150f40468d8408be1664cb875e98560a7ed2f3/vllm-d3-nano-Q8_0.gguf" },
-        { "id": "hf-mirror", "check": "E0 v3", "url": "https://hf-mirror.com/ggml-org/vllm-d3-nano-GGUF/resolve/f2256dfaff5b8337e8bf67ca064aeef18ee14a79/vllm-d3-nano-Q8_0.gguf" }
+        { "id": "hf-mirror", "check": "E0 v3", "url": "https://hf-mirror.com/ggml-org/vllm-d3-nano-GGUF/resolve/f2256dfaff5b8337e8bf67ca064aeef18ee14a79/vllm-d3-nano-Q8_0.gguf" },
+        { "id": "huggingface", "check": "Range 2026-12-02", "url": "https://huggingface.co/ggml-org/vllm-d3-nano-GGUF/resolve/f2256dfaff5b8337e8bf67ca064aeef18ee14a79/vllm-d3-nano-Q8_0.gguf" }
       ]
     },
     {
@@ -29,7 +31,8 @@
       "sha256": "217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14",
       "sources": [
         { "id": "modelscope", "check": "E0 v3", "url": "https://modelscope.cn/models/ggml-org/Qwen3.5-4B-GGUF/resolve/e95dc6ff966680b31bbaccdc6edfe258e6db09b8/Qwen3.5-4B-Q4_K_M.gguf" },
-        { "id": "hf-mirror", "check": "E0 v3", "url": "https://hf-mirror.com/ggml-org/Qwen3.5-4B-GGUF/resolve/8d43d974efc48399cb58957ad49c8b26bf5a109c/Qwen3.5-4B-Q4_K_M.gguf" }
+        { "id": "hf-mirror", "check": "E0 v3", "url": "https://hf-mirror.com/ggml-org/Qwen3.5-4B-GGUF/resolve/8d43d974efc48399cb58957ad49c8b26bf5a109c/Qwen3.5-4B-Q4_K_M.gguf" },
+        { "id": "huggingface", "check": "Range 2026-12-02", "url": "https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF/resolve/8d43d974efc48399cb58957ad49c8b26bf5a109c/Qwen3.5-4B-Q4_K_M.gguf" }
       ]
     }
   ]

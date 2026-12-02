@@ -33,7 +33,7 @@ async function serve(t, files, behaviors = {}) {
     const start = match ? Number(match[1]) : 0;
     const end = file ? Math.min(match ? Number(match[2]) : file.length - 1, file.length - 1) : 0;
     const probe = start === 0 && end === PROBE - 1;
-    log.push({ source, name, start, end, probe });
+    log.push({ source, name, start, end, probe, at: Date.now() });
     // Count chunk transfers until their last byte is written: the client cannot
     // reuse that worker before receiving it, so the count reflects real overlap.
     let open = !probe;
@@ -42,7 +42,10 @@ async function serve(t, files, behaviors = {}) {
     response.on('close', done);
     if (behavior.delayMs) await wait(behavior.delayMs);
     if (behavior.status) { response.writeHead(behavior.status); response.end(); return; }
-    if (!file) { response.writeHead(404); response.end(); return; }
+    // Scripted chunk answers: `chunkReplies` are used once each, `chunkStatus` always.
+    const reply = !probe && (behavior.chunkReplies?.shift() || behavior.chunkStatus);
+    if (reply) { log.at(-1).status = reply.status; response.writeHead(reply.status, reply.headers || {}); response.end(); return; }
+    if (!file) { log.at(-1).status = 404; response.writeHead(404); response.end(); return; }
     if (behavior.noRange || !match) { response.writeHead(200, { 'content-length': file.length }); response.end(file); return; }
     // `short` answers chunks with only the first half of the requested range.
     const last = behavior.short && !probe ? start + Math.max(1, Math.floor((end - start + 1) / 2)) - 1 : end;
@@ -97,14 +100,15 @@ function service(t, { manifest: list, directory, totalMemory = 32 * GiB, prefere
     statfs: statfs || (async () => ({ bavail: 1e12, bsize: 1 })), chooseFiles, notify: value => notified.push(value),
     options: { chunkSize: CHUNK, writeBuffer: 16 * KiB, probeBytes: PROBE, probeTimeoutMs: 2000, stallTimeoutMs: 1000,
       connections: 3, retryDelays: [5, 10], roundDelays: [5], notifyIntervalMs: 5, persistIntervalMs: 0, retryAfterErrorMs: 600_000,
-      autoStartDelayMs: 0, ...options } });
+      // Loopback timing is noisy under load: judge probe slowness by first byte only.
+      autoStartDelayMs: 0, probeSlowBytesPerSecond: 1, ...options } });
   live.add(instance);
   t.after(async () => { await instance.dispose(); live.delete(instance); });
   return { instance, notified, preferences };
 }
 const finished = instance => until(() => ['ready', 'error', 'paused', 'idle'].includes(instance.snapshot().phase));
 
-test('the shipped manifest lists the three reviewed GGUF files from measured, revision-pinned sources only', () => {
+test('the shipped manifest lists ModelScope first, then hf-mirror and Hugging Face, all at pinned revisions', () => {
   const raw = JSON.parse(fs.readFileSync(path.join(__dirname, '../model-manifest.json'), 'utf8'));
   assert.deepEqual(models.loadManifest().files.map(file => [file.id, file.name, file.bytes, file.sha256]), [
     ['d1-2b', 'd1-2B-Q4_K_M.gguf', 1099629888, 'adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b'],
@@ -112,15 +116,18 @@ test('the shipped manifest lists the three reviewed GGUF files from measured, re
     ['qwen35-4b', 'Qwen3.5-4B-Q4_K_M.gguf', 3032091584, '217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14'],
   ]);
   for (const file of raw.files) {
-    // Only sources measured in E0 v3 are listed; a new source needs its own measurement first.
-    assert.deepEqual(file.sources.map(source => source.id), ['modelscope', 'hf-mirror']);
-    assert.deepEqual(file.sources.map(source => source.check), ['E0 v3', 'E0 v3']);
-    assert.deepEqual(file.sources.map(source => new URL(source.url).host), ['modelscope.cn', 'hf-mirror.com']);
+    // A new source is added only after its own measurement.
+    assert.deepEqual(file.sources.map(source => source.id), ['modelscope', 'hf-mirror', 'huggingface']);
+    assert.deepEqual(file.sources.map(source => source.check), ['E0 v3', 'E0 v3', 'Range 2026-12-02']);
+    assert.deepEqual(file.sources.map(source => new URL(source.url).host), ['modelscope.cn', 'hf-mirror.com', 'huggingface.co']);
+    assert.equal(new URL(file.sources[2].url).pathname, new URL(file.sources[1].url).pathname, 'Hugging Face uses the hf-mirror revision');
     for (const source of file.sources) {
       assert.equal(new URL(source.url).protocol, 'https:');
       assert.match(source.url, new RegExp(`/resolve/[0-9a-f]{40}/${file.name.replaceAll('.', '\\.')}$`), 'each source pins a revision');
     }
   }
+  assert.deepEqual([models.DEFAULTS.connections, models.DEFAULTS.maxConnections, models.DEFAULTS.probeBytes], [2, 4, 256 * KiB],
+    'conservative parallelism for free public sources');
   const valid = { schema: 1, files: [{ id: 'x', name: 'x.gguf', bytes: 1, sha256: 'a'.repeat(64), sources: [{ id: 's', url: 'https://example.invalid/x.gguf' }] }] };
   assert.equal(models.readManifest(valid).files.length, 1);
   for (const change of [
@@ -211,34 +218,94 @@ test('a checksum mismatch discards the part and refetches with the serving sourc
   assert.equal(only.chunks().length, 12, 'each attempt fetched the whole file once');
 });
 
-test('probes rank the fastest source, skip missing ones and switch sources mid-chunk without losing received bytes', async t => {
-  const alpha = synthetic('alpha', 6 * CHUNK);
-  const ranked = await serve(t, { 'alpha.gguf': alpha.bytes }, { slow: { delayMs: 150 }, fast: {}, missing: { status: 404 } });
+test('the primary source is probed alone; fallbacks are probed only when it is slow or failing', async t => {
+  const alpha = synthetic('alpha', 4 * CHUNK);
+  const fast = await serve(t, { 'alpha.gguf': alpha.bytes });
   const one = await workspace(t);
-  const first = service(t, { manifest: manifest(ranked.base, [alpha], ['slow', 'missing', 'fast']), directory: one.directory });
-  await first.instance.init(); await finished(first.instance);
-  assert.equal(first.instance.snapshot().phase, 'ready');
-  assert.deepEqual(new Set(ranked.chunks().map(item => item.source)), new Set(['fast']));
+  const first = service(t, { manifest: manifest(fast.base, [alpha], ['primary', 'mirror', 'hub']), directory: one.directory });
+  await first.instance.init(); await until(() => first.instance.snapshot().phase === 'ready');
+  assert.deepEqual(new Set(fast.log.map(item => item.source)), new Set(['primary']), 'a fast primary means no fallback is even probed');
 
-  // `flaky` answers probes quickly but drops every chunk after 1000 bytes.
-  const server = await serve(t, { 'alpha.gguf': alpha.bytes }, { flaky: { dropAfter: 1000 }, steady: { delayMs: 40 } });
+  const slow = await serve(t, { 'alpha.gguf': alpha.bytes }, { primary: { delayMs: 400 }, mirror: { status: 404 } });
   const two = await workspace(t);
-  const second = service(t, { manifest: manifest(server.base, [alpha], ['flaky', 'steady']), directory: two.directory });
-  await second.instance.init(); await finished(second.instance);
-  assert.equal(second.instance.snapshot().phase, 'ready');
-  assert.deepEqual(await fsp.readFile(path.join(two.directory, 'alpha.gguf')), alpha.bytes);
-  const chunks = server.chunks();
-  assert.equal(chunks[0].source, 'flaky');
-  assert.ok(chunks.some(item => item.source === 'steady' && item.start % CHUNK !== 0),
-    'the next source continues a chunk from bytes already written');
+  const second = service(t, { manifest: manifest(slow.base, [alpha], ['primary', 'mirror', 'hub']), directory: two.directory,
+    options: { probeSlowFirstByteMs: 250 } });
+  await second.instance.init(); await until(() => second.instance.snapshot().phase === 'ready');
+  assert.deepEqual(slow.log.filter(item => item.probe).map(item => item.source).sort(), ['hub', 'mirror', 'primary']);
+  assert.deepEqual(new Set(slow.chunks().map(item => item.source)), new Set(['hub']), 'a slow primary yields to a faster fallback; a missing one is skipped');
+
+  const failed = await serve(t, { 'alpha.gguf': alpha.bytes }, { primary: { status: 503 } });
+  const three = await workspace(t);
+  const third = service(t, { manifest: manifest(failed.base, [alpha], ['primary', 'mirror', 'hub']), directory: three.directory });
+  await third.instance.init(); await until(() => third.instance.snapshot().phase === 'ready');
+  assert.deepEqual(new Set(failed.chunks().map(item => item.source)), new Set(['mirror']), 'the first working fallback in order is used');
+});
+
+test('a chosen source stays in use; a failing one is left mid-chunk and cooled for the next file', async t => {
+  const alpha = synthetic('alpha', 6 * CHUNK), beta = synthetic('beta', 3 * CHUNK);
+  // `flaky` answers probes quickly but drops every chunk after 1000 bytes.
+  const server = await serve(t, { 'alpha.gguf': alpha.bytes, 'beta.gguf': beta.bytes }, { flaky: { dropAfter: 1000 }, steady: { delayMs: 40 } });
+  const { directory } = await workspace(t);
+  const { instance } = service(t, { manifest: manifest(server.base, [alpha, beta], ['flaky', 'steady']), directory, options: { cooldownMs: 60_000 } });
+  await instance.init(); await until(() => instance.snapshot().phase === 'ready');
+  assert.deepEqual(await fsp.readFile(path.join(directory, 'alpha.gguf')), alpha.bytes);
+  const alphaChunks = server.chunks().filter(item => item.name === 'alpha.gguf');
+  assert.equal(alphaChunks[0].source, 'flaky');
+  const switched = alphaChunks.findIndex(item => item.source === 'steady');
+  assert.ok(switched > 0 && alphaChunks.slice(switched).every(item => item.source === 'steady'), 'no switching back and forth per chunk');
+  assert.ok(alphaChunks.some(item => item.source === 'steady' && item.start % CHUNK !== 0), 'the next source continues a chunk from bytes already written');
+  assert.equal(server.log.some(item => item.name === 'beta.gguf' && item.source === 'flaky'), false, 'the cooled source is not even probed for the next file');
 
   const down = await serve(t, { 'alpha.gguf': alpha.bytes }, { a: { status: 503 }, b: { status: 503 } });
-  const three = await workspace(t);
-  const failing = service(t, { manifest: manifest(down.base, [alpha], ['a', 'b']), directory: three.directory, options: { rounds: 2 } });
+  const other = await workspace(t);
+  const failing = service(t, { manifest: manifest(down.base, [alpha], ['a', 'b']), directory: other.directory, options: { rounds: 2 } });
   await failing.instance.init(); await finished(failing.instance);
   assert.deepEqual([failing.instance.snapshot().phase, failing.instance.snapshot().errorCode], ['error', 'NETWORK']);
-  assert.equal(down.log.filter(item => item.probe).length, 4, 'each round re-probes every source before failing');
-  assert.deepEqual(new Set(down.chunks().map(item => item.source)), new Set(['a', 'b']), 'transient probe failures are still tried in order');
+  assert.deepEqual(new Set(down.chunks().map(item => item.source)), new Set(['a', 'b']), 'every source is tried before giving up');
+  assert.equal(down.log.filter(item => item.probe).length, 2, 'cooled sources are retried as a last resort without new probes');
+});
+
+test('HTTP status handling: 401/403 re-resolved once, 404/410 switch at once, 408/429/5xx back off with Retry-After, 416 re-checked', async t => {
+  const alpha = synthetic('alpha', 3 * CHUNK);
+  const total = String(alpha.bytes.length);
+  async function run(primary, options = {}) {
+    const server = await serve(t, { 'alpha.gguf': alpha.bytes }, { a: primary });
+    const { directory } = await workspace(t);
+    const { instance } = service(t, { manifest: manifest(server.base, [alpha], ['a', 'b']), directory, options: { connections: 1, ...options } });
+    await instance.init(); await until(() => ['ready', 'error'].includes(instance.snapshot().phase));
+    assert.equal(instance.snapshot().phase, 'ready');
+    assert.deepEqual(await fsp.readFile(path.join(directory, 'alpha.gguf')), alpha.bytes);
+    return server.chunks();
+  }
+  let chunks = await run({ chunkReplies: [{ status: 403 }] });
+  assert.deepEqual([chunks[0].status, chunks[1].start, chunks[1].source], [403, 0, 'a'], 'a single 403 is re-resolved on the same source');
+  assert.ok(chunks.every(item => item.source === 'a'));
+
+  chunks = await run({ chunkStatus: { status: 401 } });
+  assert.deepEqual(chunks.filter(item => item.source === 'a').map(item => item.start), [0, 0], 'a second refusal disables the source');
+  assert.ok(chunks.slice(2).every(item => item.source === 'b'));
+
+  for (const status of [404, 410]) {
+    chunks = await run({ chunkStatus: { status } });
+    assert.equal(chunks.filter(item => item.source === 'a').length, 1, `${status} moves to the next source at once`);
+  }
+
+  for (const status of [408, 429, 503]) {
+    chunks = await run({ chunkReplies: [{ status, headers: { 'retry-after': '0.3' } }] });
+    assert.deepEqual([chunks[0].status, chunks[1].source, chunks[1].start], [status, 'a', 0], `${status} is retried on the same source`);
+    assert.ok(chunks[1].at - chunks[0].at >= 250, `${status} waits for Retry-After`);
+  }
+
+  chunks = await run({ chunkReplies: [{ status: 416, headers: { 'content-range': `bytes */${total}` } }] });
+  assert.deepEqual([chunks[0].status, chunks[1].source], [416, 'a'], '416 with the expected length is re-checked and retried');
+  chunks = await run({ chunkStatus: { status: 416, headers: { 'content-range': 'bytes */1' } } });
+  assert.equal(chunks.filter(item => item.source === 'a').length, 1, '416 for a different length moves to the next source');
+
+  const options = { retryDelays: [1000, 2000, 4000], maxRetryDelayMs: 60_000 };
+  assert.equal(models.retryDelay(0, undefined, options, () => 0.5), 1000);
+  assert.equal(models.retryDelay(0, 5000, options, () => 0.5), 5000, 'a later Retry-After wins');
+  assert.equal(models.retryDelay(9, 120_000, options, () => 1), 60_000, 'every wait is capped at 60 s');
+  assert.equal(models.retryDelay(0, undefined, { retryDelays: [100_000], maxRetryDelayMs: 60_000 }, () => 1), 60_000);
 });
 
 test('insufficient disk space stops before any request and a later retry still downloads', async t => {

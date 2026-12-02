@@ -115,7 +115,7 @@ test('failures show one fixed reason and a retry, never Main error details', asy
   assert.equal(h.part('funds-model-status').textContent, '磁盘空间不足');
   assert.equal(h.part('primary').textContent, '重试');
   assert.equal(h.button.dataset.attention, 'true');
-  for (const [code, text] of [['NETWORK', '下载失败'], ['CHECKSUM', '校验未通过'], ['IO', '无法写入模型目录'], ['C:\\Users\\x\\secret', '下载失败']]) {
+  for (const [code, text] of [['NETWORK', '下载源均不可用，可离线导入'], ['CHECKSUM', '校验未通过'], ['IO', '无法写入模型目录'], ['C:\\Users\\x\\secret', '下载源均不可用，可离线导入']]) {
     h.emit({ ...base, phase: 'error', errorCode: code });
     assert.equal(h.part('funds-model-status').textContent, text);
   }

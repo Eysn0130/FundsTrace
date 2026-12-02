@@ -4,7 +4,8 @@
   // carries fixed actions and a fixed snapshot; this view never sees paths or URLs.
   const bridge = root.FundsDesktopModels;
   if (!bridge || !root.customElements || root.customElements.get('funds-desktop-models')) return;
-  const errors = { NETWORK: '下载失败', CHECKSUM: '校验未通过', ENOSPC: '磁盘空间不足', IO: '无法写入模型目录' };
+  // NETWORK means every source failed; progress is kept and offline import remains available.
+  const errors = { NETWORK: '下载源均不可用，可离线导入', CHECKSUM: '校验未通过', ENOSPC: '磁盘空间不足', IO: '无法写入模型目录' };
   const notices = { IMPORTED: '已导入', IMPORT_PARTIAL: '部分文件已导入', IMPORT_MISMATCH: '文件校验未通过',
     IMPORT_UNKNOWN: '不是所需的模型文件', ENOSPC: '磁盘空间不足', IO: '导入失败' };
   const percentOf = value => Math.floor(Math.max(0, Math.min(100, Number(value?.percent) || 0)));

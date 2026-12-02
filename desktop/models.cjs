@@ -22,9 +22,12 @@ const SNAPSHOT_KEYS = Object.freeze(['phase', 'percent', 'auto', 'errorCode', 'i
 // Below the memory floor the whole feature is unsupported and reports only this.
 const UNSUPPORTED = Object.freeze({ phase: 'unsupported' });
 const DEFAULTS = Object.freeze({
-  connections: 4, maxConnections: 8, chunkSize: 16 * MiB, writeBuffer: MiB,
-  probeBytes: MiB, probeTimeoutMs: 8000, stallTimeoutMs: 30_000,
-  retryDelays: [1000, 2000, 4000, 8000, 16_000], maxRetryAfterMs: 60_000, sourceFailureLimit: 4,
+  // Free public sources: stay conservative until cloud-PC and mainland measurements.
+  connections: 2, maxConnections: 4, chunkSize: 16 * MiB, writeBuffer: MiB,
+  // The primary source is probed first; fallbacks are probed only when it is slow or fails.
+  probeBytes: 256 * 1024, probeTimeoutMs: 8000, probeSlowFirstByteMs: 3000, probeSlowBytesPerSecond: MiB,
+  stallTimeoutMs: 30_000, cooldownMs: 5 * 60_000,
+  retryDelays: [1000, 2000, 4000, 8000, 16_000], maxRetryAfterMs: 60_000, maxRetryDelayMs: 60_000, sourceFailureLimit: 4,
   rounds: 3, roundDelays: [15_000, 60_000], checksumAttempts: 2, retryAfterErrorMs: 10 * 60_000,
   reserveBytes: 512 * MiB, notifyIntervalMs: 250, persistIntervalMs: 2000, disposeTimeoutMs: 5000,
   // Let the first workbench session settle before 6 GB of background transfer starts.
@@ -99,6 +102,11 @@ function retryAfter(value, cap) {
   const date = Date.parse(value);
   return Number.isFinite(date) ? Math.min(cap, Math.max(0, date - Date.now())) : undefined;
 }
+// Exponential backoff with jitter; a later Retry-After wins and every wait is capped.
+function retryDelay(attempt, retryAfterMs, { retryDelays, maxRetryDelayMs }, random = Math.random) {
+  const base = retryDelays[Math.min(attempt, retryDelays.length - 1)] * (0.8 + random() * 0.4);
+  return Math.min(maxRetryDelayMs, Math.max(base, retryAfterMs ?? 0));
+}
 async function writeAll(handle, buffer, position) {
   let offset = 0;
   while (offset < buffer.length) {
@@ -128,7 +136,7 @@ async function renameRetry(from, to, signal) {
 
 // Requests one byte range and streams validated bytes to onData. Integrity is
 // established later by the complete-file SHA-256, never by the transport.
-async function transfer({ fetch, url, start, end, bytes, signal, stallMs, deadlineMs, allowLoopback, onData }) {
+async function transfer({ fetch, url, start, end, bytes, signal, stallMs, deadlineMs, allowLoopback, onData, maxRetryAfterMs = DEFAULTS.maxRetryAfterMs }) {
   const local = new AbortController();
   const linked = AbortSignal.any([signal, local.signal]);
   let stall, deadline, reader, received = 0;
@@ -148,9 +156,15 @@ async function transfer({ fetch, url, start, end, bytes, signal, stallMs, deadli
     const reject = error => { response.body?.cancel().catch(() => {}); throw error; };
     if (response.url && !sourceUrl(response.url, allowLoopback)) reject(Object.assign(new Error('Insecure source'), { permanent: true }));
     if (response.status !== 206) {
-      const permanent = response.status === 200 || (response.status >= 400 && response.status < 500 && ![408, 429].includes(response.status));
-      reject(Object.assign(new Error('HTTP'), { status: response.status, permanent,
-        retryAfterMs: retryAfter(response.headers.get('retry-after'), DEFAULTS.maxRetryAfterMs) }));
+      // 408/429 and temporary 5xx are retried; 401/403 and 416 get one
+      // re-check by the caller; 200 (Range ignored), 404/410 and the rest
+      // move to the next source at once.
+      const status = response.status;
+      const retryable = [408, 425, 429, 500, 502, 503, 504].includes(status);
+      const unsatisfied = /^bytes \*\/(\d+)$/.exec(String(response.headers.get('content-range') || '').trim());
+      reject(Object.assign(new Error('HTTP'), { status, permanent: !retryable && ![401, 403, 416].includes(status),
+        retryAfterMs: retryAfter(response.headers.get('retry-after'), maxRetryAfterMs),
+        ...(status === 416 && unsatisfied ? { total: Number(unsatisfied[1]) } : {}) }));
     }
     const range = parseContentRange(response.headers.get('content-range'));
     if (!range || range.total !== bytes || range.first !== start || range.last > end || !response.body)
@@ -317,6 +331,12 @@ function modelService({ enabled = true, manifest, manifestFile, directory, total
         })();
         return saving;
       },
+      // Trust only bytes actually present in the part file.
+      async reconcile() {
+        const { size } = await handle.stat();
+        written.forEach((value, index) => { written[index] = Math.max(0, Math.min(value, size - index * config.chunkSize)); });
+        file.written = written.reduce((sum, value) => sum + value, 0);
+      },
       async close() {
         if (closed) return;
         await part.persist(true).catch(() => {});
@@ -386,23 +406,52 @@ function modelService({ enabled = true, manifest, manifestFile, directory, total
     if (Number.isFinite(available) && available < needed + config.reserveBytes) throw modelError('ENOSPC');
   }
 
-  async function rankSources(entry, signal, demoted) {
-    const results = await Promise.all(entry.sources.map(async (source, index) => {
+  // Sources that recently failed are cooled for a while and kept as a last resort,
+  // so a chosen source stays in use instead of switching on every chunk.
+  const cooling = new Map();
+  const isCooling = source => (cooling.get(source.id) ?? -Infinity) > now();
+  const cool = source => { if (source) cooling.set(source.id, now() + config.cooldownMs); };
+  async function probe(entry, source, signal) {
+    for (let attempt = 0; ; attempt++) {
       const started = now();
-      let received = 0;
+      let received = 0, first, partial = false;
       try {
         await transfer({ fetch, url: source.url, start: 0, end: Math.min(config.probeBytes, entry.bytes) - 1, bytes: entry.bytes, signal,
-          stallMs: config.probeTimeoutMs, deadlineMs: config.probeTimeoutMs, allowLoopback, onData: data => { received += data.length; } });
-        return { source, index, speed: received / Math.max(1, now() - started) };
+          stallMs: config.probeTimeoutMs, deadlineMs: config.probeTimeoutMs, allowLoopback, maxRetryAfterMs: config.maxRetryAfterMs,
+          onData: data => { first ??= now(); received += data.length; } });
       } catch (error) {
         if (signal.aborted) throw abortReason(signal);
-        if (error.deadline && received > 0) return { source, index, speed: received / Math.max(1, now() - started) };
-        return { source, index, speed: error.permanent ? null : -1 };
+        // A public file may answer 401/403 for an expired redirect: resolve the fixed entry once more.
+        if ((error.status === 401 || error.status === 403) && attempt === 0) continue;
+        if (!error.deadline || received === 0)
+          return { source, ok: false, permanent: !!error.permanent || [401, 403, 416].includes(error.status) };
+        partial = true;
       }
-    }));
-    return results.filter(result => result.speed !== null)
-      .sort((a, b) => (demoted.has(a.source.id) - demoted.has(b.source.id)) || (b.speed - a.speed) || (a.index - b.index))
-      .map(result => result.source);
+      const firstByteMs = (first ?? now()) - started;
+      const rate = received / Math.max(1, now() - (first ?? started)) * 1000;
+      return { source, ok: true, rate, slow: partial || firstByteMs > config.probeSlowFirstByteMs || rate < config.probeSlowBytesPerSecond };
+    }
+  }
+  // The first usable source (ModelScope) is probed alone; fallbacks are probed
+  // only when it is slow or fails. Demoted and cooling sources come later.
+  async function rankSources(entry, signal, demoted) {
+    const order = entry.sources.map((source, index) => ({ source, index }))
+      .sort((a, b) => (demoted.has(a.source.id) - demoted.has(b.source.id)) || (a.index - b.index));
+    const fresh = order.filter(item => !isCooling(item.source)).map(item => item.source);
+    const cooled = order.filter(item => isCooling(item.source)).map(item => item.source);
+    if (!fresh.length) return cooled;
+    const [primary, ...fallbacks] = fresh;
+    const first = await probe(entry, primary, signal);
+    if (first.ok && !first.slow) return [primary, ...fallbacks, ...cooled];
+    const others = await Promise.all(fallbacks.map(source => probe(entry, source, signal)));
+    const fastest = list => list.sort((a, b) => b.rate - a.rate).map(item => item.source);
+    return [
+      ...fastest(others.filter(item => item.ok && !item.slow)),
+      ...(first.ok ? [primary] : []),
+      ...fastest(others.filter(item => item.ok && item.slow)),
+      ...[first, ...others].filter(item => !item.ok && !item.permanent).map(item => item.source),
+      ...cooled,
+    ];
   }
 
   async function fetchChunk(file, part, index, source, signal) {
@@ -425,7 +474,7 @@ function modelService({ enabled = true, manifest, manifestFile, directory, total
       };
       try {
         await transfer({ fetch, url: source.url, start, end, bytes: entry.bytes, signal, stallMs: config.stallTimeoutMs, allowLoopback,
-          onData: async data => {
+          maxRetryAfterMs: config.maxRetryAfterMs, onData: async data => {
             buffered.push(data); bufferedBytes += data.length;
             if (bufferedBytes >= config.writeBuffer) await flush();
           } });
@@ -442,7 +491,9 @@ function modelService({ enabled = true, manifest, manifestFile, directory, total
     const siblings = new AbortController();
     const linked = AbortSignal.any([signal, siblings.signal]);
     let current = 0, consecutive = 0;
+    const reresolved = new Set(), rechecked = new Set();
     const exhausted = () => Object.assign(new Error('Sources exhausted'), { exhausted: true });
+    const leave = at => { if (at === current) { cool(ranking[at]); current = at + 1; consecutive = 0; } };
     async function worker() {
       while (!linked.aborted) {
         const index = queue.shift();
@@ -458,11 +509,18 @@ function modelService({ enabled = true, manifest, manifestFile, directory, total
             if (linked.aborted) return;
             if (error.fatal) throw error;
             if (at !== current) { attempt = 0; continue; }
-            if (error.permanent || ++consecutive >= config.sourceFailureLimit) {
-              current = at + 1; consecutive = 0; attempt = 0; continue;
+            // 401/403 may be an expired temporary redirect: request the fixed entry once more.
+            if ((error.status === 401 || error.status === 403) && !reresolved.has(source.id)) { reresolved.add(source.id); continue; }
+            // 416: re-check the full length and the bytes actually on disk, then retry once.
+            if (error.status === 416) {
+              const sameLength = error.total === undefined || error.total === file.entry.bytes;
+              if (sameLength && !rechecked.has(index)) { rechecked.add(index); await part.reconcile(); continue; }
+              leave(at); attempt = 0; continue;
             }
-            const base = config.retryDelays[Math.min(attempt++, config.retryDelays.length - 1)];
-            await sleep(error.retryAfterMs ?? base * (0.8 + Math.random() * 0.4), linked).catch(() => {});
+            if (error.permanent || error.status === 401 || error.status === 403 || ++consecutive >= config.sourceFailureLimit) {
+              leave(at); attempt = 0; continue;
+            }
+            await sleep(retryDelay(attempt++, error.retryAfterMs, config), linked).catch(() => {});
           }
         }
       }
@@ -716,4 +774,4 @@ function downloadSession(session) {
 }
 
 module.exports = { CHANNEL, ACTIONS, PREFERENCE, MEMORY_FLOOR, ERROR_CODES, IMPORT_CODES, SNAPSHOT_KEYS, UNSUPPORTED, DEFAULTS, loadManifest,
-  readManifest, sourceUrl, parseContentRange, transfer, modelService, downloadSession, modelDirectory };
+  readManifest, sourceUrl, parseContentRange, retryDelay, transfer, modelService, downloadSession, modelDirectory };
