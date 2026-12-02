@@ -1012,8 +1012,10 @@ def ensure_card_projection():
         where coalesce(v.card_version,'')<>?""", [CARD_PROJECTION])
     if stale:
         from . import analysis_snapshot, mirror_pairs
-        with db.transaction():
-            for row in stale:
+        # One case per transaction: a startup stopped midway keeps the cases
+        # already done (their version mark commits with them).
+        for row in stale:
+            with db.transaction():
                 rebuild(row["case_id"])
                 # Endpoints changed: two-ledger folds depend on them, and a
                 # changed fold changes the counts, so the revision moves too.

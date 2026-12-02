@@ -9,6 +9,8 @@ from test_cross_source_support import register, withdraw
 
 import itertools
 
+import pytest
+
 _names = itertools.count()
 HEAD = "交易时间,本方账号,对方账号,借贷标志,交易金额,余额"
 
@@ -366,3 +368,58 @@ def test_counterparty_suggestions_keep_the_earliest_time_when_records_were_writt
     anchor = insert("2026-01-02 12:00:00", "SYN-P", "SYN-A", "100.00")
     sources = client.get(f"/api/context/{anchor}", params={"case_id": cid, "side": "payer"}).json()["suggestions"]["sources"]
     assert [(item["account"], str(item["first_time"])) for item in sources] == [("SYN-S", "2026-01-02 10:00:00")]
+
+
+def test_startup_recomputation_commits_case_by_case_and_resumes(client, database, make_case, monkeypatch):
+    # A startup stopped midway (the host's timer, a crash) keeps the cases
+    # already recomputed; the next start does only the rest.
+    from app import mirror_pairs
+    cases = [pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"])[0] for _ in range(3)]
+    for cid in cases:
+        database.x("delete from mirror_pairs where case_id=?", [cid])
+        database.x("delete from mirror_state where case_id=?", [cid])
+    real, seen = mirror_pairs.rebuild, []
+
+    def stop_at_second(case_id):
+        seen.append(case_id)
+        if len(seen) == 2:
+            raise RuntimeError("Synthetic startup interruption")
+        return real(case_id)
+
+    monkeypatch.setattr(mirror_pairs, "rebuild", stop_at_second)
+    with pytest.raises(RuntimeError):
+        mirror_pairs.ensure()
+    done = {row["case_id"] for row in database.q_raw(
+        "select case_id from mirror_state where policy=?", [mirror_pairs.POLICY])}
+    assert done & set(cases) == {seen[0]}
+    assert counted(client, seen[0])[0] == 1 and counted(client, seen[1])[0] == 2
+    monkeypatch.setattr(mirror_pairs, "rebuild", lambda case_id: seen.append(case_id) or real(case_id))
+    mirror_pairs.ensure()
+    assert set(seen[2:]) == set(cases) - {seen[0]}
+    assert all(counted(client, cid)[0] == 1 for cid in cases)
+
+
+def test_card_projection_startup_commits_case_by_case(client, database, make_case, monkeypatch):
+    from app import evidence_resolution
+    cases = [pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:00:03"])[0] for _ in range(2)]
+    for cid in cases:
+        database.x("update resolution_projection_versions set card_version='stale' where case_id=?", [cid])
+    real, seen = evidence_resolution.rebuild, []
+
+    def stop_at_second(case_id, *args, **kwargs):
+        seen.append(case_id)
+        if len(seen) == 2:
+            raise RuntimeError("Synthetic startup interruption")
+        return real(case_id, *args, **kwargs)
+
+    monkeypatch.setattr(evidence_resolution, "rebuild", stop_at_second)
+    with pytest.raises(RuntimeError):
+        evidence_resolution.ensure_card_projection()
+    versions = {row["case_id"]: row["card_version"] for row in database.q_raw(
+        "select case_id,card_version from resolution_projection_versions where case_id in (select unnest(?::integer[]))", [cases])}
+    assert versions[seen[0]] == evidence_resolution.CARD_PROJECTION and versions[seen[1]] == "stale"
+    monkeypatch.undo()
+    evidence_resolution.ensure_card_projection()
+    assert {row["card_version"] for row in database.q_raw(
+        "select card_version from resolution_projection_versions where case_id in (select unnest(?::integer[]))", [cases])} == {
+        evidence_resolution.CARD_PROJECTION}
