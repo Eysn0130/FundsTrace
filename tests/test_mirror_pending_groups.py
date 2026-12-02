@@ -348,15 +348,16 @@ def test_a_source_pair_inside_a_pending_group_is_not_deducted_and_counts_two_whe
     assert funds_projection.canvas_ledger_summary(cid, set(ids), two, 2) is None
 
 
-def test_adding_a_repeated_original_invalidates_the_decision(client, make_case):
+def test_adding_a_repeated_original_keeps_the_decision(client, make_case):
     cid, _ = setup(client, make_case, "Synthetic repeated original", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
     [group] = pending(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "separate").status_code == 200
     assert upper(client, cid)[0] == 2
-    # The same payee file again adds a source to the existing record.
+    # The same payee file again adds a source to the existing record. The
+    # verdict is about the two records, which are both still there.
     register(client, cid, payee("2026-01-02 10:10:00"))
     assert upper(client, cid) == (2, "200.00", 0)
-    assert len(pending(client, cid)["mirror_pending"]) == 1
+    assert pending(client, cid)["mirror_pending"] == []
 
 
 def test_a_zoned_base_format_seven_case_keeps_its_decision(client, make_case):

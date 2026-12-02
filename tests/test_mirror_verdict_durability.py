@@ -165,28 +165,186 @@ def test_a_same_verdict_keeps_its_pair_when_a_closer_record_arrives(client, make
     assert canvas(client, cid) == (1, "100.00", 0)
 
 
-def test_a_superseded_verdict_never_returns(client, make_case):
-    cid = judged_pair(client, make_case, "Synthetic superseded verdict", "separate",
-                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-02 10:10:00", "100.00", "600.00"))
-    assert canvas(client, cid) == (2, "200.00", 0)
-    # The same incoming file again adds a source: the verdict no longer
-    # describes the records' sources and the question is open.
-    repeated = register(client, cid, into("payee.csv", ("2026-01-02 10:10:00", "100.00", "600.00")))
+def boundary_day_case(client, make_case, name, verdict="separate"):
+    """A date-only outgoing 100.00 and a 15:00 incoming 100.00 on 3 January, the
+    last covered day of both ledgers, judged by the user; all four rows tracked."""
+    cid = make_case(name)
+    register(client, cid, out("payer.csv", ("2026-01-01 09:00:00", "1.00", "999.00"), ("2026-01-03", "100.00", "899.00")))
+    register(client, cid, into("payee.csv", ("2026-01-01 09:30:00", "2.00", "502.00"), ("2026-01-03 15:00:00", "100.00", "602.00")))
+    ids = [int(item["id"]) for item in listing(client, cid)["items"]]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
-    assert decide(client, cid, group, "same").status_code == 200
-    assert canvas(client, cid) == (1, "100.00", 0)
-    # Withdrawing the repeated file restores the first verdict's sources. That
-    # verdict was replaced by the user and must not answer again: the records
-    # count as recorded and the user is asked.
+    assert decide(client, cid, group, verdict).status_code == 200
+    return cid
+
+
+def test_longer_overlapping_statements_do_not_fold_records_judged_separate(client, make_case):
+    cid = boundary_day_case(client, make_case, "Synthetic separate verdict under overlapping statements")
+    assert canvas(client, cid) == (4, "203.00", 0)
+    # Each ledger again for a longer period: the two original rows (the same
+    # records, now with one more source) plus a 4 January row. 3 January ends
+    # up inside both coverages, where the date rule applies.
+    register(client, cid, out("payer-longer.csv", ("2026-01-01 09:00:00", "1.00", "999.00"), ("2026-01-03", "100.00", "899.00"),
+                              ("2026-01-04 10:00:00", "3.00", "896.00")))
+    assert len(listing(client, cid)["items"]) == 5  # the overlap added sources, not records
+    assert canvas(client, cid) == (4, "203.00", 0)
+    longer = into("payee-longer.csv", ("2026-01-01 09:30:00", "2.00", "502.00"), ("2026-01-03 15:00:00", "100.00", "602.00"),
+                  ("2026-01-04 11:00:00", "4.00", "606.00"))
+    register(client, cid, longer)
+    assert len(listing(client, cid)["items"]) == 6
+    assert canvas(client, cid) == (4, "203.00", 0)
+    # The identical file once more, and its withdrawal: nothing changes.
+    repeated = register(client, cid, longer)
+    assert canvas(client, cid) == (4, "203.00", 0)
     assert withdraw(client, cid, repeated) == 200
-    assert canvas(client, cid) == (2, "200.00", 1)
-    assert decisions(cid) == [("separate", "user"), ("same", "user")]
-    assert mirror_pairs.valid_decision_ids(cid) == []
-    # Importing the file once more is a new source registration: neither
-    # verdict was made on it, so the question stays open.
+    assert canvas(client, cid) == (4, "203.00", 0)
+    assert case_counted(client, cid) == (6, "210.00", 0)  # 1 + 2 + 100 + 100 + 3 + 4
+    assert [item["mirror_role"] for item in listing(client, cid)["items"] if item["amount"] == "100.00"] == [None, None]
+    assert decisions(cid) == [("separate", "user")]
+
+
+def neighbour_case(client, make_case, name):
+    """The judged-separate pair, coverage extended on both sides by separate
+    files, and one more incoming 100.00 on 4 January in a file of its own."""
+    cid = boundary_day_case(client, make_case, name)
+    register(client, cid, out("payer-later.csv", ("2026-01-05 10:00:00", "3.00", "896.00")))
+    register(client, cid, into("payee-later.csv", ("2026-01-05 11:00:00", "4.00", "606.00")))
+    assert canvas(client, cid) == (4, "203.00", 0)
+    neighbour = register(client, cid, into("payee-neighbour.csv", ("2026-01-04 11:00:00", "100.00", "702.00")))
+    assert canvas(client, cid) == (4, "203.00", 1)   # the third record reopens the question
+    return cid, neighbour
+
+
+def answer(client, cid, verdict):
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    [group] = graph["mirror_pending"]
+    assert decide(client, cid, group, verdict).status_code == 200
+    return group
+
+
+def test_withdrawing_a_neighbour_judged_independent_leaves_the_pair_separate(client, make_case):
+    cid, neighbour = neighbour_case(client, make_case, "Synthetic independent answer then withdrawal")
+    group = answer(client, cid, "separate")
+    assert len(group["member_ids"]) == 3
+    assert canvas(client, cid) == (4, "203.00", 0)
+    assert case_counted(client, cid) == (7, "310.00", 0)   # 1 + 2 + 100 + 100 + 3 + 4 + 100
+    # Without the neighbour its answer no longer names a present trio, and the
+    # first answer was replaced by it. What the user said about the remaining
+    # two records still stands: two transfers, no mark, no question.
+    assert withdraw(client, cid, neighbour) == 200
+    assert canvas(client, cid) == (4, "203.00", 0)
+    assert case_counted(client, cid) == (6, "210.00", 0)
+    assert [item["mirror_role"] for item in listing(client, cid)["items"] if item["amount"] == "100.00"] == [None, None]
+    assert decisions(cid) == [("separate", "user"), ("separate", "user")]
+
+    # A package carries the fact, not the replaced answer nor the absent record.
+    from test_mirror_pending_groups import export_import
+    _, restored = export_import(client, cid)
+    assert case_counted(client, restored) == (6, "210.00", 0)
+    assert [item["mirror_role"] for item in listing(client, restored)["items"] if item["amount"] == "100.00"] == [None, None]
+    assert client.get("/api/graph", params={"case_id": restored}).json()["mirror_pending"] == []
+    carried = db.q_raw("""select d.verdict,count(distinct m.flow_id) members from mirror_decisions d
+        join mirror_decision_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
+        where d.case_id=? group by d.decision_id,d.verdict""", [restored])
+    assert [(row["verdict"], row["members"]) for row in carried] == [("separate", 2)]
+    # And it survives a second round trip unchanged.
+    _, again = export_import(client, restored)
+    assert case_counted(client, again) == (6, "210.00", 0)
+    assert client.get("/api/graph", params={"case_id": again}).json()["mirror_pending"] == []
+
+
+def test_withdrawing_a_neighbour_after_a_same_batch_answer_keeps_the_stated_pair(client, make_case):
+    cid = make_case("Synthetic same batch then withdrawal")
+    register(client, cid, out("payer.csv", ("2026-01-02 10:00:00", "100.00", "900.00")))
     register(client, cid, into("payee.csv", ("2026-01-02 10:10:00", "100.00", "600.00")))
-    assert canvas(client, cid) == (2, "200.00", 1)
+    neighbour = register(client, cid, into("payee-neighbour.csv", ("2026-01-02 10:20:00", "100.00", "700.00")))
+    ids = [int(item["id"]) for item in listing(client, cid)["items"]]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
+    assert canvas(client, cid) == (3, "300.00", 1)
+    group = answer(client, cid, "same")
+    # One outgoing against two incoming: the batch is two transfers, and the
+    # pair shown to the user (the earlier incoming record) is the stated one.
+    assert [pair["gap_seconds"] for pair in group["facts"]["pairs"]] == [600]
+    assert canvas(client, cid) == (2, "200.00", 0)
+    roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"]}
+    assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-02 10:10:00": "folded", "2026-01-02 10:20:00": None}
+    assert withdraw(client, cid, neighbour) == 200
+    assert canvas(client, cid) == (1, "100.00", 0)
+    from test_mirror_pending_groups import export_import
+    _, restored = export_import(client, cid)
+    assert case_counted(client, restored) == (1, "100.00", 1)
+
+
+def two_by_two(client, make_case, name, verdict):
+    cid = make_case(name)
+    register(client, cid, out("payer.csv", ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-02 10:30:00", "100.00", "800.00")))
+    register(client, cid, into("payee-first.csv", ("2026-01-02 10:10:00", "100.00", "600.00")))
+    second = register(client, cid, into("payee-second.csv", ("2026-01-02 10:40:00", "100.00", "700.00")))
+    ids = [int(item["id"]) for item in listing(client, cid)["items"]]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
+    assert canvas(client, cid) == (4, "400.00", 1)
+    assert len(answer(client, cid, verdict)["member_ids"]) == 4
+    return cid, second
+
+
+def test_a_missing_member_removes_only_its_own_pairs_from_an_independent_answer(client, make_case):
+    cid, second = two_by_two(client, make_case, "Synthetic four independent then one withdrawn", "separate")
+    assert canvas(client, cid) == (4, "400.00", 0)
+    assert withdraw(client, cid, second) == 200
+    # The three remaining records were all told apart: nothing is asked again.
+    assert canvas(client, cid) == (3, "300.00", 0)
+    assert decisions(cid) == [("separate", "user")]
+
+
+def test_a_missing_member_removes_only_its_own_pair_from_a_same_batch_answer(client, make_case):
+    cid, second = two_by_two(client, make_case, "Synthetic two pairs then one withdrawn", "same")
+    assert canvas(client, cid) == (2, "200.00", 0)      # 10:00 with 10:10, 10:30 with 10:40
+    assert decisions(cid) == [("same", "user"), ("same", "user")]   # one statement per pair
+    assert withdraw(client, cid, second) == 200
+    # 10:00 with 10:10 stays one transfer; 10:30 lost its partner and counts alone.
+    assert canvas(client, cid) == (2, "200.00", 0)
+    roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"]}
+    assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-02 10:10:00": "folded", "2026-01-02 10:30:00": None}
+
+
+def test_a_reimported_side_is_a_new_record_and_follows_the_rules(client, make_case):
+    cid = make_case("Synthetic re-imported side")
+    register(client, cid, out("payer.csv", ("2026-01-02 10:00:00", "100.00", "900.00")))
+    payee_source = register(client, cid, into("payee.csv", ("2026-01-02 10:10:00", "100.00", "600.00")))
+    ids = [int(item["id"]) for item in listing(client, cid)["items"]]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
+    answer(client, cid, "same")
+    assert case_counted(client, cid) == (1, "100.00", 1)
+    # Withdrawn and imported again, the incoming row is a new record: the old
+    # statement named a record that is gone, so the question is open again.
+    assert withdraw(client, cid, payee_source) == 200
+    register(client, cid, into("payee.csv", ("2026-01-02 10:10:00", "100.00", "600.00")))
+    assert case_counted(client, cid) == (2, "200.00", 0)
+    assert mirror_pairs.groups_for_rows(cid, [int(item["id"]) for item in listing(client, cid)["items"]])[0]["verdict"] is None
     assert mirror_pairs.valid_decision_ids(cid) == []
+
+
+def said(seq, verdict, payers, payees):
+    return {"seq": seq, "verdict": verdict, "actor": "user",
+            "sides": {**dict.fromkeys(payers, "payer"), **dict.fromkeys(payees, "payee")}}
+
+
+def test_a_replaced_statement_about_a_pair_never_returns():
+    pair = lambda *ids: frozenset(ids)
+    facts = lambda *history: {key: value[0] for key, value in mirror_pairs.pair_facts(
+        1, {f"d{n}": item for n, item in enumerate(history)}, {}).items()}
+    # A later statement about the same pair replaces the earlier one.
+    assert facts(said(1, "separate", [1], [2]), said(2, "same", [1], [2])) == {pair(1, 2): "same"}
+    assert facts(said(1, "same", [1], [2]), said(2, "separate", [1], [2, 3])) == {pair(1, 2): "separate", pair(1, 3): "separate"}
+    # Record 1 was then said to be the same transfer as 3. Its earlier pairing
+    # with 2 is replaced for good: it is not a fact any more, whether or not
+    # record 3 is still present (presence is applied afterwards, per pair).
+    assert facts(said(1, "same", [1], [2]), said(2, "same", [1], [3])) == {pair(1, 3): "same"}
+    assert facts(said(1, "same", [1], [2]), said(2, "same", [1], [3]), said(3, "separate", [1], [3])) == {pair(1, 3): "separate"}
+    # Statements about other pairs are untouched.
+    assert facts(said(1, "separate", [1, 4], [2]), said(2, "same", [1], [2])) == {pair(1, 2): "same", pair(4, 2): "separate"}
+    # A batch recorded before pair-by-pair statements names no pair once a member is absent.
+    assert facts(said(1, "same", [1, 4], [2, 5])) == {}
 
 
 @pytest.mark.parametrize("extreme", ["9999-12-31 10:00:00", "0001-01-01 10:00:00"])

@@ -14,6 +14,8 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
    day of either ledger's coverage. The timed record (else the lower ID) is kept.
 
 Confirmed and conflicting event members never enter: reference proof wins.
+User verdicts are facts about pairs of records and apply before these rules
+(see pair_facts and rebuild).
 Records a pair contract left pending (bank posting pairs, single-posting
 candidates) fold like any other: the rule needs no reference proof.
 """
@@ -486,12 +488,27 @@ def _group(left_rows, right_rows, dated):
             "pairs": [(kept, folded) for kept, folded, _, _ in matched]}
 
 
-def _pending(case_id, used, dated_hint):
-    """Register pending judgment groups; return (pairs, groups)."""
+def _judged_apart(left_rows, right_rows, dated, apart):
+    """Whether every adjacent payer/payee pair of this group was judged separate."""
+    ranges, _ = _index(right_rows, dated)
+    for payer in left_rows:
+        for run, low, high in ranges(payer):
+            for position in range(low, high):
+                if frozenset((payer["id"], run.items[position]["id"])) not in apart:
+                    return False
+    return True
+
+
+def _pending(case_id, used, dated_hint, apart=frozenset()):
+    """Register pending judgment groups; return (pairs, groups).
+
+    A group all of whose adjacent pairs the user already judged separate has
+    nothing left to ask and carries the verdict "separate"."""
     rows = _pending_candidates(case_id, used)
     if not rows:
         return [], []
     dated = dated_hint | _precision(case_id, rows)
+    judged = {flow_id for pair in apart for flow_id in pair}
     by_key = defaultdict(lambda: ([], []))
     for row in rows:
         by_key[(row["payer_account"], row["payee_account"], row["amount"], row["currency"])][
@@ -501,59 +518,76 @@ def _pending(case_id, used, dated_hint):
         if not payers or not payees:
             continue
         for left_rows, right_rows in _components(payers, payees, dated):
-            groups.append(_group(left_rows, right_rows, dated))
+            group = _group(left_rows, right_rows, dated)
+            group["verdict"] = ("separate" if judged and all(row["id"] in judged for row in (*left_rows, *right_rows))
+                                and _judged_apart(left_rows, right_rows, dated, apart) else None)
+            groups.append(group)
     return [], groups
 
 
 def _decisions(case_id):
-    """Current decision per member set: user > model > rule, then latest seq."""
-    rows = db.q_raw("""select d.decision_id,d.seq,d.verdict,d.actor,m.flow_id,m.source_id,m.source_row,m.sha256,m.parser_version
+    """Every recorded decision with its members' sides, by decision id."""
+    rows = db.q_raw("""select d.decision_id,d.seq,d.verdict,d.actor,m.flow_id,m.side
         from mirror_decisions d join mirror_decision_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
         where d.case_id=?""", [case_id])
     grouped = {}
     for row in rows:
         item = grouped.setdefault(row["decision_id"], {"seq": row["seq"], "verdict": row["verdict"], "actor": row["actor"],
-                                                       "members": set(), "sources": defaultdict(set)})
-        item["members"].add(int(row["flow_id"]))
-        if row["source_id"]:  # '' marks a member recorded without any source
-            item["sources"][int(row["flow_id"])].add((row["source_id"], int(row["source_row"]), row["sha256"], row["parser_version"]))
+                                                       "sides": {}})
+        item["sides"][int(row["flow_id"])] = row["side"]
     return grouped
 
 
-_PRIORITY = {"user": 3, "model": 2, "rule": 1}
+def pair_facts(case_id, decisions, rows):
+    """What the decisions say about pairs of records: {frozenset({id, id}): (relation, decision_id)}.
+
+    A decision is read as facts about pairs. "separate" says every payer-side
+    member differs from every payee-side member. "same" on one payer and one
+    payee says that pair is one transfer; a "same" over more members (recorded
+    before verdicts were written pair by pair) names its pairs only while all
+    its members are present to match again, and says nothing otherwise.
+
+    Facts are replayed in the order they were given. A later fact about a pair
+    replaces the earlier one, and a new "same" pair replaces any "same" pair
+    that shared one of its records. A replaced fact is gone for good: this is
+    history, independent of which records are present now, so withdrawing
+    something later never brings an older answer back. Which facts apply now is
+    the caller's question (both records must still be present)."""
+    facts, locked = {}, {}
+    for key, item in sorted(decisions.items(), key=lambda entry: entry[1]["seq"]):
+        payers = sorted(flow_id for flow_id, side in item["sides"].items() if side == "payer")
+        payees = sorted(flow_id for flow_id, side in item["sides"].items() if side == "payee")
+        if item["verdict"] == "separate":
+            named = [(left, right) for left in payers for right in payees]
+        elif len(payers) == 1 and len(payees) == 1:
+            named = [(payers[0], payees[0])]
+        else:
+            members = [rows.get(flow_id) for flow_id in (*payers, *payees)]
+            if not payers or not payees or any(row is None for row in members):
+                continue
+            named = _group(members[:len(payers)], members[len(payers):], _precision(case_id, members))["pairs"]
+        for pair in map(frozenset, named):
+            if item["verdict"] == "same":
+                for flow_id in pair:
+                    previous = locked.pop(flow_id, None)
+                    if previous is not None and previous != pair:
+                        facts.pop(previous, None)
+                        locked = {other: held for other, held in locked.items() if held != previous}
+                for flow_id in pair:
+                    locked[flow_id] = pair
+            elif facts.get(pair, ("", ""))[0] == "same":
+                locked = {other: held for other, held in locked.items() if held != pair}
+            facts[pair] = (item["verdict"], key)
+    return facts
 
 
-def standing_decisions(case_id, decisions=None):
-    """Decisions that still bind, by decision id.
-
-    A decision binds while every member record exists with exactly the sources
-    it was made on, and no later decision of equal or higher authority touches
-    any of its members. A superseded decision never binds again, whatever is
-    withdrawn or imported afterwards: otherwise undoing the change that
-    invalidated its successor would silently bring the older answer back."""
-    decisions = _decisions(case_id) if decisions is None else decisions
-    by_flow = defaultdict(list)
-    for item in decisions.values():
-        for flow_id in item["members"]:
-            by_flow[flow_id].append((item["seq"], _PRIORITY.get(item["actor"], 0)))
-    members = set(by_flow)
-    sources = _sources(case_id, members)
-    present = {int(row["id"]) for row in db.q_raw(
-        "select id from flows where case_id=? and id in (select unnest(?::bigint[]))", [case_id, sorted(members)])} if members else set()
-    return {key: item for key, item in decisions.items()
-            if item["members"] <= present
-            and all(item["sources"].get(flow_id, set()) == sources.get(flow_id, set()) for flow_id in item["members"])
-            and not any(seq > item["seq"] and priority >= _PRIORITY.get(item["actor"], 0)
-                        for flow_id in item["members"] for seq, priority in by_flow[flow_id])}
-
-
-def effective_decision(group_members, standing):
-    """The standing decision made on exactly these members, if any."""
-    members = set(group_members)
-    valid = [item for item in standing.values() if item["members"] == members]
-    if not valid:
-        return None
-    return max(valid, key=lambda item: (_PRIORITY.get(item["actor"], 0), item["seq"]))
+def _standing_facts(case_id):
+    """(facts whose two records are both present candidates, those rows by id)."""
+    decisions = _decisions(case_id)
+    if not decisions:
+        return {}, {}
+    rows = {row["id"]: row for row in _pending_candidates(case_id, set())}
+    return {pair: fact for pair, fact in pair_facts(case_id, decisions, rows).items() if all(flow_id in rows for flow_id in pair)}, rows
 
 
 def rebuild(case_id):
@@ -561,40 +595,29 @@ def rebuild(case_id):
 
     Returns True when the stored pairs or group verdicts changed.
     """
-    standing = standing_decisions(case_id)
-    # A user's verdict is applied before the rules run and stands for as long
-    # as its member records and their sources do (a later import can make a
-    # rule applicable to records the user already judged):
-    # "same" locks the judged pairs, and its members take no part in the rules
-    # or in other groups; "separate" keeps the two sides of that judgment from
-    # pairing with each other by any rule, while each may still pair with other
-    # records. Records no verdict covers follow the rules as usual.
+    # The user's facts about pairs of records apply before the rules, for as
+    # long as both records of a pair are present, whatever is imported or
+    # withdrawn around them (a later import can make a rule applicable to
+    # records the user already judged):
+    # "same" locks the pair as one transfer and keeps both records out of the
+    # rules and of other groups; "separate" keeps the two from pairing with
+    # each other under any rule, while each may still pair with other records.
+    # Pairs without a fact follow the rules, or are registered for judgment.
+    facts, rows = _standing_facts(case_id)
     locked, held, apart = [], set(), set()
-    judged = [item for item in standing.values() if item["actor"] == "user"]
-    if judged:
-        rows = {row["id"]: row for row in _pending_candidates(case_id, set())}
-        for item in judged:
-            members = [rows.get(flow_id) for flow_id in sorted(item["members"])]
-            if any(row is None for row in members):
-                continue  # a member is no longer an own-ledger candidate
-            payers = [row for row in members if row["self_account"] == row["payer_account"]]
-            payees = [row for row in members if row["self_account"] != row["payer_account"]]
-            if item["verdict"] == "same" and payers and payees:
-                locked.append(_group(payers, payees, _precision(case_id, members)))
-                held.update(item["members"])
-            elif item["verdict"] == "separate":
-                apart.update(frozenset((left["id"], right["id"])) for left in payers for right in payees)
+    for pair, (relation, _) in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
+        if relation == "separate":
+            apart.add(pair)
+            continue
+        members = [rows[flow_id] for flow_id in sorted(pair)]
+        payers = [row for row in members if row["self_account"] == row["payer_account"]]
+        payees = [row for row in members if row["self_account"] != row["payer_account"]]
+        if len(payers) == 1 and len(payees) == 1:
+            locked.append({**_group(payers, payees, _precision(case_id, members)), "verdict": "same"})
+            held.update(pair)
     found = pairs(case_id, frozenset(held), frozenset(apart))
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
-    _, groups = _pending(case_id, used | held, set())
-    for group in groups:
-        # A group whose members are exactly a judged set carries that verdict.
-        # Judged-separate records whose neighbourhood changed form a different
-        # group: it is pending again, counted as recorded, marked and askable.
-        decision = effective_decision(group["members"], standing)
-        group["verdict"] = decision["verdict"] if decision else None
-    for group in locked:
-        group["verdict"] = "same"
+    _, groups = _pending(case_id, used | held, set(), frozenset(apart))
     groups += locked
     sources = _sources(case_id, {member for group in groups for member in group["members"]})
     for group in groups:
@@ -683,25 +706,33 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         if rows[0]["oversize"]:
             raise HTTPException(409, "该组记录过多，暂不能在此认定")
         sources = _sources(case_id, set(members))
-        current = effective_decision(set(members), standing_decisions(case_id))
-        previous = None
-        if current is not None:
-            previous = next(row["decision_id"] for row in db.q_raw(
-                "select decision_id from mirror_decisions where case_id=? and seq=?", [case_id, current["seq"]]))
-        seq = db.q_raw("select coalesce(max(seq),0)+1 n from mirror_decisions where case_id=?", [case_id])[0]["n"]
-        decision_id = uuid4().hex
         facts = json.loads(rows[0]["facts_json"])
+        # "Separate" is one statement about every payer/payee pair of the
+        # group. "Same" states exactly the pairs the user was shown as one
+        # transfer, each recorded on its own so it stands or lapses with its
+        # two records; unmatched members of the batch are stated nothing about.
+        stated = ([sorted(members)] if verdict == "separate" else
+                  [[int(pair["kept"]), int(pair["folded"])] for pair in facts.get("pairs", ())])
+        if not stated or any(flow_id not in members for pair in stated for flow_id in pair):
+            raise HTTPException(409, "同笔分组已变化，请重新打开追踪核对")
+        standing, _ = _standing_facts(case_id)
+        seq = db.q_raw("select coalesce(max(seq),0)+1 n from mirror_decisions where case_id=?", [case_id])[0]["n"]
         # Record IDs are renumbered across case packages; keep only facts.
         facts["pairs"] = [{"gap_seconds": pair["gap_seconds"], "dates": pair["dates"]} for pair in facts.get("pairs", ())]
-        basis = {"facts": facts, "score_same": rows[0]["score_same"]}
-        db.x("""insert into mirror_decisions(case_id,decision_id,seq,verdict,actor,score_same,basis_json,policy,
-                created_at_utc,supersedes) values (?,?,?,?,?,?,?,?,?,?)""",
-             [case_id, decision_id, seq, verdict, actor, rows[0]["score_same"], json.dumps(basis, ensure_ascii=False),
-              POLICY, datetime.now(timezone.utc).replace(tzinfo=None), previous])
-        db.executemany("""insert into mirror_decision_members(case_id,decision_id,flow_id,side,source_id,source_row,
-                sha256,parser_version) values (?,?,?,?,?,?,?,?)""",
-            [(case_id, decision_id, flow_id, side, *source)
-             for flow_id, side in members.items() for source in (sorted(sources.get(flow_id, ())) or [("", 0, "", "")])])
+        basis = json.dumps({"facts": facts, "score_same": rows[0]["score_same"]}, ensure_ascii=False)
+        now, decision_ids = datetime.now(timezone.utc).replace(tzinfo=None), []
+        for offset, stated_members in enumerate(stated):
+            decision_ids.append(uuid4().hex)
+            replaced = next((fact[1] for pair, fact in sorted(standing.items(), key=lambda entry: sorted(entry[0]))
+                             if pair <= set(stated_members)), None)
+            db.x("""insert into mirror_decisions(case_id,decision_id,seq,verdict,actor,score_same,basis_json,policy,
+                    created_at_utc,supersedes) values (?,?,?,?,?,?,?,?,?,?)""",
+                 [case_id, decision_ids[-1], seq + offset, verdict, actor, rows[0]["score_same"], basis, POLICY, now, replaced])
+            db.executemany("""insert into mirror_decision_members(case_id,decision_id,flow_id,side,source_id,source_row,
+                    sha256,parser_version) values (?,?,?,?,?,?,?,?)""",
+                [(case_id, decision_ids[-1], flow_id, members[flow_id], *source)
+                 for flow_id in stated_members for source in (sorted(sources.get(flow_id, ())) or [("", 0, "", "")])])
+        decision_id = decision_ids[0]
         rebuild(case_id)
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         revision = analysis_snapshot.revision(case_id)
@@ -771,5 +802,6 @@ def least_count_note(count):
 
 
 def valid_decision_ids(case_id):
-    """Standing decisions (sources unchanged, not superseded): the only ones exported."""
-    return sorted(standing_decisions(case_id))
+    """Decisions that still state a standing fact: the only ones a package carries."""
+    facts, _ = _standing_facts(case_id)
+    return sorted({decision_id for _, decision_id in facts.values()})
