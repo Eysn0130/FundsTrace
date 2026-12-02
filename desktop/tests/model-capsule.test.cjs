@@ -96,18 +96,23 @@ test('progress, pause, continue, offline import and the automatic switch use onl
   assert.equal(h.part('funds-model-notice').dataset.tone, 'warning');
 });
 
-test('below the memory floor the whole entry is hidden, with no warning dot and no actions', async () => {
+test('below the memory floor the entry stays visible as a neutral, read-only explanation', async () => {
+  const text = '本机内存不足 16 GB，智能判断（2+1）不启用。规则判不了的同笔记录会在金额右上角打小黄点，由你裁决。需 16 GB 内存才能智能判断。';
   const h = fixture({ phase: 'unsupported' }); await flush();
-  assert.equal(h.view.hidden, true);
-  assert.equal(h.button.dataset.attention, undefined, 'no persistent warning is drawn');
-  h.panel.popoverOpen = true;
+  assert.equal(h.view.hidden, false, 'an 8 GB machine still sees why smart review is off');
+  assert.equal(h.button.popoverTargetElement, h.panel);
+  assert.equal(h.button.dataset.attention, 'false', 'no warning dot');
+  assert.equal(h.button.dataset.phase, 'unsupported');
+  assert.match(h.button.attributes['aria-label'], /内存不足 16 GB.*智能判断不启用/);
+  assert.equal(h.part('funds-model-status').textContent, text);
+  for (const name of ['funds-model-actions', 'funds-model-auto', 'funds-model-progress', 'funds-model-notice'])
+    assert.equal(h.part(name).hidden, true, `${name} is not offered`);
+  h.part('primary').click(); h.part('funds-model-actions').children[1].click();
+  h.part('funds-model-auto').children[1].listeners.change(); await flush();
+  assert.deepEqual(h.calls, [], 'no bridge action can be sent from the explanation');
   h.emit({ ...base, phase: 'downloading', percent: 5 });
-  assert.equal(h.view.hidden, false);
-  h.emit({ phase: 'unsupported' });
-  assert.equal(h.view.hidden, true);
-  assert.equal(h.panel.popoverOpen, false);
-  assert.deepEqual(h.calls, []);
-  assert.equal(h.view.textContent.includes('16 GB'), false, 'no memory text is rendered');
+  assert.equal(h.part('funds-model-actions').hidden, false, 'a supported state restores the actions');
+  assert.equal(h.part('funds-model-auto').hidden, false);
 });
 
 test('failures show one fixed reason and a retry, never Main error details', async () => {

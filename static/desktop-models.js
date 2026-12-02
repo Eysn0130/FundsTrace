@@ -20,6 +20,9 @@
     }
   }
   const primary = { downloading: ['暂停', 'pause'], paused: ['继续', 'start'], error: ['重试', 'start'], idle: ['下载', 'start'] };
+  // Below the memory floor Main refuses every model action; the entry only explains why.
+  const UNSUPPORTED_TEXT = '本机内存不足 16 GB，智能判断（2+1）不启用。规则判不了的同笔记录会在金额右上角打小黄点，由你裁决。需 16 GB 内存才能智能判断。';
+  const UNSUPPORTED_LABEL = '本地模型：本机内存不足 16 GB，智能判断不启用';
   const commands = ['start', 'pause', 'import', 'setAuto'];
   root.customElements.define('funds-desktop-models', class extends HTMLElement {
     connectedCallback() {
@@ -45,7 +48,7 @@
       this.progress = make('progress', 'funds-model-progress'); this.progress.max = 100;
       this.progress.setAttribute('aria-labelledby', 'fundsModelTitle');
       this.notice = make('p', 'funds-model-notice');
-      const actions = make('div', 'funds-model-actions');
+      const actions = this.actions = make('div', 'funds-model-actions');
       this.primary = make('button', 'btn small primary'); this.primary.type = 'button';
       this.importer = make('button', 'btn small', '离线导入'); this.importer.type = 'button';
       actions.append(this.primary, this.importer);
@@ -66,7 +69,7 @@
     }
     disconnectedCallback() { this.unsubscribe?.(); }
     async run(command, value) {
-      if (!commands.includes(command) || typeof bridge[command] !== 'function' || this.pending) return;
+      if (!commands.includes(command) || typeof bridge[command] !== 'function' || this.pending || this.state?.phase === 'unsupported') return;
       this.pending = true; this.render(this.state);
       try {
         const next = await bridge[command](value);
@@ -77,11 +80,26 @@
     render(value) {
       if (!this.isConnected) return;
       this.state = value;
-      // Machines below the memory floor ('unsupported') get no entry at all.
-      const visible = !!value && typeof value.phase === 'string' && !['unavailable', 'unsupported', 'ready'].includes(value.phase);
+      const visible = !!value && typeof value.phase === 'string' && !['unavailable', 'ready'].includes(value.phase);
       this.hidden = !visible;
       if (!visible) {
         try { this.panel.hidePopover?.(); } catch (_) { /* Already closed. */ }
+        return;
+      }
+      const unsupported = value.phase === 'unsupported';
+      this.panel.dataset.phase = value.phase;
+      this.actions.hidden = unsupported; this.autoRow.hidden = unsupported;
+      if (unsupported) {
+        // A neutral, read-only explanation: no ring, no warning dot and no actions.
+        this.button.dataset.phase = 'unsupported';
+        this.button.dataset.attention = 'false';
+        this.button.style.setProperty('--funds-model-progress', '0%');
+        this.button.title = UNSUPPORTED_LABEL;
+        this.button.setAttribute('aria-label', UNSUPPORTED_LABEL);
+        this.statusLine.textContent = UNSUPPORTED_TEXT;
+        this.announcer.textContent = '';
+        this.progress.hidden = true;
+        this.notice.textContent = ''; this.notice.hidden = true;
         return;
       }
       const text = describe(value), action = primary[value.phase], percent = percentOf(value);

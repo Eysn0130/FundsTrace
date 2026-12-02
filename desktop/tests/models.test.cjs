@@ -375,7 +375,7 @@ test('offline import copies only a file whose SHA-256 matches and never sends it
   for (const value of [root, sources, 'renamed-by-user', 'chosen', '127.0.0.1', alpha.entry.sha256]) assert.equal(leaked.includes(value), false, value);
 });
 
-test('below the memory floor the feature is unsupported: no entry, download, import, switch or review model', async t => {
+test('below the memory floor Main refuses download, import and the switch and never enables the review model', async t => {
   const alpha = synthetic('alpha', 2 * CHUNK);
   const server = await serve(t, { 'alpha.gguf': alpha.bytes });
   const low = await workspace(t);
