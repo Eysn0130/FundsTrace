@@ -59,13 +59,13 @@ JSON 错误统一为 `{"error":{"code":"...","message":"..."}}`。400 表示文�
 
 ## 条件来源份额与共同修订
 
-新接口 `POST /api/analysis/principal` 及 `/network` 属于独立的条件分析边界，不改变既有路径评分的含义。case/flow ID 与金额均使用字符串；起止时间为保留原始语义的无时区 ISO 时间。单账本按 `account,currency,start,end` 读取全部本方竞争分录，`source_flow_id` 指定入账、`target_flow_ids` 指定展示目标。`conditions` 与 `boundary` 保留请求兼容，但调用方声明不构成来源事实。后端从来源明确的本笔后账面余额、同账簿可比记账顺序反推首记录紧邻前余额，在非负账面容量模型下计算；覆盖完整性、授信和实际可用性仍可为未知。多账本以 `accounts:[{account,conditions}]` 指定账簿集合，内部流转须有已确认双边事件；采用首次退出边界，不宣称外部资金实际不回流。
+新接口 `POST /api/analysis/principal` 及 `/network` 属于独立的条件分析边界，不改变既有路径评分的含义。case/flow ID 与金额均使用字符串；起止时间为保留原始语义的无时区 ISO 时间。单账本按 `account,currency,start,end` 读取全部本方竞争分录，`source_flow_id` 指定入账、`target_flow_ids` 指定展示目标。`conditions` 与 `boundary` 保留请求兼容，但调用方声明不构成来源事实。后端从来源明确的本笔后账面余额、同账簿可比记账顺序反推首记录紧邻前余额，在非负账面容量模型下计算；覆盖完整性、授信和实际可用性仍可为未知。区间按原格精度读取：来源只写日期（或无法证明写了时刻）的本方分录，只要所在日与区间相交就读入，即使其存储的午夜早于区间起点。它与同日有时刻的分录先后不可确定，包括区间只覆盖边界日一部分时留在区间外的当日分录；单账本、多账本及两份导出一律返回 `unknown / boundary_date_precision_unknown`，不给份额。原格明确写 `00:00:00` 的分录按该精确时刻处理。多账本以 `accounts:[{account,conditions}]` 指定账簿集合，内部流转须有已确认双边事件；采用首次退出边界，不宣称外部资金实际不回流。
 
 原“追踪去向”以明确入账锚点自动评估所选出账的条件份额；原“追踪来源”及出账侧前后流水分别评估有界入账候选，不选择评分最高者作为真实来源。批量追踪回执的 `detail[].principal` 与前后流水共享该服务；同刻先后仅由本方共同来源记账顺序建立，未知项不按导入 ID 选取。关系路径继续表示探索线索。
 
 `GET /api/context/{flow_id}` 在来源排序后截取前后各 `x` 条。无法确定顺序的边界组不能任选成员：`ordering.status/reasons` 说明省略原因；锚点同刻未定观察至多另保留 `2*x+1` 条，超过时只保留锚点，整个窗口最多 `4*x+1` 条。`pos` 在锚点同刻位置未知时为 `null`；`context_relation` 区分 `anchor/same_transaction/before/after/same_time`。该窗口不是完整本金账簿，条件模型另读全部适用竞争分录。
 
-全案分析路径和环路的 `temporal_status` 为 `continuous/reversed/unknown`，对应 `continuous` 为 `true/false/null`；小数秒不截断。同刻未知不等于连续。原图内路径响应的 `principal` 以该路径内部账户集合为 `model_scope.accounts`，在请求时间区间内独立计算每个首笔候选的多账簿份额；无显式区间时使用这些账户的已记录账簿时间跨度。该集合采用 `first_exit`，外部再入不恢复来源标签。原 JSON 下载保留模型范围、候选、限制和 witness；路径金额和评分仍是关系探索量，不能与本金混用。
+全案分析路径和环路的 `temporal_status` 为 `continuous/reversed/unknown`，对应 `continuous` 为 `true/false/null`；小数秒不截断。同刻未知不等于连续。相邻两跳在中转账户上比较。同一事件或同一笔两侧账本各有原行时，取中转账户本方的入账、出账原行，不用付款方的发起时刻代替收方入账时刻；中转账户没有本方原行且各原行时间不一致时为 `unknown`。一个事实只有一条观察时沿用这条观察的时间，即使它来自对方账簿或未标明本方账户，并在结果中标明来源。路径和环路的 `hop_checks[]` 逐个中转账户给出实际比较的 `credit_time`、`debit_time`、各自的 `*_time_precision`（`time/date`）、`*_time_source`（`own_ledger/counterparty_ledger/unattributed`）和 `order`（`credit_first/debit_first/unknown`）；页面和报告把这对时刻印在时序结论旁。事件显示时间固定取付款侧原行，结论不随导入顺序改变。只写日期的原行与其他日期按日期比较；同日内，以及同一时刻的记录，只有同一账簿可核验的记账顺序能定先后，否则为 `unknown`。只写日期的原行不进入快进快出的分钟窗口，不给 `max_delay_min`；一条观察在所有被考察的账户侧都没有时刻时才计入 `unassessed_observations`。明确写 `00:00:00` 的原行仍按精确时刻比较。快进快出各组的 `in_flow.time`、`out_flows[].time` 是配对所用的时间，`time_source` 标明它取自配对账户本方原行还是对方账簿。分析报告列出每组全部转出明细。原图内路径响应的 `principal` 以该路径内部账户集合为 `model_scope.accounts`，在请求时间区间内独立计算每个首笔候选的多账簿份额；无显式区间时使用这些账户的已记录账簿时间跨度。该集合采用 `first_exit`，外部再入不恢复来源标签。原 JSON 下载保留模型范围、候选、限制和 witness；路径金额和评分仍是关系探索量，不能与本金混用。
 
 响应状态为 `ok`、`unknown`、`inconsistency` 或 `limited`；后三者不含可用的目标分配。`ok` 的每个目标分别给出精确字符串 `amount,min,max,fifo` 和极值见证，多个独立最大值不可相加。单/多账本 `/export` 接口要求 `expected_revision`，返回包含条件、缺口和见证的 HTML。缺少证据不以空余额、号码相似或时序 ID 填补。
 

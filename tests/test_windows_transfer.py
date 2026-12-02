@@ -264,7 +264,7 @@ def test_transfer_accepts_actual_startup_shell_package_and_source_assets(current
     verify_host_report(report, package["version"], package, files.__getitem__)
 
 
-@pytest.mark.parametrize("name", [*SHELL_HOST_FILES, "appearance.cjs", "source-copies.cjs"])
+@pytest.mark.parametrize("name", [*SHELL_HOST_FILES, "appearance.cjs", "source-copies.cjs", "models.cjs", "model-manifest.json"])
 @pytest.mark.parametrize("change", ["missing", "changed"])
 def test_transfer_rejects_missing_or_changed_startup_shell_source(current_host, name, change):
     files, original, package, _ = current_host
@@ -325,6 +325,23 @@ def test_reviewed_main_source_requires_optional_module_even_if_report_omits_it(v
     files[module] = b"synthetic reviewed module\n"
     report["hostFiles"][module] = hashlib.sha256(files[module]).hexdigest()
     verify_host_report(report, version, package, files.__getitem__)
+
+
+@pytest.mark.parametrize("newline", [b"\n", b"\r\n"])
+def test_reviewed_model_download_import_requires_its_module_and_manifest(newline):
+    files, report, package = fixture(True, version="0.2.1", brand=True)
+    for name in SHELL_HOST_FILES:
+        files[name] = f"synthetic reviewed {name}\n".encode()
+        report["hostFiles"][name] = hashlib.sha256(files[name]).hexdigest()
+    verify_host_report(report, "0.2.1", package, files.__getitem__)
+    files["main.cjs"] += b"const models = require('./models.cjs');" + newline
+    report["hostFiles"]["main.cjs"] = hashlib.sha256(files["main.cjs"]).hexdigest()
+    for name in ("models.cjs", "model-manifest.json"):
+        with pytest.raises(AssertionError):
+            verify_host_report(report, "0.2.1", package, files.__getitem__)
+        files[name] = f"synthetic reviewed {name}\n".encode()
+        report["hostFiles"][name] = hashlib.sha256(files[name]).hexdigest()
+    verify_host_report(report, "0.2.1", package, files.__getitem__)
 
 
 @pytest.mark.parametrize("name", SHELL_HOST_FILES)
