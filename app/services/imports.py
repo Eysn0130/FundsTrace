@@ -3612,55 +3612,83 @@ def cleanup_uploads(case_id=None, now=None, dry_run=True):
                      [session["import_id"], session["suffix"], session["sha256"], now])
         queued = db.q_raw("""select g.*,s.case_id,s.stage,s.source_state,s.import_id session_id,s.expires_at from import_file_gc g
                               left join import_sessions s on s.import_id=g.import_id where g.delete_after<=?""", [now])
-        for item in queued:
-            if cid is not None and item["case_id"] != cid:
-                continue
-            refs = _source_references(item["import_id"])
-            if (item["stage"] in _active_stages or refs
-                    or (item["session_id"] is not None and (item["source_state"] != "retained"
-                                                           or item["expires_at"] is None or item["expires_at"] > now))):
-                counts["protected"] += 1
-                continue
-            counts["queued"] += 1
-            if dry_run:
-                continue
-            import_preview_cache.discard(item["import_id"])
+        _purge_queued([item for item in queued if cid is None or item["case_id"] == cid], now, counts, dry_run=dry_run)
+    return counts
+
+
+def purge_deleted_case_uploads(now=None):
+    """Delete queued originals whose session is gone, which only a case deletion leaves.
+
+    Called after a deletion commits, it also finishes earlier deletions' items
+    (from before this ran, or a file that was in use). Expired uploads of
+    existing cases are never touched. Failures stay queued for the next run.
+    """
+    now = now or _now()
+    if now.tzinfo is not None:
+        now = now.astimezone(dt.timezone.utc).replace(tzinfo=None)
+    counts = {"dry_run": False, "eligible": 0, "deleted": 0, "missing": 0, "failed": 0, "protected": 0, "queued": 0}
+    with db._lock:
+        if getattr(db._transaction_state, "depth", 0):
+            # An enclosing transaction may still roll the deletion back.
+            return counts
+        # No due-time filter: a gone session has no renewal, and the deletion's
+        # database clock may run ahead of this process clock (coarse on Windows).
+        queued = db.q_raw("""select g.*,null case_id,null stage,null source_state,null session_id,null expires_at
+                              from import_file_gc g
+                              where not exists (select 1 from import_sessions s where s.import_id=g.import_id)""")
+        _purge_queued(queued, now, counts, dry_run=False)
+    return counts
+
+
+def _purge_queued(queued, now, counts, *, dry_run):
+    """Unlink queued uploads that are still unreferenced, inactive and unchanged (caller holds db._lock)."""
+    for item in queued:
+        refs = _source_references(item["import_id"])
+        if (item["stage"] in _active_stages or refs
+                or (item["session_id"] is not None and (item["source_state"] != "retained"
+                                                       or item["expires_at"] is None or item["expires_at"] > now))):
+            counts["protected"] += 1
+            continue
+        counts["queued"] += 1
+        if dry_run:
+            continue
+        import_preview_cache.discard(item["import_id"])
+        try:
+            path = _path(item["import_id"], item["suffix"])
+            # Never follow or remove an attacker-controlled symlink.
+            if path.is_symlink():
+                raise OSError("Symlink upload")
             try:
-                path = _path(item["import_id"], item["suffix"])
-                # Never follow or remove an attacker-controlled symlink.
-                if path.is_symlink():
-                    raise OSError("Symlink upload")
-                try:
-                    metadata = path.lstat()
-                except FileNotFoundError:
-                    metadata = None
-                mode = metadata.st_mode if metadata is not None else None
-                if mode is not None:
-                    if not stat.S_ISREG(mode):
+                metadata = path.lstat()
+            except FileNotFoundError:
+                metadata = None
+            mode = metadata.st_mode if metadata is not None else None
+            if mode is not None:
+                if not stat.S_ISREG(mode):
+                    raise OSError("Not a regular upload")
+                descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                with os.fdopen(descriptor, "rb") as stream:
+                    opened = os.fstat(stream.fileno())
+                    if not stat.S_ISREG(opened.st_mode):
                         raise OSError("Not a regular upload")
-                    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-                    with os.fdopen(descriptor, "rb") as stream:
-                        opened = os.fstat(stream.fileno())
-                        if not stat.S_ISREG(opened.st_mode):
-                            raise OSError("Not a regular upload")
-                        digest = hashlib.sha256()
-                        for block in iter(lambda: stream.read(1024 * 1024), b""):
-                            digest.update(block)
-                        current = path.lstat()
-                        after_read = os.fstat(stream.fileno())
-                        if (digest.hexdigest() != item["sha256"]
-                                or (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino)
-                                or (after_read.st_size, after_read.st_mtime_ns) != (opened.st_size, opened.st_mtime_ns)):
-                            raise OSError("Registered upload changed")
-                    # Delete only bytes matching the durable queue, preserving
-                    # a replaced path for inspection and a later explicit retry.
-                path.unlink(missing_ok=True)
-            except (OSError, ServiceError):
-                counts["failed"] += 1
-                continue
-            with db.transaction():
-                db.x("update import_sessions set source_state='cleaned',updated_at=? where import_id=?",
-                     [now, item["import_id"]])
-                db.x("delete from import_file_gc where import_id=?", [item["import_id"]])
-            counts["missing" if mode is None else "deleted"] += 1
+                    digest = hashlib.sha256()
+                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(block)
+                    current = path.lstat()
+                    after_read = os.fstat(stream.fileno())
+                    if (digest.hexdigest() != item["sha256"]
+                            or (current.st_dev, current.st_ino) != (opened.st_dev, opened.st_ino)
+                            or (after_read.st_size, after_read.st_mtime_ns) != (opened.st_size, opened.st_mtime_ns)):
+                        raise OSError("Registered upload changed")
+                # Delete only bytes matching the durable queue, preserving
+                # a replaced path for inspection and a later explicit retry.
+            path.unlink(missing_ok=True)
+        except (OSError, ServiceError):
+            counts["failed"] += 1
+            continue
+        with db.transaction():
+            db.x("update import_sessions set source_state='cleaned',updated_at=? where import_id=?",
+                 [now, item["import_id"]])
+            db.x("delete from import_file_gc where import_id=?", [item["import_id"]])
+        counts["missing" if mode is None else "deleted"] += 1
     return counts

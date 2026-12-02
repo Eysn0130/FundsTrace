@@ -94,7 +94,7 @@ React 的“导入记录”提供任务进度、完成回执、继续导入和�
 .venv/bin/python scripts/cleanup_imports.py --data-dir /absolute/path/to/managed-runtime --case-id 2
 ```
 
-追加 `--apply` 才执行；省略 `--case-id` 可处理已删案件的 GC 队列。即使默认预览也会打开／初始化数据库，先停止占用同一库的服务并确认目录。完整命令、恢复与操作限制见 [显式清理](docs/import-lifecycle.md#7-天30-天与显式清理)。
+追加 `--apply` 才执行；省略 `--case-id` 可处理已删案件的 GC 队列（删案提交后通常已即时删除，这里处理删除失败的余项）。即使默认预览也会打开／初始化数据库，先停止占用同一库的服务并确认目录。完整命令、恢复与操作限制见 [显式清理](docs/import-lifecycle.md#7-天30-天与显式清理)。
 
 ## 代码地图与兼容性
 
