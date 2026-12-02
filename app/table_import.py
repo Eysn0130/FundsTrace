@@ -711,8 +711,19 @@ def money_format_reason(column):
     return f"原表第 {column} 列本行金额格的显示格式写有非人民币币种，金额待核。"
 
 
-# Traditional characters of a currency heading (交易幣別, 貨幣名稱, 幣種代碼, 交易金額幣別).
-_TRADITIONAL_HEADING = str.maketrans("幣貨種別稱碼類額號單", "币货种别称码类额号单")
+# Traditional characters of a currency heading or label (交易幣別, 貨幣名稱, 幣種代碼,
+# 交易金額幣別, 幣別：美元) and of the compound words that are not labels
+# (幣種說明, 數字貨幣, 虛擬貨幣, 貨幣兌換, 貨幣資金, 貨幣市場).
+_TRADITIONAL_CURRENCY_WORDS = str.maketrans("幣貨種別稱碼類額號單說數虛擬兌換資場", "币货种别称码类额号单说数虚拟兑换资场")
+
+
+def _simplified_labels(texts):
+    """Note cells as the currency label reading sees them: traditional words in their simplified form.
+
+    Only the label match and its value (same cell, next cell or the cell
+    below) read these; the statement readings keep the original text.
+    """
+    return [None if row is None else [cell.translate(_TRADITIONAL_CURRENCY_WORDS) for cell in row] for row in texts]
 
 
 def _currency_heading(heading):
@@ -721,7 +732,7 @@ def _currency_heading(heading):
     A traditional heading reads as its simplified form (交易幣別), and a sign
     column of a currency (外币符号, 币符) is a currency column too.
     """
-    heading = heading.translate(_TRADITIONAL_HEADING)
+    heading = heading.translate(_TRADITIONAL_CURRENCY_WORDS)
     return bool(_CURRENCY_HEADING_TAIL.search(heading)
                 or _CURRENCY_HEADING_LIKE.search(heading) and not _AMOUNT_HEADING_TAIL.search(heading))
 
@@ -775,6 +786,7 @@ def _preamble_foreign_currency(rows):
     blank cell yields to. Other values (全部, 01, 156, 人民币 第1页) contradict nothing.
     """
     texts = [[unicodedata.normalize("NFKC", _text(cell)).strip() for cell in row or ()] for row in rows]
+    labels = _simplified_labels(texts)
     blank_row = None
     for number, row in enumerate(texts, 1):
         for column, text in enumerate(row):
@@ -782,9 +794,9 @@ def _preamble_foreign_currency(rows):
                 continue
             if _preamble_amount_currency().search(text) or _account_kind_statement().search(text):
                 level = "foreign"
-            elif (label := _PREAMBLE_CURRENCY_LABEL.search(text)) and not _AMOUNT_HEADING_TAIL.search(
-                    label.group(1) + label.group(2)):
-                level = _stated_currency_level(_label_reading(label, texts, number, column))
+            elif ((label := _PREAMBLE_CURRENCY_LABEL.search(labels[number - 1][column]))
+                  and not _AMOUNT_HEADING_TAIL.search(label.group(1) + label.group(2))):
+                level = _stated_currency_level(_label_reading(label, labels, number, column))
             else:
                 continue
             if level:
@@ -1121,6 +1133,7 @@ def _preamble_withholds_cny(rows):
     """
     texts = [None if row is None else [unicodedata.normalize("NFKC", _text(cell)).strip() for cell in row]
              for row in rows]
+    labels = _simplified_labels(texts)
     statement = _foreign_currency_statement()
     for number, row in enumerate(texts, 1):
         for column, text in enumerate(row or ()):
@@ -1128,10 +1141,10 @@ def _preamble_withholds_cny(rows):
                 continue
             if statement.search(text):
                 return number
-            label = _PREAMBLE_CURRENCY_LABEL.search(text)
+            label = _PREAMBLE_CURRENCY_LABEL.search(labels[number - 1][column])
             if not label or _AMOUNT_HEADING_TAIL.search(label.group(1) + label.group(2)):
                 continue
-            value = _label_reading(label, texts, number, column)
+            value = _label_reading(label, labels, number, column)
             if value is not None and not _permitted_currency_value(value):
                 return number
     return None
@@ -1161,7 +1174,8 @@ def _note_row(row):
     if row is None:
         return None
     text = unicodedata.normalize("NFKC", " ".join(_text(cell) for cell in row))
-    return (list(row) if _preamble_foreign_mention().search(text) or _PREAMBLE_CURRENCY_LABEL.search(text)
+    return (list(row) if _preamble_foreign_mention().search(text)
+            or _PREAMBLE_CURRENCY_LABEL.search(text.translate(_TRADITIONAL_CURRENCY_WORDS))
             or any(literal in text.lower() for literal in _CNY_LITERALS) else None)
 
 

@@ -170,6 +170,45 @@ def test_a_blank_bound_cell_yields_to_a_traditional_column_of_its_row(client, ma
     assert funds(client, cid) == CNY_5
 
 
+
+# Item 3, continued: a traditional label before the table reads as its simplified form.
+
+def test_without_a_currency_column_a_traditional_label_naming_usd_withholds_cny(client, make_case):
+    cid = make_case("Synthetic traditional label USD")
+    source = register(client, cid, ("plain.csv", _encode([["幣別：美元"], HEAD, FIRST], ".csv")))
+    [row] = _movements(source)
+    assert (row["disposition"], row["reason_code"]) == ("unresolved", "invalid_currency")
+    assert row["details"]["reason"] == "原表第 1 行的币种说明不能确认为人民币，金额待核。"
+    assert funds(client, cid)[0] == 0
+
+
+def test_without_a_currency_column_a_traditional_label_naming_cny_keeps_the_default(client, make_case):
+    cid = make_case("Synthetic traditional label CNY")
+    source = register(client, cid, ("plain.csv", _encode([["幣別：人民幣"], HEAD, FIRST], ".csv")))
+    [row] = _movements(source)
+    assert (row["disposition"], row["reason_code"], row["details"]["currency_basis"]) == (
+        "imported", "transaction_valid", DEFAULT_BASIS)
+    assert funds(client, cid) == CNY_1234
+
+
+@pytest.mark.parametrize("traditional,simplified", [
+    ("幣種：港幣", "币种：港币"), ("貨幣：全部", "货币：全部"), ("幣別,美元", "币别,美元"), ("幣種,人民幣", "币种,人民币"),
+    ("幣種：人民幣及美元", "币种：人民币及美元"), ("幣種說明：見附表", "币种说明：见附表"),
+    ("數字貨幣錢包明細", "数字货币钱包明细"), ("數字貨幣：USDT", "数字货币：USDT"), ("貨幣基金申購", "货币基金申购"),
+    ("虛擬貨幣兌換記錄", "虚拟货币兑换记录"), ("貨幣資金：1,000.00", "货币资金：1,000.00")])
+@pytest.mark.parametrize("currency_cell", [None, ""])
+def test_a_traditional_label_reads_as_its_simplified_form(client, make_case, traditional, simplified, currency_cell):
+    # Two-level reading (币别,美元) and the compound words (币种说明, 数字货币,
+    # 货币基金) included, with or without a blank currency cell under it.
+    outcomes = []
+    for cover in (traditional, simplified):
+        cid = make_case(f"Synthetic label {cover}")
+        table = [HEAD, FIRST] if currency_cell is None else [[*HEAD, "币种"], [*FIRST, currency_cell]]
+        source = register(client, cid, ("plain.csv", _encode([cover.split(","), *table], ".csv")))
+        outcomes.append(([(row["reason_code"], row["details"].get("reason")) for row in _movements(source)],
+                         funds(client, cid)))
+    assert outcomes[0] == outcomes[1]
+
 # Item 4, continued: which formats show another currency, and the rows they bear on.
 
 @pytest.mark.parametrize("number_format,held", [("[$€-407]#,##0.00", True), ("£#,##0.00", True), ('"¥"#,##0.00', False)])
