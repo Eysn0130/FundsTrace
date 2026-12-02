@@ -442,6 +442,10 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
         code = "invalid_feedback_archive" if isinstance(error, feedback_import.FeedbackImportError) else "invalid_table_file"
         failure = ServiceError(400, code, str(error))
         failure.failure_kind = "file" if _known_file_failure(error) else "unknown"
+        if failure.failure_kind == "unknown":
+            # A reader wrapped an unexplained failure (its context is kept);
+            # explicit format errors are expected and not recorded.
+            diagnostics.record("import_read_failed", error=error, code=code)
         raise failure from None
     except ServiceError:
         raise

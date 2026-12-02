@@ -74,7 +74,8 @@ class ContractRoute(APIRoute):
             except Exception as error:
                 route = request.scope.get("route")
                 diagnostics.record("api_failed", error=error, method=request.method,
-                                   route=getattr(route, "path", None))
+                                   route=getattr(route, "path", None),
+                                   import_id=request.path_params.get("import_id"))
                 return error_response(500, "internal_error", "操作失败，请重试；若持续失败，请联系维护人员")
         return wrapped
 

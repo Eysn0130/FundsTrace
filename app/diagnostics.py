@@ -17,6 +17,7 @@ from . import paths
 
 _LIMIT_BYTES = 1024 * 1024
 _FRAMES = 16
+_OUTER_FRAMES = 4
 _CAUSES = 3
 # Keys and value shapes a record may carry; anything else is dropped.
 _FIELDS = {
@@ -24,7 +25,8 @@ _FIELDS = {
     "code": re.compile(r"[a-z][a-z0-9_]{0,63}"),
     "stage": re.compile(r"[a-z][a-z_]{0,23}"),
     "method": re.compile(r"GET|POST|PUT|PATCH|DELETE"),
-    "route": re.compile(r"/[A-Za-z0-9_{}/.\-]{0,127}"),
+    # Only route templates under the API prefix, never a request path.
+    "route": re.compile(r"/api/[A-Za-z0-9_{}/.\-]{0,123}"),
 }
 _lock = threading.Lock()
 
@@ -36,12 +38,16 @@ def path():
 
 
 def _frames(error):
+    """The outermost frames (where the application called in) and the innermost (where it failed)."""
     frames, trace = [], error.__traceback__
     while trace is not None:
         frames.append({"module": str(trace.tb_frame.f_globals.get("__name__", "?")),
                        "function": trace.tb_frame.f_code.co_name, "line": trace.tb_lineno})
         trace = trace.tb_next
-    return frames[-_FRAMES:]
+    if len(frames) <= _FRAMES:
+        return frames, 0
+    inner = _FRAMES - _OUTER_FRAMES
+    return frames[:_OUTER_FRAMES] + frames[-inner:], len(frames) - _FRAMES
 
 
 def _error_class(error):
@@ -50,7 +56,10 @@ def _error_class(error):
 
 
 def _describe(error):
-    described = {"error": _error_class(error), "frames": _frames(error)}
+    frames, omitted = _frames(error)
+    described = {"error": _error_class(error), "frames": frames}
+    if omitted:
+        described["frames_omitted"] = omitted
     code = getattr(error, "code", None)
     if isinstance(code, str) and _FIELDS["code"].fullmatch(code):
         described["error_code"] = code
@@ -87,7 +96,7 @@ def record(event, *, error=None, **fields):
             target.parent.mkdir(parents=True, exist_ok=True)
             if target.exists() and target.stat().st_size + len(line) > _LIMIT_BYTES:
                 target.replace(target.with_name(target.name + ".1"))
-            with target.open("a", encoding="ascii") as stream:
+            with target.open("a", encoding="ascii", newline="\n") as stream:
                 stream.write(line)
     except Exception:
         pass

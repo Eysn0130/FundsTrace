@@ -1,6 +1,14 @@
 """Value-free diagnostics: class and code locations only, never messages or values."""
+import asyncio
+import io
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 
+from fastapi import UploadFile
+import openpyxl
 import pytest
 
 from app import diagnostics
@@ -75,6 +83,59 @@ def test_a_reader_defect_is_recorded_before_it_becomes_an_unreadable_file(databa
     assert entry["error"] == "KeyError" and SECRET not in written()
 
 
+def test_an_unexplained_xlsx_read_failure_keeps_its_hidden_cause(database, make_case, monkeypatch):
+    cid = make_case()
+    book = openpyxl.Workbook()
+    book.active.append(["交易时间", "交易金额"])
+    raw = io.BytesIO()
+    book.save(raw)
+
+    def broken(*args, **kwargs):
+        raise RuntimeError(SECRET)
+
+    # The reader wraps any workbook failure as an unreadable file (from None).
+    monkeypatch.setattr(openpyxl, "load_workbook", broken)
+    with pytest.raises(imports.ServiceError) as failure:
+        asyncio.run(imports.upload(str(cid), UploadFile(filename="synthetic.xlsx", file=io.BytesIO(raw.getvalue()))))
+    assert (failure.value.code, failure.value.failure_kind) == ("invalid_table_file", "unknown")
+    [entry] = [item for item in records() if item["event"] == "import_read_failed"]
+    assert (entry["error"], entry["code"]) == ("app.table_import.TableImportError", "invalid_table_file")
+    assert entry["causes"][0]["error"] == "RuntimeError" and SECRET not in written()
+
+
+def test_a_known_format_error_is_not_recorded(database, make_case):
+    cid = make_case()
+    with pytest.raises(imports.ServiceError) as failure:
+        asyncio.run(imports.upload(str(cid), UploadFile(filename="synthetic.xlsx", file=io.BytesIO(b"not a workbook"))))
+    assert failure.value.failure_kind == "file"
+    assert not [item for item in records() if item["event"] == "import_read_failed"]
+
+
+def deep(depth):
+    if depth:
+        deep(depth - 1)
+    raise ValueError(SECRET)
+
+
+def test_a_long_trace_keeps_where_the_application_called_in_and_where_it_failed(database):
+    try:
+        deep(30)
+    except ValueError as error:
+        diagnostics.record("synthetic", error=error)
+    [entry] = records()
+    frames = entry["frames"]
+    # The test frame plus 31 calls of deep: 32 frames, 16 kept.
+    assert len(frames) == 16 and entry["frames_omitted"] == 32 - 16
+    assert frames[0]["function"] == "test_a_long_trace_keeps_where_the_application_called_in_and_where_it_failed"
+    assert all(frame["function"] == "deep" for frame in frames[1:])
+
+
+def test_only_route_templates_under_the_api_are_kept(database):
+    diagnostics.record("synthetic", route="/Users/synthetic-case/data.csv")
+    diagnostics.record("synthetic", route="/api/v1/cases/{case_id}")
+    assert [entry.get("route") for entry in records()] == [None, "/api/v1/cases/{case_id}"]
+
+
 def test_an_unexpected_api_error_is_recorded_with_its_route(client, make_case, monkeypatch):
     from app.services import cases
 
@@ -88,6 +149,17 @@ def test_an_unexpected_api_error_is_recorded_with_its_route(client, make_case, m
     [entry] = [item for item in records() if item["event"] == "api_failed"]
     assert (entry["method"], entry["route"], entry["error"]) == ("GET", "/api/v1/cases/{case_id}/stats", "RuntimeError")
     assert SECRET not in written() and "case_id" not in entry
+
+
+def test_an_unexpected_api_error_names_its_import_session(client, make_case, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError(SECRET)
+
+    monkeypatch.setattr(imports, "intake", broken)
+    cid, import_id = make_case(), "ab" * 16
+    assert client.get(f"/api/v1/cases/{cid}/imports/{import_id}/intake").status_code == 500
+    [entry] = [item for item in records() if item["event"] == "api_failed"]
+    assert (entry["import_id"], entry["route"]) == (import_id, "/api/v1/cases/{case_id}/imports/{import_id}/intake")
 
 
 def test_an_interrupted_import_is_recorded_with_its_stage_at_startup_recovery(database, make_case):
@@ -130,3 +202,39 @@ def test_the_file_rotates_and_a_failed_write_changes_nothing(database, monkeypat
     diagnostics.path().parent.write_text("a plain file where the directory belongs")
     diagnostics.record("synthetic", code="blocked_write")
     assert diagnostics.path().parent.is_file()
+
+
+def test_an_import_still_fails_cleanly_when_the_record_cannot_be_written(database, make_case, monkeypatch):
+    cid = make_case()
+    preview = upload(cid)
+    diagnostics.path().parent.parent.mkdir(parents=True, exist_ok=True)
+    diagnostics.path().parent.write_text("a plain file where the directory belongs")
+
+    def fail(*args, **kwargs):
+        raise ValueError(SECRET)
+
+    monkeypatch.setattr(imports.importer, "commit_rows", fail)
+    imports.commit(str(cid), preview["import_id"], body(preview))
+    result = poll(cid, preview["import_id"])
+    assert (result["stage"], result["error_code"]) == ("error", "import_failed")
+
+
+def test_the_desktop_backend_records_an_unexpected_stop_without_its_bootstrap(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    data, token = tmp_path / "数据 目录", "c" * 64
+    data.mkdir()
+    # A book binding marker without its owner profile stops startup after the
+    # database module (and so the data directory) is loaded.
+    (data / "book-bound").write_text("synthetic")
+    env = dict(os.environ, FUND_DATA_DIR=str(tmp_path / "must-not-be-used"), PYTHONUTF8="1",
+               PYTHONDONTWRITEBYTECODE="1")
+    env.pop("FUNDS_TRACE_LICENSE_SECRET", None)
+    env["FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE"] = str(tmp_path / "absent-public-key.pem")
+    bootstrap = json.dumps({"protocol": 1, "token": token, "dataDir": str(data), "synthetic": False}, ensure_ascii=False)
+    child = subprocess.run([sys.executable, str(root / "desktop_backend.py")], cwd=tmp_path, env=env,
+                           input=bootstrap + "\n", capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert child.returncode == 1 and token not in child.stderr
+    log = data / "logs" / "diagnostics.jsonl"
+    [entry] = [json.loads(line) for line in log.read_text(encoding="ascii").splitlines()]
+    assert entry["event"] == "backend_stopped" and entry["error"] == "KeyError"
+    assert token not in log.read_text(encoding="ascii") and "数据" not in log.read_text(encoding="ascii")

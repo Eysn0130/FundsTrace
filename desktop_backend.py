@@ -307,6 +307,9 @@ if __name__ == "__main__":
         # directory) is loaded; the record holds the class and code
         # locations, never values.
         if "app.db" in sys.modules:
-            from app import diagnostics
-            diagnostics.record("backend_stopped", error=error)
+            try:
+                from app import diagnostics
+                diagnostics.record("backend_stopped", error=error)
+            except Exception:
+                pass
         sys.exit(1)
