@@ -366,3 +366,21 @@ def test_counterparty_suggestions_keep_the_earliest_time_when_records_were_writt
     anchor = insert("2026-01-02 12:00:00", "SYN-P", "SYN-A", "100.00")
     sources = client.get(f"/api/context/{anchor}", params={"case_id": cid, "side": "payer"}).json()["suggestions"]["sources"]
     assert [(item["account"], str(item["first_time"])) for item in sources] == [("SYN-S", "2026-01-02 10:00:00")]
+
+
+def test_a_v3_database_with_pending_pairs_counts_them_as_recorded_after_startup(client, database, make_case):
+    # v3 stored undecided groups as "pending" pairs that folded them; v4 keeps
+    # them as recorded until judged (P0-3) and moves the analysis revision.
+    from app import analysis_snapshot, mirror_pairs
+    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    assert counted(client, cid) == (2, [{"currency": "CNY", "amount": "200.00"}], 0)
+    ids = sorted(int(row["id"]) for row in database.q_raw("select id from flows where case_id=?", [cid]))
+    database.x("insert into mirror_pairs(case_id,flow_id,kept_id,peer_id,rule) values (?,?,?,?,'pending'),(?,?,?,?,'pending')",
+               [cid, ids[0], ids[0], ids[1], cid, ids[1], ids[0], ids[0]])
+    database.x("update mirror_state set policy='ledger-mirror-pairs-v3' where case_id=?", [cid])
+    assert counted(client, cid)[0] == 1
+    before = analysis_snapshot.revision(cid)
+    mirror_pairs.ensure()
+    assert database.q_raw("select * from mirror_pairs where case_id=? and rule='pending'", [cid]) == []
+    assert counted(client, cid) == (2, [{"currency": "CNY", "amount": "200.00"}], 0)
+    assert analysis_snapshot.revision(cid) != before

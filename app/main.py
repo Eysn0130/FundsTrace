@@ -767,18 +767,19 @@ def _graph(case_id: int, canvas_id: int, view=None):
             "tracked_ids": tracked, "main_accounts": mains, "focus_nodes": focus}
     from .services import book_scope
     product = getattr(app.state, "desktop_model_trial", None) is not None
+    from . import mirror_pairs
     if product or (book_scope.active is None and result["funds"]["observation_count"] > 1):
         observations = {int(flow_id) for edge in edges for flow_id in edge["ids"]}
         # A two-ledger fold already counts the pair once; its "two observations
         # at their original sum" notice would contradict the graph (ticket P0-1).
-        # An undecided possible same transfer shows no text either: only the
-        # edge's dot marks it (P0-3).
-        from . import mirror_pairs as pending_pairs
+        # An undecided possible same transfer holding both observations shows
+        # no text either: only the edge's dot marks it (P0-3).
         journals = ({} if product and len(edges) == 1 and len(observations) == 2
                     and not result["funds"]["confirmed_event_count"]
                     and not result["funds"].get("folded_observation_count")
-                    and not any(group["verdict"] is None
-                                for group in pending_pairs.groups_for_rows(case_id, sorted(observations))) else None)
+                    and not any(group["verdict"] is None and not group["oversize"]
+                                and {str(flow_id) for flow_id in observations} <= set(group["member_ids"])
+                                for group in mirror_pairs.groups_for_rows(case_id, sorted(observations))) else None)
         if ledger := funds_projection.canvas_ledger_summary(
                 case_id, observations, sources[(3, None, None)], result["funds"]["observation_count"],
                 source_cache=journals, cross_source_only=not product):
@@ -791,7 +792,6 @@ def _graph(case_id: int, canvas_id: int, view=None):
                 edges[0]["source_observation_notice"] = note
                 result["source_observation_notice"] = note
     source_ledger.attach_graph(case_id, canvas_id, result, view)
-    from . import mirror_pairs
     # Pending same-pair groups with both sides on this canvas (ticket P0-2).
     result["mirror_pending"] = mirror_pairs.pending_on_canvas(case_id, canvas_id)
     return result

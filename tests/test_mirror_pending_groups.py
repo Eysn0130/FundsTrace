@@ -331,7 +331,7 @@ def test_a_partial_selection_of_unmatched_sides_counts_each_record(client, datab
     assert (edge["cnt"], edge["total"]) == (2, "200.00")
 
 
-def test_a_source_proven_pair_deducts_while_pending_and_counts_two_when_separate(client, make_case, monkeypatch):
+def test_a_source_pair_inside_a_pending_group_is_not_deducted_and_counts_two_when_separate(client, make_case, monkeypatch):
     from decimal import Decimal
     from app import funds_projection
     from app.services import trial_pair_comparison
@@ -340,11 +340,8 @@ def test_a_source_proven_pair_deducts_while_pending_and_counts_two_when_separate
     monkeypatch.setattr(trial_pair_comparison, "canvas_ledger_pairs", lambda *args, **kwargs: [
         {"flow_ids": ids, "currency": "CNY", "amount": Decimal("100.00")}])
     two = {"cnt": 2, "amount_totals": [{"currency": "CNY", "amount": "200.00"}]}
-    # Pending: the edge counts both records as recorded, but a pair proven by
-    # its original cells is a rule judgment, so the ledger summary deducts it.
-    assert funds_projection.canvas_ledger_summary(cid, set(ids), two, 2) == {
-        "policy": "selected-ledger-actions-v1", "count": 1, "observation_count": 2, "folded_pairs": 1,
-        "amount_totals": [{"currency": "CNY", "amount": "100.00"}]}
+    # Pending: like its edge, the ledger summary keeps both records as recorded.
+    assert funds_projection.canvas_ledger_summary(cid, set(ids), two, 2) is None
     [group] = pending(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "separate").status_code == 200
     # "Two transfers" by the user outranks the source pairing.
@@ -383,3 +380,24 @@ def test_a_case_whose_decision_lost_its_sources_exports_without_it(client, make_
     meta, names = package_meta(content)
     assert meta["format"] != 8 and not any(name.startswith("mirror_") for name in names)
     assert upper(client, restored) == (2, "200.00", 0)
+
+
+def test_a_source_pair_reaching_outside_a_pending_group_still_deducts(client, make_case, monkeypatch):
+    # Only a pair of two members of one undecided group waits for the judgment.
+    from decimal import Decimal
+    from app import funds_projection
+    from app.services import trial_pair_comparison
+    cid, _ = setup(client, make_case, "Synthetic pending with outside pair",
+                   ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00", "2026-01-05 10:00:00"])
+    items = listing(client, cid)["items"]
+    ids = {int(item["id"]) for item in items}
+    [group] = pending(client, cid)["mirror_pending"]
+    members = {int(value) for value in group["member_ids"]}
+    payer = next(int(value) for value in group["payer_ids"])
+    outside, = ids - members
+    monkeypatch.setattr(trial_pair_comparison, "canvas_ledger_pairs", lambda *args, **kwargs: [
+        {"flow_ids": [payer, outside], "currency": "CNY", "amount": Decimal("100.00")}])
+    three = {"cnt": 3, "amount_totals": [{"currency": "CNY", "amount": "300.00"}]}
+    assert funds_projection.canvas_ledger_summary(cid, ids, three, 3) == {
+        "policy": "selected-ledger-actions-v1", "count": 2, "observation_count": 3, "folded_pairs": 1,
+        "amount_totals": [{"currency": "CNY", "amount": "200.00"}]}
