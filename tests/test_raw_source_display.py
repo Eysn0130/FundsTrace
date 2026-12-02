@@ -115,7 +115,7 @@ def test_competing_postings_keep_source_values_in_graph_profiles_details_and_exc
     graph = tracked_graph(client, cid, observed)
     edge, = graph["edges"]
     # Competing balances keep the pair unproven (no event); the two own-ledger
-    # postings are a pending group counted once until judged (P0-2).
+    # postings fold once by the 120-second two-ledger rule (P0-1).
     assert (graph["transaction_count"], edge["cnt"], edge["total"]) == (1, 1, "37.41")
     assert edge["amount_totals"] == [{"currency": "CNY", "amount": "37.41"}]
     assert edge["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "37.41"}]
