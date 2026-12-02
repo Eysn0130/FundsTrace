@@ -309,14 +309,16 @@ def verify_host_report(host, version, package, source_file):
     # A release version can have multiple source revisions. Determine optional
     # modules from the reviewed Main imports and hash-check each one below.
     main_source = source_file("main.cjs")
-    for binding, module in ((b"appearance", "appearance.cjs"), (b"sourceCopies", "source-copies.cjs")):
+    # The model download module also loads its reviewed manifest at startup.
+    for binding, modules in ((b"appearance", ("appearance.cjs",)), (b"sourceCopies", ("source-copies.cjs",)),
+                             (b"models", ("models.cjs", "model-manifest.json"))):
         pattern = (
             rb"(?m)^[ \t]*const[ \t]+%s[ \t]*=[ \t]*"
             rb"require\((['\"])\./%s\1\);[ \t]*\r?$"
-            % (binding, re.escape(module.encode("ascii")))
+            % (binding, re.escape(modules[0].encode("ascii")))
         )
         if re.search(pattern, main_source):
-            expected.add(module)
+            expected.update(modules)
     assert set(host["hostFiles"]) == expected
     for name, sha in host["hostFiles"].items():
         content = main_source if name == "main.cjs" else source_file(name)

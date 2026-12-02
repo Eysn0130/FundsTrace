@@ -1,0 +1,94 @@
+/* Local model download entry above the update capsule in the application rail. */
+funds-desktop-models { display:inline-flex; flex:0 0 auto; }
+funds-desktop-models[hidden] { display:none; }
+.rail-model-slot { position:relative; width:38px; height:34px; flex:0 0 34px; display:flex; align-items:center; justify-content:center; }
+.rail-model-slot:not(:has(funds-desktop-models:not([hidden]))) { display:none; }
+.funds-model-button {
+  position:relative; width:30px; height:30px; padding:0; border:0; border-radius:50%;
+  display:flex; align-items:center; justify-content:center;
+  background:transparent; color:var(--rail-ink,currentColor); cursor:pointer; anchor-name:--funds-model-entry;
+}
+.funds-model-button::before {
+  content:""; width:17px; height:17px; background:currentColor; forced-color-adjust:none;
+  mask:url('/static/ui-icons/rail-model.svg') center/contain no-repeat;
+}
+.funds-model-button:focus-visible { outline:var(--focus-width,2px) solid var(--focus-ring,currentColor); outline-offset:var(--focus-offset,2px); }
+.funds-model-button[aria-expanded="true"] { background:var(--rail-hover); color:var(--text-primary); }
+@media (hover:hover) {
+  .funds-model-button:hover:not(:active) { background:var(--rail-hover); color:var(--text-primary); }
+}
+.funds-model-button:active { background:var(--rail-pressed); }
+.funds-model-ring {
+  position:absolute; inset:0; display:none; border-radius:50%; pointer-events:none; forced-color-adjust:none;
+  background:conic-gradient(var(--accent) var(--funds-model-progress,0%), color-mix(in srgb,currentColor 18%,transparent) 0);
+  mask:radial-gradient(farthest-side,transparent calc(100% - 2px),#000 calc(100% - 1.5px));
+}
+.funds-model-button:is([data-phase="downloading"],[data-phase="paused"],[data-phase="verifying"],[data-phase="importing"]) .funds-model-ring { display:block; }
+.funds-model-button[data-phase="paused"] .funds-model-ring {
+  background:conic-gradient(var(--muted) var(--funds-model-progress,0%), color-mix(in srgb,currentColor 18%,transparent) 0);
+}
+.funds-model-button:is([data-phase="verifying"],[data-phase="importing"]) .funds-model-ring {
+  background:conic-gradient(var(--accent) 0 28%, transparent 0); animation:funds-model-spin 1s linear infinite;
+}
+.funds-model-button[data-attention="true"]::after {
+  content:""; position:absolute; top:3px; right:3px; width:7px; height:7px; border-radius:50%;
+  background:var(--state-warning); box-shadow:0 0 0 2px var(--surface-rail);
+}
+@media (prefers-reduced-motion:no-preference) {
+  .funds-model-button { transition:background-color var(--rail-motion,155ms) var(--interaction-ease,ease),color var(--rail-motion,155ms) var(--interaction-ease,ease); }
+  .funds-model-button::before { transition:transform var(--rail-motion,155ms) var(--interaction-ease,ease); }
+  .funds-model-button:active::before { transform:scale(.94); }
+}
+@media (hover:hover) and (prefers-reduced-motion:no-preference) {
+  .funds-model-button:hover:not(:active)::before { transform:translateY(-1px) scale(1.08); }
+}
+@media (prefers-reduced-motion:reduce) { .funds-model-ring { animation:none !important; } }
+@media (forced-colors:active) {
+  .funds-model-ring { background:conic-gradient(Highlight var(--funds-model-progress,0%), GrayText 0); }
+  .funds-model-button[data-attention="true"]::after { background:Mark; }
+}
+@keyframes funds-model-spin { to { rotate:360deg; } }
+
+.funds-model-panel {
+  width:232px; box-sizing:border-box; padding:12px; border:1px solid var(--border); border-radius:var(--menu-radius,8px);
+  background:var(--surface-raised); color:var(--text-primary); box-shadow:var(--menu-shadow);
+  font-size:var(--font-size-meta,12px); line-height:1.5;
+}
+/* Without anchor positioning the popover keeps its default centred placement. */
+@supports (position-area:inline-end) {
+  .funds-model-panel {
+    inset:auto; margin:0 0 0 10px; position-anchor:--funds-model-entry;
+    position-area:inline-end span-block-start; position-try-fallbacks:flip-block;
+  }
+}
+.funds-model-panel p { margin:0; }
+.funds-model-panel [hidden] { display:none; }
+.funds-model-title { font-size:var(--font-size-body,13px); font-weight:600; }
+.funds-model-panel .funds-model-status { margin-top:2px; color:var(--muted); font-variant-numeric:tabular-nums; }
+.funds-model-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+.funds-model-progress {
+  display:block; width:100%; height:4px; margin:8px 0 0; border:0; border-radius:2px; overflow:hidden;
+  appearance:none; background:var(--surface-control);
+}
+.funds-model-progress::-webkit-progress-bar { background:var(--surface-control); }
+.funds-model-progress::-webkit-progress-value { background:var(--accent); }
+.funds-model-panel :is(.funds-model-hint,.funds-model-notice) { margin-top:6px; color:var(--state-warning); }
+.funds-model-panel .funds-model-notice[data-tone="success"] { color:var(--state-success); }
+.funds-model-actions { display:flex; gap:8px; margin-top:10px; }
+.funds-model-actions .btn { flex:1; }
+.funds-model-auto {
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  margin-top:10px; padding-top:10px; border-top:1px solid var(--border); cursor:pointer;
+}
+.funds-model-auto input {
+  appearance:none; flex:none; width:32px; height:18px; padding:2px; margin:0; box-sizing:border-box;
+  border:1px solid var(--border-strong); border-radius:10px; background:var(--surface-control); cursor:pointer;
+}
+.funds-model-auto input::before {
+  content:""; display:block; width:12px; height:12px; border-radius:50%; background:var(--muted);
+  transition:translate var(--motion-fast,120ms) var(--interaction-ease,ease);
+}
+.funds-model-auto input:checked { background:var(--action-fill); border-color:var(--action-fill); }
+.funds-model-auto input:checked::before { background:var(--action-on); translate:14px 0; }
+.funds-model-auto input:focus-visible { outline:var(--focus-width,2px) solid var(--focus-ring,currentColor); outline-offset:var(--focus-offset,2px); }
+@media (prefers-reduced-motion:reduce) { .funds-model-auto input::before { transition:none; } }

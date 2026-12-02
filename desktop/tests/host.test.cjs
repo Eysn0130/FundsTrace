@@ -254,7 +254,7 @@ test('health checks status, protocol and exact service using main-only authoriza
 test('distribution manifest prevents cross-platform packaging and includes host source and licenses', async t => {
   const builder = require('../electron-builder.cjs');
   assert.equal(builder.appId, 'com.eysn.fundstrace');
-  assert.deepEqual(builder.files, ['package.json', 'main.cjs', 'backend.cjs', 'host-policy.cjs', 'preferences.cjs', 'preload.cjs', 'updates.cjs', 'startup.cjs', 'window-shell.cjs', 'appearance.cjs', 'source-copies.cjs',
+  assert.deepEqual(builder.files, ['package.json', 'main.cjs', 'backend.cjs', 'host-policy.cjs', 'preferences.cjs', 'preload.cjs', 'updates.cjs', 'startup.cjs', 'window-shell.cjs', 'appearance.cjs', 'source-copies.cjs', 'models.cjs', 'model-manifest.json',
     'titlebar/index.html', 'titlebar/style.css', 'titlebar/renderer.js', 'titlebar/preload.cjs',
     'startup/index.html', 'startup/style.css', 'startup/renderer.js', 'startup/preload.cjs', 'assets/icon.png', 'assets/icon.ico',
     { from: path.resolve(__dirname, '../..'), to: '.', filter: ['LICENSE'] }]);
@@ -456,6 +456,14 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopB
     if (name === './host-policy.cjs') return policy;
     if (name === './appearance.cjs') return require('../appearance.cjs');
     if (name === './source-copies.cjs') return require('../source-copies.cjs');
+    if (name === './models.cjs') return { ...require('../models.cjs'), modelService: options => {
+      // Never touch the network or a real models directory from the Main harness.
+      state.modelOptions = options;
+      const snapshot = { phase: options.enabled ? 'idle' : 'unavailable', percent: 0, auto: true, lowMemory: false, errorCode: '', importCode: '', ready: 0, total: 3 };
+      return state.models = { inits: 0, disposes: 0, actions: [], snapshot: () => ({ ...snapshot }),
+        init() { this.inits++; return Promise.resolve(); }, async dispose() { this.disposes++; },
+        async action(action, owner) { this.actions.push({ action, owner }); return { ...snapshot }; } };
+    } };
     if (name === './updates.cjs') return { ...require('../updates.cjs'), createUpdater: () => ({ updater, cancelCheck() {} }) };
     if (name === './window-shell.cjs') {
       const shell = require('../window-shell.cjs');
@@ -1182,4 +1190,41 @@ test('source-copy IPC accepts only the owned business main frame at the exact ba
   await request({sender:business,senderFrame:frame},'release',{ticket:'none'});
   assert.throws(()=>request({sender:business,senderFrame:frame},'execute',{path:'/untrusted'}),/不支持/);
   h.app.quit(); await h.flush(); assert.throws(()=>request({sender:business,senderFrame:frame},'release',{ticket:'none'}),/不可用/);
+});
+
+test('model IPC is Main-owned: fixed actions from the business page only, installed builds only, started after the workbench', async () => {
+  for (const packaged of [false, true]) {
+    let updater;
+    if (packaged) {
+      updater = new EventEmitter();
+      updater.checkForUpdates = async () => ({ updateInfo: { product: 'com.eysn.fundstrace', version: '0.1.7', files: [{
+        url: 'https://download.analytix.top/releases/fundstrace/windows/0.1.7/FundsTrace-0.1.7-windows-x64-unsigned.exe',
+        sha512: Buffer.alloc(64, 1).toString('base64'), size: 160000000 }] } });
+    }
+    const h = mainHarness({ updater }); await h.flush();
+    assert.equal(h.state.modelOptions, undefined, 'the model service waits for the owned backend');
+    h.ready.resolve({ origin, token: 'SYNTHETIC-MAIN-ONLY' }); await h.flush();
+    const options = h.state.modelOptions, models = h.state.models;
+    assert.equal(options.enabled, packaged, 'source runs never download models');
+    assert.equal(options.directory, path.join(os.tmpdir(), 'FundsTrace synthetic user', 'models'));
+    assert.equal(typeof options.totalMemory, 'number');
+    assert.equal(models.inits, 1, 'background download is considered only after the workbench is ready');
+    const win = h.state.windows[0], business = win.businessView.webContents, frame = business.mainFrame;
+    const request = h.state.ipcHandlers.get('funds-trace:models');
+    for (const event of [{ sender: win.webContents, senderFrame: win.webContents.mainFrame }, { sender: business, senderFrame: { url: frame.url } },
+      { sender: { id: 999, isDestroyed: () => false }, senderFrame: frame }]) assert.equal(await request(event, 'start'), null);
+    const event = { sender: business, senderFrame: frame };
+    for (const action of ['download', 'import-path', '/tmp/model.gguf', 'auto', undefined]) assert.equal(await request(event, action), null);
+    assert.deepEqual(models.actions, []);
+    assert.equal((await request(event, 'state')).total, 3);
+    for (const action of ['start', 'pause', 'import', 'auto-on', 'auto-off']) await request(event, action);
+    assert.deepEqual(models.actions.map(item => item.action), ['start', 'pause', 'import', 'auto-on', 'auto-off']);
+    assert.equal(models.actions[2].owner, win, 'the native file chooser is parented to the requesting window');
+    options.notify({ phase: 'downloading', percent: 1 });
+    assert.deepEqual(win.businessView.messages.filter(item => item.channel === 'funds-trace:models').map(item => item.value), [{ phase: 'downloading', percent: 1 }]);
+    h.app.quit(); await h.flush();
+    assert.equal(models.disposes, 1, 'quitting aborts transfers and records resumable progress');
+    assert.equal(await request(event, 'start'), null);
+    assert.equal(models.actions.length, 5);
+  }
 });

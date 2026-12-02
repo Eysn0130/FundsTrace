@@ -26,7 +26,7 @@ The import file menu and resizable grids also bundle the unmodified outline `inf
 
 The additional compact ribbon icons in `static/ui-icons/` (`network`, `selection`, `selection-clear`, `swap`, `list`, `group`, `link`, `layers`, `chart`, `route`, `play`, `star`, `shape`, `photo`, `align-left`, `align-top`, `distribute-vertical`, `lock`, `focus`, `zoom-out`, `zoom-in`, `zoom-reset`, `eye`, `eye-off`, `eye-restore`, `legend`, `map`, `calendar`, `target`, and `font-text`) were drawn for FundsTrace on 2026-10-16. Their recorded MIT license is retained in `LICENSES/MIT.txt`; they use the same 24px outline grammar as the retained Tabler controls. No external icon service or runtime dependency is used.
 
-The paired rail symbols in `static/ui-icons/rail-navigation.svg` and the update action in `static/ui-icons/rail-update.svg` were drawn for FundsTrace. The desktop backend bundles both SVG assets locally.
+The paired rail symbols in `static/ui-icons/rail-navigation.svg`, the update action in `static/ui-icons/rail-update.svg` and the local-model download entry in `static/ui-icons/rail-model.svg` were drawn for FundsTrace. The desktop backend bundles these SVG assets locally.
 
 ## Windows updater and release publisher
 
