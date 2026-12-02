@@ -149,12 +149,15 @@ class CellScope:
 
 
 class PixelExchange(_ReviewExchange):
+    # The image reply is delivered by the plugin tool only.
+    tool_names = (wire.TOOL,)
+
     def allowed_request(self,payload,protocol,prompt,pages,call,witness):
         if protocol!=wire.CHAT or tuple(pages)!=(LABEL,):return False
-        expected_tool=wire._tool(protocol,pages)
+        expected_tool=wire._tool(protocol,pages,name=self.tool)
         expected_tool['function']['description']=DESCRIPTION
         if payload.get('tools')!=([] if call is not None else [expected_tool]):return False
-        plain={**payload,'tools':[wire._tool(protocol,pages)]}
+        plain={**payload,'tools':[wire._tool(protocol,pages,name=self.tool)]}
         if call is not None:
             turns=payload.get('messages')
             if not isinstance(turns,list) or len(turns)!=4 or self.witness is None:return False
@@ -164,8 +167,8 @@ class PixelExchange(_ReviewExchange):
             image_turn={'role':'user','content':[{'type':'text','text':'Attached image(s) from tool result:'},
                 {'type':'image_url','image_url':{'url':'data:image/png;base64,'+encoded}}]}
             if turns[3]!=image_turn:return False
-            return wire.allowed_request({**plain,'messages':turns[:3]},protocol,prompt,pages,call,text)
-        return wire.allowed_request(plain,protocol,prompt,pages)
+            return wire.allowed_request({**plain,'messages':turns[:3]},protocol,prompt,pages,call,text,tool=self.tool)
+        return wire.allowed_request(plain,protocol,prompt,pages,tool=self.tool)
 
     def _witness(self,payload):
         if self.call is None or self.read_attempted or len(self.requests)!=1 or payload!={

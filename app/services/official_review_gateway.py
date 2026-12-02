@@ -11,6 +11,13 @@ from .cases import ServiceError
 
 
 _WITNESS_PATH = "/read_source_witness"
+_MCP_PATH = "/mcp"
+# One plain JSON reply per POST reads the same under each of these revisions.
+# A client asking for any other is offered the second. The list and that
+# fallback come from reading the pinned client's source; a run with the pinned
+# host has yet to confirm them.
+_MCP_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+_JSON = "application/json"
 
 
 def _digest(value):
@@ -18,40 +25,71 @@ def _digest(value):
 
 
 class _ReviewExchange:
-    def __init__(self, provider, prompt, offers, read, before_request, binding):
+    # The host's profile decides which registered name it offers the model.
+    tool_names = wire.TOOL_NAMES
+
+    def __init__(self, provider, prompt, offers, read, before_request, binding, tool_budget=1):
+        if type(tool_budget) is not int or tool_budget < 1:
+            raise ValueError("Invalid review tool budget")
         self.provider = provider
         self.prompt = prompt
         self.pages = tuple(offers)
         self.read = read
         self.before_request = before_request
         self.binding = binding
+        self.tool_budget = tool_budget
         self.path = wire.PATHS[provider.protocol]
         self.requests = []
+        self.tool = None
+        # The open tool call with its result and receipt. A round the model has
+        # already been answered moves to `rounds` as (call, result, receipt).
         self.call = None
         self.witness = None
         self.read_attempted = False
         self.tool_receipt = None
+        self.rounds = []
+        self.mcp_methods = {}
         self.answer = None
         self.failed = False
         self.terminal_failure = None
 
-    allowed_request = staticmethod(wire.allowed_request)
+    def allowed_request(self, payload, protocol, prompt, pages, call, witness):
+        return wire.allowed_request(payload, protocol, prompt, pages, call, witness, tool=self.tool,
+                                    earlier=[done[:2] for done in self.rounds])
+
+    def _refuse(self, stage, message):
+        # The first failure of a review keeps its stage.
+        if self.terminal_failure is None:
+            self.terminal_failure = stage
+        raise ValueError(message)
 
     def accept(self, path, raw):
         if self.failed or self.answer is not None:
             raise ValueError("Review is closed")
         data = wire.decode(raw)
+        if path == _MCP_PATH:
+            return self._mcp(data)
         if path == _WITNESS_PATH:
-            return "application/json", self._witness(data)
+            return 200, _JSON, self._witness(data)
         if path != self.path:
             raise ValueError("Unexpected review endpoint")
-        return "text/event-stream", self._native(data, raw)
+        return 200, "text/event-stream", self._native(data, raw)
 
     def _native(self, data, raw):
-        # Calls after a direct answer, a failed turn, or the follow-up cannot
-        # open another native request. The tool result must already exist.
-        if (len(self.requests) > 1 or self.requests and self.witness is None
-                or not self.allowed_request(data, self.provider.protocol, self.prompt, self.pages, self.call, self.witness)):
+        # A follow-up must deliver the result of the open tool call. Nothing
+        # follows a direct answer or a failed turn.
+        check = (data, self.provider.protocol, self.prompt, self.pages, self.call, self.witness)
+        if self.requests:
+            allowed = self.witness is not None and self.allowed_request(*check)
+        else:
+            # The first request fixes the one name this review uses throughout.
+            allowed = False
+            for name in self.tool_names:
+                self.tool = name
+                if self.allowed_request(*check):
+                    allowed = True
+                    break
+        if not allowed:
             raise ValueError("Unapproved native review body")
         self.before_request()
         self.requests.append({"request_sha256": _digest(raw)})
@@ -66,16 +104,76 @@ class _ReviewExchange:
             self.terminal_failure = "native_stream_rejected"
             raise
         if isinstance(result, wire.WitnessCall):
-            if self.call is not None or result.page not in self.pages or self.read is None:
-                raise ValueError("Review tool outside its budget or original scope")
-            self.call = result
+            if self.read is not None and result.name != self.tool:
+                self._refuse("native_stream_rejected", "Review tool under a name this review did not offer")
+            if len(self.rounds) + (self.call is not None) >= self.tool_budget:
+                self._refuse("tool_budget_exceeded", "Review tool outside its budget")
+            if result.page not in self.pages or self.read is None:
+                raise ValueError("Review tool outside its original scope")
+            if self.call is not None:
+                self.rounds.append((self.call, self.witness, self.tool_receipt))
+            self.call, self.witness, self.read_attempted, self.tool_receipt = result, None, False, None
         else:
             self.answer = result
         return body
 
+    def _mcp(self, message):
+        # One JSON-RPC message per POST, answered as plain JSON: no batch, no
+        # event stream and no server-issued session.
+        if (type(message) is not dict or message.get("jsonrpc") != "2.0"
+                or type(params := message.get("params", {})) is not dict
+                or "id" in message and type(message["id"]) not in (int, str)):
+            raise ValueError("Unapproved MCP message")
+        method, notice = message.get("method"), "id" not in message
+        if method == "notifications/initialized" and notice:
+            reply = None
+        elif method == "server/discover" and not notice and "initialize" not in self.mcp_methods:
+            # The pinned client is expected to probe for versions before the
+            # handshake and to fall back to initialize on this error.
+            reply = {"error": {"code": -32601, "message": "Method not found"}}
+        elif notice:
+            self._refuse("mcp_request_unregistered", "Unregistered MCP notification")
+        else:
+            reply = {"result": self._mcp_result(method, params)}
+        self.mcp_methods[method] = self.mcp_methods.get(method, 0) + 1
+        if reply is None:
+            return 202, _JSON, b""
+        return 200, _JSON, models._json({"jsonrpc": "2.0", "id": message["id"], **reply}).encode()
+
+    def _mcp_result(self, method, params):
+        offered = wire.MCP_TOOL in self.tool_names and bool(self.pages) and self.read is not None
+        if method == "initialize":
+            # Version choice pending a run with the pinned host, see _MCP_VERSIONS.
+            asked = params.get("protocolVersion")
+            return {"protocolVersion": asked if asked in _MCP_VERSIONS else _MCP_VERSIONS[1],
+                    "capabilities": {"tools": {"listChanged": False}},
+                    "serverInfo": {"name": wire.MCP_SERVER, "version": "1"}}
+        if method == "ping":
+            return {}
+        if method == "tools/list":
+            return {"tools": [wire.mcp_tool(self.pages)] if offered else []}
+        if (method != "tools/call" or not offered or params.keys() - {"name", "arguments", "_meta"}
+                or params.get("name") != wire.TOOL):
+            self._refuse("mcp_request_unregistered", "Unregistered MCP method or tool")
+        # A read answers the model's open call over the transport of its name.
+        # The budget was applied when that call was admitted, so a call beyond
+        # it never opens and finds no match here.
+        if (self.call is None or self.call.name != wire.MCP_TOOL
+                or params.get("arguments") != {"page": self.call.page}):
+            raise ValueError("No matching native witness call")
+        self._read()
+        self.tool_receipt["mcp_method"] = method
+        return {"content": [{"type": "text", "text": self.witness}], "isError": False}
+
     def _witness(self, payload):
-        if (self.call is None or self.read_attempted or len(self.requests) != 1
+        # The plugin tool posts the identifiers of the native call it answers.
+        if (self.call is None or self.call.name != wire.TOOL
                 or payload != {"page": self.call.page, "tool_call_id": self.call.tool_id}):
+            raise ValueError("No matching native witness call")
+        return self._read()
+
+    def _read(self):
+        if self.call is None or self.read_attempted or len(self.requests) != len(self.rounds) + 1:
             raise ValueError("No matching native witness call")
         self.read_attempted = True
         self.before_request()
@@ -92,7 +190,8 @@ class _ReviewExchange:
         data = self.witness.encode()
         if len(data) > 64 * 1024:
             raise ValueError("Witness page exceeds its output allowance")
-        self.tool_receipt = {"page": self.call.page, "call_id_sha256": _digest(self.call.call_id.encode()),
+        self.tool_receipt = {"tool": self.call.name, "page": self.call.page,
+                             "call_id_sha256": _digest(self.call.call_id.encode()),
                              "result_sha256": _digest(data), "headers": len(columns),
                              "data_cells": sum(cell is not None for row in rows.values() for cell in row.values()),
                              "source_sha256": scope["sha256"], "revision_sha256": evidence["revision_sha256"]}
@@ -110,14 +209,20 @@ class _ReviewExchange:
             raise wire.TerminalFailure("host_terminal_invalid") from None
         if self.answer != host_answer:
             raise wire.TerminalFailure("host_terminal_mismatch", "Incomplete or unmatched review terminal")
+        # An answer exists only after every opened tool call was read and sent back.
+        receipts = [done[2] for done in self.rounds] + ([] if self.call is None else [self.tool_receipt])
         proof = {"runtime_revision": self.provider.host.install.revision, "protocol": self.provider.protocol,
                  "source_prompt_sha256": _digest(self.prompt.encode()), "native_http": 200,
                  "native_wire_sha256": self.requests[0]["request_sha256"],
                  "native_response_sha256": self.requests[-1]["response_sha256"], "native_turns": self.requests,
-                 "native_and_host_proposal_identical": True, "tool_count": int(self.tool_receipt is not None),
-                 "firsts": self.provider.first_transport}
-        if self.tool_receipt is not None:
-            proof["witness"] = self.tool_receipt
+                 "native_and_host_proposal_identical": True, "tool_count": len(receipts),
+                 "tool_budget": self.tool_budget, "firsts": self.provider.first_transport}
+        if receipts:
+            proof["witness"] = receipts[0]
+        if len(receipts) > 1:
+            proof["witnesses"] = receipts
+        if self.mcp_methods:
+            proof["mcp_methods"] = self.mcp_methods
         return proof
 
 
@@ -148,15 +253,16 @@ class OfficialReviewProvider(models._LoopbackProvider):
     def _completion(self, material, schema, *, before_request):
         return self._review(material + "\n请按上面字段原样给一个JSON对象。", {}, None, before_request, None)
 
-    def review_counterparty(self, prompt, offers, read, fresh, binding):
-        return self._review(prompt, offers, read, fresh, binding)
+    def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=1):
+        """`tool_budget` is the calling domain's grant of source reads for this one review."""
+        return self._review(prompt, offers, read, fresh, binding, tool_budget=tool_budget)
 
     exchange_type = _ReviewExchange
 
-    def _review(self, prompt, offers, read, fresh, binding):
+    def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=1):
         self.official_review_receipt = None
         self.last_review_stage = "review_unavailable"
-        session = self.exchange_type(self, prompt, offers, read, fresh, binding)
+        session = self.exchange_type(self, prompt, offers, read, fresh, binding, tool_budget)
         secret = secrets.token_hex(24)
         guard = Lock()
 
@@ -164,8 +270,21 @@ class OfficialReviewProvider(models._LoopbackProvider):
             def log_message(self, *_args):
                 pass
 
+            def do_GET(self):
+                # Streamable HTTP clients may ask for an event stream or end a
+                # session. The gate has neither.
+                try:
+                    self.send_response(405)
+                    self.send_header("Allow", "POST")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                except OSError:
+                    pass
+
+            do_DELETE = do_GET
+
             def do_POST(self):
-                status, mime, data = 409, "application/json", b'{"error":"review_gateway_refused"}'
+                status, mime, data = 409, _JSON, b'{"error":"review_gateway_refused"}'
                 if self.client_address[0] == "127.0.0.1" and hmac.compare_digest(
                     self.headers.get("Authorization", ""), "Bearer " + secret
                 ):
@@ -174,8 +293,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
                             amount = int(self.headers.get("Content-Length", "0"))
                             if not 1 <= amount <= models._MAX_BYTES:
                                 raise ValueError("Review request outside size allowance")
-                            mime, data = session.accept(self.path, self.rfile.read(amount))
-                            status = 200
+                            status, mime, data = session.accept(self.path, self.rfile.read(amount))
                         except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OSError,
                                 HTTPException, ServiceError, models.ProviderError):
                             session.failed = True
