@@ -72,6 +72,7 @@ function startBackend(config, { spawnProcess = spawn, health = verifyHealth, rea
       if (announced) { if (buffer.trim()) fail('FundsTrace backend returned invalid readiness'); return; }
       let newline;
       while ((newline = buffer.indexOf('\n')) >= 0) {
+        if (newline > 4096) { fail('FundsTrace backend returned invalid readiness'); return; }
         const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
         let value;
         try { value = JSON.parse(line); } catch { fail('FundsTrace backend returned invalid readiness'); return; }
@@ -79,7 +80,7 @@ function startBackend(config, { spawnProcess = spawn, health = verifyHealth, rea
           clearTimeout(timer); timer = setTimeout(() => fail('FundsTrace backend startup timed out'), readyTimeout);
           continue;
         }
-        if (buffer.trim() || value.protocol !== 1 || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535 || Object.keys(value).some(key => !['protocol', 'port'].includes(key))) { fail('FundsTrace backend returned invalid readiness'); return; }
+        if (buffer.trim() || value === null || typeof value !== 'object' || Array.isArray(value) || value.protocol !== 1 || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535 || Object.keys(value).some(key => !['protocol', 'port'].includes(key))) { fail('FundsTrace backend returned invalid readiness'); return; }
         announced = true;
         // Only the child-held endpoint is checked; never discover or reuse a known port.
         health(value.port, token).then(() => {

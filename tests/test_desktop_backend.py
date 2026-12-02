@@ -292,3 +292,39 @@ def test_a_slow_start_reports_progress_before_the_single_readiness_line(tmp_path
         child.stdin.close()
         child.wait(timeout=20)
     assert lines.empty()
+
+
+def test_a_closed_bootstrap_channel_stops_a_starting_backend(tmp_path):
+    # If the host dies during a slow start, the backend must not serve on as
+    # an orphan that keeps the case database locked.
+    root = Path(__file__).resolve().parents[1]
+    script = textwrap.dedent("""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import desktop_backend
+        from app import main
+        from app.services import imports
+        desktop_backend.STARTING_REPORT_SECONDS = 0.2
+        recover = imports.recover_interrupted
+        def slow():
+            time.sleep(1.5)
+            return recover()
+        main.import_service.recover_interrupted = slow
+        desktop_backend.main()
+    """)
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+    env.pop("FUNDS_TRACE_LICENSE_SECRET", None)
+    env["FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE"] = str(tmp_path / "absent-public-key.pem")
+    child = subprocess.Popen([sys.executable, "-c", script, str(root)], cwd=tmp_path, env=env, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8")
+    try:
+        child.stdin.write(json.dumps({"protocol": 1, "token": TOKEN, "dataDir": str(tmp_path / "data"),
+                                      "synthetic": False}) + "\n")
+        child.stdin.flush()
+        assert json.loads(child.stdout.readline()) == {"protocol": 1, "starting": True}
+        child.stdout.close()
+        assert child.wait(timeout=30) is not None
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.stdin.close()

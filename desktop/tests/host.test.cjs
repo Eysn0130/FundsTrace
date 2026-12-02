@@ -218,6 +218,9 @@ test('silence, the total limit and malformed reports still fail startup', async 
     [{ readyTimeout: 1000 }, ['{"protocol":2,"starting":true}\n'], /readiness/],
     [{ readyTimeout: 1000 }, ['{"protocol":1,"port":54321}\n{"protocol":1,"starting":true}\n'], /readiness/],
     [{ readyTimeout: 1000 }, ['{"protocol":1,"starting":true}\n' + 'x'.repeat(5000)], /readiness/],
+    [{ readyTimeout: 1000 }, ['{"protocol":1,"starting":true' + ' '.repeat(5000) + '}\n'], /readiness/],
+    [{ readyTimeout: 1000 }, ['{"protocol":1,"port":54321' + ' '.repeat(5000) + '}\n'], /readiness/],
+    [{ readyTimeout: 1000 }, ['null\n'], /readiness/],
   ]) {
     const child = fakeChild(); child.stdin.on('finish', () => child.emit('exit', 0));
     const instance = startBackend(config, { spawnProcess: () => child, health: () => new Promise(() => {}), ...options });

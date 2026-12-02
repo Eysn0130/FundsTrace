@@ -253,6 +253,16 @@ def main():
         server = uvicorn.Server(uvicorn.Config(wrapped, log_level="error", access_log=False,
                                               ws="none", lifespan="on", timeout_graceful_shutdown=10))
 
+        def report(value):
+            # A closed channel means the host is gone: stop instead of
+            # serving on as an orphan that holds the database.
+            try:
+                print(json.dumps(value), file=protocol_output, flush=True)
+                return True
+            except (OSError, ValueError):
+                server.should_exit = True
+                return False
+
         def supervise():
             # Preparing an upgraded case library can outlast the host's stall
             # timer; report progress (no values) until the server is serving.
@@ -261,12 +271,14 @@ def main():
                 time.sleep(0.025)
                 if time.monotonic() - reported >= STARTING_REPORT_SECONDS:
                     reported = time.monotonic()
-                    print(json.dumps({"protocol": PROTOCOL, "starting": True}), file=protocol_output, flush=True)
+                    if not report({"protocol": PROTOCOL, "starting": True}):
+                        return
             if not server.started:
                 return
             # Application diagnostics belong to stderr; the bootstrap channel
             # never contains session tokens or business values.
-            print(json.dumps({"protocol": PROTOCOL, "port": port}), file=protocol_output, flush=True)
+            if not report({"protocol": PROTOCOL, "port": port}):
+                return
             try:
                 for _ in sys.stdin:
                     break

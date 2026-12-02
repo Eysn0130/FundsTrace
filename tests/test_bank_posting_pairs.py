@@ -638,3 +638,36 @@ def test_member_primary_reuse_is_not_split_by_counterparty_bank_and_old_confirma
     assert reopened["case_event_summary"]["policy"] == event_resolution.BANK_SUMMARY_POLICY
     assert database.q_raw("select * from import_records where case_id=? order by record_no", [cid]) == records
     assert client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}").json() == receipt
+
+
+def test_bank_projection_startup_commits_case_by_case(client, database, make_case, monkeypatch):
+    # A start stopped at the second stale case keeps the first one upgraded;
+    # the next start only does the rest.
+    from app import event_resolution
+    cases = []
+    for n in range(3):
+        cid = make_case(f"SYN bank startup case {n}")
+        add_source(client, cid, encoded(entries()))
+        cases.append(cid)
+    for cid in cases:
+        summary = event_resolution.summary(cid)
+        summary["policy"] = "scoped-source-postings-v2"
+        database.x("update event_state set summary_json=? where case_id=?", [json.dumps(summary), cid])
+    real, seen = event_resolution.rebuild, []
+
+    def stop_at_second(case_id, *args, **kwargs):
+        seen.append(case_id)
+        if len(seen) == 2:
+            raise RuntimeError("Synthetic startup interruption")
+        return real(case_id, *args, **kwargs)
+
+    monkeypatch.setattr(event_resolution, "rebuild", stop_at_second)
+    with pytest.raises(RuntimeError):
+        event_resolution.ensure_bank_projection()
+    policies = {cid: event_resolution.summary(cid)["policy"] for cid in cases}
+    assert policies[seen[0]] == event_resolution.BANK_SUMMARY_POLICY
+    assert policies[seen[1]] == "scoped-source-postings-v2"
+    monkeypatch.setattr(event_resolution, "rebuild", lambda case_id, *a, **k: seen.append(case_id) or real(case_id, *a, **k))
+    event_resolution.ensure_bank_projection()
+    assert set(seen[2:]) == set(cases) - {seen[0]}
+    assert {event_resolution.summary(cid)["policy"] for cid in cases} == {event_resolution.BANK_SUMMARY_POLICY}
