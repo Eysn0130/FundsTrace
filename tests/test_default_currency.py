@@ -836,7 +836,7 @@ def test_a_preview_saved_under_interpretation_4_asks_for_a_new_preview(client, d
     with database.transaction():
         [saved] = database.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
         persisted = json.loads(saved["request_json"])
-        assert persisted[imports.SOURCE_CURRENCY_INTERPRETATION_KEY] == imports.SOURCE_CURRENCY_INTERPRETATION_VERSION == 5
+        assert persisted[imports.SOURCE_CURRENCY_INTERPRETATION_KEY] == imports.SOURCE_CURRENCY_INTERPRETATION_VERSION == 6
         persisted[imports.SOURCE_CURRENCY_INTERPRETATION_KEY] = 4
         database.x("update import_sessions set request_json=? where import_id=?",
                    [json.dumps(persisted), view["import_id"]])

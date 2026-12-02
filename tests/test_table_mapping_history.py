@@ -99,6 +99,16 @@ def test_deleted_history_no_longer_blocks_a_current_interpretation(client, datab
     current = preview(client, cid, PAYLOAD)
     assert current["table_summary"]["unresolved"] == 1
     assert client.delete(f"/api/batches/{old_job['result']['batch_id']}", params={"case_id": cid}).status_code == 200
+    # The preview confirmed before the deletion showed nothing bookable; it is
+    # not written as something else. A preview made after the deletion is.
+    stale = complete(client, cid, current)
+    assert (stale["stage"], stale["error_code"], stale["result"]) == ("error", "preview_history_changed", None)
+    assert database.q_raw("select count(*) n from flows where case_id=?", [cid]) == [{"n": 0}]
+    refreshed = client.post(f"/api/v1/cases/{cid}/imports/{current['import_id']}/preview",
+                            json={"mode": current["mode"], "mapping": current["mapping"]})
+    assert refreshed.status_code == 200, refreshed.text
+    current = refreshed.json()
+    assert (current["table_summary"]["accepted"], current["table_summary"]["unresolved"]) == (1, 0)
     job = complete(client, cid, current)
     assert job["stage"] == "done" and job["result"]["ok"] == 1
     record = database.q_raw("select amount,payer_name from flows where case_id=?", [cid])[0]

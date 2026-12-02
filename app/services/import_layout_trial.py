@@ -162,18 +162,24 @@ def _region(rows, region, profile, reference_policy, sign_contract, tiered_proof
                 source_row=number, combined_column=combined,
                 payer_role_conflict=payer_table_conflict or payer_row_conflicts.get(number),
             )
+            # So does an Excel amount format showing another currency, against
+            # the default or a blank or ¥ currency cell.
+            format_column = (table_import._foreign_money_format(row, candidates) if parsed is not None
+                             and details.get("currency_basis") in table_import.FORMAT_CHECKED_CNY_BASES else None)
             if parsed is not None and details.get("currency_basis") == table_import.DEFAULT_CNY_BASIS:
                 column, basis = table_import._unbound_currency_reading(row, headers, candidates, unbound_columns)
                 preamble = (preamble_withhold if basis == table_import.DEFAULT_CNY_BASIS
                             else preamble_blank if basis in blank_like else preamble_foreign)
-                if column or preamble or basis == table_import.SIGN_CURRENCY_CNY_BASIS and preamble_yen:
+                if (column or preamble or basis == table_import.SIGN_CURRENCY_CNY_BASIS and preamble_yen
+                        or format_column and basis in table_import.FORMAT_CHECKED_CNY_BASES):
                     parsed, disposition, reason = None, "unresolved", "invalid_currency"
             elif parsed is not None and (
                     parsed.get("currency") == "CNY"
                     and (preamble_blank if details.get("currency_basis") in blank_like else preamble_foreign)
                     or details.get("currency_basis") in blank_like
                     and table_import._blank_currency_withheld_by(row, headers, candidates, unbound_columns)
-                    or details.get("currency_basis") == table_import.SIGN_CURRENCY_CNY_BASIS and preamble_yen):
+                    or details.get("currency_basis") == table_import.SIGN_CURRENCY_CNY_BASIS and preamble_yen
+                    or format_column):
                 parsed, disposition, reason = None, "unresolved", "invalid_currency"
             if parsed is not None:
                 preview = preview_flow(parsed)
