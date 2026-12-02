@@ -38,6 +38,8 @@ if os.environ['CRASH_PHASE']=='after_data_commit':
     # show a large commit to other connections before it is durable. Exit as
     # soon as that commit returns, before completion is reported.
     from contextlib import contextmanager
+    # Make even this small import take DuckDB's commit-time checkpoint path.
+    db.con().execute("set checkpoint_threshold='1KB'")
     real_transaction=db.import_transaction
     @contextmanager
     def exit_after_commit():

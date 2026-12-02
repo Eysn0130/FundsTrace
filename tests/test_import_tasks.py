@@ -209,6 +209,42 @@ def test_restart_completes_a_committed_receipt_and_progress_hides_it_until_done(
     assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == flows
 
 
+def test_a_failed_completion_report_keeps_the_committed_receipt_until_restart(database, make_case, monkeypatch):
+    cid = make_case()
+    preview = upload(cid)
+    iid = preview["import_id"]
+    real_x = database.x
+
+    def refuse_completion(sql, params=None):
+        if "set stage='done',updated_at=? where import_id=?" in sql:
+            raise RuntimeError("Synthetic completion failure")
+        return real_x(sql, params)
+
+    monkeypatch.setattr(database, "x", refuse_completion)
+    assert imports.commit(str(cid), iid, body(preview))["started"]
+    deadline = time.monotonic() + 10
+    while any(thread.name == f"import-{iid[:8]}" for thread in threading.enumerate()):
+        assert time.monotonic() < deadline, "Synthetic import did not finish"
+        time.sleep(.01)
+    monkeypatch.setattr(database, "x", real_x)
+    session = database.q_raw("select stage,error_code,result_json from import_sessions where import_id=?", [iid])[0]
+    assert (session["stage"], session["error_code"]) == ("importing", None) and session["result_json"]
+    assert imports.progress(str(cid), iid)["result"] is None
+    assert [item["result"] for item in imports.list_sessions(str(cid))["items"] if item["import_id"] == iid] == [None]
+    flows = database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"]
+    assert flows == 2
+    assert imports.commit(str(cid), iid, body(preview))["started"] is False
+    # Not yet reported complete: the source cannot be withdrawn before restart.
+    with pytest.raises(ServiceError) as error:
+        imports.withdraw_source(str(cid), iid, json.loads(session["result_json"])["batch_id"])
+    assert (error.value.status, error.value.code) == (409, "source_operation_changed")
+    database.x("update import_sessions set owner_token='previous-process' where import_id=?", [iid])
+    assert imports.recover_interrupted() == {"recovered": 0}
+    job = imports.progress(str(cid), iid)
+    assert job["stage"] == "done" and job["result"]["ok"] == flows
+    assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == flows
+
+
 def expire(database, iid):
     database.x("update import_sessions set expires_at=? where import_id=?", [imports._now()-dt.timedelta(seconds=1), iid])
 

@@ -7,7 +7,7 @@ import asyncio
 from bisect import bisect_right
 import datetime as dt
 import csv
-from contextlib import closing, nullcontext
+from contextlib import ExitStack, closing, nullcontext
 from copy import deepcopy
 from decimal import Decimal, localcontext
 import hashlib
@@ -2096,6 +2096,8 @@ def _receipt(raw):
 def _run(import_id):
     journal_records = None
     parsed = None
+    # Holds the write lock from the data commit through the completion report.
+    completing = ExitStack()
     try:
         with db._lock:
             found = db.q_raw("select * from import_sessions where import_id=? and owner_token=? and stage='parsing'",
@@ -2177,6 +2179,10 @@ def _run(import_id):
                  [processed_total, _now(), import_id])
         # One shared transaction includes the receipt, provenance and account
         # changes. Restart can never observe durable rows without their receipt.
+        # No other write may run between the data commit and the completion
+        # report: another import reading this session as still active would
+        # persist a schedule-dependent review decision.
+        completing.enter_context(db._lock)
         with db.import_transaction() as con:
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
@@ -2333,6 +2339,7 @@ def _run(import_id):
         with db.transaction():
             db.x("""update import_sessions set stage='done',updated_at=? where import_id=? and owner_token=?
                       and stage='importing' and result_json is not null""", [_now(), import_id, OWNER_TOKEN])
+        completing.close()
     except Exception as error:
         code = ("import_integrity_failed" if isinstance(error, import_validation.IntegrityError) else
                 error.code if isinstance(error, ServiceError) and error.code in _errors else "import_failed")
@@ -2343,6 +2350,7 @@ def _run(import_id):
                       where import_id=? and owner_token=? and stage in ('parsing','importing') and result_json is null""",
                  [code, now, now + dt.timedelta(days=30), import_id, OWNER_TOKEN])
     finally:
+        completing.close()
         import_preview_cache.discard(import_id)
         _close_staging(parsed)
         if journal_records is not None:
