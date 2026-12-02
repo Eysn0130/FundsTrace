@@ -1178,16 +1178,17 @@ def reattribute_withdrawn_ledgers(case, batch, snapshot):
     the retained original. A record that maps no own account, or whose own
     cell is blank, states none.
 
-    - ``kept``: the same member bytes and physical row remain, every record
-      that states an own account states the flow's, or nothing can be read.
-      An original that is not retained, a record without evidence, or a read
+    - ``kept``: the same member bytes and physical row remain, any remaining
+      record states the flow's own account, or nothing can be read. An
+      original that is not retained, a record without evidence, or a read
       error never clears an own account; a read error is recorded as a
       value-free diagnostic.
     - ``reattributed``: every remaining record is known and those that state
       an own account all state the flow's other endpoint.
-    - ``pending``: the records state different own accounts, or one that is
-      not an endpoint of the flow. The own account and name are cleared; the
-      amount, endpoints and remaining sources stay.
+    - ``pending``: no remaining record states the flow's own account, and the
+      records state different own accounts or one that is not an endpoint of
+      the flow. The own account and name are cleared; the amount, endpoints
+      and remaining sources stay.
 
     ``flows.self_account`` and ``self_name`` are overwritten and the former
     values are not kept; the withdrawal cannot be undone, and importing the
@@ -1273,10 +1274,14 @@ def reattribute_withdrawn_ledgers(case, batch, snapshot):
     for fid, entry in sorted(checked.items()):
         known = [stated.get((src, member, number)) for src, member, number, _ in entry["remaining"]]
         owners = {owner[0] for owner in known if owner}
-        if len(owners) > 1 or owners and next(iter(owners)) not in entry["sides"]:
+        if entry["own"] in owners:
+            # One remaining record states the flow's own account: clearing it
+            # cannot be undone, so the flow keeps it.
+            decisions[fid] = "kept"
+        elif len(owners) > 1 or owners and next(iter(owners)) not in entry["sides"]:
             db.x("update flows set self_account='',self_name='' where case_id=? and id=?", [case, fid])
             decisions[fid] = "pending"
-        elif owners and entry["own"] not in owners and None not in known:
+        elif owners and None not in known:
             account = next(iter(owners))
             names = {owner[1] for owner in known if owner and owner[1]}
             name = names.pop() if len(names) == 1 else entry["sides"][account]

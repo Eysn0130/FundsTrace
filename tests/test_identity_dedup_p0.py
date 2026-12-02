@@ -571,13 +571,32 @@ def test_a_formerly_shared_flow_follows_the_ledger_its_remaining_record_keeps(cl
     assert (item["self_account"], item["self_name"], item["amount"], item["balance"]) == ("SYN-L-B", "SYN payee", "100.00", "500.00")
 
 
-def test_two_remaining_ledgers_that_each_claim_the_flow_leave_it_pending(client, make_case, monkeypatch):
-    """The payer's other export and the payee's book both remain: no single own account can be named."""
-    case_id = make_case()
+def _shared_flow_with_copy(client, case_id, monkeypatch):
+    """The shared flow, plus the payer's book exported again as xlsx (linked as a duplicate)."""
     payer, first, payee = _shared_flow(client, case_id, monkeypatch)
     copy = _import(client, case_id, "payer.xlsx", _table([BOOK_HEAD, ["SYN-L-A", "SYN payer", "SYN-L-B", "SYN payee", "借", "100.00",
                    "500.00", "2026-02-03 11:12:13", "SYN-SHARED-0001", "CNY", "synthetic transfer"]], "xlsx"))
     assert (copy["ok"], copy["rows_dup"]) == (0, 1)
+    return payer, first, payee
+
+
+def test_a_remaining_record_that_states_the_own_account_keeps_it(client, make_case, monkeypatch):
+    """The payer's xlsx and the payee's book both remain: one of them states SYN-L-A, so it stays."""
+    case_id = make_case()
+    payer, first, payee = _shared_flow_with_copy(client, case_id, monkeypatch)
+    assert _withdraw(client, case_id, payer, first, monkeypatch) == ["kept"]
+    [item] = _flows(client, case_id)
+    assert (item["self_account"], item["self_name"]) == ("SYN-L-A", "SYN payer")
+    assert (item["payer_account"], item["payee_account"], item["amount"], item["balance"]) == ("SYN-L-A", "SYN-L-B", "100.00", "500.00")
+    assert len(_sources(client, case_id, item["id"])) == 2
+
+
+def test_remaining_ledgers_that_name_both_ends_but_not_the_own_account_leave_it_pending(client, make_case, database, monkeypatch):
+    """No remaining record states the flow's own account and they name different ends: no owner can be chosen."""
+    case_id = make_case()
+    payer, first, payee = _shared_flow_with_copy(client, case_id, monkeypatch)
+    # An own account no remaining record states, as a flow stored by an older reading may carry.
+    database.x("update flows set self_account='SYN-L-OLD' where case_id=?", [case_id])
     assert _withdraw(client, case_id, payer, first, monkeypatch) == ["pending"]
     [item] = _flows(client, case_id)
     assert (item["self_account"], item["self_name"]) == ("", "")
