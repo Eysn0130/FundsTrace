@@ -1,12 +1,15 @@
-"""A table without any currency column keeps the released CNY default.
+"""Default currency: a currency stated in the table is followed; a blank one is CNY.
 
-Only the absence of a currency column nominates CNY, and the record says so.
-A currency column that is blank or carries an unknown value never does: a
-blank cell may belong to a foreign-currency account, so the movement stays
-pending rather than being written as CNY. The same holds for a column that
-reads as a currency column but is not bound by this reader (货币名称 USD would
-otherwise be entered as 12.34 CNY), and for a preamble that names any
-foreign currency or whose currency label cannot be read as CNY.
+A table without any currency column keeps the released CNY default, and the
+record says so. Under a currency column, a blank cell of a movement row is
+CNY too (maintainer rule, 2026-12-02), with its own recorded basis; it reads
+as if the column said CNY, so a preamble naming one foreign currency, or
+another currency-like column of the same row stating something else, still
+withholds it. An unknown value never becomes CNY. Without a currency column,
+a column that reads as a currency column but is not bound by this reader
+(货币名称 USD would otherwise be entered as 12.34 CNY), and a preamble that
+names any foreign currency or whose currency label cannot be read as CNY,
+withhold the default.
 """
 import time
 
@@ -27,13 +30,87 @@ def test_table_without_currency_column_imports_as_cny_with_its_basis(client, mak
     assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
 
 
-@pytest.mark.parametrize("value", ["", "XYZ"])
-def test_a_currency_column_never_defaults_to_cny(client, make_case, value):
-    cid = make_case(f"Synthetic currency column {value or 'blank'}")
-    source = register(client, cid, ("plain.csv", f"{HEAD},币种\n{ROW},{value}\n".encode()))
+BLANK_BASIS = "原表币种栏本行为空，按人民币计"
+
+
+def test_an_unknown_currency_value_never_becomes_cny(client, make_case):
+    cid = make_case("Synthetic currency column XYZ")
+    source = register(client, cid, ("plain.csv", f"{HEAD},币种\n{ROW},XYZ\n".encode()))
     [row] = source["rows"].values()
     assert row["disposition"] != "imported" and row["reason_code"] == "invalid_currency"
     assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("heading", ["币种", "交易币种", "币种代码"])
+def test_a_blank_currency_cell_is_cny_with_its_own_basis(client, make_case, heading):
+    cid = make_case(f"Synthetic blank {heading}")
+    source = register(client, cid, ("plain.csv", f"{HEAD},{heading}\n{ROW},\n".encode()))
+    [row] = source["rows"].values()
+    assert (row["disposition"], row["reason_code"]) == ("imported", "transaction_valid")
+    assert row["details"]["currency_basis"] == BLANK_BASIS
+    assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
+
+
+def test_blank_and_stated_currencies_of_one_table_stay_apart(client, make_case):
+    cid = make_case("Synthetic blank beside USD")
+    other = "2026-01-02 11:00:00,SYN-PAYER-0003,SYN-PAYEE-0004,5.00"
+    source = register(client, cid, ("plain.csv", f"{HEAD},币种\n{ROW},\n{other},USD\n".encode()))
+    assert [(row["reason_code"], row["details"].get("currency_basis")) for row in source["rows"].values()] == [
+        ("transaction_valid", BLANK_BASIS), ("transaction_valid", None)]
+    assert funds(client, cid) == (2, [{"currency": "CNY", "amount": "12.34"}, {"currency": "USD", "amount": "5.00"}])
+
+
+@pytest.mark.parametrize("cover", ["币种:美元", "币种：USD", "Currency: GBP"])
+def test_a_preamble_naming_a_foreign_currency_withholds_a_blank_cell(client, make_case, cover):
+    # The blank cell reads as a CNY column, which such a preamble contradicts.
+    cid = make_case("Synthetic foreign preamble over blank cell")
+    source = register(client, cid, ("plain.csv", f"{cover}\n{HEAD},币种\n{ROW},\n".encode()))
+    rows = [row for row in source["rows"].values() if row["disposition"] != "auxiliary"]
+    assert [(row["disposition"], row["reason_code"]) for row in rows] == [("unresolved", "invalid_currency")]
+    assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("value,booked", [("USD", None), ("美元", None), ("XYZ", None), ("", "12.34"),
+                                          ("人民币", "12.34"), ("CNY", "12.34")])
+def test_another_currency_like_column_of_the_row_decides_a_blank_cell(client, make_case, value, booked):
+    cid = make_case("Synthetic blank cell beside an account currency")
+    source = register(client, cid, ("plain.csv", f"{HEAD},币种,账户币种\n{ROW},,{value}\n".encode()))
+    [row] = source["rows"].values()
+    if booked:
+        assert (row["reason_code"], row["details"]["currency_basis"]) == ("transaction_valid", BLANK_BASIS)
+        assert funds(client, cid) == (1, [{"currency": "CNY", "amount": booked}])
+    else:
+        assert (row["disposition"], row["reason_code"]) == ("unresolved", "invalid_currency")
+        assert row["details"]["reason"] == "原表第 6 列像币种栏，现有依据无法核实，金额待核。"
+        assert funds(client, cid)[0] == 0
+
+
+def test_a_zero_row_keeps_its_blank_currency(client, make_case):
+    cid = make_case("Synthetic zero row blank currency")
+    zero = "2026-01-02 10:00:00,SYN-PAYER-0001,SYN-PAYEE-0002,0.00"
+    source = register(client, cid, ("plain.csv", f"{HEAD},币种\n{zero},\n".encode()))
+    [row] = source["rows"].values()
+    assert row["disposition"] != "imported" and row["details"].get("currency_basis") != BLANK_BASIS
+    assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("heading,expected", [("交易金额(人民币元)", ("imported", "transaction_valid")),
+                                              ("金额(美元)", ("unresolved", "unknown_unit"))])
+def test_a_blank_cell_follows_the_amount_heading_unit(client, make_case, heading, expected):
+    cid = make_case("Synthetic unit heading over blank cell")
+    head = HEAD.replace("交易金额", heading)
+    source = register(client, cid, ("plain.csv", f"{head},币种\n{ROW},\n".encode()))
+    [row] = source["rows"].values()
+    assert (row["disposition"], row["reason_code"]) == expected
+
+
+def test_a_blank_cell_counts_as_a_currency_gap_for_the_principal_ledger(client, make_case):
+    from app import principal_ledger
+    cid = make_case("Synthetic blank currency ledger gap")
+    source = register(client, cid, ("plain.csv", f"{HEAD},币种\n{ROW},\n".encode()))
+    [row] = source["rows"].values()
+    gaps = principal_ledger.source_currency_gaps(cid, "SYN-UNRELATED", [int(row["flow_id"])])
+    assert [str(item["id"]) for item in gaps] == [str(row["flow_id"])]
 
 
 @pytest.mark.parametrize("heading,value", [("货币名称", "USD"), ("账户币种", "美元"), ("记账币种", "USD"),
@@ -148,13 +225,13 @@ def test_preamble_mentions_do_not_withhold_a_cny_currency_column(client, make_ca
     assert [(row["disposition"], row["reason_code"]) for row in rows] == [("imported", "transaction_valid")]
 
 
-def test_frozen_v17_keeps_a_blank_currency_cell_pending():
-    """Ruling carried into frozen v17: a blank cell in a currency column is not CNY."""
+def test_frozen_v17_reads_a_blank_currency_cell_as_cny():
+    """The blank-cell rule (maintainer, 2026-12-02) applies to every table version alike."""
     from app import table_import
     blob = f"{HEAD},币种\n{ROW},\n".encode()
     plan = table_import.parse(blob, suffix=".csv", profile="funds-trace-table-v17")
-    assert not plan["rows"]
-    assert [item["reason_code"] for item in plan["records"]] == ["invalid_currency"]
+    assert [(row["amount"], row["currency"]) for row in plan["rows"]] == [(plan["rows"][0]["amount"], "CNY")]
+    assert [item["reason_code"] for item in plan["records"]] == ["transaction_valid"]
 
 
 def _upload(client, cid, blob):

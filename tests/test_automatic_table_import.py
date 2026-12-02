@@ -1389,6 +1389,26 @@ def test_trial_coded_bank_csv_keeps_signs_exact_and_leaves_reversal_unpaired(cli
     assert client.get(f"/api/v1/cases/{case}/sources/{view['import_id']}/file").content == payload
 
 
+def test_trial_coded_bank_csv_reads_two_blank_currency_cells_as_cny(client, make_case, monkeypatch):
+    # Both coded currency cells blank: CNY (maintainer rule 2026-12-02). One
+    # stated cell still has to read as the CNY pair 10／人民币.
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    case = make_case("Synthetic coded bank CSV blank currency")
+    payload = coded_bank_csv([
+        ("C:贷", "25.13", "100.13", "", "", "", "SYN-PEER"),
+        ("C:贷", "1.00", "101.13", "", "10", "", "SYN-PEER"),
+    ])
+    view = preview(client, case, payload)
+    assert view["table_summary"]["profile"] == "funds-trace-table-v98"
+    receipt = complete(client, case, view)
+    assert receipt["stage"] == "done" and receipt["result"]["ok"] == 1, receipt
+    records = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()["items"]
+    assert [(row["source_row"], row["reason_code"]) for row in records] == [(2, "transaction_valid"), (3, "invalid_currency")]
+    assert records[0]["details"]["currency_basis"] == "原表币种栏本行为空，按人民币计"
+    flows = client.get(f"/api/v1/cases/{case}/flows").json()["items"]
+    assert [(row["trade_no"], row["amount"], row["currency"]) for row in flows] == [("SYN-ROW-0", "25.13", "CNY")]
+
+
 def test_trial_coded_bank_csv_does_not_grant_roles_to_a_similar_header(client, make_case, monkeypatch):
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     case = make_case("Synthetic near bank CSV")
@@ -1499,7 +1519,9 @@ def test_trial_corroborates_minute_time_and_retains_explicit_seconds_through_col
     assert changed.status_code == 400 and "来源细时钟与保留时间依据" in changed.json()["detail"]
 
 
-def test_trial_corroborated_clock_does_not_fill_currency_or_upgrade_archive(client, make_case, monkeypatch):
+def test_trial_corroborated_clock_reads_no_currency_column_as_cny_and_does_not_upgrade_archive(client, make_case, monkeypatch):
+    # A table without any currency column is CNY here too, with the ordinary
+    # default's basis (maintainer rule 2026-12-02: no currency means CNY).
     from test_folder_evidence import preview as folder_preview
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
@@ -1507,19 +1529,20 @@ def test_trial_corroborated_clock_does_not_fill_currency_or_upgrade_archive(clie
     absent = _precision_clock_source(currency=False)
     view = preview(client, cid, absent)
     assert view["table_summary"]["profile"] == "funds-trace-table-v102"
-    assert view["table_summary"]["reason_counts"] == {"invalid_currency": 1}
+    assert view["table_summary"]["reason_counts"] == {"transaction_valid": 1}
     saved = complete(client, cid, view)
-    assert saved["stage"] == "done" and saved["result"]["ok"] == 0
+    assert saved["stage"] == "done" and saved["result"]["ok"] == 1
     source = view["import_id"]
     base = f"/api/v1/cases/{cid}"
     [retained] = client.get(base + f"/imports/{source}/records", params={"member_path": "table.csv"}).raise_for_status().json()["items"]
-    assert retained["flow_id"] is None and retained["reason_code"] == "invalid_currency"
-    assert "source_ledger_evidence" not in retained["details"]
+    assert retained["flow_id"] is not None and retained["reason_code"] == "transaction_valid"
+    assert retained["details"]["currency_basis"] == "沿用普通表格历史默认币种CNY；来源未提供币种"
     assert retained["details"]["source_trade_time_corroborated"] == "2044-05-01 08:12:34"
     proof = json.loads(retained["details"]["source_time_evidence"])
     assert [(item["column_index"], item["raw"]) for item in proof["values"]] == [
         (1, "2044-05-01"), (2, "08:12:34"), (3, "2044/5/1 8:12")]
-    assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
+    [flow] = client.get(base + "/flows").raise_for_status().json()["items"]
+    assert (flow["trade_time"], flow["amount"], flow["currency"]) == ("2044-05-01 08:12:34", "5.36", "CNY")
 
     archive_cid = make_case("Synthetic archive with same input")
     capable = _precision_clock_source()

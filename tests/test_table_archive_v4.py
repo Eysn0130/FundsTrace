@@ -138,8 +138,8 @@ def test_archive_member_rule_requires_csv_and_existing_reference_policy(suffix, 
     ("美元", "USD", "USD", "transaction_valid"),
     ("", "USD", "USD", "transaction_valid"),
     ("USD", "", "USD", "transaction_valid"),
-    # Currency columns present but blank stay pending (see test_default_currency).
-    ("", "", None, "invalid_currency"),
+    # Currency columns present but both blank are CNY (see test_default_currency).
+    ("", "", "CNY", "transaction_valid"),
     ("USD", "CNY", None, "invalid_currency"),
     ("UNKNOWN", "USD", None, "invalid_currency"),
     ("02", "", None, "invalid_currency"),
