@@ -296,6 +296,22 @@ def _alternate(left, right):
 # The duplicate rule that reads cells outside the mapped fields. It is named
 # in every note it writes, so a journal shows which rule separated or held a row.
 SOURCE_REFERENCE_POLICY = "unmapped-source-reference-v1"
+# The version of the duplicate reading a table preview was made under, kept on
+# its ready session like the currency interpretation. Version 1: own ledgers,
+# equivalent date/clock separators and unmapped source cells.
+POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
+POSTING_IDENTITY_VERSION = 1
+_REFERENCE_HOLDS = "_source_reference_holds"
+
+
+def needs_new_preview(request, plan):
+    """Whether a ready saved under an earlier duplicate reading must be previewed again.
+
+    Its preview accepted rows that this reading now keeps pending for their
+    unmapped cells. A preview never showed which rows would be duplicates, so
+    a changed duplicate count alone asks for nothing.
+    """
+    return bool(plan and plan.get(_REFERENCE_HOLDS)) and request.get(POSTING_IDENTITY_KEY) != POSTING_IDENTITY_VERSION
 DISTINCT_REFERENCE = importer.DISTINCT_REFERENCE
 # A closed list of headings whose values an issuer assigns once per posting.
 _ISSUED_NUMBER = re.compile(r"(?:流水号|流水编号|凭证号|凭证编号|订单号|订单编号|交易单号|交易号|交易编号|指令号|指令编号"
@@ -697,6 +713,7 @@ def held_rows(case, plan, rows, session, snapshot):
     plan.pop("_card_review_notes",None)
     plan.pop("_card_conflict_notes",None)
     plan.pop("_source_reference_notes",None)
+    plan.pop(_REFERENCE_HOLDS,None)
     if not rows or not session or session["surface"] != "v1" or session["suffix"] not in SUFFIXES:
         return set()
     archived = session["suffix"] == _ZIP
@@ -955,6 +972,8 @@ def held_rows(case, plan, rows, session, snapshot):
                     plan.setdefault("_card_conflict_notes", {})[pos] = (
                         f"同表另有规范字段相同的原行，未映射的原格{cells}原值不同，"
                         f"其区分作用未明，本行待核（{SOURCE_REFERENCE_POLICY}）。")
+                if relation is not None:
+                    plan.setdefault(_REFERENCE_HOLDS, {})[pos] = True
                 held.add(item["_source_row"])
                 separate.pop(pos, None)
                 break
@@ -989,6 +1008,7 @@ def held_rows(case, plan, rows, session, snapshot):
                         plan.setdefault("_card_conflict_notes", {})[pos] = (
                             "本案已有多条规范字段相同、按各自编号或序号分别登记的原行，本行未载明可核对的编号，"
                             f"无法核对属于哪一条，本行待核（{SOURCE_REFERENCE_POLICY}）。")
+                        plan.setdefault(_REFERENCE_HOLDS, {})[pos] = True
                         held.add(pos)
                         continue
             for fid, prior, src, old_member, sha, old_number, alternate in history.get(key, ()):
@@ -1023,6 +1043,7 @@ def held_rows(case, plan, rows, session, snapshot):
                         continue
                     plan.setdefault("_card_conflict_notes", {})[pos] = (
                         f"本案已登记的可比原行未载明同一编号，无法核对是否同一笔，本行待核（{SOURCE_REFERENCE_POLICY}）。")
+                    plan.setdefault(_REFERENCE_HOLDS, {})[pos] = True
                     held.add(pos)
                     break
                 unavailable = (archived and original is None) or (other is None and original and original[4])

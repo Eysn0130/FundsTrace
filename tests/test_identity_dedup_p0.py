@@ -741,3 +741,45 @@ def test_a_mark_follows_the_bare_number_that_keeps_rows_stating_no_institution(c
     graph = _graph(client, case_id, [item["id"] for item in items])
     assert {node["account"]: node["is_main"] for node in graph["nodes"]}["008844"] == 1
     assert "fte_" not in client.get("/api/main-accounts", params={"case_id": case_id}).text
+
+
+def _former_ready(client, case_id, monkeypatch, blob, versioned=False):
+    """A ready saved before the unmapped-cell reading, as the upgrade finds it."""
+    import json
+    from app import db
+    from app.services import import_posting_overlap
+    with monkeypatch.context() as former:
+        former.setattr(import_posting_overlap, "_unmapped_relation", lambda *args, **kwargs: None)
+        view = _send(client, case_id, "former.csv", blob)
+    [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
+    request = json.loads(stored["request_json"])
+    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 1
+    if not versioned:
+        del request[import_posting_overlap.POSTING_IDENTITY_KEY]
+        db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
+    return view
+
+
+def test_a_ready_saved_under_the_former_duplicate_reading_asks_for_a_new_preview(client, make_case, monkeypatch):
+    """Its preview accepted two rows that the unmapped teller code now keeps pending."""
+    case_id = make_case()
+    blob = _table([[*PAYMENT_HEAD, "柜员代码"], [*PAYMENT_ROW, "T01"], [*PAYMENT_ROW, "T02"]], "csv")
+    view = _former_ready(client, case_id, monkeypatch, blob)
+    assert view["stats"]["accepted"] == 2
+    base = f"/api/v1/cases/{case_id}/imports/{view['import_id']}"
+    assert client.post(f"{base}/commit", json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}).status_code == 200
+    deadline = time.monotonic() + 30
+    while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", "posting_identity_repreview", True), job
+    assert _flows(client, case_id) == []
+    again = _send(client, case_id, "former.csv", blob)
+    assert again["stats"]["accepted"] == 0 and _commit(client, case_id, again)["ok"] == 0
+
+
+def test_a_former_ready_whose_rows_are_all_still_accepted_commits_as_previewed(client, make_case, monkeypatch):
+    case_id = make_case()
+    blob = _table([[*PAYMENT_HEAD, "本笔支付唯一编号"], [*PAYMENT_ROW, "PAY0001"], [*PAYMENT_ROW, "PAY0002"]], "csv")
+    view = _former_ready(client, case_id, monkeypatch, blob)
+    result = _commit(client, case_id, view)
+    assert (result["ok"], result["rows_dup"]) == (2, 0)
