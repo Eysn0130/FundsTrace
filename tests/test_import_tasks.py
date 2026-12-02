@@ -209,7 +209,7 @@ def test_restart_completes_a_committed_receipt_and_progress_hides_it_until_done(
     assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == flows
 
 
-def test_a_failed_completion_report_keeps_the_committed_receipt_until_restart(database, make_case, monkeypatch):
+def test_a_completion_report_that_keeps_failing_stays_hidden_until_restart(database, make_case, monkeypatch):
     cid = make_case()
     preview = upload(cid)
     iid = preview["import_id"]
@@ -226,18 +226,22 @@ def test_a_failed_completion_report_keeps_the_committed_receipt_until_restart(da
     while any(thread.name == f"import-{iid[:8]}" for thread in threading.enumerate()):
         assert time.monotonic() < deadline, "Synthetic import did not finish"
         time.sleep(.01)
-    monkeypatch.setattr(database, "x", real_x)
     session = database.q_raw("select stage,error_code,result_json from import_sessions where import_id=?", [iid])[0]
     assert (session["stage"], session["error_code"]) == ("importing", None) and session["result_json"]
+    # Each request retries the report only; while it cannot be written the
+    # receipt stays hidden and no request fails or replays the import.
     assert imports.progress(str(cid), iid)["result"] is None
     assert [item["result"] for item in imports.list_sessions(str(cid))["items"] if item["import_id"] == iid] == [None]
     flows = database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"]
     assert flows == 2
     assert imports.commit(str(cid), iid, body(preview))["started"] is False
-    # Not yet reported complete: the source cannot be withdrawn before restart.
     with pytest.raises(ServiceError) as error:
         imports.withdraw_source(str(cid), iid, json.loads(session["result_json"])["batch_id"])
     assert (error.value.status, error.value.code) == (409, "source_operation_changed")
+    # A new process has no memory of the returned commit; startup recovery
+    # completes the durable receipt as before.
+    monkeypatch.setattr(database, "x", real_x)
+    monkeypatch.setattr(imports, "_unreported", {})
     database.x("update import_sessions set owner_token='previous-process' where import_id=?", [iid])
     assert imports.recover_interrupted() == {"recovered": 0}
     job = imports.progress(str(cid), iid)
