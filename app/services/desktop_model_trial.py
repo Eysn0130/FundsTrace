@@ -446,8 +446,10 @@ class _LoopbackProvider:
         schema = {"type": "object", "additionalProperties": False, "required": list(questions),
                   "properties": {key: {"enum": list(question["criteria"])}
                                  for key, question in questions.items()}}
-        return self._completion(material + _json({"原表": view, "首判": prior or [], "问题": questions}), schema,
-                                before_request=before_request)
+        review = {"原表": view, "首判": prior or [], "问题": questions}
+        if prior and "primary" in questions:
+            review["待复核字段"] = ["primary"]
+        return self._completion(material + _json(review), schema, before_request=before_request)
 
     def _remaining(self):
         remaining = self.deadline - monotonic()
@@ -682,6 +684,24 @@ def _checked(reply, view):
     return reply
 
 
+def counterparty_source_role(packet):
+    """Return a bounded rule-only source answer without granting a layout or a flow."""
+    declared = import_ready_evidence.declared_counter_header(packet["facts"])
+    if declared is None:
+        return None
+    label, presence = declared
+    state = "pending"
+    if presence is not None:
+        complete = not presence["unverified_rows"] and not packet["facts"].get("prepare_layout")
+        if complete:
+            state = "rule"
+        facts = {**packet["facts"], "counterparty_source_value_presence": presence, "financial_admission": False}
+        gaps = () if complete else [gap["id"] for gap in packet["gaps"]]
+        packet = assistance._packet(packet["domain"], packet["question"], facts, packet["candidates"], packet["records"], gaps)
+    return {"state": state, "reason": "source_header_role", "packet": packet, "header_role": label,
+            "first_calls": 0, "recheck_calls": 0, "column_checks": []}
+
+
 def _run_column_trial(initial, current, endpoints, provider, *, experimental_review_read=False):
     early, prepared, proofs = import_column_trial.prepare(initial, _safe_excerpt)
     first_calls = recheck_calls = 0
@@ -710,9 +730,8 @@ def _run_column_trial(initial, current, endpoints, provider, *, experimental_rev
         return result("pending", early, selection=(prepared, next(iter(proofs[prepared]))))
     if early:
         if early == "insufficient_evidence" and not any(row["id"].startswith("N") for row in initial["records"]):
-            label = import_ready_evidence.declared_counter_header(initial["facts"])
-            if label:
-                return {**result("pending", "source_header_role"), "header_role": label}
+            if outcome := counterparty_source_role(initial):
+                return outcome
         return result("rule" if early == "rule_confirmed" else "pending", early)
     if provider is None and endpoints is None:
         return result("unavailable", "not_configured")
@@ -827,7 +846,7 @@ def _current(prepare, digest, reply=None):
 
 def explain_trace(prepare, endpoints, result):
     """Generate optional prose after product acceptance, then check the live scope."""
-    if endpoints is None:
+    if endpoints is None or result["packet"]["facts"].get("selected_target_amount_bound"):
         return
     digest = result["packet"]["packet_sha256"]
     packet = _current(prepare, digest)
@@ -979,6 +998,10 @@ def run(prepare: Callable[[SimpleNamespace | None], dict], endpoints: ModelEndpo
 
     positions = None
     if domain == "trace":
+        if target_bound := initial["facts"].get("selected_target_amount_bound"):
+            if target_bound["joint_upper"] is None:
+                return result("pending", "selected_target_source_conflict", current())
+            return result("rule", "reported_target_upper_bound", current())
         exclusion_refs = _trace_time_exclusion_refs(initial)
         if (initial["facts"].get("trace_balance_context")
                 and (decision := _trace_business(initial, current, endpoints, range_tickets, ledger_scope)) is not None):

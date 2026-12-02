@@ -19,13 +19,20 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "frame-src 'self'; frame-ancestors 'self'; form-action 'self'")
 
 
+_OFFICIAL_REVIEW_FIELDS = {
+    "officialBalanceReviewFile", "officialCounterpartyReviewFile", "officialTraceReviewFile",
+    "officialPairReviewFile", "officialPdfCellReviewFile", "officialDirectionReviewFile", "officialSubaccountReviewFile", "officialResidenceReviewFile", "officialOpeningReplyReviewFile",
+}
+
+
 def read_bootstrap(stream):
     line = stream.readline(4097)
     if len(line) > 4096 or not line.endswith("\n"):
         raise ValueError("Invalid desktop bootstrap")
     value = json.loads(line)
     required = {"protocol", "token", "dataDir", "synthetic"}
-    if (not isinstance(value, dict) or not required <= set(value) <= required | {"modelTrial", "referenceReviewScopeFile"}
+    optional = {"modelTrial", "referenceReviewScopeFile", "bookScopeFile", *_OFFICIAL_REVIEW_FIELDS}
+    if (not isinstance(value, dict) or not required <= set(value) <= required | optional
             or type(value["protocol"]) is not int or value["protocol"] != PROTOCOL
             or not isinstance(value["token"], str) or not re.fullmatch(r"[0-9a-f]{64}", value["token"])
             or not isinstance(value["dataDir"], str) or not Path(value["dataDir"]).is_absolute()
@@ -40,15 +47,25 @@ def read_bootstrap(stream):
                 or not directory.parent.name.startswith("funds-trace-model-trial-")
                 or trial is not None and (type(trial) is not str or len(trial.encode("utf-8")) > 2048)):
             raise ValueError("Model trial requires an isolated source profile")
+    if "bookScopeFile" in value and (sys.platform != "darwin" or value["synthetic"]
+            or "modelTrial" not in value or value["modelTrial"] is not None
+            or value.keys() & _OFFICIAL_REVIEW_FIELDS or "referenceReviewScopeFile" in value
+            or type(value["bookScopeFile"]) is not str or not Path(value["bookScopeFile"]).is_absolute()):
+        raise ValueError("Book scope requires an isolated owner session")
     if "referenceReviewScopeFile" in value:
         scope = value["referenceReviewScopeFile"]
         if (sys.platform != "darwin" or not value.get("modelTrial") or type(scope) is not str
                 or not Path(scope).is_absolute() or len(scope.encode("utf-8")) > 1024):
             raise ValueError("Reference review requires a private Mac model trial scope")
+    for field in value.keys() & _OFFICIAL_REVIEW_FIELDS:
+        scope = value[field]
+        if (sys.platform != "darwin" or value["synthetic"] or not value.get("modelTrial") or type(scope) is not str
+                or not Path(scope).is_absolute() or len(scope.encode("utf-8")) > 1024):
+            raise ValueError("Official review requires a private Mac model trial scope")
     return value
 
 
-def read_reference_review_scope(path):
+def _read_private_review_file(path, limit):
     """Read only the owner-controlled startup approval, never a renderer path."""
     from ctypes import CDLL, c_int, c_void_p, get_errno
     from errno import ENOENT
@@ -56,7 +73,7 @@ def read_reference_review_scope(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as source:
         entry = os.fstat(source.fileno())
         if not stat.S_ISREG(entry.st_mode) or entry.st_uid != os.geteuid() or entry.st_mode & 0o077:
-            raise ValueError("Reference review scope must be a private regular file")
+            raise ValueError("Review scope must be a private regular file")
         # Darwin's permission bits do not include extended access grants.
         system = CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
         read_acl = system.acl_get_fd_np
@@ -66,13 +83,17 @@ def read_reference_review_scope(path):
             release_acl = system.acl_free
             release_acl.argtypes, release_acl.restype = (c_void_p,), c_int
             release_acl(acl)
-            raise ValueError("Reference review scope must not have an extended ACL")
+            raise ValueError("Review scope must not have an extended ACL")
         if get_errno() != ENOENT:
-            raise ValueError("Reference review scope ACL could not be verified")
-        raw = source.read(2049)
-    if len(raw) > 2048:
-        raise ValueError("Reference review scope is too large")
+            raise ValueError("Review scope ACL could not be verified")
+        raw = source.read(limit + 1)
+    if len(raw) > limit:
+        raise ValueError("Review scope is too large")
     return json.loads(raw)
+
+
+def read_reference_review_scope(path):
+    return _read_private_review_file(path, 2048)
 
 
 class DesktopBoundary:
@@ -125,6 +146,10 @@ class DesktopBoundary:
             return await reply(403, {"error": "desktop_session_required"})
         if scope["path"] == "/__desktop/health" and scope["method"] == "GET":
             return await reply(200, {"protocol": PROTOCOL, "service": "FundsTrace", "ready": True})
+        from app.services import book_scope
+        books = book_scope.active
+        if books and not books.permits_http(scope):
+            return await reply(403, {"error":"book_scope_required"})
         return await self.application(scope, receive, secured_send)
 
 
@@ -146,6 +171,11 @@ def main():
 
     from app.main import app
     from app import db
+    if sys.platform == "darwin" and not bootstrap["synthetic"] and "modelTrial" not in bootstrap:
+        from app.services import ordinary_book_review
+        ordinary_book_review.active = ordinary_book_review.BookReview(directory, _read_private_review_file)
+        from app.services import ordinary_posting_review
+        ordinary_posting_review.active = ordinary_posting_review.PostingReview(directory, _read_private_review_file)
     if "modelTrial" in bootstrap:
         from app.services.desktop_model_trial import parse_model_endpoints
 
@@ -157,8 +187,62 @@ def main():
 
             if not _host_allowed(endpoints):
                 raise ValueError("Reference review requires an approved local runtime")
-            app.state.desktop_reference_review_scope = DesktopReferenceScope(
-                read_reference_review_scope(bootstrap["referenceReviewScopeFile"]))
+            path = Path(bootstrap["referenceReviewScopeFile"])
+            approval = read_reference_review_scope(path)
+            if isinstance(approval, dict) and "install" in approval and bootstrap["synthetic"]:
+                raise ValueError("Official reference review requires an owned source trial")
+            app.state.desktop_reference_review_scope = DesktopReferenceScope(approval, path.parent, endpoints)
+        official = bootstrap.keys() & _OFFICIAL_REVIEW_FIELDS
+        if official:
+            from app.services.desktop_official_balance import DesktopOfficialBalanceScope, DesktopOfficialCounterpartyScope
+            from app.services.desktop_official_trace import DesktopOfficialTraceScope
+            from app.services.desktop_official_pair import DesktopOfficialPairScope
+            from app.services.import_source_direction_review import DesktopOfficialDirectionScope
+            from app.services.subaccount_choice import DesktopSubaccountScope
+            from app.services.reported_residence import DesktopResidenceScope
+            from app.services.opening_name_response import DesktopOpeningReplyScope
+            from app.services.import_verbatim_balance import _host_allowed
+
+            if not _host_allowed(endpoints):
+                raise ValueError("Official review requires an approved local runtime")
+            scopes = {
+                "officialBalanceReviewFile": ("desktop_official_balance_scope", DesktopOfficialBalanceScope),
+                "officialCounterpartyReviewFile": ("desktop_official_counterparty_scope", DesktopOfficialCounterpartyScope),
+                "officialTraceReviewFile": ("desktop_official_trace_scope", DesktopOfficialTraceScope),
+                "officialPairReviewFile": ("desktop_official_pair_scope", DesktopOfficialPairScope),
+                "officialOpeningReplyReviewFile": ("desktop_opening_reply_scope", DesktopOpeningReplyScope),
+                "officialResidenceReviewFile": ("desktop_residence_scope", DesktopResidenceScope),
+                "officialSubaccountReviewFile": ("desktop_subaccount_scope", DesktopSubaccountScope),
+                "officialDirectionReviewFile": ("desktop_official_direction_scope", DesktopOfficialDirectionScope),
+            }
+            if "officialPdfCellReviewFile" in official:
+                from app.services.pdf_cell_review import ApprovedCell
+                path = Path(bootstrap["officialPdfCellReviewFile"])
+                app.state.approved_pdf_cell = ApprovedCell.from_owner(
+                    path, _read_private_review_file, directory, endpoints)
+            for field in official - {"officialPdfCellReviewFile"}:
+                state, scope_type = scopes[field]
+                path = Path(bootstrap[field])
+                setattr(app.state, state, scope_type(_read_private_review_file(path, 16384), path.parent, endpoints))
+    from app.services import book_scope
+    marker = directory / "book-bound"
+    if marker.exists() or "bookScopeFile" in bootstrap:
+        owner = _read_private_review_file(bootstrap["bookScopeFile"],8192)
+        grant_path = Path(owner["binding"])
+        grant = _read_private_review_file(grant_path,8192)
+        commitment = grant["account_set_commitment_sha256"]
+        if (directory != Path(owner["data_dir"]).resolve() or grant["student_scope_sha256"] != owner["student_scope_sha256"]
+                or marker.read_text() != commitment or owner["source_sha256"] != grant["archive_sha256"]):
+            raise ValueError("Book scope does not bind this owner profile")
+        bound = book_scope.BookScope(grant,directory,owner["case_id"],owner["canvas_id"])
+        live = directory / "pair-live.json"
+        if live.exists():
+            from app.services import imports
+            original = imports._registered_original(bound.case_id, json.loads(live.read_bytes())["source_id"])
+            if original["active"] and original["active_batch_id"] is not None:
+                with imports._source(original, snapshot=True) as source:
+                    bound.bind(source)
+        book_scope.active = bound
     import uvicorn
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:

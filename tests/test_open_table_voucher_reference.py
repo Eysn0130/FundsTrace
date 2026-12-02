@@ -125,7 +125,7 @@ def test_opt_in_keeps_other_transaction_id_columns_as_validators():
 def test_explicit_policy_and_custom_mapping_keep_reference_roles():
     values = source_row(**{"自定义金额": "100.00"})
     plan = parse([values], COLUMNS + ("自定义金额",), voucher_reference=True,
-                 mode="B", mapping={"amount": "自定义金额", "trade_no": "交易流水号"})
+                 mode="B", mapping={"amount": "自定义金额", "trade_no": "交易流水号", "currency": "交易币种"})
     assert plan["rows"][0]["trade_no"] == "SYN-TRANSACTION"
     evidence = {entry["column"]: entry for entry in plan["mapping_evidence"]}
     assert evidence["凭证号"]["field"] == "voucher_reference"

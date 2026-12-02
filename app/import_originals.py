@@ -18,7 +18,7 @@ import zipfile
 from contextlib import contextmanager
 from itertools import islice, pairwise
 
-from . import feedback_import, rar_archive, table_archive, table_import
+from . import feedback_import, rar_archive, source_column_use, table_archive, table_import
 
 
 MAX_PAGE_BYTES = 2 * 1024 * 1024
@@ -166,7 +166,9 @@ def _member(source, path, depth=0):
                 raise ValueError('无法定位已登记的原始成员')
 
 
-def _csv_rows(source, encoding, document, wanted, profile, *, for_layout=False):
+@contextmanager
+def csv_original_records(source, encoding, document, profile, *, for_layout=False):
+    """Reopen the frozen CSV layout and iterate its original logical rows."""
     if encoding not in {'utf-8-sig', 'utf-8', 'gb18030', 'gbk', 'utf-16'}:
         raise ValueError('来源编码未登记，无法读取原始单元格')
     csv.field_size_limit(max(csv.field_size_limit(), table_import.MAX_FIELD))
@@ -175,8 +177,17 @@ def _csv_rows(source, encoding, document, wanted, profile, *, for_layout=False):
         header_row = document.get('header_row')
         expected = document.get('columns', [])
         choices = []
-        if header_row and expected:
-            for delimiter in (',', '\t', ';', '|'):
+        delimiters = (',', '\t', ';', '|')
+        if profile in table_import.PHYSICAL_CSV_SOURCE_PROFILES and 'csv_delimiter' in document:
+            frozen = document['csv_delimiter']
+            if frozen not in delimiters:
+                raise ValueError('原件分隔符与登记不一致')
+            delimiters = (frozen,)
+        if (profile in (table_import.PREVIOUS_CSV_SOURCE_COLUMN_PROFILE, table_import.CSV_SOURCE_COLUMN_PROFILE)
+                and not header_row and 'csv_delimiter' in document):
+            choices = list(delimiters)
+        elif header_row and expected:
+            for delimiter in delimiters:
                 wrapper.seek(0)
                 try:
                     header = next(row for number, row in enumerate(_csv_records(wrapper, delimiter), 1) if number == header_row)
@@ -200,21 +211,29 @@ def _csv_rows(source, encoding, document, wanted, profile, *, for_layout=False):
         if len(choices) != 1:
             raise ValueError('原始列结构不能与冻结表头唯一对应')
         wrapper.seek(0)
-        result = {}
-        last_wanted = max(wanted)
-        for number, row in enumerate(_csv_records(wrapper, choices[0]), 1):
+        yield _csv_records(wrapper, choices[0])
+    finally:
+        wrapper.detach()
+
+
+def _csv_rows(source, encoding, document, wanted, profile, *, for_layout=False):
+    from .services import book_scope
+    if books := book_scope.active:
+        return books.read_positions(source, wanted)
+    result = {}
+    last_wanted = max(wanted)
+    with csv_original_records(source, encoding, document, profile, for_layout=for_layout) as rows:
+        for number, row in enumerate(rows, 1):
             if number in wanted:
                 if len(row) > table_import.MAX_COLUMNS or any(len(value) > table_import.MAX_FIELD for value in row):
                     raise ValueError('原始单元格超出来源阅览范围')
                 result[number] = row
             if number >= last_wanted:
                 break
-        return result
-    finally:
-        wrapper.detach()
+    return result
 
 
-def _xlsx_rows(source, sheet_index, sheet_name, wanted):
+def _xlsx_rows(source, sheet_index, sheet_name, wanted, *, source_columns=None, value_budget=MAX_PAGE_BYTES):
     """Stream original XML scalars; never round-trip floats or execute formulas."""
     def metadata(archive, name):
         if archive.getinfo(name).file_size > MAX_PAGE_BYTES:
@@ -240,7 +259,8 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted):
         if not path.startswith('xl/') or '\\' in path:
             raise ValueError('工作表来源位置无效')
         result, strings, kinds, size = {}, set(), {}, 0
-        number, previous_row, parent = None, 0, None
+        last_requested = max(wanted)
+        number, previous_row, previous_column, parent = None, 0, 0, None
         with archive.open(path) as stream:
             for event, node in ET.iterparse(stream, events=('start', 'end')):
                 tag = node.tag.rsplit('}', 1)[-1]
@@ -249,23 +269,35 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted):
                         parent = node
                     elif tag == 'row':
                         number = int(node.attrib.get('r', previous_row + 1))
+                        if source_columns is not None and number <= previous_row:
+                            raise ValueError('工作表物理行序不唯一')
+                        if source_columns is not None and number > last_requested:
+                            raise ValueError('物理行超出已登记的完整账段')
                         previous_row = number
+                        previous_column = 0
                         if number in wanted:
                             result[number] = []
                     continue
                 if tag == 'c':
                     if number in wanted:
                         cells = result[number]
-                        column = len(cells) + 1
+                        column = previous_column + 1 if source_columns is not None else len(cells) + 1
                         if 'r' in node.attrib:
-                            coordinate = re.fullmatch(r'([A-Z]+)[0-9]+', node.attrib['r'])
-                            if coordinate is None:
+                            coordinate = re.fullmatch(r'([A-Z]+)([0-9]+)', node.attrib['r'])
+                            if coordinate is None or (source_columns is not None and int(coordinate[2]) != number):
                                 raise ValueError('工作表单元格坐标无效')
                             column = 0
                             for char in coordinate[1]:
                                 column = column * 26 + ord(char) - 64
                         if not 1 <= column <= table_import.MAX_COLUMNS:
                             raise ValueError('原始列数超出来源阅览范围')
+                        if source_columns is not None:
+                            if column <= previous_column:
+                                raise ValueError('工作表物理列序不唯一')
+                            previous_column = column
+                            if number != 1 and column not in source_columns:
+                                node.clear()
+                                continue
                         cells.extend([''] * (column - len(cells)))
                         formula, value = node.find('{*}f'), node.find('{*}v')
                         kind = node.attrib.get('t')
@@ -283,7 +315,7 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted):
                             text = value.text or '' if value is not None else ''
                         if isinstance(text, str):
                             size += len(text.encode('utf-8'))
-                            if len(text) > 16384 or size > MAX_PAGE_BYTES:
+                            if len(text) > 16384 or size > value_budget:
                                 raise ValueError('原始页内容较大，请另存原件查看')
                         cells[column - 1] = text
                     node.clear()
@@ -291,10 +323,11 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted):
                     node.clear()
                     if parent is not None:
                         parent.clear()
-                    if number >= max(wanted):
+                    if source_columns is None and number >= last_requested:
                         break
         shared = {}
         if strings:
+            last_string = max(strings)
             with archive.open('xl/sharedStrings.xml') as stream:
                 index, root = 0, None
                 for event, node in ET.iterparse(stream, events=('start', 'end')):
@@ -307,13 +340,13 @@ def _xlsx_rows(source, sheet_index, sheet_name, wanted):
                     if index in strings:
                         text = ''.join(n.text or '' for n in [*node.findall('{*}t'), *node.findall('{*}r/{*}t')])
                         size += len(text.encode('utf-8'))
-                        if len(text) > 16384 or size > MAX_PAGE_BYTES:
+                        if len(text) > 16384 or size > value_budget:
                             raise ValueError('原始页内容较大，请另存原件查看')
                         shared[index] = text
                     node.clear()
                     if root is not None:
                         root.clear()
-                    if index >= max(strings):
+                    if index >= last_string:
                         break
                     index += 1
         return {number: [shared[value[1]] if isinstance(value, tuple) else value for value in result.get(number, [])] for number in wanted}, kinds
@@ -367,7 +400,14 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
                physical_presence=False):
     if not positions:
         return {}
-    by_position = profile in {table_import.table_tiered_headers.PROFILE, table_import.table_tiered_headers.GROUPED_PROFILE}
+    # A frozen v185 table may carry a physical scope from the old reference
+    # reader. Honor that geometry without running either old interpretation.
+    source_header = (profile in table_import.CSV_REPORTED_HEADER_PROFILES
+                     or profile == table_import.STANDALONE_ACCOUNT_FEEDBACK_PROFILE
+                     or profile in table_import.reported_account_material.LISTING_RECEIPT_PROFILES
+                     or profile == table_import.AMBIGUOUS_CSV_SOURCE_PROFILE
+                     and member["role"] == "table" and source_column_use.SCOPE in document)
+    by_position = source_header or profile in {table_import.table_tiered_headers.PROFILE, table_import.table_tiered_headers.GROUPED_PROFILE}
     parents = set(document.get('tier_parent_rows', ())) if by_position else set()
     headers = sorted({n for n in [document.get('header_row'), *document.get('header_rows', [])] if isinstance(n, int) and n > 0})
     selected_headers = {number: number if number in parents else
@@ -411,12 +451,38 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
         if number not in rows:
             raise ValueError('原始行与已登记位置不一致')
         header_number = selected_headers[number]
-        names = table_import._columns(rows.get(header_number, []), profile)
+        physical_bank_scope = profile in table_import.CSV_SHORT_HEADER_BANK_PROFILES
+        physical_only = profile in {table_import.CSV_PHYSICAL_SOURCE_PROFILE, table_import.PREVIOUS_CSV_SOURCE_COLUMN_PROFILE,
+                                    *table_import.CSV_COLUMN_USE_PROFILES}
+        raw_header = rows.get(header_number, [])
+        scope = document.get(source_column_use.SCOPE)
+        source_aligned = source_header and scope and scope[0] == header_number < number <= scope[1] and len(rows[number]) == len(raw_header)
+        raw_direction = (document.get(source_column_use.DIRECTION_COLUMN)
+                         if profile in table_import.CSV_PHYSICAL_DIRECTION_COLUMN_PROFILES and scope
+                         and scope[0] == header_number < number <= scope[1] and len(rows[number]) == len(raw_header)
+                         and any(value.strip() for value in rows[number]) else None)
+        incomplete_place = profile in {table_import.CSV_REPORTED_PLACE_TAIL_PROFILE,
+                                       *table_import.CSV_DIRECT_ORIGINAL_PROFILES} and len(rows[number]) != len(raw_header)
+        names = table_import._columns(raw_header, profile)
+        bank_roles = {}
+        if physical_bank_scope and number != header_number and len(rows[number]) == len(raw_header) + 1:
+            if bank_fields := table_import._short_header_bank_fields(raw_header):
+                _, proved = table_import._short_header_bank_cells(rows[number], bank_fields, profile)
+                bank_roles = {column: [role] for column, role in proved.values()}
         cells = []
         for index, value in enumerate(rows[number]):
-            header = names[index] if index < len(names) else f'原始第{index + 1}列'
+            raw_position = physical_bank_scope or physical_only or incomplete_place or source_header and not source_aligned
+            if source_aligned:
+                header = raw_header[index]
+            else:
+                header = names[index] if index < len(names) and not raw_position else f'原始第{index + 1}列'
             key = (str(header_number), str(index + 1)) if by_position else header
-            fields = bindings.get(key, [])
+            fields = bank_roles.get(index, []) if raw_position else bindings.get(key, [])
+            if profile in {table_import.PREVIOUS_CSV_REPORTED_MARKER_HEADER_PROFILE,
+                           table_import.CSV_REPORTED_MARKER_HEADER_PROFILE} and not value.strip():
+                fields = [field for field in fields if field != "direction"]
+            if index + 1 == raw_direction:
+                header, fields = raw_header[index], ['direction']
             size += len(value.encode('utf-8')) + len(header.encode('utf-8'))
             if len(value) > 16384 or size > MAX_PAGE_BYTES:
                 raise ValueError('原始页内容较大，请另存原件查看')
@@ -426,6 +492,10 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
             if physical_presence:
                 # XLSX has physical cell records even for explicitly empty cells.
                 cell['present'] = member['encoding'] != 'xlsx' or position in kinds
+                if header_number is not None and (source_aligned or not source_header and (
+                        profile not in table_import.CSV_COLUMN_USE_PROFILES
+                        or scope and scope[0] <= number <= scope[1])):
+                    cell['header_row'] = header_number
             cells.append(cell)
         result[number] = cells
     return result

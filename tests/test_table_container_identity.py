@@ -1,4 +1,13 @@
-"""Exact CSV bytes may change containers without changing their stored facts."""
+"""Exact CSV bytes may change containers without changing their stored facts.
+
+The same bytes arriving in another carrier replay the registered physical
+rows: the same member path, or the ordinary standalone CSV of those bytes,
+at the same physical row with unchanged stored facts. Each registered flow
+is replayed once. A further comparable row (a repeated physical row, a copy
+under another member path, another interpretation of the same row) is never
+promoted into new money: it supports the one observation when its own cells
+prove that, and otherwise stays pending with its original kept.
+"""
 import base64
 import csv
 from datetime import datetime
@@ -15,6 +24,7 @@ import zipfile
 import pytest
 
 from app import case_packages, feedback_import, importer, table_archive, table_import
+from app.services import import_posting_overlap
 from test_archive_profile_upgrade import COLUMNS, transaction
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
@@ -54,6 +64,21 @@ def ingest(client, cid, data, filename):
 
 def case_flows(database, cid):
     return database.q_raw("select * from flows where case_id=? order by id", [cid])
+
+
+def assert_pending(record):
+    """A comparable original row without proof: kept and reported, never money."""
+    assert (record["disposition"], record["reason_code"], record["flow_id"]) == (
+        "unresolved", "conflicting_field", None)
+    assert record["details"]["counterparty_basis"] == import_posting_overlap.BASIS
+    assert record["details"]["financial_effect"] == "undetermined"
+    assert "conflicting_field" in record["details"]["validation_issues"].split(",")
+
+
+def supporting_sources(client, cid, flow_id):
+    response = client.get(f"/api/v1/cases/{cid}/flows/{flow_id}/sources", params={"page_size": 100})
+    assert response.status_code == 200, response.text
+    return [item["source_id"] for item in response.json()["items"]]
 
 
 @pytest.mark.parametrize("nested", [False, True], ids=["flat", "nested"])
@@ -111,7 +136,7 @@ def test_exact_bytes_container_orders_and_replays_do_not_readd_money(
     assert int(source_records(client, cid, second["import_id"])[0]["flow_id"]) == before[0]["id"]
 
 
-def test_folded_csv_physical_rows_promote_to_two_archive_events_and_stay_replayable(
+def test_folded_csv_physical_rows_replay_once_in_an_archive_and_the_repetition_stays_pending(
         client, database, make_case):
     cid = make_case("Synthetic folded standalone physical rows")
     row = transaction("SYN-TWICE", "SYN-TWICE", "1.23")
@@ -121,25 +146,133 @@ def test_folded_csv_physical_rows_promote_to_two_archive_events_and_stay_replaya
     before = case_flows(database, cid)
     frozen = source_snapshot(database, cid, first["import_id"])
     content = archive_bytes([("bank/two-physical-rows.csv", payload)], nested=True)
-    second, promoted = ingest(client, cid, content, "synthetic.zip")
-    assert (promoted["result"]["ok"], promoted["result"]["rows_dup"]) == (1, 1)
-    rows = case_flows(database, cid)
-    assert len(rows) == 2 and rows[0] == before[0]
-    assert sum(row["amount"] for row in rows) == Decimal("2.46")
+    second, replayed = ingest(client, cid, content, "synthetic.zip")
+    # The same bytes in another carrier replay the registered flow once. The
+    # repeated row reports the same balance after the same debit: promoting it
+    # would add 1.23 the original itself does not show (see the balance test).
+    assert (replayed["result"]["ok"], replayed["result"]["rows_dup"]) == (0, 1)
+    assert case_flows(database, cid) == before
+    assert sum(row["amount"] for row in before) == Decimal("1.23")
     records = source_records(client, cid, second["import_id"])
     assert [record["source_row"] for record in records] == [2, 3]
-    assert [record["disposition"] for record in records] == ["duplicate", "imported"]
+    assert [record["disposition"] for record in records] == ["duplicate", "unresolved"]
     assert int(records[0]["flow_id"]) == before[0]["id"]
-    assert len({record["flow_id"] for record in records}) == 2
-    for data, filename in [(payload, "repeat.csv"), (content, "repeat.zip")]:
+    assert_pending(records[1])
+    for data, filename, expected in [(payload, "repeat.csv", (0, 2)), (content, "repeat.zip", (0, 1))]:
         _, repeated = ingest(client, cid, data, filename)
-        assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 2)
-    assert case_flows(database, cid) == rows
+        assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == expected
+    assert case_flows(database, cid) == before
     assert source_snapshot(database, cid, first["import_id"]) == frozen
     assert receipt(client, cid, first["import_id"]) == initial["result"]
 
 
-def test_two_archive_paths_with_identical_bytes_reuse_each_old_flow_at_most_once(
+def balance_chain():
+    """One 1.23 debit printed twice, then a 1.00 debit: 100.00 -> 98.77 -> 97.77."""
+    printed = transaction("SYN-CHAIN-A", "SYN-CHAIN-A", "1.23", **{"交易余额": "98.77"})
+    return [printed, dict(printed), transaction("SYN-CHAIN-B", "SYN-CHAIN-B", "1.00", **{
+        "交易余额": "97.77", "交易时间": "2026-01-01 10:05:00"})]
+
+
+@pytest.mark.parametrize("standalone_first", [True, False], ids=["csv-first", "archive-only"])
+def test_archive_never_adds_money_that_the_balance_column_of_the_same_rows_refutes(
+        client, database, make_case, standalone_first):
+    """Counterexample that keeps the repeated row out of the money.
+
+    The running balance leaves 2.23 between 100.00 and 97.77, and the second
+    identical row repeats 98.77, so it cannot be another 1.23 debit. Counting
+    each physical archive row separately recorded 3.46 for these bytes.
+    """
+    cid = make_case("Synthetic balance chain with a repeated row")
+    payload = csv_bytes(balance_chain())
+    proved = Decimal("100.00") - Decimal("97.77")
+    if standalone_first:
+        _, standalone = ingest(client, cid, payload, "standalone.csv")
+        assert (standalone["result"]["ok"], standalone["result"]["rows_dup"]) == (2, 1)
+        assert sum(row["amount"] for row in case_flows(database, cid)) == proved
+    before = case_flows(database, cid)
+    view, job = ingest(client, cid, archive_bytes([("bank/chain.csv", payload)]), "chain.zip")
+    records = source_records(client, cid, view["import_id"])
+    assert [record["source_row"] for record in records] == [2, 3, 4]
+    if standalone_first:
+        assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 2)
+        assert [record["disposition"] for record in records] == ["duplicate", "unresolved", "duplicate"]
+        assert [int(records[index]["flow_id"]) for index in (0, 2)] == [row["id"] for row in before]
+        assert case_flows(database, cid) == before
+    else:
+        # Without a registered row neither copy is proved: both stay pending.
+        assert (job["result"]["ok"], job["result"]["rows_dup"]) == (1, 0)
+        assert [record["disposition"] for record in records] == ["unresolved", "unresolved", "imported"]
+        assert_pending(records[0])
+        assert [row["amount"] for row in case_flows(database, cid)] == [Decimal("1.00")]
+    assert_pending(records[1])
+    assert sum(row["amount"] for row in case_flows(database, cid)) <= proved
+
+
+def test_rows_promoted_before_the_posting_guard_stay_replayable_in_both_carriers(
+        client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic promotion registered before the posting guard")
+    row = transaction("SYN-PROMOTED", "SYN-PROMOTED", "1.23")
+    payload = csv_bytes([row, dict(row)])
+    content = archive_bytes([("bank/two-physical-rows.csv", payload)], nested=True)
+    with monkeypatch.context() as earlier:
+        # Recreate a case in which an earlier release folded the standalone
+        # rows and then promoted the repeated archive row to its own flow.
+        earlier.setattr(import_posting_overlap, "held_rows", lambda *args, **options: set())
+        first, initial = ingest(client, cid, payload, "standalone.csv")
+        second, promoted = ingest(client, cid, content, "synthetic.zip")
+    assert (initial["result"]["ok"], initial["result"]["rows_dup"]) == (1, 1)
+    assert (promoted["result"]["ok"], promoted["result"]["rows_dup"]) == (1, 1)
+    rows = case_flows(database, cid)
+    assert len(rows) == 2 and sum(row["amount"] for row in rows) == Decimal("2.46")
+    frozen = [source_snapshot(database, cid, view["import_id"]) for view in (first, second)]
+    # Registered facts are history: the same bytes neither add to them nor
+    # are left pending, in either carrier.
+    for data, filename in [(payload, "repeat.csv"), (content, "repeat.zip")]:
+        view, repeated = ingest(client, cid, data, filename)
+        assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 2)
+        records = source_records(client, cid, view["import_id"])
+        assert [record["disposition"] for record in records] == ["duplicate", "duplicate"]
+        assert {int(record["flow_id"]) for record in records} <= {row["id"] for row in rows}
+    replayed = source_records(client, cid, view["import_id"])
+    assert [int(record["flow_id"]) for record in replayed] == [row["id"] for row in rows]
+    assert case_flows(database, cid) == rows
+    assert [source_snapshot(database, cid, view["import_id"]) for view in (first, second)] == frozen
+    assert receipt(client, cid, first["import_id"]) == initial["result"]
+    assert receipt(client, cid, second["import_id"]) == promoted["result"]
+
+
+def test_archive_rows_registered_before_the_posting_guard_replay_their_own_flows(
+        client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic archive registered before the posting guard")
+    row = transaction("SYN-EARLIER", "SYN-EARLIER", "1.23")
+    payload = csv_bytes([row, dict(row)])
+    content = archive_bytes([("bank/earlier.csv", payload)])
+    with monkeypatch.context() as earlier:
+        # Recreate a source registered when each physical archive row was its own flow.
+        earlier.setattr(import_posting_overlap, "held_rows", lambda *args, **options: set())
+        first, registered = ingest(client, cid, content, "earlier.zip")
+    assert (registered["result"]["ok"], registered["result"]["rows_dup"]) == (2, 0)
+    before = case_flows(database, cid)
+    frozen = source_snapshot(database, cid, first["import_id"])
+    # Historical flows are not rewritten, and the same archive is not left
+    # pending: each row replays the flow registered for its exact record.
+    view, repeated = ingest(client, cid, content, "repeat.zip")
+    assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 2)
+    records = source_records(client, cid, view["import_id"])
+    assert [record["disposition"] for record in records] == ["duplicate", "duplicate"]
+    assert [int(record["flow_id"]) for record in records] == [row["id"] for row in before]
+    assert case_flows(database, cid) == before
+    # The standalone CSV of those bytes arrives later: its rows are the
+    # registered physical rows and fold into them, neither pending nor new.
+    later, standalone = ingest(client, cid, payload, "later.csv")
+    assert (standalone["result"]["ok"], standalone["result"]["rows_dup"]) == (0, 2)
+    assert [record["disposition"] for record in source_records(client, cid, later["import_id"])] == ["duplicate"] * 2
+    assert case_flows(database, cid) == before
+    assert source_snapshot(database, cid, first["import_id"]) == frozen
+    assert receipt(client, cid, first["import_id"]) == registered["result"]
+
+
+def test_two_archive_paths_with_identical_bytes_reuse_each_old_flow_at_most_once_without_new_money(
         client, database, make_case):
     cid = make_case("Synthetic same bytes in two archive paths")
     payload = csv_bytes([transaction("SYN-PATHS", "SYN-PATHS", "1.23")])
@@ -148,21 +281,23 @@ def test_two_archive_paths_with_identical_bytes_reuse_each_old_flow_at_most_once
     frozen = source_snapshot(database, cid, first["import_id"])
     content = archive_bytes([("bank/first.csv", payload), ("bank/second.csv", payload)])
     view, result = ingest(client, cid, content, "two-paths.zip")
-    assert (result["result"]["ok"], result["result"]["rows_dup"]) == (1, 1)
+    # One file saved under two paths states one posting. The first path
+    # replays the standalone flow; the copy may not become a second 1.23.
+    assert (result["result"]["ok"], result["result"]["rows_dup"]) == (0, 1)
     records = source_records(client, cid, view["import_id"])
     assert [record["member_path"] for record in records] == ["bank/first.csv", "bank/second.csv"]
-    assert [record["disposition"] for record in records] == ["duplicate", "imported"]
+    assert [record["disposition"] for record in records] == ["duplicate", "unresolved"]
     assert len({record["record_key"] for record in records}) == 2
-    assert len({record["flow_id"] for record in records}) == 2
     assert int(records[0]["flow_id"]) == old_flow["id"]
-    before = case_flows(database, cid)
+    assert_pending(records[1])
+    assert case_flows(database, cid) == [old_flow]
     _, repeated = ingest(client, cid, content, "repeat.zip")
-    assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 2)
-    assert case_flows(database, cid) == before and before[0] == old_flow
+    assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 1)
+    assert case_flows(database, cid) == [old_flow]
     assert source_snapshot(database, cid, first["import_id"]) == frozen
 
 
-def test_equal_facts_from_different_csv_bytes_do_not_gain_standalone_fallback(
+def test_equal_facts_from_different_csv_bytes_support_one_observation_by_their_own_cells(
         client, database, make_case):
     cid = make_case("Synthetic different bytes equal fields")
     payload = csv_bytes([transaction("SYN-EQUAL", "SYN-EQUAL", "1.23")])
@@ -170,30 +305,68 @@ def test_equal_facts_from_different_csv_bytes_do_not_gain_standalone_fallback(
     assert changed != payload
     first, _ = ingest(client, cid, payload, "standalone.csv")
     old_flow = case_flows(database, cid)[0]
+    frozen = source_snapshot(database, cid, first["import_id"])
     content = archive_bytes([("bank/same-fields.csv", changed)], nested=True)
     view, result = ingest(client, cid, content, "different-bytes.zip")
-    assert (result["result"]["ok"], result["result"]["rows_dup"]) == (1, 0)
+    # Other bytes have no byte identity and gain no standalone fallback. The
+    # same posting was counted as a second 1.23; now the row's own cells equal
+    # the registered row and its number is exclusive in both originals, so it
+    # is another source of the one observation.
+    assert (result["result"]["ok"], result["result"]["rows_dup"]) == (0, 1)
     records = source_records(client, cid, view["import_id"])
-    assert records[0]["disposition"] == "imported" and int(records[0]["flow_id"]) != old_flow["id"]
-    assert len(case_flows(database, cid)) == 2
-    assert case_flows(database, cid)[0] == old_flow
+    assert records[0]["disposition"] == "duplicate" and int(records[0]["flow_id"]) == old_flow["id"]
+    assert import_posting_overlap.SUPPORT_NOTE in records[0]["details"]["reason"]
+    assert case_flows(database, cid) == [old_flow]
     assert source_records(client, cid, first["import_id"])[0]["flow_id"] == str(old_flow["id"])
+    assert source_snapshot(database, cid, first["import_id"]) == frozen
+    assert sorted(supporting_sources(client, cid, old_flow["id"])) == sorted([first["import_id"], view["import_id"]])
 
 
-def test_archive_to_archive_renamed_path_does_not_use_standalone_fallback(client, database, make_case):
+def test_equal_facts_from_different_csv_bytes_without_an_exclusive_number_stay_pending(
+        client, database, make_case):
+    cid = make_case("Synthetic different bytes without a number")
+    payload = csv_bytes([transaction("", "", "1.23")])
+    changed = payload.replace(b"\r\n", b"\n")
+    first, _ = ingest(client, cid, payload, "standalone.csv")
+    old_flow = case_flows(database, cid)[0]
+    view, result = ingest(client, cid, archive_bytes([("bank/same-fields.csv", changed)]), "different-bytes.zip")
+    # Neither a byte identity nor a transaction number proves these rows are
+    # one posting or two: no merge, no second 1.23.
+    assert (result["result"]["ok"], result["result"]["rows_dup"]) == (0, 0)
+    assert_pending(source_records(client, cid, view["import_id"])[0])
+    assert case_flows(database, cid) == [old_flow]
+    assert supporting_sources(client, cid, old_flow["id"]) == [first["import_id"]]
+
+
+def test_archive_to_archive_renamed_path_supports_one_observation_and_survives_the_first_withdrawal(
+        client, database, make_case):
     cid = make_case("Synthetic archive path occurrences")
     payload = csv_bytes([transaction("SYN-ARCHIVE", "SYN-ARCHIVE", "1.23")])
     first_data = archive_bytes([("bank/first.csv", payload)])
-    first, _ = ingest(client, cid, first_data, "first.zip")
+    first, first_job = ingest(client, cid, first_data, "first.zip")
     before = case_flows(database, cid)
     second_data = archive_bytes([("bank/second.csv", payload)])
     second, result = ingest(client, cid, second_data, "second.zip")
-    assert (result["result"]["ok"], result["result"]["rows_dup"]) == (1, 0)
-    assert len(case_flows(database, cid)) == 2 and case_flows(database, cid)[0] == before[0]
-    assert source_records(client, cid, first["import_id"])[0]["flow_id"] != source_records(
-        client, cid, second["import_id"])[0]["flow_id"]
+    # A renamed member is neither the exact archive identity nor a standalone
+    # CSV, so no path fallback applies. The identical bytes were counted as a
+    # second 1.23; the row's own cells now support the one observation.
+    assert (result["result"]["ok"], result["result"]["rows_dup"]) == (0, 1)
+    assert case_flows(database, cid) == before
+    record = source_records(client, cid, second["import_id"])[0]
+    assert record["member_path"] == "bank/second.csv" and record["disposition"] == "duplicate"
+    assert record["flow_id"] == source_records(client, cid, first["import_id"])[0]["flow_id"] == str(before[0]["id"])
+    assert import_posting_overlap.SUPPORT_NOTE in record["details"]["reason"]
     for data in (first_data, second_data):
-        assert ingest(client, cid, data, "repeat.zip")[1]["result"]["ok"] == 0
+        repeated = ingest(client, cid, data, "repeat.zip")[1]["result"]
+        assert (repeated["ok"], repeated["rows_dup"]) == (0, 1)
+    assert case_flows(database, cid) == before
+    assert len(supporting_sources(client, cid, before[0]["id"])) == 4
+    response = client.delete(f"/api/batches/{first_job['result']['batch_id']}", params={"case_id": cid})
+    assert response.status_code == 200, response.text
+    # The observation moves to a remaining source's batch; its facts stay.
+    assert [{**row, "batch_id": None} for row in case_flows(database, cid)] == [{**row, "batch_id": None} for row in before]
+    assert first["import_id"] not in supporting_sources(client, cid, before[0]["id"])
+    assert second["import_id"] in supporting_sources(client, cid, before[0]["id"])
 
 
 @pytest.mark.parametrize("filename", ["standalone.txt", "standalone.tsv", "standalone", "standalone.CSV", "standalone.TsV"])
@@ -227,10 +400,14 @@ def test_legacy_excel_labelled_format4_source_stays_readable_but_cannot_supply_c
     assert (old_source["filename"], old_source["sheet"]) == ("legacy.xlsx", "Workbook")
     frozen = source_snapshot(database, restored, old_source["source_id"])
     content = archive_bytes([("bank/renamed.csv", payload)])
-    _, job = ingest(client, restored, content, "synthetic.zip")
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (1, 0)
-    assert len(case_flows(database, restored)) == 2
-    assert case_flows(database, restored)[0] == before[0]
+    view, job = ingest(client, restored, content, "synthetic.zip")
+    # No fallback links the labelled source, and its original row cannot be
+    # read back to prove the comparable archive row either: the same posting
+    # is neither reused nor counted as a second 1.23.
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 0)
+    assert case_flows(database, restored) == before
+    assert_pending(source_records(client, restored, view["import_id"])[0])
+    assert supporting_sources(client, restored, before[0]["id"]) == [old_source["source_id"]]
     assert source_snapshot(database, restored, old_source["source_id"]) == frozen
 
 
@@ -261,21 +438,20 @@ def test_equal_sha_and_position_with_advanced_mapping_cannot_reuse_changed_full_
     after = case_flows(database, cid)
     records = source_records(client, cid, current["import_id"])
     assert len(records) == 1 and records[0]["source_row"] == 2
-    if archive_profile == "funds-trace-table-archive-v3":
-        assert (second["result"]["ok"], second["result"]["rows_dup"]) == (1, 0)
-        assert len(after) == 2 and after[0] == before[0]
-        assert after[1]["summary"] == "Synthetic source summary"
-        assert int(records[0]["flow_id"]) != before[0]["id"]
-    else:
-        assert (second["result"]["ok"], second["result"]["rows_dup"]) == (0, 0)
-        assert after == before
-        assert (records[0]["disposition"], records[0]["reason_code"], records[0]["flow_id"]) == (
-            "unresolved", "conflicting_field", None)
-        assert records[0]["details"]["counterparty_basis"] == table_import.ARCHIVE_HISTORY_CONFLICT_BASIS
-        assert records[0]["details"]["financial_effect"] == "undetermined"
-        assert "conflicting_field" in records[0]["details"]["validation_issues"].split(",")
-        gap = coverage(client, cid)
-        assert gap["unresolved_records"] > 0 and gap["financial_interpretation_complete"] is False
+    # One physical row cannot be two payments. Frozen v3 used to add its own
+    # interpretation as a second 1.23 beside the registered one; it now stays
+    # pending like the v4 assessment, each with its own recorded basis.
+    assert (second["result"]["ok"], second["result"]["rows_dup"]) == (0, 0)
+    assert after == before
+    assert (records[0]["disposition"], records[0]["reason_code"], records[0]["flow_id"]) == (
+        "unresolved", "conflicting_field", None)
+    assert records[0]["details"]["counterparty_basis"] == (
+        import_posting_overlap.BASIS if archive_profile == "funds-trace-table-archive-v3"
+        else table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
+    assert records[0]["details"]["financial_effect"] == "undetermined"
+    assert "conflicting_field" in records[0]["details"]["validation_issues"].split(",")
+    gap = coverage(client, cid)
+    assert gap["unresolved_records"] > 0 and gap["financial_interpretation_complete"] is False
     assert source_snapshot(database, cid, view["import_id"]) == frozen
     assert receipt(client, cid, view["import_id"]) == first["result"]
 
@@ -313,7 +489,12 @@ def test_standalone_fallback_compares_every_stored_fact_and_both_self_identity_f
     after = case_flows(database, cid)
     records = source_records(client, cid, view["import_id"])
     assert len(records) == 1 and records[0]["source_row"] == 2
-    if archive_profile == "funds-trace-table-archive-v3":
+    # The posting guard compares the clock, amount, currency and both
+    # endpoints. A stored fact changed outside them leaves the registered flow
+    # comparable to this same physical row, which frozen v3 used to add as a
+    # second 1.23; it now stays pending like the v4 assessment.
+    comparable = field not in {"trade_time", "payer_account", "payee_account", "amount", "currency"}
+    if archive_profile == "funds-trace-table-archive-v3" and not comparable:
         assert (second["result"]["ok"], second["result"]["rows_dup"]) == (1, 0)
         assert len(after) == 2 and after[0] == before[0]
         assert int(records[0]["flow_id"]) != old_id
@@ -322,7 +503,9 @@ def test_standalone_fallback_compares_every_stored_fact_and_both_self_identity_f
         assert after == before
         assert (records[0]["disposition"], records[0]["reason_code"], records[0]["flow_id"]) == (
             "unresolved", "conflicting_field", None)
-        assert records[0]["details"]["counterparty_basis"] == table_import.ARCHIVE_HISTORY_CONFLICT_BASIS
+        assert records[0]["details"]["counterparty_basis"] == (
+            import_posting_overlap.BASIS if archive_profile == "funds-trace-table-archive-v3"
+            else table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
         assert records[0]["details"]["financial_effect"] == "undetermined"
         assert "conflicting_field" in records[0]["details"]["validation_issues"].split(",")
         gap = coverage(client, cid)
@@ -345,12 +528,15 @@ def test_exact_archive_identity_reserves_its_old_flow_before_earlier_fallback_ca
     # already owns the exact physical identity and must keep its old flow ID.
     combined = archive_bytes([("bank/new-first.csv", payload), ("bank/exact.csv", payload)])
     view, current = ingest(client, cid, combined, "combined.zip")
-    assert (current["result"]["ok"], current["result"]["rows_dup"]) == (1, 1)
+    # The earlier copy cannot take the flow away, and it is one more copy of
+    # the same posting rather than a second 1.23.
+    assert (current["result"]["ok"], current["result"]["rows_dup"]) == (0, 1)
     records = source_records(client, cid, view["import_id"])
     assert [record["member_path"] for record in records] == ["bank/new-first.csv", "bank/exact.csv"]
-    assert [record["disposition"] for record in records] == ["imported", "duplicate"]
+    assert [record["disposition"] for record in records] == ["unresolved", "duplicate"]
     assert int(records[1]["flow_id"]) == original["id"]
-    assert int(records[0]["flow_id"]) != original["id"]
+    assert_pending(records[0])
+    assert case_flows(database, cid) == [original]
     assert source_snapshot(database, cid, exact["import_id"]) == frozen
 
 
@@ -370,13 +556,15 @@ def test_standalone_fallback_allocates_shared_old_flow_in_current_member_order(
     # encounter B before A and must get the single available flow in that order.
     content = archive_bytes([("bank/B.csv", payload_b), ("bank/A.csv", payload_a)])
     view, job = ingest(client, cid, content, "ordered.zip")
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (1, 1)
+    # The two standalone files were one flow. Their archive copies are still
+    # one posting: the later member is not a second 1.23.
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 1)
     records = source_records(client, cid, view["import_id"])
     assert [record["member_path"] for record in records] == ["bank/B.csv", "bank/A.csv"]
-    assert [record["disposition"] for record in records] == ["duplicate", "imported"]
+    assert [record["disposition"] for record in records] == ["duplicate", "unresolved"]
     assert int(records[0]["flow_id"]) == old["id"]
-    assert int(records[1]["flow_id"]) != old["id"]
-    assert case_flows(database, cid)[0] == old
+    assert_pending(records[1])
+    assert case_flows(database, cid) == [old]
     assert source_snapshot(database, cid, source_a["import_id"]) == frozen_a
     assert source_snapshot(database, cid, source_b["import_id"]) == frozen_b
 
@@ -395,7 +583,7 @@ def test_standalone_identity_is_case_bound_and_never_links_to_another_case(clien
     assert client.get(f"/api/v1/cases/{other}/sources/{first['import_id']}/report").status_code == 404
 
 
-def test_container_fallback_and_new_occurrence_roll_back_together_after_late_journal_failure(
+def test_container_fallback_and_pending_copy_roll_back_together_after_late_journal_failure(
         client, database, make_case, monkeypatch):
     cid = make_case("Synthetic container fallback transaction")
     payload = csv_bytes([transaction("SYN-ROLLBACK", "SYN-ROLLBACK", "1.23")])
@@ -418,8 +606,12 @@ def test_container_fallback_and_new_occurrence_roll_back_together_after_late_jou
     assert persisted(database) == before
     assert receipt(client, cid, first["import_id"]) == first_job["result"]
     retried = complete(client, cid, view)
-    assert retried["stage"] == "done" and (retried["result"]["ok"], retried["result"]["rows_dup"]) == (1, 1)
-    assert len(case_flows(database, cid)) == 2
+    assert retried["stage"] == "done" and (retried["result"]["ok"], retried["result"]["rows_dup"]) == (0, 1)
+    records = source_records(client, cid, view["import_id"])
+    assert [record["disposition"] for record in records] == ["duplicate", "unresolved"]
+    assert_pending(records[1])
+    # The copy under the second path is the same posting, not a second 1.23.
+    assert [int(records[0]["flow_id"])] == [row["id"] for row in case_flows(database, cid)]
 
 
 def low_level_material(kind):
@@ -518,23 +710,29 @@ def facts(client,cid):
 result=[]
 with TestClient(app) as client:
     assert db.q_raw('select * from flows')==[]
-    for key,initial_new in [('before',1),('after',0)]:
+    # "before" replays the restored standalone CSV by its bytes, "after" the
+    # restored archive member by its exact path. Neither promotes the
+    # repeated physical row into a second 1.23.
+    for key in ('before','after'):
         package=base64.b64decode(data[key])
         response=client.post('/api/cases/import',files={'file':('synthetic.fundcase',package)})
         assert response.status_code==200,response.text
         cid=response.json()['case_id']
         assert db.q_raw('select * from import_sessions where case_id=?',[cid])==[]
-        _,first=ingest(client,cid,base64.b64decode(data['archive']),'restored.zip')
-        assert (first['result']['ok'],first['result']['rows_dup'])==(initial_new,2-initial_new)
-        for content,filename in [(data['csv'],'repeat.csv'),(data['archive'],'repeat.zip')]:
-            _,job=ingest(client,cid,base64.b64decode(content),filename)
-            assert (job['result']['ok'],job['result']['rows_dup'])==(0,2)
+        for content,filename,expected in [(data['archive'],'restored.zip',(0,1)),(data['csv'],'repeat.csv',(0,2)),
+                                          (data['archive'],'repeat.zip',(0,1))]:
+            view,job=ingest(client,cid,base64.b64decode(content),filename)
+            assert (job['result']['ok'],job['result']['rows_dup'])==expected
+            if filename!='repeat.csv':
+                records=client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/report").json()['items']
+                assert [(row['source_row'],row['disposition']) for row in records]==[(2,'duplicate'),(3,'unresolved')]
+                assert records[1]['flow_id'] is None and records[1]['details']['counterparty_basis']==data['basis']
         assert facts(client,cid)==data['expected']
         stats=client.get(f'/api/v1/cases/{cid}/stats').json()
-        assert (stats['flows'],stats['amount_total']) == (2,'2.46')
-        assert stats['amount_totals']==[{'currency':'CNY','amount':'2.46'}]
-        assert_unresolved_funds(stats['funds'],2,[('CNY','2.46')])
-        assert [row['amount'] for row in facts(client,cid)]==['1.23','1.23']
+        assert (stats['flows'],stats['amount_total']) == (1,'1.23')
+        assert stats['amount_totals']==[{'currency':'CNY','amount':'1.23'}]
+        assert_unresolved_funds(stats['funds'],1,[('CNY','1.23')])
+        assert [row['amount'] for row in facts(client,cid)]==['1.23']
         result.append({'flows':stats['flows'],'amount_totals':stats['amount_totals'],'funds':stats['funds']})
 print('D01_RESULT='+json.dumps({'database':str(db.DB_PATH),'cases':result}))
 db._con.close()
@@ -551,8 +749,8 @@ def test_container_identity_survives_format4_restore_in_new_process_and_clean_da
     assert (first["result"]["ok"], first["result"]["rows_dup"]) == (1, 1)
     before_package = case_packages.export_package(cid)[0]
     content = archive_bytes([("bank/portable.csv", payload)], nested=True)
-    _, promoted = ingest(client, cid, content, "synthetic.zip")
-    assert (promoted["result"]["ok"], promoted["result"]["rows_dup"]) == (1, 1)
+    _, replayed = ingest(client, cid, content, "synthetic.zip")
+    assert (replayed["result"]["ok"], replayed["result"]["rows_dup"]) == (0, 1)
     after_package = case_packages.export_package(cid)[0]
     fields = (*table_import.FLOW_FIELDS, "self_account", "self_name")
     flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
@@ -571,7 +769,8 @@ def test_container_identity_survives_format4_restore_in_new_process_and_clean_da
     env.pop("FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE", None)
     encoded = lambda data: base64.b64encode(data).decode("ascii")
     control = {"before": encoded(before_package), "after": encoded(after_package),
-               "csv": encoded(payload), "archive": encoded(content), "expected": expected}
+               "csv": encoded(payload), "archive": encoded(content), "expected": expected,
+               "basis": import_posting_overlap.BASIS}
     child = subprocess.run([sys.executable, "-c", RESTORE_CHILD], input=json.dumps(control),
                            cwd=Path(__file__).resolve().parents[1], env=env, capture_output=True,
                            text=True, encoding="utf-8", timeout=30)
@@ -581,8 +780,8 @@ def test_container_identity_survives_format4_restore_in_new_process_and_clean_da
     assert Path(result["database"]) == paths["FUND_DATA_DIR"] / "fund.duckdb"
     assert result["cases"][0] == result["cases"][1]
     for stats in result["cases"]:
-        assert stats["flows"] == 2
-        assert stats["amount_totals"] == [{"currency": "CNY", "amount": '2.46'}]
-        assert stats["funds"]["count"] == {"lower": 0, "upper": 2}
-        assert stats["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "2.46"}]
+        assert stats["flows"] == 1
+        assert stats["amount_totals"] == [{"currency": "CNY", "amount": '1.23'}]
+        assert stats["funds"]["count"] == {"lower": 0, "upper": 1}
+        assert stats["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "1.23"}]
     assert persisted(database) == before

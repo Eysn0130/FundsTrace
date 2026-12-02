@@ -639,10 +639,13 @@ def test_public_analysis_report_and_graph_share_event_projection_and_revoke_old_
     assert snapshot['funds']['observation_count'] == 2
     assert snapshot['flows'] == (1 if confirmed else None)
     assert snapshot['amount_total'] == ('100.00' if confirmed else None)
-    assert snapshot['funds']['count'] == {'lower':int(confirmed),'upper':1 if confirmed else 2}
+    # Without a reference the two ledgers' records of one transfer fold (ticket
+    # P0-1): still unresolved, but the upper bound counts the transfer once.
+    assert snapshot['funds']['count'] == {'lower':int(confirmed),'upper':1}
+    assert snapshot['funds'].get('folded_observation_count', 0) == (0 if confirmed else 1)
     assert snapshot['funds']['totals'] == [{'currency':'CNY','amount':'100.00' if confirmed else None,
-        'lower':'100.00' if confirmed else '0.00','upper':'100.00' if confirmed else '200.00'}]
-    assert len(result['paths']['paths']) == (1 if confirmed else 2)
+        'lower':'100.00' if confirmed else '0.00','upper':'100.00'}]
+    assert len(result['paths']['paths']) == 1
     for path in result['paths']['paths']:
         assert path['total'] == ('100.00' if confirmed else None)
         assert str(path['path'][0]['id']) in ids
@@ -653,10 +656,9 @@ def test_public_analysis_report_and_graph_share_event_projection_and_revoke_old_
     assert payload['results'] == result
     assert payload['case']['stats'] == snapshot
     overview = response.text.split('<div class="meta">')[1].split('</div>\n    <p')[0]
-    assert ('1 个事件' if confirmed else '0–2 个事件（待核）') in overview
-    assert ('CNY 100.00' if confirmed else 'CNY 0.00–200.00（待核）') in overview
-    if confirmed:
-        assert '200.00' not in overview
+    assert ('1 个事件' if confirmed else '0–1 个事件（待核）') in overview
+    assert ('CNY 100.00' if confirmed else 'CNY 0.00–100.00（待核）') in overview
+    assert '200.00' not in overview
     assert database.q_raw('select id,amount,balance,self_account from flows where case_id=? order by id', [case]) == original
     extra = transaction('SYN-A', **{'交易流水号':'SYN-NEW-REVISION','跨账簿事件参考号':'SYN-NEW-EVENT','交易金额':'3.00'})
     accepted(client, case, [('new-observation.csv', csv_rows([extra]))], scope_bank=None)

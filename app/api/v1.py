@@ -13,12 +13,14 @@ from starlette.exceptions import HTTPException
 
 from app.services import assistance, cases, imports, import_ready_evidence, import_report
 from app import evidence_resolution, table_import
+from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningReplyAction
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
                      CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
+from .models import MirrorDecisionRequest, MirrorDecisionResult
 from .models import ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview
-from .models import (ImportReadyEvidence, ImportReadyProposal, ImportReadyProposalRequest, ImportReadyReadRequest,
+from .models import (ImportRecordedClock, ImportRecordedClockRequest, ImportReadyEvidence, ImportReadyProposal, ImportReadyProposalRequest, ImportReadyReadRequest,
                      ImportReadyVerdict, ImportReadyVerifyRequest)
 from .models import ImportLayoutApplyRequest, ImportLayoutReadRequest, ImportLayoutTrial, ImportLayoutTrialRequest, ImportLayoutWindow
 from .models import (AssistancePacket, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportModelTrialRequest, ImportPostingRoleTrialRequest, ImportReferenceTrialRequest,
@@ -138,6 +140,14 @@ def withdraw_source(case_id: CaseId, source_id: ImportId, expected_batch_id: str
     return imports.withdraw_source(case_id, source_id, expected_batch_id)
 
 
+@router.post("/cases/{case_id}/mirror-decisions", response_model=MirrorDecisionResult, operation_id="v1_mirror_decision")
+def mirror_decision(case_id: CaseId, body: MirrorDecisionRequest):
+    """Decide whether a pending group of two-ledger records is one transfer."""
+    from app import mirror_pairs
+    cases.require_case(case_id)
+    return mirror_pairs.decide(int(case_id), body.group_key, body.member_ids, body.verdict, body.analysis_revision)
+
+
 @router.get("/cases/{case_id}/imports", response_model=ImportSessionList, operation_id="v1_import_sessions")
 def sessions(case_id: CaseId, limit: int = Query(100, ge=1, le=200),
              import_id: str | None = Query(None, pattern=r"^[0-9a-f]{12,32}$")):
@@ -152,8 +162,12 @@ def records(case_id: CaseId, source_id: ImportId, page: int = Query(1, ge=1, le=
             member_path: str | None = Query(None, min_length=1, max_length=4096), include_preview: bool = False,
             source_row: int | None = Query(None, ge=1, le=2_147_483_647),
             pdf_page: int | None = Query(None, ge=1, le=2_147_483_647)):
-    return imports.list_records(case_id, source_id, page, page_size, disposition, member_path, include_preview, source_row,
+    result = imports.list_records(case_id, source_id, page, page_size, disposition, member_path, include_preview, source_row,
                                 pdf_page=pdf_page)
+    from app.services import book_scope
+    if (books := book_scope.active) and len(result["items"]) == 1 and result["items"][0].get("flow_id"):
+        books.seal_revision(source_id,result["items"][0]["flow_id"])
+    return result
 
 
 @router.get('/cases/{case_id}/imports/{source_id}/review', response_model=ImportReviewPage,
@@ -274,7 +288,8 @@ async def directory_upload(case_id: CaseId, request: Request, files: list[Upload
 def _mark_trial_preview(value, request):
     if getattr(request.app.state, "desktop_model_trial", None) is not None and value.get("layout_review"):
         summary = value.get("table_summary") or {}
-        if summary.get("profile") == table_import.CSV_TAIL_SOURCE_PROFILE:
+        if summary.get("profile") in {table_import.CSV_TAIL_SOURCE_PROFILE, table_import.SCOPED_SHORT_ADDRESS_FEEDBACK_PROFILE,
+                                      table_import.SCOPED_CLIENT_FEEDBACK_PROFILE}:
             return value
         unresolved = summary.get("unresolved", 0)
         documents = summary.get("documents", ())
@@ -316,19 +331,26 @@ def _mark_trial_preview(value, request):
 @router.post("/cases/{case_id}/imports/preview", response_model=ImportPreview, operation_id="v1_upload_preview")
 async def upload(case_id: CaseId, request: Request, file: UploadFile = File(...)):
     if getattr(request.app.state, "desktop_model_trial", None) is None:
-        return await imports.upload(case_id, file)
+        value = await imports.upload(case_id, file)
+        from app.services import ordinary_posting_review
+        if ordinary_posting_review.active and ordinary_posting_review.active.file.exists():
+            value=await run_in_threadpool(ordinary_posting_review.active.observe,case_id,value)
+        from app.services.ordinary_book_review import active
+        return await run_in_threadpool(active.observe,case_id,value) if active is not None else value
     value = _mark_trial_preview(await imports.upload(case_id, file, intake_trial=True, receive=request.receive), request)
+    prepared = value
     if value.get("layout_review") and not value.get("layout_model_trial_conflict"):
         from app.services import import_reference_trial
 
         prepared = await run_in_threadpool(import_reference_trial.prepare_upload, value)
-        if prepared is not value:
-            return _mark_trial_preview(prepared, request)
-    if value.get("layout_model_trial") and not value.get("layout_model_trial_conflict"):
+    if prepared is not value:
+        value = _mark_trial_preview(prepared, request)
+    elif value.get("layout_model_trial") and not value.get("layout_model_trial_conflict"):
         from app.services import import_trial_rules
         value = await run_in_threadpool(import_trial_rules.prepare_upload, value)
-    if (scope := getattr(request.app.state, "desktop_reference_review_scope", None)) is not None:
-        await run_in_threadpool(scope.bind_upload, value)
+    for key in ("desktop_reference_review_scope", "desktop_official_balance_scope", "desktop_official_counterparty_scope"):
+        if (scope := getattr(request.app.state, key, None)) is not None:
+            await run_in_threadpool(scope.bind_upload, value)
     return value
 
 
@@ -339,9 +361,8 @@ def _require_desktop_trial(request):
 
 @router.get("/cases/{case_id}/imports/{import_id}/intake", response_model=IntakeReceipt, operation_id="v1_import_intake")
 def intake(case_id: CaseId, import_id: ImportId, request: Request, response: Response):
-    _require_desktop_trial(request)
     response.headers["Cache-Control"] = "no-store"
-    return imports.intake(case_id, import_id)
+    return imports.intake(case_id, import_id, allow_trial=getattr(request.app.state, "desktop_model_trial", None) is not None)
 
 
 @router.get("/cases/{case_id}/sources/{import_id}/member-file", operation_id="v1_intake_member_file",
@@ -349,8 +370,8 @@ def intake(case_id: CaseId, import_id: ImportId, request: Request, response: Res
             responses={200: {"content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}})
 def intake_member_file(case_id: CaseId, import_id: ImportId, request: Request,
                        member_path: Annotated[str, Query(min_length=1, max_length=1024)]):
-    _require_desktop_trial(request)
-    stream, filename = imports.get_source_member_file(case_id, import_id, member_path)
+    stream, filename = imports.get_source_member_file(case_id, import_id, member_path,
+        allow_trial=getattr(request.app.state, "desktop_model_trial", None) is not None)
     return StreamingResponse(iter(lambda: stream.read(1024 * 1024), b""), media_type="application/octet-stream",
                              background=BackgroundTask(stream.close),
                              headers={"Cache-Control": "no-store", "Content-Disposition": f"attachment; filename*=utf-8''{quote(filename, safe='')}"})
@@ -368,6 +389,20 @@ def intake_pdf_page(case_id: CaseId, import_id: ImportId, request: Request,
                     headers={"Cache-Control": "no-store"})
 
 
+@router.post("/cases/{case_id}/sources/{import_id}/pdf-cell-review", operation_id="isolated_pdf_cell_review",
+             include_in_schema=False)
+def review_pdf_cell(case_id: CaseId, import_id: ImportId, request: Request, response: Response,
+                    body: dict | None = None):
+    _require_desktop_trial(request)
+    if body:
+        raise cases.ServiceError(422, "pdf_cell_action_only", "仅接受当前已授权的原格核对动作")
+    grant = getattr(request.app.state, "approved_pdf_cell", None)
+    if grant is None:
+        raise cases.ServiceError(404, "pdf_cell_not_registered", "没有已授权的原格")
+    response.headers["Cache-Control"] = "no-store"
+    return grant.observe(str(case_id), import_id)
+
+
 @router.post("/cases/{case_id}/imports/{import_id}/preview", response_model=ImportPreview, operation_id="v1_repreview")
 def repreview(case_id: CaseId, import_id: ImportId, body: RepreviewRequest, request: Request):
     value = _mark_trial_preview(imports.repreview(case_id, import_id, body), request)
@@ -383,6 +418,13 @@ def repreview(case_id: CaseId, import_id: ImportId, body: RepreviewRequest, requ
 def read_ready_import_evidence(case_id: CaseId, import_id: ImportId, body: ImportReadyReadRequest, response: Response):
     response.headers["Cache-Control"] = "no-store"
     return import_ready_evidence.read(case_id, import_id, body)
+
+
+@router.post("/cases/{case_id}/imports/{import_id}/ready-evidence/recorded-clock", response_model=ImportRecordedClock,
+             operation_id="v1_read_recorded_clock")
+def read_recorded_clock(case_id: CaseId, import_id: ImportId, body: ImportRecordedClockRequest, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return import_ready_evidence.recorded_clock(case_id, import_id, body)
 
 
 @router.post("/cases/{case_id}/imports/{import_id}/ready-evidence/proposal", response_model=ImportReadyProposal,
@@ -473,6 +515,55 @@ def _run_model_trial(request, body, prepare, **options):
                                    _model_trial_endpoints(request, body), **options)
 
 
+def _private_source_review(state, case_id, import_id, body, current, legacy):
+    scope = getattr(state, current, None)
+    if scope is not None:
+        grant = scope.grant_for(case_id, import_id, body)
+        return grant, lambda: (getattr(state, current, None) is scope and scope.grant_for(case_id, import_id, body) is grant)
+    grant = getattr(state, legacy, None)
+    return grant, lambda: getattr(state, legacy, None) is grant
+
+
+def _counterparty_source_review_matches(state, case_id, import_id, body, source_sha256):
+    from app.services.import_verbatim_counterparty import LocalCounterpartyReview
+
+    grant, active = _private_source_review(state, case_id, import_id, body, "desktop_official_counterparty_scope",
+                                           "desktop_verbatim_counterparty_review")
+    if type(grant) is not LocalCounterpartyReview:
+        return False
+    return (body.header_row == 1 and grant.mode in {"single_qwen", "two_plus_one"}
+            and (grant.case_id, grant.import_id, grant.revision, grant.source_sha256, grant.member_path, grant.column_start)
+            == (int(case_id), import_id, body.revision, source_sha256, body.member_path, body.column_start)
+            and active())
+
+
+@router.post("/cases/{case_id}/imports/{import_id}/intake/opening-name-response",operation_id="v1_opening_name_response")
+def opening_name_response(case_id: CaseId, import_id: ImportId, body: OpeningReplyAction,
+                          request: Request, response: Response):
+    from app.services import opening_name_response
+    response.headers["Cache-Control"] = "no-store"
+    return opening_name_response.run(case_id,import_id,body,getattr(request.app.state,"desktop_opening_reply_scope",None))
+
+
+@router.post("/cases/{case_id}/imports/{import_id}/intake/reported-residence", operation_id="v1_reported_residence")
+def reported_residence(case_id: CaseId, import_id: ImportId, body: ReportedResidenceAction,
+                       request: Request, response: Response):
+    from app.services import reported_residence
+    response.headers["Cache-Control"] = "no-store"
+    return reported_residence.run(case_id, import_id, body, getattr(request.app.state, "desktop_residence_scope", None))
+
+
+@router.post("/cases/{case_id}/imports/{import_id}/intake/subaccount-column",
+             operation_id="v1_subaccount_source_column")
+def subaccount_source_column(case_id: CaseId, import_id: ImportId, body: SubaccountColumnAction,
+                             request: Request, response: Response):
+    from app.services import subaccount_choice
+    response.headers["Cache-Control"] = "no-store"
+    if body.observe and body.proposal is not None:
+        raise cases.ServiceError(422, "subaccount_request_only", "双首判不接收预选列")
+    return subaccount_choice.run(case_id, import_id, body, getattr(request.app.state, "desktop_subaccount_scope", None))
+
+
 @router.post("/cases/{case_id}/imports/{import_id}/layout-review/model-trial", response_model=ModelTrialResult,
              operation_id="v1_import_model_trial")
 def import_model_trial(case_id: CaseId, import_id: ImportId, body: ImportModelTrialRequest, request: Request,
@@ -482,27 +573,78 @@ def import_model_trial(case_id: CaseId, import_id: ImportId, body: ImportModelTr
 
     endpoints = _model_trial_endpoints(request, body)
     if isinstance(body, ImportBalanceRoleTrialRequest):
-        if body.candidate is None and (grant := getattr(request.app.state, "desktop_verbatim_balance_review", None)) is not None:
-            from app.services import import_verbatim_balance
+        state = request.app.state
+        if body.candidate is None:
+            grant, active = _private_source_review(state, case_id, import_id, body, "desktop_official_balance_scope",
+                                                   "desktop_verbatim_balance_review")
+            if grant is not None:
+                from app.services import import_verbatim_balance
 
-            return import_verbatim_balance.run(case_id, import_id, body, endpoints, grant,
-                lambda: getattr(request.app.state, "desktop_verbatim_balance_review", None) is grant)
+                return import_verbatim_balance.run(case_id, import_id, body, endpoints, grant, active)
         from app.services import import_balance_trial
 
         return import_balance_trial.run(case_id, import_id, body)
+    from app.services import desktop_model_trial
+
+    source_review = None
     if imports._table_profile(imports._session(case_id, import_id)) == table_import.CSV_TAIL_SOURCE_PROFILE:
-        raise cases.ServiceError(422, table_import.CSV_TAIL_SOURCE_REASON, "末行缺格的CSV仅供原件核对")
-    if isinstance(body, ImportPostingRoleTrialRequest):
+        if (isinstance(body, ImportAssistanceRequest) and not body.prepare_layout
+                and body.field in {"counter_name", "counter_account", "counter_card"}):
+            packet = assistance.import_assistance(case_id, import_id, body, column_trial=True)
+            source_review = desktop_model_trial.counterparty_source_role(packet)
+            if source_review and body.field == "counter_name":
+                names = source_review["packet"]["facts"].get("counterparty_source_value_presence")
+                if names and names["reported_name_rows"] and any(
+                    record["locator"].get("column") == names["column"] for record in packet["records"]
+                ):
+                    return source_review
+                source_review = None
+            if (source_review is None and body.field == "counter_account" and body.support_member_path is None
+                    and not _counterparty_source_review_matches(request.app.state, case_id, import_id, body,
+                                                                packet["facts"]["sha256"])):
+                if pending := assistance.retained_counter_account_review(packet):
+                    return pending
+        if source_review is None:
+            raise cases.ServiceError(422, table_import.CSV_TAIL_SOURCE_REASON, "末行缺格的CSV仅供原件核对")
+    elif isinstance(body, ImportPostingRoleTrialRequest):
+        if body.source_row is not None:
+            from app.services import import_row_direction, import_source_direction_review
+
+            ordinary = import_row_direction.run(case_id, import_id, body)
+            if ordinary["packet"]["facts"].get("source_posting_unresolved_competing_columns"):
+                return ordinary
+            state = request.app.state
+            scope = getattr(state, "desktop_official_direction_scope", None)
+            return import_source_direction_review.run(
+                case_id, import_id, body, ordinary, scope,
+                lambda: getattr(state, "desktop_official_direction_scope", None) is scope,
+            )
         from app.services import import_posting_role_trial
 
         return import_posting_role_trial.run(case_id, import_id, body)
-    if decision := import_user_decision.run(case_id, import_id, body):
+    elif decision := import_user_decision.run(case_id, import_id, body):
         return decision
-    from app.services import desktop_model_trial
 
-    result = desktop_model_trial.run(lambda reply: assistance.import_assistance(
-        case_id, import_id, body.model_copy(update={"reply": reply}), column_trial=True), endpoints,
-        experimental_review_read=experimental_review_read)
+    def prepare(reply):
+        return assistance.import_assistance(case_id, import_id, body.model_copy(update={"reply": reply}),
+                                            column_trial=True)
+
+    if body.field == "counter_account":
+        state = request.app.state
+        official_scope = "desktop_official_counterparty_scope"
+        if source_review is not None and getattr(state, official_scope, None) is None:
+            return source_review
+        grant, active = _private_source_review(state, case_id, import_id, body, official_scope,
+                                               "desktop_verbatim_counterparty_review")
+        if grant is not None:
+            from app.services import import_verbatim_counterparty
+
+            ordinary = source_review if source_review is not None else desktop_model_trial.run(prepare, None)
+            return import_verbatim_counterparty.run(case_id, import_id, body, endpoints, grant, ordinary, active)
+    if source_review is not None:
+        return source_review
+
+    result = desktop_model_trial.run(prepare, endpoints, experimental_review_read=experimental_review_read)
     if body.prepare_layout and result["state"] == "proposal":
         from app.services import import_trial_rules
 
@@ -566,13 +708,15 @@ def review_model_trial(case_id: CaseId, body: ReviewAssistanceRequest, request: 
         if (decision := desktop_model_trial.pair_business(case_id, body, endpoints)) is not None:
             return decision
     range_tickets = {}
+    # The dispatcher may prepare twice. Only this request owns its verified selected CSV rows.
+    selected_read = {} if len(body.source_flow_ids) == len(body.target_flow_ids) == 2 else None
     result = _run_model_trial(request, body, lambda value: assistance.review_assistance(
-        case_id, value, product=True, range_tickets=range_tickets, ledger_scope=ledger_scope),
+        case_id, value, product=True, range_tickets=range_tickets, ledger_scope=ledger_scope, selected_read=selected_read),
         range_tickets=range_tickets, ledger_scope=ledger_scope)
     trial_review_receipts.record(case_id, body, result, range_tickets)
     if body.explain:
         desktop_model_trial.explain_trace(lambda _: assistance.review_assistance(
-            case_id, body, product=True, ledger_scope=bound_ledger()), request.app.state.desktop_model_trial[0], result)
+            case_id, body, product=True, ledger_scope=bound_ledger(), selected_read=selected_read), request.app.state.desktop_model_trial[0], result)
     return result
 
 

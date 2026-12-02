@@ -665,6 +665,21 @@
       "CommitRequest": {
         "additionalProperties": false,
         "properties": {
+          "column_edits": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ImportSourceColumnEdit"
+                },
+                "maxItems": 256,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Edits"
+          },
           "mapping": {
             "additionalProperties": {
               "type": "string"
@@ -1134,6 +1149,33 @@
             "pattern": "^[1-9][0-9]*$",
             "title": "Id",
             "type": "string"
+          },
+          "mirror_peer_id": {
+            "anyOf": [
+              {
+                "pattern": "^[1-9][0-9]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mirror Peer Id"
+          },
+          "mirror_role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "kept",
+                  "folded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mirror Role"
           },
           "observation_count": {
             "default": 1,
@@ -1767,6 +1809,11 @@
           "count": {
             "$ref": "#/components/schemas/FundsCount"
           },
+          "folded_observation_count": {
+            "default": 0,
+            "title": "Folded Observation Count",
+            "type": "integer"
+          },
           "observation_count": {
             "title": "Observation Count",
             "type": "integer"
@@ -2019,6 +2066,90 @@
         "title": "ImportBalanceRoleTrialRequest",
         "type": "object"
       },
+      "ImportClockWitness": {
+        "additionalProperties": false,
+        "properties": {
+          "column": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Column",
+            "type": "integer"
+          },
+          "finding": {
+            "enum": [
+              "date",
+              "clock",
+              "datetime",
+              "unresolved",
+              "other_role",
+              "corroborating"
+            ],
+            "title": "Finding",
+            "type": "string"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "text",
+                  "number",
+                  "date",
+                  "boolean",
+                  "error",
+                  "formula"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "literal_resolution": {
+            "anyOf": [
+              {
+                "enum": [
+                  "day",
+                  "minute",
+                  "second",
+                  "fraction"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Precision of the raw value in this original cell. The transaction clock role is assessed separately.",
+            "title": "Literal Resolution"
+          },
+          "raw": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Raw"
+          }
+        },
+        "required": [
+          "column",
+          "heading",
+          "raw",
+          "kind",
+          "finding"
+        ],
+        "title": "ImportClockWitness",
+        "type": "object"
+      },
       "ImportColumnComparison": {
         "additionalProperties": false,
         "properties": {
@@ -2197,10 +2328,17 @@
             "type": "array"
           },
           "header_row": {
-            "maximum": 2147483647.0,
-            "minimum": 1.0,
-            "title": "Header Row",
-            "type": "integer"
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Header Row"
           },
           "member_path": {
             "maxLength": 4096,
@@ -2216,8 +2354,7 @@
         },
         "required": [
           "revision",
-          "member_path",
-          "header_row"
+          "member_path"
         ],
         "title": "ImportColumnEvidenceRequest",
         "type": "object"
@@ -3031,6 +3168,16 @@
           "sha256": {
             "title": "Sha256",
             "type": "string"
+          },
+          "source_header": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportSourceHeader"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -3089,6 +3236,17 @@
             "title": "Header",
             "type": "string"
           },
+          "header_row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Header Row"
+          },
           "kind": {
             "default": "text",
             "enum": [
@@ -3101,6 +3259,17 @@
             ],
             "title": "Kind",
             "type": "string"
+          },
+          "present": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Present"
           },
           "value": {
             "title": "Value",
@@ -3152,6 +3321,19 @@
             "pattern": "^[0-9a-f]{32}$",
             "title": "Revision",
             "type": "string"
+          },
+          "source_row": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Row"
           }
         },
         "required": [
@@ -4015,6 +4197,193 @@
           "page_size"
         ],
         "title": "ImportRecordPage",
+        "type": "object"
+      },
+      "ImportRecordedClock": {
+        "additionalProperties": false,
+        "properties": {
+          "case_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Case Id",
+            "type": "string"
+          },
+          "header_row": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Header Row"
+          },
+          "import_id": {
+            "title": "Import Id",
+            "type": "string"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "parser_version": {
+            "title": "Parser Version",
+            "type": "string"
+          },
+          "reason": {
+            "enum": [
+              "source_clock",
+              "date_only",
+              "invalid_time",
+              "conflicting_time",
+              "missing_time",
+              "header_unproved",
+              "role_unproved",
+              "cell_type_unproved",
+              "timezone_unproved"
+            ],
+            "title": "Reason",
+            "type": "string"
+          },
+          "region_last_row": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Region Last Row"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "enum": [
+                  "day",
+                  "minute",
+                  "second",
+                  "fraction"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolution"
+          },
+          "revision": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Revision",
+            "type": "string"
+          },
+          "sha256": {
+            "title": "Sha256",
+            "type": "string"
+          },
+          "source_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Source Row",
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "reported",
+              "pending"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "trade_time_precision": {
+            "anyOf": [
+              {
+                "enum": [
+                  "date",
+                  "time",
+                  "date_or_midnight"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trade Time Precision"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "witnesses": {
+            "items": {
+              "$ref": "#/components/schemas/ImportClockWitness"
+            },
+            "title": "Witnesses",
+            "type": "array"
+          }
+        },
+        "required": [
+          "case_id",
+          "import_id",
+          "sha256",
+          "revision",
+          "parser_version",
+          "member_path",
+          "header_row",
+          "region_last_row",
+          "source_row",
+          "state",
+          "reason",
+          "value",
+          "trade_time_precision",
+          "resolution",
+          "witnesses"
+        ],
+        "title": "ImportRecordedClock",
+        "type": "object"
+      },
+      "ImportRecordedClockRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "revision": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Revision",
+            "type": "string"
+          },
+          "source_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "member_path",
+          "source_row"
+        ],
+        "title": "ImportRecordedClockRequest",
         "type": "object"
       },
       "ImportReferenceTrialRequest": {
@@ -6581,6 +6950,21 @@
       "ImportSavedRequest": {
         "additionalProperties": false,
         "properties": {
+          "column_edits": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ImportSourceColumnEdit"
+                },
+                "maxItems": 256,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Edits"
+          },
           "mapping": {
             "additionalProperties": {
               "type": "string"
@@ -7121,6 +7505,171 @@
         "title": "ImportSourceBalanceRole",
         "type": "object"
       },
+      "ImportSourceColumn": {
+        "additionalProperties": false,
+        "properties": {
+          "fields": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Fields",
+            "type": "array"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "method": {
+            "enum": [
+              "rule",
+              "manual",
+              ""
+            ],
+            "title": "Method",
+            "type": "string"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Options",
+            "type": "array"
+          },
+          "primary": {
+            "default": false,
+            "title": "Primary",
+            "type": "boolean"
+          },
+          "status": {
+            "enum": [
+              "mapped",
+              "preserve",
+              "conflict"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "heading",
+          "label",
+          "fields",
+          "options",
+          "method",
+          "status"
+        ],
+        "title": "ImportSourceColumn",
+        "type": "object"
+      },
+      "ImportSourceColumnEdit": {
+        "additionalProperties": false,
+        "properties": {
+          "column": {
+            "maximum": 256.0,
+            "minimum": 1.0,
+            "title": "Column",
+            "type": "integer"
+          },
+          "fields": {
+            "items": {
+              "enum": [
+                "reported_transaction_place",
+                "summary",
+                "channel"
+              ],
+              "type": "string"
+            },
+            "maxItems": 1,
+            "title": "Fields",
+            "type": "array"
+          },
+          "header_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "primary": {
+            "anyOf": [
+              {
+                "enum": [
+                  "reported_transaction_place",
+                  "summary",
+                  "channel"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Primary"
+          }
+        },
+        "required": [
+          "member_path",
+          "header_row",
+          "column",
+          "fields"
+        ],
+        "title": "ImportSourceColumnEdit",
+        "type": "object"
+      },
+      "ImportSourceColumnRegion": {
+        "additionalProperties": false,
+        "properties": {
+          "aligned_count": {
+            "title": "Aligned Count",
+            "type": "integer"
+          },
+          "columns": {
+            "items": {
+              "$ref": "#/components/schemas/ImportSourceColumn"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "header_row": {
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "source_rows": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Source Rows",
+            "type": "array"
+          }
+        },
+        "required": [
+          "member_path",
+          "header_row",
+          "columns",
+          "source_rows",
+          "aligned_count"
+        ],
+        "title": "ImportSourceColumnRegion",
+        "type": "object"
+      },
       "ImportSourceFieldNote": {
         "additionalProperties": false,
         "properties": {
@@ -7186,6 +7735,29 @@
           "text"
         ],
         "title": "ImportSourceFieldNote",
+        "type": "object"
+      },
+      "ImportSourceHeader": {
+        "additionalProperties": false,
+        "properties": {
+          "header_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Header Row",
+            "type": "integer"
+          },
+          "last_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Last Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "header_row",
+          "last_row"
+        ],
+        "title": "ImportSourceHeader",
         "type": "object"
       },
       "ImportSourceMetadata": {
@@ -7576,6 +8148,16 @@
             "title": "Items",
             "type": "array"
           },
+          "layout_review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportLayoutAccess"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "sha256": {
             "pattern": "^[0-9a-f]{64}$",
             "title": "Sha256",
@@ -7615,6 +8197,81 @@
           "items"
         ],
         "title": "IntakeReceipt",
+        "type": "object"
+      },
+      "MirrorDecisionRequest": {
+        "additionalProperties": false,
+        "description": "A user's decision on one pending same-pair group (ticket P0-2).",
+        "properties": {
+          "analysis_revision": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Analysis Revision",
+            "type": "string"
+          },
+          "group_key": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Group Key",
+            "type": "string"
+          },
+          "member_ids": {
+            "items": {
+              "pattern": "^[1-9][0-9]*$",
+              "type": "string"
+            },
+            "maxItems": 64,
+            "minItems": 2,
+            "title": "Member Ids",
+            "type": "array"
+          },
+          "verdict": {
+            "enum": [
+              "same",
+              "separate"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_key",
+          "member_ids",
+          "verdict",
+          "analysis_revision"
+        ],
+        "title": "MirrorDecisionRequest",
+        "type": "object"
+      },
+      "MirrorDecisionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "analysis_revision": {
+            "title": "Analysis Revision",
+            "type": "string"
+          },
+          "decision_id": {
+            "title": "Decision Id",
+            "type": "string"
+          },
+          "group_key": {
+            "title": "Group Key",
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "same",
+              "separate"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision_id",
+          "group_key",
+          "verdict",
+          "analysis_revision"
+        ],
+        "title": "MirrorDecisionResult",
         "type": "object"
       },
       "ModelTrialResult": {
@@ -7745,6 +8402,57 @@
           "configured"
         ],
         "title": "ModelTrialStatus",
+        "type": "object"
+      },
+      "OpeningReplyAction": {
+        "additionalProperties": false,
+        "properties": {
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "observe": {
+            "default": false,
+            "title": "Observe",
+            "type": "boolean"
+          },
+          "proposal": {
+            "anyOf": [
+              {
+                "enum": [
+                  "REPORTED_DESIGNATION",
+                  "NO_AFFIRMATIVE_NAME",
+                  "QUERY_ONLY",
+                  "DEFER"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposal"
+          },
+          "revision": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Revision",
+            "type": "string"
+          },
+          "source_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "member_path",
+          "source_row"
+        ],
+        "title": "OpeningReplyAction",
         "type": "object"
       },
       "PreviewFlow": {
@@ -7998,9 +8706,74 @@
         "title": "ProjectedCurrencyAmount",
         "type": "object"
       },
+      "ReportedResidenceAction": {
+        "additionalProperties": false,
+        "properties": {
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "observe": {
+            "default": false,
+            "title": "Observe",
+            "type": "boolean"
+          },
+          "proposal": {
+            "anyOf": [
+              {
+                "enum": [
+                  "REPORTED_CUSTOMER",
+                  "OTHER_PERSON",
+                  "DEFER"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposal"
+          },
+          "revision": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Revision",
+            "type": "string"
+          },
+          "source_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "member_path",
+          "source_row"
+        ],
+        "title": "ReportedResidenceAction",
+        "type": "object"
+      },
       "RepreviewRequest": {
         "additionalProperties": false,
         "properties": {
+          "column_edits": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ImportSourceColumnEdit"
+                },
+                "maxItems": 256,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Column Edits"
+          },
           "mapping": {
             "additionalProperties": {
               "type": "string"
@@ -8595,6 +9368,57 @@
         "title": "SourceLedgerSummary",
         "type": "object"
       },
+      "SubaccountColumnAction": {
+        "additionalProperties": false,
+        "properties": {
+          "member_path": {
+            "maxLength": 4096,
+            "minLength": 1,
+            "title": "Member Path",
+            "type": "string"
+          },
+          "observe": {
+            "default": false,
+            "title": "Observe",
+            "type": "boolean"
+          },
+          "prepare": {
+            "default": false,
+            "title": "Prepare",
+            "type": "boolean"
+          },
+          "proposal": {
+            "anyOf": [
+              {
+                "pattern": "^(?:C[1-9][0-9]?|DEFER)$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposal"
+          },
+          "revision": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Revision",
+            "type": "string"
+          },
+          "source_row": {
+            "maximum": 2147483647.0,
+            "minimum": 1.0,
+            "title": "Source Row",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "member_path",
+          "source_row"
+        ],
+        "title": "SubaccountColumnAction",
+        "type": "object"
+      },
       "TableSummary": {
         "additionalProperties": false,
         "properties": {
@@ -8610,6 +9434,13 @@
             "default": 0,
             "title": "Cancelled",
             "type": "integer"
+          },
+          "column_regions": {
+            "items": {
+              "$ref": "#/components/schemas/ImportSourceColumnRegion"
+            },
+            "title": "Column Regions",
+            "type": "array"
           },
           "currency_totals": {
             "additionalProperties": {
@@ -10808,6 +11639,369 @@
         ]
       }
     },
+    "/api/v1/cases/{case_id}/imports/{import_id}/intake/opening-name-response": {
+      "post": {
+        "operationId": "v1_opening_name_response",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "import_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Import Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpeningReplyAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Opening Name Response",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/imports/{import_id}/intake/reported-residence": {
+      "post": {
+        "operationId": "v1_reported_residence",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "import_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Import Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReportedResidenceAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Reported Residence",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/imports/{import_id}/intake/subaccount-column": {
+      "post": {
+        "operationId": "v1_subaccount_source_column",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "import_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Import Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubaccountColumnAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Subaccount Source Column",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
     "/api/v1/cases/{case_id}/imports/{import_id}/layout-review": {
       "post": {
         "operationId": "v1_read_import_layout",
@@ -12086,6 +13280,129 @@
           }
         },
         "summary": "Validate Ready Import Proposal",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/imports/{import_id}/ready-evidence/recorded-clock": {
+      "post": {
+        "operationId": "v1_read_recorded_clock",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "import_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{12,32}$",
+              "title": "Import Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImportRecordedClockRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportRecordedClock"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Read Recorded Clock",
         "tags": [
           "v1"
         ]
@@ -14160,6 +15477,120 @@
           }
         },
         "summary": "Import Review Signed Amounts",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/mirror-decisions": {
+      "post": {
+        "description": "Decide whether a pending group of two-ledger records is one transfer.",
+        "operationId": "v1_mirror_decision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MirrorDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MirrorDecisionResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Mirror Decision",
         "tags": [
           "v1"
         ]

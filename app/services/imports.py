@@ -7,7 +7,7 @@ import asyncio
 from bisect import bisect_right
 import datetime as dt
 import csv
-from contextlib import closing, nullcontext
+from contextlib import ExitStack, closing, nullcontext
 from copy import deepcopy
 from decimal import Decimal, localcontext
 import hashlib
@@ -26,7 +26,7 @@ from urllib.parse import urlencode
 import anyio
 
 from app import db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
-from app import import_preview_cache, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, table_direction_recheck
+from app import import_preview_cache, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_ready_evidence
@@ -37,7 +37,11 @@ OWNER_TOKEN = uuid.uuid4().hex
 TABLE_PROFILE = table_import.PROFILE
 _CONFIRMED_LAYOUT = "_confirmed_layout_v1"
 SOURCE_CURRENCY_INTERPRETATION_KEY = "_source_currency_interpretation"
-SOURCE_CURRENCY_INTERPRETATION_VERSION = 1
+SOURCE_CURRENCY_INTERPRETATION_VERSION = 2
+_REFRESHED_MONEY_READY = "_refreshed_money_ready"
+_MONEY_MAPPING_FIELDS = {"amount", "income_amt", "expense_amt"}
+_BANK_NAME_SOURCE_ONLY_POLICY = "reported-counter-bank-name-source-only-v1"
+_PRE_FINANCIAL_TABLE_PROFILES = {importer.PARSER_VERSION, table_import.IDENTITY_PROFILE, table_import.ROLE_PROFILE}
 _TRIAL_LAYOUT_DECISION = "_trial_layout_decision_v1"
 _INTAKE_POLICY = "intake-v1"
 _INTAKE_KEY = "_intake_policy"
@@ -62,6 +66,7 @@ _active_stages = ("parsing", "importing")
 _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done": "导入完成",
              "error": "导入失败，请检查文件与列映射后重试", "ready": "等待确认导入"}
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
+           "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
            "layout_preview_changed": "已确认物理表区的案件来源发生变化，请上传原件重新核对",
            "source_changed": "上传文件校验失败，请重新上传文件",
@@ -291,7 +296,10 @@ def _accounts(rows):
 def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=None, table_profile=None,
            reference_policy=None, verified_reference=None, _auto_event_profile=False, manual_mapping_evidence=False, confirmed_layout=None,
            intake_policy=None, pdf_member_observations=False, narrative_decisions=False, trial_members=False,
-           transaction_status_policy=None):
+           transaction_status_policy=None, subaccount_choice=None, recognize_material_feedback=False,
+           reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
+           direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
+           transaction_text_columns=False):
     # Never retain a previous large preview beside a newly parsed plan.
     import_preview_cache.discard()
     status_option = {"transaction_status_policy": transaction_status_policy} if transaction_status_policy else {}
@@ -303,10 +311,69 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
         if table_profile in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES):
             if suffix == ".rar" and not rar_archive.is_rar(source):
                 raise table_import.TableImportError("RAR文件签名不符，整包未接纳")
-            plan = (table_archive.direct_intake_auxiliary(source, suffix, narrative_decisions=narrative_decisions)
-                    if intake_policy == _INTAKE_POLICY and not mapping and confirmed_layout is None else None)
+            standalone_profile = table_profile == table_import.STANDALONE_FEEDBACK_PROFILE
+            reported_subaccount_fields = table_profile == table_import.REPORTED_SUBACCOUNT_FIELDS_PROFILE
+            subaccount_profile = reported_subaccount_fields or table_profile in (
+                table_import.STANDALONE_SUBACCOUNT_PROFILE, table_import.CHECKED_SUBACCOUNT_PROFILE)
+            groups_profile = table_profile == table_import.STANDALONE_REPORTED_GROUPS_PROFILE
+            personnel_profile = table_profile == table_import.REPORTED_PERSONNEL_FEEDBACK_PROFILE
+            client_profile = table_profile == table_import.SCOPED_CLIENT_FEEDBACK_PROFILE
+            address_profile = table_profile in table_import.STANDALONE_ADDRESS_FEEDBACK_PROFILES
+            measure_profile = table_profile == table_import.STANDALONE_MEASURE_FEEDBACK_PROFILE
+            account_feedback_profile = table_profile == table_import.STANDALONE_ACCOUNT_FEEDBACK_PROFILE
+            registered_intake = intake_policy == _INTAKE_POLICY
+            first_standalone_preview = (_auto_event_profile and table_profile == table_import.VOUCHER_REFERENCE_PROFILE
+                                        and (registered_intake or recognize_material_feedback and suffix == ".csv"))
+            plan = None
+            if (registered_intake or first_standalone_preview) and not mapping and confirmed_layout is None:
+                if groups_profile:
+                    plan = table_archive.direct_reported_subject_groups(source, suffix)
+                elif reported_subaccount_fields:
+                    plan = table_archive.direct_reported_subaccount_fields(source, suffix)
+                elif table_profile == table_import.CHECKED_SUBACCOUNT_PROFILE:
+                    from .subaccount_choice import checked_plan
+                    plan = checked_plan(source, suffix, subaccount_choice)
+                elif subaccount_profile or first_standalone_preview:
+                    plan = table_archive.direct_subaccount_feedback(source, suffix)
+                    if first_standalone_preview:
+                        from .subaccount_choice import checked_plan
+                        # Retain a signed material-only plan unless the selected
+                        # action genuinely adds verified per-row information.
+                        checked = checked_plan(source, suffix)
+                        if checked is not None and (plan is None or any(
+                                record["details"].get(table_import.SUBACCOUNT_RELATION_DETAIL) == "reported_parent_child_pair"
+                                for record in checked["records"])):
+                            plan = checked
+                        source.seek(0)
+                if plan is None and first_standalone_preview:
+                    plan = table_archive.direct_reported_subject_groups(source, suffix)
+                if plan is None and (address_profile or first_standalone_preview):
+                    plan = table_archive.direct_standalone_address_feedback(
+                        source, suffix, profile=table_profile if address_profile else None)
+                if plan is None and (measure_profile or first_standalone_preview):
+                    plan = table_archive.direct_standalone_measure_feedback(source, suffix)
+                if plan is None and (account_feedback_profile or first_standalone_preview and posting_selection is None):
+                    plan = table_archive.direct_standalone_account_feedback(source, suffix)
+                if plan is None and (personnel_profile or first_standalone_preview):
+                    plan = table_archive.direct_reported_personnel_feedback(source, suffix)
+                if plan is None and not (subaccount_profile or groups_profile or address_profile or measure_profile
+                                         or personnel_profile or client_profile or account_feedback_profile):
+                    plan = table_archive.direct_intake_auxiliary(
+                        source, suffix, narrative_decisions=narrative_decisions,
+                        standalone_feedback=standalone_profile or first_standalone_preview,
+                        require_standalone_feedback=standalone_profile or not registered_intake)
+                if plan is None and first_standalone_preview:
+                    plan = table_archive.direct_reported_subaccount_fields(source, suffix)
+                if plan is not None and plan["profile"] in (table_import.STANDALONE_SUBACCOUNT_PROFILE,
+                                                             table_import.CHECKED_SUBACCOUNT_PROFILE):
+                    table_archive.attach_reported_subaccount_fields(source, suffix, plan)
+            if plan is None and (client_profile or recognize_material_feedback) and not mapping and confirmed_layout is None:
+                plan = table_archive.direct_scoped_client_feedback(source, suffix)
             if plan is None:
+                if table_profile in table_import.STANDALONE_MATERIAL_PROFILES:
+                    raise table_import.TableImportError("原件不再符合登记时的独立反馈资料范围")
                 plan = (table_archive.parse(source, profile=table_profile, _stage=True, _operation_scopes=True,
+                                            ordinary_source_posting=True,
                                             member_retention=(table_archive.MEMBER_RETENTION_POLICY
                                                               if intake_policy == _INTAKE_POLICY and table_profile in table_archive.EVIDENCE_PROFILES
                                                               else None),
@@ -318,6 +385,13 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                                 voucher_reference=reference_policy is not None,
                                                 _manual_mapping_evidence=manual_mapping_evidence,
                                                 _confirmed_layout=confirmed_layout,
+                                                _reported_bank_name_roles=reported_bank_name_roles,
+                                                _retain_physical_csv=retain_physical_csv,
+                                                _source_column_edits=source_column_edits,
+                                                _transaction_text_columns=transaction_text_columns,
+                                                _direction_alternatives=direction_alternatives,
+                                                _reported_direction_codes=reported_direction_codes,
+                                                _ordinary_source_posting=True, _posting_selection=posting_selection,
                                                 _trial_xlsx=(intake_policy == _INTAKE_POLICY and _auto_event_profile
                                                              and table_profile == table_import.VOUCHER_REFERENCE_PROFILE
                                                              and suffix == ".xlsx"),
@@ -357,6 +431,8 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                      for r in plan["records"] if r["disposition"] in ("review", "unresolved")][:3]
             return frame, "", "B", dict(feedback_import.MAPPING), plan["rows"], stats
         frame, sheet = importer.read_table(source, suffix=suffix)
+        if suffix in {".csv", ".tsv", ".txt", ".xlsx"} and table_import._payer_role_columns(frame.columns):
+            raise table_import.TableImportError("旧读表规则未核准付款银行账号和卡号的物理列，请按原件重新预览")
         if mapping is None:
             mode, mapping = importer.analyze(frame, mode_hint=mode)
         mapping = _mapping(mode, mapping, list(frame.columns))
@@ -498,7 +574,8 @@ def _bind_feedback_plan(case_id, parsed):
                              for record in plan["records"] if record["disposition"] in ("review", "unresolved")][:3]
 
 
-def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_import.HISTORY_CONFLICT_BASIS):
+def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_import.HISTORY_CONFLICT_BASIS,
+                             reason="同一来源已存在不同资金解释，本次未新增流水，防止重复累计"):
     if not conflicting:
         return
     for number in conflicting:
@@ -507,7 +584,7 @@ def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_impo
         record["details"].pop("flow_sha256", None)
         record["details"].update(financial_effect="undetermined", validation_issues="conflicting_field",
                                  counterparty_basis=basis,
-                                 reason="同一来源已存在不同资金解释，本次未新增流水，防止重复累计")
+                                 reason=reason)
     from app.import_staging import StagedSequence
     if isinstance(rows, StagedSequence):
         rows.remove_numbers(conflicting)
@@ -780,13 +857,56 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats):
         stats.update(plan["stats"])
 
 
-def _bind_table_plan(case_id, parsed, *, source=None):
+def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=()):
     plan = parsed[0].attrs.get("table_plan")
     if plan is not None and plan["profile"] in _PDF_PROFILES:
         return
     store = plan.get("_plan_store") if plan is not None else None
     with store.working_maps() if store is not None and case_id is not None else nullcontext():
         _bind_table_plan_history(case_id, parsed, source=source)
+        if (case_id is not None and plan is not None
+                and plan["profile"] in table_import.SUPPORTED_PROFILES | table_archive.SUPPORTED_PROFILES):
+            from . import import_posting_overlap
+            rows, stats = parsed[4:6]
+            holds = import_posting_overlap.held_rows(case_id, plan, rows, source, _source) | set(retained_holds)
+            if holds:
+                plan[import_posting_overlap.HOLD] = sorted(holds)
+                for number in holds:
+                    plan["records"][number - 1]["details"].pop("source_ledger_evidence", None)
+                reason = ("有原币额、原交易时钟和收付两端相同的原行，原行同异待核。已保留原格。"
+                          if plan["profile"] in table_import.CSV_DIRECT_ORIGINAL_PROFILES else
+                          "本案已有可比原行，来源范围或原行同异待核。原件已保留，本行不新增资金。")
+                _table_history_conflicts(plan, rows, stats, holds, basis=import_posting_overlap.BASIS, reason=reason)
+            for number,note in plan.get("_card_conflict_notes",{}).items():
+                if number in holds:
+                    details=plan["records"][number-1]["details"]
+                    details["reason"]=details.get("reason","")+" "+note
+            for number,(note,anchor,certified) in plan.get("_card_review_notes",{}).items():
+                # A separate historic conflict or a previously frozen hold
+                # takes priority over this intra-table interpretation.
+                if anchor in holds or any(pos in holds for pos in certified):
+                    continue
+                details=plan["records"][number-1]["details"]
+                previous=details.get("reason","")
+                if note not in previous:
+                    details["reason"]=(previous+" "+note).strip()
+
+
+
+def _legacy_table_ready_session(profile, session):
+    """A table ready session from the legacy v4 parser must be re-previewed.
+
+    That parser never checked an amount heading's unit or the currency
+    column's role ("金额(万元)" 1.5 would be written as 1.50).
+    """
+    return profile == importer.PARSER_VERSION and session["suffix"] in {".csv", ".tsv", ".txt", ".xlsx", ".xls"}
+
+
+def _remember_posting_overlap(request, plan):
+    from .import_posting_overlap import HOLD
+    request.pop(HOLD, None)
+    if plan and plan.get(HOLD):
+        request[HOLD] = plan[HOLD]
 
 
 def _bind_table_plan_history(case_id, parsed, *, source=None):
@@ -917,11 +1037,16 @@ def _table_summary(plan):
     records = plan["records"]
     unresolved = (records.select(disposition="unresolved") if isinstance(records, StagedSequence)
                   else (record for record in records if record["disposition"] == "unresolved"))
+    if scope := plan.get("_posting_selected_results"):
+        unresolved = (rec for rec in unresolved if str(rec["source_row"]) in scope)
     return {"profile": plan["profile"], "record_total": len(plan["records"]),
             "accepted": len(plan["rows"]),
             "cancelled": stats.get("cancelled", 0), "excluded_flows": 0, "effective_added": None,
             **{key: stats[key] for key in ("unresolved", "non_monetary", "non_transaction", "auxiliary", "reason_counts", "currency_totals")},
             "members": plan["members"], "documents": plan["documents"],
+            # Absent when there is none, as in the v1 receipt, so the stored
+            # legacy receipt and its v1 reading stay the same document.
+            **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             "mapping_evidence": [{key: str(value) for key, value in entry.items()}
                                  for entry in plan["mapping_evidence"]],
             "unsupported_attachments": stats["reason_counts"].get("unsupported_attachment", 0),
@@ -930,7 +1055,8 @@ def _table_summary(plan):
                                      "details": {key: value for key, value in record["details"].items()
                                                  if key in table_import.FIELD_EVIDENCE_DETAILS | table_import.TIME_EVIDENCE_DETAILS
                                                  | {"validation_issues", table_direction_recheck.DETAIL_FIELD,
-                                                    table_import.table_tiered_headers.LEAF_PROOF_FIELD}
+                                                    table_import.table_tiered_headers.LEAF_PROOF_FIELD, retained_directions.DETAIL}
+                                                 or (record["reason_code"] == table_import.CSV_PHYSICAL_SOURCE_REASON or plan.get("_posting_selected_results")) and key == "reason"
                                                  or record["reason_code"] in pdf_text_observations.DISPOSITIONS
                                                  and key in pdf_text_observations.DETAILS_FIELDS}}
                                     for record in islice(unresolved, 10)]}
@@ -1034,6 +1160,13 @@ def _table_profile(session):
     return profile
 
 
+def _reported_header_has_preamble(profile, request):
+    if profile != table_import.CSV_REPORTED_HEADER_PROFILE:
+        return False
+    return any((entry["document"].get("header_row") or 0) > 1
+               for entry in request.get(import_ready_evidence._KEY, {}).get("layout_members", ()))
+
+
 def _table_overrides(session):
     return bool(json.loads(session.get("request_json") or "{}").get("_table_overrides", False))
 
@@ -1076,11 +1209,17 @@ def _validate_pdf_request(body, profile):
         raise ServiceError(422, "invalid_pdf_mapping", "PDF 原页规则不接受手工映射或主账号覆盖")
 
 
-def _validate_csv_tail_request(body, *, apply_physical_layout=False):
+def _validate_source_only_request(body, profile, *, apply_physical_layout=False):
     if (apply_physical_layout or body.mode != "B" or body.mapping
             or getattr(body, "reference_policy", None) is not None
             or _account_values(getattr(body, "self_accounts", None))
             or _account_values(getattr(body, "mark_accounts", None))):
+        if profile in table_import.STANDALONE_MATERIAL_PROFILES or profile == table_import.reported_account_material.LISTING_PROFILE:
+            raise ServiceError(422, "source_feedback_mapping_unsupported", "来源资料仅按原登记范围保留，不接受账主或资金映射")
+        if profile in table_import.CSV_SHORT_HEADER_BANK_PROFILES:
+            raise ServiceError(422, table_import.CSV_SHORT_HEADER_BANK_REASON, "银行原栏仅按逐行核证范围保留来源")
+        if profile in table_import.PHYSICAL_CSV_SOURCE_PROFILES:
+            raise ServiceError(422, table_import.CSV_PHYSICAL_SOURCE_REASON, "请按已核原列保留来源，未核物理格不能作为流水映射")
         raise ServiceError(422, table_import.CSV_TAIL_SOURCE_REASON, "末行缺格的CSV仅可按原登记范围保留来源")
 
 
@@ -1244,7 +1383,17 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     # the real extension (including an unsupported one) by truncation.
     filename = (filename[:-len(extension)][:240 - len(extension)] + extension
                 if extension else filename[:240])
+    from . import book_scope
+    books = book_scope.active
+    if books:
+        books.verify_ready_case(cid)
+        if suffix != ".zip":
+            raise ServiceError(409, "book_scope_changed", "来源超出当前两账范围")
+        books.bind(source)
     expected_size = _upload_size(source)
+    from . import ordinary_posting_review as posting_owner
+    financial_scope = (posting_owner.active.open_upload(cid, source, suffix, expected_size)
+                       if surface=="v1" and not intake_trial and posting_owner.active else None)
     if expected_size > _max_upload:
         raise ServiceError(400, "file_too_large", "文件超过 300MB，请拆分后重新上传")
     # The request owns this seekable spool until the worker has returned.
@@ -1264,19 +1413,28 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 if review is None or cancelled.is_set():
                     raise _PreviewCancelled()
         else:
-            if suffix in {".zip", ".rar"}:
+            if books:
+                archive_profile = table_archive.BANK_SOURCE_EVIDENCE_PROFILE
+                resolve_evidence = True
+            elif suffix in {".zip", ".rar"}:
                 resolve_evidence = (resolve_evidence or intake_trial or evidence_resolution.complete_family(source)
                                     or evidence_resolution.declared_auxiliary_family(source))
                 archive_profile = table_archive.evidence_profile(source)
             table_profile = (((archive_profile if resolve_evidence or archive_profile in table_archive.XLS_EVIDENCE_PROFILES else table_archive.PROFILE)
-                              if suffix == ".rar" or table_archive.should_parse(source, native_observations=True, retain_opaque=intake_trial) else None)
+                              if books or suffix == ".rar" or table_archive.should_parse(source, native_observations=True, retain_opaque=intake_trial) else None)
                              if suffix in {".zip", ".rar"} else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
-            parsed = _parse(source, suffix=suffix, table_profile=table_profile,
+            parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
                             feedback_profile=feedback_import.MICROSECOND_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
                             _auto_event_profile=table_profile in table_import.CLOSED_BANK_SUCCESSORS,
                             intake_policy=_INTAKE_POLICY if intake_trial else None,
                             pdf_member_observations=pdf_member_observations, narrative_decisions=intake_trial,
-                            trial_members=trial_members, transaction_status_policy=status_policy)
+                            trial_members=trial_members, transaction_status_policy=status_policy,
+                            recognize_material_feedback=surface == "v1", reported_bank_name_roles=True,
+                            retain_physical_csv=surface == "v1" and not intake_trial,
+                            direction_alternatives=surface == "v1" and not intake_trial,
+                            reported_direction_codes=surface == "v1" and not intake_trial,
+                            transaction_text_columns=(surface == "v1" and not intake_trial and financial_scope is None
+                                                      and suffix in {".csv", ".tsv", ".txt", ".xls", ".xlsx"}))
             if surface == "v1" and intake_trial and suffix == ".xlsx":
                 reference_basis = parsed[0].attrs.get("table_plan", {}).get("_reference_policy_basis")
             if reference_basis is not None:
@@ -1287,7 +1445,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 source.seek(0)
                 parsed = _parse(source, suffix=suffix, table_profile=table_import.VOUCHER_REFERENCE_PROFILE,
                                 reference_policy=table_import.TRANSACTION_REFERENCE_POLICY,
-                                intake_policy=_INTAKE_POLICY, narrative_decisions=True, transaction_status_policy=status_policy)
+                                intake_policy=_INTAKE_POLICY, narrative_decisions=True, transaction_status_policy=status_policy,
+                                reported_bank_name_roles=True)
         if cancelled.is_set():
             raise _PreviewCancelled()
         import_id = uuid.uuid4().hex
@@ -1320,15 +1479,24 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 parsed = _pdf_parsed(session, frozen)
                 request = {"_table_profile": pdf_import.PROFILE, "_pdf_plan": frozen}
         elif "table_plan" in parsed[0].attrs:
-            request = {"_table_profile": parsed[0].attrs["table_plan"]["profile"],
+            plan = parsed[0].attrs["table_plan"]
+            request = {"_table_profile": plan["profile"],
                        SOURCE_CURRENCY_INTERPRETATION_KEY: SOURCE_CURRENCY_INTERPRETATION_VERSION}
+            _remember_bank_name_policy(request, plan)
+            _remember_direction_policies(request, plan)
+            _remember_source_posting_holds(request, plan)
+            if plan.get(source_column_use.TEXT_POLICY):
+                request[source_column_use.TEXT_POLICY] = True
+            if financial_scope:
+                posting_owner.bind_ready(request, financial_scope, plan, session)
         else:
             request = {"_feedback_profile": parsed[0].attrs["feedback_plan"]["profile"]} if suffix == ".zip" else {}
         if reference_basis is not None:
             request.update(mode=parsed[2], mapping=parsed[3], reference_policy=table_import.TRANSACTION_REFERENCE_POLICY,
                            reference_policy_basis=reference_basis)
-        if intake_trial:
+        if intake_trial or request.get("_table_profile") in table_import.STANDALONE_MATERIAL_PROFILES:
             request[_INTAKE_KEY] = _INTAKE_POLICY
+        if intake_trial:
             request[_NARRATIVE_DECISIONS] = True
             if suffix == ".xlsx":
                 request[_ACCOUNT_USE_CODE_TRIAL] = True
@@ -1339,13 +1507,16 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
         evidence_resolution.operation_context(parsed, session["sha256"])
         pure_stamp = None if is_pdf else import_preview_cache.stamp(parsed)
         with db.transaction():
+            if books:
+                books.verify_ready_case(cid)
             if cancelled.is_set():
                 raise _PreviewCancelled()
             if cid is not None:
                 _cid(cid)
                 _bind_feedback_plan(cid, parsed)
                 _bind_table_plan(cid, parsed, source=session)
-            if intake_trial:
+                _remember_posting_overlap(request, parsed[0].attrs.get("table_plan"))
+            if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
                 request[_INTAKE_ITEMS] = _intake_materials(parsed)
             session["request_json"] = _json(request) if request else None
             db.x("""insert into import_sessions(import_id,case_id,surface,filename,suffix,sha256,size_bytes,
@@ -1369,8 +1540,23 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                         parsed, pure_stamp):
                     parsed = None  # The finite cache now owns this one original plan.
         deliberate_confirmation = (result.get("table_summary") or {}).get("profile") in {
-            table_import.CSV_TAIL_SOURCE_PROFILE, *table_import.CSV_TAIL_ORDINARY_PROFILES,
-            table_import.DEPOSIT_DIRECTION_TRIAL_PROFILE}
+            *table_import.RETAINED_CSV_SOURCE_PROFILES, *table_import.CSV_TAIL_ORDINARY_PROFILES,
+            table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE,
+            table_import.DEPOSIT_DIRECTION_TRIAL_PROFILE, table_import.REPORTED_PERSONNEL_FEEDBACK_PROFILE,
+            table_import.REPORTED_SUBACCOUNT_FIELDS_PROFILE, table_import.SCOPED_SHORT_ADDRESS_FEEDBACK_PROFILE,
+            table_import.SCOPED_CLIENT_FEEDBACK_PROFILE}
+        summary = result.get("table_summary") or {}
+        from .import_posting_overlap import HOLD
+        # Same-use text columns only offer an optional choice of summary or
+        # channel wording; they never withhold an otherwise automatic upload.
+        deliberate_confirmation = (deliberate_confirmation or posting_owner.KEY in request
+                                   or HOLD in request
+                                   or _stored_direction_alternatives(request)
+                                   or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
+        if (summary.get("unresolved") and not summary.get("accepted")
+                and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict"}.intersection(
+                    summary.get("reason_counts", {}))):
+            deliberate_confirmation = True
         result["automatic"] = not deliberate_confirmation and reference_basis is None and not (
             result.get("reference_policy_available") and reference_choice_conflict)
         return result
@@ -1478,13 +1664,25 @@ def _before_reference_rule(source, session, request, proof):
                     if record["source_row"] in disagreement_rows and record["disposition"] == "unresolved"
                     and record["reason_code"] == "conflicting_field"
                     and record["details"].get("validation_issues") == "conflicting_field"}
-        return _reference_non_number_facts(baseline[4]), eligible, None
+        prior_facts = _reference_non_number_facts(baseline[4])
+        if len(prior_facts) != proof["previous_accepted"]:
+            # Mixed history was rejected at entry. An active verified copy
+            # can reduce the count shown by the unverified preview. Rebind
+            # that count while keeping every original fact in prior_facts.
+            if not _reference_history_conflicts(session, verified=False):
+                raise ServiceError(422, "reference_layout_not_admitted", "原预览可办理的记录范围无法核对")
+            evidence_resolution.operation_context(baseline, session["sha256"])
+            _bind_feedback_plan(session["case_id"], baseline)
+            _bind_table_plan(session["case_id"], baseline, source=session)
+            if len(baseline[4]) != proof["previous_accepted"]:
+                raise ServiceError(422, "reference_layout_not_admitted", "原预览可办理的记录范围无法核对")
+        return prior_facts, eligible, None
     finally:
         _close_staging(baseline)
 
 
 def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False, trial_roles=False,
-               trial_layout_decision=None, field_note_policy=None, reference_trial=None, reference_rule=False):
+               trial_layout_decision=None, field_note_policy=None, reference_trial=None, reference_rule=False, subaccount_choice=None, posting_ballot=None):
     with db.transaction():
         session = _session(case_id, import_id, surface, bind=True)
         if session["stage"] in _active_stages or session["stage"] == "done":
@@ -1492,11 +1690,110 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
         revision = body.revision if apply_physical_layout else getattr(body, "ready_revision", None)
         if surface == "v1" and revision is not None:
             import_ready_evidence.require_revision(session, revision)
-        profile = _table_profile(session)
         request = json.loads(session.get("request_json") or "{}")
+        stored_profile = request.get("_table_profile")
+        refresh_account_feedback = stored_profile == table_import.AMBIGUOUS_CSV_SOURCE_PROFILE
+        refresh_account_listing = stored_profile == table_import.reported_account_material.PREVIOUS_LISTING_PROFILE
+        if refresh_account_listing:
+            if surface != "v1" or apply_physical_layout or session["suffix"] != ".csv":
+                raise ServiceError(409, "preview_changed", "请用留存原件重新核对短行位置")
+            profile = table_import.reported_account_material.LISTING_PROFILE
+        elif refresh_account_feedback:
+            if (surface != "v1" or apply_physical_layout or session["suffix"] != ".csv"
+                    or request.get(_INTAKE_KEY) != _INTAKE_POLICY):
+                raise ServiceError(409, "preview_changed", "旧预览的来源用途不明确，请用原件重新上传")
+            profile = table_import.STANDALONE_ACCOUNT_FEEDBACK_PROFILE
+        else:
+            profile = _table_profile(session)
+        refresh_bank_workbook = (
+            surface == "v1" and profile in {table_import.VOUCHER_REFERENCE_PROFILE,
+                                             table_import.PREVIOUS_BANK_FEEDBACK39_WORKBOOK_PROFILE}
+            and session["suffix"] == ".xlsx"
+            and not (apply_physical_layout or request.get(_CONFIRMED_LAYOUT) or request.get(_INTAKE_KEY)
+                     or request.get("reference_policy") or _table_overrides(session)
+                     or getattr(body, "reference_policy", None))
+            and body.mode == session["mode"] == "B" and body.mapping == json.loads(session["mapping_json"])
+            and table_import.is_bank_feedback39(json.loads(session["columns_json"] or "[]")))
+        if profile == table_import.PREVIOUS_BANK_FEEDBACK39_WORKBOOK_PROFILE:
+            if not refresh_bank_workbook:
+                raise ServiceError(409, "preview_changed", "请沿用原工作簿映射重新核对收付端点用途")
+            profile = table_import.VOUCHER_REFERENCE_PROFILE
+        refresh_direct_endpoints = profile == table_import.PREVIOUS_CSV_DIRECT_ORIGINAL_PROFILE
+        if profile in table_import.CSV_DIRECT_ORIGINAL_PROFILES:
+            if (surface != "v1" or apply_physical_layout or body.mode != session["mode"]
+                    or body.mapping != json.loads(session["mapping_json"])):
+                raise ServiceError(409, "preview_changed", "请按当前原件预览核对原报收付端点")
+            if refresh_direct_endpoints:
+                profile = table_import.VOUCHER_REFERENCE_PROFILE
+        refresh_source_scope = profile == table_import.PREVIOUS_CSV_SOURCE_COLUMN_PROFILE
+        if refresh_source_scope:
+            if surface != "v1" or not revision:
+                raise ServiceError(409, "preview_changed", "请按当前原件重新核对来源表区")
+            profile = table_import.CSV_SOURCE_COLUMN_PROFILE
+            # An old choice was offered before its row scope was proved.
+            request.pop(source_column_use.CHOICES, None)
+        refresh_reported_marker = profile == table_import.PREVIOUS_CSV_REPORTED_MARKER_HEADER_PROFILE
+        if refresh_reported_marker:
+            if surface != "v1" or apply_physical_layout:
+                raise ServiceError(409, "preview_changed", "请按留存原件重新核对方向用途")
+            profile = table_import.CSV_REPORTED_MARKER_HEADER_PROFILE
+        refresh_reported_header = profile in {table_import.PREVIOUS_CSV_REPORTED_HEADER_PROFILE,
+                                               table_import.CSV_TYPED_REPORTED_HEADER_PROFILE}
+        if refresh_reported_header:
+            if surface != "v1" or apply_physical_layout:
+                raise ServiceError(409, "preview_changed", "请按同一原件重新核对原报账号与卡号")
+            profile = table_import.CSV_REPORTED_HEADER_PROFILE
+        from . import ordinary_book_review
+        request.pop(ordinary_book_review.KEY,None)
+        from . import ordinary_posting_review as posting_owner
+        financial_scope = posting_owner.for_repreview(session,request,body,revision,posting_ballot)
+        if financial_scope and any((apply_physical_layout,trial_roles,trial_layout_decision,field_note_policy,reference_trial,reference_rule,subaccount_choice)):
+            raise ServiceError(409,"posting_mapping_changed","限定核对不得改变原件字段职责")
+        refresh_direction_book = profile in table_import.PREVIOUS_CSV_DIRECTION_ROWS_PROFILES
+        if refresh_direction_book:
+            if surface != "v1":
+                raise ServiceError(409, "preview_changed", "请按当前原件重新核对方向所指账方")
+            profile = table_import.CSV_REPORTED_DIRECTION_ROWS_PROFILE
+        column_edits = getattr(body, "column_edits", None)
+        if column_edits is not None:
+            supported = (profile in table_import.CSV_COLUMN_USE_PROFILES | table_import.EDITABLE_REPORTED_HEADER_PROFILES
+                         or request.get(source_column_use.TEXT_POLICY) is True)
+            if not supported or surface != "v1" or not revision or apply_physical_layout:
+                raise ServiceError(409, "preview_changed", "请按当前来源预览修改原列用途")
+            request[source_column_use.CHOICES] = [item.model_dump() for item in column_edits]
+        refresh_short_header = profile == table_import.PREVIOUS_CSV_SHORT_HEADER_BANK_PROFILE
+        if refresh_short_header:
+            profile = table_import.CSV_SHORT_HEADER_BANK_PROFILE
+        previous_ordinary_money = (_previous_ordinary_money(session, request, profile)
+                                   and bool(json.loads(session["mapping_json"] or "{}").keys() & _MONEY_MAPPING_FIELDS))
+        # These historical readers did not understand transaction unit columns.
+        # Refresh on the original upload with today's reader before any write.
+        previous_generic_archive = (profile == table_archive.HEADER_PROFILE
+                                    and request.get(SOURCE_CURRENCY_INTERPRETATION_KEY) in (None, 1))
+        if previous_ordinary_money and profile in _PRE_FINANCIAL_TABLE_PROFILES:
+            profile = table_import.VOUCHER_REFERENCE_PROFILE
+        elif previous_generic_archive:
+            profile = table_archive.PROFILE
+        if subaccount_choice is not None:
+            items = request.get(_INTAKE_ITEMS, ())
+            if profile != table_import.VOUCHER_REFERENCE_PROFILE or not revision:
+                raise ServiceError(409, "subaccount_preview_changed", "已有处置或来源已发生变化")
+            if not items:
+                with _source(session, snapshot=True) as previous:
+                    prior = _parse(previous, suffix=session["suffix"], table_profile=profile)
+                try:
+                    items = _intake_materials(prior)
+                finally:
+                    _close_staging(prior)
+            if not items or any(item["accepted"] or item["auxiliary"] for item in items):
+                raise ServiceError(409, "subaccount_preview_changed", "不能改写此前已核的记录或资金")
+            request[_INTAKE_KEY] = _INTAKE_POLICY
+            profile = table_import.CHECKED_SUBACCOUNT_PROFILE
+            request["_table_profile"] = profile
         layout = request.get(_CONFIRMED_LAYOUT)
-        if profile == table_import.CSV_TAIL_SOURCE_PROFILE:
-            _validate_csv_tail_request(body, apply_physical_layout=apply_physical_layout)
+        if (profile in table_import.RETAINED_CSV_SOURCE_PROFILES | table_import.STANDALONE_MATERIAL_PROFILES
+                    or profile == table_import.reported_account_material.LISTING_PROFILE):
+            _validate_source_only_request(body, profile, apply_physical_layout=apply_physical_layout)
         if profile == table_import.CSV_TAIL_REFERENCE_PROFILE and (
                 apply_physical_layout or body.mode != session["mode"] or body.mapping != json.loads(session["mapping_json"])
                 or "reference_policy" in body.model_fields_set and reference_trial is None
@@ -1556,13 +1853,45 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
         elif layout and (revision is None or body.mode != session["mode"] or body.mapping != json.loads(session["mapping_json"])):
             raise ServiceError(409, "preview_changed", "已确认物理表区须按同一预览使用或重新确认表区")
         import_preview_cache.discard(import_id)
+        columns = json.loads(session["columns_json"] or "[]")
+        frozen_mapping = json.loads(session["mapping_json"] or "{}")
+        # A physical-layout request carries regions instead of one whole-file
+        # mapping, so the retained-selection refreshes below do not apply to it.
+        chosen_mapping = None if apply_physical_layout else body.mapping
+        direction_alternatives = _ordinary_direction_alternatives(session, request, profile)
+        if (chosen_mapping is not None and direction_alternatives and not _stored_direction_alternatives(request)
+                and body.mapping == frozen_mapping):
+            directions, amounts = table_import.stored_direction_alternative_labels(columns, profile)
+            chosen_mapping = {field: column for field, column in chosen_mapping.items()
+                              if not (column in directions and field != "direction" or field == "direction" and column in amounts)}
+        if (chosen_mapping is not None and profile in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES
+                and not _stored_bank_name_policy(request) and body.mapping == frozen_mapping
+                and chosen_mapping.get("counter_bank") in table_import.stored_counter_bank_name_columns(columns, profile)):
+            # Refresh a retained old selection on the same physical column.
+            # Only the proved bank name is kept; other manual choices survive.
+            chosen_mapping = {field: column for field, column in chosen_mapping.items() if field != "counter_bank"}
+        refresh_tab_bank_role = table_import.needs_tab_counter_bank_refresh(columns, profile)
+        if refresh_tab_bank_role:
+            profile = table_import.COUNTER_BANK_NAME_TAB_PROFILE
         with _source(session, snapshot=True) as source:
+            try:
+                refresh_endpoints = _old_reported_endpoint_scope(session, profile) and (
+                    table_import.reported_endpoint_repreview_profile(source, session["suffix"]))
+                if _reported_header_has_preamble(profile, request):
+                    scope = table_import._reported_header_plan(table_import._bytes(source))
+                    if scope and scope["profile"] == table_import.CSV_REPORTED_MARKER_HEADER_PROFILE:
+                        profile = table_import.CSV_REPORTED_MARKER_HEADER_PROFILE
+                        refresh_reported_marker = True
+            except table_import.TableImportError as exc:
+                raise ServiceError(422, "invalid_table_file", str(exc)) from exc
+            if refresh_endpoints:
+                profile = refresh_endpoints
+            source.seek(0)
             is_table = profile in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES)
             overrides = bool(layout) or is_table and (_table_overrides(session) or body.mode != session["mode"]
-                                                     or body.mapping != json.loads(session["mapping_json"]))
+                                                     or body.mapping != frozen_mapping)
             if is_table and not layout:
-                columns = json.loads(session["columns_json"])
-                _table_mapping(body.mode, body.mapping, columns, profile=profile, reject_nonposting_amounts=True)
+                _table_mapping(body.mode, chosen_mapping, columns, profile=profile, reject_nonposting_amounts=True)
                 if overrides and profile in table_archive.SUPPORTED_PROFILES:
                     raise ServiceError(422, "invalid_mapping", "反馈包按成员独立校验，不能使用整包字段覆盖")
                 if (surface == "v1" and request.get(_INTAKE_KEY) == _INTAKE_POLICY
@@ -1578,16 +1907,27 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             reference_proof = reference_trial or (None if clear_reference_trial else request.get(_REFERENCE_COLUMNS_TRIAL))
             if reference_proof is not None and _reference_history_conflicts(session, verified=True):
                 raise ServiceError(409, "reference_original_active", _errors["reference_original_active"])
-            if reference_rule:
+            if reference_trial is not None:
                 prior_facts, eligible, expected_numbers = _before_reference_rule(source, session, request, reference_trial)
                 source.seek(0)
             use_request_mapping = not layout and (not is_table or overrides)
+            refresh_ordinary_money = (previous_ordinary_money and not refresh_endpoints and not overrides
+                                      and not (explicit_reference_policy or reference_trial))
             parsed = _parse(source, body.mode if use_request_mapping else None,
-                            body.mapping if use_request_mapping else None, suffix=session["suffix"],
+                            chosen_mapping if use_request_mapping else None, suffix=session["suffix"],
                             feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
                             table_profile=profile, reference_policy=reference_policy, verified_reference=reference_proof,
-                            manual_mapping_evidence=overrides, confirmed_layout=layout,
+                            reported_bank_name_roles=True,
+                            direction_alternatives=direction_alternatives,
+                            reported_direction_codes=(surface == "v1" and not overrides
+                                                      and request.get(_INTAKE_KEY) != _INTAKE_POLICY),
+                            source_column_edits=request.get(source_column_use.CHOICES),
+                            transaction_text_columns=request.get(source_column_use.TEXT_POLICY) is True,
+                            subaccount_choice=subaccount_choice, manual_mapping_evidence=overrides, confirmed_layout=layout,
+                            posting_selection=financial_scope,
                             intake_policy=request.get(_INTAKE_KEY),
+                            _auto_event_profile=refresh_ordinary_money or refresh_direct_endpoints or refresh_bank_workbook,
+                            retain_physical_csv=refresh_direct_endpoints,
                             transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
                             pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
                             narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
@@ -1598,15 +1938,14 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
             evidence_resolution.operation_context(parsed, session["sha256"])
             _bind_feedback_plan(session["case_id"], parsed)
             _bind_table_plan(session["case_id"], parsed, source=session)
-            if reference_rule:
+            if reference_trial is not None:
                 selected_facts = _reference_non_number_facts(parsed[4])
                 additions = selected_facts.keys() - prior_facts.keys()
                 if expected_numbers is not None:
                     facts_changed = (selected_facts != prior_facts or expected_numbers != {
                         row["_source_row"]: row["trade_no"] for row in parsed[4]})
                 else:
-                    facts_changed = (len(prior_facts) != reference_trial["previous_accepted"]
-                                     or not additions or not additions <= eligible
+                    facts_changed = (not additions or not additions <= eligible
                                      or any(selected_facts.get(number) != facts for number, facts in prior_facts.items()))
                 if facts_changed:
                     raise ServiceError(422, "reference_layout_not_admitted", "分列试算未能保全既有事实并解决编号冲突")
@@ -1619,6 +1958,22 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 request.update(mode=parsed[2], mapping=parsed[3], _table_overrides=overrides,
                                _manual_mapping_evidence_v1=overrides)
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = SOURCE_CURRENCY_INTERPRETATION_VERSION
+                if table_plan := parsed[0].attrs.get("table_plan"):
+                    _remember_bank_name_policy(request, table_plan)
+                    _remember_direction_policies(request, table_plan)
+                    _remember_source_posting_holds(request, table_plan)
+                    _remember_posting_overlap(request, table_plan)
+                    if not table_plan.get(source_column_use.TEXT_POLICY):
+                        request.pop(source_column_use.TEXT_POLICY, None)
+                    if financial_scope:
+                        posting_owner.bind_ready(request,financial_scope,table_plan,session)
+                if (previous_ordinary_money or previous_generic_archive or refresh_endpoints or refresh_direct_endpoints or refresh_bank_workbook
+                        or refresh_tab_bank_role or refresh_short_header or refresh_source_scope or refresh_direction_book
+                        or refresh_reported_header or refresh_reported_marker or refresh_account_feedback
+                        or refresh_account_listing):
+                    request["_table_profile"] = parsed[0].attrs["table_plan"]["profile"]
+                if previous_ordinary_money and surface == "v1":
+                    request[_REFRESHED_MONEY_READY] = True
                 if layout:
                     plan = parsed[0].attrs["table_plan"]
                     if not table_import.confirmed_plan_admissible(plan, layout["policy"]):
@@ -1647,6 +2002,10 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 db.x("update import_sessions set request_json=? where import_id=?", [_json(request), import_id])
                 session["request_json"] = _json(request)
             result = _preview_result(session, parsed, legacy=surface == "legacy")
+            from .import_posting_overlap import HOLD
+            if (posting_owner.KEY in request or HOLD in request or source_column_use.TEXT_POLICY in request
+                    or request.get(table_import.SOURCE_POSTING_HOLDS_KEY)):
+                result["automatic"] = False
             if request.get(_TRIAL_LAYOUT_DECISION, {}).get("origin") == "model_assisted":
                 result["layout_model_assisted"] = True
             if surface == "v1":
@@ -1667,11 +2026,11 @@ def _reference_history_conflicts(session, *, verified):
         left join import_sessions prior on prior.case_id=s.case_id and prior.import_id=s.source_id
         where s.case_id=? and s.sha256=? and s.source_id<>? and s.parser_version<>?
         and (coalesce(json_extract_string(prior.request_json, '$._verified_reference_columns_v1.policy')=?, false) <> ?
-          or prior.import_id is null and s.parser_version in (?,?) and exists (
+          or prior.import_id is null and s.parser_version in (select unnest(?::varchar[])) and exists (
               select 1 from import_records r where r.case_id=s.case_id and r.source_id=s.source_id
                 and json_extract_string(r.details_json, '$.source_reference_policy')=?))
         limit 1""", [session["case_id"], session["sha256"], session["import_id"], table_import.CSV_TAIL_SOURCE_PROFILE,
-                      table_import.VERIFIED_REFERENCE_POLICY, verified, *sorted(table_import.VERIFIED_REFERENCE_PROFILES),
+                      table_import.VERIFIED_REFERENCE_POLICY, verified, sorted(table_import.VERIFIED_REFERENCE_PROFILES),
                       table_import.VERIFIED_REFERENCE_POLICY]))
 
 
@@ -1737,6 +2096,8 @@ def _receipt(raw):
 def _run(import_id):
     journal_records = None
     parsed = None
+    # Holds the write lock from the data commit through the completion report.
+    completing = ExitStack()
     try:
         with db._lock:
             found = db.q_raw("select * from import_sessions where import_id=? and owner_token=? and stage='parsing'",
@@ -1745,6 +2106,10 @@ def _run(import_id):
                 return
             session = found[0]
         request = json.loads(session["request_json"])
+        from . import ordinary_posting_review as posting_owner
+        financial_scope = request.get(posting_owner.KEY)
+        if financial_scope:
+            posting_owner.require_current(session,financial_scope,request.get("ready_revision"),ready=False)
         layout = request.get(_CONFIRMED_LAYOUT)
         profile = _table_profile(session)
         is_pdf_review = profile == pdf_import.PROFILE
@@ -1760,7 +2125,7 @@ def _run(import_id):
                 parsed = _pdf_parsed(session, request.get("_pdf_plan"))
             else:
                 try:
-                    if layout is None and _REFERENCE_COLUMNS_TRIAL not in request:
+                    if not financial_scope and layout is None and _REFERENCE_COLUMNS_TRIAL not in request:
                         parsed = import_preview_cache.take(import_preview_cache.key(session, _table_profile(session), overrides))
                 except (OSError, ValueError):
                     raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
@@ -1773,6 +2138,12 @@ def _run(import_id):
                         reference_policy=request.get("reference_policy") if is_table else None,
                         verified_reference=request.get(_REFERENCE_COLUMNS_TRIAL),
                         manual_mapping_evidence=bool(request.get("_manual_mapping_evidence_v1")), confirmed_layout=layout,
+                        reported_bank_name_roles=_stored_bank_name_policy(request),
+                        direction_alternatives=_stored_direction_alternatives(request),
+                        reported_direction_codes=request.get(retained_directions.ORDINARY_CODES_KEY) is True,
+                        source_column_edits=request.get(source_column_use.CHOICES),
+                        transaction_text_columns=request.get(source_column_use.TEXT_POLICY) is True,
+                        posting_selection=financial_scope,
                         intake_policy=request.get(_INTAKE_KEY),
                         transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
                         pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
@@ -1781,6 +2152,20 @@ def _run(import_id):
             _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
         table_plan = _frame.attrs.get("table_plan")
+        if financial_scope and financial_scope["outcomes"]!=(table_plan or {}).get("_posting_selected_results"):
+            raise ServiceError(409,"posting_review_changed","本次原件核证结果已变更，请重新预览")
+        posting_key = table_import.SOURCE_POSTING_HOLDS_KEY
+        if (table_plan or {}).get(posting_key) != request.get(posting_key):
+            raise ServiceError(409, "source_posting_repreview", _errors["source_posting_repreview"])
+        if request.get(retained_directions.ORDINARY_CODES_KEY) is True:
+            head = (table_plan or {}).get(retained_directions.ORDINARY_CODES_KEY)
+            if not head or rows:
+                raise ServiceError(409, "preview_changed", "方向表头码义与当前原件预览不符，请重新预览")
+            # Keep the ordinary mapping controls on preview. The formal
+            # receipt can show the exact physical columns and explanations.
+            table_plan["documents"][0].update(physical_headers=head, physical_width=len(head))
+        from . import ordinary_book_review
+        ordinary_book_review.apply(session,request.get(ordinary_book_review.KEY),table_plan)
         if profile == table_import.CSV_TAIL_REFERENCE_PROFILE and rows and _REFERENCE_COLUMNS_TRIAL not in request:
             raise ServiceError(422, "invalid_reference_policy", "请先核证末行缺格原表的编号用途")
         if not rows and plan is None and table_plan is None:
@@ -1794,15 +2179,26 @@ def _run(import_id):
                  [processed_total, _now(), import_id])
         # One shared transaction includes the receipt, provenance and account
         # changes. Restart can never observe durable rows without their receipt.
+        # No other write may run between the data commit and the completion
+        # report: another import reading this session as still active would
+        # persist a schedule-dependent review decision.
+        completing.enter_context(db._lock)
         with db.import_transaction() as con:
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
+            if financial_scope:
+                posting_owner.require_current(current,financial_scope,request.get("ready_revision"),ready=False)
+            if (book_receipt := request.get(ordinary_book_review.KEY)) and book_receipt.get("choice"):
+                ordinary_book_review.check_owner(current,book_receipt,book_receipt["revision"])
             if profile in table_import.VERIFIED_REFERENCE_PROFILES and _reference_history_conflicts(
                     session, verified=_REFERENCE_COLUMNS_TRIAL in request):
                 raise ServiceError(409, "reference_original_active", _errors["reference_original_active"])
             _bind_feedback_plan(session["case_id"], parsed)
-            _bind_table_plan(session["case_id"], parsed, source=session)
+            from .import_posting_overlap import HOLD
+            _bind_table_plan(session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()))
+            if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
+                raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
                 materials_before = request.get(_INTAKE_ITEMS, [])
                 materials_after = _intake_materials(parsed)
@@ -1839,9 +2235,16 @@ def _run(import_id):
                     journal_records = _JournalRecords((plan or table_plan)["records"])
                     (plan or table_plan)["records"] = journal_records
                     _close_staging(parsed)
+            overlap_keys=(table_plan or {}).get("_card_posting_keys",{})
+            overlap_links=(table_plan or {}).get("_card_existing_postings",{})
+            if overlap_keys or overlap_links:
+                active_positions={row["_source_row"] for row in rows}
+                overlap_keys={n:k for n,k in overlap_keys.items() if n in active_positions and k[3] in active_positions}
+                overlap_links={n:v for n,v in overlap_links.items() if n in active_positions}
             receipt = importer.commit_rows(session["filename"], mode, rows, stats,
                                            case_id=session["case_id"], provenance=provenance,
                                            standalone_csv_keys=standalone_keys,
+                                           posting_keys=overlap_keys, posting_links=overlap_links,
                                            trial_occurrence_links=(table_plan or {}).get("_trial_occurrence_links"),
                                            **({"verified_reference_rows": {
                                                record["record_no"]: record["details"][table_import.VERIFIED_REFERENCE_OCCURRENCE]
@@ -1925,18 +2328,29 @@ def _run(import_id):
                 request.pop("_pdf_plan", None)
             if is_pdf or request.get(_INTAKE_KEY) == _INTAKE_POLICY:
                 db.x("update import_sessions set request_json=? where import_id=?", [_json(request), import_id])
-            db.x("""update import_sessions set stage='done',done=?,total=?,result_json=?,error_code=null,
+            # The durable receipt commits with the facts, but the job stays
+            # active: DuckDB can show a large commit to other connections
+            # while its commit-time checkpoint is still writing it, and an
+            # exit then loses the whole transaction.
+            db.x("""update import_sessions set done=?,total=?,result_json=?,error_code=null,
                       updated_at=?,expires_at=? where import_id=? and owner_token=?""",
                  [processed_total, processed_total, _json(receipt), _now(), _now() + dt.timedelta(days=30), import_id, OWNER_TOKEN])
+        # Report completion only after the data commit has returned.
+        with db.transaction():
+            db.x("""update import_sessions set stage='done',updated_at=? where import_id=? and owner_token=?
+                      and stage='importing' and result_json is not null""", [_now(), import_id, OWNER_TOKEN])
+        completing.close()
     except Exception as error:
         code = ("import_integrity_failed" if isinstance(error, import_validation.IntegrityError) else
                 error.code if isinstance(error, ServiceError) and error.code in _errors else "import_failed")
         with db.transaction():
             now = _now()
+            # A committed receipt is never turned into a failure.
             db.x("""update import_sessions set stage='error',done=0,result_json=null,error_code=?,updated_at=?,expires_at=?
-                      where import_id=? and owner_token=? and stage in ('parsing','importing')""",
+                      where import_id=? and owner_token=? and stage in ('parsing','importing') and result_json is null""",
                  [code, now, now + dt.timedelta(days=30), import_id, OWNER_TOKEN])
     finally:
+        completing.close()
         import_preview_cache.discard(import_id)
         _close_staging(parsed)
         if journal_records is not None:
@@ -1960,9 +2374,207 @@ def _check_saved_layout_amount_roles(session, manifest, layout, profile):
             _table_mapping(region["mode"], mapping, columns, profile=profile, reject_nonposting_amounts=True)
 
 
-def _needs_currency_repreview(session, stored, columns, profile):
+def _previous_ordinary_money(session, stored, profile):
+    return (profile in {table_import.VOUCHER_REFERENCE_PROFILE, *_PRE_FINANCIAL_TABLE_PROFILES}
+            and session["suffix"] in {".csv", ".tsv", ".txt"}
+            and stored.get(SOURCE_CURRENCY_INTERPRETATION_KEY) in (None, 1)
+            and not any(stored.get(key) for key in (_CONFIRMED_LAYOUT, _INTAKE_KEY, _TRANSACTION_STATUS_POLICY,
+                                                   "reference_policy", _REFERENCE_COLUMNS_TRIAL)))
+
+
+def _previous_money_equivalent(session, stored, columns, profile, manifest):
+    if (not manifest or session["surface"] != "v1" or profile != table_import.VOUCHER_REFERENCE_PROFILE
+            or not _previous_ordinary_money(session, stored, profile)):
+        return False
+    members = manifest.get("layout_members", ())
+    if len(members) != 1 or members[0]["scope"]["header_rows"] != [1]:
+        return False
+    if stored.get(SOURCE_CURRENCY_INTERPRETATION_KEY) is None:
+        earlier_aliases = table_import.SOURCE_CURRENCY_HEADINGS - {"币种代码"}
+        if any(table_import._header_parts(column, profile)[0] in earlier_aliases
+               for column in table_import._mapping_headers(columns, profile)):
+            return False
+    mapping = json.loads(session["mapping_json"])
+    overrides = bool(stored.get("_table_overrides"))
+    if overrides and "currency" not in mapping:
+        return False
+    try:
+        with _source(session, snapshot=True) as original:
+            plan = table_import.parse(original, suffix=session["suffix"], profile=profile,
+                                      mode=session["mode"] if overrides else None, mapping=mapping if overrides else None,
+                                      _auto_event_profile=True, _manual_mapping_evidence=overrides, _prove_previous_money=True)
+    except table_import.TableImportError:
+        return False
+    document = plan["documents"][0] if plan.get("_previous_money_equivalent") else None
+    return (document is not None and plan["columns"] == columns and plan["mode"] == session["mode"]
+            and plan["mapping"] == mapping
+            and all(document[field] == value for field, value in members[0]["scope"].items()))
+
+
+def _stored_bank_name_policy(request):
+    return request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) in (
+        table_import.COUNTER_BANK_NAME_POLICY, _BANK_NAME_SOURCE_ONLY_POLICY)
+
+
+def _bank_name_mapping_present(plan):
+    return any(item["field"] == "counter_bank_name" for item in plan["mapping_evidence"])
+
+
+def _remember_bank_name_policy(request, plan):
+    key = table_import.COUNTER_BANK_NAME_POLICY_KEY
+    if request.get(key) == _BANK_NAME_SOURCE_ONLY_POLICY:
+        request.pop(key)
+    profile = plan["profile"]
+    if profile not in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES:
+        return
+    if _bank_name_mapping_present(plan):
+        request[key] = table_import.COUNTER_BANK_NAME_POLICY
+    elif (key not in request and not plan["rows"]
+          and table_import.stored_counter_bank_name_columns(plan["columns"], profile)):
+        # A current preview can check a bank-name heading without selecting
+        # a role for it. Replay that decision for a source-only receipt.
+        request[key] = _BANK_NAME_SOURCE_ONLY_POLICY
+
+
+def _ordinary_direction_alternatives(session, request, profile):
+    return (session["surface"] == "v1" and session["suffix"] in {".csv", ".tsv", ".txt"}
+            and profile in table_import.DIRECTION_ALTERNATIVES_PROFILES
+            and not request.get(_CONFIRMED_LAYOUT) and request.get(_INTAKE_KEY) != _INTAKE_POLICY)
+
+
+def _stored_direction_alternatives(request):
+    return request.get(table_import.DIRECTION_ALTERNATIVES_POLICY_KEY) == table_import.DIRECTION_ALTERNATIVES_POLICY
+
+
+def _direction_alternatives_present(plan):
+    return any(entry["basis"] == table_import.DIRECTION_ALTERNATIVES_POLICY for entry in plan["mapping_evidence"])
+
+
+def _remember_direction_policies(request, plan):
+    if _direction_alternatives_present(plan):
+        request[table_import.DIRECTION_ALTERNATIVES_POLICY_KEY] = table_import.DIRECTION_ALTERNATIVES_POLICY
+    else:
+        request.pop(table_import.DIRECTION_ALTERNATIVES_POLICY_KEY, None)
+    if plan.get(retained_directions.ORDINARY_CODES_KEY):
+        request[retained_directions.ORDINARY_CODES_KEY] = True
+    else:
+        request.pop(retained_directions.ORDINARY_CODES_KEY, None)
+
+
+def _remember_source_posting_holds(request, plan):
+    key = table_import.SOURCE_POSTING_HOLDS_KEY
+    if key in plan:
+        request[key] = plan[key]
+    else:
+        request.pop(key, None)
+
+
+def _old_direction_alternatives_changed(session, stored, profile, columns):
+    if stored.get(table_import.DIRECTION_ALTERNATIVES_POLICY_KEY) == table_import.DIRECTION_ALTERNATIVES_TRIAL_POLICY:
+        return True
+    if _stored_direction_alternatives(stored) or not _ordinary_direction_alternatives(session, stored, profile):
+        return False
+    if table_import.stored_direction_alternative_labels(columns, profile)[0]:
+        return True
+    members = stored.get(import_ready_evidence._KEY, {}).get("layout_members", ())
+    if len(members) == 1 and len(members[0]["scope"]["header_rows"]) == 1:
+        return False
+    # A later region may declare a role absent from the first saved column list.
+    with _source(session, snapshot=True) as original:
+        parsed = _parse(original, suffix=session["suffix"], table_profile=profile, direction_alternatives=True,
+                        reference_policy=stored.get("reference_policy"), verified_reference=stored.get(_REFERENCE_COLUMNS_TRIAL))
+    try:
+        return _direction_alternatives_present(parsed[0].attrs["table_plan"])
+    finally:
+        _close_staging(parsed)
+
+
+def _old_bank_name_ready_changed(session, stored, profile, columns):
+    if (_stored_bank_name_policy(stored) or profile == table_import.COUNTER_BANK_NAME_TAB_PROFILE
+            or profile not in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES):
+        return False
+    if table_import.stored_counter_bank_name_columns(columns, profile):
+        return True
+    members = stored.get(import_ready_evidence._KEY, {}).get("layout_members", ())
+    if len(members) == 1 and len(members[0]["scope"]["header_rows"]) == 1:
+        return False
+    if import_preview_cache.holds(import_preview_cache.key(session, profile, _table_overrides(session))):
+        # This process sealed the preview with bank-name roles enabled and
+        # recorded any role it proved, so the saved reading is not an old one.
+        return False
+    # A later region's columns aren't in the first saved mapping. Look at the
+    # actual retained source before allowing the old interpretation to write.
+    # Read it the way this session was registered: an intake source may only
+    # be readable through its intake reader.
+    with _source(session, snapshot=True) as original:
+        parsed = _parse(original, suffix=session["suffix"], table_profile=profile,
+                        reference_policy=stored.get("reference_policy"),
+                        verified_reference=stored.get(_REFERENCE_COLUMNS_TRIAL),
+                        transaction_status_policy=stored.get(_TRANSACTION_STATUS_POLICY),
+                        reported_bank_name_roles=True,
+                        intake_policy=stored.get(_INTAKE_KEY),
+                        pdf_member_observations=stored.get(_PDF_MEMBER_OBSERVATIONS) is True,
+                        narrative_decisions=stored.get(_NARRATIVE_DECISIONS) is True)
+    try:
+        return _bank_name_mapping_present(parsed[0].attrs["table_plan"])
+    finally:
+        _close_staging(parsed)
+
+
+def _old_reported_endpoint_scope(session, profile):
+    return (profile in ({table_import.VOUCHER_REFERENCE_PROFILE, table_import.DEPOSIT_AMOUNT_PROFILE}
+                        | table_import.PRIOR_ENDPOINT_NOTE_PROFILES)
+            and session["suffix"] in {".csv", ".tsv", ".txt"}
+            and table_import.reported_endpoint_columns(table_import._mapping_headers(
+                json.loads(session["columns_json"] or "[]"), profile)) is not None)
+
+
+def _equivalent_endpoint_ready(original, session, stored, profile, updated, manifest):
+    if profile in table_import.PRIOR_ENDPOINT_NOTE_PROFILES:
+        # Those ready receipts allowed a prefix to narrow the scope. Only
+        # the refreshed original can authorize a new financial confirmation.
+        return False
+    if not manifest or any(stored.get(key) for key in (
+            _INTAKE_KEY, _CONFIRMED_LAYOUT, _REFERENCE_COLUMNS_TRIAL, _TRANSACTION_STATUS_POLICY)):
+        return False
+    from app import source_ledger
+
+    overrides = bool(stored.get("_table_overrides"))
+    mapping = json.loads(session["mapping_json"]) if overrides else None
+    mode = session["mode"] if overrides else None
+    options = dict(suffix=session["suffix"], mode=mode, mapping=mapping,
+                   voucher_reference=stored.get("reference_policy") is not None,
+                   reference_policy=stored.get("reference_policy"), _manual_mapping_evidence=overrides)
+    try:
+        plans = [table_import.parse(original, profile=version, **options) for version in (profile, updated)]
+    except table_import.TableImportError:
+        return False
+
+    def recorded_outcomes(plan):
+        for row in plan["records"]:
+            ledger = json.loads(row["details"].get(source_ledger.FIELD, "{}"))
+            details = row["details"]
+            yield (row["record_key"], row["disposition"], row["reason_code"],
+                   details.get("reason"), details.get("counterparty_basis"),
+                   details.get("source_account_column"), details.get("source_field_evidence"),
+                   ledger if ledger.get("kind") in {"ledger", "financial"} else None)
+
+    old, new = plans
+    return (all(old[field] == new[field] for field in ("mode", "mapping", "columns", "documents", "rows"))
+            and list(recorded_outcomes(old)) == list(recorded_outcomes(new)))
+
+
+def _needs_currency_repreview(session, stored, columns, profile, manifest):
     if stored.get(SOURCE_CURRENCY_INTERPRETATION_KEY) == SOURCE_CURRENCY_INTERPRETATION_VERSION:
         return False
+    if profile in table_import.SUPPORTED_PROFILES and profile not in table_import.STANDALONE_MATERIAL_PROFILES:
+        layout_members = stored.get(import_ready_evidence._KEY, {}).get("layout_members", ())
+        original_columns = table_import._mapping_headers(columns, profile)
+        money = (_MONEY_MAPPING_FIELDS & json.loads(session.get("mapping_json") or "{}").keys()
+                 or _MONEY_MAPPING_FIELDS & table_import._candidates(original_columns, profile).keys())
+        multiple_regions = sum(len(entry["scope"]["header_rows"]) for entry in layout_members) > 1
+        if money or multiple_regions:
+            return not _previous_money_equivalent(session, stored, columns, profile, manifest)
     # A legacy archive preview retained only the first member's mapping.
     # Its original decisions cannot be recovered from that partial metadata.
     if profile in table_archive.SUPPORTED_PROFILES:
@@ -1999,6 +2611,8 @@ def _needs_currency_repreview(session, stored, columns, profile):
 def _commit(case_id, import_id, body, surface, *, trial_roles=False):
     with db.transaction():
         session = _session(case_id, import_id, surface, bind=True)
+        if getattr(body, "column_edits", None) is not None:
+            raise ServiceError(409, "preview_changed", "原列用途修改后请先重新预览")
         revision = getattr(body, "ready_revision", None)
         manifest = None
         if surface == "v1" and session["stage"] not in (*_active_stages, "done") and revision is not None:
@@ -2014,14 +2628,42 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
 
                 if import_column_trial.mapping_conflict(session):
                     raise ServiceError(409, "trial_source_role_conflict", "原件说明与已登记映射冲突，请核对原件并重新预览")
+            stored = json.loads(session.get("request_json") or "{}")
+            if stored.get("_table_profile") in {table_import.AMBIGUOUS_CSV_SOURCE_PROFILE,
+                                               table_import.reported_account_material.PREVIOUS_LISTING_PROFILE}:
+                raise ServiceError(409, "preview_changed", "请用留存原件重新预览，核对当前来源用途")
             profile = _table_profile(session)
+            if profile == table_import.PREVIOUS_CSV_DIRECT_ORIGINAL_PROFILE:
+                raise ServiceError(409, "preview_changed", "旧准备须用同一原件重新核对收付端点的适用行")
+            if profile == table_import.PREVIOUS_BANK_FEEDBACK39_WORKBOOK_PROFILE:
+                raise ServiceError(409, "preview_changed", "旧准备须用同一工作簿重新核对收付端点用途")
+            if profile == table_import.PREVIOUS_CSV_SOURCE_COLUMN_PROFILE:
+                raise ServiceError(409, "preview_changed", "旧来源用途未核物理表区，请用同一原件重新预览")
+            if profile in table_import.PREVIOUS_CSV_DIRECTION_ROWS_PROFILES:
+                raise ServiceError(409, "preview_changed", "旧方向用途未核原报方向所指账方，请用同一原件重新预览")
+            if profile == table_import.PREVIOUS_CSV_SHORT_HEADER_BANK_PROFILE:
+                raise ServiceError(409, "preview_changed", "请用同一原件重新预览银行原栏候选位置")
+            if profile == table_import.PREVIOUS_CSV_REPORTED_HEADER_PROFILE:
+                raise ServiceError(409, "preview_changed", "请用同一原件重新预览原报账号与卡号用途")
+            if profile == table_import.PREVIOUS_CSV_REPORTED_MARKER_HEADER_PROFILE:
+                raise ServiceError(409, "preview_changed", "请用同一原件重新预览表前的方向用途")
+            if _reported_header_has_preamble(profile, stored):
+                with _source(session, snapshot=True) as original:
+                    try:
+                        scope = table_import._reported_header_plan(table_import._bytes(original))
+                    except table_import.TableImportError as exc:
+                        raise ServiceError(409, "preview_changed", "表前的方向用途尚未核准，请重新预览") from exc
+                if scope and scope["profile"] == table_import.CSV_REPORTED_MARKER_HEADER_PROFILE:
+                    raise ServiceError(409, "preview_changed", "请用同一原件重新预览表前的方向用途")
+            if _legacy_table_ready_session(profile, session):
+                raise ServiceError(409, "preview_changed", "旧版准备未核对原币种和金额尺度，请重新上传原件预览")
             is_pdf = profile in _PDF_PROFILES
             is_table = profile in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES)
             if is_pdf:
                 _validate_pdf_request(body, profile)
-            if profile == table_import.CSV_TAIL_SOURCE_PROFILE:
-                _validate_csv_tail_request(body)
-            stored = json.loads(session.get("request_json") or "{}")
+            if (profile in table_import.RETAINED_CSV_SOURCE_PROFILES | table_import.STANDALONE_MATERIAL_PROFILES
+                    or profile == table_import.reported_account_material.LISTING_PROFILE):
+                _validate_source_only_request(body, profile)
             if stored.get(_PDF_MEMBER_OBSERVATIONS) is True and (
                 _account_values(getattr(body, "self_accounts", None))
                 or _account_values(getattr(body, "mark_accounts", None))
@@ -2036,9 +2678,23 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                     and any(item["accepted"] for item in stored.get(_INTAKE_ITEMS, ()))):
                 raise ServiceError(422, "invalid_reference_policy", "请先核证末行缺格原表的编号用途")
             layout = stored.get(_CONFIRMED_LAYOUT)
-            if ((layout or _REFERENCE_COLUMNS_TRIAL in stored
+            if surface == "v1" and profile in table_import.REPORTED_ENDPOINT_PROFILES and revision is None:
+                raise ServiceError(409, "preview_changed", "请按当前预览确认原报收付端点")
+            if surface == "v1" and profile == table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE and revision is None:
+                raise ServiceError(409, "preview_changed", "请按当前工作簿预览确认原币、金额和端点")
+            if (stored.get(_REFRESHED_MONEY_READY) and revision is None
+                    and stored.get(import_ready_evidence._KEY, {}).get("layout_members")):
+                raise ServiceError(409, "preview_changed", "请按当前原件预览确认币种与金额尺度")
+            if ((layout or _REFERENCE_COLUMNS_TRIAL in stored or stored.get(retained_directions.ORDINARY_CODES_KEY) is True
+                    or (stored.get(source_column_use.TEXT_POLICY) is True and source_column_use.CHOICES in stored)
                     or surface == "v1" and stored.get(import_source_money.RECEIPT_KEY) or profile in {
-                    table_import.DEPOSIT_DIRECTION_TRIAL_PROFILE, *table_import.CSV_TAIL_ORDINARY_PROFILES})
+                    table_import.DEPOSIT_DIRECTION_TRIAL_PROFILE, table_import.REPORTED_PERSONNEL_FEEDBACK_PROFILE,
+                    table_import.REPORTED_SUBACCOUNT_FIELDS_PROFILE, table_import.SCOPED_SHORT_ADDRESS_FEEDBACK_PROFILE,
+                    table_import.SCOPED_CLIENT_FEEDBACK_PROFILE, table_import.CSV_SHORT_HEADER_BANK_PROFILE,
+                    table_import.STANDALONE_ACCOUNT_FEEDBACK_PROFILE, table_import.reported_account_material.LISTING_PROFILE,
+                    table_import.CSV_DIRECT_ORIGINAL_PROFILE,
+                    *table_import.PHYSICAL_CSV_SOURCE_PROFILES,
+                    *table_import.CSV_TAIL_ORDINARY_PROFILES})
                     and revision is None):
                 raise ServiceError(409, "preview_changed", "提交已核证表区需要当前预览修订")
             if profile in table_import.VERIFIED_REFERENCE_PROFILES and _reference_history_conflicts(
@@ -2050,22 +2706,62 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                 if body.reference_policy != stored_policy:
                     raise ServiceError(409, "preview_changed", "引用策略与已校验预览不同，请先重新预览")
             columns = json.loads(session["columns_json"] or "[]")
-            if is_table and _needs_currency_repreview(session, stored, columns, profile):
-                raise ServiceError(409, "preview_changed", "来源币种表头的处理规则已更新，请重新预览确认")
+            if (session["suffix"] in {".csv", ".tsv", ".txt", ".xlsx"}
+                    and profile != table_import.PAYMENT_SOURCE_PROFILE
+                    and table_import._payer_role_columns(table_import._mapping_headers(columns, profile))):
+                raise ServiceError(409, "preview_changed", "旧预览未核付款银行账号与卡号两列职责，请重新上传原件预览")
             mapping = ({} if is_pdf else _table_mapping(body.mode, body.mapping, columns, profile=profile) if is_table
                        else _mapping(body.mode, body.mapping, columns))
             if is_table and (body.mode != session["mode"] or mapping != json.loads(session["mapping_json"])):
                 raise ServiceError(409, "preview_changed", "映射与已校验预览不同，请先重新预览")
             if is_table:
                 _reject_nonposting_amount_mapping(columns, mapping, profile)
+                if (_old_direction_alternatives_changed(session, stored, profile, columns)
+                        or _stored_direction_alternatives(stored) and revision is None):
+                    raise ServiceError(409, "preview_changed", "请按同一原件的当前预览核对收付标志和交易金额")
+                if _old_bank_name_ready_changed(session, stored, profile, columns):
+                    raise ServiceError(409, "preview_changed", "请用同一原件重新核对对方银行名称的用途")
+                if (surface == "v1" and _stored_bank_name_policy(stored) and stored.get(import_ready_evidence._KEY)
+                        and revision is None):
+                    raise ServiceError(409, "preview_changed", "请按当前预览确认原报对方银行名称")
+                if _old_reported_endpoint_scope(session, profile):
+                    with _source(session, snapshot=True) as original:
+                        try:
+                            updated = table_import.reported_endpoint_repreview_profile(original, session["suffix"])
+                        except table_import.TableImportError as exc:
+                            raise ServiceError(409, "preview_changed", "原件端点作用域未核准，请重新核对") from exc
+                        if updated and not _equivalent_endpoint_ready(original, session, stored, profile, updated, manifest):
+                            raise ServiceError(409, "preview_changed", "请用已登记的同一原件重新预览收付端点")
+                if _needs_currency_repreview(session, stored, columns, profile, manifest):
+                    raise ServiceError(409, "preview_changed", "旧准备须按同一原件重新核对币种与金额尺度")
                 if layout:
                     _check_saved_layout_amount_roles(session, manifest, layout, profile)
             if session["suffix"] == ".zip" and not is_table and (body.mode != "B" or mapping != feedback_import.MAPPING):
                 raise ServiceError(422, "fixed_feedback_mapping", "资金反馈包的格式规则不可更改，请重新预览")
             request = _request(body, mapping)
+            from . import ordinary_posting_review as posting_owner
+            if context := stored.get(posting_owner.KEY):
+                posting_owner.require_current(session,context,revision)
+                if body.mode!=session["mode"] or mapping!=json.loads(session["mapping_json"]):
+                    raise ServiceError(409,"posting_review_changed","核对的原行或映射已变更")
+                request[posting_owner.KEY]={**context,"write_revision":revision}
+                request["ready_revision"]=revision
+            from . import ordinary_book_review
+            if (book_receipt := stored.get(ordinary_book_review.KEY)) and book_receipt["revision"]==revision:
+                if book_receipt.get("choice"):
+                    ordinary_book_review.check_owner(session,book_receipt,revision)
+                request[ordinary_book_review.KEY] = book_receipt
             request['material_group_id']=material_group_id
             if SOURCE_CURRENCY_INTERPRETATION_KEY in stored:
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = stored[SOURCE_CURRENCY_INTERPRETATION_KEY]
+            if _stored_bank_name_policy(stored):
+                request[table_import.COUNTER_BANK_NAME_POLICY_KEY] = stored[table_import.COUNTER_BANK_NAME_POLICY_KEY]
+            if _stored_direction_alternatives(stored):
+                request[table_import.DIRECTION_ALTERNATIVES_POLICY_KEY] = table_import.DIRECTION_ALTERNATIVES_POLICY
+            if holds := stored.get(table_import.SOURCE_POSTING_HOLDS_KEY):
+                request[table_import.SOURCE_POSTING_HOLDS_KEY] = holds
+            if stored.get(retained_directions.ORDINARY_CODES_KEY) is True:
+                request[retained_directions.ORDINARY_CODES_KEY] = True
             if stored.get(_INTAKE_KEY) == _INTAKE_POLICY:
                 request[_INTAKE_KEY] = _INTAKE_POLICY
                 request[_INTAKE_ITEMS] = stored.get(_INTAKE_ITEMS, [])
@@ -2090,6 +2786,15 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                 overrides = _table_overrides(session)
                 request.update(_table_profile=_table_profile(session), _table_overrides=overrides,
                                _manual_mapping_evidence_v1=overrides)
+                if source_column_use.CHOICES in stored:
+                    request[source_column_use.CHOICES] = stored[source_column_use.CHOICES]
+                if source_column_use.TEXT_POLICY in stored and revision is not None:
+                    request[source_column_use.TEXT_POLICY] = stored[source_column_use.TEXT_POLICY]
+                elif source_column_use.TEXT_POLICY in stored:
+                    import_preview_cache.discard(import_id)
+                from .import_posting_overlap import HOLD
+                if HOLD in stored:
+                    request[HOLD] = stored[HOLD]
                 if stored_policy is not None:
                     request["reference_policy"] = stored_policy
                     if "reference_policy_basis" in stored:
@@ -2135,7 +2840,8 @@ def _progress(case_id, import_id, surface):
     stage, error_code = session["stage"], session["error_code"]
     error = _errors.get(error_code, _messages["error"]) if stage == "error" else None
     result = {"import_id": import_id, "stage": stage, "done": session["done"], "total": session["total"],
-              "message": error or _messages[stage], "result": json.loads(session["result_json"]) if session["result_json"] else None,
+              "message": error or _messages[stage],
+              "result": json.loads(session["result_json"]) if session["result_json"] and stage == "done" else None,
               "error": error, "error_code": error_code,
               "source_available": _source_available(session),
               "recoverable": stage == "error" and _source_available(session)}
@@ -2301,8 +3007,14 @@ def get_source_file(case_id, source_id):
         return _source(session, snapshot=True), session["filename"]
 
 
-def _restored_intake(case_id, source_id):
+def _require_intake_profile(profile, allow_trial):
+    if not allow_trial and profile not in table_import.STANDALONE_MATERIAL_PROFILES:
+        raise ServiceError(404, "model_trial_disabled", "此操作仅在桌面隔离试用中可用")
+
+
+def _restored_intake(case_id, source_id, *, allow_trial=True):
     cid, source = _journal_source(case_id, source_id, include_pdf=True)
+    _require_intake_profile(source["parser_version"], allow_trial)
     if source["origin"] != "package":
         raise _missing()
     rows = db.q_raw("""select m.member_path,m.role,m.sha256,m.size_bytes,
@@ -2347,15 +3059,16 @@ def _restored_intake(case_id, source_id):
             "sha256": source["sha256"], "stage": stage, "source_available": False, "items": items}
 
 
-def intake(case_id, import_id):
-    """Display the current activity and original positions of an isolated intake."""
+def intake(case_id, import_id, *, allow_trial=True):
+    """Display current material activity and its original positions."""
     with db.read_snapshot():
         try:
             session = _session(case_id, import_id)
         except ServiceError as error:
             if error.code != "import_not_found":
                 raise
-            return _restored_intake(case_id, import_id)
+            return _restored_intake(case_id, import_id, allow_trial=allow_trial)
+        _require_intake_profile(_table_profile(session), allow_trial)
         request = json.loads(session["request_json"] or "{}")
         if request.get(_INTAKE_KEY) != _INTAKE_POLICY:
             raise ServiceError(404, "intake_not_registered", "这次导入没有材料分类记录")
@@ -2386,6 +3099,9 @@ def intake(case_id, import_id):
                                          + (f"&pdf_page={page}" if page else "") if stage == "done" else None})
         result = {"version": _INTAKE_POLICY, "case_id": str(session["case_id"]), "source_id": import_id,
                   "sha256": session["sha256"], "stage": stage, "source_available": available, "items": items}
+        if available and stage == "ready" and session["expires_at"] and session["expires_at"] > _now():
+            if layout_review := import_ready_evidence.layout_access(request.get(import_ready_evidence._KEY, {})):
+                result["layout_review"] = layout_review
         if available and stage in {"ready", "done"}:
             notes = import_ready_evidence.intake_source_field_notes(session, items)
             if notes:
@@ -2393,18 +3109,25 @@ def intake(case_id, import_id):
         return result
 
 
-def get_source_member_file(case_id, source_id, member_path):
+def get_source_member_file(case_id, source_id, member_path, *, allow_trial=True):
     """Open only a known material position and verify any archive leaf bytes."""
-    from .. import import_originals
-
     with db.read_snapshot():
         session = _session(case_id, source_id)
+        _require_intake_profile(_table_profile(session), allow_trial)
         request = json.loads(session["request_json"] or "{}")
         if request.get(_INTAKE_KEY) != _INTAKE_POLICY:
             raise _missing()
         member = next((item for item in request.get(_INTAKE_ITEMS, ()) if item["member_path"] == member_path), None)
         if member is None:
             raise _missing()
+    return _open_registered_member(session, member)
+
+
+def _open_registered_member(session, member):
+    """Open a member whose authority was already checked against its registration."""
+    from .. import import_originals
+
+    member_path = member["member_path"]
     original = _source(session, snapshot=True)
     if session["suffix"] not in (".zip", ".rar"):
         return original, session["filename"]
@@ -2559,6 +3282,11 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
         for item in items:
             item['original'] = (pdf_text_observations.original_cells(item['details'])
                                 if item['reason_code'] in pdf_text_observations.DISPOSITIONS else None)
+            if source['parser_version'] == table_import.PREVIOUS_CSV_SOURCE_COLUMN_PROFILE:
+                for key in (*table_import.FIELD_EVIDENCE_DETAILS, source_column_use.DETAIL):
+                    item['details'].pop(key, None)
+                if item['disposition'] == 'unresolved':
+                    item['details']['reason'] = '旧版来源用途的表区待核，原格按物理位置保留。'
         if source["parser_version"] in _PDF_PROFILES or pdf_observation_member:
             try:
                 stream, _ = (get_source_member_file(cid, source_id, member_path) if pdf_observation_member
@@ -2590,6 +3318,28 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
             and session["size_bytes"] <= import_layout_trial._MAX_FILE_BYTES
         )
         evidence = [entry for entry in summary.get('mapping_evidence', []) if entry.get('member_path') == member_path]
+        review_profile = source["parser_version"]
+        if (review_profile == table_import.AMBIGUOUS_CSV_SOURCE_PROFILE
+                and members[0]["role"] == "auxiliary" and document.get("role") == "account" and evidence
+                and all(entry.get("basis") == "closed_account_feedback_columns" for entry in evidence)):
+            # Bind old account receipts by their recorded contract, not by
+            # the colliding number. The persisted row decisions stay frozen.
+            review_profile = table_import.STANDALONE_ACCOUNT_FEEDBACK_PROFILE
+        book_column, active_book_batch = None, None
+        if (session and session["surface"] == "v1" and session["stage"] == "done"
+                and source["origin"] == "upload" and member_path == "table.csv"
+                and session["suffix"] in {".csv", ".tsv", ".txt"}
+                and source["parser_version"] in {table_import.VOUCHER_REFERENCE_PROFILE, table_import.TYPED_ENDPOINT_PROFILE}
+                and len(summary.get("members", ())) == len(summary.get("documents", ())) == 1
+                and source["sha256"] == members[0]["sha256"] == session["sha256"]
+                and members[0]["role"] == "table" and document.get("header_rows") == [1]
+                and session["size_bytes"] <= import_layout_trial._MAX_FILE_BYTES
+                and 2 < document["source_rows"] <= import_layout_trial._MAX_SOURCE_ROWS
+                and table_import.table_source_roles.explicit_ledger_projection(document["columns"])):
+            direction = [entry for entry in evidence if entry["field"] == "direction"]
+            if len(direction) == 1 and str(direction[0]["header_row"]) == "1":
+                book_column = int(direction[0]["column_index"])
+                active_book_batch = _registered_original(cid, source_id)["active_batch_id"]
         if not evidence:
             evidence = [{'field': field, 'column': column} for field, column in json.loads(source['mapping_json']).items()]
         if source['parser_version'] in feedback_import.SUPPORTED_PROFILES:
@@ -2606,15 +3356,125 @@ def review_records(case_id, source_id, member_path, view='all', page=1, page_siz
                 raise
             original_error = '原件不可用，无法显示原始单元格'
     if original is not None:
+        current_book_rows = None
+        numbered_account_report = review_profile in table_import.reported_account_material.LISTING_RECEIPT_PROFILES
+        recorded_positions = ({(int(entry["column_index"]), entry["field"]) for entry in evidence}
+                              if numbered_account_report else set())
+        physical_scope = ((1, len(document["columns"]))
+                          if source['parser_version'] == table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE
+                          and document.get("header_rows") == [1]
+                          and table_import.is_bank_feedback39(document.get("columns", ())) else None)
         try:
             with original:
                 cells = import_originals.read_cells(original, session['suffix'], members[0], document, evidence,
-                                                    {item['source_row'] for item in items}, source['parser_version'],
-                                                    for_layout=unclassified_trial_csv)
+                                                    {item['source_row'] for item in items}, review_profile,
+                                                    for_layout=unclassified_trial_csv, physical_presence=True)
+                if active_book_batch is not None:
+                    original.seek(0)
+                    with import_originals.csv_original_records(original, members[0]["encoding"], document,
+                                                               source["parser_version"]) as records:
+                        current_book_rows = list(islice(records, document["source_rows"] + 1))
             for item in items:
-                item['original'] = cells[item['source_row']]
+                row_cells = cells[item['source_row']]
+                if (source['parser_version'] in {table_import.CSV_DIRECT_ORIGINAL_PROFILE, table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE}
+                        and item['reason_code'] == 'missing_identity'):
+                    for entry in json.loads(item['details'].get('source_field_evidence', '[]')):
+                        if entry.get('role') in {table_import.QUERY_ONLY_ACCOUNT_ROLE, table_import.QUERY_ONLY_IDENTIFIER_ROLE}:
+                            if 1 <= entry['column_index'] <= len(row_cells):
+                                cell = row_cells[entry['column_index'] - 1]
+                                cell['fields'] = [field for field in cell['fields'] if field != entry['field']]
+                if (source['parser_version'] == table_import.reported_account_material.PROFILE
+                        and 'source_account_column' not in item['details']):
+                    for cell in row_cells:
+                        cell['fields'] = [field for field in cell['fields']
+                                          if field != table_import.reported_account_material.ACCOUNT]
+                if review_profile == table_import.STANDALONE_ACCOUNT_FEEDBACK_PROFILE:
+                    table_archive.bind_account_feedback_original(
+                        row_cells, item['details'].get('source_field_evidence', '[]'))
+                if review_profile == table_import.CSV_PAIRED_MARKER_HEADER_PROFILE:
+                    from .. import reported_headers
+
+                    claims = reported_headers.paired_marker_evidence(item['details'].get('source_field_evidence', '[]'))
+                    if claims is None or any(index > len(row_cells) for index in claims):
+                        raise ValueError("两种原报标志与原行不符")
+                    for cell in row_cells:
+                        if claim := claims.get(cell["column"]):
+                            if (claim["role"] not in cell["fields"] or claim["column"] != cell["header"]
+                                    or claim["raw"] != cell["value"]):
+                                raise ValueError("已登记的标志原格与原件不符")
+                        else:
+                            cell["fields"] = []
+                if numbered_account_report:
+                    fields = table_import.reported_account_material.listing_evidence(
+                        item['details'].get('source_field_evidence', '[]'))
+                    if fields is None or any(index > len(row_cells) for index in fields):
+                        raise ValueError("原报账号用途位置与原行不符")
+                    for cell in row_cells:
+                        column = cell["column"]
+                        cell["fields"] = []
+                        if field := fields.get(column):
+                            if ((column, field["role"]) not in recorded_positions or cell["value"] != field["raw"]
+                                    or table_import._columns([field["column"]], review_profile)[0]
+                                    != document["columns"][column - 1]):
+                                raise ValueError("已登记用途与原格不符")
+                            cell.update(header=field["column"], header_row=1, fields=[field["role"]])
+                if text := item['details'].get(source_column_use.TEXT_DETAIL):
+                    adopted = list(source_column_use.text_evidence(text, item['source_row'], row_cells,
+                                                                  physical_scope=physical_scope))
+                    positions = {(entry["role"], entry["column_index"]) for entry in adopted}
+                    fields = json.loads(item['details'].get('source_field_evidence') or '[]')
+                    fields = [entry for entry in fields if (entry.get("role"), entry.get("column_index")) not in positions]
+                    fields.extend(adopted)
+                    item['details']['source_field_evidence'] = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
+                if source['parser_version'] in table_import.CSV_COLUMN_USE_PROFILES and (
+                        use := source_column_use.read_detail(item['details'].get(source_column_use.DETAIL),
+                                                            table_import.MAX_COLUMNS)):
+                    first, last = use['region']
+                    if use['region'] != document.get(source_column_use.SCOPE) or not first < item['source_row'] <= last:
+                        raise ValueError('原行超出已核来源用途表区')
+                    if (selection := use['selected']) is not None:
+                        selected = row_cells[selection - 1]
+                        if not selected['value'].strip() or len(row_cells) != len(document.get('physical_headers', ())):
+                            raise ValueError('原格与登记的来源用途不一致')
+                        selected['fields'] = [source_column_use.PLACE]
+                if source['parser_version'] in table_import.CSV_DIRECTION_ROWS_PROFILES and (
+                        direction := item['details'].get(retained_directions.DETAIL)):
+                    claim = retained_directions.read_detail(
+                        direction, scoped=source['parser_version'] != table_import.PREVIOUS_CSV_DIRECTION_ROWS_PROFILE)
+                    first, last = document[retained_directions.SCOPE]
+                    heading = claim['header_column']
+                    columns = claim['possible_columns']
+                    book = claim.get('book_scope') or {}
+                    if (first != 1 or not first < item['source_row'] <= last
+                            or heading != document.get(source_column_use.DIRECTION_COLUMN)
+                            or any(column > len(row_cells) for column in (*columns, *book.get('columns', ())))
+                            or claim['owner_column'] is not None and claim['owner_column'] > len(row_cells)):
+                        raise ValueError('方向用途超出当前已登记原位')
+                    if len(columns) == 1 and not claim['possible_missing']:
+                        cell = row_cells[columns[0] - 1]
+                        original_heading = document['physical_headers'][heading - 1]
+                        if field_evidence := item['details'].get('source_field_evidence'):
+                            recorded = [field for field in json.loads(field_evidence) if field.get('role') == 'direction']
+                            if (len(recorded) != 1 or recorded[0].get('raw') != cell['value']
+                                    or recorded[0].get('column_index') != columns[0]
+                                    or recorded[0].get('column') != original_heading):
+                                raise ValueError('方向用途与已登记原格不一致')
+                        cell.update(header=original_heading, header_row=first, fields=['direction'])
+                item['original'] = row_cells
         except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error, zipfile.BadZipFile, import_originals.ET.ParseError):
             original_error = '原始单元格暂无法读取，请另存原件查看'
+        if not original_error and current_book_rows and len(current_book_rows) == document["source_rows"]:
+            notes = retained_directions.review_book_rows(current_book_rows, book_column, items)
+            if notes:
+                # This projected source fact is available only for the
+                # operation that still supports the verified original.
+                with db._lock:
+                    active = _registered_original(cid, source_id)
+                    if active["active_batch_id"] == active_book_batch and active["source_state"] == "retained":
+                        for item in items:
+                            if note := notes.get(item["source_row"]):
+                                item["details"][retained_directions.BOOK_REVIEW] = note[retained_directions.DETAIL]
+                                item["details"]["reason"] += " " + note["reason"]
     return {'case_id': str(cid), 'source_id': source_id, 'member_path': member_path, 'view': view,
             'counts': counts, 'items': items, 'total': counts[view], 'page': page, 'page_size': page_size,
             'issue': issue, 'original_error': original_error}
@@ -2686,7 +3546,7 @@ def list_sessions(case_id, limit=100, import_id=None):
                       "source_available": available, "recoverable": row["stage"] == "error" and available,
                       "request": {k: v for k, v in json.loads(row["request_json"]).items() if not k.startswith("_")}
                                  if row["request_json"] and "mode" in json.loads(row["request_json"]) else None,
-                      "result": json.loads(row["result_json"]) if row["result_json"] else None})
+                      "result": json.loads(row["result_json"]) if row["result_json"] and row["stage"] == "done" else None})
     return {"case_id": str(cid), "items": items}
 
 
@@ -2695,6 +3555,10 @@ def recover_interrupted():
     import_preview_cache.discard()
     with db.transaction():
         now = _now()
+        # The receipt and its facts committed together; only the completion
+        # report was lost. Never replay writes.
+        db.x("""update import_sessions set stage='done',updated_at=? where stage='importing' and result_json is not null
+                and (owner_token is null or owner_token<>?)""", [now, OWNER_TOKEN])
         rows = db.q_raw("""update import_sessions set stage='error',done=0,result_json=null,error_code='import_interrupted',
                            updated_at=?,expires_at=? where stage in ('parsing','importing')
                            and (owner_token is null or owner_token<>?) returning import_id""",

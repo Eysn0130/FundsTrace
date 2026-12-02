@@ -4,7 +4,7 @@ These are investigative leads, never an attribution of conserved principal. Time
 values remain the local, timezone-free transaction timestamps stored by import.
 """
 from collections import defaultdict, deque
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from decimal import Decimal, localcontext
 from typing import Literal
 
@@ -83,39 +83,6 @@ class PathInvestigationIn(TimeInvestigationIn):
         return self
 
 
-def mirror_groups(rows):
-    """Existing graph FIFO rule: each row has at most one <=120-second mirror.
-
-    Caller supplies time/id ordered records. SQL's second truncation is retained.
-    Values are original flow IDs, not invented transaction identities.
-    """
-    pending, groups = {}, {}
-    tolerance = timedelta(seconds=120)
-    for row in rows:
-        if row.get("resolution_policy") == "typed-account-evidence-v1":
-            continue
-        stamp = row.get("mirror_time", row.get("trade_time"))
-        if any(row.get(key) is None for key in ("payer_account", "payee_account", "amount")) or stamp is None:
-            continue
-        if not row["payer_account"] or not row["payee_account"]:
-            continue
-        stamp = stamp.replace(microsecond=0)
-        ledger = row.get("self_account") or ""
-        if (not ledger or ledger not in (row["payer_account"], row["payee_account"])
-                or row["payer_account"] == row["payee_account"]):
-            continue
-        key = (row["payer_account"], row["payee_account"], row["amount"], row.get("currency") or "", transaction_time.basis(row))
-        queue = pending.setdefault(key, deque())
-        while queue and stamp - queue[0][0] > tolerance:
-            queue.popleft()
-        if queue and not (ledger and ledger == queue[0][1]):
-            _, _, canonical = queue.popleft()
-            groups[canonical] = [row["id"]]
-        else:
-            queue.append((stamp, ledger, row["id"]))
-    return groups
-
-
 def _stamp(value):
     return value.isoformat(sep=" ") if value is not None else None
 
@@ -174,6 +141,12 @@ def _load(body):
     for row in selected:
         if row.get("fact_event_id"):
             mirrors[row["id"]] = [item for item in by_event[row["fact_event_id"]] if item != row["id"]]
+    folds = [row["id"] for row in selected if row.get("fact_kept_id") is not None]
+    if folds:
+        # Two-ledger mirror folds keep the later record's ID with its kept record.
+        for pair in db.q_raw("select flow_id,peer_id from mirror_pairs where case_id=? and flow_id in (select unnest(?::bigint[]))",
+                             [body.case_id, folds]):
+            mirrors[pair["flow_id"]] = [pair["peer_id"]]
     time_summary = transaction_time.summary(scope_rows)
     for collection in (rows, scope_rows, selected):
         for row in collection:

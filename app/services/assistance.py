@@ -1,6 +1,8 @@
 """Read-only evidence packets and positional replies for a local adviser."""
 from contextlib import closing
+from datetime import timedelta
 from hashlib import file_digest, sha256
+from io import RawIOBase
 import json
 import stat
 from types import SimpleNamespace
@@ -35,6 +37,25 @@ def _packet(domain, question, facts, candidates, records, gaps, *, scope_secret=
 
 def _candidate(key, description, refs=None, *, refuted=False):
     return {"id": key, "description": description, "refs": refs if refs is not None else [key], "refuted": refuted}
+
+
+def retained_counter_account_review(packet):
+    evidence = import_ready_evidence.retained_counter_account_candidates(packet["facts"])
+    if evidence is None:
+        return None
+    header, columns, last_row = evidence
+    facts = {**packet["facts"], "sampled_rows": [], "financial_admission": False,
+             "source_counterparty_account_review": {
+                 "scope": "source_header_only", "row_range": [1, last_row],
+                 "column_range": [1, header[-1]["column"]], "evidence_columns": columns,
+             }}
+    records = [{"id": f"C{cell['column']}", "raw": {"heading": cell["value"]}, "structured": {},
+                "locator": {"member_path": facts["member_path"], "source_row": 1, "column": cell["column"]}}
+               for cell in header]
+    evidence_packet = _packet("import", packet["question"], facts, [], records, ("source_role",))
+    return {"state": "pending", "reason": "source_role_unproven", "packet": evidence_packet,
+            "first_calls": 0, "recheck_calls": 0,
+            "column_checks": [{"column_ref": f"C{column}", "finding": "unknown"} for column in columns]}
 
 
 def _finish(packet, reply, *, source_case=None):
@@ -230,6 +251,8 @@ def import_assistance(case_id, import_id, body, *, column_trial=False):
             facts["inline_note_scope_complete"] = True
         facts.update(region_last_row=last, resolved_support_member=support_member, support_coverage_complete=notes_complete,
                      column_coverage=evidence["coverage"] if evidence else None)
+        if body.field in {"counter_account", "counter_card", "counter_name"} and getattr(body, "prepare_layout", False):
+            facts["prepare_layout"] = True
         if any(page.get("account_use_code_notes") for page, _, _ in note_pages):
             facts["account_use_code_notes"] = True
     question = f"从可见来源中定位有据的{_FIELDS[body.field]}原列。只有同值或猜测时请待核。"
@@ -665,7 +688,8 @@ def _split_ledger_directions(case_id, account, selected):
     # the one active workbook and physical header of this selection.
     uniform = (len(locators) == len(selected)
                and len({(row["source_id"], row["member_path"]) for row in locators}) == 1
-               and all(row["suffix"] == ".xlsx" and row["parser_version"] == table_import.VOUCHER_REFERENCE_PROFILE
+               and all(row["suffix"] == ".xlsx" and row["parser_version"] in (table_import.VOUCHER_REFERENCE_PROFILE,
+                                                                              table_import.UNIFORM37_WORKBOOK_PROFILE)
                        and row["header_scope"] == "1" and row["disposition"] in {"imported", "duplicate"}
                        for row in locators))
     members = {}
@@ -835,7 +859,103 @@ def _selected_order_posting(row, locator, side, columns, physical):
             "clock": clock, "units": units}
 
 
-def _selected_order_bound(case_id, selected, sources, targets, currency):
+class _BudgetedCSVRead(RawIOBase):
+    """Debit original encoded bytes on every read, including delimiter probes after a seek."""
+
+    def __init__(self, stream, size, allowance):
+        super().__init__()
+        self.stream = stream
+        self.size = size
+        self.remaining = allowance
+
+    def readable(self):
+        return True
+
+    def seekable(self):
+        return True
+
+    def seek(self, offset, whence=0):
+        return self.stream.seek(offset, whence)
+
+    def tell(self):
+        return self.stream.tell()
+
+    def readinto(self, buffer):
+        if not buffer or self.tell() == self.size:
+            return 0
+        if not self.remaining:
+            # EOF can terminate a CSV record. Exhaustion cannot certify a partial final field.
+            raise ValueError("所选原位超出本次原表解析额度")
+        count = self.stream.readinto(memoryview(buffer)[:self.remaining])
+        if not count:
+            raise ValueError("原成员短于已核字节数")
+        self.remaining -= count
+        return count
+
+
+def _selected_archive_cells(case_id, first, document, positions, selected, *, large_source, selected_read,
+                                  ordinary=False):
+    session = imports._source_session(case_id, first["source_id"])
+    request = json.loads(session["request_json"] or "{}")
+    last_row = document.get("source_rows")
+    if type(last_row) is not int or max(positions) > last_row:
+        return {}
+    if request.get(imports._INTAKE_KEY) == imports._INTAKE_POLICY:
+        members = [item for item in request.get(imports._INTAKE_ITEMS, ())
+                   if item["member_path"] == first["member_path"]]
+        if len(members) != 1:
+            return {}
+        [member] = members
+        if (member["role"] != "transaction" or member["header_row"] != 1
+                or member["last_row"] != last_row):
+            return {}
+    elif ordinary:
+        # The ordinary upload retains the accepted native table's member journal
+        # and receipt without the isolated material index.
+        members = db.q_raw("""select member_path, sha256 as member_sha256, size_bytes, encoding
+            from import_members where case_id=? and source_id=? and member_path=? and role='table'""",
+            [case_id, first["source_id"], first["member_path"]])
+        if (len(members) != 1 or session["stage"] != "done" or session["sha256"] != first["sha256"]
+                or document.get("header_row") != 1 or document.get("header_rows") != [1]
+                or members[0]["encoding"] != first["encoding"]):
+            return {}
+        [member] = members
+    else:
+        return {}
+    if member["member_sha256"] != first["member_sha256"] or member["size_bytes"] <= 0:
+        return {}
+    bounded = large_source or member["size_bytes"] > _SELECTED_ORDER_SOURCE_BYTES
+    if bounded:
+        # Repeated source links cannot nominate the physical origin of a large-file read.
+        links = db.q_raw("""select flow_id, count(*) as n from flow_sources
+            where case_id=? and flow_id in (select unnest(?::bigint[])) group by flow_id""",
+            [case_id, list(selected)])
+        if selected_read is None or len(positions) != 5 or len(links) != 4 or any(link["n"] != 1 for link in links):
+            return {}
+        key = (case_id, first["source_id"], first["sha256"], first["member_path"], first["member_sha256"],
+               first["parser_version"], first["encoding"], document.get("header_row"), tuple(document.get("header_rows", ())),
+               tuple(sorted(selected)), tuple(sorted(positions)))
+        if selected_read and key not in selected_read:
+            return {}
+    # This reader verifies the complete registered ZIP and member and spills their
+    # snapshots to disk. Only the separate CSV parsing budget is based on bytes read.
+    stream, _ = (imports._open_registered_member(session, member) if ordinary
+                 else imports.get_source_member_file(case_id, first["source_id"], first["member_path"]))
+    with closing(stream):
+        locator = {**first, "suffix": ".csv"}
+        if not bounded:
+            return trace_review._original_cells(stream, locator, document, (), positions)
+        # Revalidation has just rechecked the whole original and the whole member.
+        # Reuse even an unsuccessful parse only in this POST, for these exact positions.
+        if key not in selected_read:
+            selected_read[key] = {}
+            source = _BudgetedCSVRead(stream, member["size_bytes"], _SELECTED_ORDER_SOURCE_BYTES)
+            selected_read[key] = trace_review._original_cells(source, locator, document, (), positions)
+        return selected_read[key]
+
+
+def _selected_order_bound(case_id, selected, sources, targets, currency, *, allow_archive=False, selected_read=None,
+                          ordinary=False):
     # Read one active original table region. Neither a resolved entity alone
     # nor normalized time parsed without its source precision establishes order.
     locators = trace_review._locators(case_id, selected, include_ledger=True)
@@ -843,15 +963,22 @@ def _selected_order_bound(case_id, selected, sources, targets, currency):
         return None
     first = locators[0]
     workbook = first["suffix"] == ".xlsx"
+    archive = (allow_archive and len(sources) == len(targets) == 2 and first["suffix"] == ".zip"
+               and first["parser_version"] == table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE
+               and first["member_path"].lower().endswith(".csv"))
+    profile = table_import.BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE if archive else table_import.VOUCHER_REFERENCE_PROFILE
     if not first["header_scope"] or not first["header_scope"].isdecimal():
         return None
     header_row = int(first["header_scope"])
     scope_keys = ("source_id", "sha256", "header_scope", "member_path", "member_sha256", "suffix")
     scope = tuple(first[key] for key in scope_keys)
-    if any(tuple(row[key] for key in scope_keys) != scope or row["parser_version"] != table_import.VOUCHER_REFERENCE_PROFILE
+    if any(tuple(row[key] for key in scope_keys) != scope or row["parser_version"] != profile
            or row["disposition"] not in {"imported", "duplicate"} or row["source_row"] <= header_row for row in locators):
         return None
-    if workbook:
+    if archive:
+        if header_row != 1 or first["sheet"] or first["encoding"] in {"xlsx", "xls"}:
+            return None
+    elif workbook:
         prefix, _, index = first["member_path"].rpartition("/")
         if (prefix != "worksheets" or len(index) != 4 or not index.isascii() or not index.isdigit()
                 or not 1 <= int(index) <= table_import.MAX_SHEETS or header_row != 1 or not first["sheet"]
@@ -868,17 +995,23 @@ def _selected_order_bound(case_id, selected, sources, targets, currency):
     if not account.isascii() or not account.isdecimal() or not account.strip("0"):
         return None
     document, evidence = trace_review._original_layout(case_id, first)
-    if workbook and document.get("sheet") != first["sheet"]:
+    if (workbook and document.get("sheet") != first["sheet"]
+            or archive and document.get("columns") != list(feedback_import.COLUMNS)):
         return None
     positions = {header_row, *(row["source_row"] for row in locators)}
     try:
         original = imports._registered_original(case_id, first["source_id"])
-        if (original["active_batch_id"] is None or original["sha256"] != first["sha256"]
-                or original["size_bytes"] > _SELECTED_ORDER_SOURCE_BYTES):
+        large_source = original["size_bytes"] > _SELECTED_ORDER_SOURCE_BYTES
+        if (not original["active"] or original["active_batch_id"] is None or original["sha256"] != first["sha256"]
+                or large_source and not archive):
             return None
         file = imports._path(first["source_id"], first["suffix"])
         stamp = _original_stamp(file)
-        physical = trace_review._original_cells(imports._source(original, snapshot=True), first, document, (), positions)
+        if archive:
+            physical = _selected_archive_cells(case_id, first, document, positions, selected,
+                                                     large_source=large_source, selected_read=selected_read, ordinary=ordinary)
+        else:
+            physical = trace_review._original_cells(imports._source(original, snapshot=True), first, document, (), positions)
         if stamp is None or _original_stamp(file) != stamp or set(physical) != positions:
             return None
     except ServiceError as error:
@@ -888,24 +1021,159 @@ def _selected_order_bound(case_id, selected, sources, targets, currency):
     columns = _selected_order_columns(document, evidence, first["member_path"], header_row, physical[header_row], workbook=workbook)
     if columns is None:
         return None
+    if archive:
+        from .trial_pair_comparison import _bank32_posting_text
+
     postings = []
     sides = {**dict.fromkeys(sources, "in"), **dict.fromkeys(targets, "out")}
     for locator in locators:
         key = locator["flow_id"]
-        row = _selected_order_posting(selected[key], locator, sides[key], columns, physical[locator["source_row"]])
+        cells = physical[locator["source_row"]]
+        if archive and (len(cells) != len(feedback_import.COLUMNS)
+                        or not _bank32_posting_text([cell["value"].strip() for cell in cells], literal_failure_only=True)):
+            return None
+        row = _selected_order_posting(selected[key], locator, sides[key], columns, cells)
         if row is None:
             return None
+        if archive:
+            clock_text = cells[columns["trade_time"] - 1]["value"].strip()
+            fractional_digits = len(clock_text.partition(".")[2])
+            row["clock_span"] = timedelta(microseconds=10 ** (6 - fractional_digits))
         postings.append(row)
-    return trace_group_evidence.selected_order_upper_bound(postings, currency)
+    if archive and any(-debit["clock_span"] < debit["clock"] - credit["clock"] < credit["clock_span"]
+                       for credit in postings if credit["direction"] == "in"
+                       for debit in postings if debit["direction"] == "out"):
+        # A reported second or fractional prefix does not order opposite
+        # postings whose possible instants overlap.
+        return None
+    bound = trace_group_evidence.selected_order_upper_bound(postings, currency)
+    if bound is not None and archive:
+        bound.update(
+            scope={"kind": "selected_archive_member_postings", "source_id": first["source_id"],
+                   "sha256": first["sha256"], "member_path": first["member_path"], "member_sha256": first["member_sha256"],
+                   "header_row": header_row, "last_row": document["source_rows"],
+                   "columns": {**columns, "status": feedback_import.COLUMNS.index("交易是否成功") + 1}},
+            refs=[f"F{key}" for key in (*sources, *targets)],
+            conditions=["selected_postings_valid", "reported_clock_orders_availability", "single_shared_credit_capacity"],
+            amount_basis="common_reported_amount_scale", actual_share=None,
+        )
+    return bound
 
 
-def _selected_trace_card(case_id, sources, targets, *, selected_order=False):
+def _zero_target_evidence(case_id, selected, sources, targets, *, ordinary=False):
+    """Read four source amounts at their registered positions, independently of cash admission and order."""
+    from ..feedback_cancellations import has_reported_cancellation_fragment
+    from .trial_pair_comparison import _ACCOUNT_DIGITS, _bank32_posting_text
+
+    locators = trace_review._locators(case_id, selected, include_ledger=True, unique=True)
+    if len(locators) != 4 or len({entry["source_row"] for entry in locators}) != 4:
+        return None
+    first = locators[0]
+    scope_keys = ("source_id", "sha256", "member_path", "member_sha256")
+    if any(not _is_native_csv_origin(entry) or entry["source_row"] <= 1
+           or any(entry[key] != first[key] for key in scope_keys) for entry in locators):
+        return None
+    for entry in locators:
+        if entry["flow_id"] in targets:
+            if (entry["disposition"], entry["reason_code"]) != ("non_monetary", "zero_amount"):
+                return None
+        elif entry["disposition"] not in {"imported", "duplicate"}:
+            return None
+    document, evidence = trace_review._original_layout(case_id, first)
+    if document.get("columns") != list(feedback_import.COLUMNS) or document.get("header_rows") != [1]:
+        return None
+    positions = {1, *(entry["source_row"] for entry in locators)}
+    try:
+        active = imports._registered_original(case_id, first["source_id"])
+        if not active["active"] or active["active_batch_id"] is None or active["sha256"] != first["sha256"]:
+            return None
+        if ordinary:
+            physical = _selected_archive_cells(case_id, first, document, positions, selected,
+                                               large_source=active["size_bytes"] > _SELECTED_ORDER_SOURCE_BYTES,
+                                               selected_read={}, ordinary=True)
+        else:
+            stream, _ = imports.get_source_member_file(case_id, first["source_id"], first["member_path"])
+            physical = trace_review._original_cells(stream, {**first, "suffix": ".csv"}, document, (), positions)
+    except ServiceError as exc:
+        if exc.code not in _SOURCE_ERRORS:
+            raise
+        return None
+    if set(physical) != positions:
+        return None
+    headings = [cell["value"].strip() for cell in physical[1]]
+    if tuple(headings) != feedback_import.COLUMNS:
+        return None
+    columns = _selected_order_columns(document, evidence, first["member_path"], 1, physical[1])
+    if columns is None:
+        return None
+    columns["status"] = headings.index("交易是否成功") + 1
+    columns["self_card"] = headings.index("交易卡号") + 1
+    observations, conflicts = [], []
+    amounts = []
+    for entry in locators:
+        key, pos = entry["flow_id"], entry["source_row"]
+        cells = physical[pos]
+        if len(cells) != len(headings) or any(c["kind"] != "text" for c in cells):
+            return None
+        raw = {field: cells[col - 1]["value"] for field, col in columns.items()}
+        own, unit, marker = (raw[k].strip() for k in ("self_account", "currency", "direction"))
+        amount, issue = feedback_import._money(raw["amount"].strip(), "amount")
+        side = "in" if key in sources else "out"
+        row = selected[key]
+        own_leg = "raw_payee_account" if side == "in" else "raw_payer_account"
+        other_leg = "raw_payer_account" if side == "in" else "raw_payee_account"
+        currency = table_import._CURRENCY.get(unit, unit.upper())
+        if (not _ACCOUNT_DIGITS.fullmatch(own) or not own.strip("0") or own != row["raw_self_account"]
+                or row[own_leg] != own or row[other_leg] == own
+                or currency not in table_import._ISO_CURRENCIES or currency != row["currency"]
+                or table_import._enum(marker) not in (table_import._IN if side == "in" else table_import._OUT)
+                or issue or amount != row["amount"] or (amount <= 0 if side == "in" else not amount.is_zero())
+                or row["trade_time"] is None or feedback_import._time(raw["trade_time"].strip(), fractional=True) != row["trade_time"]):
+            return None
+        ref = f"F{key}"
+        status = table_import._enum(raw["status"])
+        status_basis = ("source_reports_success" if status in {"成功", "交易成功", "success", "succeeded"}
+                        else "uninterpreted_code" if status.isascii() and status.isdecimal() else "unresolved_or_conflicting")
+        observations.append({"ref": ref, "source_row": pos, "side": side, "raw": raw, "status_basis": status_basis,
+                             "disposition": entry["disposition"]})
+        if side == "out":
+            amounts.append(amount)
+        if status_basis == "unresolved_or_conflicting":
+            conflicts.append({"ref": ref, "columns": [columns["status"]], "reason": "status_not_usable"})
+        note_columns = [headings.index(h) for h in ("摘要说明", "备注", "交易类型", "凭证种类")]
+        witnesses = [i + 1 for i in note_columns if has_reported_cancellation_fragment(cells[i]["value"])]
+        if witnesses or not _bank32_posting_text([c["value"].strip() for c in cells], literal_failure_only=True):
+            if not witnesses:
+                witnesses = [columns["status"]] if "失败" in status else [i + 1 for i in note_columns if cells[i]["value"].strip()]
+            conflicts.append({"ref": ref, "columns": witnesses, "reason": "source_status_or_reversal_conflict"})
+    if (len({o["raw"]["self_account"].strip() for o in observations}) != 1
+            or len({row["currency"] for row in selected.values()}) != 1):
+        return None
+    return {"basis": "selected_reported_target_amounts", "joint_upper": None if conflicts else format(sum(amounts), ".2f"),
+            "currency": selected[sources[0]]["currency"], "amount_basis": "common_reported_amount_scale",
+            "scope": {**{k: first[k] for k in scope_keys}, "header_row": 1, "columns": columns,
+                      "headings": {k: physical[1][c - 1]["value"] for k, c in columns.items()}},
+            "observations": observations, "conflicts": conflicts, "actual_share": None,
+            "conditions": ["selected_records_valid", "common_reported_amount_scale"],
+            "clock_order_verified": False, "cash_effect_verified": False,
+            "status_meaning_verified": all(o["status_basis"] == "source_reports_success" for o in observations),
+            "statement": ("所选原行的状态或冲正记载需要核对，暂留待核。" if conflicts else
+                          "若四条所选记录均有效且采用共同原报金额尺度，两条目标的原报金额分别约束其可承接额；合计至多为零。"
+                          "原状态的业务效力、同刻先后、实际本金归属和结算均待核。")}
+
+
+def _selected_trace_card(case_id, sources, targets, *, selected_order=False, selected_read=None):
     source_ids, target_ids = sorted(map(int, sources)), sorted(map(int, targets))
     selected = _flow_rows(case_id, [*source_ids, *target_ids])
     accounts = {row["self_account"] for row in selected.values()}
     if set(selected) != set(source_ids + target_ids) or len(accounts) != 1 or not next(iter(accounts)):
         raise ServiceError(422, "assistance_group_outside_card", "所选原行须属于同一本方账簿")
     [account] = accounts
+    if (selected_order and len(source_ids) == len(target_ids) == 2
+            and all(selected[key]["amount"] == 0 for key in target_ids)):
+        verified = _zero_target_evidence(case_id, selected, source_ids, target_ids)
+        if verified is not None:
+            return {"source_ids": source_ids, "target_ids": target_ids, "selected_target_amount_bound": verified}
     directions = _split_ledger_directions(case_id, account, selected)
     sides = {**dict.fromkeys(source_ids, "in"), **dict.fromkeys(target_ids, "out")}
 
@@ -917,7 +1185,8 @@ def _selected_trace_card(case_id, sources, targets, *, selected_order=False):
     if selected_order and not sides_verified():
         # With a blank counterparty, the original posting marker and ledger
         # snapshot must independently support the selected side.
-        if bound := _selected_order_bound(case_id, selected, source_ids, target_ids, selected[source_ids[0]]["currency"]):
+        if bound := _selected_order_bound(case_id, selected, source_ids, target_ids,
+                                         selected[source_ids[0]]["currency"], allow_archive=True, selected_read=selected_read):
             directions.update(sides)
     if not sides_verified():
         raise ServiceError(422, "assistance_wrong_ledger_direction", "来源须选本账入账，去向须选本账出账")
@@ -926,16 +1195,17 @@ def _selected_trace_card(case_id, sources, targets, *, selected_order=False):
                                            [selected[key] for key in target_ids], interval,
                                            retain_scope=True, proved_directions=directions)
     if selected_order and result["conditional_group_share"] is None and result["checks"]["currency_amount"]:
-        if bound := bound or _selected_order_bound(case_id, selected, source_ids, target_ids, result["currency"]):
+        if bound := bound or _selected_order_bound(case_id, selected, source_ids, target_ids, result["currency"],
+                                                  allow_archive=True, selected_read=selected_read):
             result["selected_order_upper_bound"] = bound
     return {**result, "_split_ledger_directions": directions}
 
 
-def _trace(case_id, review, kind, group, groups, *, product=False, ledger_scope=None, selected=None):
+def _trace(case_id, review, kind, group, groups, *, product=False, ledger_scope=None, selected=None, selected_read=None):
     side = "sources" if kind == "trace_source" else "targets"
     cards = review.trace_cards.get(side, ())
     if selected is not None:
-        cards = (_selected_trace_card(case_id, *selected, selected_order=product),)
+        cards = (_selected_trace_card(case_id, *selected, selected_order=product, selected_read=selected_read),)
     elif groups:
         cards = (_joint_trace_card(case_id, cards, side, groups),)
     elif group is not None:
@@ -953,6 +1223,16 @@ def _trace(case_id, review, kind, group, groups, *, product=False, ledger_scope=
                        or not ledger_scope["start"] <= row["trade_time"].date().isoformat() <= ledger_scope["end"]
                        for row in rows.values())):
             raise ServiceError(409, "trace_ledger_scope_changed", "追踪原行超出所选账簿、登记期间或当前修订")
+    if target_bound := card.get("selected_target_amount_bound"):
+        ids = [*sources, *targets]
+        records = _records(case_id, ids, _flow_rows(case_id, ids))
+        facts = {"selected_target_amount_bound": target_bound, "conditional_group_share": None,
+                 "source_refs": [f"F{i}" for i in sources], "target_refs": [f"F{i}" for i in targets],
+                 "source_count": len(sources), "target_count": len(targets), "currency": target_bound["currency"],
+                 "more_evidence": False}
+        if ledger_scope is not None:
+            facts.update(ledger_scope_id=ledger_scope["scope_id"], ledger_registry_sources=ledger_scope["sources"])
+        return facts, [], records, None
     other = [int(loc) for loc in card["evidence_row_ids"] if int(loc) not in subjects]
     anchor = [review.anchor_id] if review.anchor_id in subjects else []
     ids = list(dict.fromkeys([*anchor, *sources[:4], *targets[:4], *other[:_LIMIT]]))
@@ -1007,12 +1287,14 @@ def _trace(case_id, review, kind, group, groups, *, product=False, ledger_scope=
     return facts, candidates, records, proof
 
 
-def review_assistance(case_id, body, *, product=False, range_tickets=None, ledger_scope=None):
+def review_assistance(case_id, body, *, product=False, range_tickets=None, ledger_scope=None, selected_read=None):
     cid, canvas, anchor = int(case_id), int(body.canvas_id or 0), int(body.anchor_id or 0)
     proof = None
     groups = getattr(body, "group_flow_ids", ())
     explicit_sources = getattr(body, "source_flow_ids", ())
     explicit_targets = getattr(body, "target_flow_ids", ())
+    if not product and (explicit_sources or explicit_targets):
+        return _ordinary_selected_trace_assistance(case_id, body)
     selected = None
     if groups and (not product or body.kind == "pair" or body.group_flow_id is not None or len(set(groups)) != len(groups) or len(groups) < 2):
         raise ServiceError(422, "assistance_invalid_joint_group", "请选择当前追踪卡中的至少两条不同原行")
@@ -1033,7 +1315,7 @@ def review_assistance(case_id, body, *, product=False, range_tickets=None, ledge
             gaps = ("source_proof", "time_basis", "coverage", "currency")
         else:
             facts, candidates, records, proof = _trace(cid, review, body.kind, body.group_flow_id, groups, product=product,
-                                                       ledger_scope=ledger_scope, selected=selected)
+                                                       ledger_scope=ledger_scope, selected=selected, selected_read=selected_read)
             domain, question = "trace", "定位最值得核查的竞争或缺口原行。金额区间由产品计算，现实归属保持待核。"
             gaps = ("coverage", "time_basis", "balance_basis", "currency")
         facts.update(case_id=case_id, canvas_id=body.canvas_id, anchor_id=body.anchor_id,
@@ -1057,3 +1339,49 @@ def review_assistance(case_id, body, *, product=False, range_tickets=None, ledge
         trace_review._require(body.review_token, cid, canvas, anchor_id=anchor)
         return _finish(_packet(domain, question, facts, candidates, records, gaps, scope_secret=body.review_token),
                        body.reply, source_case=cid)
+
+
+def _ordinary_selected_trace_assistance(case_id, body):
+    from . import book_scope
+
+    if book_scope.active is not None:
+        raise ServiceError(403, "assistance_scope_limited", "本次账簿授权不包括联合上界核对")
+    sources, targets = body.source_flow_ids, body.target_flow_ids
+    anchor_group = sources if body.kind == "trace_target" else targets
+    if (body.kind == "pair" or body.anchor_id not in anchor_group or len(sources) != 2 or len(targets) != 2
+            or len(set(sources + targets)) != 4 or body.group_flow_id is not None or body.group_flow_ids
+            or body.reply is not None or body.explain or body.ledger_binding is not None):
+        raise ServiceError(422, "assistance_invalid_joint_group", "请在当前追踪卡选两条不同入账与两条不同出账，并保留锚行")
+    cid, canvas, anchor = int(case_id), int(body.canvas_id or 0), int(body.anchor_id)
+    source_ids, target_ids = sorted(map(int, sources)), sorted(map(int, targets))
+    ids = source_ids + target_ids
+    order_bound, target_bound, records = None, None, []
+    with db._lock:
+        card = trace_review._require(body.review_token, cid, canvas, anchor_id=anchor)
+        if not set(ids) <= card.flow_ids:
+            raise ServiceError(422, "assistance_group_outside_card", "选定原行超出当前追踪核对范围")
+        selected = _flow_rows(cid, ids)
+        if set(selected) == set(ids) and all(row["amount"] is not None for row in selected.values()):
+            if all(row["amount"] > 0 for row in selected.values()):
+                order_bound = _selected_order_bound(cid, selected, source_ids, target_ids, selected[anchor]["currency"],
+                                                    allow_archive=True, selected_read={}, ordinary=True)
+            elif all(selected[i]["amount"] > 0 for i in source_ids) and all(selected[i]["amount"] == 0 for i in target_ids):
+                target_bound = _zero_target_evidence(cid, selected, source_ids, target_ids, ordinary=True)
+        if order_bound is not None or target_bound is not None:
+            references = _records(cid, ids, selected)
+            if len(references) == 4 and all(r["locator"].get("file_url") for r in references):
+                records = [{"id": r["id"], "raw": {}, "structured": {}, "locator": r["locator"]} for r in references]
+                if target_bound is not None:
+                    target_bound["observations"] = [{k: v for k, v in row.items() if k != "raw"}
+                                                    for row in target_bound["observations"]]
+            else:
+                order_bound = target_bound = None
+        trace_review._require(body.review_token, cid, canvas, anchor_id=anchor)
+        facts = {"case_id": case_id, "canvas_id": body.canvas_id, "anchor_id": body.anchor_id,
+                 "revision": card.revision, "kind": body.kind, "selected_source_flow_ids": sources,
+                 "selected_target_flow_ids": targets, "selected_order_upper_bound": order_bound,
+                 "selected_target_amount_bound": target_bound, "conditional_group_share": None, "actual_share": None,
+                 "source_refs": [f"F{i}" for i in source_ids] if records else [],
+                 "target_refs": [f"F{i}" for i in target_ids] if records else []}
+        return _packet("trace", "所选两条入账合计至多能承接这两条出账多少？", facts, [], records, (),
+                       scope_secret=body.review_token)

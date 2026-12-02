@@ -16,7 +16,8 @@ _OWN_ACCOUNT_HEADERS = frozenset({"本人账号", "本人帐号", "本方账号"
 _OWN_CARD_HEADERS = frozenset({"本方卡号", "交易卡号", "本人卡号", "卡号"})
 _PEER_HEADERS = frozenset({"对方帐号", "对方账号", "交易对方账号", "对手账号", "对方卡号", "交易对方卡号"})
 _MAX_ROWS = 64
-_SOURCE_PROFILES = table_import.CSV_TAIL_ORDINARY_PROFILES | {table_import.VOUCHER_REFERENCE_PROFILE}
+_MAPPABLE_PROFILES = {table_import.VOUCHER_REFERENCE_PROFILE, table_import.COMPACT_DATED_CLOCK_PROFILE}
+_SOURCE_PROFILES = table_import.CSV_TAIL_ORDINARY_PROFILES | _MAPPABLE_PROFILES
 _SOURCE_ROLE_PROOF_VERSION = 2
 
 
@@ -244,7 +245,7 @@ def run(case_id, import_id, body):
         stored = json.loads(session["request_json"] or "{}")
         members = manifest.get("layout_members", ())
         source_layout = _source_layout(session, stored, manifest, profile)
-        mappable = (profile == table_import.VOUCHER_REFERENCE_PROFILE and session["suffix"] == ".csv"
+        mappable = (profile in _MAPPABLE_PROFILES and session["suffix"] == ".csv"
                     and session["mode"] == "B" and len(members) == 1
                     and stored.get(imports._INTAKE_KEY) == imports._INTAKE_POLICY
                     and not (stored.get(imports._CONFIRMED_LAYOUT) or stored.get("_table_overrides") or stored.get("reference_policy")))

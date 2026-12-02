@@ -126,7 +126,14 @@ def _region(rows, region, profile, reference_policy, sign_contract, tiered_proof
     contract = table_import.table_contracts.compile_contract(candidates) if profile in table_import.CONTRACT_PROFILES else None
     combined = (table_import.table_counterparty.source_column(headers)
                 if profile == table_import.BANK_COMPONENT_TRIAL_PROFILE else None)
+    payer_table_conflict, payer_row_conflicts = (
+        table_import.payer_role_note_conflicts(rows, headers, region.header_row, candidates)
+        if profile == table_import.PAYMENT_SOURCE_PROFILE else (None, {}))
     result = []
+    # The trial preview applies the same currency guard as parsing: a table
+    # reporting a currency it cannot bind never shows the CNY default.
+    unbound_currency = (table_import._unbound_currency_heading(headers, candidates)
+                        or table_import._preamble_withholds_cny(rows[:region.header_row - 1]))
     for number in range(region.header_row + 1, region.last_row + 1):
         row = rows[number - 1]
         preview = None
@@ -143,7 +150,11 @@ def _region(rows, region, profile, reference_policy, sign_contract, tiered_proof
             (parsed, disposition, reason, details), *_ = table_import._interpret_table_row(
                 row, candidates, mode, profile, active_reference, contract, sign_contract,
                 source_row=number, combined_column=combined,
+                payer_role_conflict=payer_table_conflict or payer_row_conflicts.get(number),
             )
+            if (parsed is not None and unbound_currency
+                    and details.get("currency_basis") == table_import.DEFAULT_CNY_BASIS):
+                parsed, disposition, reason = None, "unresolved", "invalid_currency"
             if parsed is not None:
                 preview = preview_flow(parsed)
                 preview.update(source_member=region.member_path, source_row=number)

@@ -233,6 +233,64 @@ _TRANSACTION_QUERY_ONLY = (
 )
 
 
+
+# These roles describe the source account record only. They do not populate
+# transaction endpoints, establish a person's identity, or assert movements.
+_ACCOUNT_MATERIAL_FIELDS = {
+    "source_account_number": ("账号", "帐号", "客户账号", "开户账号", "银行账号", "账户号", "账户号码"),
+    "source_card_number": ("卡号", "银行卡号", "交易卡号"),
+    "source_account_name": ("户名", "开户名称", "账户开户名称", "账户名称", "开户人姓名"),
+    "source_customer_name": ("客户名称", "客户姓名"),
+    "source_customer_reference": ("客户编号", "客户号"),
+    "source_query_account": ("查询账号", "查询帐号"),
+    "source_query_card": ("查询卡号",),
+    "source_opening_date": ("开户日期", "开户时间", "账号开户时间", "账户开户日期"),
+    "source_closing_date": ("销户日期", "销户时间"),
+    "source_opening_institution": ("开户机构名称", "开户网点名称", "开户银行", "开户行"),
+    "source_opening_institution_code": ("开户机构号", "开户网点代码"),
+    "source_account_balance": ("余额", "账户余额", "账面余额"),
+    "source_available_balance": ("可用余额",),
+    "source_opening_amount": ("开户金额",),
+    "source_freeze_amount": ("冻结金额",),
+    "source_freeze_status": ("冻结状态", "是否冻结"),
+    "source_account_status": ("账户状态", "账号状态"),
+    "source_account_type": ("账户类型", "账户类别"),
+    "source_account_currency": ("币种", "币别", "币种代码"),
+}
+
+
+OPENING_SNAPSHOT_ACCOUNT_LABELS = ("交易账号", "交易帐号")
+
+
+def account_material_columns(headers, *, opening_snapshot=False):
+    """Read only unique roles in a declared opening/snapshot table."""
+    names = [_normalize(label) for label in headers]
+    while names and not names[-1]:
+        names.pop()
+    if not names or "" in names or len(names) != len(set(names)):
+        return {}
+    if opening_snapshot and not (
+            {"账户开户名称", "交易卡号", "账号开户时间", "账户余额"} <= set(names)
+            and set(names).intersection(OPENING_SNAPSHOT_ACCOUNT_LABELS)):
+        return {}
+    positions = {}
+    for role, labels in _ACCOUNT_MATERIAL_FIELDS.items():
+        if opening_snapshot and role == "source_account_number":
+            # Only the independently declared opening/snapshot header
+            # establishes the use of this account column as material.
+            labels = (*labels, *OPENING_SNAPSHOT_ACCOUNT_LABELS)
+        matches = [index for index, name in enumerate(names) if name in labels]
+        if len(matches) == 1:
+            positions[role] = matches[0]
+    if not {"source_account_number", "source_opening_date"} <= positions.keys():
+        return {}
+    if not positions.keys() & {"source_account_name", "source_customer_name"}:
+        return {}
+    if not positions.keys() & {"source_account_balance", "source_available_balance", "source_account_status"}:
+        return {}
+    return positions
+
+
 def _signature(headers):
     return frozenset(_normalize(header) for header in headers)
 
@@ -304,3 +362,16 @@ def classify(headers, *, query_conditions=False):
     if len(annotations) == 2 and signature - set(annotations) == _QUERY_REQUIRED_SIGNATURE:
         return "transaction_query_only"
     return None
+
+
+def explicit_ledger_projection(headers):
+    """Check the full data-column signature while keeping its inquiry cover separate."""
+    names = [_normalize(h) for h in headers]
+    # These are the inquiry/envelope roles, distinct from both posting parties.
+    envelope = {"查询帐号", "查询账号", "查询卡号", "查询反馈结果", "查询反馈结果原因", "任务流水号",
+                "反馈单位", "审批表", "查询对象名称", "证件类型", "证件号码"}
+    def posting_columns(labels):
+        return [h for h in labels if h and h not in envelope and not query_condition(h)]
+    actual = posting_columns(names)
+    expected = posting_columns(map(_normalize, _TRANSACTION_EXPLICIT))
+    return len(actual) == len(set(actual)) and set(actual) == set(expected)

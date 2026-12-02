@@ -1,11 +1,87 @@
-"""Legacy mirror candidates remain clues; public graph funds require event evidence."""
+"""Two-ledger mirrors count once in public graph funds (ticket P0-1).
+
+Restores the v0.1.14 120-second FIFO rule as a fold computed with the case's
+event rebuild, with these differences: only ISO currencies pair, the time basis
+is part of the key, and pairs are case-wide rather than per canvas. The oracle
+below is an independent copy of that rule; production code is never used to
+derive expectations. Both original records always remain listed and tracked.
+Clocks start at 10:00: a 00:00:00 record without time evidence has date
+precision only and follows the same-day rule instead (test_ledger_mirror_pairs).
+"""
+from collections import deque
 from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
-from app.canvas_investigation import mirror_groups
 from funds_assertions import unresolved_funds
+
+ISO = {"CNY", "USD"}
+
+
+def fold_oracle(rows):
+    """Return the IDs folded or counted once by the rules and pending groups.
+
+    The 120-second FIFO folds first. Records it leaves, of one key on opposite
+    own ledgers within 24 hours, form pending groups that count by the least
+    number (P0-2); these timelines are simple, so in-order matching is maximal.
+    """
+    folded, paired = _rule_folds(rows)
+    rest = [row for row in sorted(rows, key=lambda row: (row["trade_time"] or datetime.max, row["id"]))
+            if row["id"] not in paired and _own_side(row) and row["trade_time"] is not None]
+    used = set()
+    for left in rest:
+        if _own_side(left) != "payer" or left["id"] in used:
+            continue
+        for right in rest:
+            if (right["id"] not in used and _own_side(right) == "payee"
+                    and (right["payer_account"], right["payee_account"], right["amount"], right["currency"])
+                    == (left["payer_account"], left["payee_account"], left["amount"], left["currency"])
+                    and abs(right["trade_time"] - left["trade_time"]) <= timedelta(hours=24)):
+                used.update((left["id"], right["id"]))
+                folded.add(max((left, right), key=lambda row: (row["trade_time"], row["id"]))["id"])
+                break
+    return folded
+
+
+def _own_side(row):
+    own = row.get("self_account") or ""
+    if (row["currency"] not in ISO or not row["payer_account"] or not row["payee_account"]
+            or row["payer_account"] == row["payee_account"] or row["amount"] is None or row["amount"] <= 0):
+        return None
+    return "payer" if own == row["payer_account"] else "payee" if own == row["payee_account"] else None
+
+
+def _rule_folds(rows):
+    """The 120-second FIFO alone: (folded IDs, IDs of both members of each pair)."""
+    ordered = sorted((row for row in rows if row["trade_time"] is not None),
+                     key=lambda row: (row["trade_time"], row["id"]))
+    queues, folded, paired = {}, set(), set()
+    for row in ordered:
+        own = row.get("self_account") or ""
+        if (row["currency"] not in ISO or not row["payer_account"] or not row["payee_account"]
+                or row["payer_account"] == row["payee_account"] or own not in (row["payer_account"], row["payee_account"])
+                or row["amount"] is None or row["amount"] <= 0):
+            continue
+        key = (row["payer_account"], row["payee_account"], row["amount"], row["currency"])
+        stamp = row["trade_time"].replace(microsecond=0)
+        queue = queues.setdefault(key, deque())
+        while queue and stamp - queue[0][0] > timedelta(seconds=120):
+            queue.popleft()
+        if queue and queue[0][1] != own:
+            _, _, kept = queue.popleft()
+            folded.add(row["id"])
+            paired.update((kept, row["id"]))
+        else:
+            queue.append((stamp, own, row["id"]))
+    return folded, paired
+
+
+def rebuild(database, case_id):
+    """Direct inserts bypass imports; run the case rebuild imports perform."""
+    from app import mirror_pairs
+    with database.transaction():
+        mirror_pairs.rebuild(case_id)
 
 
 def seed_graph(client, database, make_case, rows):
@@ -14,7 +90,7 @@ def seed_graph(client, database, make_case, rows):
     for index, overrides in enumerate(rows):
         row = {
             "trade_no": f"SYN-MIRROR-{index}",
-            "trade_time": datetime(2026, 1, 1) + timedelta(seconds=overrides.get("second", index)),
+            "trade_time": datetime(2026, 1, 1, 10) + timedelta(seconds=overrides.get("second", index)),
             "payer_account": "SYN-A", "payee_account": "SYN-B",
             "payer_name": "Synthetic sender", "payee_name": "Synthetic recipient",
             "amount": Decimal("100.00"), "currency": "CNY", "self_account": "SYN-A",
@@ -24,6 +100,7 @@ def seed_graph(client, database, make_case, rows):
         marks = ",".join("?" for _ in row)
         ids.append(database.q(f"insert into flows(case_id,{cols}) values (?,{marks}) returning id",
                               [case_id, *row.values()])[0]["id"])
+    rebuild(database, case_id)
     before = database.q_raw("select * from flows where case_id=? order by id", [case_id])
     response = client.post("/api/track", json={"case_id": case_id, "flow_ids": list(reversed(ids))})
     assert response.status_code == 200, response.text
@@ -36,54 +113,57 @@ def seed_graph(client, database, make_case, rows):
     raw = client.get("/api/flows", params={"case_id": case_id}).json()
     assert raw["total"] == len(ids)
     assert sorted(row["id"] for row in raw["rows"]) == ids
-    assert_unresolved_graph(graph, before)
+    assert_graph(graph, before)
     return graph, mirror_candidates(before)
 
 
 def mirror_candidates(rows):
-    ordered = sorted(rows, key=lambda row: (row["trade_time"] is None, row["trade_time"] or datetime.max, row["id"]))
-    groups = mirror_groups(ordered)
-    duplicates = {flow_id for group in groups.values() for flow_id in group}
-    return [row for row in ordered if row["id"] not in duplicates]
+    folded = fold_oracle(rows)
+    return [row for row in rows if row["id"] not in folded]
 
 
-def expected_observations(rows):
+def expected_observations(rows, folded):
     # Independent sums of the synthetic ledger facts, never projection output.
     totals = {}
     for row in rows:
+        if row["id"] in folded:
+            continue
         currency = row["currency"] or None
         totals[currency] = totals.get(currency, Decimal(0)) + row["amount"]
     return unresolved_funds(len(rows), *[(currency, None if None in totals else format(total, ".2f"))
-        for currency, total in sorted(totals.items(), key=lambda item: (item[0] is None, item[0] or ""))])
+        for currency, total in sorted(totals.items(), key=lambda item: (item[0] is None, item[0] or ""))],
+        folded=sum(row["id"] in folded for row in rows))
 
 
-def assert_unresolved_graph(graph, rows):
-    assert graph["funds"] == expected_observations(rows)
+def assert_graph(graph, rows):
+    folded = fold_oracle(rows)
+    assert graph["funds"] == expected_observations(rows, folded)
     pairs = {(row["payer_account"], row["payee_account"]) for row in rows}
     assert {(edge["source"], edge["target"]) for edge in graph["edges"]} == pairs
     for edge in graph["edges"]:
         selected = [row for row in rows if (row["payer_account"], row["payee_account"]) == (edge["source"], edge["target"])]
-        expected = expected_observations(selected)
+        counted = [row for row in selected if row["id"] not in folded]
         totals = {}
-        for row in selected:
+        for row in counted:
             currency = row['currency'] or ''
             totals[currency] = totals.get(currency, Decimal(0)) + row['amount']
         ordinary = [{'currency': currency, 'amount': format(amount, '.2f')} for currency, amount in sorted(totals.items())]
         scalar = ordinary[0]['amount'] if len(ordinary) == 1 and ordinary[0]['currency'] else None
-        assert (edge["cnt"], edge["total"]) == (len(selected), scalar)
-        assert edge["funds"] == expected
+        assert (edge["cnt"], edge["total"]) == (len(counted), scalar)
+        assert edge["funds"] == expected_observations(selected, folded)
         assert edge["amount_totals"] == ordinary
     for node in graph["nodes"]:
         for direction, party in (("in", "payee_account"), ("out", "payer_account")):
             selected = [row for row in rows if row[party] == node["account"]]
-            assert node[direction + "_funds"] == expected_observations(selected)
+            counted = [row for row in selected if row["id"] not in folded]
+            assert node[direction + "_funds"] == expected_observations(selected, folded)
             assert node[direction + "_observation_count"] == len(selected)
             totals = {}
-            for row in selected:
+            for row in counted:
                 currency = row['currency'] or ''
                 totals[currency] = totals.get(currency, Decimal(0)) + row['amount']
-            scalar = format(next(iter(totals.values())), '.2f') if len(totals) == 1 and next(iter(totals)) else None if selected else '0.00'
-            assert (node[direction + "_cnt"], node[direction + "_amt"]) == (len(selected), scalar)
+            scalar = format(next(iter(totals.values())), '.2f') if len(totals) == 1 and next(iter(totals)) else None if counted else '0.00'
+            assert (node[direction + "_cnt"], node[direction + "_amt"]) == (len(counted), scalar)
 
 
 @pytest.mark.parametrize("ledgers,expected_count", [
@@ -150,17 +230,23 @@ def test_pairing_uses_time_then_id_and_oldest_unmatched_record(client, database,
     assert sum(row["amount"] for row in candidates) == Decimal("200.00")
 
 
-@pytest.mark.parametrize("seconds,expected_count", [(120, 1), (120.9, 1), (121, 2)])
-def test_existing_120_second_boundary_is_preserved(client, database, make_case, seconds, expected_count):
+# 121 s is beyond the rule: the pair is a pending group (P0-2), still counted
+# once until judged, but not a rule fold (no light row).
+@pytest.mark.parametrize("seconds,rule", [(120, "120s"), (120.9, "120s"), (121, "pending")])
+def test_existing_120_second_boundary_is_preserved(client, database, make_case, seconds, rule):
     graph, candidates = seed_graph(client, database, make_case, [
         {"self_account": "SYN-A", "second": 0},
         {"self_account": "SYN-B", "second": seconds},
     ])
-    assert len(candidates) == expected_count
+    assert len(candidates) == 1
+    case_id = database.q_raw("select case_id from flows order by id desc limit 1")[0]["case_id"]
+    assert {row["rule"] for row in database.q_raw("select rule from mirror_pairs where case_id=?", [case_id])} == {rule}
 
 
-@pytest.mark.parametrize("currencies,expected_count", [(["CNY", "USD"], 2), ([None, ""], 1)])
-def test_same_amount_currency_matching_keeps_existing_normalization(client, database, make_case, currencies, expected_count):
+# v0.1.14 also paired two blank currencies; P0-1 folds only ISO currencies, so
+# an unknown currency is never merged into another record's money.
+@pytest.mark.parametrize("currencies,expected_count", [(["CNY", "USD"], 2), ([None, ""], 2), (["CNY", "CNY"], 1)])
+def test_same_amount_currency_matching_requires_one_iso_currency(client, database, make_case, currencies, expected_count):
     graph, candidates = seed_graph(client, database, make_case, [
         {"self_account": ledger, "currency": currency}
         for ledger, currency in zip(["SYN-A", "SYN-B"], currencies)
@@ -179,10 +265,11 @@ def test_equal_timestamps_and_null_times_are_handled_without_losing_records(clie
 def test_adding_later_real_transaction_then_its_mirror_updates_graph(client, database, make_case):
     case_id = make_case("Synthetic incrementally tracked mirrors")
     ids = [database.q("""
-        insert into flows(case_id, trade_time, payer_account, payee_account, amount, self_account)
-        values (?, ?, 'SYN-A', 'SYN-B', 100.00, ?) returning id
-    """, [case_id, datetime(2026, 1, 1) + timedelta(seconds=second), ledger])[0]["id"]
+        insert into flows(case_id, trade_time, payer_account, payee_account, amount, currency, self_account)
+        values (?, ?, 'SYN-A', 'SYN-B', 100.00, 'CNY', ?) returning id
+    """, [case_id, datetime(2026, 1, 1, 10) + timedelta(seconds=second), ledger])[0]["id"]
         for second, ledger in enumerate(["SYN-A", "SYN-B", "SYN-A", "SYN-B"])]
+    rebuild(database, case_id)
     for index, expected_count in enumerate([1, 1, 2, 2]):
         tracked = client.post("/api/track", json={"case_id": case_id, "flow_ids": [ids[index]]})
         assert tracked.status_code == 200, tracked.text
@@ -192,7 +279,7 @@ def test_adding_later_real_transaction_then_its_mirror_updates_graph(client, dat
         assert sorted(graph["tracked_ids"]) == ids[:index + 1]
         assert sorted(graph["edges"][0]["ids"]) == ids[:index + 1]
         selected = database.q_raw("select * from flows where id in (select unnest(?::bigint[])) order by id", [ids[:index + 1]])
-        assert_unresolved_graph(graph, selected)
+        assert_graph(graph, selected)
         candidates = mirror_candidates(selected)
         assert len(candidates) == expected_count
         assert sum(row["amount"] for row in candidates) == Decimal(expected_count * 100)
@@ -205,13 +292,14 @@ def test_currencies_and_decimal_cents_remain_separate(client, database, make_cas
                                   ("USD", "0.01"), (None, "0.10"), ("", "0.20")]
         for ledger in ["SYN-A", "SYN-B"]
     ])
-    assert len(candidates) == 5
+    # CNY 2 folds, USD 1 fold; unknown currencies never fold (v0.1.14: 5).
+    assert len(candidates) == 7
     candidate_totals = {}
     for row in candidates:
         currency = row["currency"] or ""
         candidate_totals[currency] = candidate_totals.get(currency, Decimal(0)) + row["amount"]
-    assert candidate_totals == {"": Decimal("0.30"), "CNY": Decimal("19999999999999999.98"), "USD": Decimal("0.01")}
-    assert graph["edges"][0]["funds"] == unresolved_funds(10, ("CNY", None), ("USD", None), (None, None))
+    assert candidate_totals == {"": Decimal("0.60"), "CNY": Decimal("19999999999999999.98"), "USD": Decimal("0.01")}
+    assert graph["edges"][0]["funds"] == unresolved_funds(10, ("CNY", None), ("USD", None), (None, None), folded=3)
 
 
 def test_different_counterparties_and_reverse_direction_never_pair(client, database, make_case):
