@@ -7,10 +7,11 @@ as if the column said CNY, so a preamble naming one foreign currency, or
 another currency-like column of the same row stating something else, still
 withholds it. An unknown value never becomes CNY. Without a currency column,
 a column that reads as a currency column but is not bound by this reader is
-read on its row: 人民币 or a blank cell is CNY, anything else (货币名称 USD
-would otherwise be entered as 12.34 CNY) withholds the default, as does a
-note that uses a foreign currency name as a currency (美元账户交易明细, not
-户名：张福林) or whose currency label cannot be read as CNY.
+read on its row the same way: 人民币 or a blank cell reads as a CNY column,
+anything else (货币名称 USD would otherwise be entered as 12.34 CNY) withholds
+it. Without either, a note that uses a foreign currency name as a currency
+(美元账户交易明细, not 户名：张福林 or 李福林账户) or whose currency label
+cannot be read as CNY withholds the default.
 """
 import time
 
@@ -167,16 +168,25 @@ def test_every_unbound_currency_like_column_of_the_row_must_read_cny(client, mak
         assert funds(client, cid)[0] == 0
 
 
-@pytest.mark.parametrize("cover", ["币种：美元", "美元账户交易明细"])
-def test_a_foreign_note_still_withholds_an_unbound_column_stating_cny(client, make_case, cover):
-    # The unbound column is weaker than a bound one: the strict note reading
-    # of a table without a bound currency column still applies.
-    cid = make_case("Synthetic foreign note over unbound CNY")
-    source = register(client, cid, ("plain.csv", f"{cover}\n{HEAD},币种名称\n{ROW},人民币\n".encode()))
+@pytest.mark.parametrize("value,basis", [("人民币", STATED_BASIS), ("", BLANK_BASIS)])
+@pytest.mark.parametrize("cover,withheld", [("币种：美元", True), ("Currency: GBP", True),
+                                            ("美元账户交易明细", False), ("户名：张福林", False)])
+def test_only_a_preamble_stating_a_foreign_currency_withholds_an_unbound_column_reading_cny(
+        client, make_case, value, basis, cover, withheld):
+    # The column reads as a CNY column, as a blank bound cell does: only a
+    # preamble label or amount statement naming a foreign currency contradicts
+    # it; a title using one (美元账户交易明细) does not.
+    cid = make_case("Synthetic preamble over unbound CNY")
+    source = register(client, cid, ("plain.csv", f"{cover}\n{HEAD},币种名称\n{ROW},{value}\n".encode()))
     rows = [row for row in source["rows"].values() if row["disposition"] != "auxiliary"]
-    assert [(row["reason_code"], row["details"]["reason"]) for row in rows] == [
-        ("invalid_currency", "原表第 1 行的币种说明不能确认为人民币，金额待核。")]
-    assert funds(client, cid)[0] == 0
+    if withheld:
+        assert [(row["reason_code"], row["details"]["reason"]) for row in rows] == [
+            ("invalid_currency", "表前第 1 行写明的币种与原列不一致，金额待核。")]
+        assert funds(client, cid)[0] == 0
+    else:
+        assert [(row["reason_code"], row["details"]["currency_basis"]) for row in rows] == [
+            ("transaction_valid", basis)]
+        assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
 
 
 @pytest.mark.parametrize("value,gap", [("人民币", False), ("", True)])
@@ -205,8 +215,8 @@ def test_a_preamble_naming_a_foreign_currency_never_defaults_to_cny(client, make
                                    "户名,账号,币种\nSYN 户,SYN-A,韩元", "户名,账号,币种\nSYN 户,SYN-A,泰铢",
                                    "币种：人民币/美元", "币种：人民币 美元", "美元账户交易明细", "交易明细（美元）",
                                    "本账户为美元账户", "本表以美元计", "本表按港币列示", "以美元结算",
-                                   "注：本账户不办理美元业务", "币种", "Account in HKD", "外币账户", "美元交易明细",
-                                   "[USD]", "美元", "USD", "金额单位：美元"])
+                                   "币种", "Account in HKD", "外币账户", "美元交易明细", "[USD]", "美元", "USD",
+                                   "金额单位：美元", "美元户", "人民币及美元账户", "人民币/美元", "CNY/USD"])
 def test_without_a_currency_column_any_foreign_or_unreadable_preamble_withholds_cny(client, make_case, cover):
     # Nothing else in such a table states its currency, so the preamble is
     # read strictly; the unit or measure readers may hold a statement first.
@@ -220,7 +230,7 @@ def test_without_a_currency_column_any_foreign_or_unreadable_preamble_withholds_
 
 # Names, places and products that merely contain a foreign currency name or code.
 INCIDENTAL_MENTIONS = ["户名：张福林", "韩元庆", "罗美金", "香格里拉大酒店", "格兰特贸易", "香港元朗", "增加元器件",
-                       "CAD 图纸"]
+                       "CAD 图纸", "李福林账户交易明细", "罗美金账户", "格兰特交易明细", "平台币交易"]
 
 
 @pytest.mark.parametrize("cover", INCIDENTAL_MENTIONS)
@@ -234,11 +244,14 @@ def test_a_name_that_merely_contains_a_currency_name_keeps_the_default(client, m
 
 @pytest.mark.parametrize("cell,stated", [
     *[(text, False) for text in INCIDENTAL_MENTIONS], ("查询期间2026年1月1日元旦前后", False),
-    ("单位名称：韩元庆贸易", False), ("户名为韩元庆", False),
+    ("单位名称：韩元庆贸易", False), ("户名为韩元庆", False), ("注：本账户不办理美元业务", False),
+    ("CAD/CAM 图纸", False), ("人民币/CNY", False),
     ("美元账户交易明细", True), ("外币账户", True), ("美元交易明细", True), ("交易明细（美元）", True),
     ("合计（美元）", True), ("[USD]", True), ("美元", True), ("USD", True), ("美元：", True),
     ("USD 1,000.00", True), ("金额单位：美元", True), ("本表以美元计", True), ("以上金额为英镑", True),
-    ("注：本账户不办理美元业务", True), ("Account in HKD", True), ("HKD account", True)])
+    ("Account in HKD", True), ("HKD account", True), ("美元户", True), ("人民币及美元账户", True),
+    ("本账户为美元账户", True), ("2026美元账户", True), ("本表按港币列示", True), ("人民币/美元", True),
+    ("CNY/USD", True), ("美元、港币", True), ("人民币 美元", True)])
 def test_a_bare_foreign_currency_name_counts_only_as_a_currency(cell, stated):
     """The strict note reading: a name or code outside a currency label must be used as a currency."""
     from app import table_import
@@ -300,7 +313,7 @@ def test_currency_columns_named_beyond_the_known_tails_never_default(client, mak
 
 
 @pytest.mark.parametrize("cover", ["账号,SYN-A,币种,人民币,开户行,SYN 支行\n起止日期,2026-01-01,至,2026-12-31",
-                                   "查询期间2026年1月1日元旦前后", "单位：元"])
+                                   "查询期间2026年1月1日元旦前后", "单位：元", "注：本账户不办理美元业务"])
 def test_preamble_text_that_is_not_a_currency_statement_keeps_the_default(client, make_case, cover):
     cid = make_case("Synthetic neutral preamble")
     source = register(client, cid, ("plain.csv", f"{cover}\n{HEAD}\n{ROW}\n".encode()))
@@ -622,16 +635,27 @@ def test_another_member_withholds_only_when_it_states_a_foreign_currency(client,
     assert funds(client, cid) == expected
 
 
-@pytest.mark.parametrize("currency,booked", [("美元", None), ("人民币", "1.03")])
-def test_an_account_sheet_still_decides_a_table_with_an_unbound_column_stating_cny(client, make_case, currency, booked):
-    # 币种名称 人民币 books CNY only as far as the rest of the upload agrees:
-    # another sheet stating 美元 still withholds it, as for a table without one.
-    cid = make_case(f"Synthetic account sheet over unbound CNY {currency}")
-    head = [*LEDGER_HEAD.split(","), "币种名称"]
-    ledger = [head, [*_ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(","), "人民币"]]
-    _import_all(client, cid, "book.xlsx", _workbook([("账户信息", ACCOUNT_SHEET(currency)), ("交易明细", ledger)]))
-    expected = (1, [{"currency": "CNY", "amount": booked}]) if booked else (0, [])
-    assert funds(client, cid) == expected
+UNBOUND_LEDGER_HEAD = [*LEDGER_HEAD.split(","), "币种名称"]
+
+
+@pytest.mark.parametrize("value", ["人民币", ""])
+@pytest.mark.parametrize("carrier", ["account sheet", "account file", "later note"])
+def test_notes_beyond_the_preamble_do_not_withhold_an_unbound_column_reading_cny(client, make_case, value, carrier):
+    # As for a blank bound cell: another sheet or member stating 美元, or a
+    # note after the table, does not contradict the row's own CNY reading.
+    # (Without 币种名称 each of these withholds the default; see above.)
+    cid = make_case(f"Synthetic {carrier} beside unbound CNY")
+    first = [*_ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(","), value]
+    if carrier == "account sheet":
+        _import_all(client, cid, "book.xlsx", _workbook([("账户信息", ACCOUNT_SHEET("美元")),
+                                                          ("交易明细", [UNBOUND_LEDGER_HEAD, first])]))
+    elif carrier == "account file":
+        ledger = ",".join(UNBOUND_LEDGER_HEAD) + "\n" + ",".join(first) + "\n"
+        _import_all(client, cid, "bundle.zip", _zip([("账户信息.csv", "账号,SYN-BOOK-1\n币种,美元\n"),
+                                                     ("交易明细.csv", ledger)]))
+    else:
+        register(client, cid, ("sheet.csv", _encode([UNBOUND_LEDGER_HEAD, first, [], ["美元账户交易明细"]], ".csv")))
+    assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "1.03"}])
 
 
 @pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
