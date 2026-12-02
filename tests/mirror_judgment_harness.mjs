@@ -271,3 +271,52 @@ test('a queued dot group whose dot left the display opens at a member row still 
   h.close(); await wait();
   assert.deepEqual(h.opened, ['10', '14']);
 });
+
+// The real 同笔 column markup and the real api() error reading.
+function markup(groups) {
+  const from = app.indexOf('function mirrorGroupBasis('), to = app.indexOf('// A judgment changes which transaction-table rows', from);
+  const context = vm.createContext({ esc: value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
+    moneyHtml: (amount, currency) => `${currency} ${amount}`, fmtCount: String });
+  vm.runInContext(app.slice(from, to), context);
+  const visible = new Set(groups.flatMap(item => item.member_ids.map(String)));
+  const html = context.mirrorGroupMarkup({ data: { mirror_groups: groups } }, visible);
+  return [...html.matchAll(/<button[^>]*data-mirror-verdict="(\w+)"[^>]*?( disabled)?>[\s\S]*?<b>([^<]*)<\/b>[\s\S]*?<b>([^<]*)<\/b>[\s\S]*?<span class="sg-basis">([\s\S]*?)<\/span><\/button>/g)]
+    .map(([, verdict, disabled, label, score, basis]) => ({ verdict, disabled: !!disabled, label, score, basis }));
+}
+
+test('a batch whose every pair contradicts by reference does not offer "same batch"', () => {
+  const blocked = { group_key: 'g', payer_ids: ['1', '2'], payee_ids: ['3'], member_ids: ['1', '2', '3'], score_same: 15, verdict: null,
+    facts: { payer_count: 2, payee_count: 1, amount: '100.00', currency: 'CNY', pairs: [], pair_count: 0, reference_conflict: true } };
+  const [same, separate] = markup([blocked]);
+  assert.deepEqual([same.verdict, same.label, same.disabled, same.score], ['same', '同一批', true, '15/100']);
+  assert.equal(same.basis, '两侧参考号同域不同号，无法配成同一批；可答各自独立');
+  assert.deepEqual([separate.verdict, separate.label, separate.disabled, separate.score], ['separate', '各自独立', false, '85/100']);
+  assert.match(separate.basis, /付款方 2 条 · 收款方 1 条/);
+  // A batch with a pair to state stays offered, and says it holds such references.
+  const open = { ...blocked, facts: { ...blocked.facts, pairs: [{ kept: '2', folded: '3', gap_seconds: 600, dates: ['2026-01-01'] }], pair_count: 1 } };
+  const [offered] = markup([open]);
+  assert.equal(offered.disabled, false); assert.match(offered.basis, /含同域不同号的参考号/);
+  // One payer against one payee keeps its pair and is always the user's to answer.
+  const single = { group_key: 's', payer_ids: ['1'], payee_ids: ['3'], member_ids: ['1', '3'], score_same: 15, verdict: null,
+    facts: { payer_count: 1, payee_count: 1, amount: '100.00', currency: 'CNY', pair_count: 1, reference_conflict: true,
+      pairs: [{ kept: '1', folded: '3', gap_seconds: 1, dates: ['2026-01-01'] }] } };
+  assert.deepEqual(markup([single]).map(item => [item.label, item.disabled]), [['同一笔', false], ['两笔', false]]);
+});
+
+test('the modal keeps an unavailable "same" disabled when it re-syncs its controls', () => {
+  // syncContextSelection re-enables the options once the modal is ready; the same rule must hold there.
+  const marker = "filter(button => button.dataset.mirrorVerdict).forEach(button => {";
+  const sync = app.slice(app.indexOf(marker), app.indexOf(marker) + 700);
+  assert.ok(sync.includes("button.dataset.mirrorVerdict === 'same' && mirrorSameUnavailable(group)"));
+});
+
+test('a refused request shows its message, never the raw error body', async () => {
+  const from = app.indexOf('async function api('), to = app.indexOf('const jsonOpts', from);
+  assert.ok(from > 0 && to > from);
+  const failing = body => { const context = vm.createContext({ caseContext: () => ({}), fetch: async () => ({ ok: false, status: 409, text: async () => body }) });
+    vm.runInContext(app.slice(from, to), context); return context.api('/synthetic').then(() => 'resolved', error => error.message); };
+  assert.equal(await failing('{"error":{"code":"http_409","message":"请求失败，请检查输入后重试"}}'), '请求失败，请检查输入后重试');
+  assert.equal(await failing('{"detail":"同笔分组已变化，请重新打开追踪核对"}'), '同笔分组已变化，请重新打开追踪核对');
+  assert.equal(await failing('{"unexpected":true}'), '请求失败，请稍后重试');
+  assert.equal(await failing('纯文本提示'), '纯文本提示');
+});

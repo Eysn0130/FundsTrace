@@ -200,6 +200,13 @@ def test_a_batch_with_no_uncontradicted_partner_leaves_those_members_unstated(cl
         "group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": "same",
         "analysis_revision": graph["analysis_revision"]})
     assert refused.status_code == 409
+    assert group["score_same"] <= 15
+    # The reason is the references, not an earlier answer of the user.
+    from fastapi import HTTPException
+    from app import mirror_pairs
+    with pytest.raises(HTTPException) as raised:
+        mirror_pairs.decide(cid, group["group_key"], group["member_ids"], "same", graph["analysis_revision"])
+    assert raised.value.status_code == 409 and "参考号同域不同号" in raised.value.detail and "此前" not in raised.value.detail
     edge, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
     assert (edge["cnt"], edge["total"]) == (3, "300.00")
     assert len(client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]) == 1

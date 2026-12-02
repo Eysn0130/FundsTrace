@@ -92,7 +92,9 @@ async function api(path, opts = {}) {
   try {
     if (!res.ok) {
       let msg = await res.text();
-      try { msg = JSON.parse(msg).detail || msg; } catch (e) { /* 纯文本 */ }
+      // Legacy routes answer {detail}; v1 routes answer {error:{message}}. A JSON
+      // body with neither is never shown raw.
+      try { const body = JSON.parse(msg); msg = body?.detail || body?.error?.message || '请求失败，请稍后重试'; } catch (e) { /* 纯文本 */ }
       throw Object.assign(new Error(String(msg)), { status: res.status, feedbackScope: scope });
     }
     const ct = res.headers.get('content-type') || '';
@@ -5043,6 +5045,10 @@ function mirrorGroupBasis(group) {
   return `两侧日期 ${esc((pair?.dates || []).join('／'))} · ${money}${facts.reference_conflict ? ' · 两侧参考号同域不同号' : ''}`;
 }
 
+/* No pair of the group can be stated as one transfer (every candidate pair
+ * carries contradicting references, or was told apart): "same" is not offered. */
+function mirrorSameUnavailable(group) { return Number(group?.facts?.pair_count) === 0; }
+
 function mirrorGroupMarkup(selection, visible) {
   const groups = selection.data.mirror_groups || [];
   if (!groups.length) return '';
@@ -5050,11 +5056,15 @@ function mirrorGroupMarkup(selection, visible) {
     const complete = group.member_ids.every(id => visible.has(String(id)));
     const multi = group.payer_ids.length > 1 || group.payee_ids.length > 1;
     const score = Number(group.score_same) || 0;
+    const unpairable = mirrorSameUnavailable(group);
+    const blocked = !unpairable ? '' : group.facts?.reference_conflict
+      ? `两侧参考号同域不同号，无法配成${multi ? '同一批' : '同一笔'}；可答${multi ? '各自独立' : '两笔'}`
+      : `各对此前均已认定不是同一笔，无可合并的配对`;
     const option = (verdict, label, value) => `<button class="sg-item sg-mirror" type="button" data-mirror-verdict="${verdict}"
-        data-group="${esc(group.group_key)}" aria-pressed="${String(group.verdict === verdict)}"${complete ? '' : ' disabled'}>
+        data-group="${esc(group.group_key)}" aria-pressed="${String(group.verdict === verdict)}"${complete && !(verdict === 'same' && unpairable) ? '' : ' disabled'}>
         <span class="sg-main"><b>${label}</b></span>
         <span class="sg-score"><span class="sr-only">评分 </span><b>${esc(`${value}/100`)}</b></span>
-        <span class="sg-basis">${mirrorGroupBasis(group)}</span></button>`;
+        <span class="sg-basis">${verdict === 'same' && blocked ? esc(blocked) : mirrorGroupBasis(group)}</span></button>`;
     return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
       ${option('same', multi ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
       <p class="sg-judgment" role="status">${complete ? '' : '筛选后只显示部分相关流水。'}</p></div>`;
@@ -5182,7 +5192,8 @@ function syncContextSelection() {
   $$('#ctxSuggest .sg-item').filter(button => button.dataset.mirrorVerdict).forEach(button => {
     const group = selection?.data?.mirror_groups?.find(item => item.group_key === button.dataset.group);
     const visible = new Set(visibleContextRows(selection).map(row => String(row.id)));
-    button.disabled = !ready || !!selection?.mirrorSubmitting || !group?.member_ids.every(id => visible.has(String(id)));
+    button.disabled = !ready || !!selection?.mirrorSubmitting || !group?.member_ids.every(id => visible.has(String(id)))
+      || button.dataset.mirrorVerdict === 'same' && mirrorSameUnavailable(group);
   });
   $$('#ctxSuggest .sg-item').filter(button => !button.dataset.mirrorVerdict).forEach(button => {
     const selected = active?.key === button.dataset.key;

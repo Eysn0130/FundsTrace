@@ -599,7 +599,8 @@ def _pending(case_id, used, dated_hint, apart=frozenset()):
             # personally, and only the user's own "same" on this group does it.
             # In any other group the matching skips the pairs told apart.
             group = _group(left_rows, right_rows, dated, frozenset() if answered else own, references)
-            if any(_references_contradict(references, kept, folded) for kept, folded in group["pairs"]):
+            if (group["facts"].get("reference_conflict") and not group["pairs"]
+                    or any(_references_contradict(references, kept, folded) for kept, folded in group["pairs"])):
                 # Two numbers of one numbering scope: unlikely one transfer.
                 group["score"] = min(group["score"], 15)
                 group["facts"]["reference_conflict"] = True
@@ -797,7 +798,8 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         stated = ([sorted(members)] if verdict == "separate" else
                   [[int(pair["kept"]), int(pair["folded"])] for pair in facts.get("pairs", ())])
         if not stated:
-            raise HTTPException(409, "这些记录此前已逐对认定为不是同一笔，没有可按同一笔合并的配对")
+            raise HTTPException(409, "两侧参考号同域不同号，没有可按同一批合并的配对；可认定各自独立" if facts.get("reference_conflict")
+                                else "这些记录此前已逐对认定为不是同一笔，没有可按同一笔合并的配对")
         if any(flow_id not in members for pair in stated for flow_id in pair):
             raise HTTPException(409, "同笔分组已变化，请重新打开追踪核对")
         standing, _ = _standing_facts(case_id)
