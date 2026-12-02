@@ -5,6 +5,7 @@ Coordinates and headers come from the frozen journal/receipt, not a new parse.
 """
 import csv
 from bisect import bisect_right
+from collections import Counter
 import datetime as dt
 import hashlib
 import io
@@ -432,7 +433,7 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
     else:
         rows, kinds = read(source)
     result, size = {}, 0
-    bindings = {}
+    bindings, named = {}, {}
     for entry in evidence:
         if not (field := entry.get('field')):
             continue
@@ -445,8 +446,28 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
             for row in rows_with_claims:
                 if field not in (fields := bindings.setdefault((row, column), [])):
                     fields.append(field)
-        elif field not in (fields := bindings.setdefault(entry.get('column'), [])):
+            continue
+        # A recorded role belongs to its own header region and physical column:
+        # a same-named column of another region or an auxiliary member is not it.
+        header_row, column = entry.get('header_row'), entry.get('column_index')
+        if header_row is not None and column is not None:
+            fields = bindings.setdefault((str(header_row), str(column)), [])
+        elif header_row is None and column is None:
+            fields = named.setdefault(entry.get('column'), [])
+        else:
+            continue
+        if field not in fields:
             fields.append(field)
+    # Historical name-only evidence identifies a column only in one recorded
+    # header where its display label occurs exactly once. Positional evidence
+    # wins whole: name-only entries (the feedback mapping fallback and its
+    # status column) are only read for receipts that record no positions.
+    if named and not bindings and not by_position and len(headers) == 1:
+        labels = table_import._columns(rows.get(headers[0], []), profile)
+        counts = Counter(labels)
+        for index, label in enumerate(labels, 1):
+            if counts[label] == 1 and label in named:
+                bindings[str(headers[0]), str(index)] = named[label]
     for number in positions:
         if number not in rows:
             raise ValueError('原始行与已登记位置不一致')
@@ -476,8 +497,7 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
                 header = raw_header[index]
             else:
                 header = names[index] if index < len(names) and not raw_position else f'原始第{index + 1}列'
-            key = (str(header_number), str(index + 1)) if by_position else header
-            fields = bank_roles.get(index, []) if raw_position else bindings.get(key, [])
+            fields = bank_roles.get(index, []) if raw_position else bindings.get((str(header_number), str(index + 1)), [])
             if profile in {table_import.PREVIOUS_CSV_REPORTED_MARKER_HEADER_PROFILE,
                            table_import.CSV_REPORTED_MARKER_HEADER_PROFILE} and not value.strip():
                 fields = [field for field in fields if field != "direction"]

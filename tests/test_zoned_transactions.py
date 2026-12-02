@@ -210,12 +210,13 @@ def test_strong_event_reference_compares_instants_and_keeps_balances(client, mak
             assert {item["status"] for item in members} == {"unknown"}
             assert {item["reason"] for item in members} == {"time_basis_incomparable"}
             # Not an event, but a pending same-pair group (different time bases,
-            # same day): counted by the least possible number until judged (P0-2).
-            assert stats["amount_total"] == "100.00"
-            assert stats["flows"] == 1 and stats["funds"]["observation_count"] == 2
+            # same day): both records count as recorded until judged (P0-3,
+            # maintainer decision 2026-12-02).
+            assert stats["amount_total"] == "200.00"
+            assert stats["flows"] == 2 and stats["funds"]["observation_count"] == 2
             assert stats["funds"]["confirmed_event_count"] == 0 and stats["funds"]["totals"][0]["amount"] is None
             legacy_stats = client.get("/api/stats", params={"case_id": cid}).json()
-            assert legacy_stats["flows"] == 1 and legacy_stats["funds"]["observation_count"] == 2
+            assert legacy_stats["flows"] == 2 and legacy_stats["funds"]["observation_count"] == 2
             assert legacy_stats["funds"]["confirmed_event_count"] == 0
             assert stats["event_summary"]["conflict_entries"] == 0
             for row in observations["items"]:
@@ -224,7 +225,7 @@ def test_strong_event_reference_compares_instants_and_keeps_balances(client, mak
             client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in observations["items"]]})
             graph = client.get("/api/graph", params={"case_id": cid}).json()
             assert len(graph["edges"]) == 1
-            assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (1, "100.00")
+            assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (2, "200.00")
             assert graph["funds"]["confirmed_event_count"] == 0 and len(graph["mirror_pending"]) == 1
             assert graph["edges"][0]["time_basis_pending"] is True
             assert len(set(graph["edges"][0]["ids"])) == 2
@@ -246,11 +247,11 @@ def test_strong_event_reference_compares_instants_and_keeps_balances(client, mak
             with monkeypatch.context() as chunks:
                 chunks.setattr(funds_projection, "CHUNK", 1)
                 full = client.post("/api/canvas/investigation/time", json={"case_id": cid}).json()
-            # The pending same-pair group counts once, also across projection chunks (P0-2).
-            assert full["summary"]["transactions"]["total"] == "100.00"
-            assert full["summary"]["transactions"]["cnt"] == 1
-            # One representative remains, so no time-pending observation is left over.
-            assert "pending_observation_count" not in full["summary"]["transactions"]
+            # The pending same-pair group counts as recorded, also across
+            # projection chunks (P0-3); both time-pending observations remain.
+            assert full["summary"]["transactions"]["total"] == "200.00"
+            assert full["summary"]["transactions"]["cnt"] == 2
+            assert full["summary"]["transactions"]["pending_observation_count"] == 2
             one = client.post("/api/canvas/investigation/time", json={"case_id": cid,
                 "start": "2026-04-05T16:02:03.456789Z", "end": "2026-04-05T16:02:03.456789Z"}).json()
             assert one["summary"]["transactions"]["cnt"] == 1
@@ -271,7 +272,7 @@ const countStart=source.indexOf('function fundsCount('),countEnd=source.indexOf(
 const context=vm.createContext({state:{edgeLabels:new Set(['money'])}});
 vm.runInContext(fs.readFileSync(root+'/static/money.js','utf8'),context);
 vm.runInContext(constants+'\n'+source.slice(countStart,countEnd)+'\n'+source.slice(start,end),context);
-assert.equal(context.edgeLabel(data.uncertain),'1笔·¥100.00');
+assert.equal(context.edgeLabel(data.uncertain),'2笔·¥200.00');
 assert.equal(context.edgeLabel(data.known),'3笔·¥9.06');
 """
             rendered = subprocess.run(["node", "-e", script, str(root)], input=json.dumps({"uncertain": graph["edges"][0],

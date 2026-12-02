@@ -84,8 +84,17 @@ def canvas_ledger_summary(case_id, observation_ids, transactions, observation_co
         "select m.flow_id from mirror_group_members m join mirror_groups g on g.case_id=m.case_id "
         "and g.group_key=m.group_key where m.case_id=? and g.verdict='separate' "
         "and m.flow_id in (select unnest(?::bigint[]))", [case_id, sorted(selected)])}
+    # A pair inside one undecided possible same transfer stays as recorded
+    # until judged, like its edge (P0-3); other source pairs still deduct.
+    undecided = {}
+    for row in db.q_raw(
+            "select m.group_key,m.flow_id from mirror_group_members m join mirror_groups g on g.case_id=m.case_id "
+            "and g.group_key=m.group_key where m.case_id=? and g.verdict is null "
+            "and m.flow_id in (select unnest(?::bigint[]))", [case_id, sorted(selected)]):
+        undecided.setdefault(row["group_key"], set()).add(int(row["flow_id"]))
     pairs = [pair for pair in pairs if not governed.intersection(pair["flow_ids"])
-             and not mirrored.intersection(map(int, pair["flow_ids"]))]
+             and not mirrored.intersection(map(int, pair["flow_ids"]))
+             and not any(members.issuperset(map(int, pair["flow_ids"])) for members in undecided.values())]
     if not pairs:
         return None
 

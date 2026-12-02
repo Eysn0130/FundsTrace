@@ -394,7 +394,7 @@ create table if not exists mirror_state (
     case_id integer primary key, policy varchar not null
 );
 -- Pending judgment groups (ticket P0-2): derived with mirror_pairs, never
--- packaged. Members count by the least possible number until a decision.
+-- packaged. Members count as recorded until a decision (P0-3).
 create table if not exists mirror_groups (
     case_id integer not null, group_key varchar not null,
     stage varchar not null, question varchar not null, candidates varchar not null,

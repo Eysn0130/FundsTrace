@@ -603,7 +603,6 @@
       if (result && isCurrentCase(context)) {
         if (remove) closeDrawer();
         toast(remove ? `已移除 ${ids.length} 条记录` : `已上图 ${ids.length} 条记录`);
-        if (!remove) window.requestMirrorJudgment?.('track', ids);
       }
     });
   }
