@@ -224,7 +224,7 @@ def test_a_preamble_naming_a_foreign_currency_never_defaults_to_cny(client, make
                                    "币种", "Account in HKD", "外币账户", "美元交易明细", "[USD]", "美元", "USD",
                                    "金额单位：美元", "美元户", "人民币及美元账户", "人民币/美元", "CNY/USD",
                                    "中国银行美元账户交易明细", "客户USD账户交易明细", "本外币账户交易明细", "原币：美元",
-                                   "账户类型：美元活期"])
+                                   "账户类型：美元活期", "某某公司美元流水"])
 def test_without_a_currency_column_any_foreign_or_unreadable_preamble_withholds_cny(client, make_case, cover):
     # Nothing else in such a table states its currency, so the preamble is
     # read strictly; the unit or measure readers may hold a statement first.
@@ -266,6 +266,9 @@ def test_a_name_that_merely_contains_a_currency_name_keeps_the_default(client, m
     ("美元活期存款账户明细", True), ("账户类型：美元活期", True), ("原币：美元", True), ("原币种：美元", True),
     ("币别：韩元", True), ("招商银行港币账户交易明细", True), ("外币活期账户交易明细", True),
     ("外币定期存款明细", True), ("某某公司美元对账单", True), ("公司USD流水", True), ("个人美元储蓄账户明细", True),
+    ("某某公司美元流水", True), ("张三美元交易明细", True), ("某某公司港币明细", True), ("某行欧元对账", True),
+    # Name-like currencies keep the lead rule before any use word; 业务 stays weak for every name.
+    ("张三美金交易明细", False), ("某某公司福林流水", False), ("本账户不办理港币业务", False),
     # A person named after the currency is the accepted cost.
     ("陈美元账户", True),
     ("账户类型：个人结算账户", False), ("账户类型：个人;户名：张福林", False), ("原币：人民币", False)])

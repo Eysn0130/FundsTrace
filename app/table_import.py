@@ -734,12 +734,14 @@ _FOREIGN_CURRENCY_NAMES = ("韩元", "韩币", "泰铢", "新台币", "台币", 
 # or a lead word, comes right before them.
 _NAME_LIKE_CURRENCIES = frozenset(("福林", "美金", "加元", "兰特", "克朗", "里拉", "卢比", "卢布", "比索", "披索",
                                    "韩元", "台币"))
-# Any other currency name right before one of these is a currency (中国银行美元账户, 美元活期, 外币定期存款).
-_CURRENCY_ACCOUNT_WORDS = ("账户", "帐户", "账号", "帐号", "户", "对账单", "存款", "现钞", "现汇", "活期", "定期", "储蓄")
+# Any other currency name right before one of these is a currency (中国银行美元账户, 美元活期, 外币定期存款,
+# 某某公司美元流水, 张三美元交易明细).
+_CURRENCY_ACCOUNT_WORDS = ("账户", "帐户", "账号", "帐号", "户", "对账", "存款", "现钞", "现汇", "活期", "定期", "储蓄",
+                           "交易", "明细", "流水")
 # Weaker use words: a currency name counts before them only after no Chinese
-# character or a lead word (美元交易明细, 按港币列示; not 不办理美元业务). A code
-# counts before any use word (公司USD流水).
-_CURRENCY_USE_WORDS = ("交易", "明细", "流水", "业务", "结算", "记账", "计价", "金额", "余额", "列示")
+# character or a lead word (按港币列示; not 不办理美元业务), as does a name-like
+# one before any use word (美金账户). A code counts before any use word (公司USD流水).
+_CURRENCY_USE_WORDS = ("业务", "结算", "记账", "计价", "金额", "余额", "列示")
 _CURRENCY_USE_LEADS = ("及", "和", "与", "或", "以", "按", "为", "折合", "折算", "折成", "外币")
 # A label whose value names an account kind; a foreign currency in it is stated (账户类型：美元活期).
 _ACCOUNT_KIND_LABEL = r"(?:账户类型|账户类别|账户性质|账户种类)"
@@ -782,8 +784,9 @@ def _foreign_currency_statement():
     - the whole cell is it, optionally with a colon or an amount, or a list
       of currencies naming it (美元, USD, 美元：, 人民币/美元, CNY/USD), or it
       stands alone in brackets (交易明细（美元）, 合计（美元）, [USD]);
-    - an account word follows a name not among the name-like ones, wherever
-      it stands (中国银行美元账户, 张三美元账户, 美元活期, 外币定期存款);
+    - an account or title word follows a name not among the name-like ones,
+      wherever it stands (中国银行美元账户, 张三美元账户, 美元活期, 外币定期存款,
+      某某公司美元流水, 张三美元交易明细);
       本外币 always counts;
     - any use word follows a code (客户USD账户, 公司USD流水, HKD account);
     - any use word follows a name that starts the cell or follows a space,
