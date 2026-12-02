@@ -17,7 +17,7 @@ The outward-facing name is “循迹 FundsTrace 项目维护团队” (FundsTrac
 | Commercial integration, paid services, sales or online functionality for third parties | Prior permission is required, except within the designated contributors' special permissions |
 | Standalone reskinning or renaming of FundsTrace as one's own product, or resale | Prohibited without explicit written permission |
 
-Handling an organization's business on a personal computer or account remains institutional use. License conditions are separate from whether the software can start: the community license does not restore an activation-code gate, change the confirmed activation-free startup policy for v0.1.x or change desktop request authentication.
+Handling an organization's business on a personal computer or account remains institutional use. License conditions are separate from whether the software can start: the community license does not restore an activation-code gate, change the confirmed activation-free startup policy for v0.1.x and v0.2.x or change desktop request authentication.
 
 Source-publication obligations do not include cases, identities, accounts, transactions, photos, credentials, keys or other business data; separate that material from distributable code. Analytical reports do not automatically acquire the software license merely because the software generated them, but the institutional or commercial use producing the reports still requires the relevant permission.
 

@@ -1,10 +1,10 @@
 # FundsTrace 独立桌面交付
 
-按任务阅读：[发布规则](#v01x-发布规则)、[安装与卸载](#安装升级与卸载)、[Windows 构建](#可重复-windows-构建与验证)说明现行入口与兼容约束；下方按日期／版本保留的候选记录只证明各自执行范围。历史包、旧失败和未执行项不随现行规则更新而改写。
+按任务阅读：[发布规则](#v01x-与-v02x-发布规则)、[安装与卸载](#安装升级与卸载)、[Windows 构建](#可重复-windows-构建与验证)说明现行入口与兼容约束；下方按日期／版本保留的候选记录只证明各自执行范围。历史包、旧失败和未执行项不随现行规则更新而改写。
 
-## v0.1.x 发布规则
+## v0.1.x 与 v0.2.x 发布规则
 
-FundsTrace v0.1.x 正常启动**无需公钥或授权码**。每个实际版本 Tag 对应 GitHub Release，附 Windows x64 NSIS `.exe`，从 [Releases](https://github.com/Eysn0130/FundsTrace/releases/latest) 下载并安装。原生构建与安装结果以对应版本的候选清单和发布报告为准；下方历史记录仅对应各自源码。安装包未签名，不能声称完成代码签名或 Windows 全面兼容验收。
+FundsTrace v0.1.x 与 v0.2.x 正常启动**无需公钥或授权码**（维护者 2026-12-02 决定 0.2.1 沿用现做法）。发行与证据脚本接受 `v0.x.y` 标签，0.1.9、0.1.10、0.1.13 起要求的证据对 0.2.x 一律要求；升级基线的上一版为已发布的 0.1.17。每个实际版本 Tag 对应 GitHub Release，附 Windows x64 NSIS `.exe`，从 [Releases](https://github.com/Eysn0130/FundsTrace/releases/latest) 下载并安装。原生构建与安装结果以对应版本的候选清单和发布报告为准；下方历史记录仅对应各自源码。安装包未签名，不能声称完成代码签名或 Windows 全面兼容验收。
 
 新版 Release 下载区仅上传 Windows `.exe`；Source code ZIP／tar.gz 由 GitHub 自动提供。验证报告、摘要清单和合成截图保存到本仓库专用证据分支 `codex/release-evidence` 的 `releases/<tag>/`；简短 Release 正文保留用户更新说明、兼容性提示和不可变归档链接，安装包名称、字节数、SHA-256 及验证明细在归档清单中核对。整理既有 Release 时，先核对长期归档，再移除非 EXE 附件；原安装包及版本 Tag 保持不变。
 
@@ -140,7 +140,7 @@ Windows x64／PowerShell 7、Node 22.22.1、uv 和 Python 3.11：
 
 [Windows Actions](../.github/workflows/windows-candidate.yml) 只手动运行，使用中文源码路径；先执行定向进程／导入恢复／历史验签／资源回归，再复用同一构建入口。`installer=true` 额外传入 `-VerifyInstallerLifecycle`：仅在 GitHub Actions 的全新隔离用户下，以 `desktop/upgrade-baseline.json` 明确指定并固定 SHA-256／字节数的已公开客户端作为旧版本，验证静默安装到中文自定义目录 → 旧安装版后端写入并重开合成案件 → 新安装器不指定目录而自动找到旧版并覆盖升级 → 旧安装目录测试文件清除、设置字节与已安装设置模块读取 → 比对旧流水／金额／币种／画布／追踪和旧案件包往返 → 同版重装后重复资源／数据／设置核对 → 真正 EXE 启动／快捷键／单实例／正常关闭 → 卸载保留数据和移除注册入口。实际报告为 `native-installer-smoke.json` 和 `native-installed-app-smoke.json`，前者的 `priorDataChecks`、`upgradedDataChecks` 记录旧数据兼容链。原件仅依据已注册的导入来源核对摘要，不扫描业务目录。该模式拒绝已有 FundsTrace 安装或数据；普通本地构建不自动安装候选。
 
-`desktop/upgrade-baseline.json` 的目标必须等于 `desktop/package.json`，旧版必须早于目标。当前候选固定为 **v0.1.15 → v0.1.16**；`prior_version` 输入和 `-PriorVersion` 参数保留，但只接受当前基线的旧版，取代过时的 `0.1.5`／`0.1.7` 选择。候选清单与两个账户的报告必须携带一致的基线、版本、旧包摘要／字节及当前候选摘要／字节。版本升级但未更新基线、旧包摘要或字节不符、报告属于其他版本对／安装包，均拒绝进入对应安装或候选转移步骤。设置样例由测试写入专用用户目录，再由旧／新已安装 asar 中的真实 store 读取；它不是旧版设置 UI 写入证据。旧目录中的待清理文件也是测试创建的程序文件，不是用户数据。
+`desktop/upgrade-baseline.json` 的目标必须等于 `desktop/package.json`，旧版必须早于目标。当前候选固定为 **v0.1.17 → v0.2.1**；`prior_version` 输入和 `-PriorVersion` 参数保留，但只接受当前基线的旧版，取代过时的 `0.1.5`／`0.1.7` 选择。候选清单与两个账户的报告必须携带一致的基线、版本、旧包摘要／字节及当前候选摘要／字节。版本升级但未更新基线、旧包摘要或字节不符、报告属于其他版本对／安装包，均拒绝进入对应安装或候选转移步骤。设置样例由测试写入专用用户目录，再由旧／新已安装 asar 中的真实 store 读取；它不是旧版设置 UI 写入证据。旧目录中的待清理文件也是测试创建的程序文件，不是用户数据。
 
 验证**已发布原包**时，手动调度同一 Windows workflow，指定 `published_target_sha256` 与 `published_target_bytes`。该模式从当前源码版本对应的 Release 下载目标 EXE，先核对固定摘要和长度，再将其中 x64 payload 解包作为资源比较参考；不构建、不替换公开资产。随后复用维护者和一次性普通账户的安装生命周期；安全报告及合成截图保留为独立 `fundstrace-published-upgrade-<run>` artifact。普通构建／候选转移模式继续独立，不把重新构建的同版包当成已发布包证据。该模式只支持与当前 package／baseline 目标相同的已发布版本，并按该版本源码图标和解包 manifest 核对；目标尚未发布时下载会失败，不回退或重建。必须在目标版本的正式 Release 资产存在后运行原包模式。已发布原包、候选构建、候选转移和诊断 probe 互斥。原包模式可同时指定 `in_app_update=true`：先安装固定的旧 Release，以旧版后端写入合成案件和偏好，再操作旧客户端的真实更新按钮，从其内置正式 HTTPS 更新源发现、下载、校验并确认重启安装。测试独立比对下载缓存的长度、SHA-256／SHA-512，要求自动重开目标版本、安装资源与公开 EXE 一致、案件与偏好保留；不改 DNS、证书或正式 feed。普通账户中仅后端保持出站阻断，Electron 为正式更新联网；离线启动证据仍来自独立生命周期。候选构建的 `in_app_update=true` 继续使用私有 HTTPS 失败夹具，二者证据分开记录。
 
