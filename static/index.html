@@ -8,6 +8,7 @@
 <title>循迹 FundsTrace · 资金流水追踪与关联分析</title>
 <link rel="stylesheet" href="/static/style.css?v=radial-trace-2">
 <link rel="stylesheet" href="/static/desktop-updates.css">
+<link rel="stylesheet" href="/static/desktop-models.css">
 <link rel="stylesheet" href="/static/navigation.css">
 <link rel="stylesheet" href="/static/appearance.css">
 <link rel="stylesheet" href="/static/entity-picker.css">
@@ -17,6 +18,7 @@
 <script type="module" src="/static/feedback-ui.mjs"></script>
 <script src="/static/appearance.js"></script>
 <script defer src="/static/desktop-updates.js"></script>
+<script defer src="/static/desktop-models.js"></script>
 <script src="/static/vendor/g6.min.js"></script>
 </head>
 <body>
@@ -48,6 +50,7 @@
     </span>
   </button>
   <div class="rail-spacer"></div>
+  <div class="rail-model-slot"><funds-desktop-models hidden></funds-desktop-models></div>
   <div class="rail-update-slot"><funds-desktop-update hidden></funds-desktop-update></div>
   <button type="button" id="navSettings" aria-label="设置" title="设置" aria-haspopup="dialog">
     <span class="app-rail-glyph" aria-hidden="true">
