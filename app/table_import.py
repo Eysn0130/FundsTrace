@@ -687,36 +687,72 @@ def _preamble_amount_currency():
 
 
 def _preamble_foreign_currency(rows):
-    """The first preamble row whose stated currency is not plainly CNY.
+    """(foreign row, blank row): the first preamble rows that contradict a CNY currency cell.
 
-    Only a currency label or an amount statement counts; free text that merely
-    contains a currency name (元旦, 不办理美元业务) does not. A label takes its
-    value from the same cell, up to the next label there (币种:美元); otherwise
-    from the next cell of its row, else from the cell below, when that cell
-    reads as a currency value (账户币种,美元; 币种,840). Any value that is not
-    plainly CNY contradicts a CNY or blank currency cell, including a name
-    beyond the parsed ones, a numeric code or a mixed value (币种:韩元, 币种:14,
-    币种:人民币/美元).
+    Only a currency label, an account-kind label or an amount statement
+    counts; free text that merely contains a currency name (元旦,
+    不办理美元业务) does not. A label takes its value from the same cell, up
+    to the next label there (币种:美元); otherwise from the next cell of its
+    row, else from the cell below, when that cell reads as a currency value
+    (账户币种,美元; 币种,840). The foreign row states a foreign currency (see
+    _stated_currency_level) and contradicts a cell written or left blank as
+    CNY. The blank row also counts a list or numeric code naming a foreign
+    currency (币种:人民币/美元, 币种:840), which only a blank cell yields to.
+    Other values (全部, 01, 156, 人民币 第1页, 为人民币) contradict nothing.
     """
     texts = [[unicodedata.normalize("NFKC", _text(cell)).strip() for cell in row or ()] for row in rows]
+    blank_row = None
     for number, row in enumerate(texts, 1):
         for column, text in enumerate(row):
             if not text:
                 continue
-            if _preamble_amount_currency().search(text):
-                return number
-            label = _PREAMBLE_CURRENCY_LABEL.search(text)
-            if not label or _AMOUNT_HEADING_TAIL.search(label.group(1) + label.group(2)):
+            if _preamble_amount_currency().search(text) or _account_kind_statement().search(text):
+                level = "foreign"
+            elif (label := _PREAMBLE_CURRENCY_LABEL.search(text)) and not _AMOUNT_HEADING_TAIL.search(
+                    label.group(1) + label.group(2)):
+                value = _label_value(label)
+                if not value:
+                    following = next((cell for cell in row[column + 1:] if cell), "")
+                    below = texts[number][column] if number < len(texts) and column < len(texts[number]) else ""
+                    value = next((cell for cell in (following, below)
+                                  if _currency_token(cell)[1] or _CURRENCY_VALUE_LIKE.match(cell)), "")
+                level = _stated_currency_level(value)
+            else:
                 continue
-            value = _label_value(label)
-            if not value:
-                following = next((cell for cell in row[column + 1:] if cell), "")
-                below = texts[number][column] if number < len(texts) and column < len(texts[number]) else ""
-                value = next((cell for cell in (following, below)
-                              if _currency_token(cell)[1] or _CURRENCY_VALUE_LIKE.match(cell)), "")
-            if value and _cny_words(value) is not True:
-                return number
-    return None
+            if level:
+                blank_row = blank_row or number
+                if level == "foreign":
+                    return number, blank_row
+    return None, blank_row
+
+
+# ISO 4217 numeric codes of CNY and of the foreign currencies with letter codes above.
+_ISO_NUMERIC_CURRENCIES = {
+    156: "CNY", 840: "USD", 978: "EUR", 344: "HKD", 392: "JPY", 826: "GBP", 36: "AUD", 124: "CAD", 702: "SGD",
+    554: "NZD", 756: "CHF", 410: "KRW", 764: "THB", 458: "MYR", 446: "MOP", 901: "TWD", 643: "RUB", 356: "INR",
+    986: "BRL", 710: "ZAR", 784: "AED", 682: "SAR", 752: "SEK", 578: "NOK", 208: "DKK", 985: "PLN", 203: "CZK",
+    348: "HUF", 949: "TRY", 360: "IDR", 608: "PHP", 704: "VND", 484: "MXN", 376: "ILS"}
+
+
+def _stated_currency_level(value):
+    """How a preamble currency value bears on a CNY cell: 'foreign', 'blank' or None.
+
+    'foreign' when its first currency word is a foreign name or letter code
+    (美元, 韩元, 外币, USD); 'blank' when it otherwise names a foreign currency,
+    in a list or as a three-digit ISO numeric code (人民币/美元, 840); None
+    for anything else (全部, ALL, 多币种, --, 01, 156, 人民币(156), CNY-人民币).
+    """
+    kinds = []
+    for word in re.split(r"[\s,，;；、/|()（）\[\]【】:：。\-]+", value or ""):
+        if _norm(word) in _CNY_LITERALS or word.upper() == "CNY":
+            kinds.append("CNY")
+        elif word in _foreign_currency_names() or word.upper() in _ISO_CURRENCIES:
+            kinds.append("foreign")
+        elif re.fullmatch(r"\d{3}", word) and (code := _ISO_NUMERIC_CURRENCIES.get(int(word))):
+            kinds.append("CNY" if code == "CNY" else "numeric")
+    if kinds and kinds[0] == "foreign":
+        return "foreign"
+    return "blank" if {"foreign", "numeric"} & set(kinds) else None
 
 
 def _label_value(label):
@@ -747,6 +783,7 @@ _CURRENCY_USE_LEADS = ("及", "和", "与", "或", "以", "按", "为", "折合"
 _ACCOUNT_KIND_LABEL = r"(?:账户类型|账户类别|账户性质|账户种类)"
 _PREAMBLE_FOREIGN_MENTION = []
 _FOREIGN_CURRENCY_STATEMENT = []
+_ACCOUNT_KIND_STATEMENT = []
 
 
 def _foreign_currency_names():
@@ -773,6 +810,17 @@ def _preamble_foreign_mention():
     if not _PREAMBLE_FOREIGN_MENTION:
         _PREAMBLE_FOREIGN_MENTION.append(re.compile(_foreign_currency_alternatives()))
     return _PREAMBLE_FOREIGN_MENTION[0]
+
+
+def _account_kind_pattern():
+    return rf"{_ACCOUNT_KIND_LABEL}\s*[:=]\s*[^:=;,\s]*?{_foreign_currency_alternatives()}"
+
+
+def _account_kind_statement():
+    """An account-kind label whose value names a foreign currency (账户类型：美元活期)."""
+    if not _ACCOUNT_KIND_STATEMENT:
+        _ACCOUNT_KIND_STATEMENT.append(re.compile(_account_kind_pattern()))
+    return _ACCOUNT_KIND_STATEMENT[0]
 
 
 def _foreign_currency_statement():
@@ -813,7 +861,7 @@ def _foreign_currency_statement():
             rf"|本外币|{plain_name}\s*(?:{account})|{code}\s*(?:{use})|{lead}{mention}\s*(?:{use})"
             rf"|(?:以|按|折合|折算|折成|(?:金额|单位)[均皆都]?(?:为|以|是|[:=])|(?<![A-Za-z])(?i:in)\s)\s*{mention}"
             r"(?=$|[^\u4e00-\u9fff]|计|为单位)"
-            rf"|{_ACCOUNT_KIND_LABEL}\s*[:=]\s*[^:=;,\s]*?{mention}"))
+            rf"|{_account_kind_pattern()}"))
     return _FOREIGN_CURRENCY_STATEMENT[0]
 
 
@@ -6564,7 +6612,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             header_no = first - 1
             region_mode, region_mapping = sections[first]
         headers = raw_rows[header_no] if header_no is not None else []
-        preamble_currency_row = _preamble_foreign_currency(raw_rows[:header_no]) if header_no else None
+        # A preamble stating a foreign currency contradicts a CNY cell; a
+        # foreign list or numeric code contradicts only a blank one.
+        preamble_foreign_row, preamble_blank_row = (_preamble_foreign_currency(raw_rows[:header_no])
+                                                    if header_no else (None, None))
         # Against a CNY column only a preamble label or amount statement can
         # contradict it; without a currency column every note of the sheet is
         # read strictly (the preamble below, the rest after this pass).
@@ -6833,10 +6884,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if result is not None and parsed_details.get("currency_basis") == DEFAULT_CNY_BASIS:
                     # No currency column is bound. A currency-like column left
                     # unbound is read on this row: any value but CNY holds the
-                    # row. CNY or blank reads as a CNY column, like a blank
-                    # bound cell: only a preamble label or amount statement
-                    # that is not plainly CNY contradicts it, and notes
-                    # elsewhere (later rows, other sheets or members) do not.
+                    # row. CNY or blank reads as a CNY column, like a bound
+                    # cell: only a preamble stating a foreign currency (or, for
+                    # a blank cell, a foreign list or numeric code) contradicts
+                    # it; notes elsewhere (later rows, other sheets or members)
+                    # do not.
                     # Without such a column the strict notes decide.
                     column, cny_basis = _unbound_currency_reading(
                         row, headers, row_candidates, unbound_currency, deselected=currency_deselected)
@@ -6844,8 +6896,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         currency_reason = f"原表第 {column} 列像币种栏，现有依据无法核实，金额待核。"
                     elif cny_basis != DEFAULT_CNY_BASIS:
                         parsed_details["currency_basis"] = cny_basis
-                        currency_reason = (f"表前第 {preamble_currency_row} 行写明的币种与原列不一致，金额待核。"
-                                           if preamble_currency_row else None)
+                        preamble_row = (preamble_blank_row if cny_basis == BLANK_CURRENCY_CNY_BASIS
+                                        else preamble_foreign_row)
+                        currency_reason = (f"表前第 {preamble_row} 行写明的币种与原列不一致，金额待核。"
+                                           if preamble_row else None)
                     elif preamble_withhold:
                         currency_reason = f"原表第 {preamble_withhold} 行的币种说明不能确认为人民币，金额待核。"
                     elif forced:
@@ -6858,12 +6912,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 elif (result is not None and parsed_details.get("currency_basis") == BLANK_CURRENCY_CNY_BASIS
                       and (column := _blank_currency_withheld_by(row, headers, row_candidates, unbound_currency))):
                     currency_reason = f"原表第 {column} 列像币种栏，现有依据无法核实，金额待核。"
-                elif (result is not None and preamble_currency_row and result.get("currency") == "CNY"
-                      and parsed_details.get("currency_basis") != DEFAULT_CNY_BASIS):
-                    # A preamble label or amount statement that is not plainly
-                    # CNY contradicts a CNY currency column; neither side can be
-                    # preferred.
-                    currency_reason = f"表前第 {preamble_currency_row} 行写明的币种与原列不一致，金额待核。"
+                elif (result is not None and result.get("currency") == "CNY"
+                      and parsed_details.get("currency_basis") != DEFAULT_CNY_BASIS
+                      and (preamble_row := preamble_blank_row
+                           if parsed_details.get("currency_basis") == BLANK_CURRENCY_CNY_BASIS
+                           else preamble_foreign_row)):
+                    # A preamble stating a foreign currency contradicts a CNY
+                    # currency cell, and a foreign list or numeric code a blank
+                    # one; neither side can be preferred.
+                    currency_reason = f"表前第 {preamble_row} 行写明的币种与原列不一致，金额待核。"
                 else:
                     currency_reason = None
                 if currency_reason:

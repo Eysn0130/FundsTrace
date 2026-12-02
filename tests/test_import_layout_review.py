@@ -1040,7 +1040,8 @@ def test_trial_reads_a_blank_currency_cell_as_the_parser_does(client, make_case)
 
 @pytest.mark.parametrize("cover,expected", [
     ("户名：张福林", [("100.25", "CNY"), ("22.50", "CNY"), None]),
-    ("币种：美元", [None, None, None]), ("币种：泰铢", [None, None, None]), ("币种：840", [None, None, None]),
+    ("币种：美元", [None, None, None]), ("币种：泰铢", [None, None, None]), ("币种：840", [("100.25", "CNY"), None, None]),
+    ("币种：全部", [("100.25", "CNY"), ("22.50", "CNY"), None]),
     ("美元账户交易明细", [("100.25", "CNY"), ("22.50", "CNY"), None])])
 def test_trial_reads_an_unbound_currency_like_column_as_the_parser_does(client, make_case, cover, expected):
     # Without a bound currency column, 币种名称 is read on each row: 人民币 or
@@ -1060,9 +1061,12 @@ def test_trial_reads_an_unbound_currency_like_column_as_the_parser_does(client, 
     assert [row["reason"] for row in rows if row["preview"] is None] == ["invalid_currency"] * expected.count(None)
 
 
-@pytest.mark.parametrize("cover", ["币种:美元", "币种:韩元", "币种:840"])
+@pytest.mark.parametrize("cover,held", [("币种:美元", {"CNY", ""}), ("币种:韩元", {"CNY", ""}), ("币种:840", {""}),
+                                         ("币种:人民币/美元", {""}), ("币种:全部", set())])
 @pytest.mark.parametrize("cell", ["CNY", ""])
-def test_trial_withholds_a_cny_column_against_a_foreign_preamble(client, make_case, cell, cover):
+def test_trial_withholds_a_cny_column_against_a_foreign_preamble(client, make_case, cell, cover, held):
+    # A stated foreign currency holds a CNY or blank cell; a foreign list or
+    # numeric code only a blank one; 全部 neither, as in parsing.
     case = make_case()
     raw = (f"{cover}\n发生时点,已调单账户,对方账号,交易金额,收付标志,交易币种,证件号\n"
            f"2026-01-01 10:00:00,SYN-A,SYN-B,100.25,出,{cell},SYN-A\n"
@@ -1071,7 +1075,11 @@ def test_trial_withholds_a_cny_column_against_a_foreign_preamble(client, make_ca
     response = client.post(url + "/dry-run", json={**revision, "regions": [region(header=2, last=4)]})
     assert response.status_code == 200, response.text
     rows = response.json()["regions"][0]["rows"]
-    assert [(row["preview"], row["reason"]) for row in rows] == [(None, "invalid_currency")] * 2
+    if cell in held:
+        assert [(row["preview"], row["reason"]) for row in rows] == [(None, "invalid_currency")] * 2
+    else:
+        assert [(row["preview"]["amount"], row["preview"]["currency"]) for row in rows] == [
+            ("100.25", "CNY"), ("22.50", "CNY")]
 
 
 def test_explicit_csv_layout_full_preview_and_commit_replays_same_original(client, database, make_case, tmp_path):

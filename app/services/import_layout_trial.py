@@ -135,11 +135,12 @@ def _region(rows, region, profile, reference_policy, sign_contract, tiered_proof
     # but CNY keeps the CNY default from showing; without such a column, so
     # does a strict preamble note.
     preamble_withhold = table_import._preamble_withholds_cny(rows[:region.header_row - 1])
-    # A CNY currency column, including a blank cell read as CNY and an unbound
-    # currency-like column stating CNY or blank, still yields to a preamble
-    # label or amount statement that is not plainly CNY, and a blank cell to
-    # another currency-like column of its row stating a different currency.
-    preamble_currency = table_import._preamble_foreign_currency(rows[:region.header_row - 1])
+    # A CNY currency cell, bound or unbound, still yields to a preamble stating
+    # a foreign currency; a blank cell also to a foreign list or numeric code
+    # there, and to another currency-like column of its row stating a
+    # different currency.
+    preamble_foreign, preamble_blank = table_import._preamble_foreign_currency(rows[:region.header_row - 1])
+    blank_basis = table_import.BLANK_CURRENCY_CNY_BASIS
     unbound_columns = {}
     for number in range(region.header_row + 1, region.last_row + 1):
         row = rows[number - 1]
@@ -161,11 +162,14 @@ def _region(rows, region, profile, reference_policy, sign_contract, tiered_proof
             )
             if parsed is not None and details.get("currency_basis") == table_import.DEFAULT_CNY_BASIS:
                 column, basis = table_import._unbound_currency_reading(row, headers, candidates, unbound_columns)
-                if column or (preamble_currency if basis != table_import.DEFAULT_CNY_BASIS else preamble_withhold):
+                preamble = (preamble_withhold if basis == table_import.DEFAULT_CNY_BASIS
+                            else preamble_blank if basis == blank_basis else preamble_foreign)
+                if column or preamble:
                     parsed, disposition, reason = None, "unresolved", "invalid_currency"
             elif parsed is not None and (
-                    preamble_currency and parsed.get("currency") == "CNY"
-                    or details.get("currency_basis") == table_import.BLANK_CURRENCY_CNY_BASIS
+                    parsed.get("currency") == "CNY"
+                    and (preamble_blank if details.get("currency_basis") == blank_basis else preamble_foreign)
+                    or details.get("currency_basis") == blank_basis
                     and table_import._blank_currency_withheld_by(row, headers, candidates, unbound_columns)):
                 parsed, disposition, reason = None, "unresolved", "invalid_currency"
             if parsed is not None:

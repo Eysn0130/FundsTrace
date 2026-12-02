@@ -62,20 +62,40 @@ def test_blank_and_stated_currencies_of_one_table_stay_apart(client, make_case):
     assert funds(client, cid) == (2, [{"currency": "CNY", "amount": "12.34"}, {"currency": "USD", "amount": "5.00"}])
 
 
-# Preamble labels whose value is not plainly CNY, including names beyond the
-# parsed ones and numeric codes, in one cell or two.
-NON_CNY_LABELS = ["币种:美元", "币种：USD", "Currency: GBP", "币种：韩元", "币种：泰铢", "币种：外币", "币种：840",
-                  "币种,韩元", "币种：人民币/美元"]
+# A preamble stating a foreign currency, in one cell or two, under any label.
+FOREIGN_LABELS = ["币种:美元", "币种：USD", "Currency: GBP", "币种：韩元", "币种：泰铢", "币种：外币", "币种,韩元",
+                  "币别：韩元", "原币：美元", "账户类型：美元活期"]
+# A list or numeric code naming a foreign currency: only a blank cell yields to it.
+BLANK_ONLY_LABELS = ["币种：840", "币种：人民币/美元"]
+# Values that do not read as CNY but state no foreign currency, and titles.
+NEUTRAL_PREAMBLES = ["币种：全部", "查询条件：币种：全部 起始日期：2026-01-01", "币种：156", "币种：人民币(156)",
+                     "本对账单币种为人民币", "产品名称：某某货币市场基金", "币种：人民币 第1页", "币种/钞汇：人民币/钞",
+                     "币种：01", "CNY-人民币", "01-人民币", "币种：CNY-人民币", "Currency: ALL", "币种：多币种",
+                     "币种：--", "货币资金：1,000.00", "美元账户交易明细", "户名：张福林"]
+# The CNY cells a preamble can contradict: (currency heading, cell, recorded basis).
+CNY_CELLS = {"bound CNY": ("币种", "人民币", None), "bound blank": ("币种", "", BLANK_BASIS),
+             "unbound CNY": ("币种名称", "人民币", "原表类币种栏本行写明人民币，按人民币计"),
+             "unbound blank": ("币种名称", "", BLANK_BASIS)}
 
 
-@pytest.mark.parametrize("cover", NON_CNY_LABELS)
-def test_a_preamble_naming_a_foreign_currency_withholds_a_blank_cell(client, make_case, cover):
-    # The blank cell reads as a CNY column, which such a preamble contradicts.
-    cid = make_case("Synthetic foreign preamble over blank cell")
-    source = register(client, cid, ("plain.csv", f"{cover}\n{HEAD},币种\n{ROW},\n".encode()))
+@pytest.mark.parametrize("kind", CNY_CELLS)
+@pytest.mark.parametrize("cover", [*FOREIGN_LABELS, *BLANK_ONLY_LABELS, *NEUTRAL_PREAMBLES])
+def test_a_preamble_contradicts_a_cny_cell_only_by_stating_a_foreign_currency(client, make_case, cover, kind):
+    # A cell written or left blank as CNY yields to a preamble stating a
+    # foreign currency; a blank cell also to a foreign list or numeric code.
+    # Anything else (全部, 01, 156, a title) contradicts neither.
+    heading, cell, basis = CNY_CELLS[kind]
+    cid = make_case(f"Synthetic preamble over {kind}")
+    source = register(client, cid, ("plain.csv", f"{cover}\n{HEAD},{heading}\n{ROW},{cell}\n".encode()))
     rows = [row for row in source["rows"].values() if row["disposition"] != "auxiliary"]
-    assert [(row["disposition"], row["reason_code"]) for row in rows] == [("unresolved", "invalid_currency")]
-    assert funds(client, cid)[0] == 0
+    if cover in FOREIGN_LABELS or cover in BLANK_ONLY_LABELS and kind.endswith("blank"):
+        assert [(row["reason_code"], row["details"]["reason"]) for row in rows] == [
+            ("invalid_currency", "表前第 1 行写明的币种与原列不一致，金额待核。")]
+        assert funds(client, cid)[0] == 0
+    else:
+        assert [(row["reason_code"], row["details"].get("currency_basis")) for row in rows] == [
+            ("transaction_valid", basis)]
+        assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
 
 
 @pytest.mark.parametrize("value,booked", [("USD", None), ("美元", None), ("XYZ", None), ("", "12.34"),
@@ -172,27 +192,6 @@ def test_every_unbound_currency_like_column_of_the_row_must_read_cny(client, mak
     else:
         assert row["details"]["reason"] == f"原表第 {detail} 列像币种栏，现有依据无法核实，金额待核。"
         assert funds(client, cid)[0] == 0
-
-
-@pytest.mark.parametrize("value,basis", [("人民币", STATED_BASIS), ("", BLANK_BASIS)])
-@pytest.mark.parametrize("cover,withheld", [*[(cover, True) for cover in NON_CNY_LABELS],
-                                            ("美元账户交易明细", False), ("户名：张福林", False)])
-def test_only_a_preamble_stating_a_foreign_currency_withholds_an_unbound_column_reading_cny(
-        client, make_case, value, basis, cover, withheld):
-    # The column reads as a CNY column, as a blank bound cell does: only a
-    # preamble label or amount statement naming a foreign currency contradicts
-    # it; a title using one (美元账户交易明细) does not.
-    cid = make_case("Synthetic preamble over unbound CNY")
-    source = register(client, cid, ("plain.csv", f"{cover}\n{HEAD},币种名称\n{ROW},{value}\n".encode()))
-    rows = [row for row in source["rows"].values() if row["disposition"] != "auxiliary"]
-    if withheld:
-        assert [(row["reason_code"], row["details"]["reason"]) for row in rows] == [
-            ("invalid_currency", "表前第 1 行写明的币种与原列不一致，金额待核。")]
-        assert funds(client, cid)[0] == 0
-    else:
-        assert [(row["reason_code"], row["details"]["currency_basis"]) for row in rows] == [
-            ("transaction_valid", basis)]
-        assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
 
 
 @pytest.mark.parametrize("value,gap", [("人民币", False), ("", True)])
@@ -294,14 +293,6 @@ def test_an_amount_heading_with_a_currency_word_is_not_a_currency_column(client,
     cid = make_case(f"Synthetic amount heading {heading}")
     register(client, cid, ("plain.csv", f"{HEAD},{heading}\n{ROW},1.00\n".encode()))
     assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
-
-
-@pytest.mark.parametrize("cover", ["币种:美元", "币种：韩元", "币种：840"])
-def test_a_preamble_naming_one_foreign_currency_contradicts_a_cny_column(client, make_case, cover):
-    cid = make_case("Synthetic preamble against column")
-    source = register(client, cid, ("plain.csv", f"{cover}\n{HEAD},币种\n{ROW},CNY\n".encode()))
-    assert [row["reason_code"] for row in source["rows"].values() if row["disposition"] != "auxiliary"] == ["invalid_currency"]
-    assert funds(client, cid)[0] == 0
 
 
 def test_repreview_without_currency_never_books_a_reported_currency_as_cny(client, make_case):
