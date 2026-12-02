@@ -370,7 +370,9 @@ def _unmapped_relation(item, original, other, mapped, *, registered=False):
     names = left.keys() & right.keys() - _ROW_ORDINAL if registered else left.keys() | right.keys()
     differing = sorted(name for name in names
                        if left.get(name, (None, ""))[1] != right.get(name, (None, ""))[1]
-                       and not _REMARK_HEADING.search(name))
+                       and not _REMARK_HEADING.search(name)
+                       # A task or query number is not assigned per posting.
+                       and not (_REQUEST_NUMBER.search(name) and _ISSUED_NUMBER.search(name)))
     if not differing:
         return None
     cited = [(name, (left.get(name) or right[name])[0] + 1) for name in differing]

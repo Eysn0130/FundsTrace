@@ -1452,8 +1452,16 @@ def _table_journals(check, paths):
                     _invalid("原始观察与解析版本不符")
                 if ledger_entry["header_scope"] != header_regions.get((source_id, path)):
                     _invalid("来源记账范围与来源表头不一致")
+                # As below, only an ordinary table's duplicate link may name
+                # its flow under the other date/clock separator.
                 if flow_id is not None and (ledger_entry["kind"] == "context"
-                        or table_import.flow_digest(ledger_entry["row"]) != table_import.flow_digest(dict(zip(flow_fields, facts)))
+                        or not (import_validation.duplicate_digest_matches(
+                                    table_import.flow_digest(ledger_entry["row"]), dict(zip(flow_fields, facts)))
+                                if disposition == "duplicate"
+                                and source_profiles[source_id] in table_import.SUPPORTED_PROFILES
+                                and source_profiles[source_id] not in table_archive.SUPPORTED_PROFILES
+                                else table_import.flow_digest(ledger_entry["row"])
+                                == table_import.flow_digest(dict(zip(flow_fields, facts))))
                         or any(ledger_entry["row"][field] != dict(zip(flow_fields, facts)).get(field, "")
                                for field in ("self_account", "self_name"))):
                     _invalid("来源记账与保留原始分录不一致")

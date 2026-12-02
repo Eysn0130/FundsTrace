@@ -330,6 +330,12 @@ def _stated(client, case_id, account, names, own_rows=()):
     ("中国建设银行", "合成清算中心"),             # a clearing institution
     ("深圳发展银行", "平安银行"),                 # a renamed bank
     ("中信银行", "中信证券"),                     # a group name shared with a non-bank
+    ("平安银行", "平安付科技服务有限公司"),
+    ("光大银行", "光大云缴费科技"),
+    ("华夏银行", "华夏人寿"),
+    ("中信银行", "中信消费金融"),
+    ("合成农村商业银行", "北京市城市信用社"),     # a credit cooperative not written as rural
+    ("上海银行", "上海银行间同业拆借中心"),
     ("中国银行", "厦门银行", "青岛银行"),
     ("中国银行", "国家开发银行"),
     ("中国银行", "中国人民银行"),
@@ -349,6 +355,9 @@ def test_names_not_certainly_two_institutions_stay_together_marked(client, make_
     ("中国工商银行", "手机银行"), ("中国工商银行", "网上银行"), ("中国工商银行", "跨行"),
     ("中国工商银行", "ICBC"), ("建设银行", "CCB"), ("农行", "ABC"), ("中国银行", "BOC 合成分行"),
     ("交通银行", "BOCOM"), ("招商银行", "CMB"), ("汇丰银行", "HSBC"),
+    ("平安银行", "平安"), ("中信银行", "中信信用卡中心"), ("光大银行", "光大银行合成支行"), ("华夏银行", "华夏支行"),
+    ("中国工商银行", "暂无"), ("中国工商银行", "不详"), ("中国工商银行", "无记录"), ("中国工商银行", "-"),
+    ("中国工商银行", "—"), ("中国工商银行", "/"),
 ])
 def test_placeholders_channels_and_brand_abbreviations_state_no_other_institution(client, make_case, names):
     case_id = make_case()
@@ -451,7 +460,7 @@ def test_a_task_number_is_not_an_issued_posting_number(client, make_case):
     case_id = make_case()
     blob = _table([[*PAYMENT_HEAD, "任务流水号"], [*PAYMENT_ROW, "TASK0001"], [*PAYMENT_ROW, "TASK0002"]], "csv")
     result = _import(client, case_id, "tasks.csv", blob)
-    assert result["ok"] == 0 and _flows(client, case_id) == []
+    assert (result["ok"], result["rows_dup"]) == (1, 1)
 
 
 def test_a_row_without_an_ordinal_meets_two_flows_numbered_apart_as_pending(client, make_case):
@@ -593,3 +602,68 @@ def test_a_single_later_instruction_is_not_folded_into_a_registered_one(client, 
     second = _import(client, case_id, "second.csv", _table([[*head, "附加栏"], [*PAYMENT_ROW, "PAY0002", "x"]], "csv"))
     assert (second["ok"], second["rows_dup"]) == (0, 1)
     assert [item["amount"] for item in _flows(client, case_id)] == ["100.00"] * 3
+
+
+@pytest.mark.parametrize("name", ["平安付科技服务有限公司", "光大云缴费科技", "华夏人寿", "中信消费金融", "中信证券",
+                                  "北京市城市信用社", "上海银行间同业拆借中心"])
+def test_a_non_bank_under_a_bank_group_name_has_no_bank_brand(name):
+    from app.evidence_resolution import _institution
+    assert _institution(name)[0] == ""
+
+
+def test_marks_on_a_separated_endpoint_follow_the_number_when_the_conflict_is_withdrawn(client, make_case):
+    case_id = make_case()
+    row = lambda number, bank: _table([BANK_HEAD, [
+        "2026-04-13 10:00:00", number, "008822", "SYN-Bea", bank, "SYN-R-THIRD", "SYN-Cal", "", "5.00", "CNY"]], "csv")
+    _import(client, case_id, "one.csv", row("SYN-R-1", "中国工商银行"))
+    second = _send(client, case_id, "two.csv", row("SYN-R-2", "建设银行"))
+    receipt = _commit(client, case_id, second)
+    first = next(item["payer_account"] for item in _flows(client, case_id) if item["trade_no"] == "SYN-R-1")
+    assert first.startswith("fte_")
+    assert client.post("/api/main-accounts", json={"case_id": case_id, "account": first, "name": "SYN-Bea"}).status_code == 200
+    withdrawn = client.delete(f"/api/v1/cases/{case_id}/sources/{second['import_id']}/operation",
+                              params={"expected_batch_id": str(receipt["batch_id"])})
+    assert withdrawn.status_code == 200, withdrawn.text
+    items = _flows(client, case_id)
+    assert [item["payer_account"] for item in items] == ["008822"]
+    graph = _graph(client, case_id, [item["id"] for item in items])
+    assert {node["account"]: node["is_main"] for node in graph["nodes"]}["008822"] == 1
+    listed = client.get("/api/main-accounts", params={"case_id": case_id})
+    assert listed.status_code == 200, listed.text
+    assert "008822" in listed.text and "fte_" not in listed.text
+
+
+@pytest.mark.parametrize("forward", [True, False])
+def test_a_ledger_format_separator_variant_survives_a_case_package_round_trip(client, make_case, forward):
+    case_id = make_case()
+    book = lambda moment: _table([BOOK_HEAD, ["SYN-Z-A", "SYN payer", "SYN-Z-B", "SYN payee", "借", "100.00", "500.00",
+                                              moment, "SYN-ZONE-0001", "CNY", "synthetic transfer"]], "csv")
+    moments = ["2026-01-02T10:00:00+08:00", "2026-01-02 10:00:00+08:00"]
+    if not forward:
+        moments.reverse()
+    _import(client, case_id, "book.csv", book(moments[0]))
+    second = _import(client, case_id, "book.csv", book(moments[1]))
+    assert (second["ok"], second["rows_dup"]) == (0, 1)
+    package = client.get(f"/api/cases/{case_id}/export")
+    assert package.status_code == 200, package.text
+    restored = client.post("/api/cases/import", files={"file": ("book.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    [item] = _flows(client, restored.json()["case_id"])
+    assert (item["amount"], item["balance"], item["self_account"], item["trade_time"]) == ("100.00", "500.00", "SYN-Z-A", moments[0])
+    assert len(_sources(client, restored.json()["case_id"], item["id"])) == 2
+
+
+def test_a_member_repeated_inside_an_archive_is_never_held_by_the_row_ordinal_rule(client, make_case):
+    import zipfile
+    case_id = make_case()
+    member = _table([["序号", *PAYMENT_HEAD], ["1", *PAYMENT_ROW], ["2", *PAYMENT_ROW]], "csv")
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("first/numbered.csv", member)
+        archive.writestr("second/numbered.csv", member)
+    for attempt in range(2):
+        view = _send(client, case_id, "numbered.zip", out.getvalue())
+        result = _commit(client, case_id, view)
+        records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
+        assert "unresolved" not in {record["disposition"] for record in records}, (attempt, result)
+    assert result["ok"] == 0
