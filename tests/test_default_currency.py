@@ -433,3 +433,22 @@ def test_an_account_block_opening_with_its_date_is_still_a_note(client, make_cas
     source = register(client, cid, ("sheet" + suffix, _encode(rows, suffix)))
     assert [row for row in source["rows"].values() if row["disposition"] == "imported"] == []
     assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
+@pytest.mark.parametrize("block_head,block_row", [
+    # 开户日期 falls in the table's time column and 余额 in its amount column.
+    (["开户日期", "账号", "户名", "币种", "余额"], ["2020-01-01", "SYN-BOOK-2", "SYN 户", "美元", "1000.00"]),
+    (["开户日期", "账号", "户名", "账户币种", "余额"], ["2020-01-01 09:00:00", "SYN-BOOK-2", "SYN 户", "USD", "1000.00"]),
+])
+def test_an_account_block_aligned_with_time_and_amount_columns_withholds_cny(client, make_case, suffix,
+                                                                              block_head, block_row):
+    # The block row reads a time and money in the ledger's columns, but the
+    # parser does not accept it as a transaction: its currency still applies.
+    cid = make_case("Synthetic aligned account block")
+    first = _ledger_row("2026-01-02 10:00:00", "1.03", "98.97").split(",")
+    second = _ledger_row("2026-01-03 10:00:00", "2.05", "96.92").split(",")
+    rows = [LEDGER_HEAD.split(","), first, [], block_head, block_row, LEDGER_HEAD.split(","), second]
+    source = register(client, cid, ("sheet" + suffix, _encode(rows, suffix)))
+    assert [row for row in source["rows"].values() if row["disposition"] == "imported"] == []
+    assert funds(client, cid)[0] == 0
