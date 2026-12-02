@@ -601,6 +601,22 @@ def _unbound_currency_columns(headers, candidates, *, deselected=False):
             yield index + 1
 
 
+def _blank_currency_withheld_by(row, headers, candidates, cache):
+    """The unbound currency-like column of this row that keeps its blank currency cell from CNY.
+
+    A blank cell reads as CNY unless another currency-like column of the same
+    row states a different or unreadable currency. With a currency column
+    bound, a registered currency heading left unbound is a second currency
+    column whatever the version, so it is always read here. The columns are
+    read once per region.
+    """
+    if cache.get("blank_headers") is not headers:
+        cache.update(blank_headers=headers, blank_columns=tuple(
+            _unbound_currency_columns(headers, candidates, deselected=True)))
+    return next((column for column in cache["blank_columns"]
+                 if column <= len(row) and _cny_words(_text(row[column - 1])) is False), None)
+
+
 def _currency_heading(heading):
     """A heading naming a currency column, not a money column (交易金额币种 yes, 外币金额 no)."""
     return bool(_CURRENCY_HEADING_TAIL.search(heading)
@@ -6722,11 +6738,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         currency_reason = None
                         defaulted.add(sheet["path"])
                 elif (result is not None and parsed_details.get("currency_basis") == BLANK_CURRENCY_CNY_BASIS
-                      and (column := next((column for column in _unbound_currency_columns(
-                          headers, row_candidates, deselected=currency_deselected)
-                          if column <= len(row) and _cny_words(_text(row[column - 1])) is False), None))):
-                    # A blank currency cell reads as CNY unless another
-                    # currency-like column of the same row states otherwise.
+                      and (column := _blank_currency_withheld_by(row, headers, row_candidates, unbound_currency))):
                     currency_reason = f"原表第 {column} 列像币种栏，现有依据无法核实，金额待核。"
                 elif (result is not None and preamble_currency and result.get("currency") == "CNY"
                       and parsed_details.get("currency_basis") != DEFAULT_CNY_BASIS):
@@ -7113,6 +7125,10 @@ def _feedback_member_outcome(headers, cells, generic, profile, *, header_names=N
     notes.pop("flow_sha256", None)
     notes.pop("validation_issues", None)
     notes.pop("validation_basis", None)
+    if row is None and notes.get("currency_basis") == BLANK_CURRENCY_CNY_BASIS:
+        # This frozen bank reader keeps a blank currency unresolved; the
+        # record must not claim the generic reading's CNY.
+        notes["currency_basis"] = "来源币种未明确，按原始记录保留"
     if profile in MICROSECOND_ARCHIVE_PROFILES:
         # The closed adapter owns the reference even when generic inference
         # could not interpret this row. Cancellation package verification must

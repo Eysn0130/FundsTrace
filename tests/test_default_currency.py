@@ -90,7 +90,8 @@ def test_a_zero_row_keeps_its_blank_currency(client, make_case):
     zero = "2026-01-02 10:00:00,SYN-PAYER-0001,SYN-PAYEE-0002,0.00"
     source = register(client, cid, ("plain.csv", f"{HEAD},币种\n{zero},\n".encode()))
     [row] = source["rows"].values()
-    assert row["disposition"] != "imported" and row["details"].get("currency_basis") != BLANK_BASIS
+    assert row["disposition"] != "imported"
+    assert row["details"]["currency_basis"] == "来源币种未明确，按原始记录保留"
     assert funds(client, cid)[0] == 0
 
 
@@ -230,8 +231,18 @@ def test_frozen_v17_reads_a_blank_currency_cell_as_cny():
     from app import table_import
     blob = f"{HEAD},币种\n{ROW},\n".encode()
     plan = table_import.parse(blob, suffix=".csv", profile="funds-trace-table-v17")
-    assert [(row["amount"], row["currency"]) for row in plan["rows"]] == [(plan["rows"][0]["amount"], "CNY")]
+    assert [(str(row["amount"]), row["currency"]) for row in plan["rows"]] == [("12.34", "CNY")]
     assert [item["reason_code"] for item in plan["records"]] == ["transaction_valid"]
+
+
+@pytest.mark.parametrize("profile", ["funds-trace-table-v5", "funds-trace-table-v16"])
+def test_a_frozen_version_never_books_an_unbound_stated_currency_as_cny(profile):
+    """A version that leaves 交易货币 unbound still reads its USD before booking a blank 币种 as CNY."""
+    from app import table_import
+    blob = f"{HEAD},币种,交易货币\n{ROW},,USD\n".encode()
+    plan = table_import.parse(blob, suffix=".csv", profile=profile)
+    assert not plan["rows"]
+    assert [item["reason_code"] for item in plan["records"]] == ["invalid_currency"]
 
 
 def _upload(client, cid, blob):

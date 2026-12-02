@@ -234,3 +234,21 @@ def test_archive_v3_cancellation_and_v4_use_the_identical_closed_policy():
         "original_record_no": 2, "cancellation_record_no": 3, "witness_record_no": 1}]
     previous["profile"] = V4
     assert current == previous
+
+
+@pytest.mark.parametrize("profile", ["funds-trace-table-archive-v8", "funds-trace-table-archive-v47"])
+def test_frozen_archive_bank_member_keeps_a_blank_currency_unresolved_with_a_matching_basis(profile):
+    """These archives read native 28-column members with the frozen bank reader.
+
+    That reader keeps a blank currency unresolved, so the record does not
+    claim the generic blank-cell CNY reading (maintainer rule 2026-12-02).
+    """
+    from app import feedback_import
+    from test_folder_evidence import transaction
+    row = transaction(**{"交易币种": ""})
+    plan, _ = parsed([list(feedback_import.COLUMNS), [row.get(name, "") for name in feedback_import.COLUMNS]],
+                     profile=profile)
+    [record] = [item for item in plan["records"] if item["disposition"] != "auxiliary"]
+    assert (record["disposition"], record["reason_code"]) == ("unresolved", "invalid_currency")
+    assert record["details"]["currency_basis"] == "来源币种未明确，按原始记录保留"
+    assert not plan["rows"]

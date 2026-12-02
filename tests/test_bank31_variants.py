@@ -104,6 +104,7 @@ def test_blank_source_currency_in_bank31_variants_is_cny_beside_a_stated_currenc
     assert sorted((row["trade_no"], row["currency"], row["amount"]) for row in page["items"]) == sorted([
         (missing["交易流水号"], "CNY", "12.34"), ("P002", "JPY", "12.34")])
     # The report states one currency at a time (CNY first), so the JPY row is not added to it.
+    assert (report["currency"], sorted(report["currencies"])) == ("CNY", ["CNY", "JPY"])
     assert report["summary"]["transaction_count"] == 1
     assert report["summary"]["out_amount"] == "12.34"
     assert report["quality"]["dispositions"] == {"imported": 2}
