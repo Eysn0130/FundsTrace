@@ -31,7 +31,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
-from . import db, importer, sample_data, table_import
+from . import db, diagnostics, importer, sample_data, table_import
 from . import canvas_investigation, evidence_resolution
 from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, require_case, photo_name
 from . import license as lic
@@ -47,7 +47,12 @@ from .import_coverage import import_coverage
 
 @asynccontextmanager
 async def application_lifespan(application):
-    import_service.recover_interrupted()
+    try:
+        import_service.recover_interrupted()
+    except Exception as error:
+        # The startup failure otherwise reaches only stderr, which the desktop discards.
+        diagnostics.record("startup_failed", error=error)
+        raise
     yield
 
 
