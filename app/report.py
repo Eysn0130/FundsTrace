@@ -252,10 +252,10 @@ def build_report(case_id, results, case_info):
     ff = cases.get("fast_flows", {})
     if "fast_flows" in algorithms and ff.get("count"):
         rows = ""
-        for p in ff["pairs"][:40]:
+        for p in ff["pairs"]:
             currency = p.get('currency') or '未标明币种'
             ins = f"{_funds_money(p['in_flow'].get('funds'), p['in_flow']['amount'], p['in_flow'].get('currency'))}（{p['in_flow']['time'][5:16]} 来自 {p['in_flow']['from'] or p['in_flow'].get('from_acct_display_account', p['in_flow']['from_acct']) or '—'}）"
-            outs = "<br>".join(f"{_funds_money(o.get('funds'), o['amount'], o.get('currency'))} → {o['to'] or o.get('to_acct_display_account', o['to_acct'])}" for o in p["out_flows"][:5])
+            outs = "<br>".join(f"{_funds_money(o.get('funds'), o['amount'], o.get('currency'))} → {o['to'] or o.get('to_acct_display_account', o['to_acct'])}" for o in p["out_flows"])
             rows += (f"<tr><td>{p.get('display_account', p['account'])[-6:]}<br><span class='mono'>{p.get('display_account', p['account'])}</span></td>"
                      f"<td>{ins}</td><td>{outs}</td><td>{_funds_money(p.get('out_funds'), p['out_total'], p.get('currency'))}"
                      f"<br><span class='small'>{'差额待核' if p['diff'] is None else '差额 ' + money_display(p['diff'])}</span></td>"
