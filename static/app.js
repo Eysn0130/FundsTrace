@@ -1726,6 +1726,12 @@ function initGraph() {
     if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
     const source = ev.originalEvent || ev;
     if (source.button != null && source.button !== 0) return;
+    if (MIRROR_DOT_SHAPES.includes(ev.target?.get?.('name'))) {
+      // The dot asks about the edge's undecided same-pair group (P0-3).
+      const model = ev.item.getModel();
+      requestMirrorJudgment('dot', model.data?.ids ?? model.ids ?? []);
+      return;
+    }
     c.focus?.({ preventScroll: true });
     closeDrawer(false); selectItem(ev.item); refreshSelectedEdgeAppearance();
   });
@@ -2245,19 +2251,25 @@ function syncGraphEdgeLabel(item,outline,anchorOverride) {
   syncMirrorDot(item,key,model,result);
 }
 /* P0-3: a small dot at the amount's top-right corner marks an undecided
- * same-pair edge. Display only: never in the label text, saved canvas or
- * image exports (whose notes carry the count basis instead). */
+ * same-pair edge; clicking it asks the user (a slightly larger transparent
+ * target sits under it). Display only: never in the label text, saved canvas
+ * or image exports (whose notes carry the count basis instead). */
+const MIRROR_DOT_SHAPES=['funds-mirror-dot-target','funds-mirror-dot'];
 function syncMirrorDot(item,key,model,placed) {
-  const group=item.getContainer?.(), existing=(group?.get?.('children')||[]).find(shape=>shape.get('name')==='funds-mirror-dot');
+  const group=item.getContainer?.(), children=group?.get?.('children')||[];
+  const existing=MIRROR_DOT_SHAPES.map(name=>children.find(shape=>shape.get('name')===name));
   const box=placed?.bbox, view=state.graphView;
   if(!view.mirrorDotEdges?.has(key)||view.exportDepth||model.label===undefined||!box
-    ||![box.minX,box.maxX,box.minY].every(Number.isFinite)) { existing?.remove?.(true); return; }
+    ||![box.minX,box.maxX,box.minY].every(Number.isFinite)) { existing.forEach(shape=>shape?.remove?.(true)); return; }
   const lines=String(model.label).split('\n');
   // The label is centred: with time or summary lines, the amount line is narrower.
   const right=lines.length>1?(box.minX+box.maxX)/2+Math.max(0,graphTextSize(lines[0],effectiveGraphLabelStyle('edge',key)).width-12)/2:box.maxX;
-  const attrs={x:right+2,y:box.minY+1,r:2.5,fill:'#ffb81c',stroke:'#7a4b00',lineWidth:.8};
-  if(existing){existing.attr(attrs);existing.show?.();}
-  else group?.addShape?.('circle',{name:'funds-mirror-dot',capture:false,attrs});
+  const x=right+2,y=box.minY+1;
+  const attrs=[{x,y,r:7,fill:'rgba(0,0,0,0)',cursor:'pointer'},{x,y,r:2.5,fill:'#ffb81c',stroke:'#7a4b00',lineWidth:.8,cursor:'pointer'}];
+  MIRROR_DOT_SHAPES.forEach((name,index)=>{
+    if(existing[index]){existing[index].attr(attrs[index]);existing[index].show?.();}
+    else group?.addShape?.('circle',{name,capture:true,attrs:attrs[index]});
+  });
 }
 function syncGraphEdgeLabels() {
   for(const item of state.graph?.getEdges?.()||[])syncGraphEdgeLabel(item);
@@ -4805,8 +4817,8 @@ function revokeContext(context, token) {
  */
 const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false };
 
-/* Edges of this display that hold both rows of an undecided pair: the same
- * rows the least-number count folds. A window showing one side has no dot. */
+/* Edges of this display that hold both rows of an undecided pair (counted
+ * as recorded until judged). A window showing one side has no dot. */
 function mirrorDotEdgeKeys(edges, pending) {
   const partners = new Map(), keys = new Set();
   for (const group of pending || []) for (const pair of group?.facts?.pairs || []) {
@@ -4830,8 +4842,9 @@ function mirrorJudgmentBinding() {
 }
 
 function requestMirrorJudgment(trigger, ids = null) {
-  // Only 流向追踪 asks, and only about the groups its new records touch.
-  if (trigger !== 'track' || !ids) return;
+  // Only 流向追踪 and clicking an edge's dot ask, and only about the groups
+  // those records touch.
+  if (!['track', 'dot'].includes(trigger) || !ids) return;
   const binding = mirrorJudgmentBinding();
   if (mirrorJudgment.binding !== binding) {
     Object.assign(mirrorJudgment, { binding, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false });

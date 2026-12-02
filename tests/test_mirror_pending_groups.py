@@ -1,10 +1,11 @@
-"""Pending same-pair groups count by the least possible number (ticket P0-2).
+"""Pending same-pair groups (ticket P0-2; counting changed by P0-3).
 
 Two own-ledger records of one key that the 120-second and same-day rules did
 not fold are registered as a group when within 24 hours (or same/adjacent wall
 date when a side has date precision or the time bases differ). Until a user
-decides, the group counts L = m + n - k (k a maximum matching); "same" folds the
-pairs as light linked rows, "separate" counts every record.
+decides, every record counts as recorded (maintainer decision 2026-12-02: the
+canvas shows what the records say and marks the edge); "same" folds the pairs
+as light linked rows, "separate" counts every record.
 """
 from app import mirror_pairs
 from test_cross_source_support import register, withdraw
@@ -42,16 +43,16 @@ def decide(client, cid, group, verdict, revision=None):
         "analysis_revision": revision})
 
 
-def test_a_ten_minute_pair_counts_once_until_judged_and_can_be_changed(client, make_case):
+def test_a_ten_minute_pair_counts_as_recorded_until_judged_and_can_be_changed(client, make_case):
     cid, _ = setup(client, make_case, "Synthetic ten minute pair", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
-    assert upper(client, cid) == (1, "100.00", 1)
+    assert upper(client, cid) == (2, "200.00", 0)
     # Pending rows are listed plainly: no light row, no link.
     assert [item["mirror_role"] for item in listing(client, cid)["items"]] == [None, None]
     graph = pending(client, cid)
     [group] = graph["mirror_pending"]
     assert (group["payer_ids"].__len__(), group["payee_ids"].__len__(), group["score_same"]) == (1, 1, 85)
     assert group["facts"]["pairs"][0]["gap_seconds"] == 600
-    assert graph["edges"][0]["cnt"] == 1 and graph["edges"][0]["total"] == "100.00"
+    assert graph["edges"][0]["cnt"] == 2 and graph["edges"][0]["total"] == "200.00"
 
     separate = decide(client, cid, group, "separate")
     assert separate.status_code == 200, separate.text
@@ -69,11 +70,11 @@ def test_a_ten_minute_pair_counts_once_until_judged_and_can_be_changed(client, m
         "select count(*) n from mirror_decisions where case_id=?", [cid])] == [2]
 
 
-def test_three_against_two_beyond_tolerance_counts_three_until_judged(client, make_case):
+def test_three_against_two_beyond_tolerance_counts_five_until_judged(client, make_case):
     cid, _ = setup(client, make_case, "Synthetic three against two",
                    ["2026-01-02 10:00:00", "2026-01-02 11:00:00", "2026-01-02 12:00:00"],
                    ["2026-01-02 10:30:00", "2026-01-02 11:30:00"])
-    assert upper(client, cid) == (3, "300.00", 2)
+    assert upper(client, cid) == (5, "500.00", 0)
     [group] = pending(client, cid)["mirror_pending"]
     assert (len(group["payer_ids"]), len(group["payee_ids"]), group["score_same"]) == (3, 2, 30)
     assert decide(client, cid, group, "separate").status_code == 200
@@ -96,7 +97,7 @@ def test_a_date_only_side_registers_with_the_next_morning(client, make_case):
     assert len(groups) == 1 and groups[0]["facts"]["pairs"][0]["gap_seconds"] is None
     assert groups[0]["score_same"] == 30
     count, totals, folded = stats(client, cid)
-    assert folded == 1
+    assert folded == 0
 
 
 def _node(key, day, hour=None, basis="unqualified"):
@@ -164,7 +165,8 @@ def test_withdrawing_a_side_invalidates_the_decision(client, make_case):
     assert upper(client, cid)[0] == 1
     # Re-import the same side: the decision bound the old records and sources.
     register(client, cid, payee("2026-01-02 10:10:00"))
-    assert upper(client, cid) == (1, "100.00", 1)
+    assert upper(client, cid) == (2, "200.00", 0)
+    assert len(pending(client, cid)["mirror_pending"]) == 1
 
 
 def test_requests_for_another_group_or_case_are_refused(client, make_case):
@@ -214,7 +216,7 @@ def test_a_case_without_decisions_keeps_its_ordinary_format(client, make_case):
     meta, names = package_meta(content)
     assert meta["format"] in range(2, 8) and "base_format" not in meta
     assert not any(name.startswith("mirror_") for name in names)
-    assert upper(client, restored) == (1, "100.00", 1)
+    assert upper(client, restored) == (2, "200.00", 0)
 
 
 def test_a_format_eight_package_without_base_or_with_bad_references_is_refused(client, database, make_case):
@@ -287,7 +289,7 @@ def test_exports_state_undecided_groups_only_when_present(client, make_case):
     cid, _ = setup(client, make_case, "Synthetic export note", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
     graph = pending(client, cid)
     revision = graph["analysis_revision"]
-    note = "1 组可能为同一笔的两侧记录尚未认定，按最少笔数计"
+    note = "1 组可能为同一笔的两侧记录尚未认定，暂按原始记录分别计"
 
     def workbook_note():
         book = openpyxl.load_workbook(io.BytesIO(client.get("/api/export/tracked.xlsx", params={
@@ -316,8 +318,10 @@ def test_a_partial_selection_of_unmatched_sides_counts_each_record(client, datab
     cid, _ = setup(client, make_case, "Synthetic partial pending selection",
                    ["2026-01-02 10:00:00", "2026-01-02 11:00:00", "2026-01-02 12:00:00"],
                    ["2026-01-02 10:30:00", "2026-01-02 11:30:00"])
-    pairs = {int(row["flow_id"]): int(row["peer_id"]) for row in database.q_raw(
-        "select flow_id,peer_id from mirror_pairs where case_id=? and rule='pending'", [cid])}
+    import json
+    pairs = {int(pair["kept"]): int(pair["folded"]) for row in database.q_raw(
+        "select facts_json from mirror_groups where case_id=? and verdict is null", [cid])
+        for pair in json.loads(row["facts_json"])["pairs"]}
     items = listing(client, cid)["items"]
     payer = next(int(item["id"]) for item in items if item["self_account"] == "SYN-A-0001" and int(item["id"]) in pairs)
     other_payee = next(int(item["id"]) for item in items if item["self_account"] == "SYN-B-0002"
@@ -335,12 +339,11 @@ def test_a_same_source_pair_is_not_deducted_while_pending_and_counts_two_when_se
     ids = sorted(int(item["id"]) for item in listing(client, cid)["items"])
     monkeypatch.setattr(trial_pair_comparison, "canvas_ledger_pairs", lambda *args, **kwargs: [
         {"flow_ids": ids, "currency": "CNY", "amount": Decimal("100.00")}])
-    one = {"cnt": 1, "amount_totals": [{"currency": "CNY", "amount": "100.00"}]}
-    # Pending: the projection already counts the pair once; no second deduction.
-    assert funds_projection.canvas_ledger_summary(cid, set(ids), one, 2) is None
+    two = {"cnt": 2, "amount_totals": [{"currency": "CNY", "amount": "200.00"}]}
+    # Pending: both records count as recorded; a source pairing must not fold them.
+    assert funds_projection.canvas_ledger_summary(cid, set(ids), two, 2) is None
     [group] = pending(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "separate").status_code == 200
-    two = {"cnt": 2, "amount_totals": [{"currency": "CNY", "amount": "200.00"}]}
     # "Two transfers" by the user outranks the source pairing.
     assert funds_projection.canvas_ledger_summary(cid, set(ids), two, 2) is None
 
@@ -352,7 +355,8 @@ def test_adding_a_repeated_original_invalidates_the_decision(client, make_case):
     assert upper(client, cid)[0] == 2
     # The same payee file again adds a source to the existing record.
     register(client, cid, payee("2026-01-02 10:10:00"))
-    assert upper(client, cid) == (1, "100.00", 1)
+    assert upper(client, cid) == (2, "200.00", 0)
+    assert len(pending(client, cid)["mirror_pending"]) == 1
 
 
 def test_a_zoned_base_format_seven_case_keeps_its_decision(client, make_case):
@@ -375,4 +379,4 @@ def test_a_case_whose_decision_lost_its_sources_exports_without_it(client, make_
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
     assert meta["format"] != 8 and not any(name.startswith("mirror_") for name in names)
-    assert upper(client, restored) == (1, "100.00", 1)
+    assert upper(client, restored) == (2, "200.00", 0)

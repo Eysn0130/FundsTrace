@@ -28,7 +28,7 @@ import json
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v3"
+POLICY = "ledger-mirror-pairs-v4"
 TOLERANCE = timedelta(seconds=120)
 PENDING_WINDOW = timedelta(hours=24)
 GROUP_LIMIT = 64
@@ -526,9 +526,10 @@ def rebuild(case_id):
     for group in groups:
         decision = effective_decision(group["members"], sources, decisions)
         group["verdict"] = decision["verdict"] if decision else None
-        if group["verdict"] != "separate":
-            rule = "decided_same" if group["verdict"] == "same" else "pending"
-            found.extend((kept, folded, rule) for kept, folded in group["pairs"])
+        # Until judged, a possible same transfer stays as the records show
+        # it (each side counts); only a "same" decision folds it (P0-3, v4).
+        if group["verdict"] == "same":
+            found.extend((kept, folded, "decided_same") for kept, folded in group["pairs"])
     stored_groups = {(row["group_key"], row["verdict"]) for row in db.q_raw(
         "select group_key,verdict from mirror_groups where case_id=?", [case_id])}
     db.x("delete from mirror_groups where case_id=?", [case_id])
@@ -636,7 +637,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
 def pending_on_canvas(case_id, canvas_id, *, include_oversize=False):
     """Undecided groups with tracked members on both sides of this canvas.
 
-    Oversized groups count by the least number too but are never offered for a
+    Oversized groups count as recorded too but are never offered for a
     decision; export notes include them."""
     rows = db.q_raw("""select g.group_key,g.score_same,g.facts_json,m.flow_id,m.side,
             exists(select 1 from tracked_flows t where t.case_id=m.case_id and t.canvas_id=? and t.flow_id=m.flow_id) tracked
@@ -688,7 +689,7 @@ def undecided_count(case_id, canvas_id=None):
 
 
 def least_count_note(count):
-    return f"{count} 组可能为同一笔的两侧记录尚未认定，按最少笔数计" if count else ""
+    return f"{count} 组可能为同一笔的两侧记录尚未认定，暂按原始记录分别计" if count else ""
 
 
 def valid_decision_ids(case_id):

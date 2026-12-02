@@ -201,13 +201,13 @@ def test_missing_or_conflicting_pair_evidence_keeps_two_observations(client, mak
     # Without pair proof no event is claimed and both observations stay. Two
     # own-ledger postings of one transfer count once: a rule fold within 120
     # seconds (P0-1), even when the pair contract left them pending; when their
-    # time bases differ, a pending group counted by the least number until the
-    # user judges it (P0-2).
-    count, total = 1, "37.41"
+    # time bases differ, a pending group that counts as recorded until the user
+    # judges it (P0-3, maintainer decision 2026-12-02).
+    offset = any("+08:00" in change.get("交易时间", "") for _, change in changes)
+    count, total, folded = (2, "74.82", 0) if offset else (1, "37.41", 1)
     assert graph["transaction_count"] == count
     assert graph["funds"]["confirmed_event_count"] == 0 and graph["funds"]["observation_count"] == 2
-    assert graph["funds"]["folded_observation_count"] == 1
-    offset = any("+08:00" in change.get("交易时间", "") for _, change in changes)
+    assert graph["funds"].get("folded_observation_count", 0) == folded
     assert len(graph["mirror_pending"]) == int(offset)
     assert graph["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": total}]
     assert graph["edges"][0]["total"] == total

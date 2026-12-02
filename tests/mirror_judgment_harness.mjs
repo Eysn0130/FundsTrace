@@ -109,7 +109,7 @@ test('opening a case or canvas and a time window never ask (P0-3)', async () => 
   assert.deepEqual(h.opened, []);
 });
 
-test('only tracking sources/destinations requests a judgment (P0-3)', () => {
+test('only tracking sources/destinations and the edge dot request a judgment (P0-3)', () => {
   const calls = [];
   for (const name of readdirSync(new URL('../static/', import.meta.url))) {
     if (!name.endsWith('.js')) continue;
@@ -118,7 +118,7 @@ test('only tracking sources/destinations requests a judgment (P0-3)', () => {
       if (!/function\s+$/.test(text.slice(Math.max(0, match.index - 9), match.index))) calls.push([name, match[1]]);
     }
   }
-  assert.deepEqual(calls, [['canvas-editor.js', "'track', revealedIds"]]);
+  assert.deepEqual(calls, [['app.js', "'dot', model.data?.ids ?? model.ids ?? []"], ['canvas-editor.js', "'track', revealedIds"]]);
 });
 
 test('a failed open is not retried in the same round', async () => {
@@ -187,4 +187,10 @@ test('the canvas dot marks only edges holding both rows of an undecided pair (P0
   assert.deepEqual(h.dots(edges, [pair, three]), ['A=>B']);
   assert.deepEqual(h.dots(edges, []), [], 'a decided group is no longer pending');
   assert.deepEqual(h.dots(edges, undefined), []);
+});
+
+test("clicking an edge dot asks about that edge's undecided group (P0-3)", async () => {
+  const h = harness([group('g1', '10', '13'), group('g2', '11', '14')]);
+  h.request('dot', ['11', '14', '99']); await wait();
+  assert.deepEqual(h.opened, ['11']);
 });
