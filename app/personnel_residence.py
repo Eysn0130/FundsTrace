@@ -128,7 +128,7 @@ def explanation(evidence):
                 cites[-1]+=f"（来源所述：{item['stated_role']}）"
         result+=" 原文位置："+ "、".join(cites)+"。"
     if evidence["state"]=="source_address_statement" and evidence["assertions"][0]["stated_role"] in ("本行人员","本行所列人员","本人"):
-        result+=f"原句所称本行人员可对照R{row}C2及R{row}C10；姓名只按原报遮盖。 " 
+        result+=f"原句所称本行人员可对照R{row}C2及R{row}C10；姓名只按原报遮盖。 "
     return result+"完整身份、指向与实际居住情况待核。"
 
 

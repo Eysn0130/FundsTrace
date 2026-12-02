@@ -383,4 +383,3 @@ def test_a_short_number_stays_pending_with_its_reason(client, make_case):
     assert "原号不足四位" in second["rows"][2]["details"]["reason"]
     assert [second["rows"][n]["disposition"] for n in (3, 4, 5)] == ["duplicate"] * 3
     assert supports(client, cid, first["rows"][2]["flow_id"]) == 1
-
