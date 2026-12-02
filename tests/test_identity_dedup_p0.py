@@ -667,3 +667,49 @@ def test_a_member_repeated_inside_an_archive_is_never_held_by_the_row_ordinal_ru
         records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
         assert "unresolved" not in {record["disposition"] for record in records}, (attempt, result)
     assert result["ok"] == 0
+
+
+@pytest.mark.parametrize("name,brand", [
+    ("中国工商银行股份有限公司杭州科技支行", "工商银行"), ("招商银行股份有限公司深圳科技园支行", "招商银行"),
+    ("中国银行西安科技路支行", "中国银行"), ("杭州银行科技支行", "杭州银行"), ("建设银行结算中心", "建设银行"),
+    ("中国工商银行清算中心", "工商银行"), ("中国工商银行业务处理中心", "工商银行"), ("上海银行业务部", "上海银行"),
+    ("中国农业银行上海期货大厦支行", "农业银行"), ("中国建设银行上海证券大厦支行", "建设银行"),
+    ("交通银行信托大厦支行", "交通银行"), ("工商银行付家庄支行", "工商银行"), ("建设银行集团客户部", "建设银行"),
+    ("招商银行私人银行理财中心", "招商银行"), ("广州农村商业银行集团", "农村金融机构"),
+    ("重庆农村商业银行科技支行", "农村金融机构"),
+    ("平安深圳分行", "平安银行"), ("光大上海分行", "光大银行"), ("中信北京分行", "中信银行"),
+    ("平安", "平安银行"), ("中信信用卡中心", "中信银行"), ("工行合成路分理处", "工商银行"), ("邮储合成营业室", "邮政储蓄银行"),
+    ("ICBC", "工商银行"),
+])
+def test_a_bank_branch_is_recognized_whatever_the_branch_is_called(name, brand):
+    from app.evidence_resolution import _institution
+    assert _institution(name)[0] == brand
+
+
+@pytest.mark.parametrize("name", ["平安科技深圳分公司", "中信证券北京分行路营业部", "上海银行间同业拆借中心", "中国银行业协会",
+                                  "中国银行保险监督管理委员会", "农信科技服务", "ICBC 科技"])
+def test_short_names_never_name_a_bank_beside_a_non_bank_word(name):
+    from app.evidence_resolution import _institution
+    assert _institution(name)[0] == ""
+
+
+def test_a_mark_never_shows_an_internal_key_after_its_brand_source_is_withdrawn(client, make_case):
+    """The row that stated the marked brand is itself withdrawn: the mark is shown on the bare number."""
+    case_id = make_case()
+    row = lambda number, bank: _table([BANK_HEAD, [
+        "2026-04-14 10:00:00", number, "008833", "SYN-Dee", bank, "SYN-V-THIRD", "SYN-Eli", "", "5.00", "CNY"]], "csv")
+    marked_source = _send(client, case_id, "one.csv", row("SYN-V-1", "中国工商银行"))
+    receipt = _commit(client, case_id, marked_source)
+    _import(client, case_id, "two.csv", row("SYN-V-2", "建设银行"))
+    first = next(item["payer_account"] for item in _flows(client, case_id) if item["trade_no"] == "SYN-V-1")
+    assert client.post("/api/main-accounts", json={"case_id": case_id, "account": first, "name": "SYN-Dee"}).status_code == 200
+    withdrawn = client.delete(f"/api/v1/cases/{case_id}/sources/{marked_source['import_id']}/operation",
+                              params={"expected_batch_id": str(receipt["batch_id"])})
+    assert withdrawn.status_code == 200, withdrawn.text
+    for attempt in range(2):
+        listed = client.get("/api/main-accounts", params={"case_id": case_id})
+        assert listed.status_code == 200, listed.text
+        assert "008833" in listed.text and "fte_" not in listed.text, attempt
+        # A later import rebuilds the projection; the record of the entity must survive it.
+        _import(client, case_id, f"later{attempt}.csv", _table([PAYMENT_HEAD, [
+            f"2026-05-0{attempt + 1} 09:10:11", "SYN-PAY-A", "SYN-PAY-B", "1.00", "CNY"]], "csv"))

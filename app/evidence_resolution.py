@@ -856,6 +856,7 @@ def rebuild(case_id):
     if (isinstance(evidence, _CaseEvidence) or not evidence) and not db.q_raw(f"select 1 from import_sources where case_id=? and parser_version in ({_PROFILE_SQL}) limit 1", [case_id, *sorted(PROFILES)]):
         separate_institutions(case_id)
         return None
+    earlier = _separated_numbers(case_id)
     with _ResolutionStaging() as staging:
         if isinstance(evidence, _CaseEvidence):
             evidence._validated_values = {}
@@ -865,11 +866,11 @@ def rebuild(case_id):
             if isinstance(evidence, _CaseEvidence):
                 evidence._validated_values.clear()
                 evidence._validated_values = None
-    separate_institutions(case_id)
+    separate_institutions(case_id, earlier)
     return summary
 
 
-# conflicting-institution-endpoints-v3: the entity statuses and the endpoint
+# conflicting-institution-endpoints-v4: the entity statuses and the endpoint
 # state/reason below mark every row this rule writes, and nothing else uses them.
 INSTITUTION_REASON = "conflicting_stated_institution"
 INSTITUTION_STATE = "institution_separated"
@@ -879,7 +880,7 @@ INSTITUTION_PENDING = "institution_pending"
 INSTITUTION_STATUSES = (INSTITUTION_STATE, INSTITUTION_PENDING)
 # The database-level mark of the one-time scan, kept as case 0 of the existing
 # projection-version table (no case has that id).
-INSTITUTION_SCAN = "institution-endpoints-scan-v3"
+INSTITUTION_SCAN = "institution-endpoints-scan-v4"
 _COMPANY_FORMS = ("股份有限公司", "有限责任公司", "有限公司")
 _BRANCH_FORMS = ("分行", "支行", "营业部", "分理处", "储蓄所", "营业室")
 # Cells that state no institution: unknown values, "this/another bank" and channels.
@@ -891,15 +892,19 @@ _NO_INSTITUTION = frozenset((
 _RURAL = "农村金融机构"
 # Before and after restructuring these are one family of rural institutions.
 # A credit cooperative belongs to it only when it is written as a rural one.
-_RURAL_FAMILY = ("农村信用", "农信", "农村商业银行", "农商银行", "农商行", "农村合作银行", "农合行")
-# Canonical brand: (names found anywhere in the text, short names found at its
-# start, Latin abbreviations matching the whole text or its leading word). A
-# short name ending in "行" (工行) names the bank by itself; a group name
-# (平安, 中信) names the bank only as the whole text or right before a bank word.
+# (full names, short names)
+_RURAL_FAMILY = (("农村信用", "农村商业银行", "农商银行", "农村合作银行"), ("农信", "农商行", "农合行"))
+# Canonical brand: (full names found anywhere in the text, short names found at
+# its start, Latin abbreviations matching the whole text or its leading word).
+# A full name is the bank whatever else the branch is called (科技支行,
+# 清算中心). A short or Latin name is the bank only when no non-bank word is
+# written. A bank's own short name (工行, 邮储) then names it by itself; a
+# group name (平安, 中信) only as the whole text, right before a bank word, or
+# with a branch word after a place (平安深圳分行).
 _BRANDS = (
     ("工商银行", ("工商银行",), ("工行",), ("icbc",)), ("农业银行", ("农业银行",), ("农行",), ("abc", "abchina")),
     ("建设银行", ("建设银行",), ("建行",), ("ccb",)), ("交通银行", ("交通银行",), ("交行",), ("bocom", "comm")),
-    ("招商银行", ("招商银行",), ("招行",), ("cmb", "cmbchina")), ("邮政储蓄银行", ("邮政储蓄", "邮储"), (), ("psbc",)),
+    ("招商银行", ("招商银行",), ("招行",), ("cmb", "cmbchina")), ("邮政储蓄银行", ("邮政储蓄",), ("邮储",), ("psbc",)),
     ("浦发银行", ("浦东发展银行", "浦发银行"), ("浦发",), ("spdb",)), ("民生银行", ("民生银行",), ("民生",), ("cmbc",)),
     ("兴业银行", ("兴业银行",), ("兴业",), ("cib",)), ("中信银行", ("中信银行",), ("中信",), ("citic", "ecitic")),
     ("光大银行", ("光大银行",), ("光大",), ("ceb",)), ("华夏银行", ("华夏银行",), ("华夏",), ("hxb",)),
@@ -912,10 +917,12 @@ _BRANDS = (
                                           "重庆银行", "成都银行", "长沙银行", "广州银行", "盛京银行")),
 )
 _BANK_WORDS = ("银行", "分行", "支行", "营业部", "信用卡")
-# "上海银行间同业拆借中心" and "中国银行业..." name no bank of that name.
-_AFTER_BANK_NAME = ("间", "业", "保险")
+_OWN_SHORT_NAMES = ("邮储",)
+# "上海银行间同业拆借中心" and "中国银行业协会" name no bank of that name;
+# "上海银行业务部" does.
+_AFTER_BANK_NAME = ("间", "业协会", "业监督", "业监管", "业同业", "保险监督")
 # A securities, insurance, payment or technology company is not a bank, even
-# under a bank's group name.
+# under a bank's group name. These words only limit short and Latin names.
 _NOT_A_BANK = ("人寿", "保险", "证券", "基金", "信托", "期货", "租赁", "集团", "消费金融", "金融服务", "支付", "付",
                "缴费", "科技", "财务公司", "理财", "资产管理", "同业拆借", "清算", "结算")
 
@@ -939,8 +946,9 @@ def _institution(value):
     if not text or text in _NO_INSTITUTION:
         return None
     banking = not any(word in text for word in _NOT_A_BANK)
-    family = min((text.find(name) for name in _RURAL_FAMILY if name in text), default=-1)
-    if family >= 0 and banking:
+    family = min((text.find(name) for name in (*_RURAL_FAMILY[0], *(_RURAL_FAMILY[1] if banking else ()))
+                  if name in text), default=-1)
+    if family >= 0:
         place = text[:family]
         return _RURAL, place[2:] if place.startswith("中国") else place
     bare = text[2:] if text.startswith("中国") else text
@@ -951,14 +959,16 @@ def _institution(value):
         return at >= 0 and not text.startswith(_AFTER_BANK_NAME, at + len(alias))
 
     def short(alias):
-        if not bare.startswith(alias):
+        if not banking or not bare.startswith(alias):
             return False
-        return alias.endswith("行") or bare == alias or bare.startswith(_BANK_WORDS, len(alias))
+        rest = bare[len(alias):]
+        return (alias.endswith("行") or alias in _OWN_SHORT_NAMES or not rest or rest.startswith(_BANK_WORDS)
+                or any(form in rest for form in ("分行", "支行", "营业部")))
 
     brand = ""
-    for name, anywhere, leading, abbreviations in _BRANDS if banking else ():
+    for name, anywhere, leading, abbreviations in _BRANDS:
         if (any(named(alias) for alias in anywhere) or any(short(alias) for alias in leading)
-                or latin is not None and latin.group() in abbreviations):
+                or banking and latin is not None and latin.group() in abbreviations):
             brand = name
             break
     head = bare.find("银行")
@@ -1039,19 +1049,36 @@ _STATED_INSTITUTIONS = """with stated as (
 _OWN_LEDGERS = "select distinct case_id,self_account account from flows where {scope} coalesce(self_account,'')<>''"
 
 
-def _follow_declarations(case_id, conflicts, known):
+def _separated_numbers(case_id):
+    """``{brand entity: bare number}`` this rule wrote or aliased before a rebuild.
+
+    The entity key is a digest; once no row states its brand, only this
+    record still tells which number a declaration on it belongs to.
+    """
+    return {row["entity_id"]: row["account"] for row in db.q_raw("""
+        select entity_id,account_number account from resolution_entities
+          where case_id=? and json_extract_string(details_json,'$.status')=?
+        union select raw_account,account from resolution_subject_aliases
+          where case_id=? and starts_with(raw_account,'fte_') and not starts_with(account,'fte_')""",
+        [case_id, INSTITUTION_STATE, case_id])}
+
+
+def _follow_declarations(case_id, conflicts, known, earlier):
     """Lead what was declared on a brand entity back to its bare number.
 
     A main-account mark, identity or photo is stored under the endpoint it
-    was made on. When that number is no longer separated (its own ledger
-    arrived, or the conflicting source was withdrawn), the brand entity is
-    gone; the declaration follows as an alias wherever a remaining row still
-    states that brand for the number. Only declared keys are looked up.
+    was made on. When that brand endpoint no longer exists (the number's own
+    ledger arrived, or a source was withdrawn), the declaration follows the
+    bare number as an alias: by a remaining row that states the brand, else
+    by ``earlier``, the record of the entity before this rebuild. No list
+    then shows the internal key. Only declared keys are looked up.
     """
     declared = {row["account"] for row in db.q_raw("""
         select account from (select case_id,account from main_accounts union select case_id,account from account_ids
-          union select case_id,account from account_photos union select case_id,account from focus_nodes)
+          union select case_id,account from account_photos)
         where case_id=? and starts_with(account,'fte_')""", [case_id])} - known
+    # The brand endpoints this rebuild is about to write keep their own declarations.
+    declared -= {_entity_id(brand, "account", account) for account, groups in conflicts.items() for brand in groups.values()}
     if not declared:
         return
     aliased = {row["raw_account"] for row in db.q_raw(
@@ -1069,12 +1096,15 @@ def _follow_declarations(case_id, conflicts, known):
     targets = defaultdict(set)
     for key, account in aliases:
         targets[key].add(account)
+    for key in declared - aliased - targets.keys():
+        if key in earlier:
+            targets[key].add(earlier[key])
     rows = [[case_id, key, next(iter(accounts))] for key, accounts in sorted(targets.items()) if len(accounts) == 1]
     if rows:
         _insert_projection("resolution_subject_aliases", ["case_id", "raw_account", "account"], rows)
 
 
-def separate_institutions(case_id):
+def separate_institutions(case_id, earlier=None):
     """Keep one number under certainly different institutions as separate endpoints.
 
     Without a typed entity, an endpoint was the bare account number: the same
@@ -1094,6 +1124,8 @@ def separate_institutions(case_id):
     with every import, withdrawal and package restore.
     """
     db.x("delete from resolved_endpoints where case_id=? and reason=?", [case_id, INSTITUTION_REASON])
+    if earlier is None:
+        earlier = _separated_numbers(case_id)
     # Aliases of this rule lead from a brand entity to its bare number; typed
     # aliases always lead to an entity.
     db.x("""delete from resolution_subject_aliases where case_id=?
@@ -1104,7 +1136,7 @@ def separate_institutions(case_id):
     own = {row["account"] for row in db.q_raw(_OWN_LEDGERS.format(scope="case_id=? and"), [case_id])} if stated else set()
     conflicts, pending = _institution_conflicts(stated, own)
     known = {row["entity_id"] for row in db.q_raw("select entity_id from resolution_entities where case_id=?", [case_id])}
-    _follow_declarations(case_id, conflicts, known)
+    _follow_declarations(case_id, conflicts, known, earlier)
     if not stated:
         return 0
     if pending - known:
