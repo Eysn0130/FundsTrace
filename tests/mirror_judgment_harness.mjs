@@ -114,7 +114,9 @@ test('only tracking sources/destinations requests a judgment (P0-3)', () => {
   for (const name of readdirSync(new URL('../static/', import.meta.url))) {
     if (!name.endsWith('.js')) continue;
     const text = readFileSync(new URL('../static/' + name, import.meta.url), 'utf8');
-    for (const match of text.matchAll(/requestMirrorJudgment\?\.\(([^)]*)\)/g)) calls.push([name, match[1]]);
+    for (const match of text.matchAll(/\brequestMirrorJudgment\s*(?:\?\.)?\s*\(([^)]*)\)/g)) {
+      if (!/function\s+$/.test(text.slice(Math.max(0, match.index - 9), match.index))) calls.push([name, match[1]]);
+    }
   }
   assert.deepEqual(calls, [['canvas-editor.js', "'track', revealedIds"]]);
 });
