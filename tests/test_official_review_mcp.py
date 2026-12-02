@@ -773,13 +773,13 @@ def test_responses_follow_up_names_the_mcp_tool():
                           "arguments": '{"page":"P17"}'},
                          {"type": "function_call_output", "call_id": "call_1", "output": "{}"}]}
 
-    assert wire.allowed_request(payload, wire.RESPONSES, PROMPT, ["P17"], call, "{}", tool=TOOL)
-    assert not wire.allowed_request({**payload, "tools": [{**tool, "name": "read_other_source"}]},
-                                    wire.RESPONSES, PROMPT, ["P17"], call, "{}", tool=TOOL)
-    assert not wire.allowed_request(payload, wire.RESPONSES, PROMPT, ["P17"], call, "{}", tool=PLUGIN_TOOL)
+    assert wire.approved_request(payload, wire.RESPONSES, PROMPT, ["P17"], call, "{}", tool=TOOL) is not None
+    assert wire.approved_request({**payload, "tools": [{**tool, "name": "read_other_source"}]},
+                                 wire.RESPONSES, PROMPT, ["P17"], call, "{}", tool=TOOL) is None
+    assert wire.approved_request(payload, wire.RESPONSES, PROMPT, ["P17"], call, "{}", tool=PLUGIN_TOOL) is None
     # The tool name is never implied.
     with pytest.raises(TypeError):
-        wire.allowed_request(payload, wire.RESPONSES, PROMPT, ["P17"], call, "{}")
+        wire.approved_request(payload, wire.RESPONSES, PROMPT, ["P17"], call, "{}")
     with pytest.raises(TypeError):
         wire.WitnessCall("call_1", "P17", "fc_1")
 

@@ -16,7 +16,9 @@ MCP_TOOL = f"mcp__{MCP_SERVER}__{TOOL}"
 # The bare name is accepted only while a profile still loads the plugin tool.
 TOOL_NAMES = (MCP_TOOL, TOOL)
 # Appended to every request the gate sends the model, as on the direct path.
-# Decoding rests on these fields alone, never on how the model server was started.
+# Temperature, seed and prompt caching rest on these fields, not on how the
+# model server was started. Thinking, the chat template and the penalty
+# samplers still follow the server's start-up values.
 FIXED_FIELDS = {"temperature": 0, "seed": _SEED, "cache_prompt": False}
 # How a review without tools constrains its answer: the direct path's field, or nothing.
 ANSWER_FORMATS = ("json_schema", "none")
@@ -95,11 +97,6 @@ def mcp_tool(pages):
 def _tool(protocol, pages, *, name):
     function = {"name": name, "description": _DESCRIPTION, "parameters": _parameters(pages)}
     return {"type": "function", "function": function} if protocol == CHAT else {"type": "function", **function}
-
-
-def allowed_request(payload, protocol, prompt, pages, call=None, witness=None, *, tool, earlier=()):
-    """Compare one native request with the only body this review may send."""
-    return approved_request(payload, protocol, prompt, pages, call, witness, tool=tool, earlier=earlier) is not None
 
 
 def approved_request(payload, protocol, prompt, pages, call=None, witness=None, *, tool, earlier=()):

@@ -172,10 +172,12 @@ def test_review_without_tools_is_sent_the_registered_bytes_whatever_the_host_wri
 
 
 @pytest.mark.parametrize("protocol, name", CHANNELS)
-def test_twenty_runs_of_one_review_send_the_model_identical_bytes(protocol, name):
-    runs = [_run(*_one_read(protocol, name, WRITINGS["compact"]), protocol=protocol) for _ in range(20)]
+def test_repeated_runs_of_one_review_send_the_model_identical_bytes(protocol, name):
+    # The gate has no random source. The scripted model also repeats its call
+    # identifiers, which a real model server generates anew for each run.
+    runs = [_run(*_one_read(protocol, name, WRITINGS["compact"]), protocol=protocol) for _ in range(3)]
 
-    assert [done.answer for done in runs] == [ANSWER] * 20
+    assert [done.answer for done in runs] == [ANSWER] * 3
     assert len({tuple(done.raw) for done in runs}) == 1
     assert len({(done.receipt["forwarded_wire_sha256"],
                  tuple(turn["forwarded_sha256"] for turn in done.receipt["native_turns"])) for done in runs}) == 1
@@ -183,12 +185,58 @@ def test_twenty_runs_of_one_review_send_the_model_identical_bytes(protocol, name
     assert all(len(done.raw) == 2 for done in runs)
 
 
-def test_twenty_runs_of_a_constrained_review_without_tools_send_identical_bytes():
-    runs = [_run([gate.says(ANSWER)], _direct(), offers={}, schema=SCHEMA) for _ in range(20)]
+def test_repeated_runs_of_a_constrained_review_without_tools_send_identical_bytes():
+    runs = [_run([gate.says(ANSWER)], _direct(), offers={}, schema=SCHEMA) for _ in range(3)]
 
-    assert [done.answer for done in runs] == [ANSWER] * 20
+    assert [done.answer for done in runs] == [ANSWER] * 3
     assert {tuple(done.raw) for done in runs} == {(GOLDEN_WITHOUT_TOOL[:-1] + b',"json_schema":'
                                                    + models._json(SCHEMA).encode() + b"}",)}
+
+
+RESPONSES_HEAD = ('{"model":"qwen35-4b","stream":true,"store":false,"max_output_tokens":256,"input":[{"role":"user",'
+                  '"content":[{"type":"input_text","text":"' + PROMPT + '"}]}],')
+RESPONSES_TOOL = ('"tools":[{"type":"function","name":"mcp__fundstrace__read_source_witness","description":'
+                  '"Read one registered column page of the active source when more evidence is needed.","parameters":'
+                  '{"type":"object","additionalProperties":false,"required":["page"],"properties":{"page":'
+                  '{"type":"string","enum":["P17","P33"]}}}}],')
+
+
+def test_responses_review_with_the_tool_is_sent_the_registered_bytes():
+    done = _run(*_one_read(wire.RESPONSES, TOOL, WRITINGS["reversed_keys_odd_whitespace"]), protocol=wire.RESPONSES)
+
+    assert done.answer == ANSWER
+    assert done.raw[0] == (RESPONSES_HEAD + RESPONSES_TOOL + FIXED + "}").encode()
+    witness = json.dumps(gate._witness_text("P17"), ensure_ascii=False)
+    assert done.raw[1] == (
+        RESPONSES_HEAD[:-2] + ',{"type":"function_call","id":"fc_1","call_id":"call_1","name":'
+        '"mcp__fundstrace__read_source_witness","arguments":"{\\"page\\":\\"P17\\"}"},'
+        '{"type":"function_call_output","call_id":"call_1","output":' + witness + "}],"
+        + RESPONSES_TOOL + FIXED + "}").encode()
+
+
+def test_responses_review_without_tools_carries_the_registered_schema_last():
+    request = {"model": MODEL, "stream": True, "store": False, "max_output_tokens": 256,
+               "input": [gate.RESPONSES_USER]}
+    runs = []
+    for write in WRITINGS.values():
+        def script(session, post, write=write):
+            status, body = post(session, "/v1/responses", write(request))
+            assert status == 200
+            frames = [json.loads(line[6:]) for line in body.decode().splitlines() if line.startswith("data: ")]
+            return frames[-1]["response"]["output"][0]["content"][0]["text"]
+
+        runs.append(_run([gate.responds(ANSWER)], script, protocol=wire.RESPONSES, offers={}, schema=SCHEMA))
+
+    golden = (RESPONSES_HEAD + FIXED + ',"json_schema":{"type":"object","properties":{"account_column":'
+              '{"type":"string","enum":["C17","C18","DEFER"]}},"required":["account_column"],'
+              '"additionalProperties":false}}').encode()
+    assert [(done.answer, done.raw) for done in runs] == [(ANSWER, [golden])] * len(WRITINGS)
+    assert runs[0].receipt["native_turns"][0]["added_fields"] == ["temperature", "seed", "cache_prompt", "json_schema"]
+    assert runs[0].receipt["forwarding"]["answer_format"]["mode"] == "json_schema"
+
+    plain = _run([gate.responds(ANSWER)], script, protocol=wire.RESPONSES, offers={})
+
+    assert plain.raw == [(RESPONSES_HEAD + FIXED + "}").encode()]
 
 
 def test_receipt_names_the_appended_fields_and_both_request_hashes():
