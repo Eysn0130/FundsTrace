@@ -141,3 +141,31 @@ def test_a_visible_receipt_alone_is_never_published_by_this_process(database, ma
     with pytest.raises(ServiceError) as error:
         imports.withdraw_source(str(cid), complete["import_id"], json.loads(receipt)["batch_id"])
     assert (error.value.status, error.value.code) == (409, "import_in_progress")
+
+
+def test_a_read_only_request_never_waits_for_the_write_lock_to_publish_the_report(
+        database, make_case, monkeypatch):
+    cid = make_case("Synthetic busy writer")
+    preview = upload_small(cid)
+    iid = preview["import_id"]
+    lose_completion_report_once(database, monkeypatch, cid, preview)
+    holding, release = threading.Event(), threading.Event()
+
+    def writer():
+        with database._lock:
+            holding.set()
+            assert release.wait(10)
+
+    busy = threading.Thread(target=writer)
+    busy.start()
+    try:
+        assert holding.wait(10)
+        started = time.monotonic()
+        stage = imports.progress(str(cid), iid)["stage"]
+        assert time.monotonic() - started < 2
+        assert stage == "importing"
+    finally:
+        release.set()
+        busy.join(10)
+    assert imports.progress(str(cid), iid)["stage"] == "done"
+    assert [row["amount"] for row in money(database, cid)] == ["1.25", "4.50"]

@@ -87,32 +87,45 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
 # receipt, or a restart, never enters it.
 _unreported = {}
 _unreported_lock = threading.Lock()
+_report_failures = set()
 
 
-def _report_committed():
+def _report_committed(*, wait=True):
     """Publish completion reports that their exited workers failed to write.
 
     Only the report is written, from the receipt already durable with its
     facts; no parsing or financial write is repeated. A worker still alive
     keeps its own report, and startup recovery keeps the previous owner's.
+    A read-only caller passes wait=False: it never queues behind a writer and
+    leaves the report to a later request.
     """
     if not _unreported or db.in_read_snapshot() or getattr(db._transaction_state, "depth", 0):
         # An enclosing transaction or snapshot belongs to its own operation.
         return
     with _unreported_lock:
         exited = [(import_id, worker) for import_id, worker in _unreported.items() if not worker.is_alive()]
-    for import_id, worker in exited:
-        try:
-            with db.transaction():
-                db.x("""update import_sessions set stage='done',updated_at=? where import_id=? and owner_token=?
-                          and stage='importing' and result_json is not null""", [_now(), import_id, OWNER_TOKEN])
-        except Exception as error:
-            # Still unreported; the next request tries again.
-            diagnostics.record("import_completion_report_failed", error=error, import_id=import_id)
-            continue
-        with _unreported_lock:
-            if _unreported.get(import_id) is worker:
-                del _unreported[import_id]
+    if not exited or not db._lock.acquire(blocking=wait):
+        return
+    try:
+        for import_id, worker in exited:
+            try:
+                with db.transaction():
+                    db.x("""update import_sessions set stage='done',updated_at=? where import_id=? and owner_token=?
+                              and stage='importing' and result_json is not null""", [_now(), import_id, OWNER_TOKEN])
+            except Exception as error:
+                # Still unreported; the next request tries again.
+                with _unreported_lock:
+                    first = import_id not in _report_failures
+                    _report_failures.add(import_id)
+                if first:
+                    diagnostics.record("import_completion_report_failed", error=error, import_id=import_id)
+                continue
+            with _unreported_lock:
+                _report_failures.discard(import_id)
+                if _unreported.get(import_id) is worker:
+                    del _unreported[import_id]
+    finally:
+        db._lock.release()
 
 
 def _now():
@@ -626,12 +639,14 @@ def _note_history_admission(plan, numbers, basis, rows=(), records=None):
     touches stays byte-identical for the preview cache.
     """
     noted = plan.setdefault(_HISTORY_ADMISSION, {})
+    # One in-memory set and one forward pass: neither the staged rows nor
+    # the staged records are probed once per row.
+    wanted = set(numbers) - noted.keys()
     money = {row["_source_row"]: (str(row.get("amount")), row.get("currency") or "")
-             for row in rows if row["_source_row"] in numbers}
-    for number in numbers:
-        if number not in noted:
-            record = records[number] if records is not None else plan["records"][number - 1]
-            noted[number] = [record["member_path"], record["source_row"], basis, *money.get(number, ("", ""))]
+             for row in rows if row["_source_row"] in wanted}
+    for number in sorted(wanted):
+        record = records[number] if records is not None else plan["records"][number - 1]
+        noted[number] = [record["member_path"], record["source_row"], basis, *money.get(number, ("", ""))]
 
 
 def _history_admission(plan, spans=None):
@@ -641,8 +656,12 @@ def _history_admission(plan, spans=None):
     currency. With spans, only the rows inside them are read.
     """
     noted = plan.get(_HISTORY_ADMISSION, {})
-    numbers = sorted(number for number in noted
-                     if spans is None or any(first <= number <= last for first, last in spans))
+    numbers = sorted(noted)
+    if spans is not None:
+        # Spans are stored ascending and disjoint.
+        starts = [first for first, _last in spans]
+        numbers = [number for number in numbers
+                   if (index := bisect_right(starts, number)) and number <= spans[index - 1][1]]
     if spans is None:
         spans = []
         for number in numbers:
@@ -3003,13 +3022,13 @@ def _progress(case_id, import_id, surface):
 
 
 def progress(case_id, import_id):
-    _report_committed()
+    _report_committed(wait=False)
     with db.read_snapshot():
         return _progress(case_id, import_id, "v1")
 
 
 def legacy_progress(import_id, case_id=None):
-    _report_committed()
+    _report_committed(wait=False)
     with db.read_snapshot():
         return _progress(case_id, import_id, "legacy")
 
@@ -3673,7 +3692,7 @@ def _source_references(source_id):
 
 
 def list_sessions(case_id, limit=100, import_id=None):
-    _report_committed()
+    _report_committed(wait=False)
     cid = _cid(case_id)
     limit = max(1, min(int(limit), 200))
     if import_id is None:

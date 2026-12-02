@@ -238,10 +238,14 @@ def test_a_completion_report_that_keeps_failing_stays_hidden_until_restart(datab
     with pytest.raises(ServiceError) as error:
         imports.withdraw_source(str(cid), iid, json.loads(session["result_json"])["batch_id"])
     assert (error.value.status, error.value.code) == (409, "source_operation_changed")
+    # Four requests retried the report; the failure is recorded once for this import.
+    from app import diagnostics
+    recorded = [json.loads(line) for line in diagnostics.path().read_text(encoding="utf-8").splitlines()]
+    assert [entry["import_id"] for entry in recorded if entry["event"] == "import_completion_report_failed"] == [iid]
     # A new process has no memory of the returned commit; startup recovery
     # completes the durable receipt as before.
     monkeypatch.setattr(database, "x", real_x)
-    monkeypatch.setattr(imports, "_unreported", {})
+    imports._unreported.clear()
     database.x("update import_sessions set owner_token='previous-process' where import_id=?", [iid])
     assert imports.recover_interrupted() == {"recovered": 0}
     job = imports.progress(str(cid), iid)
