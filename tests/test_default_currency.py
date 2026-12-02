@@ -906,8 +906,8 @@ def test_a_yen_sign_cell_yields_to_what_a_blank_cell_yields_to(client, make_case
 @pytest.mark.parametrize("cover,where,booked", [
     ("日元账户交易明细", "preamble", False), ("日圆", "preamble", False), ("JPY", "preamble", False),
     ("円", "preamble", False), ("注：以上金额为日元", "after", False),
-    # Not the yen: a title over a ¥ cell does not hold it, as for a blank cell.
-    ("美元账户交易明细", "preamble", True), (None, None, True)])
+    # Not the yen: a title over a ¥ cell does not hold it, as for a blank cell; nor does a date before 元旦.
+    ("美元账户交易明细", "preamble", True), ("查询期间：2026年1月1日元旦假期", "preamble", True), (None, None, True)])
 @pytest.mark.parametrize("sign", ["¥", "￥"])
 def test_a_note_naming_the_yen_holds_a_yen_sign_cell(client, make_case, cover, where, booked, sign):
     """¥ is also the yen sign: a note of the sheet naming the yen (日元, 日圆, 円, JPY, JP¥), before or
@@ -934,3 +934,29 @@ def test_a_note_naming_the_yen_leaves_a_blank_cell_cny(client, make_case):
     cid = make_case("Synthetic yen note over blank cell")
     register(client, cid, ("plain.csv", f"日元账户交易明细\n{HEAD},币种\n{ROW},\n".encode()))
     assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
+
+
+@pytest.mark.parametrize("kind", CNY_CELLS)
+@pytest.mark.parametrize("heading,value", [("客户号", "美元"), ("客户号", "人民币"), ("客户号", "缅元"),
+                                           ("账户类型", "美元"), ("地址", "人民币")])
+def test_a_horizontal_account_block_reads_the_value_under_its_currency_heading(client, make_case, kind, heading, value):
+    """户名｜账号｜币种｜客户号 over 张三｜…｜美元｜…: the heading right of 币种 is not its value, the cell below is.
+
+    美元 holds every kind of row; 人民币 holds none; an unread value (缅元)
+    holds only a table without a currency column, by its closed list.
+    """
+    cid = make_case(f"Synthetic account block {heading} {value} over {kind}")
+    currency, cell, basis = CNY_CELLS[kind]
+    block = f"户名,账号,币种,{heading}\n张三,SYN-A,{value},某值"
+    table = f"{HEAD},{currency}\n{ROW},{cell}\n" if currency else f"{HEAD}\n{ROW}\n"
+    source = register(client, cid, ("plain.csv", f"{block}\n{table}".encode()))
+    rows = [row for row in source["rows"].values() if row["disposition"] != "auxiliary"]
+    if value == "美元" or value == "缅元" and currency is None:
+        reason = ("原表第 1 行的币种说明不能确认为人民币，金额待核。" if currency is None
+                  else "表前第 1 行写明的币种与原列不一致，金额待核。")
+        assert [(row["reason_code"], row["details"]["reason"]) for row in rows] == [("invalid_currency", reason)]
+        assert funds(client, cid)[0] == 0
+    else:
+        assert [(row["reason_code"], row["details"].get("currency_basis")) for row in rows] == [
+            ("transaction_valid", basis)]
+        assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])

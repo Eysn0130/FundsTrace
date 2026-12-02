@@ -789,6 +789,15 @@ _BLOCK_LABELS = frozenset(_norm(word) for word in (*table_source_roles._ACCOUNT,
                                                    "证件号码", "证件号", "证件类型", "客户名称", "查询期间", "起止日期"))
 
 
+def _readable_currency_cell(cell):
+    """Whether a written cell reads as a currency or a listed value (美元, 人民币, 840, 多币种, 全部, --, US Dollar)."""
+    if not cell:
+        return False
+    words = _currency_words(cell)
+    return bool(words and _currency_word_kind(words[0]) or _english_currency_names().search(cell)
+                or _permitted_currency_value(cell))
+
+
 def _label_value_cell(cell):
     """Whether a cell beside or below a currency label holds its value.
 
@@ -811,23 +820,26 @@ def _label_value_cell(cell):
 def _label_reading(label, texts, number, column):
     """The value a currency label states, shared by the preamble and strict readings.
 
-    Its own cell up to the next label there (币种：人民币 钞汇：现钞); else the
-    next written cell of its row, else the cell below, when that cell holds
-    its value (see _label_value_cell; 币种｜缅元, 币种｜户名 over 缅元｜张三).
+    Its own cell up to the next label there (币种：人民币 钞汇：现钞). Else the
+    next written cell of its row or the cell below: first whichever reads as
+    a currency or a listed value (户名｜账号｜币种｜客户号 over 张三｜…｜美元｜…
+    reads 美元, not the heading 客户号); failing that, whichever holds an
+    unread value (see _label_value_cell; 币种｜缅元, 币种｜户名 over 缅元｜张三).
     None when the label heads a column over transaction rows (a None row
-    below); "" only when no value is written (币种 alone, or over 开户行).
+    below) and nothing beside it reads as a currency; "" only when no value
+    is written (币种 alone, or over 开户行).
     """
     value = _label_value(label)
     if value:
         return value
     following = next((cell for cell in texts[number - 1][column + 1:] if cell), "")
-    if _label_value_cell(following):
-        return following
-    if number < len(texts) and texts[number] is None:
+    below_row = texts[number] if number < len(texts) else ()
+    below = "" if below_row is None else below_row[column] if column < len(below_row) else ""
+    if (readable := next((cell for cell in (following, below) if _readable_currency_cell(cell)), None)) is not None:
+        return readable
+    if below_row is None:
         return None
-    below = texts[number] if number < len(texts) else ()
-    below = below[column] if column < len(below) else ""
-    return below if _label_value_cell(below) else ""
+    return next((cell for cell in (following, below) if _label_value_cell(cell)), "")
 
 
 def _label_value(label):
@@ -1070,7 +1082,8 @@ def _note_row(row):
             or any(literal in text.lower() for literal in _CNY_LITERALS) else None)
 
 
-_YEN_MENTION = re.compile(r"日元|日圆|円|(?<![A-Za-z0-9])JPY(?![A-Za-z0-9])|(?<![A-Za-z])JP¥", re.I)
+# 日元 of a date before 元旦 or 元宵 (1月1日元旦) is not the yen.
+_YEN_MENTION = re.compile(r"日[元圆](?![旦宵])|円|(?<![A-Za-z0-9])JPY(?![A-Za-z0-9])|(?<![A-Za-z])JP¥", re.I)
 
 
 def _yen_note_row(rows, transactions=()):
