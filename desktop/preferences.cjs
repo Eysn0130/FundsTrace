@@ -42,6 +42,8 @@ function validPreference(key, value) {
     case 'fund_sidebar_width': return /^(0|[1-9]\d{0,2})$/.test(value) && Number(value) <= 760;
     // Main owns normal window bounds. This key is never exposed by preference IPC.
     case 'fund_window_state': return readWindowState(value) !== null;
+    // Main owns the background model download switch; renderer IPC cannot read or write it.
+    case 'fund_model_auto': return value === '0' || value === '1';
     case 'fund_edge_label': return labels.has(value) || value === 'all';
     case 'fund_edge_labels':
       try { const items = JSON.parse(value); return Array.isArray(items) && items.length >= 1 && items.length <= 4 && items.every(item => labels.has(item)) && new Set(items).size === items.length; }
