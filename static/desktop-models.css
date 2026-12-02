@@ -72,7 +72,7 @@ funds-desktop-models[hidden] { display:none; }
 }
 .funds-model-progress::-webkit-progress-bar { background:var(--surface-control); }
 .funds-model-progress::-webkit-progress-value { background:var(--accent); }
-.funds-model-panel :is(.funds-model-hint,.funds-model-notice) { margin-top:6px; color:var(--state-warning); }
+.funds-model-panel .funds-model-notice { margin-top:6px; color:var(--state-warning); }
 .funds-model-panel .funds-model-notice[data-tone="success"] { color:var(--state-success); }
 .funds-model-actions { display:flex; gap:8px; margin-top:10px; }
 .funds-model-actions .btn { flex:1; }

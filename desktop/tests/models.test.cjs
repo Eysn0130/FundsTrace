@@ -106,7 +106,7 @@ const finished = instance => until(() => ['ready', 'error', 'paused', 'idle'].in
 
 test('the shipped manifest lists the three reviewed GGUF files from measured, revision-pinned sources only', () => {
   const raw = JSON.parse(fs.readFileSync(path.join(__dirname, '../model-manifest.json'), 'utf8'));
-  assert.deepEqual(models.MANIFEST.files.map(file => [file.id, file.name, file.bytes, file.sha256]), [
+  assert.deepEqual(models.loadManifest().files.map(file => [file.id, file.name, file.bytes, file.sha256]), [
     ['d1-2b', 'd1-2B-Q4_K_M.gguf', 1099629888, 'adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b'],
     ['d3-nano', 'vllm-d3-nano-Q8_0.gguf', 2552358496, 'a4d7563d9622a4c34cc7276a3381c3e27a25bbf8d4c0f5ee2f1404fc89ce2ab9'],
     ['qwen35-4b', 'Qwen3.5-4B-Q4_K_M.gguf', 3032091584, '217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14'],
@@ -293,38 +293,47 @@ test('offline import copies only a file whose SHA-256 matches and never sends it
   assert.deepEqual(await fsp.readFile(files.good), alpha.bytes, 'the chosen original is copied, not moved');
   assert.deepEqual((await fsp.readdir(directory)).sort(), ['alpha.gguf', 'verified.json'], 'temporary import copies are removed');
 
+  // Choosing several files where only some pass is reported as a partial import.
+  const betaCopy = path.join(sources, 'beta-copy.gguf');
+  await fsp.writeFile(betaCopy, beta.bytes);
+  choice = [betaCopy, files.unknown];
+  await instance.action('import'); await settle();
+  assert.deepEqual([instance.snapshot().importCode, instance.snapshot().ready, instance.snapshot().phase], ['IMPORT_PARTIAL', 2, 'ready']);
+
   choice = [];
   await instance.action('import');
-  assert.equal(instance.snapshot().importCode, 'IMPORTED', 'cancelling the chooser changes nothing');
+  assert.equal(instance.snapshot().importCode, 'IMPORT_PARTIAL', 'cancelling the chooser changes nothing');
   assert.equal(owners[0], 'owner-window');
   const leaked = JSON.stringify(notified);
   for (const value of [root, sources, 'renamed-by-user', 'chosen', '127.0.0.1', alpha.entry.sha256]) assert.equal(leaked.includes(value), false, value);
 });
 
-test('below 16 GB nothing downloads automatically and the review model stays off; manual download remains available', async t => {
+test('below the memory floor the feature is unsupported: no entry, download, import, switch or review model', async t => {
   const alpha = synthetic('alpha', 2 * CHUNK);
   const server = await serve(t, { 'alpha.gguf': alpha.bytes });
   const low = await workspace(t);
-  const { instance } = service(t, { manifest: manifest(server.base, [alpha], ['a']), directory: low.directory, totalMemory: 8 * GiB });
+  let chooser = 0;
+  const { instance, notified } = service(t, { manifest: manifest(server.base, [alpha], ['a']), directory: low.directory, totalMemory: 8 * GiB,
+    chooseFiles: async () => { chooser++; return []; } });
   await instance.init(); await wait(80);
-  assert.deepEqual([instance.snapshot().phase, instance.snapshot().lowMemory, instance.snapshot().auto], ['idle', true, true]);
-  await instance.action('auto-on'); await wait(80);
-  assert.equal(server.log.length, 0, 'the automatic switch cannot override the memory floor');
+  assert.deepEqual(instance.snapshot(), { phase: 'unsupported' }, 'only a fixed phase, no other field');
+  for (const action of ['state', 'start', 'import', 'auto-on', 'auto-off', 'pause'])
+    assert.deepEqual(await instance.action(action), { phase: 'unsupported' }, action);
+  await wait(80);
+  assert.deepEqual([server.log.length, chooser, notified.length], [0, 0, 0], 'Main refuses start and import and never opens a chooser');
+  assert.equal(fs.existsSync(low.directory), false);
   assert.equal(instance.reviewEnabled(), false);
-  await instance.action('start'); await until(() => instance.snapshot().phase === 'ready');
-  assert.equal(instance.reviewEnabled(), false, 'a manual download does not enable review on a low-memory machine');
 
   // A nominal 16 GB machine with a large graphics reservation reports 14.5 GiB.
   const enough = await workspace(t);
   const sixteen = service(t, { manifest: manifest(server.base, [alpha], ['a']), directory: enough.directory, totalMemory: Math.floor(14.5 * GiB) });
   await sixteen.instance.init(); await until(() => sixteen.instance.snapshot().phase === 'ready');
-  assert.equal(sixteen.instance.snapshot().lowMemory, false);
   assert.equal(sixteen.instance.reviewEnabled(), true);
   assert.equal(models.MEMORY_FLOOR, 14 * GiB);
   // A common 12 GB machine reports less than 12 GiB and is never let through.
   const twelve = models.modelService({ enabled: true, manifest: manifest(server.base, [alpha], ['a']), directory: path.join(enough.root, 'twelve'),
     totalMemory: 12 * GiB - 1, fetch: () => { throw new Error('no request expected'); } });
-  assert.equal(twelve.snapshot().lowMemory, true);
+  assert.deepEqual(twelve.snapshot(), { phase: 'unsupported' });
   assert.equal(models.MEMORY_FLOOR > 12 * GiB, true);
   await twelve.dispose();
 
@@ -405,8 +414,10 @@ test('IPC snapshots carry only fixed primitive fields without paths, URLs, hosts
   await instance.init(); await finished(instance);
   await instance.action('import'); await until(() => instance.snapshot().phase !== 'importing');
   const disabled = models.modelService({ enabled: false, directory, fetch, totalMemory: 64 * GiB });
+  const low = models.modelService({ enabled: true, directory, fetch, totalMemory: 4 * GiB });
   const values = [...notified, instance.snapshot(), await instance.action('state'), await instance.action('not-an-action'), disabled.snapshot()];
   assert.ok(values.some(value => value.errorCode === 'NETWORK') && values.some(value => value.importCode === 'IMPORT_MISMATCH'));
+  for (const value of [low.snapshot(), await low.action('start'), await low.action('import')]) assert.deepEqual(value, { phase: 'unsupported' });
   const phases = ['unavailable', 'idle', 'downloading', 'paused', 'verifying', 'importing', 'ready', 'error'];
   for (const value of values) {
     assert.deepEqual(Object.keys(value), [...models.SNAPSHOT_KEYS]);
@@ -414,7 +425,7 @@ test('IPC snapshots carry only fixed primitive fields without paths, URLs, hosts
     assert.ok(['', ...models.ERROR_CODES].includes(value.errorCode));
     assert.ok(['', ...models.IMPORT_CODES].includes(value.importCode));
     for (const key of ['percent', 'ready', 'total']) assert.equal(typeof value[key], 'number');
-    for (const key of ['auto', 'lowMemory']) assert.equal(typeof value[key], 'boolean');
+    assert.equal(typeof value.auto, 'boolean');
   }
   const text = JSON.stringify(values);
   for (const secret of [root, directory, chosen, 'secret-folder', server.base, '127.0.0.1', 'http', '/', '\\', alpha.entry.sha256, 'alpha', 'Error'])
@@ -556,4 +567,59 @@ test('the production download session grants nothing and refuses non-HTTPS or cr
   assert.equal(decide('https://modelscope.cn/models/x/resolve/master/x.gguf'), false);
   for (const url of ['http://cdn.example.invalid/x.gguf', 'https://user:pass@cdn.example.invalid/x.gguf', 'file:///C:/x.gguf', 'http://127.0.0.1:1/x.gguf'])
     assert.equal(decide(url), true, url);
+});
+
+test('a damaged manifest disables models without failing, and every request omits credentials', async t => {
+  const { root, directory } = await workspace(t);
+  const broken = path.join(root, 'model-manifest.json');
+  await fsp.writeFile(broken, '{"schema":1,"files":[');
+  const unavailable = models.modelService({ enabled: true, manifestFile: broken, directory, totalMemory: 32 * GiB, fetch });
+  await unavailable.init();
+  assert.equal(unavailable.snapshot().phase, 'unavailable');
+  assert.equal((await unavailable.action('start')).phase, 'unavailable');
+  assert.equal(fs.existsSync(directory), false);
+  await unavailable.dispose();
+
+  const alpha = synthetic('alpha', 3 * CHUNK);
+  const server = await serve(t, { 'alpha.gguf': alpha.bytes });
+  const inits = [];
+  const instance = models.modelService({ enabled: true, manifest: manifest(server.base, [alpha], ['a']), directory, totalMemory: 32 * GiB,
+    allowLoopback: true, statfs: async () => ({ bavail: 1e12, bsize: 1 }),
+    fetch: (url, init) => { inits.push(init); return fetch(url, init); },
+    options: { chunkSize: CHUNK, writeBuffer: 16 * KiB, probeBytes: PROBE, retryDelays: [5], autoStartDelayMs: 0 } });
+  t.after(() => instance.dispose());
+  await instance.init(); await until(() => instance.snapshot().phase === 'ready');
+  assert.ok(inits.length > 0 && inits.every(init => init.credentials === 'omit' && init.redirect === 'follow'));
+});
+
+test('a verified model clears leftover resume data, and pausing stops startup rehashing', async t => {
+  const alpha = synthetic('alpha', 2 * CHUNK + 5);
+  const server = await serve(t, { 'alpha.gguf': alpha.bytes });
+  const { directory } = await workspace(t);
+  await fsp.mkdir(directory, { recursive: true });
+  await fsp.writeFile(path.join(directory, 'alpha.gguf'), alpha.bytes);
+  await fsp.writeFile(path.join(directory, 'alpha.gguf.part'), 'stale');
+  await fsp.writeFile(path.join(directory, 'alpha.gguf.part.json'), '{"version":1}');
+  const list = manifest(server.base, [alpha], ['a']);
+  const first = service(t, { manifest: list, directory });
+  const initializing = first.instance.init();
+  // The start waits on the same startup rehash; pausing it stops that hash too.
+  await first.instance.action('start');
+  const paused = await first.instance.action('pause');
+  await initializing;
+  assert.equal(paused.ready, 0, 'the interrupted rehash did not mark the model ready');
+  assert.ok(['idle', 'paused'].includes(first.instance.snapshot().phase));
+  assert.equal(server.log.length, 0);
+  await first.instance.action('start');
+  await until(() => first.instance.snapshot().phase === 'ready');
+  assert.equal(server.log.length, 0, 'the present file was verified, not downloaded');
+  assert.deepEqual((await fsp.readdir(directory)).sort(), ['alpha.gguf', 'verified.json'], 'orphan resume data was removed');
+});
+
+test('a disk failure remains the reported cause even when the stall timer fires during the write', async () => {
+  const stream = new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(8)); } });
+  const response = new Response(stream, { status: 206, headers: { 'content-range': 'bytes 0-15/16' } });
+  const failure = Object.assign(new Error('disk'), { code: 'EIO', fatal: true });
+  await assert.rejects(models.transfer({ fetch: async () => response, url: 'https://example.invalid/x.gguf', start: 0, end: 15, bytes: 16,
+    signal: new AbortController().signal, stallMs: 10, onData: async () => { await wait(40); throw failure; } }), error => error === failure);
 });

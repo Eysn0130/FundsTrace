@@ -459,7 +459,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopB
     if (name === './models.cjs') return { ...require('../models.cjs'), modelService: options => {
       // Never touch the network or a real models directory from the Main harness.
       state.modelOptions = options;
-      const snapshot = { phase: options.enabled ? 'idle' : 'unavailable', percent: 0, auto: true, lowMemory: false, errorCode: '', importCode: '', ready: 0, total: 3 };
+      const snapshot = { phase: options.enabled ? 'idle' : 'unavailable', percent: 0, auto: true, errorCode: '', importCode: '', ready: 0, total: 3 };
       return state.models = { inits: 0, disposes: 0, actions: [], snapshot: () => ({ ...snapshot }),
         init() { this.inits++; return Promise.resolve(); }, async dispose() { this.disposes++; },
         async action(action, owner) { this.actions.push({ action, owner }); return { ...snapshot }; } };

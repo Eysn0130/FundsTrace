@@ -58,7 +58,7 @@ test('seeding keeps other preferences, is idempotent, and the real store and mod
   await service.init();
   await new Promise(resolve => setTimeout(resolve, 50));
   assert.deepEqual(requests, []);
-  assert.deepEqual([service.snapshot().phase, service.snapshot().auto, service.snapshot().lowMemory], ['idle', false, false]);
+  assert.deepEqual([service.snapshot().phase, service.snapshot().auto], ['idle', false]);
   await assert.rejects(fs.stat(directory), { code: 'ENOENT' });
   await service.dispose();
 

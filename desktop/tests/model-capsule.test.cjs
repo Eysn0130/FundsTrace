@@ -48,7 +48,7 @@ function fixture(initial) {
   return { view, calls, bridge, part, emit: value => { current = value; notify?.(value); },
     button: view.children[0], panel: view.children[1] };
 }
-const base = { phase: 'idle', percent: 0, auto: true, lowMemory: false, errorCode: '', importCode: '', ready: 0, total: 3 };
+const base = { phase: 'idle', percent: 0, auto: true, errorCode: '', importCode: '', ready: 0, total: 3 };
 
 test('the rail entry stays hidden outside the desktop or once every model is ready', async () => {
   const h = fixture({ ...base, phase: 'unavailable' }); await flush();
@@ -91,21 +91,23 @@ test('progress, pause, continue, offline import and the automatic switch use onl
   assert.equal(h.part('funds-model-notice').hidden, false);
   h.emit({ ...base, phase: 'paused', percent: 70, importCode: 'IMPORTED' });
   assert.equal(h.part('funds-model-notice').dataset.tone, 'success');
+  h.emit({ ...base, phase: 'paused', percent: 80, importCode: 'IMPORT_PARTIAL' });
+  assert.equal(h.part('funds-model-notice').textContent, '部分文件已导入');
+  assert.equal(h.part('funds-model-notice').dataset.tone, 'warning');
 });
 
-test('below 16 GB the same entry says so briefly, hides the automatic switch and still offers a manual download', async () => {
-  const h = fixture({ ...base, lowMemory: true }); await flush();
+test('below the memory floor the whole entry is hidden, with no warning dot and no actions', async () => {
+  const h = fixture({ phase: 'unsupported' }); await flush();
+  assert.equal(h.view.hidden, true);
+  assert.equal(h.button.dataset.attention, undefined, 'no persistent warning is drawn');
+  h.panel.popoverOpen = true;
+  h.emit({ ...base, phase: 'downloading', percent: 5 });
   assert.equal(h.view.hidden, false);
-  assert.equal(h.part('funds-model-status').textContent, '建议 16 GB 内存');
-  assert.equal(h.part('funds-model-hint').hidden, true, 'the hint is not repeated');
-  assert.equal(h.button.dataset.attention, 'true');
-  assert.equal(h.part('funds-model-auto').hidden, true);
-  assert.equal(h.part('primary').textContent, '下载');
-  h.part('primary').click(); await flush();
-  assert.deepEqual(h.calls, [['start']]);
-  h.emit({ ...base, lowMemory: true, phase: 'downloading', percent: 5 });
-  assert.equal(h.part('funds-model-hint').hidden, false);
-  assert.equal(h.part('funds-model-hint').textContent, '建议 16 GB 内存');
+  h.emit({ phase: 'unsupported' });
+  assert.equal(h.view.hidden, true);
+  assert.equal(h.panel.popoverOpen, false);
+  assert.deepEqual(h.calls, []);
+  assert.equal(h.view.textContent.includes('16 GB'), false, 'no memory text is rendered');
 });
 
 test('failures show one fixed reason and a retry, never Main error details', async () => {

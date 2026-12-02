@@ -16,8 +16,11 @@ const MiB = 1024 ** 2, GiB = 1024 ** 3;
 // reservations; common 12 GB machines stay below 12 GiB. User text says 16 GB.
 const MEMORY_FLOOR = 14 * GiB;
 const ERROR_CODES = Object.freeze(['NETWORK', 'CHECKSUM', 'ENOSPC', 'IO']);
-const IMPORT_CODES = Object.freeze(['IMPORTED', 'IMPORT_UNKNOWN', 'IMPORT_MISMATCH', 'ENOSPC', 'IO']);
-const SNAPSHOT_KEYS = Object.freeze(['phase', 'percent', 'auto', 'lowMemory', 'errorCode', 'importCode', 'ready', 'total']);
+// IMPORT_PARTIAL: some chosen files were imported and others were rejected.
+const IMPORT_CODES = Object.freeze(['IMPORTED', 'IMPORT_UNKNOWN', 'IMPORT_MISMATCH', 'ENOSPC', 'IO', 'IMPORT_PARTIAL']);
+const SNAPSHOT_KEYS = Object.freeze(['phase', 'percent', 'auto', 'errorCode', 'importCode', 'ready', 'total']);
+// Below the memory floor the whole feature is unsupported and reports only this.
+const UNSUPPORTED = Object.freeze({ phase: 'unsupported' });
 const DEFAULTS = Object.freeze({
   connections: 4, maxConnections: 8, chunkSize: 16 * MiB, writeBuffer: MiB,
   probeBytes: MiB, probeTimeoutMs: 8000, stallTimeoutMs: 30_000,
@@ -68,7 +71,10 @@ function readManifest(value, { allowLoopback = false } = {}) {
   return Object.freeze({ schema: 1, files: Object.freeze(files) });
 }
 
-const MANIFEST = readManifest(JSON.parse(fs.readFileSync(path.join(__dirname, 'model-manifest.json'), 'utf8')));
+// Parsed lazily by the service, so a damaged manifest disables models, not startup.
+function loadManifest(file = path.join(__dirname, 'model-manifest.json')) {
+  return readManifest(JSON.parse(fs.readFileSync(file, 'utf8')));
+}
 
 function modelError(code) { return Object.assign(new Error(code), { modelCode: code }); }
 function abortReason(signal) { return signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }); }
@@ -137,7 +143,8 @@ async function transfer({ fetch, url, start, end, bytes, signal, stallMs, deadli
   if (deadlineMs) deadline = setTimeout(() => local.abort(Object.assign(new Error('Deadline'), { deadline: true })), deadlineMs);
   arm();
   try {
-    const response = await fetch(url, { headers: { Range: `bytes=${start}-${end}`, 'Accept-Encoding': 'identity' }, redirect: 'follow', signal: linked });
+    const response = await fetch(url, { headers: { Range: `bytes=${start}-${end}`, 'Accept-Encoding': 'identity' },
+      credentials: 'omit', redirect: 'follow', signal: linked });
     const reject = error => { response.body?.cancel().catch(() => {}); throw error; };
     if (response.url && !sourceUrl(response.url, allowLoopback)) reject(Object.assign(new Error('Insecure source'), { permanent: true }));
     if (response.status !== 206) {
@@ -164,6 +171,8 @@ async function transfer({ fetch, url, start, end, bytes, signal, stallMs, deadli
     if (received < expected) throw Object.assign(new Error('Short response'), { short: true });
     return received;
   } catch (error) {
+    // A disk failure stays the reported cause even if a stall timer also fired.
+    if (error?.fatal) throw error;
     if (local.signal.aborted && !signal.aborted) throw Object.assign(local.signal.reason, { received });
     throw error;
   } finally {
@@ -175,19 +184,25 @@ async function transfer({ fetch, url, start, end, bytes, signal, stallMs, deadli
   }
 }
 
-function modelService({ enabled = true, manifest = MANIFEST, directory, totalMemory, preferences, fetch, chooseFiles = async () => [],
+function modelService({ enabled = true, manifest, manifestFile, directory, totalMemory, preferences, fetch, chooseFiles = async () => [],
   statfs = fsp.statfs, notify = () => {}, options = {}, allowLoopback = false, now = () => performance.now() } = {}) {
   const config = { ...DEFAULTS, ...options };
   config.connections = Math.max(1, Math.min(config.maxConnections, Math.floor(config.connections) || 1));
   const lowMemory = !(Number(totalMemory) >= MEMORY_FLOOR);
-  const files = manifest.files.map(entry => ({ entry, ready: false, written: 0 }));
+  let list = null;
+  if (enabled && !lowMemory) {
+    try { list = manifest || loadManifest(manifestFile); } catch { enabled = false; }
+  }
+  // An unsupported machine never reads the manifest, scans or downloads.
+  const supported = enabled && !lowMemory;
+  const files = supported ? list.files.map(entry => ({ entry, ready: false, written: 0 })) : [];
   const totalBytes = files.reduce((sum, file) => sum + file.entry.bytes, 0);
   const lifetime = new AbortController();
   const target = entry => path.join(directory, entry.name);
   const partPath = entry => path.join(directory, `${entry.name}.part`);
   let phase = enabled ? 'idle' : 'unavailable', errorCode = '', importCode = '';
   let job = null, importing = null, importActive = false, importController = null, choosing = false, resumeAfterImport = false;
-  let prepared = null, initialized = null, retryTimer, notifyTimer, autoTimer, lastSent = '', verifiedWrite = Promise.resolve();
+  let prepared = null, initialized = null, scanController = null, retryTimer, notifyTimer, autoTimer, lastSent = '', verifiedWrite = Promise.resolve();
 
   const auto = () => preferences?.getItem?.(PREFERENCE) !== '0';
   const allReady = () => files.every(file => file.ready);
@@ -197,7 +212,8 @@ function modelService({ enabled = true, manifest = MANIFEST, directory, totalMem
     return Math.floor(done / totalBytes * 1000) / 10;
   }
   function snapshot() {
-    return { phase, percent: enabled ? percent() : 0, auto: enabled && auto(), lowMemory: enabled && lowMemory,
+    if (enabled && lowMemory) return { ...UNSUPPORTED };
+    return { phase, percent: enabled ? percent() : 0, auto: enabled && auto(),
       errorCode, importCode, ready: files.filter(file => file.ready).length, total: files.length };
   }
   function emit() {
@@ -310,14 +326,23 @@ function modelService({ enabled = true, manifest = MANIFEST, directory, totalMem
     };
     return part;
   }
+  // The progress record goes first, so an interruption never leaves a record
+  // that describes bytes of a part file that no longer exists.
   async function discardPart(file) {
-    await fsp.rm(partPath(file.entry), { force: true });
     await fsp.rm(`${partPath(file.entry)}.json`, { force: true });
+    await fsp.rm(partPath(file.entry), { force: true });
     file.written = 0;
   }
 
   // Reading state never creates the directory; a download or import does.
   async function scan() {
+    // A paused job that is still waiting here also stops startup rehashing.
+    const controller = scanController = new AbortController();
+    const signal = AbortSignal.any([lifetime.signal, controller.signal]);
+    try { await inspect(signal); }
+    finally { if (scanController === controller) scanController = null; }
+  }
+  async function inspect(signal) {
     const names = new Set(files.map(file => file.entry.name));
     const stale = new RegExp(`^(.+?)\\.(?:import-${UUID}\\.part|part\\.json\\.${UUID}\\.tmp)$`);
     let items = [];
@@ -330,7 +355,7 @@ function modelService({ enabled = true, manifest = MANIFEST, directory, totalMem
     }
     const verified = await readVerified();
     for (const file of files) {
-      if (lifetime.signal.aborted) throw abortReason(lifetime.signal);
+      if (signal.aborted) throw abortReason(signal);
       const { entry } = file;
       let stats;
       try { stats = await fsp.stat(target(entry)); } catch { stats = null; }
@@ -339,11 +364,13 @@ function modelService({ enabled = true, manifest = MANIFEST, directory, totalMem
         if (record?.sha256 === entry.sha256 && record.bytes === entry.bytes && record.mtimeMs === stats.mtimeMs) file.ready = true;
         else {
           const previous = phase; phase = 'verifying'; emit();
-          file.ready = await digest(target(entry), lifetime.signal) === entry.sha256;
-          phase = previous;
+          try { file.ready = await digest(target(entry), signal) === entry.sha256; }
+          finally { phase = previous; }
           if (file.ready) await recordVerified(file).catch(() => {});
         }
       }
+      // Resume data left beside a verified model is no longer needed.
+      if (file.ready) await discardPart(file).catch(() => {});
       if (!file.ready) file.written = (await partState(entry) || []).reduce((sum, value) => sum + value, 0);
     }
   }
@@ -489,12 +516,12 @@ function modelService({ enabled = true, manifest = MANIFEST, directory, totalMem
 
   function scheduleRetry() {
     clearTimeout(retryTimer); retryTimer = undefined;
-    if (errorCode !== 'NETWORK' || !auto() || lowMemory || lifetime.signal.aborted) return;
+    if (errorCode !== 'NETWORK' || !auto() || lifetime.signal.aborted) return;
     retryTimer = setTimeout(() => { retryTimer = undefined; startJob(); }, config.retryAfterErrorMs);
     retryTimer.unref?.();
   }
   function startJob() {
-    if (!enabled || lifetime.signal.aborted || job || importActive) return;
+    if (!supported || lifetime.signal.aborted || job || importActive) return;
     clearTimeout(retryTimer); retryTimer = undefined;
     clearTimeout(autoTimer); autoTimer = undefined;
     const controller = new AbortController();
@@ -532,6 +559,7 @@ function modelService({ enabled = true, manifest = MANIFEST, directory, totalMem
     const current = job;
     if (!current) return;
     current.controller.abort();
+    scanController?.abort(Object.assign(new Error('Paused'), { paused: true }));
     await current.promise;
   }
 
@@ -590,10 +618,11 @@ function modelService({ enabled = true, manifest = MANIFEST, directory, totalMem
       await stopJob();
       await prepare();
       await fsp.mkdir(directory, { recursive: true });
-      for (const source of paths) {
-        const code = await importOne(source, signal);
-        if (IMPORT_CODES.indexOf(code) > IMPORT_CODES.indexOf(result)) result = code;
-      }
+      const codes = [];
+      for (const source of paths) codes.push(await importOne(source, signal));
+      const imported = codes.filter(code => code === 'IMPORTED').length;
+      result = imported && imported < codes.length ? 'IMPORT_PARTIAL'
+        : codes.reduce((worst, code) => IMPORT_CODES.indexOf(code) > IMPORT_CODES.indexOf(worst) ? code : worst, '');
     } catch (error) {
       if (!signal.aborted) result = error?.code === 'ENOSPC' ? 'ENOSPC' : 'IO';
     } finally {
@@ -611,18 +640,19 @@ function modelService({ enabled = true, manifest = MANIFEST, directory, totalMem
   return {
     snapshot,
     // Physical memory below the floor never enables the review model.
-    reviewEnabled: () => enabled && !lowMemory && allReady(),
+    reviewEnabled: () => supported && allReady(),
     init() {
-      if (!enabled || lifetime.signal.aborted) return Promise.resolve();
+      if (!supported || lifetime.signal.aborted) return Promise.resolve();
       initialized ||= (async () => {
         try { await prepare(); }
         catch (error) {
           if (lifetime.signal.aborted || job || importActive) return;
+          if (error?.paused) { phase = rest(); emit(); return; }
           errorCode = classify(error); phase = 'error'; emit(); return;
         }
         if (job || importActive) return;
         phase = rest(); emit();
-        if (allReady() || !auto() || lowMemory) return;
+        if (allReady() || !auto()) return;
         const begin = () => { autoTimer = undefined; if (auto() && !allReady()) startJob(); };
         if (config.autoStartDelayMs > 0) { autoTimer = setTimeout(begin, config.autoStartDelayMs); autoTimer.unref?.(); }
         else begin();
@@ -630,7 +660,8 @@ function modelService({ enabled = true, manifest = MANIFEST, directory, totalMem
       return initialized;
     },
     async action(name, owner) {
-      if (!enabled || lifetime.signal.aborted || !ACTIONS.includes(name)) return snapshot();
+      // Below the memory floor start, import and the switch are all refused.
+      if (!supported || lifetime.signal.aborted || !ACTIONS.includes(name)) return snapshot();
       if (name === 'start') { importCode = ''; requestStart(); }
       else if (name === 'pause') { resumeAfterImport = false; await stopJob(); }
       else if (name === 'import' && !importActive && !choosing) {
@@ -642,7 +673,7 @@ function modelService({ enabled = true, manifest = MANIFEST, directory, totalMem
       } else if (name === 'auto-on' || name === 'auto-off') {
         preferences?.setItem?.(PREFERENCE, name === 'auto-on' ? '1' : '0');
         if (name === 'auto-off') { resumeAfterImport = false; await stopJob(); }
-        else if (!lowMemory && !allReady()) requestStart();
+        else if (!allReady()) requestStart();
         emit();
       }
       return snapshot();
@@ -684,5 +715,5 @@ function downloadSession(session) {
   return ses;
 }
 
-module.exports = { CHANNEL, ACTIONS, PREFERENCE, MEMORY_FLOOR, ERROR_CODES, IMPORT_CODES, SNAPSHOT_KEYS, DEFAULTS, MANIFEST,
-  readManifest, sourceUrl, parseContentRange, modelService, downloadSession, modelDirectory };
+module.exports = { CHANNEL, ACTIONS, PREFERENCE, MEMORY_FLOOR, ERROR_CODES, IMPORT_CODES, SNAPSHOT_KEYS, UNSUPPORTED, DEFAULTS, loadManifest,
+  readManifest, sourceUrl, parseContentRange, transfer, modelService, downloadSession, modelDirectory };

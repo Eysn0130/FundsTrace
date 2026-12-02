@@ -5,8 +5,8 @@
   const bridge = root.FundsDesktopModels;
   if (!bridge || !root.customElements || root.customElements.get('funds-desktop-models')) return;
   const errors = { NETWORK: '下载失败', CHECKSUM: '校验未通过', ENOSPC: '磁盘空间不足', IO: '无法写入模型目录' };
-  const notices = { IMPORTED: '已导入', IMPORT_MISMATCH: '文件校验未通过', IMPORT_UNKNOWN: '不是所需的模型文件', ENOSPC: '磁盘空间不足', IO: '导入失败' };
-  const MEMORY_HINT = '建议 16 GB 内存';
+  const notices = { IMPORTED: '已导入', IMPORT_PARTIAL: '部分文件已导入', IMPORT_MISMATCH: '文件校验未通过',
+    IMPORT_UNKNOWN: '不是所需的模型文件', ENOSPC: '磁盘空间不足', IO: '导入失败' };
   const percentOf = value => Math.floor(Math.max(0, Math.min(100, Number(value?.percent) || 0)));
   function describe(value) {
     switch (value.phase) {
@@ -15,7 +15,7 @@
       case 'verifying': return '校验中';
       case 'importing': return '导入中';
       case 'error': return errors[value.errorCode] || errors.NETWORK;
-      default: return value.lowMemory ? MEMORY_HINT : '未下载';
+      default: return '未下载';
     }
   }
   const primary = { downloading: ['暂停', 'pause'], paused: ['继续', 'start'], error: ['重试', 'start'], idle: ['下载', 'start'] };
@@ -43,7 +43,6 @@
       this.announcer = make('span', 'funds-model-sr'); this.announcer.setAttribute('role', 'status');
       this.progress = make('progress', 'funds-model-progress'); this.progress.max = 100;
       this.progress.setAttribute('aria-labelledby', 'fundsModelTitle');
-      this.hint = make('p', 'funds-model-hint', MEMORY_HINT);
       this.notice = make('p', 'funds-model-notice');
       const actions = make('div', 'funds-model-actions');
       this.primary = make('button', 'btn small primary'); this.primary.type = 'button';
@@ -52,7 +51,7 @@
       this.autoRow = make('label', 'funds-model-auto');
       this.autoInput = make('input'); this.autoInput.type = 'checkbox'; this.autoInput.setAttribute('role', 'switch');
       this.autoRow.append(make('span', '', '自动下载'), this.autoInput);
-      this.panel.append(title, this.statusLine, this.announcer, this.progress, this.hint, this.notice, actions, this.autoRow);
+      this.panel.append(title, this.statusLine, this.announcer, this.progress, this.notice, actions, this.autoRow);
       this.replaceChildren(this.button, this.panel);
       // A native invoker gives toggle, light dismiss and focus return without script positioning.
       this.button.popoverTargetElement = this.panel;
@@ -77,7 +76,8 @@
     render(value) {
       if (!this.isConnected) return;
       this.state = value;
-      const visible = !!value && typeof value.phase === 'string' && !['unavailable', 'ready'].includes(value.phase);
+      // Machines below the memory floor ('unsupported') get no entry at all.
+      const visible = !!value && typeof value.phase === 'string' && !['unavailable', 'unsupported', 'ready'].includes(value.phase);
       this.hidden = !visible;
       if (!visible) {
         try { this.panel.hidePopover?.(); } catch (_) { /* Already closed. */ }
@@ -85,7 +85,7 @@
       }
       const text = describe(value), action = primary[value.phase], percent = percentOf(value);
       this.button.dataset.phase = value.phase;
-      this.button.dataset.attention = String(value.phase === 'error' || value.lowMemory === true);
+      this.button.dataset.attention = String(value.phase === 'error');
       this.button.style.setProperty('--funds-model-progress', `${percent}%`);
       this.button.title = `本地模型 · ${text}`;
       this.button.setAttribute('aria-label', `本地模型 ${text}`);
@@ -94,7 +94,6 @@
       if (this.announcer.textContent !== announcement) this.announcer.textContent = announcement;
       this.progress.hidden = !['downloading', 'paused'].includes(value.phase);
       this.progress.value = percent;
-      this.hint.hidden = value.lowMemory !== true || text === MEMORY_HINT;
       this.notice.textContent = notices[value.importCode] || '';
       this.notice.hidden = !this.notice.textContent;
       this.notice.dataset.tone = value.importCode === 'IMPORTED' ? 'success' : 'warning';
@@ -102,8 +101,6 @@
       if (action) { this.primary.textContent = action[0]; this.primary.dataset.action = action[1]; }
       this.primary.disabled = !!this.pending;
       this.importer.disabled = !!this.pending || ['verifying', 'importing'].includes(value.phase);
-      // The memory floor disables automatic download, so its switch is not offered.
-      this.autoRow.hidden = value.lowMemory === true;
       this.autoInput.checked = value.auto === true;
       this.autoInput.disabled = !!this.pending;
     }
