@@ -199,6 +199,48 @@ test('backend timeout and kill fallback affect only the held child', async () =>
   await assert.rejects(instance.ready, /timed out/); assert.equal(await instance.stop(), false); assert.deepEqual(child.kills, ['SIGTERM']);
 });
 
+test('starting reports extend the stall timer within the total startup limit', async () => {
+  const child = fakeChild(); child.stdin.on('finish', () => child.emit('exit', 0));
+  const instance = startBackend(config, { spawnProcess: () => child, health: async () => {}, readyTimeout: 60, startupLimit: 2000 });
+  // Five reports 40 ms apart outlast the 60 ms stall timer; one chunk may carry two lines.
+  for (let n = 0; n < 5; n++) { await new Promise(resolve => setTimeout(resolve, 40)); child.stdout.write('{"protocol":1,"starting":true}\n'); }
+  child.stdout.write('{"protocol":1,"starting":true}\n{"protocol":1,"port":54321}\n');
+  assert.equal((await instance.ready).origin, origin);
+  await instance.stop();
+});
+
+test('silence, the total limit and malformed reports still fail startup', async () => {
+  for (const [options, writes, pattern] of [
+    [{ readyTimeout: 30, startupLimit: 5000 }, [], /timed out/],
+    [{ readyTimeout: 60, startupLimit: 120 }, Array(8).fill('{"protocol":1,"starting":true}\n'), /timed out/],
+    [{ readyTimeout: 1000 }, ['{"protocol":1,"starting":"yes"}\n'], /readiness/],
+    [{ readyTimeout: 1000 }, ['{"protocol":1,"starting":true,"cases":3}\n'], /readiness/],
+    [{ readyTimeout: 1000 }, ['{"protocol":2,"starting":true}\n'], /readiness/],
+    [{ readyTimeout: 1000 }, ['{"protocol":1,"port":54321}\n{"protocol":1,"starting":true}\n'], /readiness/],
+    [{ readyTimeout: 1000 }, ['{"protocol":1,"starting":true}\n' + 'x'.repeat(5000)], /readiness/],
+    [{ readyTimeout: 1000 }, ['{"protocol":1,"starting":true' + ' '.repeat(5000) + '}\n'], /readiness/],
+    [{ readyTimeout: 1000 }, ['{"protocol":1,"port":54321' + ' '.repeat(5000) + '}\n'], /readiness/],
+    [{ readyTimeout: 1000 }, ['null\n'], /readiness/],
+  ]) {
+    const child = fakeChild(); child.stdin.on('finish', () => child.emit('exit', 0));
+    const instance = startBackend(config, { spawnProcess: () => child, health: () => new Promise(() => {}), ...options });
+    const rejected = assert.rejects(instance.ready, pattern);
+    for (const text of writes) { child.stdout.write(text); await new Promise(resolve => setTimeout(resolve, 20)); }
+    await rejected;
+    await instance.stop();
+  }
+});
+
+test('output after the readiness line fails while the identity check runs', async () => {
+  const child = fakeChild(); child.stdin.on('finish', () => child.emit('exit', 0));
+  let release; const pending = new Promise(resolve => { release = resolve; });
+  const instance = startBackend(config, { spawnProcess: () => child, health: () => pending, readyTimeout: 1000 });
+  const rejected = assert.rejects(instance.ready, /readiness/);
+  child.stdout.write('{"protocol":1,"port":54321}\n');
+  child.stdout.write('{"protocol":1,"starting":true}\n');
+  await rejected; release(); await instance.stop();
+});
+
 test('health checks status, protocol and exact service using main-only authorization', async t => {
   let response = { protocol: 1, service: 'FundsTrace', ready: true }, observed;
   const server = http.createServer((req, res) => { observed = req.headers[HEADER.toLowerCase()]; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(response)); });

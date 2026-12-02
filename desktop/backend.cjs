@@ -23,7 +23,15 @@ function verifyHealth(port, token, timeout = 3000) {
   });
 }
 
-function startBackend(config, { spawnProcess = spawn, health = verifyHealth, readyTimeout = 65000, stopTimeout = 12000, onExit = () => {} } = {}) {
+// A backend still preparing its database (an upgraded case library can take
+// minutes) reports {"protocol":1,"starting":true} every few seconds. Each
+// report restarts the stall timer; the total startup is still bounded.
+function isStartingReport(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) && value.protocol === 1 && value.starting === true
+    && Object.keys(value).length === 2;
+}
+
+function startBackend(config, { spawnProcess = spawn, health = verifyHealth, readyTimeout = 65000, startupLimit = 1200000, stopTimeout = 12000, onExit = () => {} } = {}) {
   const token = randomBytes(32).toString('hex');
   const child = spawnProcess(config.command, config.args, { cwd: config.cwd, env: config.env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let stopped = false, exited = false, stopPromise, exitResolve;
@@ -51,26 +59,38 @@ function startBackend(config, { spawnProcess = spawn, health = verifyHealth, rea
     return stopPromise;
   }
   const ready = new Promise((resolve, reject) => {
-    let buffer = '', settled = false;
-    const timer = setTimeout(() => fail('FundsTrace backend startup timed out'), readyTimeout);
-    function fail(message) { if (settled) return; settled = true; clearTimeout(timer); void stop(); reject(new Error(message)); }
+    let buffer = '', settled = false, announced = false;
+    let timer = setTimeout(() => fail('FundsTrace backend startup timed out'), readyTimeout);
+    const limit = setTimeout(() => fail('FundsTrace backend startup timed out'), startupLimit);
+    function fail(message) { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(limit); void stop(); reject(new Error(message)); }
     child.on('error', () => fail('FundsTrace backend could not start'));
     child.on('exit', () => fail('FundsTrace backend stopped before readiness'));
     child.stdout.on('data', chunk => {
       if (settled) return;
       buffer += chunk.toString('utf8');
-      if (buffer.length > 4096) { fail('FundsTrace backend returned invalid readiness'); return; }
-      const newline = buffer.indexOf('\n');
-      if (newline < 0) return;
-      let value;
-      try { value = JSON.parse(buffer.slice(0, newline)); } catch { fail('FundsTrace backend returned invalid readiness'); return; }
-      if (buffer.slice(newline + 1).trim() || value.protocol !== 1 || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535 || Object.keys(value).some(key => !['protocol', 'port'].includes(key))) { fail('FundsTrace backend returned invalid readiness'); return; }
-      // Only the child-held endpoint is checked; never discover or reuse a known port.
-      health(value.port, token).then(() => {
-        if (settled || stopped || exited) return;
-        settled = true; clearTimeout(timer);
-        resolve({ origin: `http://127.0.0.1:${value.port}`, token });
-      }, () => fail('FundsTrace backend identity check failed'));
+      // Nothing may follow the readiness line.
+      if (announced) { if (buffer.trim()) fail('FundsTrace backend returned invalid readiness'); return; }
+      let newline;
+      while ((newline = buffer.indexOf('\n')) >= 0) {
+        if (newline > 4096) { fail('FundsTrace backend returned invalid readiness'); return; }
+        const line = buffer.slice(0, newline); buffer = buffer.slice(newline + 1);
+        let value;
+        try { value = JSON.parse(line); } catch { fail('FundsTrace backend returned invalid readiness'); return; }
+        if (isStartingReport(value)) {
+          clearTimeout(timer); timer = setTimeout(() => fail('FundsTrace backend startup timed out'), readyTimeout);
+          continue;
+        }
+        if (buffer.trim() || value === null || typeof value !== 'object' || Array.isArray(value) || value.protocol !== 1 || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535 || Object.keys(value).some(key => !['protocol', 'port'].includes(key))) { fail('FundsTrace backend returned invalid readiness'); return; }
+        announced = true;
+        // Only the child-held endpoint is checked; never discover or reuse a known port.
+        health(value.port, token).then(() => {
+          if (settled || stopped || exited) return;
+          settled = true; clearTimeout(timer); clearTimeout(limit);
+          resolve({ origin: `http://127.0.0.1:${value.port}`, token });
+        }, () => fail('FundsTrace backend identity check failed'));
+        return;
+      }
+      if (buffer.length > 4096) fail('FundsTrace backend returned invalid readiness');
     });
     const bootstrap = { protocol: 1, token, dataDir: config.dataDir, synthetic: config.synthetic };
     if (Object.hasOwn(config, 'modelTrial')) bootstrap.modelTrial = config.modelTrial;

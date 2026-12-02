@@ -293,7 +293,7 @@ Node 依赖同步所属目录的 `package.json` 和 `package-lock.json`，使用
 
 Issue、PR、测试、日志和截图只使用合成数据；不上传案件、真实账户／身份／交易、授权记录、凭据或签名材料。公开报告用合成复现和必要环境信息，不粘贴原始业务日志。不要读取原 `fund-tracker` 业务目录，不在普通测试中访问真实数据、现有服务或真实签名配置，也不要运行历史修补、恢复或终止进程脚本。
 
-桌面版本由 Eysn0130 决定发布时间并按当前授权执行：可积累多个已合并 PR，再选定不可变候选 SHA，手动运行 [Windows Actions](.github/workflows/windows-candidate.yml)，核对该 SHA 的版本、安装包、清单、哈希与检查结果后发布。每个 `v0.1.x` Tag 指向对应候选并有附带 Windows x64 `.exe` 的 Release；不移动旧 Tag、不以旧候选的绿色检查证明新候选。失败时保留现有发布版本，修复后重新选择候选。具体策略及未验收边界以 [桌面交付](docs/desktop-delivery.md) 为准；普通 PR 不要求封装最新版。Git 提交、push、打包和外部写入仍遵守当前任务授权。
+桌面版本由 Eysn0130 决定发布时间并按当前授权执行：可积累多个已合并 PR，再选定不可变候选 SHA，手动运行 [Windows Actions](.github/workflows/windows-candidate.yml)，核对该 SHA 的版本、安装包、清单、哈希与检查结果后发布。每个 `v0.1.x`／`v0.2.x` Tag 指向对应候选并有附带 Windows x64 `.exe` 的 Release；不移动旧 Tag、不以旧候选的绿色检查证明新候选。失败时保留现有发布版本，修复后重新选择候选。具体策略及未验收边界以 [桌面交付](docs/desktop-delivery.md) 为准；普通 PR 不要求封装最新版。Git 提交、push、打包和外部写入仍遵守当前任务授权。
 
 ### 发行说明
 
