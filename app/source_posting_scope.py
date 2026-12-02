@@ -33,6 +33,17 @@ _UNCERTAIN = re.compile(
     r"(?:仅为|只是|仅是)(?:交易)?申请|(?:所列)?(?:交易)?金额为申请金额)"
 )
 _ADDITIONAL_NOTES = {"附注", "资金说明", "金额说明", "交易效力说明"}
+# A whole note cell that is only a failure literal is the row's outcome, as in
+# a status column (交易失败, 支付失败, 不成功). A longer description such as
+# 代付失败退回 names the reason of a real movement and is not read this way.
+_FAILURE_LITERAL = re.compile(
+    r"(?:交易|支付|扣款|转账|入账|付款|收款|代付|代发|划款|汇款)?(?:失败|未成功|不成功)", re.I)
+_UNSUCCESSFUL = re.compile(r"未成功|不成功")
+# Said of a named row or table, these outcomes withhold its posting
+# (本笔交易不成功, 本笔已撤销, 本表所列均为申请).
+_SUBJECT_OUTCOME = re.compile(
+    r"未成功|不成功|未到账|未完成|(?:已|被)?(?:撤销|取消|作废)|无效|"
+    r"(?:均|全|都|仅|只)?(?:为|是|系)(?:[^,，。;；]{0,8})申请(?!书|表|人|日|时间|编号|号)")
 _CONTINUATIONS = (",", "，", "、")
 _CLAUSE_BOUNDARIES = original._STOPS | set(_CONTINUATIONS)
 _STRONG_STATUS = {"成功", "交易成功", "success", "succeeded"}
@@ -161,7 +172,7 @@ def complete_event_statement(value):
     return len(events) == 1 and _assertion(text, events[0]) is not None
 
 
-def _claims(value, row, *, statement_field=True):
+def _claims(value, row, *, statement_field=True, mention=True, failure_word=True):
     text = unicodedata.normalize("NFKC", value).replace("\r\n", "\n")
     inherited = None
     previous_end = 0
@@ -203,9 +214,15 @@ def _claims(value, row, *, statement_field=True):
             continue
         # An unbound adverse predicate cannot disappear just because a
         # different transaction was mentioned first or quoted in the cell.
-        adverse = (_EFFECT_MARKER.search(sentence) or _NEGATIVE.search(sentence)
-                   or _UNCERTAIN.search(sentence) or table.source_transaction_status.explicitly_failed(sentence))
-        if (events and adverse) or (statement_field and (events or _AGENT.match(sentence) or adverse)):
+        adverse = (_EFFECT_MARKER.search(sentence) or _NEGATIVE.search(sentence) or _UNCERTAIN.search(sentence)
+                   or events and any(e["scope"] not in _OTHER | _PRIOR for e in events)
+                   and _SUBJECT_OUTCOME.search(sentence))
+        # The word 失败 alone is a status literal. Inside a summary or remark it
+        # needs a named row or table to be a statement about a posting.
+        failed = table.source_transaction_status.explicitly_failed(sentence) or _UNSUCCESSFUL.search(sentence)
+        # Naming a row, a table or a bank says nothing about a posting's effect.
+        if (events and (adverse or failed)) or (statement_field and (
+                adverse or failure_word and failed or mention and (events or _AGENT.match(sentence)))):
             scopes = {_subject(e["scope"],row) for e in events}
             scopes.add(("row",row))
             for scope in sorted(scopes, key=str):
@@ -299,7 +316,15 @@ class PostingEvidence:
             formula = isinstance(cell,table._WorkbookValue) and (cell.formula or cell.invalid_type)
             if aligned and not is_header and not formula and i in notes and _typed_note(headings,row,raw.strip()):
                 continue
-            for scope,target,kind in _claims(raw,number,statement_field=nominated or header_row is None):
+            if (i in notes and not is_header
+                    and _FAILURE_LITERAL.fullmatch(unicodedata.normalize("NFKC", raw).strip().rstrip("。."))):
+                self.claims[path].append((header_row,number,i+1,"row",number,"pending"))
+                continue
+            # A summary or remark is read for a stated effect such as 拒付 or
+            # 未入账. It is not the row's status field, and a cell that only
+            # names a bank, this row or this table withholds nothing.
+            for scope,target,kind in _claims(raw,number,statement_field=nominated or header_row is None,
+                                             mention=False,failure_word=i not in notes or i in statuses):
                 if (choice.startswith("BOOK_C") and kind=="pending" and scope=="row" and target==number
                         and aligned and not is_header and i in notes):
                     col=int(choice.removeprefix("BOOK_C"))

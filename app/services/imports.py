@@ -7,7 +7,7 @@ import asyncio
 from bisect import bisect_right
 import datetime as dt
 import csv
-from contextlib import closing, nullcontext
+from contextlib import ExitStack, closing, nullcontext
 from copy import deepcopy
 from decimal import Decimal, localcontext
 import hashlib
@@ -893,6 +893,15 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=()):
 
 
 
+def _legacy_table_ready_session(profile, session):
+    """A table ready session from the legacy v4 parser must be re-previewed.
+
+    That parser never checked an amount heading's unit or the currency
+    column's role ("金额(万元)" 1.5 would be written as 1.50).
+    """
+    return profile == importer.PARSER_VERSION and session["suffix"] in {".csv", ".tsv", ".txt", ".xlsx", ".xls"}
+
+
 def _remember_posting_overlap(request, plan):
     from .import_posting_overlap import HOLD
     request.pop(HOLD, None)
@@ -1035,7 +1044,9 @@ def _table_summary(plan):
             "cancelled": stats.get("cancelled", 0), "excluded_flows": 0, "effective_added": None,
             **{key: stats[key] for key in ("unresolved", "non_monetary", "non_transaction", "auxiliary", "reason_counts", "currency_totals")},
             "members": plan["members"], "documents": plan["documents"],
-            "column_regions": plan.get("column_regions", []),
+            # Absent when there is none, as in the v1 receipt, so the stored
+            # legacy receipt and its v1 reading stay the same document.
+            **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             "mapping_evidence": [{key: str(value) for key, value in entry.items()}
                                  for entry in plan["mapping_evidence"]],
             "unsupported_attachments": stats["reason_counts"].get("unsupported_attachment", 0),
@@ -1536,8 +1547,10 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             table_import.SCOPED_CLIENT_FEEDBACK_PROFILE}
         summary = result.get("table_summary") or {}
         from .import_posting_overlap import HOLD
+        # Same-use text columns only offer an optional choice of summary or
+        # channel wording; they never withhold an otherwise automatic upload.
         deliberate_confirmation = (deliberate_confirmation or posting_owner.KEY in request
-                                   or HOLD in request or source_column_use.TEXT_POLICY in request
+                                   or HOLD in request
                                    or _stored_direction_alternatives(request)
                                    or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
         if (summary.get("unresolved") and not summary.get("accepted")
@@ -1842,13 +1855,16 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
         import_preview_cache.discard(import_id)
         columns = json.loads(session["columns_json"] or "[]")
         frozen_mapping = json.loads(session["mapping_json"] or "{}")
-        chosen_mapping = body.mapping
+        # A physical-layout request carries regions instead of one whole-file
+        # mapping, so the retained-selection refreshes below do not apply to it.
+        chosen_mapping = None if apply_physical_layout else body.mapping
         direction_alternatives = _ordinary_direction_alternatives(session, request, profile)
-        if direction_alternatives and not _stored_direction_alternatives(request) and body.mapping == frozen_mapping:
+        if (chosen_mapping is not None and direction_alternatives and not _stored_direction_alternatives(request)
+                and body.mapping == frozen_mapping):
             directions, amounts = table_import.stored_direction_alternative_labels(columns, profile)
             chosen_mapping = {field: column for field, column in chosen_mapping.items()
                               if not (column in directions and field != "direction" or field == "direction" and column in amounts)}
-        if (profile in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES
+        if (chosen_mapping is not None and profile in table_import.ORDINARY_COUNTER_BANK_ROLE_PROFILES
                 and not _stored_bank_name_policy(request) and body.mapping == frozen_mapping
                 and chosen_mapping.get("counter_bank") in table_import.stored_counter_bank_name_columns(columns, profile)):
             # Refresh a retained old selection on the same physical column.
@@ -2080,6 +2096,8 @@ def _receipt(raw):
 def _run(import_id):
     journal_records = None
     parsed = None
+    # Holds the write lock from the data commit through the completion report.
+    completing = ExitStack()
     try:
         with db._lock:
             found = db.q_raw("select * from import_sessions where import_id=? and owner_token=? and stage='parsing'",
@@ -2161,6 +2179,10 @@ def _run(import_id):
                  [processed_total, _now(), import_id])
         # One shared transaction includes the receipt, provenance and account
         # changes. Restart can never observe durable rows without their receipt.
+        # No other write may run between the data commit and the completion
+        # report: another import reading this session as still active would
+        # persist a schedule-dependent review decision.
+        completing.enter_context(db._lock)
         with db.import_transaction() as con:
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
@@ -2306,18 +2328,29 @@ def _run(import_id):
                 request.pop("_pdf_plan", None)
             if is_pdf or request.get(_INTAKE_KEY) == _INTAKE_POLICY:
                 db.x("update import_sessions set request_json=? where import_id=?", [_json(request), import_id])
-            db.x("""update import_sessions set stage='done',done=?,total=?,result_json=?,error_code=null,
+            # The durable receipt commits with the facts, but the job stays
+            # active: DuckDB can show a large commit to other connections
+            # while its commit-time checkpoint is still writing it, and an
+            # exit then loses the whole transaction.
+            db.x("""update import_sessions set done=?,total=?,result_json=?,error_code=null,
                       updated_at=?,expires_at=? where import_id=? and owner_token=?""",
                  [processed_total, processed_total, _json(receipt), _now(), _now() + dt.timedelta(days=30), import_id, OWNER_TOKEN])
+        # Report completion only after the data commit has returned.
+        with db.transaction():
+            db.x("""update import_sessions set stage='done',updated_at=? where import_id=? and owner_token=?
+                      and stage='importing' and result_json is not null""", [_now(), import_id, OWNER_TOKEN])
+        completing.close()
     except Exception as error:
         code = ("import_integrity_failed" if isinstance(error, import_validation.IntegrityError) else
                 error.code if isinstance(error, ServiceError) and error.code in _errors else "import_failed")
         with db.transaction():
             now = _now()
+            # A committed receipt is never turned into a failure.
             db.x("""update import_sessions set stage='error',done=0,result_json=null,error_code=?,updated_at=?,expires_at=?
-                      where import_id=? and owner_token=? and stage in ('parsing','importing')""",
+                      where import_id=? and owner_token=? and stage in ('parsing','importing') and result_json is null""",
                  [code, now, now + dt.timedelta(days=30), import_id, OWNER_TOKEN])
     finally:
+        completing.close()
         import_preview_cache.discard(import_id)
         _close_staging(parsed)
         if journal_records is not None:
@@ -2465,14 +2498,23 @@ def _old_bank_name_ready_changed(session, stored, profile, columns):
     members = stored.get(import_ready_evidence._KEY, {}).get("layout_members", ())
     if len(members) == 1 and len(members[0]["scope"]["header_rows"]) == 1:
         return False
+    if import_preview_cache.holds(import_preview_cache.key(session, profile, _table_overrides(session))):
+        # This process sealed the preview with bank-name roles enabled and
+        # recorded any role it proved, so the saved reading is not an old one.
+        return False
     # A later region's columns aren't in the first saved mapping. Look at the
     # actual retained source before allowing the old interpretation to write.
+    # Read it the way this session was registered: an intake source may only
+    # be readable through its intake reader.
     with _source(session, snapshot=True) as original:
         parsed = _parse(original, suffix=session["suffix"], table_profile=profile,
                         reference_policy=stored.get("reference_policy"),
                         verified_reference=stored.get(_REFERENCE_COLUMNS_TRIAL),
                         transaction_status_policy=stored.get(_TRANSACTION_STATUS_POLICY),
-                        reported_bank_name_roles=True)
+                        reported_bank_name_roles=True,
+                        intake_policy=stored.get(_INTAKE_KEY),
+                        pdf_member_observations=stored.get(_PDF_MEMBER_OBSERVATIONS) is True,
+                        narrative_decisions=stored.get(_NARRATIVE_DECISIONS) is True)
     try:
         return _bank_name_mapping_present(parsed[0].attrs["table_plan"])
     finally:
@@ -2613,7 +2655,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                         raise ServiceError(409, "preview_changed", "表前的方向用途尚未核准，请重新预览") from exc
                 if scope and scope["profile"] == table_import.CSV_REPORTED_MARKER_HEADER_PROFILE:
                     raise ServiceError(409, "preview_changed", "请用同一原件重新预览表前的方向用途")
-            if profile == importer.PARSER_VERSION and session["suffix"] in {".csv", ".tsv", ".txt", ".xlsx", ".xls"}:
+            if _legacy_table_ready_session(profile, session):
                 raise ServiceError(409, "preview_changed", "旧版准备未核对原币种和金额尺度，请重新上传原件预览")
             is_pdf = profile in _PDF_PROFILES
             is_table = profile in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES)
@@ -2798,7 +2840,8 @@ def _progress(case_id, import_id, surface):
     stage, error_code = session["stage"], session["error_code"]
     error = _errors.get(error_code, _messages["error"]) if stage == "error" else None
     result = {"import_id": import_id, "stage": stage, "done": session["done"], "total": session["total"],
-              "message": error or _messages[stage], "result": json.loads(session["result_json"]) if session["result_json"] else None,
+              "message": error or _messages[stage],
+              "result": json.loads(session["result_json"]) if session["result_json"] and stage == "done" else None,
               "error": error, "error_code": error_code,
               "source_available": _source_available(session),
               "recoverable": stage == "error" and _source_available(session)}
@@ -3503,7 +3546,7 @@ def list_sessions(case_id, limit=100, import_id=None):
                       "source_available": available, "recoverable": row["stage"] == "error" and available,
                       "request": {k: v for k, v in json.loads(row["request_json"]).items() if not k.startswith("_")}
                                  if row["request_json"] and "mode" in json.loads(row["request_json"]) else None,
-                      "result": json.loads(row["result_json"]) if row["result_json"] else None})
+                      "result": json.loads(row["result_json"]) if row["result_json"] and row["stage"] == "done" else None})
     return {"case_id": str(cid), "items": items}
 
 
@@ -3512,6 +3555,10 @@ def recover_interrupted():
     import_preview_cache.discard()
     with db.transaction():
         now = _now()
+        # The receipt and its facts committed together; only the completion
+        # report was lost. Never replay writes.
+        db.x("""update import_sessions set stage='done',updated_at=? where stage='importing' and result_json is not null
+                and (owner_token is null or owner_token<>?)""", [now, OWNER_TOKEN])
         rows = db.q_raw("""update import_sessions set stage='error',done=0,result_json=null,error_code='import_interrupted',
                            updated_at=?,expires_at=? where stage in ('parsing','importing')
                            and (owner_token is null or owner_token<>?) returning import_id""",

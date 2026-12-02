@@ -506,32 +506,36 @@ def local_reference(client, database, make_case, monkeypatch, tmp_path):
 
 
 def test_authorized_local_reference_sends_the_same_original_cells_to_both_heads_and_recheck(
-        client, database, monkeypatch, local_reference):
+        client, database, make_case, monkeypatch, local_reference):
     raw = reference_workbook()
-    cid, base, route, preview, body, _ = local_reference(raw)
-    requests = []
+    requests, answers = [], {model._FIRST[0]: "C8", model._FIRST[1]: "DEFER"}
 
     def transport(_, tag, endpoint, payload):
+        # Original cells are rechecked only by the official host; the loopback
+        # endpoints receive the two first readings and nothing else.
+        assert endpoint == "/v1/systemone"
         requests.append((tag, endpoint, model._json(payload)))
-        if endpoint == "/v1/systemone":
-            answer = _RIGHT if tag == model._FIRST[0] else _DEFER
-            return {"answers": {key: {"choice": value} for key, value in answer.items()},
-                    "usage": {"output_tokens": 0}}
-        if endpoint == "/apply-template":
-            assert payload["chat_template_kwargs"] == {"enable_thinking": False}
-            return {"prompt": "<|im_start|>user\n" + payload["messages"][0]["content"] + "<|im_end|>\n" + model._NO_THINK}
-        if endpoint == "/tokenize":
-            return {"tokens": [1]}
-        assert endpoint == "/completion"
-        return {"content": json.dumps(_RIGHT), "truncated": False, "stop_type": "eos"}
+        return {"answers": {"primary": {"choice": answers[tag]}}, "usage": {"output_tokens": 0}}
 
     monkeypatch.setattr(model._LoopbackProvider, "_request", transport)
+    split_case = make_case("Split first readings")
+    split_base, split_route, split_preview, split_body = original(client, split_case, raw, "references.xlsx")
+    client.app.state.desktop_verbatim_reference_review = import_reference_trial.LocalReferenceReview(
+        int(split_case), split_preview["import_id"], split_body["revision"], sha256(raw).hexdigest(),
+        split_body["member_path"], (2, 3, 4))
+    split = trial(client, split_route, split_body).raise_for_status().json()
+    assert (split["state"], split["reason"]) == ("pending", "official_reference_review_unavailable")
+    assert (split["first_calls"], split["recheck_calls"], split.get("prepared_preview")) == (2, 0, None)
+    assert client.get(split_base + "/flows").raise_for_status().json()["total"] == 0
+
+    requests.clear()
+    answers[model._FIRST[1]] = "C8"
+    cid, base, route, preview, body, _ = local_reference(raw)
     result = trial(client, route, body).raise_for_status().json()
-    assert result["state"] == "proposal" and result["reason"] == "recheck_supported"
-    assert (result["first_calls"], result["recheck_calls"]) == (2, 1)
+    assert result["state"] == "proposal" and result["reason"] == "first_agreement"
+    assert (result["first_calls"], result["recheck_calls"]) == (2, 0)
     assert [entry[:2] for entry in requests] == [
-        (model._FIRST[0], "/v1/systemone"), (model._FIRST[1], "/v1/systemone"),
-        (model._RECHECK, "/apply-template"), (model._RECHECK, "/tokenize"), (model._RECHECK, "/completion")]
+        (model._FIRST[0], "/v1/systemone"), (model._FIRST[1], "/v1/systemone")]
     assert requests[0][2] == requests[1][2]
     sent = json.loads(requests[0][2])
     view = json.loads(sent["state"][sent["state"].index("{"):])
@@ -543,14 +547,11 @@ def test_authorized_local_reference_sends_the_same_original_cells_to_both_heads_
                "C9": {"kind": "text", "value": ""}},
         "R4": {"C7": {"kind": "text", "value": "SYN-V3"}, "C8": {"kind": "text", "value": "SYN-T3"}, "C9": None},
     }
-    for role in ("transaction", "voucher"):
-        assert sent["questions"][role]["criteria"] == {
-            "C7": "C7｜凭证号", "C8": "C8｜交易流水号", "C9": "C9｜日志号", "NONE": "没有足够原列证据"}
-    qwen_body = json.loads(requests[2][2])
-    text = qwen_body["messages"][0]["content"]
-    review = json.loads(text[text.index("{"):])
-    assert review == {"原表": view, "首判": [_RIGHT, _DEFER], "问题": sent["questions"]}
-    assert text in json.loads(requests[3][2])["content"]
+    assert sent["questions"].keys() == {"primary"}
+    assert sent["questions"]["primary"]["criteria"] == {
+        "C7": "C7｜凭证号", "C8": "C8｜交易流水号", "C9": "C9｜日志号",
+        "KEEP": import_reference_trial._CHOICES["KEEP"], "DEFER": import_reference_trial._CHOICES["DEFER"]}
+    assert result["packet"]["selection"]["refs"] == ["C8", "C7"]
     assert "原行" not in result["packet"]["facts"]
     assert "SYN-" not in json.dumps(result["packet"])
     [session] = database.q_raw("select request_json from import_sessions where import_id=?", [preview["import_id"]])
@@ -597,8 +598,8 @@ def test_local_reference_distinguishes_leading_zero_text_number_and_an_interior_
         assert view["原行"]["R4"]["C9"] is None
         assert view["candidate_columns"]["C9"]["missing_rows"] == [4]
         calls.append(tag)
-        return {"answers": {key: {"choice": value} for key, value in _RIGHT.items()},
-                "usage": {"output_tokens": 0}}
+        assert payload["questions"].keys() == {"primary"}
+        return {"answers": {"primary": {"choice": "C8"}}, "usage": {"output_tokens": 0}}
 
     monkeypatch.setattr(model._LoopbackProvider, "_request", transport)
     assert trial(client, route, body).raise_for_status().json()["state"] == "proposal"
@@ -612,14 +613,12 @@ def test_local_reference_checks_host_original_and_revision_before_the_next_reque
 
     def transport(_, tag, endpoint, payload):
         requests.append((tag, endpoint))
-        if endpoint == "/v1/systemone":
-            answer = _RIGHT if tag == model._FIRST[0] else _DEFER
-            return {"answers": {key: {"choice": value} for key, value in answer.items()},
-                    "usage": {"output_tokens": 0}}
-        assert endpoint == "/apply-template"
+        assert endpoint == "/v1/systemone"
+        # The preview is refreshed while the first head answers; the second
+        # head must not receive the cells of the superseded revision.
         body = {"mode": preview["mode"], "mapping": preview["mapping"]}
         client.post(route + "/preview", json=body).raise_for_status()
-        return {"prompt": "<|im_start|>user\n" + payload["messages"][0]["content"] + "<|im_end|>\n" + model._NO_THINK}
+        return {"answers": {"primary": {"choice": "C8"}}, "usage": {"output_tokens": 0}}
 
     monkeypatch.setattr(model._LoopbackProvider, "_request", transport)
     monkeypatch.setattr(import_verbatim_balance.sys, "frozen", True, raising=False)
@@ -640,7 +639,7 @@ def test_local_reference_checks_host_original_and_revision_before_the_next_reque
     client.app.state.desktop_verbatim_reference_review = grant
     stale = trial(client, route, body)
     assert stale.status_code == 409 and stale.json()["error"]["code"] == "ready_evidence_stale"
-    assert requests == [(tag, "/v1/systemone") for tag in model._FIRST] + [(model._RECHECK, "/apply-template")]
+    assert requests == [(model._FIRST[0], "/v1/systemone")]
     assert client.get(f"/api/v1/cases/{cid}/flows").raise_for_status().json()["total"] == 0
 
 
@@ -659,7 +658,9 @@ def test_desktop_scope_binds_only_approved_case_bytes_and_first_upload_revision(
         assert route == "/v1/systemone"
         state = payload["state"]
         dispatched.append("原行" in json.loads(state[state.index("{"):]))
-        return {"answers": {key: {"choice": value} for key, value in _DEFER.items()},
+        # Original cells are put to the single primary-number question.
+        assert (payload["questions"].keys() == {"primary"}) == dispatched[-1]
+        return {"answers": {key: {"choice": _DEFER.get(key, "DEFER")} for key in payload["questions"]},
                 "usage": {"output_tokens": 0}}
 
     def review(job, body, *, verbatim):

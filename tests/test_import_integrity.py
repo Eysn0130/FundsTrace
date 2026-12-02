@@ -59,6 +59,9 @@ def upload_for_profile(client, case_id, content, source_profile, monkeypatch, fi
         return upload(client, case_id, content, filename)
     # Recreate an existing v4 ready session. Restore the new upload default
     # before commit, so the ready session must retain its historical contract.
+    # Recreate a source registered before legacy ready sessions were refused at
+    # commit (see test_legacy_ready_session_refusal and test_import_lifecycle_api).
+    monkeypatch.setattr(imports, "_legacy_table_ready_session", lambda profile, session: False)
     with monkeypatch.context() as historical:
         historical.setattr(imports, "TABLE_PROFILE", importer.PARSER_VERSION)
         preview = upload(client, case_id, content, filename)
@@ -132,6 +135,8 @@ def test_http_existing_timestamp_rows_and_source_versions_remain_compatible(
     one = "2026-01-01 10:00:00.100000,SYN-A,SYN-B,0.01\n"
     two = "2026-01-01 10:00:00.200000,SYN-A,SYN-B,0.01\n"
     with monkeypatch.context() as previous_parser:
+        # Recreate a source registered before legacy ready sessions were refused.
+        previous_parser.setattr(imports, "_legacy_table_ready_session", lambda profile, session: False)
         previous_parser.setattr(importer, "PARSER_VERSION", "funds-trace-table-v3")
         previous_parser.setattr(imports, "TABLE_PROFILE", "funds-trace-table-v3")
         previous = upload(client, case_id, header + one)

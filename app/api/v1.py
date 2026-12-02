@@ -18,6 +18,7 @@ from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequ
                      CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
+from .models import MirrorDecisionRequest, MirrorDecisionResult
 from .models import ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview
 from .models import (ImportRecordedClock, ImportRecordedClockRequest, ImportReadyEvidence, ImportReadyProposal, ImportReadyProposalRequest, ImportReadyReadRequest,
                      ImportReadyVerdict, ImportReadyVerifyRequest)
@@ -137,6 +138,14 @@ def source_metadata(case_id: CaseId, source_id: ImportId):
 @router.delete("/cases/{case_id}/sources/{source_id}/operation", response_model=WithdrawnImport, operation_id="v1_withdraw_source")
 def withdraw_source(case_id: CaseId, source_id: ImportId, expected_batch_id: str = Query(..., pattern=r"^[1-9][0-9]{0,18}$")):
     return imports.withdraw_source(case_id, source_id, expected_batch_id)
+
+
+@router.post("/cases/{case_id}/mirror-decisions", response_model=MirrorDecisionResult, operation_id="v1_mirror_decision")
+def mirror_decision(case_id: CaseId, body: MirrorDecisionRequest):
+    """Decide whether a pending group of two-ledger records is one transfer."""
+    from app import mirror_pairs
+    cases.require_case(case_id)
+    return mirror_pairs.decide(int(case_id), body.group_key, body.member_ids, body.verdict, body.analysis_revision)
 
 
 @router.get("/cases/{case_id}/imports", response_model=ImportSessionList, operation_id="v1_import_sessions")

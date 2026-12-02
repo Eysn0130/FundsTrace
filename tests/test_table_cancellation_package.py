@@ -8,7 +8,7 @@ from fastapi import HTTPException
 import pytest
 
 from app import case_packages, table_archive, table_import
-from app.services import imports
+from app.services import import_posting_overlap, imports
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 from test_feedback_package import _archive, _journal, _members, _mutate, _seed as _seed_feedback
@@ -332,17 +332,26 @@ def test_public_lifecycle_round_trip_keeps_other_source_interpretations(client, 
     assert response.status_code == 200, response.text
     old = response.json()
     assert complete(client, cid, old)["stage"] == "done"
+    before = database.q_raw("select * from flows where case_id=? order by id", [cid])
     current = frozen_preview(client, cid, archive, monkeypatch, profile=V3)
-    assert current["table_summary"]["cancelled"] == 2
+    # The changed row is the registered physical row read with another
+    # mapping. Frozen v3 used to add it as a second flow of the same payment;
+    # it now stays pending, and a pair resting on it as witness is not proved.
+    witness = history_difference == "witness_summary"
+    assert current["table_summary"]["cancelled"] == (0 if witness else 2)
+    assert current["table_summary"]["reason_counts"]["conflicting_field"] == 1
     result = complete(client, cid, current)
     assert result["stage"] == "done", result
     current_records = client.get(f"/api/v1/cases/{cid}/sources/{current['import_id']}/report").json()["items"]
-    assert [record["disposition"] for record in current_records[1:3]] == ["cancelled", "cancelled"]
+    assert [(record["disposition"], record["reason_code"]) for record in current_records[1:3]] == (
+        [("unresolved", "cancellation_historical_conflict")] * 2 if witness else [("cancelled", "matched_cancellation")] * 2)
+    changed = current_records[changed_number - 1]
+    assert (changed["disposition"], changed["reason_code"], changed["flow_id"]) == ("unresolved", "conflicting_field", None)
+    assert changed["details"]["counterparty_basis"] == import_posting_overlap.BASIS
     old_flow = database.q_raw("""select f.* from flows f join flow_sources s on s.flow_id=f.id
         where s.source_id=? and s.source_row=?""", [old["import_id"], changed_number])[0]
-    current_flow = database.q_raw("""select f.* from flows f join flow_sources s on s.flow_id=f.id
-        where s.source_id=? and s.source_row=?""", [current["import_id"], changed_number])[0]
-    assert old_flow[field] != current_flow[field]
+    assert old_flow[field] == ("Synthetic historical witness summary" if witness else "SYN-HISTORICAL-OBSERVER")
+    assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == before
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     facts = ",".join((*table_import.FLOW_FIELDS, "self_account", "self_name"))
     assert database.q_raw(f"select {facts} from flows where case_id=? order by trade_no,summary", [restored]) == database.q_raw(
@@ -397,7 +406,9 @@ def test_public_unresolved_v3_records_remain_portable_without_claiming_a_pair(
 
 
 @pytest.mark.parametrize("profile,expected_gaps,expected_flows", [
-    ("funds-trace-table-v5", 2, 3),
+    # v5 used to add the witness under its other summary as a third flow of
+    # the same physical row; the posting guard now keeps it pending.
+    ("funds-trace-table-v5", 2, 2),
     ("funds-trace-table-v6", 3, 2),
     ("funds-trace-table-v7", 3, 2),
 ])

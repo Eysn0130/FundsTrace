@@ -24,7 +24,7 @@ LEDGER_FIELD = "analysis_evidence"
 NONUNIQUE_SCOPE = "source_reference_scope_nonunique"
 UNAVAILABLE_SCOPE = "source_reference_scope_unavailable"
 UNREVIEWED_SCOPE = "source_reference_scope_unreviewed"
-PROFILES = frozenset((TRIAL_MEMBER_ARCHIVE_PROFILE, "funds-trace-table-archive-v67", "funds-trace-table-archive-v68", "funds-trace-table-v80",
+PROFILES = frozenset((TRIAL_MEMBER_ARCHIVE_PROFILE, "funds-trace-table-archive-v67", "funds-trace-table-archive-v68", "funds-trace-table-v80", "funds-trace-table-v188",
                      "funds-trace-table-archive-v64", "funds-trace-table-archive-v65", "funds-trace-table-v77",
                      "funds-trace-table-archive-v61", "funds-trace-table-archive-v62", "funds-trace-table-v71", "funds-trace-table-v74", "funds-trace-table-v68", "funds-trace-table-archive-v58", "funds-trace-table-archive-v59", "funds-trace-table-v65","funds-trace-table-v62", "funds-trace-table-archive-v55","funds-trace-table-archive-v52", "funds-trace-table-archive-v56","funds-trace-table-archive-v53", "funds-trace-table-v59", "funds-trace-table-archive-v49", "funds-trace-table-archive-v50", "funds-trace-table-v20", "funds-trace-table-archive-v6", "funds-trace-table-archive-v7", "funds-trace-table-archive-v8", "funds-trace-table-archive-v9", "funds-trace-table-archive-v10", "funds-trace-table-archive-v11", "funds-trace-table-v23", "funds-trace-table-archive-v13", "funds-trace-table-archive-v14", "funds-trace-table-v26", "funds-trace-table-v29", "funds-trace-table-v32", "funds-trace-table-v35", "funds-trace-table-v38", "funds-trace-table-v41", "funds-trace-table-v44", "funds-trace-table-v47", "funds-trace-table-v50", "funds-trace-table-v53", "funds-trace-table-v56", "funds-trace-table-archive-v46", "funds-trace-table-archive-v47", "funds-trace-table-archive-v43", "funds-trace-table-archive-v44", "funds-trace-table-archive-v40", "funds-trace-table-archive-v41", "funds-trace-table-archive-v37", "funds-trace-table-archive-v38", "funds-trace-table-archive-v34", "funds-trace-table-archive-v35", "funds-trace-table-archive-v31", "funds-trace-table-archive-v32", "funds-trace-table-archive-v28", "funds-trace-table-archive-v29", "funds-trace-table-archive-v25", "funds-trace-table-archive-v26", "funds-trace-table-archive-v16", "funds-trace-table-archive-v17", "funds-trace-table-archive-v19", "funds-trace-table-archive-v20", "funds-trace-table-archive-v22", "funds-trace-table-archive-v23"))
 HEADERS = {"issuer": "参考号机构", "channel": "参考号渠道", "business_scope": "参考号业务域",
@@ -215,6 +215,19 @@ def _observations(case_id, source_ids=None):
 
 
 def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None):
+    """Maintain events, then two-ledger mirror folds, in the caller's transaction.
+
+    Mirror pairs depend on the final event membership (confirmed and conflict
+    members never fold), so they are recomputed after every return path.
+    """
+    from . import mirror_pairs
+    result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full,
+                             pair_decision=pair_decision)
+    mirror_pairs.rebuild(case_id)
+    return result
+
+
+def _rebuild_events(case_id, *, changed_sources=None, force_full=False, pair_decision=None):
     """Maintain events inside the caller's transaction, with explicit delta scope.
 
     changed_sources must include every journal whose rows, links or activation
@@ -514,7 +527,7 @@ def ensure_bank_projection():
     if stale:
         with db.transaction():
             for row in stale:
-                _full_rebuild(row["case_id"])
+                rebuild(row["case_id"], force_full=True)
                 analysis_snapshot.invalidate(row["case_id"])
         db.con().execute("checkpoint")
 

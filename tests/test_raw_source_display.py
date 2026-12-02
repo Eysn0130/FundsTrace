@@ -114,12 +114,14 @@ def test_competing_postings_keep_source_values_in_graph_profiles_details_and_exc
     observed = targets(client, cid)
     graph = tracked_graph(client, cid, observed)
     edge, = graph["edges"]
-    assert (graph["transaction_count"], edge["cnt"], edge["total"]) == (2, 2, "74.82")
-    assert edge["amount_totals"] == [{"currency": "CNY", "amount": "74.82"}]
-    assert edge["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "74.82"}]
-    assert edge["funds"]["confirmed_event_count"] == 0
-    payer = next(node for node in graph["nodes"] if node["out_cnt"] == 2)
-    assert payer["out_amt"] == "74.82"
+    # Competing balances keep the pair unproven (no event); the two own-ledger
+    # postings are a pending group counted once until judged (P0-2).
+    assert (graph["transaction_count"], edge["cnt"], edge["total"]) == (1, 1, "37.41")
+    assert edge["amount_totals"] == [{"currency": "CNY", "amount": "37.41"}]
+    assert edge["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "37.41"}]
+    assert edge["funds"]["confirmed_event_count"] == 0 and edge["funds"]["observation_count"] == 2
+    payer = next(node for node in graph["nodes"] if node["out_cnt"] == 1)
+    assert payer["out_amt"] == "37.41"
     assert payer["out_funds"]["confirmed_event_count"] == 0
     detail = client.get("/api/flows", params={"case_id": cid, "ids": ",".join(row["id"] for row in observed)}).json()
     assert detail["total"] == 2 and {row["amount"] for row in detail["rows"]} == {"37.41"}
@@ -127,10 +129,10 @@ def test_competing_postings_keep_source_values_in_graph_profiles_details_and_exc
     assert response.status_code == 200
     book = load_workbook(io.BytesIO(response.content), data_only=True)
     values = list(book["追踪流水"].values)
-    assert [dict(zip(values[0], row))["交易金额"] for row in values[1:]] == ["37.41", "37.41"]
+    assert [dict(zip(values[0], row))["交易金额"] for row in values[1:]] == ["37.41"]
     values = list(book["资金统计"].values)
     stat, = [dict(zip(values[0], row)) for row in values[1:]]
-    assert stat["精确事件金额"] is None and stat["可能上界"] == "74.82"
+    assert stat["精确事件金额"] is None and stat["可能上界"] == "37.41"
     assert "原始账簿观察" in book.sheetnames
 
 

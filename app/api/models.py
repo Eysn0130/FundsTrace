@@ -1,7 +1,7 @@
 """Explicit JSON models: identifiers and decimal amounts never use JS numbers."""
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
 
 Identifier = Annotated[str, Field(pattern=r"^[1-9][0-9]*$")]
@@ -69,8 +69,18 @@ class FundsProjection(ContractModel):
     observation_count: int
     confirmed_event_count: int
     unresolved_observation_count: int
+    # Later records of two-ledger mirror pairs: listed, not counted again.
+    # Omitted when zero, like every other funds producer of this policy.
+    folded_observation_count: int = 0
     count: FundsCount
     totals: list[FundsAmount]
+
+    @model_serializer(mode="wrap")
+    def _omit_zero_fold(self, handler):
+        data = handler(self)
+        if data.get("folded_observation_count") == 0:
+            data.pop("folded_observation_count")
+        return data
 
 
 class ImportCoverage(ContractModel):
@@ -221,6 +231,9 @@ class Flow(PreviewFlow):
     granularity: Literal["confirmed_event", "unresolved_observation", "observation"] = "observation"
     event_id: str | None = None
     event_state: str = "unknown"
+    # Both records of a two-ledger mirror pair present: kept or folded (light row).
+    mirror_role: Literal["kept", "folded"] | None = None
+    mirror_peer_id: Identifier | None = None
     analysis_revision: str | None = None
     payer_display_account: str = ""
     payee_display_account: str = ""
@@ -902,6 +915,21 @@ class ImportSourceMetadata(ContractModel):
     source_available: bool
     active_batch_id: Identifier | None
     withdrawn: bool
+
+
+class MirrorDecisionRequest(ContractModel):
+    """A user's decision on one pending same-pair group (ticket P0-2)."""
+    group_key: str = Field(pattern=r"^[0-9a-f]{32}$")
+    member_ids: list[Identifier] = Field(min_length=2, max_length=64)
+    verdict: Literal["same", "separate"]
+    analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class MirrorDecisionResult(ContractModel):
+    decision_id: str
+    group_key: str
+    verdict: Literal["same", "separate"]
+    analysis_revision: str
 
 
 class WithdrawnImport(ContractModel):

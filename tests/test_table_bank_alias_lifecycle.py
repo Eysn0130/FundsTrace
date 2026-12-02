@@ -12,6 +12,7 @@ from app import case_packages, table_import
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 from test_feedback_package import _archive, _members, _mutate
+from test_reported_endpoint_refresh import assert_rows_disposed_as_before, complete_current
 from test_table_contract_lifecycle import facts, source_records
 from test_table_mapping_coverage import coverage
 from test_table_mapping_versions import profile_preview
@@ -49,7 +50,13 @@ def test_bank_alias_automatic_commit_retains_full_source_mapping_and_facts(
         row["凭证号"] = row["交易流水号"]
     data = csv_bytes(headers, rows) if suffix == ".csv" else workbook(headers, rows)
     view = preview(client, cid, data, "synthetic-bank" + suffix)
-    assert view["automatic"] and view["table_summary"]["profile"] == "funds-trace-table-v69"
+    # The delimited table names a counterparty account and a counterparty
+    # card. It is read by the typed endpoint version, whose commit names the
+    # current preview revision. Each row is disposed as before.
+    typed = suffix == ".csv"
+    finish = complete_current if typed else complete
+    assert view["automatic"] and view["table_summary"]["profile"] == (
+        table_import.TYPED_ENDPOINT_PROFILE if typed else "funds-trace-table-v69")
     assert view["mapping"]["counter_bank"] == "交易对方账号开户行"
     summary = view["table_summary"]
     assert (summary["accepted"], summary["unresolved"], summary["record_total"]) == (2, 1, 3)
@@ -58,7 +65,7 @@ def test_bank_alias_automatic_commit_retains_full_source_mapping_and_facts(
     assert evidence[0]["column_index"] == str(headers.index("交易对方账号开户行") + 1)
     assert evidence[0]["header_row"] == "1"
     assert summary["documents"][0]["mapping"]["counter_bank"] == "交易对方账号开户行"
-    job = complete(client, cid, view)
+    job = finish(client, cid, view)
     assert job["stage"] == "done" and (job["done"], job["total"], job["result"]["ok"]) == (3, 3, 2)
     before = facts(database, cid)
     assert [(row["payer_bank"], row["payee_bank"], row["amount"], row["currency"]) for row in before] == [
@@ -68,12 +75,14 @@ def test_bank_alias_automatic_commit_retains_full_source_mapping_and_facts(
     records = source_records(client, cid, view["import_id"])
     assert [row["disposition"] for row in records] == ["imported", "imported", "unresolved"]
     assert [row["source_row"] for row in records] == [2, 3, 4]
+    if typed:
+        assert_rows_disposed_as_before(data, records)
     assert records[-1]["reason_code"] == "conflicting_field" and records[-1]["flow_id"] is None
     assert records[-1]["details"]["financial_effect"] == "undetermined"
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == data
     other = make_case("Synthetic bank evidence isolated case")
     assert client.get(f"/api/v1/cases/{other}/sources/{view['import_id']}/file").status_code == 404
-    repeated = complete(client, cid, preview(client, cid, data, "repeat" + suffix))
+    repeated = finish(client, cid, preview(client, cid, data, "repeat" + suffix))
     assert repeated["stage"] == "done" and (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 2)
     assert facts(database, cid) == before and coverage(client, cid)["unresolved_records"] == 1
     assert client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}").json()["result"] == job["result"]

@@ -569,11 +569,15 @@ def _registered_feedback_member(case_id, source_id, *, bank32=False):
     return original, locator, document
 
 
-def read_registered_feedback_table(case_id, source_id, *, include_bank32=False):
-    """Read an active, bounded feedback table with its physical columns."""
+def read_registered_feedback_table(case_id, source_id, *, include_bank32=False, typed_endpoints=False):
+    """Read an active, bounded feedback table with its physical columns.
+
+    typed_endpoints also reads the same CSV registered by the typed endpoint
+    version. Use it only for the original cells, not for endpoint facts.
+    """
     with db.read_lock():
         try:
-            registered = _registered_feedback_member(case_id, source_id)
+            registered = _registered_feedback_member(case_id, source_id, bank32=typed_endpoints)
             if registered is None:
                 return None
             original, locator, document = registered
@@ -2037,7 +2041,8 @@ def compare(case_id, source_id, body):
         feedback_csv = (source["parser_version"] == table_import.VOUCHER_REFERENCE_PROFILE
                         and original["suffix"] == ".csv" and path == "table.csv")
         csv_source = archive or standalone_csv or feedback_csv
-        if not csv_source and source["parser_version"] != table_import.VOUCHER_REFERENCE_PROFILE:
+        if not csv_source and source["parser_version"] not in (table_import.VOUCHER_REFERENCE_PROFILE,
+                                                               table_import.UNIFORM37_WORKBOOK_PROFILE):
             return result
         member = members[0]
         if (standalone_csv or feedback_csv) and member["sha256"] != original["sha256"]:

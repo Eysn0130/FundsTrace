@@ -70,7 +70,10 @@ def test_owner_kind_direction_and_fallback_survive_automatic_repreview(
 def test_complete_explicit_template_validates_same_kind_query_roles(same_account, same_card, override):
     row = query_row(**{"查询帐号": "SYN-OWN" if same_account else "SYN-CONFLICT-ACCOUNT",
                        "查询卡号": "SYN-CARD" if same_card else "SYN-CONFLICT-CARD"})
-    mapping = None if override is None else {override: "本方账号" if override == "self_account" else "本方卡号"}
+    # A map names its currency column too; leaving it out reads as deselecting
+    # the table's currency column, whose rows then stay pending.
+    mapping = None if override is None else {override: "本方账号" if override == "self_account" else "本方卡号",
+                                             "currency": "币种"}
     result = parse(TRANSACTION_EXPLICIT, [row], mapping=mapping)
     assert result["stats"]["accepted"] == int(same_account and same_card)
     if same_account and same_card:

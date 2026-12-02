@@ -6,6 +6,7 @@ import pytest
 
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
+from test_reported_endpoint_refresh import poll
 
 
 def source(width=37, *, variant=None):
@@ -125,12 +126,25 @@ def test_suspect_ragged_csv_is_not_admitted_by_tail_source_route(client, make_ca
     assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
 
 
-def test_tail_retention_does_not_change_the_default_or_take_over_a_strictly_valid_csv(client, make_case, monkeypatch):
+def test_ordinary_entry_keeps_a_short_tail_as_source_only_and_trial_does_not_take_over_a_valid_csv(
+        client, make_case, monkeypatch):
     case = make_case()
-    raw, _ = source()
+    raw, original = source()
     base = f"/api/v1/cases/{case}"
-    bad = client.post(base + "/imports/preview", files={"file": ("synthetic.csv", raw)})
-    assert bad.status_code == 400
+    # The ordinary entry no longer refuses the file. It keeps every physical
+    # cell, admits no field and books no money; each row stays for review.
+    kept = client.post(base + "/imports/preview", files={"file": ("synthetic.csv", raw)}).raise_for_status().json()
+    assert kept["automatic"] is False and kept["mapping"] == {}
+    assert kept["table_summary"]["profile"] == "funds-trace-table-v173"
+    assert kept["table_summary"]["accepted"] == 0 and kept["table_summary"]["unresolved"] == len(original) - 1
+    assert kept["table_summary"]["reason_counts"] == {"csv_physical_source_only": len(original) - 1}
+    job = f"{base}/imports/{kept['import_id']}"
+    mapped = client.post(job + "/preview", json={"mode": "B", "mapping": {"amount": "交易金额"}})
+    assert mapped.status_code == 422 and mapped.json()["error"]["code"] == "csv_physical_source_only"
+    assert client.post(job + "/commit", json={"mode": kept["mode"], "mapping": {}, "mark_accounts": [],
+                                              "ready_revision": kept["layout_review"]["revision"]}).status_code == 200
+    assert poll(client, case, kept["import_id"])["result"]["ok"] == 0
+    assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
     enable_trial(client, monkeypatch)
     full, _ = source(variant="no_tail")
     valid = preview(client, case, full)

@@ -688,7 +688,8 @@ def _split_ledger_directions(case_id, account, selected):
     # the one active workbook and physical header of this selection.
     uniform = (len(locators) == len(selected)
                and len({(row["source_id"], row["member_path"]) for row in locators}) == 1
-               and all(row["suffix"] == ".xlsx" and row["parser_version"] == table_import.VOUCHER_REFERENCE_PROFILE
+               and all(row["suffix"] == ".xlsx" and row["parser_version"] in (table_import.VOUCHER_REFERENCE_PROFILE,
+                                                                              table_import.UNIFORM37_WORKBOOK_PROFILE)
                        and row["header_scope"] == "1" and row["disposition"] in {"imported", "duplicate"}
                        for row in locators))
     members = {}

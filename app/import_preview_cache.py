@@ -93,6 +93,12 @@ def discard(import_id=None):
         close(parsed)
 
 
+def holds(cache_key):
+    """Whether the sealed preview for this exact session reading is still owned here."""
+    with _lock:
+        return _slot is not None and _slot[0] == cache_key
+
+
 def retain(cache_key, parsed, original_stamp):
     global _slot
     if original_stamp is None or stamp(parsed) != original_stamp:

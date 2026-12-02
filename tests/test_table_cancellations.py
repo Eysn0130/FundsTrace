@@ -46,9 +46,21 @@ def parse(rows, **kwargs):
     return table_archive.parse(io.BytesIO(source(rows, **kwargs)[1]), profile=profile)
 
 
+def replay_only(rows, profile):
+    """The trial member profile only replays directory members frozen with
+    their own member profile. It refuses an ordinary archive whole."""
+    if profile != table_archive.TRIAL_MEMBER_PROFILE:
+        return False
+    with pytest.raises(table_import.TableImportError, match="目录叶成员与冻结解析版本不一致"):
+        parse(rows, profile=profile)
+    return True
+
+
 @pytest.mark.parametrize("profile", sorted(table_archive.CANCELLATION_PROFILES))
 def test_pair_retains_records_and_only_excludes_effective_funds(profile):
     from app import evidence_resolution, table_cancellations as policy
+    if replay_only(round_trip(), profile):
+        return
     plan = parse(round_trip(), profile=profile)
     assert plan["profile"] == profile
     assert plan["cancellations"] == [{"original_record_no": 2, "cancellation_record_no": 3, "witness_record_no": 1}]
@@ -332,6 +344,8 @@ def test_exact_32_column_headers_and_values_follow_existing_text_whitespace_rule
 def test_negative_explicit_failure_preserves_frozen_non_transaction_disposition(profile):
     rows = round_trip()
     rows[2]["交易是否成功"] = "失败"
+    if replay_only(rows, profile):
+        return
     plan = parse(rows, profile=profile)
     record = plan["records"][2]
     assert record["disposition"] == "non_transaction"

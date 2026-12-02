@@ -219,7 +219,9 @@ def test_native28_reciprocal_balance_witnesses_do_not_authorize_posting_pair(cli
     raw, name = upload_bytes(rows, "zip")
     _, job = add_source(client, cid, raw, name)
     base = f"/api/v1/cases/{cid}"
-    assert client.get(base + "/stats").json()["amount_total"] == "20.00"
+    # No posting-pair authority (asserted below); the two own-ledger postings
+    # of one transfer still count once under the two-ledger rule (P0-1).
+    assert client.get(base + "/stats").json()["amount_total"] == "10.00"
     records = client.get(base + f"/sources/{job['result']['source_id']}/report").json()["items"]
     assert all("bank_posting_pair_evidence" not in item["details"] for item in records)
 

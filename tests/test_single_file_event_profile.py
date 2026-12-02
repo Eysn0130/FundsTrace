@@ -1,4 +1,5 @@
 """Fresh ordinary uploads admit only explicitly declared event contracts."""
+import sys
 import csv
 import io
 import json
@@ -86,21 +87,26 @@ def test_fresh_single_file_contract_selects_current_profile_once_and_confirms_ev
     reader_name = "_excel" if suffix == ".xlsx" else "_csv"
     reader, reads = getattr(table_import, reader_name), []
     def observed(*args, **kwargs):
-        reads.append(reader_name)
+        reads.append(sys._getframe(1).f_code.co_name)
         return reader(*args, **kwargs)
     monkeypatch.setattr(table_import, reader_name, observed)
     response = upload(client, cid, content, suffix)
     assert response.status_code == 200, response.text
     view = response.json()
     assert view["table_summary"]["profile"] == table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE
-    assert reads == [reader_name], "Profile admission must reuse the one decoded source"
+    assert reads.count("_parse") == 1, "Profile admission must reuse the one decoded source"
+    # These two rows compete for one posting, so their original cells are read
+    # once more before any fold (test_source_contract_68 holds the counterexample:
+    # a debit repeated after its reversal under one number must not be folded).
+    assert reads == ["_parse", "_decode_table"]
     assert import_preview_cache._slot is not None
     if not reuse_preview:
         import_preview_cache.discard(view["import_id"])
     job = complete(client, cid, view)
     assert job["stage"] == "done", job
     assert job["result"]["ok"] == 2
-    assert reads == [reader_name] * (1 if reuse_preview else 2)
+    assert reads.count("_parse") == (1 if reuse_preview else 2), reads
+    assert reads.count("_decode_table") == 2, reads  # once per binding of the competing rows
     assert all(event_resolution.DETAIL_FIELD in notes for notes in source_notes(database, cid))
     assert_event_pair(client, database, cid)
 
