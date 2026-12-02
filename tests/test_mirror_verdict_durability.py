@@ -337,6 +337,55 @@ def test_a_missing_member_removes_only_its_own_pair_from_a_same_batch_answer(cli
     assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-02 10:10:00": "folded", "2026-01-02 10:30:00": None}
 
 
+def shown_groups(client, cid):
+    """The judgment groups the review modal lists for this case's records."""
+    return mirror_pairs.groups_for_rows(cid, [int(item["id"]) for item in listing(client, cid)["items"]])
+
+
+def test_the_rest_of_an_independent_batch_can_still_be_answered_same(client, make_case):
+    cid, second = two_by_two(client, make_case, "Synthetic three left of four independent", "separate")
+    assert withdraw(client, cid, second) == 200
+    # 10:00 and 10:30 outgoing, 10:10 incoming: every adjacent pair was told
+    # apart, so the group shows as answered and offers its full matching.
+    [group] = shown_groups(client, cid)
+    assert (group["verdict"], len(group["member_ids"]), len(group["facts"]["pairs"])) == ("separate", 3, 1)
+    assert decide(client, cid, group, "same").status_code == 200
+    roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"]}
+    assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-02 10:10:00": "folded", "2026-01-02 10:30:00": None}
+    assert canvas(client, cid) == (2, "200.00", 0)
+
+
+def test_pairs_told_apart_one_by_one_are_merged_exactly_as_shown(client, make_case):
+    cid = judged_pair(client, make_case, "Synthetic accumulated separate answers", "separate",
+                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-02 10:10:00", "100.00", "600.00"))
+    register(client, cid, into("payee-more.csv", ("2026-01-02 10:20:00", "100.00", "700.00")))
+    clock = lambda: {item["id"]: item["trade_time"][11:16] for item in listing(client, cid)["items"]}
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": [int(key) for key in clock()]}).status_code == 200
+    shown = lambda group: sorted(sorted(clock()[pair[side]] for side in ("kept", "folded")) for pair in group["facts"]["pairs"])
+    merged = lambda: sorted(sorted((clock()[item["id"]], clock()[item["mirror_peer_id"]]))
+                            for item in listing(client, cid)["items"] if item["mirror_role"] == "kept")
+    # Three records, 10:00 and 10:10 told apart: the batch shown pairs 10:00 with 10:20.
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert shown(group) == [["10:00", "10:20"]]
+    assert decide(client, cid, group, "same").status_code == 200
+    assert merged() == [["10:00", "10:20"]] and canvas(client, cid) == (2, "200.00", 0)
+    # The user turns that pair back into two transfers.
+    [pair] = [item for item in shown_groups(client, cid) if item["verdict"] == "same"]
+    assert decide(client, cid, pair, "separate").status_code == 200
+    assert merged() == [] and canvas(client, cid) == (3, "300.00", 0)
+    # Both adjacent pairs now carry a "separate" fact from different answers.
+    # The three form one group shown as answered; choosing "same batch" merges
+    # exactly the pair the modal shows, and the third record counts on its own.
+    [trio] = shown_groups(client, cid)
+    assert (trio["verdict"], len(trio["member_ids"])) == ("separate", 3)
+    assert shown(trio) == [["10:00", "10:10"]]
+    assert decide(client, cid, trio, "same").status_code == 200
+    assert merged() == [["10:00", "10:10"]]
+    assert canvas(client, cid) == (2, "200.00", 0)
+    assert case_counted(client, cid) == (2, "200.00", 1)
+    assert decisions(cid) == [("separate", "user"), ("same", "user"), ("separate", "user"), ("same", "user")]
+
+
 def test_a_reimported_side_is_a_new_record_and_follows_the_rules(client, make_case):
     cid = make_case("Synthetic re-imported side")
     register(client, cid, out("payer.csv", ("2026-01-02 10:00:00", "100.00", "900.00")))

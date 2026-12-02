@@ -145,3 +145,61 @@ def test_the_same_scoped_order_a_second_apart_is_left_to_the_user(client, make_c
     assert decided.status_code == 200, decided.text
     judged, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
     assert (judged["cnt"], judged["total"]) == (1, "100.00")
+
+
+def test_a_batch_matching_skips_pairs_whose_references_contradict(client, make_case, database):
+    # Outgoing P1 (order PAY-1, 10:00) and P2 (no order, 10:30); incoming Q1
+    # (order PAY-2, 10:10) and Q2 (no order, 10:40). By time alone the batch
+    # would be P1 with Q1 and P2 with Q2, stating that two different orders
+    # are one transfer. The complete matching without that pair is P1 with Q2
+    # and P2 with Q1.
+    cid = make_case("Synthetic review 15 batch matching")
+    blank = dict.fromkeys(SCOPE, "") | {"跨账簿事件参考号": ""}
+    row = lambda own, serial, clock, order: transaction(own, **(SCOPE | {"跨账簿事件参考号": order} if order else blank),
+                                                        **{"交易流水号": serial, "交易时间": f"2026-01-01 {clock}"})
+    accepted(client, cid, [
+        ("payer-ledger.csv", csv_rows([row("SYN-A", "SYN-P1", "10:00:00", "PAY-1"), row("SYN-A", "SYN-P2", "10:30:00", "")])),
+        ("payee-ledger.csv", csv_rows([row("SYN-B", "SYN-Q1", "10:10:00", "PAY-2"), row("SYN-B", "SYN-Q2", "10:40:00", "")]))],
+        scope_bank=None)
+    flows = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
+    by_id = {row["id"]: row["trade_no"] for row in flows}
+    assert sorted(by_id.values()) == ["SYN-P1", "SYN-P2", "SYN-Q1", "SYN-Q2"]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": list(by_id)}).status_code == 200
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    edge, = graph["edges"]
+    assert (edge["cnt"], edge["total"]) == (4, "400.00")
+    group, = graph["mirror_pending"]
+    shown = sorted(sorted(by_id[pair[side]] for side in ("kept", "folded")) for pair in group["facts"]["pairs"])
+    assert shown == [["SYN-P1", "SYN-Q2"], ["SYN-P2", "SYN-Q1"]]
+    assert group["facts"]["reference_conflict"] is True
+    decided = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+        "group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": "same",
+        "analysis_revision": graph["analysis_revision"]})
+    assert decided.status_code == 200, decided.text
+    judged, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
+    assert (judged["cnt"], judged["total"]) == (2, "200.00")
+    listed = {row["trade_no"]: row for row in client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 100}).json()["items"]}
+    assert by_id[listed["SYN-P1"]["mirror_peer_id"]] == "SYN-Q2" and by_id[listed["SYN-P2"]["mirror_peer_id"]] == "SYN-Q1"
+
+
+def test_a_batch_with_no_uncontradicted_partner_leaves_those_members_unstated(client, make_case, database):
+    # P1 (PAY-1) and P2 (PAY-3) against Q1 (PAY-2): every pair contradicts, so
+    # a "same batch" answer has nothing to state and the records stay as recorded.
+    cid = make_case("Synthetic review 15 batch without partners")
+    row = lambda own, serial, clock, order: transaction(own, **SCOPE, **{"跨账簿事件参考号": order, "交易流水号": serial,
+                                                                        "交易时间": f"2026-01-01 {clock}"})
+    accepted(client, cid, [
+        ("payer-ledger.csv", csv_rows([row("SYN-A", "SYN-P1", "10:00:00", "PAY-1"), row("SYN-A", "SYN-P2", "10:30:00", "PAY-3")])),
+        ("payee-ledger.csv", csv_rows([row("SYN-B", "SYN-Q1", "10:10:00", "PAY-2")]))], scope_bank=None)
+    flows = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in flows]}).status_code == 200
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    group, = graph["mirror_pending"]
+    assert group["facts"]["pairs"] == [] and group["facts"]["pair_count"] == 0 and group["facts"]["reference_conflict"] is True
+    refused = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+        "group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": "same",
+        "analysis_revision": graph["analysis_revision"]})
+    assert refused.status_code == 409
+    edge, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
+    assert (edge["cnt"], edge["total"]) == (3, "300.00")
+    assert len(client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]) == 1

@@ -472,7 +472,8 @@ def _score(sides, matched, dated):
 
 
 def _matching_apart(left_rows, right_rows, dated, apart):
-    """Maximum matching that never pairs two records the user told apart.
+    """Maximum matching that never uses a pair in ``apart``: pairs the user
+    told apart, or whose scoped references contradict.
 
     Augmenting paths over the explicit adjacent pairs, payers and payees in
     time order: used only for decidable groups (at most GROUP_LIMIT members)."""
@@ -497,18 +498,27 @@ def _matching_apart(left_rows, right_rows, dated, apart):
     return {payer: payee for payee, payer in taken.items()}
 
 
-def _group(left_rows, right_rows, dated, apart=frozenset()):
+def _group(left_rows, right_rows, dated, apart=frozenset(), references=None):
     """One judgment group (payer rows, payee rows) with its maximum matching.
 
     The matching is what a "same" answer states pair by pair, so it skips
-    pairs the user already judged separate: only the user naming those two as
-    one transfer may replace that. Members it leaves unmatched are stated
-    nothing about."""
+    the pairs in ``apart`` (pairs of this group the user judged separate; the
+    caller passes only those): only the user may replace such a statement.
+    Members it leaves unmatched are stated nothing about."""
     order = lambda row: (row["trade_time"], row["id"])
     left_rows, right_rows = sorted(left_rows, key=order), sorted(right_rows, key=order)
     members = [row["id"] for row in (*left_rows, *right_rows)]
     rows_by_id = {row["id"]: row for row in (*left_rows, *right_rows)}
-    told_apart = len(members) <= GROUP_LIMIT and any(pair <= set(members) for pair in apart)
+    # Among several members the algorithm chooses the pairs, so it also skips
+    # a pair whose two records declare different numbers of one reference
+    # scope. One payer and one payee leave no choice: that pair is shown (with
+    # its low score) and only the user's own "same" can state it.
+    conflicts = frozenset()
+    if references and 2 < len(members) <= GROUP_LIMIT and any(flow_id in references for flow_id in members):
+        conflicts = frozenset(frozenset((left["id"], right["id"])) for left in left_rows for right in right_rows
+                              if _references_contradict(references, left["id"], right["id"]))
+    apart = frozenset(apart) | conflicts
+    told_apart = len(members) <= GROUP_LIMIT and bool(apart)
     matching = (_matching_apart(left_rows, right_rows, dated, apart) if told_apart
                 else _matching(left_rows, right_rows, dated))
     matched = []
@@ -534,6 +544,8 @@ def _group(left_rows, right_rows, dated, apart=frozenset()):
                        for kept, folded, gap, _ in matched[:GROUP_LIMIT]],
              "pair_count": len(matched),
              "least_count": len(members) - len(matched), "separate_count": len(members)}
+    if conflicts:
+        facts["reference_conflict"] = True
     return {"key": group_key(members), "members": members,
             "sides": {row["id"]: "payer" for row in left_rows} | {row["id"]: "payee" for row in right_rows},
             "oversize": oversize, "score": score, "facts": facts,
@@ -562,7 +574,11 @@ def _pending(case_id, used, dated_hint, apart=frozenset()):
     dated = dated_hint | _precision(case_id, rows)
     from . import event_resolution
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
-    judged = {flow_id for pair in apart for flow_id in pair}
+    # Told-apart pairs by member, so each group looks only at its own.
+    judged = defaultdict(set)
+    for pair in apart:
+        for flow_id in pair:
+            judged[flow_id].add(pair)
     by_key = defaultdict(lambda: ([], []))
     for row in rows:
         by_key[(row["payer_account"], row["payee_account"], row["amount"], row["currency"])][
@@ -572,13 +588,17 @@ def _pending(case_id, used, dated_hint, apart=frozenset()):
         if not payers or not payees:
             continue
         for left_rows, right_rows in _components(payers, payees, dated):
-            answered = (judged and all(row["id"] in judged for row in (*left_rows, *right_rows))
-                        and _judged_apart(left_rows, right_rows, dated, apart))
-            # A group the user answered "separate" as a whole shows that answer
-            # with its full matching: switching it to "same" is the user's own
-            # change of mind about these very pairs. In any other group the
-            # matching skips the pairs already told apart.
-            group = _group(left_rows, right_rows, dated, frozenset() if answered or not judged else apart)
+            members = {row["id"] for row in (*left_rows, *right_rows)}
+            own = frozenset(pair for flow_id in members if flow_id in judged for pair in judged[flow_id] if pair <= members)
+            # Every adjacent payer/payee pair of this connected group already
+            # carries a standing "separate" fact (whichever answers gave them):
+            # nothing is left to ask, the group shows as answered "separate".
+            answered = bool(own) and all(flow_id in judged for flow_id in members) and _judged_apart(left_rows, right_rows, dated, own)
+            # Such a group is shown with its full matching: every pair that a
+            # "same" answer would then turn over is one the user told apart
+            # personally, and only the user's own "same" on this group does it.
+            # In any other group the matching skips the pairs told apart.
+            group = _group(left_rows, right_rows, dated, frozenset() if answered else own, references)
             if any(_references_contradict(references, kept, folded) for kept, folded in group["pairs"]):
                 # Two numbers of one numbering scope: unlikely one transfer.
                 group["score"] = min(group["score"], 15)

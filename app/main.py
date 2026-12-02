@@ -2387,14 +2387,15 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
                 item["records"].append(f"本方账号 {book} 的账簿记为{role}，{source_ledger.label(info)} {row['currency'] or '未标注币种'}")
     if not pending and not located:
         return pd.DataFrame([{"序号": 1, "户名": "（无待调取账号：图谱中的对手账户均已导入流水）"}])
-    out = []
+    out, noted = [], set()
     for i, n in enumerate(pending, 1):
         note = "同户名主账号的关联账号（其流水尚未导入）" if n.get("is_same_name") == 1 else ""
         n["name"], names = evidence_resolution.reported_names(n["names"])
         if len(names) > 1:
             note = f"所选流水对该账号报有不同户名（{'、'.join(names)}），合计未按户名拆分，各笔户名见追踪流水" + ("；" + note if note else "")
-        seen = located.pop(n["account"], None)
+        seen = located.get(n["account"])  # one row per currency: each of them says so
         if seen:
+            noted.add(n["account"])
             note += ("；" if note else "") + f"另见来源记账 {len(seen['records'])} 条，资金效果待核，未计入本行合计"
         out.append({
             "序号": i,
@@ -2411,12 +2412,15 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
             "备注": note + "；来源记录合计，确认同笔计一次；经济事件结论见资金统计；收支合计不代表本金。",
         })
     for account, seen in sorted(located.items()):
+        if account in noted:
+            continue
         name, names = evidence_resolution.reported_names(seen["names"])
         shown = "；".join(seen["records"][:3]) + (f" 等{len(seen['records'])}条" if len(seen["records"]) > 3 else "")
         out.append({
-            # No effective transaction and so no currency: amounts are not zero money, they are absent.
+            # No effective transaction and so no currency: the amounts are
+            # absent (empty cells, like other missing values), not zero money.
             "序号": len(out) + 1, "户名": name, "账号": account, "币种": "",
-            "转出笔数": "0", "转出金额": "—", "转入笔数": "0", "转入金额": "—", "交易总额": "—",
+            "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None,
             "首次交易": None, "末次交易": None,
             "备注": f"仅见来源记账，资金效果待核（{shown}）；原值与方向依来源标注，未计入有效交易合计。"
                     + (f"来源户名不一致（{'、'.join(names)}）。" if len(names) > 1 else ""),
