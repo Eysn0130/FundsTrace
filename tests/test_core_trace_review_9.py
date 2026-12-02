@@ -165,7 +165,8 @@ def test_legacy_csv_row_carries_the_limited_principal_note_in_product_mode(clien
 
 @pytest.mark.parametrize("content", [
     CONTENT,
-    "交易流水号,交易时间,付款方账号,收款方账号,金额,备注,备注\nSYN-R9-1,2026-01-02 10:00:00,SYN-A,SYN-B,12.34,甲,乙\n",
+    # A blank registered column name ends the read before any record is opened.
+    "交易流水号,交易时间,付款方账号,收款方账号,金额, \nSYN-R9-1,2026-01-02 10:00:00,SYN-A,SYN-B,12.34,合成备注\n",
 ], ids=["cells", "position-only"])
 def test_legacy_csv_original_snapshot_is_closed_after_the_read(client, make_case, monkeypatch, content):
     cid = make_case("Synthetic review 9 closed snapshot")
@@ -212,3 +213,29 @@ def test_legacy_csv_row_under_a_blank_column_name_keeps_its_position_and_origina
     assert (located["source_row"], located["cells"]) == (2, [])
     assert located["download_url"] == f"/api/v1/cases/{cid}/sources/{registered['source_id']}/file"
     assert "未复原原始单元格" in result["message"]
+
+
+def test_legacy_csv_split_date_and_time_columns_both_carry_the_transaction_time(client, make_case, monkeypatch):
+    content = ("交易流水号,交易日期,交易时间,付款方账号,收款方账号,金额\n"
+               "SYN-T9-1,2026-05-02,10:11:12,SYN-A,SYN-B,3.21\n")
+    cid = make_case("Synthetic review 9 split time")
+    registered, located, _ = located_row(client, cid, monkeypatch, content, "SYN-T9-1")
+    assert set(registered["mapping"].values()) >= {"交易日期", "交易时间"} and "_time2" in registered["mapping"]
+    fields = {cell["header"]: cell["fields"] for cell in located["cells"]}
+    assert fields["交易日期"] == ["trade_time"] and fields["交易时间"] == ["trade_time"]
+    assert {cell["header"]: cell["value"] for cell in located["cells"]}["交易日期"] == "2026-05-02"
+
+
+def test_legacy_csv_row_prefers_the_source_whose_original_is_still_retained(client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic review 9 retained original first")
+    first = upload_for_profile(client, cid, CONTENT, "legacy-v4", monkeypatch)
+    complete(client, cid, first)
+    second = upload_for_profile(client, cid, CONTENT, "legacy-v4", monkeypatch)
+    complete(client, cid, second)
+    flow = next(row for row in flows(client, cid) if row["trade_no"] == "SYN-R9-1")
+    assert {item["source_id"] for item in sources(client, cid, flow["id"])} == {first["import_id"], second["import_id"]}
+    imports._path(first["import_id"], ".csv").unlink()
+    database.x("update import_sessions set source_state='cleaned' where import_id=?", [first["import_id"]])
+    located, = reviewed_original(client, cid, flow["id"])["originals"]
+    assert located["download_url"] == f"/api/v1/cases/{cid}/sources/{second['import_id']}/file"
+    assert located["cells"]

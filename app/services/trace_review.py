@@ -1412,7 +1412,8 @@ def _legacy_csv_locator(case_id, flow_id):
             and session.sha256=s.sha256 and session.size_bytes=s.size_bytes
         where fs.case_id=? and fs.flow_id=? and s.row_kind='csv_record' and fs.source_row is not null
           and not exists (select 1 from import_records r where r.case_id=fs.case_id and r.source_id=fs.source_id)
-        order by (session.suffix is not null) desc,(fs.disposition='imported') desc,s.imported_at,
+        order by (session.source_state='retained') desc nulls last,(session.suffix is not null) desc,
+            (fs.disposition='imported') desc,s.imported_at,
             s.source_id,fs.source_row limit 1""", [case_id, flow_id])
     return rows[0] if rows else None
 
@@ -1432,8 +1433,11 @@ def _legacy_csv_cells(stream, locator):
             mapping = json.loads(locator["mapping_json"] or "{}")
         except ValueError:
             return []
-        # The registered mapping also carries the old reader's internal keys.
-        mapping = {key: column for key, column in mapping.items() if not key.startswith("_")}
+        # The old reader joined a separate date or time column, registered
+        # as _time2, into the transaction time. Its other internal keys name
+        # no field.
+        roles = [("trade_time" if key == "_time2" else key, column) for key, column in mapping.items()
+                 if key == "_time2" or not key.startswith("_")]
         position = locator["source_row"]
         if not columns or len(set(columns)) != len(columns) or not all(columns):
             return []
@@ -1462,7 +1466,8 @@ def _legacy_csv_cells(stream, locator):
                                         ) > import_originals.MAX_PAGE_BYTES):
                                     return []
                                 return [{"column": index, "header": name, "value": value, "kind": "text",
-                                         "fields": [key for key, column in mapping.items() if column == name]}
+                                         "fields": list(dict.fromkeys(
+                                             field for field, column in roles if column == name))}
                                         for index, (name, value) in enumerate(zip(columns, record), 1)]
                     finally:
                         text.detach()
