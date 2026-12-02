@@ -1,5 +1,5 @@
 """Verify the pinned local SDK's two review wire shapes and terminal replies."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import re
 
@@ -60,7 +60,7 @@ class WitnessCall:
     call_id: str
     page: str
     item_id: str | None = None
-    name: str = MCP_TOOL
+    name: str = field(kw_only=True)
 
     @property
     def tool_id(self):
@@ -73,7 +73,7 @@ def _witness_call(name, call_id, arguments, item_id=None):
             or item_id is not None and (not isinstance(item_id, str) or not _ID.fullmatch(item_id))
             or type(args) is not dict or args.keys() != {"page"} or type(args["page"]) is not str):
         raise ValueError("Unexpected review tool call")
-    return WitnessCall(call_id, args["page"], item_id, name)
+    return WitnessCall(call_id, args["page"], item_id, name=name)
 
 
 def _parameters(pages):
@@ -86,12 +86,12 @@ def mcp_tool(pages):
     return {"name": TOOL, "description": _DESCRIPTION, "inputSchema": _parameters(pages)}
 
 
-def _tool(protocol, pages, name=MCP_TOOL):
+def _tool(protocol, pages, *, name):
     function = {"name": name, "description": _DESCRIPTION, "parameters": _parameters(pages)}
     return {"type": "function", "function": function} if protocol == CHAT else {"type": "function", **function}
 
 
-def allowed_request(payload, protocol, prompt, pages, call=None, witness=None, *, tool=MCP_TOOL, earlier=()):
+def allowed_request(payload, protocol, prompt, pages, call=None, witness=None, *, tool, earlier=()):
     """Compare one native request with the only body this review may send.
 
     `earlier` holds the (call, result) pairs of tool rounds already sent back;
@@ -118,7 +118,7 @@ def allowed_request(payload, protocol, prompt, pages, call=None, witness=None, *
     if is_chat:
         expected["stream_options"] = {"include_usage": True}
     if pages:
-        expected["tools"] = [_tool(protocol, pages, tool)]
+        expected["tools"] = [_tool(protocol, pages, name=tool)]
     rounds = [] if call is None else [*earlier, (call, witness)]
     for done, result in rounds:
         if result is None:

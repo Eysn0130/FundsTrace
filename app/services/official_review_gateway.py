@@ -13,7 +13,9 @@ from .cases import ServiceError
 _WITNESS_PATH = "/read_source_witness"
 _MCP_PATH = "/mcp"
 # One plain JSON reply per POST reads the same under each of these revisions.
-# A client asking for any other is offered the second.
+# A client asking for any other is offered the second. The list and that
+# fallback come from reading the pinned client's source; a run with the pinned
+# host has yet to confirm them.
 _MCP_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 _JSON = "application/json"
 
@@ -56,16 +58,15 @@ class _ReviewExchange:
                                     earlier=[done[:2] for done in self.rounds])
 
     def _refuse(self, stage, message):
-        self.terminal_failure = stage
+        # The first failure of a review keeps its stage.
+        if self.terminal_failure is None:
+            self.terminal_failure = stage
         raise ValueError(message)
 
     def accept(self, path, raw):
-        data = wire.decode(raw)
-        # Newer MCP clients probe for versions before the handshake and fall
-        # back to initialize on its error. The probe is not part of a review.
-        probe = path == _MCP_PATH and type(data) is dict and data.get("method") == "server/discover"
-        if not probe and (self.failed or self.answer is not None):
+        if self.failed or self.answer is not None:
             raise ValueError("Review is closed")
+        data = wire.decode(raw)
         if path == _MCP_PATH:
             return self._mcp(data)
         if path == _WITNESS_PATH:
@@ -103,9 +104,11 @@ class _ReviewExchange:
             self.terminal_failure = "native_stream_rejected"
             raise
         if isinstance(result, wire.WitnessCall):
+            if self.read is not None and result.name != self.tool:
+                self._refuse("native_stream_rejected", "Review tool under a name this review did not offer")
             if len(self.rounds) + (self.call is not None) >= self.tool_budget:
                 self._refuse("tool_budget_exceeded", "Review tool outside its budget")
-            if result.name != self.tool or result.page not in self.pages or self.read is None:
+            if result.page not in self.pages or self.read is None:
                 raise ValueError("Review tool outside its original scope")
             if self.call is not None:
                 self.rounds.append((self.call, self.witness, self.tool_receipt))
@@ -124,7 +127,9 @@ class _ReviewExchange:
         method, notice = message.get("method"), "id" not in message
         if method == "notifications/initialized" and notice:
             reply = None
-        elif method == "server/discover" and not notice:
+        elif method == "server/discover" and not notice and "initialize" not in self.mcp_methods:
+            # The pinned client is expected to probe for versions before the
+            # handshake and to fall back to initialize on this error.
             reply = {"error": {"code": -32601, "message": "Method not found"}}
         elif notice:
             self._refuse("mcp_request_unregistered", "Unregistered MCP notification")
@@ -138,6 +143,7 @@ class _ReviewExchange:
     def _mcp_result(self, method, params):
         offered = wire.MCP_TOOL in self.tool_names and bool(self.pages) and self.read is not None
         if method == "initialize":
+            # Version choice pending a run with the pinned host, see _MCP_VERSIONS.
             asked = params.get("protocolVersion")
             return {"protocolVersion": asked if asked in _MCP_VERSIONS else _MCP_VERSIONS[1],
                     "capabilities": {"tools": {"listChanged": False}},
@@ -149,10 +155,9 @@ class _ReviewExchange:
         if (method != "tools/call" or not offered or params.keys() - {"name", "arguments", "_meta"}
                 or params.get("name") != wire.TOOL):
             self._refuse("mcp_request_unregistered", "Unregistered MCP method or tool")
-        # Each read answers one tool call of the model. Once the granted reads
-        # are spent a further call has nothing left to answer.
-        if len(self.rounds) + self.read_attempted >= self.tool_budget:
-            self._refuse("tool_budget_exceeded", "Review tool outside its budget")
+        # A read answers the model's open call over the transport of its name.
+        # The budget was applied when that call was admitted, so a call beyond
+        # it never opens and finds no match here.
         if (self.call is None or self.call.name != wire.MCP_TOOL
                 or params.get("arguments") != {"page": self.call.page}):
             raise ValueError("No matching native witness call")

@@ -154,10 +154,10 @@ class PixelExchange(_ReviewExchange):
 
     def allowed_request(self,payload,protocol,prompt,pages,call,witness):
         if protocol!=wire.CHAT or tuple(pages)!=(LABEL,):return False
-        expected_tool=wire._tool(protocol,pages,self.tool)
+        expected_tool=wire._tool(protocol,pages,name=self.tool)
         expected_tool['function']['description']=DESCRIPTION
         if payload.get('tools')!=([] if call is not None else [expected_tool]):return False
-        plain={**payload,'tools':[wire._tool(protocol,pages,self.tool)]}
+        plain={**payload,'tools':[wire._tool(protocol,pages,name=self.tool)]}
         if call is not None:
             turns=payload.get('messages')
             if not isinstance(turns,list) or len(turns)!=4 or self.witness is None:return False
