@@ -148,15 +148,15 @@ def test_saved_monetary_evidence_rejects_missing_and_stale_revision(client, make
 
 
 @pytest.mark.parametrize("currency_heading", ["币种", "交易货币", "货币码", "币种码", "币别码", "币种代码"])
-@pytest.mark.parametrize(("raw_currency", "expected_currency"), [("", None), ("XX7", None), ("USD", "USD")])
+@pytest.mark.parametrize(("raw_currency", "expected_currency"), [("", "CNY"), ("XX7", None), ("USD", "USD")])
 def test_source_currency_heading_distinguishes_blank_invalid_and_explicit(
         client, make_case, monkeypatch, currency_heading, raw_currency, expected_currency):
-    """A blank cell under a currency heading is not read as CNY.
+    """A blank cell under a currency heading is CNY; an unknown value is not.
 
-    The other row of this statement reports USD. Reading the blank cell as
-    CNY would enter 12.00 under a currency the statement never reports. Only
-    a table without any currency column keeps the CNY default (see
-    test_default_currency).
+    The other row of this statement reports USD. Under the maintainer rule
+    (2026-12-02) a stated currency is followed and a blank one is CNY, so
+    the blank row enters 12.00 CNY beside the 25.00 USD row, recording that
+    the cell was blank (see test_default_currency).
     """
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     case, base, route, ready = _upload(client, make_case, first_currency=raw_currency, first_amount="12.00",
@@ -170,6 +170,7 @@ def test_source_currency_heading_distinguishes_blank_invalid_and_explicit(
     if expected_currency:
         assert row["flow_id"] and row["preview"]["currency"] == expected_currency
         assert "来源未提供币种" not in basis
+        assert (basis == "原表币种栏本行为空，按人民币计") == (raw_currency == "")
     else:
         assert row["flow_id"] is None and row["reason_code"] == "invalid_currency"
         assert ("来源已报告币种" in basis) == bool(raw_currency) and "默认" not in basis and "未提供" not in basis
@@ -210,6 +211,31 @@ def test_old_ready_currency_interpretation_requires_a_new_preview(client, databa
     assert len(flows) == new_count and {row["currency"] for row in flows} == {"USD"}
     [session] = database.q_raw("select request_json from import_sessions where import_id=?", [current["import_id"]])
     assert json.loads(session["request_json"])[imports.SOURCE_CURRENCY_INTERPRETATION_KEY] == imports.SOURCE_CURRENCY_INTERPRETATION_VERSION
+
+
+def test_a_ready_prepared_before_the_blank_cell_rule_asks_for_a_new_preview(client, database, make_case, monkeypatch):
+    """A ready saved under currency interpretation 2 showed the blank cell as pending.
+
+    Committing it unchanged would book that row as CNY unseen, so it writes
+    nothing and asks for a new preview, which then shows and books the CNY row.
+    """
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    case, base, route, ready = _upload(client, make_case, first_currency="", first_amount="12.00")
+    with database.transaction():
+        [saved] = database.q_raw("select request_json from import_sessions where import_id=?", [ready["import_id"]])
+        persisted = json.loads(saved["request_json"])
+        assert persisted[imports.SOURCE_CURRENCY_INTERPRETATION_KEY] == imports.SOURCE_CURRENCY_INTERPRETATION_VERSION == 3
+        persisted[imports.SOURCE_CURRENCY_INTERPRETATION_KEY] = 2
+        database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(persisted), ready["import_id"]])
+    blocked = client.post(route + "/commit", json=_selection(ready))
+    assert blocked.status_code == 409 and blocked.json()["error"]["code"] == "preview_changed"
+    assert client.get(base + "/flows").raise_for_status().json()["total"] == 0
+    current = client.post(route + "/preview", json=_selection(ready)).raise_for_status().json()
+    assert {row["currency"] for row in current["preview"]} == {"CNY", "USD"}
+    assert client.post(route + "/commit", json=_selection(current)).raise_for_status().json()["started"]
+    assert poll(client, case, current["import_id"])["result"]["ok"] == 2
+    flows = client.get(base + "/flows").raise_for_status().json()["items"]
+    assert sorted((row["amount"], row["currency"]) for row in flows) == [("12.00", "CNY"), ("25.00", "USD")]
 
 
 def test_old_ready_for_an_unchanged_currency_heading_remains_confirmable(client, database, make_case):

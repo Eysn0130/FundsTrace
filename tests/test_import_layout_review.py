@@ -1023,6 +1023,34 @@ def test_trial_does_not_apply_verified_amount_unit_to_another_physical_region(cl
     assert second["reason"] == "conflicting_direction"
 
 
+def test_trial_reads_a_blank_currency_cell_as_the_parser_does(client, make_case):
+    # A blank cell is CNY unless another currency-like column of its row
+    # states otherwise (maintainer rule 2026-12-02); the dry run agrees.
+    case = make_case()
+    raw = ("发生时点,已调单账户,对方账号,交易金额,收付标志,交易币种,账户币种\n"
+           "2026-01-01 10:00:00,SYN-A,SYN-B,100.25,出,,USD\n"
+           "2026-01-01 10:05:00,SYN-A,SYN-C,22.50,入,,\n").encode()
+    _, url, revision = setup_review(client, case, raw)
+    response = client.post(url + "/dry-run", json={**revision, "regions": [region(last=3)]})
+    assert response.status_code == 200, response.text
+    first, second = response.json()["regions"][0]["rows"]
+    assert (first["preview"], first["disposition"], first["reason"]) == (None, "unresolved", "invalid_currency")
+    assert (second["preview"]["amount"], second["preview"]["currency"]) == ("22.50", "CNY")
+
+
+@pytest.mark.parametrize("cell", ["CNY", ""])
+def test_trial_withholds_a_cny_column_against_a_foreign_preamble(client, make_case, cell):
+    case = make_case()
+    raw = ("币种:美元\n发生时点,已调单账户,对方账号,交易金额,收付标志,交易币种,证件号\n"
+           f"2026-01-01 10:00:00,SYN-A,SYN-B,100.25,出,{cell},SYN-A\n"
+           f"2026-01-01 10:05:00,SYN-A,SYN-C,22.50,入,{cell},SYN-A\n").encode()
+    _, url, revision = setup_review(client, case, raw)
+    response = client.post(url + "/dry-run", json={**revision, "regions": [region(header=2, last=4)]})
+    assert response.status_code == 200, response.text
+    rows = response.json()["regions"][0]["rows"]
+    assert [(row["preview"], row["reason"]) for row in rows] == [(None, "invalid_currency")] * 2
+
+
 def test_explicit_csv_layout_full_preview_and_commit_replays_same_original(client, database, make_case, tmp_path):
     case = make_case()
     raw = ("字段口径：发生时点表示交易时间，已调单账户表示本方账号\n".encode() + UNKNOWN)

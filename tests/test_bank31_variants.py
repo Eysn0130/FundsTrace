@@ -73,7 +73,8 @@ def imported(client, cid, content, archive):
 
 @pytest.mark.parametrize("archive", [False, True], ids=["csv", "zip"])
 @pytest.mark.parametrize("kind", ["drop-empty-ip", "empty-extra"])
-def test_blank_source_currency_in_bank31_variants_is_excluded_from_funds_and_report(client, make_case, archive, kind):
+def test_blank_source_currency_in_bank31_variants_is_cny_beside_a_stated_currency(client, make_case, archive, kind):
+    # Maintainer rule (2026-12-02): a stated currency is followed, a blank one is CNY.
     headers, source_row = csv.reader(io.StringIO(data(kind).decode("utf-8-sig")))
     known = dict(zip(headers, source_row))
     missing = {**known, "交易金额": "12.34", "交易币种": ""}
@@ -96,14 +97,17 @@ def test_blank_source_currency_in_bank31_variants_is_excluded_from_funds_and_rep
     report_response = client.get(base + "/report", params={"member_path": member})
     assert report_response.status_code == 200, report_response.text
     report = report_response.json()
-    assert (view["stats"]["ok"], job["result"]["ok"]) == (1, 1)
+    assert (view["stats"]["ok"], job["result"]["ok"]) == (2, 2)
     assert [(r["source_row"], r["disposition"], r["reason_code"]) for r in records] == [
-        (2, "unresolved", "invalid_currency"), (3, "imported", "transaction_valid")]
-    assert records[0]["flow_id"] is None
-    assert [(row["trade_no"], row["currency"], row["amount"]) for row in page["items"]] == [("P002", "JPY", "12.34")]
+        (2, "imported", "transaction_valid"), (3, "imported", "transaction_valid")]
+    assert records[0]["details"]["currency_basis"] == "原表币种栏本行为空，按人民币计"
+    assert sorted((row["trade_no"], row["currency"], row["amount"]) for row in page["items"]) == sorted([
+        (missing["交易流水号"], "CNY", "12.34"), ("P002", "JPY", "12.34")])
+    # The report states one currency at a time (CNY first), so the JPY row is not added to it.
+    assert (report["currency"], sorted(report["currencies"])) == ("CNY", ["CNY", "JPY"])
     assert report["summary"]["transaction_count"] == 1
     assert report["summary"]["out_amount"] == "12.34"
-    assert report["quality"]["dispositions"] == {"imported": 1, "unresolved": 1}
+    assert report["quality"]["dispositions"] == {"imported": 2}
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == content
 
 
@@ -207,12 +211,12 @@ def test_bank31_conflicting_extension_preserves_source_currency_after_repreview(
         (2, "unresolved", "conflicting_field"), (3, "unresolved", "conflicting_field"),
         (4, "unresolved", "conflicting_field"), (5, "imported", "transaction_valid")]
     assert [row["flow_id"] for row in records[:3]] == [None, None, None]
-    # The first two rows report no readable currency under a currency
-    # heading. Neither is read as CNY (the statement reports JPY), so each
-    # names the missing currency and has none to agree with the yuan balance.
+    # The first row's blank cell reads as CNY (maintainer rule 2026-12-02),
+    # which agrees with the yuan balance, so only the extension conflict
+    # remains. The second row's unknown value names no currency and has none
+    # to agree with the yuan balance.
     assert [row["details"]["validation_issues"] for row in records[:3]] == [
-        "conflicting_field,invalid_currency,currency_unit_conflict",
-        "conflicting_field,invalid_currency,currency_unit_conflict", "conflicting_field"]
+        "conflicting_field", "conflicting_field,invalid_currency,currency_unit_conflict", "conflicting_field"]
     snapshots = [json.loads(row["details"]["source_ledger_evidence"]) for row in records]
     assert [(value["source_currency"], value["row"]["currency"], value["row"]["amount"])
             for value in snapshots] == [
@@ -275,10 +279,10 @@ def test_frozen_bank31_extension_currency_survives_reopen_and_package(database, 
             assert (record["member_path"], record["source_row"], record["flow_id"], record["reason_code"]) == (
                 member, 2, None, "conflicting_field")
             assert ledger["source_currency"] == ""
-            # The earlier profile used to retain this blank cell as CNY in a
-            # statement that reports JPY. A blank cell under a currency
-            # heading is no longer read as CNY by any profile.
-            assert ledger["row"]["currency"] == ""
+            # A blank cell under a currency heading reads as CNY in every
+            # profile (maintainer rule 2026-12-02). The current profile keeps a
+            # row held by a conflicting extension at its blank source currency.
+            assert ledger["row"]["currency"] == ("CNY" if profile == previous else "")
 
         original = client.get(f"/api/cases/{cid}/export")
         assert original.status_code == 200, original.text

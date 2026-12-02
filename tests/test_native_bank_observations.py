@@ -101,7 +101,9 @@ def test_native28_old_reference_receipt_interpretation_is_preserved():
 
 
 @pytest.mark.parametrize("kind", ["csv", "zip"])
-def test_registered_native31_missing_currency_cannot_become_cny_funds(client, database, make_case, kind):
+def test_registered_native31_blank_currency_is_cny_and_a_zero_row_keeps_it_blank(client, database, make_case, kind):
+    # Maintainer rule (2026-12-02): a stated currency is followed; a blank one
+    # on a movement row is CNY. A zero row has no money effect and keeps it blank.
     rows = [row31(**{"交易流水号": "SYN-NO-CURRENCY", "交易币种": ""}),
             row31(**{"交易流水号": "SYN-NO-MOVEMENT", "交易金额": "0.00", "交易币种": ""}),
             row31(**{"交易流水号": "SYN-DECLARED-JPY", "交易币种": "JPY"})]
@@ -110,14 +112,16 @@ def test_registered_native31_missing_currency_cannot_become_cny_funds(client, da
     _, job = add_source(client, cid, raw, name)
     base = f"/api/v1/cases/{cid}"
     items = client.get(base + f"/sources/{job['result']['source_id']}/report").json()["items"]
-    assert [r["reason_code"] for r in items] == ["invalid_currency", "zero_amount", "transaction_valid"]
-    assert [r["disposition"] for r in items] == ["unresolved", "non_monetary", "imported"]
-    assert items[0]["flow_id"] is None
-    for record in items[:2]:
-        assert json.loads(record["details"]["source_ledger_evidence"])["row"]["currency"] == ""
-        assert record["details"]["currency_basis"] == "来源币种未明确，按原始记录保留"
-    flow, = database.q_raw("select trade_no,currency from source_effective_flows where case_id=?", [cid])
-    assert flow["trade_no"] == "SYN-DECLARED-JPY" and flow["currency"] == "JPY"
+    assert [r["reason_code"] for r in items] == ["transaction_valid", "zero_amount", "transaction_valid"]
+    assert [r["disposition"] for r in items] == ["imported", "non_monetary", "imported"]
+    assert items[0]["flow_id"] is not None
+    assert items[0]["details"]["currency_basis"] == "原表币种栏本行为空，按人民币计"
+    assert json.loads(items[0]["details"]["source_ledger_evidence"])["row"]["currency"] == "CNY"
+    assert json.loads(items[1]["details"]["source_ledger_evidence"])["row"]["currency"] == ""
+    assert items[1]["details"]["currency_basis"] == "来源币种未明确，按原始记录保留"
+    flows = database.q_raw("select trade_no,currency from source_effective_flows where case_id=? order by trade_no", [cid])
+    assert [(flow["trade_no"], flow["currency"]) for flow in flows] == [
+        ("SYN-DECLARED-JPY", "JPY"), ("SYN-NO-CURRENCY", "CNY")]
 
 
 @pytest.mark.parametrize("kind", ["csv", "zip"])
@@ -132,9 +136,10 @@ def test_native28_zero_identifier_and_currency_are_literal_source_fields(client,
     _, job = add_source(client, cid, raw, name)
     base = f"/api/v1/cases/{cid}"
     flows = client.get(base + "/flows", params={"granularity": "observations"}).json()["items"]
+    # The blank SYN-NO-CCY cell is CNY (maintainer rule 2026-12-02).
     assert {item["trade_no"]: (item["amount"], item["currency"]) for item in flows} == {
         "0": ("10.00", "CNY"), "SYN-USD": ("2.34", "USD"), "SYN-EUR": ("3.45", "EUR"),
-        "SYN-NO-DIR": ("7.00", "CNY")}
+        "SYN-NO-CCY": ("6.00", "CNY"), "SYN-NO-DIR": ("7.00", "CNY")}
     unknown = next(item for item in flows if item["trade_no"] == "SYN-NO-DIR")
     assert unknown["raw_self_account"] == "SYN-A"
     assert all(unknown[side + "_" + field] == "" for side in ("payer", "payee")
@@ -146,14 +151,14 @@ def test_native28_zero_identifier_and_currency_are_literal_source_fields(client,
     assert (info["economic_effect"], info["economic_amount"]) == ("unknown", None)
     records = client.get(base + f"/sources/{job['result']['source_id']}/report").json()["items"]
     assert records[0]["details"]["reported_status"] == "unknown"
-    assert records[3]["reason_code"] == "invalid_currency"
-    assert records[3]["disposition"] == "unresolved" and records[3]["flow_id"] is None
+    assert records[3]["reason_code"] == "transaction_valid"
+    assert records[3]["disposition"] == "imported" and records[3]["flow_id"] is not None
     assert records[4]["reason_code"] == "missing_direction"
-    assert json.loads(records[3]["details"]["source_ledger_evidence"])["row"]["currency"] == ""
+    assert json.loads(records[3]["details"]["source_ledger_evidence"])["row"]["currency"] == "CNY"
     stats = client.get(base + "/stats").json()
     assert stats["amount_total"] is None
     assert {item["currency"]: item["amount"] for item in stats["amount_totals"]} == {
-        "CNY": "10.00", "USD": "2.34", "EUR": "3.45"}
+        "CNY": "16.00", "USD": "2.34", "EUR": "3.45"}
     track(client, cid, [unknown])
     result = graph(client, cid)
     assert result["edges"] == [] and result["transaction_count"] == 0
@@ -184,7 +189,8 @@ def test_public_native28_preview_decodes_each_ledger_observation_once(client, ma
         view = preview(client, cid, raw, name)
     assert view["table_summary"]["profile"] == profile
     assert view["table_summary"]["documents"][0]["header_rows"] == [1, 5]
-    assert view["table_summary"]["currency_totals"] == {"CNY": "10.25"}
+    # SYN-FINANCIAL and the blank-currency SYN-CONTEXT (CNY since 2026-12-02), 10.25 each.
+    assert view["table_summary"]["currency_totals"] == {"CNY": "20.50"}
 
     job = complete(client, cid, view)
     assert job["stage"] == "done", job
@@ -192,7 +198,7 @@ def test_public_native28_preview_decodes_each_ledger_observation_once(client, ma
     assert report.status_code == 200, report.text
     financial, neutral, no_evidence, header, context = report.json()["items"]
     assert [record["reason_code"] for record in (financial, neutral, no_evidence, header, context)] == [
-        "transaction_valid", "missing_direction", "missing_amount", "repeated_header", "invalid_currency"]
+        "transaction_valid", "missing_direction", "missing_amount", "repeated_header", "transaction_valid"]
     posting = json.loads(financial["details"]["source_ledger_evidence"])
     assert (posting["kind"], posting["direction"], posting["header_scope"]) == ("financial", "out", 1)
     assert (posting["row"]["trade_time_utc"], posting["row"]["trade_time_original"], posting["row"]["trade_time_offset"]) == (
@@ -205,7 +211,7 @@ def test_public_native28_preview_decodes_each_ledger_observation_once(client, ma
     assert all("source_ledger_evidence" not in item["details"] and "resolution_evidence" not in item["details"]
                for item in (no_evidence, header))
     witness = json.loads(context["details"]["source_ledger_evidence"])
-    assert (witness["kind"], witness["direction"], witness["header_scope"]) == ("context", "out", 5)
+    assert (witness["kind"], witness["direction"], witness["header_scope"]) == ("financial", "out", 5)
     assert "resolution_evidence" not in context["details"]
     assert loads == {"SYN-FINANCIAL": 1, "SYN-NEUTRAL": 1, "SYN-CONTEXT": 1}
 
