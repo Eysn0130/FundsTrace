@@ -6957,14 +6957,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                    if interpreted
                    else header_no is not None and index > header_no + 1
                    and any(_time(cell) for cell in row or ()) and any(_money_cell(cell) for cell in row or ()))
-                  and not _mentions_foreign(row)):
+                  and not (interpreted and _mentions_foreign(row)
+                           and not any("index" in item for item in row_candidates.get("currency", ())))):
                 # A data row whose time and money read is a transaction even
                 # when held (conflicting field, a region boundary the reader
                 # did not interpret): never a currency note. An account row
-                # (开户日期, 余额 elsewhere) is not. A held row that names a
-                # foreign currency stays a note: an account block whose 开户日期
-                # and 余额 fall in the time and amount columns reads like a
-                # transaction, and its currency must still withhold CNY.
+                # (开户日期, 余额 elsewhere) is not. In a region with no bound
+                # currency column, a held row that names a foreign currency
+                # stays a note: an account block whose 开户日期 and 余额 fall in
+                # the time and amount columns reads like a transaction, and its
+                # currency must still withhold CNY. A table's own currency
+                # column describes only its own rows.
                 sheet_transactions.add(index)
             elif (kept := _note_row(row)) is not None or index - 1 in kept_notes:
                 kept_notes[index] = kept if kept is not None else list(row or ())
