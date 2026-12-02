@@ -49,7 +49,9 @@ def calculate(case_id, request, *, trial_originals=False):
             reasons.extend(errors)
             if status == "ready":
                 status = "inconsistency"
-        if conditions["opening_balance"] is not None:
+        if principal_ledger.has_day_only_order_conflict(loaded["rows"]):
+            reasons.append("boundary_date_precision_unknown")
+        elif conditions["opening_balance"] is not None:
             opening[item.account] = principal_ledger.units(conditions["opening_balance"])
         else:
             reasons.append("opening_balance_unknown")
