@@ -525,8 +525,10 @@ def ensure_bank_projection():
           and coalesce(json_extract_string(e.summary_json,'$.policy'),'')<>?""",
         [sorted(bank_posting_pairs.PROFILES), '"' + bank_posting_pairs.FIELD + '"', BANK_SUMMARY_POLICY])
     if stale:
-        with db.transaction():
-            for row in stale:
+        # One case per transaction: a startup stopped midway keeps the cases
+        # already done (their policy mark commits with them).
+        for row in stale:
+            with db.transaction():
                 rebuild(row["case_id"], force_full=True)
                 analysis_snapshot.invalidate(row["case_id"])
         db.con().execute("checkpoint")

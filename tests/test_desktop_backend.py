@@ -6,6 +6,7 @@ from pathlib import Path
 import queue
 import subprocess
 import sys
+import textwrap
 import threading
 from types import SimpleNamespace
 import urllib.error
@@ -197,7 +198,14 @@ def test_owned_process_reports_real_listener_and_exits_on_parent_eof(tmp_path, s
                              env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, encoding="utf-8")
     ready_queue = queue.Queue()
-    threading.Thread(target=lambda: ready_queue.put(child.stdout.readline()), daemon=True).start()
+
+    def lines():
+        # A slow start reports {"protocol":1,"starting":true} before the one readiness line.
+        while (line := child.stdout.readline()) and json.loads(line).get("starting") is True:
+            assert json.loads(line) == {"protocol": 1, "starting": True}
+        ready_queue.put(line)
+
+    threading.Thread(target=lines, daemon=True).start()
     try:
         child.stdin.write(json.dumps({"protocol": 1, "token": TOKEN, "dataDir": str(data), "synthetic": synthetic}, ensure_ascii=False) + "\n")
         child.stdin.flush()
@@ -244,3 +252,43 @@ def test_owned_process_reports_real_listener_and_exits_on_parent_eof(tmp_path, s
         child.wait(timeout=5)
         child.stdout.close()
         child.stderr.close()
+
+
+def test_a_slow_start_reports_progress_before_the_single_readiness_line(tmp_path):
+    # Preparing an upgraded case library can outlast the host's stall timer.
+    root = Path(__file__).resolve().parents[1]
+    script = textwrap.dedent("""
+        import sys, time
+        sys.path.insert(0, sys.argv[1])
+        import desktop_backend
+        from app import main
+        from app.services import imports
+        desktop_backend.STARTING_REPORT_SECONDS = 0.2
+        recover = imports.recover_interrupted
+        def slow():
+            time.sleep(1.5)
+            return recover()
+        main.import_service.recover_interrupted = slow
+        desktop_backend.main()
+    """)
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
+    env.pop("FUNDS_TRACE_LICENSE_SECRET", None)
+    env["FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE"] = str(tmp_path / "absent-public-key.pem")
+    child = subprocess.Popen([sys.executable, "-c", script, str(root)], cwd=tmp_path, env=env, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+    lines = queue.Queue()
+    threading.Thread(target=lambda: [lines.put(line) for line in iter(child.stdout.readline, "")], daemon=True).start()
+    try:
+        child.stdin.write(json.dumps({"protocol": 1, "token": TOKEN, "dataDir": str(tmp_path / "data"),
+                                      "synthetic": False}) + "\n")
+        child.stdin.flush()
+        seen = []
+        while not seen or "port" not in seen[-1]:
+            seen.append(json.loads(lines.get(timeout=40)))
+        assert len(seen) >= 4
+        assert all(value == {"protocol": 1, "starting": True} for value in seen[:-1])
+        assert set(seen[-1]) == {"protocol", "port"}
+    finally:
+        child.stdin.close()
+        child.wait(timeout=20)
+    assert lines.empty()

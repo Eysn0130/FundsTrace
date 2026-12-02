@@ -12,6 +12,7 @@ import time
 
 
 PROTOCOL = 1
+STARTING_REPORT_SECONDS = 5
 TOKEN_HEADER = b"x-fundstrace-desktop"
 CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
        "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
@@ -253,8 +254,14 @@ def main():
                                               ws="none", lifespan="on", timeout_graceful_shutdown=10))
 
         def supervise():
+            # Preparing an upgraded case library can outlast the host's stall
+            # timer; report progress (no values) until the server is serving.
+            reported = time.monotonic()
             while not server.started and not server.should_exit:
                 time.sleep(0.025)
+                if time.monotonic() - reported >= STARTING_REPORT_SECONDS:
+                    reported = time.monotonic()
+                    print(json.dumps({"protocol": PROTOCOL, "starting": True}), file=protocol_output, flush=True)
             if not server.started:
                 return
             # Application diagnostics belong to stderr; the bootstrap channel
