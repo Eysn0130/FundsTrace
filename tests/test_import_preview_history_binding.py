@@ -1,5 +1,6 @@
 """A ready confirmation is bound to the history-dependent admission it showed."""
 from decimal import Decimal
+import json
 import time
 
 import pytest
@@ -121,3 +122,47 @@ def test_an_unchanged_history_still_commits_the_confirmed_holds(client, database
     job = settle(client, cid, shown, legacy=False)
     assert (job["stage"], job["result"]["ok"]) == ("done", 0)
     assert case_flows(database, cid) == []
+
+
+@pytest.mark.parametrize("unbound", [False, True])
+def test_a_confirmation_without_a_history_binding_is_refused_once_the_case_has_stored_sources(
+        client, database, make_case, monkeypatch, unbound):
+    """A ready session from before the binding, or a preview made without a case."""
+    cid = make_case("Synthetic confirmation without a binding")
+    payload = csv_data(ALL_CURRENCIES)
+    _held, held_job = held_under_v4(client, database, cid, archive_bytes([("bank/all.csv", payload)], nested=True),
+                                    monkeypatch)
+    if unbound:
+        response = client.post("/api/import/preview", files={"file": ("standalone.csv", payload)})
+        assert response.status_code == 200, response.text
+        shown = response.json()
+    else:
+        shown = upload(client, cid, payload, legacy=False)
+        assert (shown["table_summary"]["accepted"], shown["table_summary"]["unresolved"]) == (0, 2)
+        stored = json.loads(database.q_raw("select request_json from import_sessions where import_id=?",
+                                           [shown["import_id"]])[0]["request_json"])
+        assert stored.pop("_history_admission_v1")
+        database.x("update import_sessions set request_json=? where import_id=?",
+                   [json.dumps(stored, ensure_ascii=False), shown["import_id"]])
+    withdraw(client, cid, held_job)
+    start(client, cid, shown, legacy=unbound)
+    assert_asks_for_a_new_preview(settle(client, cid, shown, legacy=unbound))
+    assert written(database, cid, shown) == ([], 0, 0)
+    current = refresh(client, cid, shown, legacy=unbound)
+    assert (current["table_summary"]["accepted"], current["table_summary"]["unresolved"]) == (2, 0)
+    start(client, cid, current, legacy=unbound)
+    job = settle(client, cid, current, legacy=unbound)
+    assert (job["stage"], job["result"]["ok"]) == ("done", 2)
+    assert sorted((row["amount"], row["currency"]) for row in case_flows(database, cid)) == [
+        (Decimal("1.23"), "CNY"), (Decimal("4.56"), "CNY")]
+
+
+def test_a_confirmation_without_a_history_binding_commits_into_a_case_without_stored_sources(
+        client, database, make_case):
+    cid = make_case("Synthetic first source without a binding")
+    response = client.post("/api/import/preview", files={"file": ("standalone.csv", csv_data(ALL_CURRENCIES))})
+    assert response.status_code == 200, response.text
+    shown = response.json()
+    start(client, cid, shown, legacy=True)
+    job = settle(client, cid, shown, legacy=True)
+    assert (job["stage"], job["result"]["ok"]) == ("done", 2)

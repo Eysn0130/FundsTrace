@@ -655,9 +655,9 @@ def _history_admission(plan, spans=None):
 
 
 def _remember_history_admission(request, plan):
-    request.pop(_HISTORY_ADMISSION, None)
-    if (bound := _history_admission(plan))["spans"]:
-        request[_HISTORY_ADMISSION] = bound
+    # Stored even when history decided nothing: its absence marks a preview
+    # that was never bound to this case's history.
+    request[_HISTORY_ADMISSION] = _history_admission(plan)
 
 
 def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_import.HISTORY_CONFLICT_BASIS,
@@ -2311,9 +2311,18 @@ def _run(import_id):
             # decided when it was previewed. One that is released or decided
             # differently now is written only after a new preview shows it.
             # Rows first held by this recheck keep booking nothing, as before.
-            if (confirmed := request.get(_HISTORY_ADMISSION)) and (plan or table_plan) is not None and (
-                    _history_admission(plan or table_plan, confirmed["spans"]) != confirmed):
-                raise ServiceError(409, "preview_history_changed", _errors["preview_history_changed"])
+            if (plan or table_plan) is not None and not is_pdf:
+                confirmed = request.get(_HISTORY_ADMISSION)
+                if confirmed is None:
+                    # A ready session from before this binding, or a preview
+                    # made without a case: what history held then is unknown.
+                    # Any stored source of the case, withdrawn ones included,
+                    # could have decided its rows.
+                    stale = bool(db.q_raw("select 1 from import_sources where case_id=? limit 1", [session["case_id"]]))
+                else:
+                    stale = _history_admission(plan or table_plan, confirmed["spans"]) != confirmed
+                if stale:
+                    raise ServiceError(409, "preview_history_changed", _errors["preview_history_changed"])
             if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
                 raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
