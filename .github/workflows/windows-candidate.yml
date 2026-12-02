@@ -30,8 +30,8 @@ on:
       prior_version:
         description: Published prior version; must match desktop/upgrade-baseline.json
         type: choice
-        options: ['0.1.16']
-        default: '0.1.16'
+        options: ['0.1.17']
+        default: '0.1.17'
       in_app_update:
         description: Test in-app update (official feed for published EXE mode; private HTTPS for builds)
         type: boolean
@@ -96,7 +96,7 @@ jobs:
               assert re.fullmatch(r'[0-9a-f]{64}', value.get('RECHECK_SHA256', '')), 'Require a frozen candidate SHA-256'
               assert re.fullmatch(r'[1-9][0-9]{0,15}', value.get('RECHECK_BYTES', '')) and int(value['RECHECK_BYTES']) <= 2**53 - 1, 'Require a frozen candidate byte count'
           if transfer:
-              assert re.fullmatch(r'[1-9][0-9]*', value['TRANSFER_RUN_ID']) and re.fullmatch(r'v0\.1\.[0-9]+', value['DRAFT_TAG']), 'Require both a candidate run and draft tag'
+              assert re.fullmatch(r'[1-9][0-9]*', value['TRANSFER_RUN_ID']) and re.fullmatch(r'v0\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', value['DRAFT_TAG']), 'Require both a candidate run and draft tag'
   update-fixture-probe:
     needs: validate-inputs
     if: ${{ (inputs.update_fixture_probe != 'none') && inputs.candidate_recheck_run_id == '' && inputs.candidate_recheck_sha256 == '' && inputs.candidate_recheck_bytes == '' }}

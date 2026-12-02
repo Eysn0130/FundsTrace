@@ -849,3 +849,20 @@ def test_modern_snapshot_uses_actual_archive_set(candidate, tmp_path):
     snapshot["assets"] = snapshot["assets"][:-2] + snapshot["assets"][-1:]
     with pytest.raises(ValueError):
         prepare_modern((base, installer), tmp_path / "incomplete", release_snapshot=snapshot)
+
+
+@pytest.mark.parametrize("tag,valid", [("v0.1.17", True), ("v0.2.1", True), ("v0.10.0", True),
+                                       ("v0.2", False), ("v0.02.1", False), ("v0.2.01", False), ("v1.0.0", False),
+                                       ("0.2.1", False), ("v0.2.1-rc1", False)])
+def test_release_tags_are_stable_v0_versions(tag, valid):
+    if valid:
+        release_evidence._identity(tag, "a" * 40, "1")
+        assert release_evidence._version(tag) > (0, 1, 13) or tag == "v0.1.17"
+    else:
+        with pytest.raises(ValueError, match="Invalid release tag"):
+            release_evidence._identity(tag, "a" * 40, "1")
+
+
+def test_a_v0_2_candidate_requires_the_native_icon_evidence():
+    with pytest.raises(ValueError, match="native icon"):
+        release_evidence._icon_declaration({"checks": {}}, "v0.2.1")

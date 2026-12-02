@@ -2,9 +2,9 @@
 
 按任务阅读：[发布规则](#v01x-发布规则)、[安装与卸载](#安装升级与卸载)、[Windows 构建](#可重复-windows-构建与验证)说明现行入口与兼容约束；下方按日期／版本保留的候选记录只证明各自执行范围。历史包、旧失败和未执行项不随现行规则更新而改写。
 
-## v0.1.x 发布规则
+## v0.1.x 与 v0.2.x 发布规则
 
-FundsTrace v0.1.x 正常启动**无需公钥或授权码**。每个实际版本 Tag 对应 GitHub Release，附 Windows x64 NSIS `.exe`，从 [Releases](https://github.com/Eysn0130/FundsTrace/releases/latest) 下载并安装。原生构建与安装结果以对应版本的候选清单和发布报告为准；下方历史记录仅对应各自源码。安装包未签名，不能声称完成代码签名或 Windows 全面兼容验收。
+FundsTrace v0.1.x 与 v0.2.x 正常启动**无需公钥或授权码**（维护者 2026-12-02 决定 0.2.1 沿用现做法）。发行与证据脚本接受 `v0.x.y` 标签，0.1.9、0.1.10、0.1.13 起要求的证据对 0.2.x 一律要求；升级基线的上一版为已发布的 0.1.17。每个实际版本 Tag 对应 GitHub Release，附 Windows x64 NSIS `.exe`，从 [Releases](https://github.com/Eysn0130/FundsTrace/releases/latest) 下载并安装。原生构建与安装结果以对应版本的候选清单和发布报告为准；下方历史记录仅对应各自源码。安装包未签名，不能声称完成代码签名或 Windows 全面兼容验收。
 
 新版 Release 下载区仅上传 Windows `.exe`；Source code ZIP／tar.gz 由 GitHub 自动提供。验证报告、摘要清单和合成截图保存到本仓库专用证据分支 `codex/release-evidence` 的 `releases/<tag>/`；简短 Release 正文保留用户更新说明、兼容性提示和不可变归档链接，安装包名称、字节数、SHA-256 及验证明细在归档清单中核对。整理既有 Release 时，先核对长期归档，再移除非 EXE 附件；原安装包及版本 Tag 保持不变。
 
