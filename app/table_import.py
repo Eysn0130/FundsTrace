@@ -651,9 +651,20 @@ def _currency_heading(heading):
                 or _CURRENCY_HEADING_LIKE.search(heading) and not _AMOUNT_HEADING_TAIL.search(heading))
 
 
-_PREAMBLE_CURRENCY_LABEL = re.compile(r"(币种|币别|货币|原币种?|currency|ccy)(?:名称|代码|类型|单位|符号)?\s*[:：=]?\s*(.*)$",
-                                      re.I)
-_CNY_LITERALS = frozenset(("人民币", "人民币元", "rmb", "cny", "元"))
+# A currency label and its value (币种：美元, 币种美元, 本对账单币种为美元, 币种(Currency):USD,
+# 币种（美元）). Compound words that only contain one are not labels (币种说明,
+# 货币兑换, 货币基金, 货币资金, 货币市场, 数字货币, 虚拟货币).
+_PREAMBLE_CURRENCY_LABEL = re.compile(
+    r"(?<!数字)(?<!虚拟)(币种(?!说明)|币别|货币(?!兑换|基金|资金|市场)|原币种?|currency|ccy)"
+    r"(?:名称|代码|类型|单位|符号)?(?:\s*\((?:currency|ccy)\))?\s*(?:[:：=]|为|是)?\s*(.*)$", re.I)
+_CNY_LITERALS = frozenset(("人民币", "人民币元", "rmb", "cny", "元", "¥", "cny¥"))
+# A bound currency cell written as the yuan sign is CNY (its raw text is not NFKC normalized).
+_CNY_SYMBOLS = frozenset(("¥", "￥", "CNY¥", "CNY￥"))
+
+
+def _source_currency(value):
+    """The currency code a bound currency cell names: ¥ or ￥ is CNY, else the parsed name or the value itself."""
+    return "CNY" if value in _CNY_SYMBOLS else _CURRENCY.get(value, value.upper())
 
 
 _PREAMBLE_AMOUNT_CURRENCY = []
@@ -662,10 +673,9 @@ _PREAMBLE_AMOUNT_CURRENCY = []
 def _preamble_amount_currency():
     """An amount statement naming a foreign currency (金额为美元, 以美元计)."""
     if not _PREAMBLE_AMOUNT_CURRENCY:
-        names = sorted(_foreign_currency_names(), key=len, reverse=True)
         _PREAMBLE_AMOUNT_CURRENCY.append(re.compile(
-            r"(?:金额|单位|计价|记账|结算)[^,，;；。]{0,6}?(?:为|以|是|[:：=])\s*(" + "|".join(names)
-            + r")(?=$|[^\u4e00-\u9fff]|计|为单位|结算|记账)"))
+            r"(?:金额|单位|计价|记账|结算)[^,，;；。]{0,6}?(?:为|以|是|[:：=])\s*" + _foreign_currency_alternatives()
+            + r"(?=$|[^\u4e00-\u9fff]|计|为单位|结算|记账)"))
     return _PREAMBLE_AMOUNT_CURRENCY[0]
 
 
@@ -676,12 +686,12 @@ def _preamble_foreign_currency(rows):
     counts; free text that merely contains a currency name (元旦,
     不办理美元业务) does not. A label takes its value from the same cell, up
     to the next label there (币种:美元); otherwise from the next cell of its
-    row, else from the cell below, when that cell reads as a currency value
-    (账户币种,美元; 币种,840). The foreign row states a foreign currency (see
+    row, else from the cell below, when that cell is wholly a currency value
+    (账户币种,美元; 币种,840; see _label_reading). The foreign row states a foreign currency (see
     _stated_currency_level) and contradicts a cell written or left blank as
     CNY. The blank row also counts a list or numeric code naming a foreign
-    currency (币种:人民币/美元, 币种:840), which only a blank cell yields to.
-    Other values (全部, 01, 156, 人民币 第1页, 为人民币) contradict nothing.
+    currency, or many (币种:人民币/美元, 币种:840, 币种:多币种, 本外币), which only a
+    blank cell yields to. Other values (全部, 01, 156, 人民币 第1页) contradict nothing.
     """
     texts = [[unicodedata.normalize("NFKC", _text(cell)).strip() for cell in row or ()] for row in rows]
     blank_row = None
@@ -693,14 +703,7 @@ def _preamble_foreign_currency(rows):
                 level = "foreign"
             elif (label := _PREAMBLE_CURRENCY_LABEL.search(text)) and not _AMOUNT_HEADING_TAIL.search(
                     label.group(1) + label.group(2)):
-                value = _label_value(label)
-                if not value:
-                    following = next((cell for cell in row[column + 1:] if cell), "")
-                    below = texts[number][column] if number < len(texts) and column < len(texts[number]) else ""
-                    value = next((cell for cell in (following, below)
-                                  if _currency_word_kind(next(iter(_currency_words(cell)), ""))
-                                  or _CURRENCY_VALUE_LIKE.match(cell)), "")
-                level = _stated_currency_level(value)
+                level = _stated_currency_level(_label_reading(label, texts, number, column))
             else:
                 continue
             if level:
@@ -723,17 +726,27 @@ def _currency_words(value):
 
 
 def _currency_word_kind(word):
-    """'CNY', 'foreign' or 'numeric' (a foreign ISO numeric code) for a word starting with a currency, else None.
+    """'CNY', 'foreign', 'numeric' (a foreign ISO numeric code) or 'many' for a word starting with a currency.
 
     A word is read by its start, so a qualifier written on keeps its currency
-    (美元现汇, 港币钞, 外币现汇, USD美元, 人民币现钞, CNY人民币); a letter code
-    must not run on into more letters (USDT).
+    (美元现汇, 港币钞, 外币现汇, USD美元, 人民币现钞, CNY人民币, CNY¥, US$100); a
+    letter code must not run on into more letters (USDT is its own token,
+    CNH is none), and a name-like one (福林, 韩元) not into other Chinese text
+    (福林贸易公司). 多币种 and 本外币 name several currencies.
     """
     upper = word.upper()
     if _norm(word) in _CNY_LITERALS or word.startswith("人民币") or upper.startswith(("CNY", "RMB")):
         return "CNY"
-    if any(word.startswith(name) for name in _foreign_currency_names()):
+    if word.startswith(("多币种", "本外币")):
+        return "many"
+    if word.startswith(_FOREIGN_CURRENCY_SYMBOLS) or re.match(r"USDT(?![A-Z])", upper):
         return "foreign"
+    for name in _foreign_currency_names():
+        if word.startswith(name):
+            rest = word[len(name):]
+            if (name not in _NAME_LIKE_CURRENCIES or rest in _CURRENCY_QUALIFIERS
+                    or not re.match(r"[\u4e00-\u9fff]", rest)):
+                return "foreign"
     if (code := re.match(r"[A-Z]{3}(?![A-Z])", upper)) and code[0] in _ISO_CURRENCIES:
         return "foreign"
     if re.fullmatch(r"\d{3}", word) and (code := _ISO_NUMERIC_CURRENCIES.get(int(word))):
@@ -745,17 +758,57 @@ def _stated_currency_level(value):
     """How a preamble currency value bears on a CNY cell: 'foreign', 'blank' or None.
 
     'foreign' when it names a foreign currency and no CNY (美元, 韩元, 外币,
-    USD, 美元现汇, 840 美元); 'blank' when it names one beside CNY, in either
-    order, or only as a three-digit ISO numeric code (人民币/美元, USD/人民币,
-    840); None for anything else (全部, ALL, 多币种, --, 01, 156, 人民币(156),
-    CNY-人民币, 人民币现钞).
+    USD, 美元现汇, 840 美元, US Dollar, US$, USDT); 'blank' when it names one
+    beside CNY, in either order, only as a three-digit ISO numeric code, or
+    several currencies (人民币/美元, USD/人民币, 840, 多币种, 本外币); None for
+    anything else (全部, ALL, --, 01, 156, 人民币(156), CNY-人民币, 人民币现钞, CNH, $).
+    An English name is matched on the whole value before it is split into words.
     """
     kinds = {kind for word in _currency_words(value) if (kind := _currency_word_kind(word))}
-    if "CNY" in kinds:
-        return "blank" if kinds & {"foreign", "numeric"} else None
+    if _english_currency_names().search(value or ""):
+        kinds.add("foreign")
+    if kinds & {"CNY", "many"}:
+        return "blank" if kinds & {"foreign", "numeric", "many"} else None
     if "foreign" in kinds:
         return "foreign"
     return "blank" if "numeric" in kinds else None
+
+
+def _currency_value_cell(cell):
+    """Whether a whole cell is a currency value a label beside or above it states.
+
+    Currency words and qualifiers only (美元, 美元现汇, 人民币/美元, 840, ¥, US$),
+    a three-letter or short numeric code (KZT, 14), or a lone dollar sign. A
+    name-like currency running on into other Chinese text is a name (福林贸易公司).
+    """
+    if not cell:
+        return False
+    if _CURRENCY_VALUE_LIKE.match(cell) or cell == "$" or _english_currency_names().fullmatch(cell.strip()):
+        return True
+    words = _currency_words(cell)
+    return bool(words) and all(word in _CURRENCY_QUALIFIERS or _currency_word_kind(word) for word in words)
+
+
+def _label_reading(label, texts, number, column):
+    """The value a currency label states, shared by the preamble and strict readings.
+
+    Its own cell up to the next label there (币种：人民币 钞汇：现钞); else the
+    next cell of its row, else the cell below, when that cell is wholly a
+    currency value (账户币种,美元; 币种,840; not 福林贸易公司). None when the
+    label heads a column over transaction rows (a None row below), "" when
+    nothing beside or below states a currency.
+    """
+    value = _label_value(label)
+    if value:
+        return value
+    following = next((cell for cell in texts[number - 1][column + 1:] if cell), "")
+    if _currency_value_cell(following):
+        return following
+    if number < len(texts) and texts[number] is None:
+        return None
+    below = texts[number] if number < len(texts) else ()
+    below = below[column] if column < len(below) else ""
+    return below if _currency_value_cell(below) else ""
 
 
 def _label_value(label):
@@ -767,7 +820,28 @@ def _label_value(label):
 # currency withholds the CNY default of a table without a currency column.
 _FOREIGN_CURRENCY_NAMES = ("韩元", "韩币", "泰铢", "新台币", "台币", "澳门元", "澳门币", "澳币", "卢布", "卢比",
                            "林吉特", "比索", "披索", "里拉", "兰特", "迪拉姆", "里亚尔", "克朗", "兹罗提", "福林",
-                           "印尼盾", "越南盾", "外币", "美金")
+                           "印尼盾", "越南盾", "外币", "美金",
+                           # National-standard and Bank of China quotation names of the codes in
+                           # _ISO_CURRENCIES (not 香港元: it would read 香港元朗).
+                           "加拿大元", "澳大利亚元", "日圆", "円", "港幣", "俄罗斯卢布", "菲律宾比索", "马来西亚林吉特",
+                           "瑞典克朗", "印度卢比", "泰国铢", "韩国元", "印尼卢比", "印度尼西亚卢比", "新台湾元",
+                           "澳门帕塔卡", "巴西里亚尔", "巴西雷亚尔", "以色列新谢克尔", "新谢克尔", "挪威克朗", "丹麦克朗",
+                           "捷克克朗", "匈牙利福林", "土耳其里拉", "墨西哥比索", "沙特里亚尔", "阿联酋迪拉姆",
+                           "波兰兹罗提", "南非兰特")
+# English names, matched case-insensitively on a whole value with letter
+# boundaries (in Europe, in France are not currencies). Only full names of
+# several words, and Euro.
+_FOREIGN_CURRENCY_ENGLISH = (
+    "US Dollar", "U.S. Dollar", "United States Dollar", "American Dollar", "Hong Kong Dollar", "Japanese Yen",
+    "Euro Dollar", "Euro", "Pound Sterling", "British Pound", "Australian Dollar", "Canadian Dollar",
+    "Singapore Dollar", "New Zealand Dollar", "Swiss Franc", "Korean Won", "South Korean Won", "Thai Baht",
+    "Malaysian Ringgit", "Macau Pataca", "Macao Pataca", "New Taiwan Dollar", "Taiwan Dollar", "Russian Ruble",
+    "Russian Rouble", "Indian Rupee", "Brazilian Real", "South African Rand", "UAE Dirham", "Saudi Riyal",
+    "Swedish Krona", "Norwegian Krone", "Danish Krone", "Polish Zloty", "Czech Koruna", "Hungarian Forint",
+    "Turkish Lira", "Indonesian Rupiah", "Philippine Peso", "Vietnamese Dong", "Mexican Peso", "Israeli New Shekel",
+    "New Israeli Shekel", "Israeli Shekel")
+# Foreign currency signs; a bare $ or ¥ is not one (¥ is CNY here).
+_FOREIGN_CURRENCY_SYMBOLS = ("MOP$", "US$", "HK$", "NT$", "C$", "A$", "S$", "JP¥", "€", "£")
 # Names that also occur inside personal and place names (张福林, 罗美金, 韩元庆,
 # 格兰特, 平台币): before a use word they count only where no Chinese character,
 # or a lead word, comes right before them.
@@ -787,14 +861,34 @@ _ACCOUNT_KIND_LABEL = r"(?:账户类型|账户类别|账户性质|账户种类)"
 _PREAMBLE_FOREIGN_MENTION = []
 _FOREIGN_CURRENCY_STATEMENT = []
 _ACCOUNT_KIND_STATEMENT = []
+_ENGLISH_CURRENCY_NAMES = []
 
 
 def _foreign_currency_names():
+    """Foreign currency names in Chinese (the parsed ones and those above)."""
     return {name for name, code in _CURRENCY.items() if code != "CNY"} | set(_FOREIGN_CURRENCY_NAMES)
 
 
 def _longest_first(words):
-    return "(?:" + "|".join(sorted(words, key=len, reverse=True)) + ")"
+    return "(?:" + "|".join(re.escape(word) for word in sorted(words, key=len, reverse=True)) + ")"
+
+
+def _english_currency_pattern():
+    names = "|".join(re.escape(name).replace(r"\ ", r"\s+")
+                     for name in sorted(_FOREIGN_CURRENCY_ENGLISH, key=len, reverse=True))
+    return rf"(?i:(?<![A-Za-z])(?:{names})s?(?![A-Za-z]))"
+
+
+def _english_currency_names():
+    """An English foreign currency name (US Dollar, Japanese Yen, Euro) as whole words, any case."""
+    if not _ENGLISH_CURRENCY_NAMES:
+        _ENGLISH_CURRENCY_NAMES.append(re.compile(_english_currency_pattern()))
+    return _ENGLISH_CURRENCY_NAMES[0]
+
+
+def _foreign_currency_symbol():
+    """A foreign currency sign (US$, HK$, C$, €, JP¥) not glued to a preceding letter."""
+    return rf"(?<![A-Za-z]){_longest_first(_FOREIGN_CURRENCY_SYMBOLS)}"
 
 
 def _foreign_currency_code():
@@ -804,8 +898,9 @@ def _foreign_currency_code():
 
 
 def _foreign_currency_alternatives():
-    """Any foreign currency name, or an upper-case ISO code as a whole word."""
-    return f"(?:{_longest_first(_foreign_currency_names())}|{_foreign_currency_code()})"
+    """Any foreign currency name in Chinese or English, sign, or upper-case ISO code as a whole word."""
+    return (f"(?:{_longest_first(_foreign_currency_names())}|{_english_currency_pattern()}"
+            f"|{_foreign_currency_symbol()}|{_foreign_currency_code()})")
 
 
 def _preamble_foreign_mention():
@@ -850,7 +945,8 @@ def _foreign_currency_statement():
     """
     if not _FOREIGN_CURRENCY_STATEMENT:
         mention = _foreign_currency_alternatives()
-        plain_name = _longest_first(_foreign_currency_names() - _NAME_LIKE_CURRENCIES)
+        plain_name = (f"(?:{_longest_first(_foreign_currency_names() - _NAME_LIKE_CURRENCIES)}"
+                      f"|{_english_currency_pattern()}|{_foreign_currency_symbol()})")
         code = _foreign_currency_code()
         account = "|".join(_CURRENCY_ACCOUNT_WORDS)
         use = "|".join((*_CURRENCY_ACCOUNT_WORDS, *_CURRENCY_USE_WORDS)) + "|(?i:account)"
@@ -872,7 +968,7 @@ _CURRENCY_VALUE_LIKE = re.compile(r"^(?:[A-Za-z]{3}|\d{1,3})$")
 
 
 # Cash or remittance qualifiers written beside a currency (人民币 现钞, 人民币（本币）).
-_CURRENCY_QUALIFIERS = frozenset(("现钞", "现汇", "钞", "汇", "钞户", "汇户", "本币"))
+_CURRENCY_QUALIFIERS = frozenset(("现钞", "现汇", "钞", "汇", "钞户", "汇户", "钞汇", "本币"))
 
 
 def _cny_words(value):
@@ -884,18 +980,30 @@ def _cny_words(value):
     return bool(named) and all(_norm(word) in _CNY_LITERALS or word.upper() == "CNY" for word in named)
 
 
+# The closed list of label values a table without a currency column lets
+# pass: empty or a dash, all (全部, 所有, ALL, 不限), or CNY written plainly
+# (人民币, 人民币元, CNY, RMB, 元, ¥, 156, 01), also run together or with a cash
+# or remittance qualifier (CNY人民币, CNY¥, 人民币（现钞）, 人民币现钞).
+_PERMITTED_CURRENCY_WORDS = frozenset(("全部", "所有", "all", "不限", "156", "01"))
+_PERMITTED_CNY_WORD = re.compile(r"(?:cny|rmb|人民币元?|元|¥)+(?:现钞|现汇|钞户|汇户|钞|汇)?")
+
+
+def _permitted_currency_value(value):
+    return all(word in _CURRENCY_QUALIFIERS or (normal := _norm(word)) in _PERMITTED_CURRENCY_WORDS
+               or _PERMITTED_CNY_WORD.fullmatch(normal) for word in _currency_words(value))
+
+
 def _preamble_withholds_cny(rows):
     """The first preamble row that keeps a table without a currency column from the CNY default.
 
     Strict, because nothing else in such a table states its currency: any
     foreign currency name or ISO code used as a currency withholds (see
-    _foreign_currency_statement; a name that merely contains one does not);
-    a currency label needs a plainly CNY value in its own cell, else in the
-    next cell of its row when that cell reads as a currency value, else in
-    the cell below. An unreadable, unknown or mixed value withholds too
-    (币种,840; 币种：人民币/美元). A None row stands for a transaction row: it
-    is not read, and a label right above it is that table's column heading,
-    not a statement.
+    _foreign_currency_statement; a name that merely contains one does not),
+    and a currency label (see _label_reading) passes only with a value on the
+    closed list of _permitted_currency_value: 币种：全部 and 币种：人民币 pass;
+    币种,840, 币种：人民币/美元, 币种：多币种, 币种：14, 币种：$ or 币种：USDT
+    withhold. A None row stands for a transaction row: it is not read, and a
+    label right above it is that table's column heading, not a statement.
     """
     texts = [None if row is None else [unicodedata.normalize("NFKC", _text(cell)).strip() for cell in row]
              for row in rows]
@@ -909,17 +1017,8 @@ def _preamble_withholds_cny(rows):
             label = _PREAMBLE_CURRENCY_LABEL.search(text)
             if not label or _AMOUNT_HEADING_TAIL.search(label.group(1) + label.group(2)):
                 continue
-            plain = _cny_words(_label_value(label))
-            if plain is None:
-                following = next((cell for cell in row[column + 1:] if cell), "")
-                if _cny_words(following) or following in _CURRENCY or _CURRENCY_VALUE_LIKE.match(following):
-                    plain = _cny_words(following)
-                elif number < len(texts) and texts[number] is None:
-                    continue  # a column heading over transaction rows
-                else:
-                    below = texts[number] if number < len(texts) else []
-                    plain = _cny_words(below[column] if column < len(below) else "")
-            if not plain:
+            value = _label_reading(label, texts, number, column)
+            if value is not None and not _permitted_currency_value(value):
                 return number
     return None
 
@@ -1561,7 +1660,7 @@ def payer_role_note_conflicts(rows, headers, header_row, candidates, *, workbook
                 table_note = table_note or witness
     if major_units:
         for number, row in enumerate(rows[header_row:], header_row + 1):
-            given = {_CURRENCY.get(v, v.upper()) for c in candidates.get("currency", ())
+            given = {_source_currency(v) for c in candidates.get("currency", ())
                      if (v := _text(_value(row, c)))}
             for scope in (0, number):
                 for unit, witness in major_units.get(scope, {}).items():
@@ -3549,7 +3648,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         if not value:
             continue
         has_reported_currency = True
-        currency = _CURRENCY.get(value, value.upper())
+        currency = _source_currency(value)
         if currency not in _ISO_CURRENCIES:
             issues.append("invalid_currency")
         else:
