@@ -104,7 +104,7 @@ function service(t, { manifest: list, directory, totalMemory = 32 * GiB, prefere
 }
 const finished = instance => until(() => ['ready', 'error', 'paused', 'idle'].includes(instance.snapshot().phase));
 
-test('the shipped manifest lists the three reviewed GGUF files with ModelScope first and unverified paths marked', () => {
+test('the shipped manifest lists the three reviewed GGUF files from measured, revision-pinned sources only', () => {
   const raw = JSON.parse(fs.readFileSync(path.join(__dirname, '../model-manifest.json'), 'utf8'));
   assert.deepEqual(models.MANIFEST.files.map(file => [file.id, file.name, file.bytes, file.sha256]), [
     ['d1-2b', 'd1-2B-Q4_K_M.gguf', 1099629888, 'adca5789ad30ae6027e8e936749bb9f19673097492ab26fa1c5b69643ca50b4b'],
@@ -112,11 +112,13 @@ test('the shipped manifest lists the three reviewed GGUF files with ModelScope f
     ['qwen35-4b', 'Qwen3.5-4B-Q4_K_M.gguf', 3032091584, '217002fa8008ef4fc6d548353a3aebef055a96e6ff8e0e2c0953ef8254a89c14'],
   ]);
   for (const file of raw.files) {
-    assert.deepEqual(file.sources.map(source => source.id), ['modelscope', 'hf-mirror', 'huggingface']);
-    assert.deepEqual(file.sources.map(source => source.check), ['E0 v3', 'E0 v3', '待核'], 'derived Hugging Face paths stay marked for review');
+    // Only sources measured in E0 v3 are listed; a new source needs its own measurement first.
+    assert.deepEqual(file.sources.map(source => source.id), ['modelscope', 'hf-mirror']);
+    assert.deepEqual(file.sources.map(source => source.check), ['E0 v3', 'E0 v3']);
+    assert.deepEqual(file.sources.map(source => new URL(source.url).host), ['modelscope.cn', 'hf-mirror.com']);
     for (const source of file.sources) {
       assert.equal(new URL(source.url).protocol, 'https:');
-      assert.ok(source.url.endsWith(`/${file.name}`));
+      assert.match(source.url, new RegExp(`/resolve/[0-9a-f]{40}/${file.name.replaceAll('.', '\\.')}$`), 'each source pins a revision');
     }
   }
   const valid = { schema: 1, files: [{ id: 'x', name: 'x.gguf', bytes: 1, sha256: 'a'.repeat(64), sources: [{ id: 's', url: 'https://example.invalid/x.gguf' }] }] };
@@ -312,13 +314,19 @@ test('below 16 GB nothing downloads automatically and the review model stays off
   await instance.action('start'); await until(() => instance.snapshot().phase === 'ready');
   assert.equal(instance.reviewEnabled(), false, 'a manual download does not enable review on a low-memory machine');
 
-  // A nominal 16 GB machine reporting 15.6 GiB downloads in the background.
+  // A nominal 16 GB machine with a large graphics reservation reports 14.5 GiB.
   const enough = await workspace(t);
-  const sixteen = service(t, { manifest: manifest(server.base, [alpha], ['a']), directory: enough.directory, totalMemory: Math.floor(15.6 * GiB) });
+  const sixteen = service(t, { manifest: manifest(server.base, [alpha], ['a']), directory: enough.directory, totalMemory: Math.floor(14.5 * GiB) });
   await sixteen.instance.init(); await until(() => sixteen.instance.snapshot().phase === 'ready');
   assert.equal(sixteen.instance.snapshot().lowMemory, false);
   assert.equal(sixteen.instance.reviewEnabled(), true);
-  assert.equal(models.MEMORY_FLOOR, 15 * GiB);
+  assert.equal(models.MEMORY_FLOOR, 14 * GiB);
+  // A common 12 GB machine reports less than 12 GiB and is never let through.
+  const twelve = models.modelService({ enabled: true, manifest: manifest(server.base, [alpha], ['a']), directory: path.join(enough.root, 'twelve'),
+    totalMemory: 12 * GiB - 1, fetch: () => { throw new Error('no request expected'); } });
+  assert.equal(twelve.snapshot().lowMemory, true);
+  assert.equal(models.MEMORY_FLOOR > 12 * GiB, true);
+  await twelve.dispose();
 
   // Installed builds wait before the first automatic transfer; quitting cancels it.
   const delayed = await workspace(t);
@@ -339,6 +347,7 @@ test('below 16 GB nothing downloads automatically and the review model stays off
   const disabled = service(t, { manifest: manifest(server.base, [alpha], ['a']), directory: off.directory, preferences: memoryPreferences({ fund_model_auto: '0' }) });
   await disabled.instance.init(); await wait(80);
   assert.deepEqual([disabled.instance.snapshot().phase, disabled.instance.snapshot().auto, server.log.length], ['idle', false, before]);
+  assert.equal(fs.existsSync(off.directory), false, 'reading state never creates the model directory');
   await disabled.instance.action('auto-on');
   await until(() => disabled.instance.snapshot().phase === 'ready');
   assert.equal(disabled.preferences.values.get('fund_model_auto'), '1');
@@ -520,6 +529,16 @@ test('a write failure is reported as a fixed IO error', { skip: process.platform
   const { instance } = service(t, { manifest: manifest(server.base, [alpha], ['a']), directory });
   await instance.init(); await finished(instance);
   assert.deepEqual([instance.snapshot().phase, instance.snapshot().errorCode], ['error', 'IO']);
+});
+
+test('Windows keeps models in LocalAppData under the existing FundsTrace folder; other platforms use user data', () => {
+  const win = path.win32, roaming = 'C:\\Users\\SYN\\AppData\\Roaming', userData = win.join(roaming, 'FundsTrace');
+  assert.equal(models.modelDirectory({ platform: 'win32', env: { LOCALAPPDATA: 'D:\\Profiles\\SYN\\Local' }, userData, appData: roaming }),
+    'D:\\Profiles\\SYN\\Local\\FundsTrace\\models');
+  for (const env of [{}, { LOCALAPPDATA: 'relative\\Local' }])
+    assert.equal(models.modelDirectory({ platform: 'win32', env, userData, appData: roaming }), 'C:\\Users\\SYN\\AppData\\Local\\FundsTrace\\models');
+  assert.equal(models.modelDirectory({ platform: 'darwin', env: { LOCALAPPDATA: 'C:\\x' }, userData: '/SYN/FundsTrace', appData: '/SYN' }),
+    path.join('/SYN/FundsTrace', 'models'));
 });
 
 test('the production download session grants nothing and refuses non-HTTPS or credentialed hops', () => {

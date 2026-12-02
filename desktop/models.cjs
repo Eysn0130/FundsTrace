@@ -12,8 +12,9 @@ const CHANNEL = 'funds-trace:models';
 const ACTIONS = Object.freeze(['state', 'start', 'pause', 'import', 'auto-on', 'auto-off']);
 const PREFERENCE = 'fund_model_auto';
 const MiB = 1024 ** 2, GiB = 1024 ** 3;
-// Nominal 16 GB machines report 15.x GiB after firmware and graphics reservations.
-const MEMORY_FLOOR = 15 * GiB;
+// Nominal 16 GB machines report 14–16 GiB after firmware and integrated-graphics
+// reservations; common 12 GB machines stay below 12 GiB. User text says 16 GB.
+const MEMORY_FLOOR = 14 * GiB;
 const ERROR_CODES = Object.freeze(['NETWORK', 'CHECKSUM', 'ENOSPC', 'IO']);
 const IMPORT_CODES = Object.freeze(['IMPORTED', 'IMPORT_UNKNOWN', 'IMPORT_MISMATCH', 'ENOSPC', 'IO']);
 const SNAPSHOT_KEYS = Object.freeze(['phase', 'percent', 'auto', 'lowMemory', 'errorCode', 'importCode', 'ready', 'total']);
@@ -315,11 +316,14 @@ function modelService({ enabled = true, manifest = MANIFEST, directory, totalMem
     file.written = 0;
   }
 
+  // Reading state never creates the directory; a download or import does.
   async function scan() {
-    await fsp.mkdir(directory, { recursive: true });
     const names = new Set(files.map(file => file.entry.name));
     const stale = new RegExp(`^(.+?)\\.(?:import-${UUID}\\.part|part\\.json\\.${UUID}\\.tmp)$`);
-    for (const item of await fsp.readdir(directory, { withFileTypes: true })) {
+    let items = [];
+    try { items = await fsp.readdir(directory, { withFileTypes: true }); }
+    catch (error) { if (error?.code !== 'ENOENT') throw error; }
+    for (const item of items) {
       const match = stale.exec(item.name);
       if (item.isFile() && ((match && names.has(match[1])) || new RegExp(`^${VERIFIED.replace('.', '\\.')}\\.${UUID}\\.tmp$`).test(item.name)))
         await fsp.rm(path.join(directory, item.name), { force: true });
@@ -501,6 +505,7 @@ function modelService({ enabled = true, manifest = MANIFEST, directory, totalMem
       try {
         await prepare();
         phase = 'downloading'; emit();
+        await fsp.mkdir(directory, { recursive: true });
         await ensureSpace(files.reduce((sum, file) => sum + (file.ready ? 0 : file.entry.bytes - file.written), 0));
         for (const file of files) {
           if (signal.aborted) throw abortReason(signal);
@@ -584,6 +589,7 @@ function modelService({ enabled = true, manifest = MANIFEST, directory, totalMem
     try {
       await stopJob();
       await prepare();
+      await fsp.mkdir(directory, { recursive: true });
       for (const source of paths) {
         const code = await importOne(source, signal);
         if (IMPORT_CODES.indexOf(code) > IMPORT_CODES.indexOf(result)) result = code;
@@ -655,6 +661,17 @@ function modelService({ enabled = true, manifest = MANIFEST, directory, totalMem
   };
 }
 
+// Windows keeps the 6.7 GB of models in LocalAppData so roaming profiles never
+// synchronise them; the folder name is the existing user-data folder name.
+function modelDirectory({ platform = process.platform, env = process.env, userData, appData }) {
+  if (platform !== 'win32') return path.join(userData, 'models');
+  const win = path.win32;
+  // Without a usable LOCALAPPDATA, use the Local sibling of Roaming AppData.
+  const local = typeof env?.LOCALAPPDATA === 'string' && win.isAbsolute(env.LOCALAPPDATA)
+    ? env.LOCALAPPDATA : win.join(win.dirname(appData), 'Local');
+  return win.join(local, win.basename(userData), 'models');
+}
+
 // The download session is in-memory and grants no permissions; it uses the
 // Chromium network stack so system proxy and certificate settings apply.
 function downloadSession(session) {
@@ -668,4 +685,4 @@ function downloadSession(session) {
 }
 
 module.exports = { CHANNEL, ACTIONS, PREFERENCE, MEMORY_FLOOR, ERROR_CODES, IMPORT_CODES, SNAPSHOT_KEYS, DEFAULTS, MANIFEST,
-  readManifest, sourceUrl, parseContentRange, modelService, downloadSession };
+  readManifest, sourceUrl, parseContentRange, modelService, downloadSession, modelDirectory };

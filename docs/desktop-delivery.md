@@ -71,21 +71,31 @@ PDF 原页预览使用试用运行环境中的 Poppler。单页文本账簿须�
 
 ## 本地模型后台下载与 16 GB 检测
 
-约 6.7 GB 的三个 GGUF 模型（`d1-2b`、`d3-nano`、`qwen35-4b`，llama.cpp b12548）不进安装包，由已安装应用的 Main 在后台下载到 `userData/models`（Windows 为 `%APPDATA%\FundsTrace\models`）。源码、`--synthetic` 和 `--model-trial` 运行不下载。[desktop/models.cjs](../desktop/models.cjs) 读取随包的 [model-manifest.json](../desktop/model-manifest.json)，其中记录文件名、字节数、sha256 和多个下载源。源按 ModelScope、hf-mirror、Hugging Face 排列；Hugging Face 原站路径由 hf-mirror 同路径推出，标“待核”。清单只接受 https 源和安全的 `.gguf` 文件名。
+约 6.7 GB 的三个 GGUF 模型（`d1-2b`、`d3-nano`、`qwen35-4b`，llama.cpp b12548）不进安装包，由已安装应用的 Main 在后台下载。Windows 存放在 `%LOCALAPPDATA%\FundsTrace\models`，不放 Roaming，以免漫游配置文件同步约 6.7 GB；文件夹名取现有用户数据目录 `%APPDATA%\FundsTrace` 的名字，不引入新的 appId 或品牌名。`LOCALAPPDATA` 不可用时，退回 Roaming 同级的 `Local`。其他平台为 `userData/models`。目录只在下载或导入时创建。卸载默认保留；NSIS 的 `--delete-app-data` 只清理 Roaming 数据目录，也不会删除模型。源码、`--synthetic` 和 `--model-trial` 运行不下载。
+
+[desktop/models.cjs](../desktop/models.cjs) 读取随包的 [model-manifest.json](../desktop/model-manifest.json)，其中记录文件名、字节数、sha256 和下载源。清单只收经 E0 v3 实测的 ModelScope 和 hf-mirror 两个源，ModelScope 在前；Hugging Face 原站未经实测，已移除。以后增加源，须先实测速度与完整下载哈希。两个源都固定了修订：hf-mirror 沿用 E0 使用的提交，2026-12-02 经公开接口核对，该提交下文件的 LFS sha256 和字节数与清单一致；ModelScope 的提交号于 2026-12-02 通过公开文件列表接口匿名查得，该修订下的文件 sha256 和字节数与清单一致，16 字节 Range 请求返回 206、总长正确，文件头为 `GGUF`。清单只接受 https 源和安全的 `.gguf` 文件名。
 
 - **测速与切源**：每个文件开始前，对各源并发探测 1 MiB 的 Range，按吞吐排序。返回 404/403/410/416、不支持 Range 或总长不符的源，本轮不用；超时和 5xx 的源排在后面。分片连续失败 4 次或遇永久错误时，切换到下一个源，已写入的字节保留。
-- **续传与并发**：写入 `<name>.part`，进度记在 `<name>.part.json`。按 16 MiB 分片，默认 4 路并发、上限 8 路，按升序派发；记录进度前先 `datasync`。暂停、退出或重启后，从已记录的字节继续。
+- **续传与并发**：写入 `<name>.part`，进度记在 `<name>.part.json`。按 16 MiB 分片，默认 4 路并发、上限 8 路（维护者 12-02 确认），按升序派发。Chromium 对同一 HTTP/2 主机可能复用一条连接，实际提速效果待国内 Windows 实测；记录进度前先 `datasync`。暂停、退出或重启后，从已记录的字节继续。
 - **重试**：单连接 30 秒无数据视为中断。单片按 1、2、4、8、16 秒退避重试（采用不超过 60 秒的 `Retry-After`）。全部源失败后，等 15 秒、60 秒重新测速，共 3 轮；仍失败报“下载失败”，自动模式下 10 分钟后再试。
 - **校验与落盘**：整文件 sha256 一致才改名为最终文件，并记入 `models/verified.json`；改名若遇到 Windows 扫描或索引程序短暂占用（EPERM/EACCES/EBUSY），会短暂重试。启动时大小和 mtime 都相符就不再重算。sha256 不符时删除残片，把供数源排到最后再整文件重下一次，仍不符则报“校验未通过”，不留最终文件。
 - **空间**：下载前要求可用空间 ≥ 剩余字节 + 512 MiB，不足则直接报“磁盘空间不足”，不发起请求。离线导入按所选文件大小同样预检。
 - **离线导入**：Main 弹出系统打开对话框，按大小匹配清单，一次读取同时完成复制和 sha256 计算。哈希一致才改名落盘，之后再清理该文件的续传残片；不一致则删除临时文件。导入前会暂停正在进行、等待开始或等待重试的下载，导入后继续；期间若暂停或关闭自动下载，则不再继续。路径只在 Main 内使用。
 - **网络栈**：使用独立的内存会话 `funds-trace-models`（不缓存、拒绝一切权限），走 Chromium 网络栈，适用系统代理和证书设置；不携带业务 token，也不复用业务 session。Electron 的 fetch 不提供可靠的最终 URL，因此由该会话的 `webRequest.onBeforeRequest` 拒绝每一跳中非 https 或带凭据的请求。服务器返回比请求更短的 206 时，从已收到的位置继续请求。中止时直接取消正在读取的响应。
 - **IPC 与界面**：通道 `funds-trace:models` 只接受 `state/start/pause/import/auto-on/auto-off`，校验方式与更新通道相同。回报固定为 `{phase, percent, auto, lowMemory, errorCode, importCode, ready, total}`，不含路径、URL、源、哈希或异常消息。左侧导航栏“更新”上方的 `<funds-desktop-models>` 显示进度环，点击打开原生 popover，提供状态、暂停／继续、离线导入和“自动下载”开关；全部就绪后隐藏，浏览器版不注册。
-- **16 GB 检测**：启动时读 `os.totalmem()`，门槛为 15 GiB，对应标称 16 GB 的机器扣除固件／核显保留后的报告值。低于门槛时不自动下载，`reviewEnabled()` 始终为 false，入口提示“建议 16 GB 内存”，仍可手动下载或离线导入。达到门槛时，工作台就绪 60 秒后自动下载。“自动下载”写入 Main 独占偏好 `fund_model_auto`，renderer 偏好通道不能读写；关闭后停止当前下载。
+- **16 GB 检测**：启动时读 `os.totalmem()`，门槛为 14 GiB（维护者 12-02 裁定）。核显预留较多的标称 16 GB 机器报告值在 14–15 GiB 之间，仍可通过；常见 12 GB 机器低于 12 GiB，不会误放行。对外文案仍为“建议 16 GB 内存”。低于门槛时不自动下载，`reviewEnabled()` 始终为 false，入口提示“建议 16 GB 内存”，仍可手动下载或离线导入。达到门槛时，工作台就绪 60 秒后自动下载。“自动下载”写入 Main 独占偏好 `fund_model_auto`，renderer 偏好通道不能读写；关闭后停止当前下载。
 
 `models.cjs` 和 `model-manifest.json` 已加入宿主 asar 白名单。发布转运核对（`scripts/transfer_windows_candidate.py`）在 Main 引用 `models.cjs` 时要求这两个文件都存在，并核对它们的源码哈希。
 
-当前证据：`npm --prefix desktop test` 中的 `models.test.cjs` 使用回环 HTTP 服务和合成小文件，覆盖续传、分片合并、校验重下、切源、不支持 Range／停滞／短 206 的源、网络失败后自动重试、空间不足、写盘失败、离线导入（含下载中及等待开始时导入）、低内存、自动开关、IPC 字段和下载会话策略；`model-capsule.test.cjs` 覆盖导航栏入口；源码合成预览只在浏览器中用桩 bridge 看过界面。尚未执行 Windows 实机下载、代理／证书环境、真实国内网速、NSIS 安装期提示和 llama.cpp 运行时接入；`reviewEnabled()` 目前还没有产品调用方。GitHub Windows runner 的内存约 16 GB，安装后的烟测若运行超过 60 秒，会开始真实下载。
+当前证据：`npm --prefix desktop test` 中的 `models.test.cjs` 使用回环 HTTP 服务和合成小文件，覆盖续传、分片合并、校验重下、切源、不支持 Range／停滞／短 206 的源、网络失败后自动重试、空间不足、写盘失败、离线导入（含下载中及等待开始时导入）、低内存、自动开关、IPC 字段和下载会话策略；`model-capsule.test.cjs` 覆盖导航栏入口；源码合成预览只在浏览器中用桩 bridge 看过界面。尚未执行 Windows 实机下载、代理／证书环境、真实国内网速、NSIS 安装期提示和 llama.cpp 运行时接入；`reviewEnabled()` 目前还没有产品调用方。
+
+安装后烟测：GitHub Windows runner 约 16 GB，达到门槛，而 `installed-app-smoke.cjs` 的常规、`--startup-close` 和 `--update-fixture` 旅程可能运行超过 60 秒。因此在启动当前版客户端前，[installed-model-preference.cjs](../desktop/tests/installed-model-preference.cjs) 会在已核验的合成 CI 用户偏好中写入 `fund_model_auto: "0"`。这是测试数据，不是产品开关，产品代码没有新增任何测试开关；同一用户目录内的更新器重启继承这项设置。以下几种运行不预置，依靠在 60 秒自动开始前结束：
+
+- `--fresh-startup`：首次启动须由客户端自建全部状态，登录检查后立即正常关闭；
+- `--presentation-baseline`、`--production-update`：旧版客户端，没有模型下载；
+- 发布更新后自动重开的新版本：检测到窗口后立即关闭。
+
+这些旅程若加入长时间检查，须先预置同一偏好。`installed-model-preference.test.cjs` 核对各模式的预置范围、写入发生在启动之前，并用真实偏好存储和模型服务证明，预置后即使内存达标且没有延迟，也不发任何请求。
 
 ## 导入原件的本机副本
 

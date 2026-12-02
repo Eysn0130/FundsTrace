@@ -309,7 +309,7 @@ function deferred() {
 }
 
 // Exercise the real Main entry and Electron lifecycle events without a business server.
-function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopBackend = async () => true, restartResponse = 0, platform = 'win32', workbenchReady = true, completeStartup = true, navigationPending = false, preferenceValues = new Map(), initialDisplay } = {}) {
+function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopBackend = async () => true, restartResponse = 0, platform = 'win32', workbenchReady = true, completeStartup = true, navigationPending = false, preferenceValues = new Map(), initialDisplay, env = {} } = {}) {
   const app = new EventEmitter();
   const state = { windows: [], businessViews: [], startupViews: [], sessions: [], titlebarSessions: [], menuPopups: [], applicationMenus: [], timers: [], errors: [], backendStarts: 0, backendStops: 0, quitCount: 0, removed: [] };
   const ready = deferred();
@@ -485,7 +485,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopB
       return { ready: ready.promise, stop: async () => { state.backendStops++; return await stopBackend(); } };
     } };
     return require(name);
-  }, clearInterval, setInterval, setImmediate, setTimeout, clearTimeout, __dirname: path.resolve(__dirname, '..'), process: { argv: ['FundsTrace', ...(synthetic ? ['--synthetic'] : [])], env: {}, platform } });
+  }, clearInterval, setInterval, setImmediate, setTimeout, clearTimeout, __dirname: path.resolve(__dirname, '..'), process: { argv: ['FundsTrace', ...(synthetic ? ['--synthetic'] : [])], env, platform } });
   return { app, state, ready, screen, nativeTheme, ipcMain: electron.ipcMain, flush: async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); } };
 }
 
@@ -1201,12 +1201,14 @@ test('model IPC is Main-owned: fixed actions from the business page only, instal
         url: 'https://download.analytix.top/releases/fundstrace/windows/0.1.7/FundsTrace-0.1.7-windows-x64-unsigned.exe',
         sha512: Buffer.alloc(64, 1).toString('base64'), size: 160000000 }] } });
     }
-    const h = mainHarness({ updater }); await h.flush();
+    const local = 'C:\\Users\\SYN\\AppData\\Local';
+    const h = mainHarness({ updater, env: { LOCALAPPDATA: local } }); await h.flush();
     assert.equal(h.state.modelOptions, undefined, 'the model service waits for the owned backend');
     h.ready.resolve({ origin, token: 'SYNTHETIC-MAIN-ONLY' }); await h.flush();
     const options = h.state.modelOptions, models = h.state.models;
     assert.equal(options.enabled, packaged, 'source runs never download models');
-    assert.equal(options.directory, path.join(os.tmpdir(), 'FundsTrace synthetic user', 'models'));
+    assert.equal(options.directory, path.win32.join(local, 'FundsTrace synthetic user', 'models'),
+      'Windows keeps models in LocalAppData under the existing user-data folder name, never Roaming');
     assert.equal(typeof options.totalMemory, 'number');
     assert.equal(models.inits, 1, 'background download is considered only after the workbench is ready');
     const win = h.state.windows[0], business = win.businessView.webContents, frame = business.mainFrame;
@@ -1227,4 +1229,11 @@ test('model IPC is Main-owned: fixed actions from the business page only, instal
     assert.equal(await request(event, 'start'), null);
     assert.equal(models.actions.length, 5);
   }
+});
+
+test('outside Windows the model directory stays under the FundsTrace user data folder', async () => {
+  const h = mainHarness({ platform: 'darwin', env: { LOCALAPPDATA: 'C:\\ignored' } }); await h.flush();
+  h.ready.resolve({ origin, token: 'SYNTHETIC-MAIN-ONLY' }); await h.flush();
+  assert.equal(h.state.modelOptions.directory, path.join(os.tmpdir(), 'FundsTrace synthetic user', 'models'));
+  h.app.quit(); await h.flush();
 });

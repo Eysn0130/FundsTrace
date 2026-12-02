@@ -405,7 +405,8 @@ else {
       let modelSession;
       modelService = models.modelService({
         enabled: app.isPackaged && !synthetic && !modelTrial,
-        directory: path.join(app.getPath('userData'), 'models'),
+        directory: models.modelDirectory({ platform: process.platform, env: process.env,
+          userData: app.getPath('userData'), appData: app.getPath('appData') }),
         totalMemory: os.totalmem(), preferences,
         fetch: (url, init) => (modelSession ||= models.downloadSession(session)).fetch(url, init),
         chooseFiles: async owner => {
