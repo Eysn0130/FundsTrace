@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | 解析／来源记账 | importer、table_import、feedback_import；source_ledger | 保留源行、字段角色及版本，来源观察不等于事件／净结算。services/imports 编排；importer.commit_rows 是事务内写入适配，纯 parser 不新增持久化。 |
 | 身份 | evidence_resolution.rebuild／registry；representative_cards 仅显示 | 卡／账号／子账是带类型、来源及作用域的可撤回关系，不无条件等值合并；名称、余额、邻近或相似交易不证明身份，显示号不改账务实体。 |
-| 事件／所选资金 | event_resolution.rebuild；bank_posting_pairs／bank_single_postings；funds_projection | 只用已登记版本及范围合同，通用编号／同秒同额不代替证明。本地记账不冒称外部结算；返回 policy 的观察值、事件值和未决范围不能由调用方再去重。 |
+| 事件／所选资金 | event_resolution.rebuild；bank_posting_pairs／bank_single_postings；funds_projection | 只用已登记版本及范围合同，通用编号／同秒同额不代替证明；两侧账本同一笔由 mirror_pairs 随 rebuild 折叠计一次，不是事件确认。本地记账不冒称外部结算；返回 policy 的观察值、事件值和未决范围不能由调用方再去重。 |
 | 时序／条件本金 | ledger_navigation、principal_ledger／principal_evidence；principal／principal_network 核及 principal_multihop 编排 | 来源顺序不按导入／代表 ID 推断，完整账簿区间独立于显示过滤。覆盖、期初、余额种类、透支／可用性、竞争分录及冲正缺证保留未知／受限／不一致。非空可行集界限一致才是模型内确定，空集为冲突；范围与 FIFO 分列，多跳用联合容量、不相加独立上界。 |
 
 - main.py 组装；api、analysis_routes、principal_routes、main_account_routes 适配 HTTP，services 编排完整用例，db／paths 管事务与运行位置。主账号候选／自动识别／人工标记集中 services/main_accounts，路由保留案件校验和事务；legacy CaseIdIn 由路由定义供 sample-data 复用，不换成 v1 字符串 ID 模型。

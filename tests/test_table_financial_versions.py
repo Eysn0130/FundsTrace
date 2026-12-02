@@ -80,6 +80,16 @@ def test_precreated_v6_v7_ready_sessions_bind_all_thirteen_facts_in_both_commit_
     if field not in ("amount", "balance"):
         remapped = client.post(f"/api/v1/cases/{cid}/imports/{old['import_id']}/preview", json={
             "mode": old["mode"], "mapping": {**old["mapping"], field: "synthetic alternate"}})
+        if field == "currency":
+            # This profile would follow the nominated column and drop the
+            # table's own currency column: 1.01 reported as CNY would be
+            # entered as USD. The choice is refused and nothing is written.
+            assert remapped.status_code == 400 and remapped.json()["error"]["code"] == "invalid_table_file"
+            assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+            assert complete(client, cid, preview(client, cid, payload))["result"]["ok"] == 1
+            assert database.q_raw("select amount,currency from flows where case_id=?", [cid]) == [
+                {"amount": Decimal("1.01"), "currency": "CNY"}]
+            return
         assert remapped.status_code == 200, remapped.text
         old = remapped.json()
     current = preview(client, cid, payload)

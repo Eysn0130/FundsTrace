@@ -100,7 +100,9 @@ def test_spool_is_private_replayable_and_released_with_full_provenance(client, d
         assert import_preview_cache._slot[1][0].attrs["table_plan"]["_plan_store"] is owners[0][0]
     if not reuse_preview:
         import_preview_cache.discard(view["import_id"])
-    job = complete(client, cid, view)
+    # A retained table preview is reused by the commit that names its revision.
+    # A commit without it reads the original again without the text columns.
+    job = complete(client, cid, view, ready=family == "table" and reuse_preview)
     assert job["stage"] == "done", job
     assert len(streams) == (1 if family == "feedback" else 0)
     assert len(staged_journals) == (1 if family in {"archive", "table"} else 0)

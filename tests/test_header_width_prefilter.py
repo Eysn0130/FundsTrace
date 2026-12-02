@@ -31,14 +31,16 @@ def test_only_width_capability_is_added_to_inherited_profile(old, new):
     for name in ('SUPPORTED_PROFILES', 'EVIDENCE_PROFILES', 'REFERENCE_PROFILES',
                  'CANCELLATION_PROFILES', 'XLS_EVIDENCE_PROFILES'):
         assert (new in getattr(table_archive, name)) == (old in getattr(table_archive, name)), name
-    assert t.HEADER_WIDTH_PROFILES == {'funds-trace-table-archive-v10', 'funds-trace-table-archive-v11',
+    # The trial member archive (archive-v69, signed snapshot) inherits width filtering too.
+    assert t.HEADER_WIDTH_PROFILES == {'funds-trace-table-archive-v69', 'funds-trace-table-archive-v10', 'funds-trace-table-archive-v11',
                                        'funds-trace-table-archive-v13', 'funds-trace-table-archive-v14', 'funds-trace-table-archive-v16', 'funds-trace-table-archive-v17', 'funds-trace-table-archive-v19', 'funds-trace-table-archive-v20', 'funds-trace-table-archive-v22', 'funds-trace-table-archive-v23', 'funds-trace-table-archive-v25', 'funds-trace-table-archive-v26', 'funds-trace-table-archive-v28', 'funds-trace-table-archive-v29', *{f'funds-trace-table-archive-v{v}' for v in (31, 32, 34, 35, 37, 38, 40, 41, 43, 44, 46, 47, 49, 50, 52, 53, 55, 56, 58, 59, 61, 62, 64, 65, 67, 68)}}
     assert new in evidence_resolution.PROFILES
     assert new in event_resolution.PROFILES
     assert t.PROFILE == 'funds-trace-table-v69'
     assert table_archive.PROFILE == 'funds-trace-table-archive-v66'
     assert set(table_archive.PROFILE_PRECEDENCE) == table_archive.SUPPORTED_PROFILES
-    assert table_archive.PROFILE_PRECEDENCE == tuple(f'funds-trace-table-archive-v{v}' for v in range(68, 0, -1))
+    # The trial member archive (archive-v69, signed snapshot) is tried first.
+    assert table_archive.PROFILE_PRECEDENCE == tuple(f'funds-trace-table-archive-v{v}' for v in range(69, 0, -1))
 
 
 def test_single_cell_cannot_supply_time_and_money_even_after_alias_or_override_changes():
@@ -125,7 +127,10 @@ def test_late_header_complete_source_and_exact_facts_match_old(old, new, delimit
 @pytest.mark.parametrize('profile', sorted(t.HEADER_WIDTH_PROFILES))
 def test_auxiliary_later_transaction_and_reordered_header_are_retained(profile):
     aux = list(t.table_source_roles._ACCOUNT)
-    raw = csv_bytes([aux, ['SYN'] * len(aux), ['note'], HEAD, ROW,
+    # An account block states its currency; a foreign or unknown one would
+    # withhold the CNY default of the transaction table below it.
+    values = ['人民币' if label == '币种' else 'SYN' for label in aux]
+    raw = csv_bytes([aux, values, ['note'], HEAD, ROW,
                      ['amount', 'date', 'payee_account', 'payer_account', 'balance'],
                      ['2.34', '2026-01-02', '0004', '0003', '0.00']])
     plan = parse(raw, profile)
@@ -231,3 +236,11 @@ def test_complete_collection_limits_still_apply(monkeypatch, profile, limit, val
     monkeypatch.setattr(t, limit, value)
     with pytest.raises(t.TableImportError, match=message):
         parse(raw, profile)
+
+
+def test_auxiliary_account_block_in_a_foreign_currency_withholds_the_cny_default():
+    aux = list(t.table_source_roles._ACCOUNT)
+    values = ['美元' if label == '币种' else 'SYN' for label in aux]
+    plan = parse(csv_bytes([aux, values, ['note'], HEAD, ROW]), sorted(t.HEADER_WIDTH_PROFILES)[0])
+    assert plan['rows'] == []
+    assert {r['reason_code'] for r in plan['records'] if r['source_row'] == 5} == {'invalid_currency'}

@@ -1,12 +1,17 @@
-"""Public main integration preserves original money and mirror provenance."""
+"""Public main integration preserves original money and mirror provenance.
+
+Ticket P0-1: a two-ledger mirror within 120 seconds counts once; the later
+record keeps its own source provenance under the kept record's mirror_ids, and
+a time window that holds only one side still counts that side once.
+"""
 from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
 from test_cases import insert_flow
-from app.canvas_investigation import mirror_groups
 from funds_assertions import unresolved_funds
+from test_graph_mirror_dedup import fold_oracle, rebuild
 
 
 def seed_tracked_source(client, database, make_case, flow_row, owners, *, seconds=None):
@@ -27,6 +32,7 @@ def seed_tracked_source(client, database, make_case, flow_row, owners, *, second
         database.x("insert into flow_sources(case_id,source_id,source_row,flow_id,disposition) values (?,?,?,?,'imported')",
                    [cid, source_id, index + 1, flow_id])
         ids.append(flow_id)
+    rebuild(database, cid)
     tracked = client.post("/api/track", json={"case_id": cid, "flow_ids": list(reversed(ids))})
     assert tracked.status_code == 200, tracked.text
     return cid, source_id, ids
@@ -55,7 +61,7 @@ def assert_flow_evidence(flows, source_id, ids, groups):
     for flow, original_ids in zip(flows, expected):
         assert flow["amount"] == "100.00"
         assert flow["granularity"] == "unresolved_observation"
-        assert flow["observation_count"] == 1
+        assert flow["observation_count"] == len(original_ids)
         assert flow["original_ids"] == original_ids
         assert flow["mirror_ids"] == original_ids[1:]
         assert [entry["flow_id"] for entry in flow["provenance"]] == original_ids
@@ -65,9 +71,12 @@ def assert_flow_evidence(flows, source_id, ids, groups):
             assert entry["sources"][0]["source_row"] == str(ids.index(int(entry["flow_id"])) + 1)
 
 
-def assert_public_observations(value, endpoint, source_id, ids, indices):
+def assert_public_observations(value, endpoint, source_id, ids, indices, groups=None):
+    """groups: index lists, kept record first, for folds whose both sides are selected."""
+    groups = groups or [[index] for index in indices]
     selected_ids = [ids[index] for index in indices]
-    expected = unresolved_funds(len(indices), ("CNY", f"{len(indices) * 100}.00"))
+    folded = len(indices) - len(groups)
+    expected = unresolved_funds(len(indices), ("CNY", f"{len(groups) * 100}.00"), folded=folded)
     if endpoint == "paths":
         assert len(value["paths"]) == 1
         path = value["paths"][0]
@@ -75,20 +84,21 @@ def assert_public_observations(value, endpoint, source_id, ids, indices):
         step = path["steps"][0]
         assert (step["count"], step["amount"]) == (None, None)
         assert step["funds"] == expected
-        assert step["flow_ids"] == [str(flow_id) for flow_id in selected_ids]
+        # Steps list representatives, as for confirmed events; folds are in flows' mirror_ids.
+        assert step["flow_ids"] == [str(ids[group[0]]) for group in sorted(groups, key=lambda group: ids[group[0]])]
     else:
         assert len(value["edges"]) == 1
         edge = value["edges"][0]
-        assert (edge["source"], edge["target"], edge["cnt"], edge["total"]) == ("SYN-A", "SYN-B", len(indices), f'{len(indices) * 100}.00')
+        assert (edge["source"], edge["target"], edge["cnt"], edge["total"]) == ("SYN-A", "SYN-B", len(groups), f'{len(groups) * 100}.00')
         assert edge["funds"] == value["funds"] == expected
-        assert edge["amount_totals"] == [{"currency": "CNY", "amount": f'{len(indices) * 100}.00'}]
+        assert edge["amount_totals"] == [{"currency": "CNY", "amount": f'{len(groups) * 100}.00'}]
         assert sorted(map(int, edge["ids"])) == selected_ids
         if endpoint == "graph":
             assert sorted(value["tracked_ids"]) == selected_ids
     if endpoint != "graph":
-        assert value["summary"]["selected_count"] == len(indices)
+        assert value["summary"]["selected_count"] == len(groups)
         assert value["summary"]["funds"] == expected
-        assert_flow_evidence(value["flows"], source_id, ids, [[index] for index in indices])
+        assert_flow_evidence(value["flows"], source_id, ids, groups)
 
 
 @pytest.mark.parametrize("endpoint", ["graph", "time", "paths"])
@@ -96,18 +106,17 @@ def assert_public_observations(value, endpoint, source_id, ids, indices):
     (["", None], 2, [[0], [1]]),
     (["SYN-C", "SYN-D"], 2, [[0], [1]]),
     (["SYN-A", "SYN-B"], 1, [[0, 1]]),
-], ids=["undeclared-owners", "third-party-owners", "established-a-b-mirror-candidates"])
-def test_graph_time_and_paths_keep_mirror_candidates_unresolved_without_rewriting_sources(
+], ids=["undeclared-owners", "third-party-owners", "established-a-b-mirror"])
+def test_graph_time_and_paths_fold_an_established_mirror_without_rewriting_sources(
         client, database, make_case, flow_row, endpoint, owners, count, groups):
     cid, source_id, ids = seed_tracked_source(client, database, make_case, flow_row, owners)
     before = source_snapshot(database, cid)
     value = request_entry(client, cid, endpoint)
     assert source_snapshot(database, cid) == before
-    # Keep the original heuristic's contract independent from evidence-backed funds.
-    assert mirror_groups(before["flows"]) == {ids[group[0]]: [ids[index] for index in group[1:]]
-                                             for group in groups if len(group) > 1}
+    # The independent oracle and the public entries agree on the fold.
+    assert fold_oracle(before["flows"]) == {ids[index] for group in groups for index in group[1:]}
     assert len(groups) == count
-    assert_public_observations(value, endpoint, source_id, ids, list(range(len(ids))))
+    assert_public_observations(value, endpoint, source_id, ids, list(range(len(ids))), groups)
 
 
 @pytest.mark.parametrize("endpoint", ["graph", "time", "paths"])
@@ -119,10 +128,11 @@ def test_unproven_rows_cannot_consume_the_established_fifo_in_any_public_entry(
     before = source_snapshot(database, cid)
     value = request_entry(client, cid, endpoint)
     assert source_snapshot(database, cid) == before
-    # FIFO still proposes 0/120 and 110/220 without consuming unknown owners.
-    # No supporting event evidence makes those proposed pairs confirmed events.
-    assert mirror_groups(before["flows"]) == {ids[0]: [ids[5]], ids[3]: [ids[6]]}
-    assert_public_observations(value, endpoint, source_id, ids, list(range(7)))
+    # FIFO folds 0/120 and 110/220 without consuming unknown owners; the
+    # folds are not confirmed events (confirmed_event_count stays 0).
+    assert fold_oracle(before["flows"]) == {ids[5], ids[6]}
+    assert_public_observations(value, endpoint, source_id, ids, list(range(7)),
+                               [[0, 5], [1], [2], [3, 6], [4]])
 
 
 @pytest.mark.parametrize("endpoint", ["time", "paths"])
@@ -135,9 +145,10 @@ def test_window_keeps_each_unconfirmed_observation_at_its_original_time(
         client, database, make_case, flow_row, owners, seconds=seconds)
     before = source_snapshot(database, cid)
     mirror_index = len(ids) - 1
-    assert mirror_groups(before["flows"]) == {ids[0]: [ids[mirror_index]]}
+    assert fold_oracle(before["flows"]) == {ids[mirror_index]}
     full = request_entry(client, cid, endpoint)
-    assert_public_observations(full, endpoint, source_id, ids, list(range(len(ids))))
+    full_groups = [[0, mirror_index]] + ([[1]] if include_unknown else [])
+    assert_public_observations(full, endpoint, source_id, ids, list(range(len(ids))), full_groups)
 
     early = request_entry(client, cid, endpoint, start="2026-01-01T10:00:00",
                           end="2026-01-01T10:00:00", include_undated=False)
@@ -153,5 +164,5 @@ def test_window_keeps_each_unconfirmed_observation_at_its_original_time(
         assert all(point["funds"] == unresolved_funds(1, ("CNY", "100.00")) for point in late["timeline"])
 
     graph = request_entry(client, cid, "graph")
-    assert_public_observations(graph, "graph", source_id, ids, list(range(len(ids))))
+    assert_public_observations(graph, "graph", source_id, ids, list(range(len(ids))), full_groups)
     assert source_snapshot(database, cid) == before

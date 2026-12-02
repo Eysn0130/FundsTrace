@@ -89,9 +89,10 @@ def test_ordinary_graph_has_no_event_claim_and_case_scope_excludes_foreign_ids(c
     rows = imported(client, cid, ordinary)
     track(client, cid, rows)
     edge = graph(client, cid)["edges"][0]
-    assert edge["cnt"] == 2 and edge["total"] == '200.00' and "event_summary" not in edge
-    assert edge["funds"]["count"] == {"lower": 0, "upper": 2}
-    assert edge["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "200.00"}]
+    # Ticket P0-1: the two own-ledger records fold into one unresolved transfer.
+    assert edge["cnt"] == 1 and edge["total"] == '100.00' and "event_summary" not in edge
+    assert edge["funds"]["count"] == {"lower": 0, "upper": 1} and edge["funds"]["folded_observation_count"] == 1
+    assert edge["funds"]["totals"] == [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "100.00"}]
     assert "event_summary" not in projection(client, cid)["edges"][0]
     # A same-case projection now exists, but these selected rows have no
     # declaration. Neither unselected nor foreign confirmed events may leak.
@@ -100,7 +101,7 @@ def test_ordinary_graph_has_no_event_claim_and_case_scope_excludes_foreign_ids(c
     edge["ids"] += [row["id"] for row in foreign]
     edge["event_summary"] = {"stale": True}
     event_resolution.decorate_edges(cid, [edge])
-    assert "event_summary" not in edge and edge["total"] == '200.00'
+    assert "event_summary" not in edge and edge["total"] == '100.00'
 
 
 def test_event_overlay_withdraws_on_conflict_and_restores_after_batch_deletion(client, make_case):

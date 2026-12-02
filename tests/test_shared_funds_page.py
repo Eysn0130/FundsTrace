@@ -11,7 +11,7 @@ from test_folder_evidence import accepted, account, complete, preview, table, tr
 from test_funds_projection import event, expected, flow, total
 
 
-@pytest.mark.parametrize('granularity,relation', [('observations', 'selected_observations'), ('events', 'selected_facts')])
+@pytest.mark.parametrize('granularity,relation', [('observations', 'selected_observations'), ('events', 'listed_facts')])
 def test_legacy_count_materializes_only_required_fact_columns(client, database, make_case, monkeypatch, granularity, relation):
     cid = make_case('Synthetic narrow count source')
     flow(database, cid, 1, '100.03'); flow(database, cid, 2, '100.03')
@@ -92,7 +92,7 @@ def test_shared_page_keeps_joined_range_deduplication_types_and_empty_totals(dat
         totals=[total('CNY', '100.00', '2242.63')])
     ids = list(range(64, 0, -1)) if observations else [*range(64, 2, -1), 1]
     ids.append(65)
-    relation = 'selected_observations' if observations else 'selected_facts'
+    relation = 'selected_observations' if observations else 'listed_facts'
     for offset in (0, 61, 100):
         rows, summary = funds.page_with_summary(source, [cid], 7, offset, observations=observations)
         assert summary == expected_funds
