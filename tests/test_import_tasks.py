@@ -181,6 +181,70 @@ def test_restart_recovery_marks_old_owner_only_and_does_not_replay(database, mak
     assert database.q("select count(*) n from batches")[0]["n"] == 0
 
 
+def test_restart_completes_a_committed_receipt_and_progress_hides_it_until_done(database, make_case):
+    # The data and its receipt commit together before completion is reported;
+    # a restart in between finishes the report and never replays writes.
+    cid = make_case()
+    complete = upload(cid)
+    imports.commit(str(cid), complete["import_id"], body(complete))
+    finished = poll(cid, complete["import_id"])
+    assert finished["stage"] == "done" and finished["result"]["ok"] == 2
+    receipt = database.q_raw("select result_json from import_sessions where import_id=?", [complete["import_id"]])[0]["result_json"]
+    flows = database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"]
+    assert flows > 0
+    old = upload(cid)["import_id"]
+    current = upload(cid)["import_id"]
+    database.x("update import_sessions set stage='importing',owner_token='previous-process',result_json=? where import_id=?",
+               [receipt, old])
+    database.x("update import_sessions set stage='importing',owner_token=?,result_json=? where import_id=?",
+               [imports.OWNER_TOKEN, receipt, current])
+    for job in (imports.progress(str(cid), old), imports.progress(str(cid), current)):
+        assert job["stage"] == "importing" and job["result"] is None
+    assert all(item["result"] is None for item in imports.list_sessions(str(cid))["items"]
+               if item["import_id"] in (old, current))
+    assert imports.recover_interrupted() == {"recovered": 0}
+    job = imports.progress(str(cid), old)
+    assert job["stage"] == "done" and job["error_code"] is None and job["result"] == finished["result"]
+    assert imports.progress(str(cid), current)["stage"] == "importing"
+    assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == flows
+
+
+def test_a_failed_completion_report_keeps_the_committed_receipt_until_restart(database, make_case, monkeypatch):
+    cid = make_case()
+    preview = upload(cid)
+    iid = preview["import_id"]
+    real_x = database.x
+
+    def refuse_completion(sql, params=None):
+        if "set stage='done',updated_at=? where import_id=?" in sql:
+            raise RuntimeError("Synthetic completion failure")
+        return real_x(sql, params)
+
+    monkeypatch.setattr(database, "x", refuse_completion)
+    assert imports.commit(str(cid), iid, body(preview))["started"]
+    deadline = time.monotonic() + 10
+    while any(thread.name == f"import-{iid[:8]}" for thread in threading.enumerate()):
+        assert time.monotonic() < deadline, "Synthetic import did not finish"
+        time.sleep(.01)
+    monkeypatch.setattr(database, "x", real_x)
+    session = database.q_raw("select stage,error_code,result_json from import_sessions where import_id=?", [iid])[0]
+    assert (session["stage"], session["error_code"]) == ("importing", None) and session["result_json"]
+    assert imports.progress(str(cid), iid)["result"] is None
+    assert [item["result"] for item in imports.list_sessions(str(cid))["items"] if item["import_id"] == iid] == [None]
+    flows = database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"]
+    assert flows == 2
+    assert imports.commit(str(cid), iid, body(preview))["started"] is False
+    # Not yet reported complete: the source cannot be withdrawn before restart.
+    with pytest.raises(ServiceError) as error:
+        imports.withdraw_source(str(cid), iid, json.loads(session["result_json"])["batch_id"])
+    assert (error.value.status, error.value.code) == (409, "source_operation_changed")
+    database.x("update import_sessions set owner_token='previous-process' where import_id=?", [iid])
+    assert imports.recover_interrupted() == {"recovered": 0}
+    job = imports.progress(str(cid), iid)
+    assert job["stage"] == "done" and job["result"]["ok"] == flows
+    assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == flows
+
+
 def expire(database, iid):
     database.x("update import_sessions set expires_at=? where import_id=?", [imports._now()-dt.timedelta(seconds=1), iid])
 
@@ -238,6 +302,10 @@ def test_cleanup_failure_is_queued_and_retryable_without_deleting_symlink_target
 def test_completed_receipt_survives_batch_deletion_and_source_retention_policy(
         client, database, make_case, monkeypatch, legacy_without_journal):
     cid = make_case()
+    if legacy_without_journal:
+        # Recreate a source registered before legacy ready sessions were refused at
+        # commit (see test_legacy_ready_session_refusal and test_import_lifecycle_api).
+        monkeypatch.setattr(imports, "_legacy_table_ready_session", lambda profile, session: False)
     with monkeypatch.context() as profile:
         if legacy_without_journal:
             profile.setattr(imports, "TABLE_PROFILE", importer.PARSER_VERSION)

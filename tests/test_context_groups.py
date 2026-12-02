@@ -35,7 +35,9 @@ def test_equal_time_unknown_records_are_not_ordered_by_amount_or_id(client, make
         assert len({row["context_group"] for row in result["rows"]}) == 2
         assert {row["context_relation"] for row in result["rows"]} == {"anchor", "same_time"}
         assert all(row["event_id"] is None for row in result["rows"])
-        assert result["funds"]["count"] == {"lower": 0, "upper": 2}
+        # Both own ledgers' records of one transfer fold (ticket P0-1): no
+        # event is claimed, the rows stay separate, the transfer counts once.
+        assert result["funds"]["count"] == {"lower": 0, "upper": 1}
 
 
 def test_context_uses_recorded_time_for_before_after_and_withdraws_conflicting_membership(client, make_case):

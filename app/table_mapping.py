@@ -5,6 +5,8 @@ their meaning. Only an explicit role followed by a complete identity attribute
 can add a candidate; arbitrary prefixes, suffixes and annotations do not match.
 """
 
+import re
+
 _ROLES = {
     "payer": ("付款方", "付款人", "付款", "汇出方", "转出方", "payer", "sender", "from"),
     "payee": ("收款方", "收款人", "收款", "汇入方", "转入方", "payee", "recipient", "to"),
@@ -30,3 +32,113 @@ for _role, _prefixes in _ROLES.items():
 def identity_field(header):
     candidates = _IDENTITIES.get(header, ())
     return next(iter(candidates)) if len(candidates) == 1 else None
+
+
+_REPORTED_COUNTER_BANK_NAMES = frozenset(role + name for role in _ROLES["counter"]
+                                        for name in ("银行", "银行名称", "行名", "bank", "bankname"))
+
+
+def reported_counter_bank_name_header(header):
+    """A complete counterparty bank name label does not identify an opening bank."""
+    return header in _REPORTED_COUNTER_BANK_NAMES
+
+
+def payer_bank_identifier(header, *, qualified=False):
+    """Identify a payer account/card attribute. Qualified fragments nominate a column for review only."""
+    for role in _ROLES["payer"]:
+        if not header.startswith(role):
+            continue
+        attribute = header[len(role):]
+        for prefix in ("银行", "bank"):
+            if attribute.startswith(prefix):
+                attribute = attribute[len(prefix):]
+                break
+        for kind, forms in (("account", _ATTRIBUTES["account"]),
+                            ("card", ("卡号", "卡号码", "cardnumber", "cardno"))):
+            if attribute in forms or qualified and any(attribute.startswith(form) for form in forms):
+                return kind
+    return None
+
+
+def possible_counter_account_heading(normalized_header):
+    """Find headings worth comparing in a source-only review."""
+    return normalized_header.startswith(_ROLES["counter"]) and normalized_header.endswith(_ATTRIBUTES["account"])
+
+
+_CARD_FORMS = ("卡号", "卡号码", "cardnumber", "cardno")
+_MIXED_FORMS = ("账卡号", "帐卡号", "账号/卡号", "帐号/卡号")
+
+
+def _bank_attribute(attribute, qualified=False):
+    for prefix in ("银行", "bank"):
+        if attribute.startswith(prefix):
+            attribute = attribute[len(prefix):]
+            break
+    for kind, forms in (("account", _ATTRIBUTES["account"]), ("card", _CARD_FORMS)):
+        if attribute in forms or qualified and any(attribute.startswith(form) for form in forms):
+            return kind
+    return None
+
+
+def counter_instrument_role(header):
+    """Classify a physical label. Discovery by itself conveys no posting authority."""
+    for side in _ROLES["counter"]:
+        if not header.startswith(side):
+            continue
+        attribute = header[len(side):]
+        if kind := _bank_attribute(attribute):
+            return kind
+        if attribute in _MIXED_FORMS:
+            return "mixed"
+        for qualifier, purpose in (("查询", "query"), ("历史", "history")):
+            if attribute.startswith(qualifier) and _bank_attribute(attribute[len(qualifier):]):
+                return purpose
+            for suffix in ("(" + qualifier + "条件)", "(" + qualifier + ")"):
+                if attribute.endswith(suffix) and _bank_attribute(attribute[:-len(suffix)]):
+                    return purpose
+        # A complete name/bank field is not an instrument even if the
+        # attribute contains a word such as "account".
+        if attribute in _ATTRIBUTES["name"] + _ATTRIBUTES["bank"] or document_number_header(header):
+            return None
+        if (possible_counter_account_heading(header)
+                or any(part in attribute for part in _ATTRIBUTES["account"] + _CARD_FORMS + _MIXED_FORMS)):
+            return "possible"
+    return None
+
+
+def reported_instrument_field(header):
+    """Name a source column from its literal instrument and side declarations."""
+    if (kind := counter_instrument_role(header)) is not None:
+        return {"account": "counter_account", "card": "counter_card", "mixed": "reported_account_or_card"}.get(kind)
+    for side in ("self", "payer", "payee"):
+        for prefix in _ROLES[side]:
+            if not header.startswith(prefix):
+                continue
+            attribute = header[len(prefix):]
+            if attribute in _MIXED_FORMS:
+                return "reported_account_or_card"
+            kind = _bank_attribute(attribute)
+            if kind == "account":
+                return side + "_account"
+            if kind == "card":
+                return "self_card" if side == "self" else "card"
+    if header in _MIXED_FORMS:
+        return "reported_account_or_card"
+    return _bank_attribute(header)
+
+
+ACCOUNT_CARD_FIELDS = frozenset(("self_account", "self_card", "payer_account", "payee_account",
+                                 "counter_account", "counter_card"))
+_DOCUMENT_ATTRIBUTES = ("证件号", "证件号码", "证件编号", "身份证", "身份证号", "身份证号码",
+                        "身份证件号", "身份证件号码", "居民身份证号", "居民身份证号码", "证照号", "证照号码",
+                        "idcardnumber", "identitycardnumber", "identitydocumentnumber")
+_DOCUMENT_OWNERS = ("", "交易", "交易方", "开户人", "持卡人", "客户", "本端", "对端", "代办人", "法人代表", "备案",
+                    *(prefix for prefixes in _ROLES.values() for prefix in prefixes))
+_DOCUMENT_NUMBERS = frozenset(owner + attribute for owner in _DOCUMENT_OWNERS for attribute in _DOCUMENT_ATTRIBUTES)
+
+
+def document_number_header(normalized_header):
+    # Unique labels can include the physical column suffix, or the historical
+    # reader's duplicate-name suffix. Neither changes the header's role.
+    header = re.sub(r"(?:\[列[1-9][0-9]*\]|\.[1-9][0-9]*)$", "", normalized_header)
+    return header.removesuffix("(查询条件)") in _DOCUMENT_NUMBERS

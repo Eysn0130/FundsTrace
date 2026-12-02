@@ -129,9 +129,10 @@ def test_opposite_observation_maps_source_only_with_confirmed_event(client, make
         assert candidate["model_scope"]["boundary"] == "first_exit"
         assert last["max"] == "10.00"
     else:
-        # Without event evidence, both BC observations remain separate path
-        # alternatives. Neither may invent the source's opposite own entry.
-        assert len(value["paths"]) == 2
+        # Without event evidence the two own-ledger BC observations fold into
+        # one path step (ticket P0-1); it still may not invent the source's
+        # opposite own entry.
+        assert len(value["paths"]) == 1
         for path in value["paths"]:
             result = path["principal"]
             assert result["status"] == "unknown" and result["source_candidates"] == []

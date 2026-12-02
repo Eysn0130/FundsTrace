@@ -241,6 +241,12 @@ def _validated_format(value):
 
 @contextmanager
 def _source_records(payload, csv_format, *, release_consumed):
+    from .services import book_scope
+    if books := book_scope.active:
+        if hashlib.sha256(payload).hexdigest() != books.binding["member_sha256"]:
+            raise table_import.TableImportError("冲正查证与当前来源范围不符")
+        yield (books.rows.get(n) for n in range(1, books.last + 1))
+        return
     if csv_format is None:
         # Old/direct callers without the parser's selected format keep the
         # existing full detection and validation path.
@@ -301,6 +307,8 @@ def apply(plan, payload, *, allow_feedback28=False, csv_format=None):
             # Source positions count logical CSV records, including quoted
             # newlines and repeated headers, never physical text lines.
             for index, cells in enumerate(source_records, start=2):
+                if cells is None:
+                    continue
                 record = records[index]
                 if len(cells) != len(headers) or (record["reason_code"] == "repeated_header" and not exact(cells)):
                     eligible = False
@@ -319,6 +327,9 @@ def apply(plan, payload, *, allow_feedback28=False, csv_format=None):
             # not already establish that cancellation cannot apply.
             for _ in source_records:
                 pass
+    from .services import book_scope
+    if book_scope.active and book_scope.active.unassigned:
+        eligible = False
     references, prior, unlocated = _indexes(observations)
     proved, selected = set(), set()
     rows = {row["_source_row"]: row for row in plan["rows"]}

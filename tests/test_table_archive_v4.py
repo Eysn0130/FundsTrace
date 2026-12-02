@@ -84,6 +84,7 @@ def test_archive_member_optins_do_not_enter_standalone_or_advanced_inheritance()
         *[f"funds-trace-table-archive-v{v}" for v in (30, 33, 36, 39, 42, 45, 48, 51, 54, 57, 60, 63, 66)], V3, V4, table_archive.TIME_ROLE_PROFILE, table_archive.ZONED_PROFILE, table_archive.OPTIONAL_REFERENCE_PROFILE, table_archive.REFERENCE_ROLE_PROFILE, table_archive.GUARDED_PROFILE, table_archive.PRECISE_PROFILE, table_archive.LEGACY_EVIDENCE_PROFILE, table_archive.EVIDENCE_PROFILE, table_archive.XLS_EVIDENCE_PROFILE, *table_import.MICROSECOND_ARCHIVE_PROFILES}
     assert V4 not in table_import.SUPPORTED_PROFILES
     assert table_import.CURRENCY_CODE_ALIAS_PROFILES == {
+        *table_import.CSV_DIRECT_ORIGINAL_PROFILES,  # v178/v179, signed snapshot
         table_import.CURRENCY_REGION_PROFILE, *table_import.SOURCE_CONTRACT_PROFILES, *table_import.STANDALONE_XLS_PROFILES, V4,
         table_import.GUARDED_PROFILE, table_import.GUARDED_EVIDENCE_PROFILE, table_import.GUARDED_ARCHIVE_PROFILE,
         table_import.PRECISE_PROFILE, table_import.PRECISE_EVIDENCE_PROFILE, table_import.PRECISE_ARCHIVE_PROFILE,
@@ -94,6 +95,7 @@ def test_archive_member_optins_do_not_enter_standalone_or_advanced_inheritance()
         table_import.LEGACY_EVIDENCE_PROFILE, table_archive.LEGACY_EVIDENCE_PROFILE,
         table_import.EVIDENCE_PROFILE, table_archive.EVIDENCE_PROFILE, table_archive.XLS_EVIDENCE_PROFILE, *table_import.MICROSECOND_ARCHIVE_PROFILES}
     assert table_import.OVERLAPPING_HEADER_PROFILES == {
+        *table_import.CSV_DIRECT_ORIGINAL_PROFILES,  # v178/v179, signed snapshot
         table_import.CURRENCY_REGION_PROFILE, *table_import.SOURCE_CONTRACT_PROFILES, *table_import.STANDALONE_XLS_PROFILES, V4,
         table_import.GUARDED_PROFILE, table_import.GUARDED_EVIDENCE_PROFILE, table_import.GUARDED_ARCHIVE_PROFILE,
         table_import.PRECISE_PROFILE, table_import.PRECISE_EVIDENCE_PROFILE, table_import.PRECISE_ARCHIVE_PROFILE,
@@ -136,7 +138,8 @@ def test_archive_member_rule_requires_csv_and_existing_reference_policy(suffix, 
     ("美元", "USD", "USD", "transaction_valid"),
     ("", "USD", "USD", "transaction_valid"),
     ("USD", "", "USD", "transaction_valid"),
-    ("", "", "CNY", "transaction_valid"),
+    # Currency columns present but blank stay pending (see test_default_currency).
+    ("", "", None, "invalid_currency"),
     ("USD", "CNY", None, "invalid_currency"),
     ("UNKNOWN", "USD", None, "invalid_currency"),
     ("02", "", None, "invalid_currency"),

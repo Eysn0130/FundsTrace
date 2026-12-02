@@ -1,0 +1,884 @@
+"""Separate a comparable registered posting from evidence of its original row."""
+from bisect import bisect_right
+from collections import Counter, defaultdict
+from decimal import Decimal
+import json
+import re
+from pathlib import PurePosixPath
+from zipfile import BadZipFile
+
+from app import bank_posting_pairs, db, evidence_resolution, import_originals, importer, table_archive, table_import as table
+from app.table_cancellation_links import ordinary_csv_member
+from .cases import ServiceError
+
+
+HOLD = "_description_overlap_holds"
+BASIS = "同案可比原行的来源范围仍待核"
+SUPPORT_NOTE = ("同案已有同一账面观察。本行原格与已登记来源逐栏一致，原号在本表区唯一且未被其他原格引用，"
+                "作为该观察的另一独立来源，不新增资金。")
+_TABLE_SUFFIXES = {".csv", ".tsv", ".txt", ".xls", ".xlsx"}
+_ZIP = ".zip"
+SUFFIXES = _TABLE_SUFFIXES | {_ZIP}
+_TEXT = {"summary", "channel"}
+
+
+def _key(row):
+    utc = row.get("trade_time_utc")
+    return (utc is not None, importer._tkey(utc or row["trade_time"]), Decimal(row["amount"]),
+            row["currency"], row.get("payer_account") or "", row.get("payee_account") or "")
+
+
+def _decode_table(raw, suffix, profile):
+    if suffix in {".csv", ".tsv", ".txt"}:
+        if profile in table.CSV_DIRECT_ORIGINAL_PROFILES:
+            sheet = table._physical_csv_sheet(raw, declared_codes=True)
+            return [sheet] if sheet else []
+        return table._csv(raw, suffix, profile)
+    return table._excel(raw, suffix, mark_errors=True)
+
+
+def _registered_sheets(stream, suffix, profile, wanted):
+    if suffix != _ZIP:
+        for sheet in _decode_table(stream.read(), suffix, profile):
+            yield sheet["path"], sheet
+        return
+
+    # Only the already registered leaves of competing rows are touched.
+    # An inner worksheet has its own member path and logical digest.
+    leaves = {table.archive_workbook_path(path) or path for path in wanted}
+    for leaf in sorted(leaves):
+        kind = PurePosixPath(leaf).suffix.lower()
+        if kind not in _TABLE_SUFFIXES:
+            continue
+        try:
+            stream.seek(0)
+            with import_originals._member(stream, leaf) as payload:
+                sheets = _decode_table(payload.read(), kind, profile)
+        except (table.TableImportError, ValueError, OSError, BadZipFile):
+            continue
+        for sheet in sheets:
+            path = leaf if sheet["path"] == "table.csv" else f"{leaf}/{sheet['path']}"
+            if path in wanted:
+                yield path, sheet
+
+
+def _own_card_columns(columns, headings):
+    """A separately reported own card cannot be the selected own account."""
+    indices = []
+    for role in ("self_card","self_account","direction","currency"):
+        items = columns.get(role, ())
+        if len(items)!=1:
+            return None
+        i = items[0]["index"]
+        if any(k!=role and any(item["index"]==i for item in vals) for k,vals in columns.items()):
+            return None
+        indices.append(i)
+    card, account, _, _ = indices
+    account_name = table._norm(headings[account])
+    if not (table.identity_field(account_name)=="self_account"
+            or account_name in {"交易账号","交易帐号","客户账号","客户帐号"}):
+        return None
+    if table._norm(headings[card]) not in table._ALIASES["self_card"]:
+        return None
+    return tuple(indices)
+
+
+def _reported_number(value):
+    return isinstance(value,str) and value.strip().isascii() and value.strip().isdigit() and bool(value.strip().strip("0"))
+
+
+def _usable_reference(value):
+    token = bank_posting_pairs._identifier(value)
+    return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./_-]{0,127}", token)
+                and any(ch in "123456789" for ch in token))
+
+
+def _book_scope(values, columns):
+    account = values[columns[1]]
+    raw_coin = table._text(values[columns[3]])
+    currency = table._CURRENCY.get(raw_coin, raw_coin.upper())
+    if _reported_number(account) and currency in table._ISO_CURRENCIES:
+        return account.strip(), currency
+    return None
+
+
+_VOUCHER_HEADINGS = frozenset(("凭证号", "凭证编号"))
+_A1 = re.compile(r"(?<![A-Za-z])([A-Za-z]{1,3})\s*(\d{1,7})(?!\d)")
+_RC = re.compile(r"R\s*(\d{1,7})\s*C\s*(\d{1,5})", re.IGNORECASE)
+_CJK = re.compile(r"[㐀-鿿]")
+
+
+def _cell_text(value):
+    raw = table._literal_tier_cell(value)
+    return raw if isinstance(raw, str) else "" if raw is None else str(raw)
+
+
+_NOTE = re.compile(r"[\u3400-\u9fff\s:：,，;；()（）]")
+_A1_RANGE = re.compile(r"(?<![A-Za-z])[A-Za-z]{1,3}\s*(\d{1,7})\s*[:：~～至到-]\s*[A-Za-z]{1,3}\s*(\d{1,7})(?!\d)")
+_ORDINAL_ROW = re.compile(r"第\s*(\d{1,7})\s*行")
+# "本行" also means "this bank", so it needs an explicit prior-posting use.
+_SELF_BANK_OR_ROW = re.compile(r"本行")
+_SELF_ROW = re.compile(r"本笔|此行|该行")
+_PRIOR_USE = re.compile(r"前笔|上笔|上一笔|前一笔|另笔|他笔|不是本笔|非本笔")
+_QUERY_USE = re.compile(r"查询|前笔|上笔|上一笔|前一笔|另笔|他笔|不是本笔|非本笔")
+
+
+class _RegionCitations:
+    """One linear pass over a table region, indexed for identifier citations.
+
+    Whole cells are counted exactly. Every transaction or voucher literal of
+    the region is searched as a substring of each written note (a cell with
+    CJK text, spaces or punctuation) by set lookups grouped by literal length.
+    Notes also address physical rows by A1/RC coordinates, A1 ranges,
+    "第N行", or "本行/本笔" together with a prior-query use.
+    """
+
+    def __init__(self, rows, first, stop, identifier_columns):
+        self.cells, self.cited, self.addressed = Counter(), set(), set()
+        # Physical rows holding each identifier literal, per identifier column.
+        self.positions = {}
+        notes = []
+        tokens = set()
+        for pos in range(first, stop + 1):
+            cells = rows[pos - 1]
+            for column, value in enumerate(cells):
+                text = _cell_text(value)
+                if not text:
+                    continue
+                self.cells[text.strip()] += 1
+                if column in identifier_columns:
+                    self.positions.setdefault((column, text.strip()), []).append(pos)
+                    if len(text.strip()) >= 4:
+                        tokens.add(text.strip())
+                if _NOTE.search(text):
+                    notes.append((pos, text))
+        lengths = {}
+        for token in tokens:
+            lengths.setdefault(len(token), set()).add(token)
+        for pos, text in notes:
+            # One set lookup per position and distinct identifier length.
+            for size, group in lengths.items():
+                for i in range(len(text) - size + 1):
+                    if text[i:i + size] in group:
+                        self.cited.add(text[i:i + size])
+            if not _CJK.search(text):
+                continue
+            self.addressed.update(int(row) for _, row in _A1.findall(text))
+            self.addressed.update(int(row) for row, _ in _RC.findall(text))
+            self.addressed.update(int(row) for row in _ORDINAL_ROW.findall(text))
+            for low, high in _A1_RANGE.findall(text):
+                low, high = sorted((int(low), int(high)))
+                # Only rows of this region can be addressed; clip, never drop.
+                self.addressed.update(range(max(low, first), min(high, stop) + 1))
+            if (_SELF_ROW.search(text) and _QUERY_USE.search(text)
+                    or _SELF_BANK_OR_ROW.search(text) and _PRIOR_USE.search(text)):
+                self.addressed.add(pos)
+
+    def status(self, number, values, reference_column, identifiers):
+        """How far this row's own identifiers prove only this row.
+
+        ``exclusive``: cited nowhere else. ``column_repeat``: the only other
+        occurrences are whole cells of the same identifier column on other
+        rows (a group decided later as a whole). Anything else holds the row:
+        a short reference, a note mentioning an identifier or addressing this
+        physical row, or a repeat in any other column.
+        """
+        reference, *others = [(column, value.strip() if isinstance(value, str) else "")
+                              for column, value in identifiers]
+        # A short literal cannot be traced as an identifier in free text.
+        if len(reference[1]) < 4:
+            return "short_reference"
+        if number in self.addressed:
+            return "row_addressed"
+        own = Counter(_cell_text(value).strip() for value in values)
+        repeated = False
+        for kind, (column, token) in (("reference", reference),
+                                      *(("voucher", item) for item in others if len(item[1]) >= 4)):
+            if token in self.cited:
+                return kind + "_in_note"
+            elsewhere = self.cells[token] - own[token]
+            same_column = len(self.positions.get((column, token), ())) - 1
+            if elsewhere > same_column:
+                return kind + "_repeated_in_other_cells"
+            repeated = repeated or same_column > 0
+        return "column_repeat" if repeated else "exclusive"
+
+
+def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False):
+    """Only decode originals of rows that already have posting competitors."""
+    suffix = session["suffix"]
+    if suffix not in SUFFIXES:
+        return {}
+    found = {}
+    try:
+        with snapshot({**session, "source_state": session.get("source_state", "retained")}, snapshot=True) as stream:
+            for path, sheet in _registered_sheets(stream, suffix, profile, wanted):
+                rows = sheet["rows"]
+                document = docs.get(path)
+                if not document or members.get(path) != sheet["sha256"]:
+                    continue
+                headers = document.get("header_rows", ())
+                layouts, citations = {}, {}
+                for number in wanted.get(path, ()):
+                    index = bisect_right(headers, number) - 1
+                    if index < 0 or not headers[index] < number <= len(rows):
+                        continue
+                    first = headers[index]
+                    head, values = rows[first - 1], rows[number - 1]
+                    if len(values) != len(head):
+                        continue
+                    if first not in layouts:
+                        try:
+                            columns = table._region(head, None, None, strict=True, profile=profile)[0]
+                        except table.TableImportError:
+                            continue
+                        widths = [sum(item.get("source_text_role") != "remark" for item in columns.get(field, ()))
+                                  for field in _TEXT]
+                        alternatives = max(widths) > 1
+                        # Use only a uniquely named transaction reference for the
+                        # independent-row control, never a memo or a voucher alias.
+                        references = [item["index"] for item in columns.get("trade_no", ())
+                                      if table._norm(item["source_name"]) in {"交易流水号", "银行交易流水号", "交易单号", "订单号"}]
+                        headings = tuple(table._text(cell) for cell in head)
+                        ref = references[0] if len(references)==1 else None
+                        card = (_own_card_columns(columns,headings) if sheet.get("encoding") in
+                                {"utf-8-sig","gb18030","utf-16"} else None)
+                        counts = Counter()
+                        if card and ref is not None:
+                            stop = headers[index+1]-1 if index+1<len(headers) else len(rows)
+                            for pos in range(first,stop):
+                                source_row = rows[pos]
+                                if len(source_row)!=len(head):
+                                    counts.clear()
+                                    break
+                                value = source_row[ref]
+                                if _usable_reference(value):
+                                    counts[value.strip(),_book_scope(source_row,card)]+=1
+                        layouts[first] = headings, alternatives, ref, any(widths), card, counts
+                    headings, alternatives, ref, has_text, card, counts = layouts[first]
+                    literals = tuple(table._literal_tier_cell(v) for v in values)
+                    invalid = any(isinstance(v, table._XlsxError) or isinstance(v, table._WorkbookValue)
+                                  and (v.formula or v.invalid_type) for v in values)
+                    reference = (headings[ref], literals[ref]) if ref is not None and isinstance(literals[ref], str) and literals[ref] else None
+                    citation = (None, None)
+                    if exclusivity and reference and not invalid:
+                        voucher_columns = {i for i, name in enumerate(headings) if table._norm(name) in _VOUCHER_HEADINGS}
+                        if first not in citations:
+                            stop = headers[index+1]-1 if index+1<len(headers) else len(rows)
+                            citations[first] = _RegionCitations(rows, first + 1, stop, {ref, *voucher_columns})
+                        vouchers = [(i, literals[i]) for i in sorted(voucher_columns) if isinstance(literals[i], str)]
+                        # (status, (region index, reference column, reference literal)) for group decisions.
+                        citation = (citations[first].status(number, values, ref, [(ref, reference[1]), *vouchers]),
+                                    (citations[first], ref, reference[1].strip()))
+                    found[path, number] = first, alternatives, None if invalid else (headings, literals), reference, has_text, card, bool(reference and card and _book_scope(literals,card)
+                        and counts[reference[1].strip(),_book_scope(literals,card)]==2
+                        and not counts[reference[1].strip(),None]), ref, *citation
+    except (ServiceError, table.TableImportError, ValueError, OSError, BadZipFile):
+        return {}
+    return found
+
+
+def _distinct(row, original, prior, other):
+    if original is None or other is None:
+        return False
+    left, right = original[3], other[3]
+    return bool(left and right and left[0] == right[0] and left[1] != right[1]
+                and left[1] == row.get("trade_no") and right[1] == prior.get("trade_no"))
+
+
+def _alternate(left, right):
+    return bool(left and left[1] or right and right[1])
+
+
+def _card_sets(present, roles, plan):
+    """Rows comparable even before the optional card was supplied.
+
+    Only complete native records of the same member/region are considered.
+    Missing and reported card values remain separate journal evidence.
+    """
+    groups=defaultdict(list)
+    for item,member,n,original in present:
+        if not original or not original[2] or not original[5]:
+            continue
+        active = roles.get((member,original[0]),{})
+        if any(active.get(k)!= {index} for k,index in zip(
+                ("self_card","self_account","direction","currency"),original[5])):
+            continue
+        pos = item["_source_row"]
+        if pos in plan.get("_trial_occurrence_links",{}) or table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][pos-1]["details"]:
+            continue
+        headings, literals=original[2]
+        c,account,direction,_=original[5]
+        own=literals[account]
+        if _book_scope(literals,original[5])!=(item.get("self_account"),item.get("currency")):
+            continue
+        side=table._enum(literals[direction])
+        leg="payer_account" if side in table._OUT else "payee_account" if side in table._IN else None
+        if leg is None or item.get(leg)!=own.strip():
+            continue
+        value=literals[c]
+        if not isinstance(value,str):
+            continue
+        key=(member,original[0],headings,c,original[5],literals[:c],literals[c+1:],
+             importer._row_key(item),item.get("self_account"),item.get("self_name"),item.get("_occurrence_scope") or "")
+        groups[key].append((item,n,value.strip(),original))
+    membership={}
+    established={}
+    deferred=set()
+    for group_key,rows in groups.items():
+        blank=[entry for entry in rows if not entry[2]]
+        filled=[entry for entry in rows if entry[2]]
+        if not blank:
+            # Two different reported instruments do not establish either
+            # co-support or independent money. Keep both original claims.
+            if len({entry[2] for entry in filled})>1:
+                for item,n,_,original in filled:
+                    pos=item["_source_row"]
+                    deferred.add(pos)
+                    plan.setdefault("_card_conflict_notes",{})[pos]=(
+                        f"R{n}C{original[5][0]+1}的独立卡栏与同表可比原行有不同原报；"
+                        "没有空卡基础行或独立交易依据，保留原格，本行资金待核。")
+            continue
+        if not filled:
+            continue
+        anchor=blank[0][0]["_source_row"]
+        for item,_,_,_ in rows:
+            membership[item["_source_row"]]=anchor
+        original=blank[0][3]
+        ref=original[3]
+        if (len(rows)==2 and _reported_number(filled[0][2])
+                and filled[0][2]!=blank[0][0].get("self_account")
+                and original[6] and ref and _usable_reference(ref[1])
+                and original[7] in roles[group_key[0],original[0]].get("trade_no",())
+                and ref[1].strip()==blank[0][0].get("trade_no")):
+            established[anchor]=rows
+        else:
+            # The blank row already supports its own account and movement.
+            # The other observation still lacks exclusive linkage.
+            deferred.update(item["_source_row"] for item,_,_,_ in rows if item["_source_row"]!=anchor)
+    return membership, established, deferred
+
+
+_DECIMAL_TEXT = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?")
+
+
+def _same_literal(left, right):
+    """Exact for text; a typed workbook number only equals canonical decimal text."""
+    if left is None or right is None or left == "" or right == "":
+        return left in (None, "") and right in (None, "")
+    if isinstance(left, str) and isinstance(right, str):
+        return left == right
+    if isinstance(left, bool) or isinstance(right, bool):
+        return left is right
+    if isinstance(left, str) or isinstance(right, str):
+        text, number = (left, right) if isinstance(left, str) else (right, left)
+        if not isinstance(number, (int, float, Decimal)) or not _DECIMAL_TEXT.fullmatch(text):
+            return False
+        return Decimal(text) == Decimal(str(number))
+    if isinstance(left, (int, float, Decimal)) and isinstance(right, (int, float, Decimal)):
+        return Decimal(str(left)) == Decimal(str(right))
+    return left == right
+
+
+def _named_literals(original):
+    headings, literals = original[2]
+    named = {}
+    for heading, literal in zip(headings, literals):
+        name = table._norm(heading)
+        if not name or name.lower().startswith("unnamed"):
+            # An unnamed physical column can only be left out while empty.
+            if literal not in (None, ""):
+                return "unnamed_column_has_value"
+            continue
+        if name in named:
+            return "ambiguous_headings"
+        named[name] = literal
+    return named
+
+
+def _stored(field, value):
+    if value is None or value == "":
+        return ""
+    if field in {"amount", "balance"}:
+        try:
+            return Decimal(str(value)).quantize(Decimal("0.01"))
+        except ArithmeticError:
+            return ("invalid", str(value))
+    return importer._tkey(value) if hasattr(value, "isoformat") else str(value)
+
+
+def support_decision(item, original, competitors, old, group, witnesses):
+    """Decide whether this row independently supports one existing flow.
+
+    The later carrier must prove the record from its own cells: one readable
+    original row, a uniquely named transaction reference cited nowhere else in
+    its region, every stored field equal to the single active observation and
+    every shared original column carrying the same literal as each registered
+    carrier row. Anything less keeps the row pending; it never creates money.
+    Returns ``(flow_id, None)``, ``(flow_id, "column_repeat")`` when the row
+    passes but its identifier repeats in its own column (released only with
+    the whole group), or ``(None, reason)``.
+    """
+    if len(group) != 1 or witnesses:
+        return None, "same_key_competition"
+    if not original or original[2] is None:
+        return None, "original_unreadable"
+    if not original[3]:
+        return None, "no_unique_reference"
+    status = original[8] if len(original) > 8 else None
+    if status not in ("exclusive", "column_repeat"):
+        return None, status or "reference_cited_elsewhere"
+    fids = {entry[0] for entry in competitors}
+    if len(fids) != 1:
+        return None, "several_existing_observations"
+    incoming = _named_literals(original)
+    if isinstance(incoming, str) or not incoming:
+        return None, incoming or "no_named_columns"
+    fields = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
+    for fid, prior, src, member, _, number, _ in competitors:
+        if any(_stored(field, item.get(field)) != _stored(field, prior.get(field)) for field in fields):
+            return None, "stored_field_differs"
+        other = old.get(src, {}).get((member, number))
+        if not other or other[2] is None:
+            return None, "registered_original_unreadable"
+        registered = _named_literals(other)
+        if isinstance(registered, str) or not registered:
+            return None, registered or "no_named_columns"
+        if not (incoming.keys() <= registered.keys() or registered.keys() <= incoming.keys()):
+            return None, "column_sets_differ"
+        if any(not _same_literal(incoming[name], registered[name]) for name in incoming.keys() & registered.keys()):
+            return None, "shared_literal_differs"
+    # A literal repeated in its own column is decided for the whole group.
+    return fids.pop(), None if status == "exclusive" else "column_repeat"
+
+
+SHORT_REFERENCE_NOTE = "本行原号不足四位，无法排除被其他原格引用，来源待核。"
+
+
+def _support(plan, held, pos, fid):
+    held.discard(pos)
+    plan.setdefault("_card_existing_postings",{})[pos]=fid
+    details=plan["records"][pos-1]["details"]
+    if SUPPORT_NOTE not in details.get("reason",""):
+        details["reason"]=(details.get("reason","")+" "+SUPPORT_NOTE).strip()
+
+
+def _group_bijection(region, column, literal, members, old):
+    """Release a repeated identifier only as a whole, one-to-one group.
+
+    Every row of this region carrying the literal in its identifier column
+    must have passed the row-level proof, each must support a different
+    existing observation, and the registered carrier must hold the literal
+    on exactly as many rows of its own identifier column, each of them one
+    of those observations. Otherwise every row of the group stays pending.
+    """
+    rows = sorted(region.positions.get((column, literal), ()))
+    if sorted(number for _, _, number, _ in members) != rows:
+        return False
+    if len({fid for _, fid, _, _ in members}) != len(members):
+        return False
+    registered, carriers = {}, None
+    for _, fid, _, competitors in members:
+        rows_by_carrier = {}
+        for entry_fid, _, src, member, _, number, _ in competitors:
+            if entry_fid != fid:
+                return False
+            rows_by_carrier.setdefault((src, member), set()).add(number)
+        # Each member corresponds to exactly one row of every registered carrier.
+        if carriers is None:
+            carriers = set(rows_by_carrier)
+        if set(rows_by_carrier) != carriers or any(len(numbers) != 1 for numbers in rows_by_carrier.values()):
+            return False
+        for carrier, numbers in rows_by_carrier.items():
+            registered.setdefault(carrier, set()).update(numbers)
+    # Each registered carrier must hold the literal on exactly the rows that
+    # correspond to this group, one row per member.
+    for (src, member), numbers in registered.items():
+        if len(numbers) != len(members):
+            return False
+        prior = old.get(src, {}).get((member, min(numbers)))
+        if not prior or len(prior) < 10 or prior[9] is None:
+            return False
+        prior_region, prior_column, _ = prior[9]
+        if sorted(prior_region.positions.get((prior_column, literal), ())) != sorted(numbers):
+            return False
+    return bool(registered)
+
+
+def _registered_replays(present, entries, members, journal, ordinary, rank, container, foldable):
+    """Rows that replay a physical row this case already registered.
+
+    The same member bytes at the same physical row, with the stored facts and
+    own identity unchanged, are linked to their registered flow again and add
+    no money. This mirrors the writer. A standalone table folds every such
+    row, whichever carrier registered those bytes. An archive reuses each
+    flow once: first for the record of the same member path, in the writer's
+    profile order, and then in source order for the ordinary standalone CSV
+    of those bytes. Any further comparable row stays under the guard.
+    Returns ``{plan position: flow id}``.
+    """
+    unchanged = _same_facts
+    replays = {}
+    if not container:
+        for item, member, number, _ in present:
+            for fid, prior, _, _, sha, old_number, _ in entries:
+                if (sha, old_number) == (members.get(member), number) and unchanged(item, prior) and foldable(item, fid):
+                    replays[item["_source_row"]] = fid
+                    break
+        return replays
+    taken = set()
+    requested = {item["_record_key"]: item for item, _, _, _ in present if item.get("_record_key")}
+    for fid, prior, src, old_member, _, old_number, _ in sorted(entries, key=lambda entry: (rank[entry[2]], entry[0])):
+        item = requested.get(journal.get((src, old_member, old_number)))
+        if item is not None and item["_source_row"] not in replays and fid not in taken and unchanged(item, prior):
+            replays[item["_source_row"]] = fid
+            taken.add(fid)
+    entries = sorted(entries, key=lambda entry: entry[0])
+    for item, member, number, _ in present:
+        if item["_source_row"] in replays:
+            continue
+        for fid, prior, src, old_member, sha, old_number, _ in entries:
+            if (fid not in taken and src in ordinary and (sha, old_number) == (members.get(member), number)
+                    and journal.get((src, old_member, old_number)) == table.record_key("table.csv", sha, old_number)
+                    and unchanged(item, prior)):
+                replays[item["_source_row"]] = fid
+                taken.add(fid)
+                break
+    return replays
+
+
+def _declared(scope):
+    """An institution scope declared by the source, not one bound per upload."""
+    return bool(scope) and not scope.startswith("unscoped:")
+
+
+def _same_facts(left, right):
+    return (importer._row_key(left) == importer._row_key(right)
+            and all((left.get(name) or "") == (right.get(name) or "") for name in ("self_account", "self_name")))
+
+
+def _one_posting(item, peer, original, other, same_region, evidence, container, twins):
+    """Two rows of this upload with equal facts that are recorded as one posting.
+
+    The writer folds them: one occurrence identity, one source-posting key of
+    an archive member, or one standalone table region. And the originals show
+    a single posting: every cell is equal, or the rows report the same
+    running balance after a movement under a transaction number that this
+    table region gives to no other row (``twins()`` are the physical rows
+    with these facts). A second posting would have moved the balance; a
+    number shared with a reversal or another leg proves nothing.
+    """
+    if evidence:
+        folded = (item.get("_occurrence_key") and item["_occurrence_key"] == peer.get("_occurrence_key")
+                  and (item.get("_occurrence_scope") or "") == (peer.get("_occurrence_scope") or ""))
+    elif container:
+        folded = (item.get("_source_posting_record_key")
+                  and item["_source_posting_record_key"] == peer.get("_source_posting_record_key"))
+    else:
+        folded = same_region
+    if not folded:
+        return False
+    if original and other and original[2] is not None and original[2] == other[2]:
+        return True
+    if (not item.get("trade_no") or item.get("balance") in (None, "") or not Decimal(item["amount"])
+            or not original or len(original) < 10 or original[9] is None):
+        return False
+    region, column, literal = original[9]
+    return literal == item["trade_no"] and set(region.positions.get((column, literal), ())) <= twins()
+
+
+def held_rows(case, plan, rows, session, snapshot):
+    plan.pop("_card_posting_keys",None)
+    plan.pop("_card_existing_postings",None)
+    plan.pop("_card_review_notes",None)
+    plan.pop("_card_conflict_notes",None)
+    if not rows or not session or session["surface"] != "v1" or session["suffix"] not in SUFFIXES:
+        return set()
+    archived = session["suffix"] == _ZIP
+    # Occurrence and trial sources keep their own registered identities. The
+    # archive writer keeps one flow per member record and standalone CSV
+    # bytes; a standalone table folds equal rows.
+    replayable = (plan["profile"] not in evidence_resolution.OCCURRENCE_PROFILES
+                  and plan["profile"] not in table.TRIAL_TABLE_PROFILES)
+    container = plan["profile"] in table_archive.SUPPORTED_PROFILES
+    evidence = plan["profile"] in evidence_resolution.OCCURRENCE_PROFILES
+    bank_workbook = plan["profile"] in table.BANK_FEEDBACK39_WORKBOOK_PROFILES
+    compare_originals = bank_workbook or plan["profile"] in table.CSV_DIRECT_ORIGINAL_PROFILES
+    incoming = defaultdict(list)
+    for row in rows:
+        # The guard only acts on a comparable monetary observation in this
+        # case, with its own clock basis and at least one known endpoint.
+        if row.get("currency") and (row.get("payer_account") or row.get("payee_account")):
+            incoming[_key(row)].append(row)
+    if not incoming:
+        return set()
+    args = [list(x) for x in zip(*incoming)]
+    fields = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
+    select = ",".join("v." + name for name in fields)
+    # Preserve the active source link: neither an unlinked legacy display
+    # row nor another case can nominate a posting.
+    cursor = db.con().execute(f"""
+        select v.id,{select},s.source_id,s.parser_version,r.member_path,m.sha256,r.source_row,
+               json_exists(r.details_json,'$.source_text_bindings'),
+               s.filename,s.sheet,s.row_kind,s.sha256,m.encoding,r.record_key,
+               json_extract_string(r.details_json,'$.occurrence_scope'),
+               json_exists(r.details_json,'$.{table.VERIFIED_REFERENCE_OCCURRENCE}')
+        from flows v semi join (
+          select unnest(?::boolean[]) is_utc,unnest(?::timestamp[]) tm,
+            unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,
+            unnest(?::varchar[]) payer,unnest(?::varchar[]) payee
+        ) w on (v.trade_time_utc is not null)=w.is_utc and coalesce(v.trade_time_utc,v.trade_time)=w.tm
+          and v.amount=w.amt and v.currency=w.cur
+          and coalesce(v.payer_account,'')=w.payer and coalesce(v.payee_account,'')=w.payee
+        join flow_sources f on f.case_id=v.case_id and f.flow_id=v.id
+        join import_source_operations op on op.case_id=f.case_id and op.source_id=f.source_id and op.active
+        join import_sources s on s.case_id=f.case_id and s.source_id=f.source_id
+        join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path and m.role='table'
+        where v.case_id=? and r.disposition in ('imported','duplicate')
+        """, [*args, case])
+    history = defaultdict(list)
+    previous = {}
+    # Registered record keys of table sources, and the sources registered as
+    # an ordinary standalone text CSV: the only other carrier whose bytes an
+    # archive member replays (never an Excel alias).
+    journal, ordinary, rank, scopes, vouchered = {}, set(), {}, {}, set()
+    linkable = table_archive.SUPPORTED_PROFILES | table.SUPPORTED_PROFILES
+    precedence = {profile: index for index, profile in enumerate(table_archive.PROFILE_PRECEDENCE)}
+    while batch := cursor.fetchmany(1024):
+        for fid, *values in batch:
+            prior = dict(zip(fields, values[:len(fields)]))
+            (src, version, member, sha, number, alternate,
+             filename, sheet, row_kind, source_sha, encoding, record_key, declared, voucher) = values[len(fields):]
+            if (key := _key(prior)) not in incoming:
+                continue
+            members, positions, profile = previous.setdefault(src, ({}, defaultdict(set), version))
+            members[member] = sha
+            positions[member].add(number)
+            history[key].append((fid, prior, src, member, sha, number, alternate))
+            rank[src] = precedence.get(version, len(precedence))
+            if _declared(declared):
+                scopes[src, member, number] = declared
+            if voucher:
+                vouchered.add(fid)
+            if replayable and version in linkable:
+                journal[src, member, number] = record_key
+                if ordinary_csv_member(version, {"filename": filename, "sheet": sheet, "row_kind": row_kind, "sha256": source_sha},
+                                       {"member_path": member, "role": "table", "encoding": encoding, "sha256": sha}):
+                    ordinary.add(src)
+    read_only=defaultdict(list)
+    for item in plan.get("_unselected_card_witnesses",()):
+        key=_key(item)
+        if key in incoming:
+            read_only[key].append(item)
+    collisions = {key for key, group in incoming.items() if len(group) > 1 or key in history or key in read_only}
+    if not collisions:
+        return set()
+    members = {m["member_path"]:m["sha256"] for m in plan["members"]}
+    docs = {d["member_path"]:d for d in plan["documents"]}
+    wanted = defaultdict(set)
+    for key in collisions:
+        for item in (*incoming[key],*read_only[key]):
+            record = plan["records"][item["_source_row"] - 1]
+            wanted[record["member_path"]].add(record["source_row"])
+    actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True)
+    old = {}
+    for src, (prior_members, positions, profile) in previous.items():
+        saved = db.q_raw("""select * from import_sessions
+            where case_id=? and import_id=? and stage='done' and source_state='retained'""", [case,src])
+        if not saved:
+            continue
+        receipt = json.loads(saved[0]["result_json"] or "{}")
+        documents = {d["member_path"]:d for d in (receipt.get("table_summary") or {}).get("documents", ())}
+        old[src] = _original_rows(saved[0], prior_members, documents, positions, profile, snapshot, exclusivity=True)
+    roles=defaultdict(lambda: defaultdict(set))
+    for column in plan.get("mapping_evidence",()):
+        roles[column["member_path"],column["header_row"]][column["field"]].add(column["column_index"]-1)
+    held = set()
+    groups = {}
+    linked = plan.get("_trial_occurrence_links", {})
+
+    def foldable(item, fid):
+        # A standalone table folds a row without a number into a flow that
+        # holds a verified voucher only when the row is verified the same way.
+        return bool(item.get("trade_no") or fid not in vouchered
+                    or table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][item["_source_row"] - 1]["details"])
+
+    for key in collisions:
+        group = incoming[key]
+        contested = {}
+        present = []
+        for item in group:
+            record = plan["records"][item["_source_row"] - 1]
+            member, number = record["member_path"], record["source_row"]
+            present.append((item, member, number, actual.get((member,number))))
+        authorized = {item["_source_row"] for item in group}
+        comparison = list(present)
+        for item in read_only[key]:
+            record=plan["records"][item["_source_row"]-1]
+            member,number=record["member_path"],record["source_row"]
+            comparison.append((item,member,number,actual.get((member,number))))
+        membership, established, deferred = _card_sets(comparison, roles, plan)
+        held.update(deferred & authorized)
+        source_notes = {}
+        for item,member,n,original in present:
+            pos=item["_source_row"]
+            if pos not in membership:
+                continue
+            anchor=membership[pos]
+            cn,an,_,_=original[5]
+            source_notes.setdefault(anchor,[]).append((pos,n,cn+1,an+1))
+        for anchor, entries in source_notes.items():
+            _,_,card_column,account_column=entries[0]
+            cites="、".join(f"R{n}C{card_column}" for _,n,_,_ in entries[:8])
+            if anchor in established:
+                msg=(f"本方账号原栏C{account_column}及账面事实相同，交易原号在本表区的同账同币范围唯一对应这两行。"
+                     f"独立卡栏{cites}一处未给、一处已报，账面只计一次；两行分别保留各自原格。")
+            else:
+                msg=(f"本方账号原栏C{account_column}可核。独立卡栏{cites}有不同留存，"
+                     "原号或卡栏竞争未能排他核同；空卡原行可独立计量，其余仅留来源待核。")
+            for pos,_,_,_ in entries:
+                if len(entries)==1 and read_only[key]:
+                    msg=("本次只办理所选原行。本方账号与独立卡栏分别保留；成员内另有可比来源。"
+                         + ("已核同一原报流水号及其适用范围。" if anchor in established else
+                            "原号或多卡竞争仍不具排他依据；未将补报卡号当作新增资金依据。"))
+                plan.setdefault("_card_review_notes",{})[pos]=(msg,anchor,
+                    tuple(i for i,_,_,_ in entries) if anchor in established else ())
+        registered={}
+        for anchor, entries in established.items():
+            path=next(member for item,member,_,_ in comparison if item["_source_row"]==anchor)
+            positions={entry[1] for entry in entries}
+            representative=entries[0][0]
+            fids={fid for fid,prior,src,m,digest,pos,_ in history.get(key,())
+                  if (m,digest)==(path,members[path]) and pos in positions
+                  and old.get(src,{}).get((m,pos)) and old[src][m,pos][2] is not None
+                  and importer._row_key(representative)==importer._row_key(prior)
+                  and all((representative.get(k) or "")==(prior.get(k) or "") for k in ("self_account","self_name"))}
+            if len(fids)>1:
+                held.update(item["_source_row"] for item,_,_,_ in entries if item["_source_row"] in authorized)
+            elif fids:
+                registered[anchor]=(path,members[path],positions,fids.pop())
+        # A registered physical row arriving again is written as a duplicate
+        # of its flow. It competes with neither the other rows of an archive
+        # nor the other sources of that flow; a further row stays guarded.
+        replays = _registered_replays([entry for entry in present if entry[0]["_source_row"] not in held],
+                                      history.get(key, ()), members, journal, ordinary, rank, container, foldable) if replayable else {}
+        # The same trial original through its other entry is already bound
+        # to its one proved flow and written as that flow's duplicate.
+        bound = {item["_source_row"]: linked[item["_source_row"]] for item in group
+                 if item["_source_row"] in linked and item["_source_row"] not in held}
+        signatures, twin_rows = {}, {}
+
+        def facts(row):
+            number = row["_source_row"]
+            if number not in signatures:
+                signatures[number] = (importer._row_key(row), row.get("self_account") or "", row.get("self_name") or "")
+            return signatures[number]
+
+        def twins(row, path):
+            number = row["_source_row"]
+            if number not in twin_rows:
+                twin_rows[number] = {n for other_row, other_path, n, _ in present
+                                     if other_path == path and facts(other_row) == facts(row)}
+            return twin_rows[number]
+
+        for item, member, number, original in present:
+            pos=item["_source_row"]
+            if pos in held:
+                continue
+            anchor=membership.get(pos)
+            identity = importer._row_key(item)
+            scope = item.get("_occurrence_scope")
+            verified = table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][pos - 1]["details"]
+            for peer, peer_member, _, other in () if pos in bound or container and pos in replays else present:
+                unreadable_member = archived and (original is None or other is None)
+                if (peer is item or anchor is not None and membership.get(peer["_source_row"])==anchor
+                        or (not compare_originals and not unreadable_member and not _alternate(original, other))
+                        or _distinct(item, original, peer, other)):
+                    continue
+                # Two complete rows in one actual table may have separate
+                # description values. Reusing the normalized summary may not
+                # fold them if that presentation made their keys identical.
+                if (original and other and member == peer_member and original[0] == other[0]
+                        and original[2] is not None and other[2] is not None
+                        # An explicitly different source book is a distinct
+                        # ledger observation, even when one transfer is possible.
+                        and (not bank_workbook or original[2] == other[2]
+                             or item["self_account"] != peer["self_account"])
+                        # ZIP keeps different physical records by key. It
+                        # cannot consume the standalone same-row fold.
+                        and (not archived or original[2] != other[2])
+                        and (original[2] == other[2]) == (identity == importer._row_key(peer))):
+                    continue
+                # Institutions declared apart keep separate books; verified
+                # independent vouchers are kept or folded by their own proof.
+                if (evidence and _declared(scope) and _declared(peer.get("_occurrence_scope"))
+                        and scope != peer["_occurrence_scope"]
+                        or verified and table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][peer["_source_row"] - 1]["details"]):
+                    continue
+                if facts(item) == facts(peer) and _one_posting(
+                        item, peer, original, other,
+                        bool(original and other and member == peer_member and original[0] == other[0]),
+                        evidence, container, lambda: twins(item, member)):
+                    continue
+                held.add(item["_source_row"])
+                break
+            if item["_source_row"] in held:
+                continue
+            for fid, prior, src, old_member, sha, old_number, alternate in history.get(key, ()):
+                # Only exact already-linked physical positions can establish a
+                # prior flow for the proved pair. Compare all other competitors.
+                known=registered.get(anchor)
+                if known and (old_member,sha)==known[:2] and old_number in known[2] and fid==known[3]:
+                    continue
+                # The same bytes registered through any carrier, and for an
+                # archive the other sources of the flow it replays.
+                if (pos in replays and (sha == members.get(member) or container and fid == replays[pos])
+                        or pos in bound and (sha == members.get(member) or fid == bound[pos])):
+                    continue
+                # The same rows under another declared institution are that
+                # institution's own book, neither a copy nor a support.
+                if evidence and _declared(scope) and scopes.get((src, old_member, old_number), scope) != scope:
+                    continue
+                other = old.get(src,{}).get((old_member,old_number))
+                unavailable = (archived and original is None) or (other is None and original and original[4])
+                prior_needs_original = previous[src][2] in table.CSV_DIRECT_ORIGINAL_PROFILES | table.BANK_FEEDBACK39_WORKBOOK_PROFILES
+                if (not compare_originals and not prior_needs_original and not alternate and not unavailable
+                        and not _alternate(original, other)):
+                    continue
+                if _distinct(item,original,prior,other):
+                    continue
+                if identity == importer._row_key(prior) and (
+                        (member, members.get(member), number) == (old_member,sha,old_number)
+                        or not archived and original and other and member == old_member and original[0] == other[0]
+                           and original[2] is not None and original[2] == other[2]):
+                    continue
+                held.add(item["_source_row"])
+                contested[item["_source_row"]]=(item,original,key,number)
+                break
+        for pos,(item,original,key,number) in contested.items():
+            fid,reason=support_decision(item,original,history.get(key,()),old,incoming[key],read_only[key])
+            if fid is not None:
+                # Unique or repeated, an identifier is released only when its
+                # rows correspond one to one across both originals.
+                _, region, column, literal = original[8], *original[9]
+                groups.setdefault((id(region), column, literal), (region, column, literal, []))[3].append(
+                    (pos, fid, number, history.get(key,())))
+            elif reason == "short_reference":
+                plan.setdefault("_card_conflict_notes",{})[pos]=SHORT_REFERENCE_NOTE
+        for anchor,entries in established.items():
+            eligible=[item for item,_,_,_ in entries if item["_source_row"] in authorized and item["_source_row"] not in held]
+            if not eligible:
+                continue
+            leader=min(eligible,key=lambda item:item["_source_row"])
+            for item in eligible:
+                if anchor in registered:
+                    plan.setdefault("_card_existing_postings",{})[item["_source_row"]]=registered[anchor][3]
+                if archived and len(eligible)>1:
+                    plan.setdefault("_card_posting_keys",{})[item["_source_row"]]=(
+                        leader["_record_key"],leader.get("_occurrence_key"),leader.get("_occurrence_scope"),leader["_source_row"])
+    for region, column, literal, members in groups.values():
+        if _group_bijection(region, column, literal, members, old):
+            for pos, fid, _, _ in members:
+                _support(plan, held, pos, fid)
+    return held

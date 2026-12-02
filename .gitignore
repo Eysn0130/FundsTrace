@@ -46,3 +46,5 @@ playwright-report/
 test-results/
 /.playwright-cli/
 /output/
+/.claude/settings.local.json
+/CLAUDE.local.md

@@ -61,7 +61,12 @@ def test_public_ordinary_preview_stages_each_member_before_the_next(client, data
         assert response.status_code == 200, response.text
         view = response.json()
         assert view["table_summary"]["profile"] == table_archive.PROFILE
-        assert prior_records == [0, 2]
+        # Each member is staged before the next one is decoded. Both members
+        # hold one row competing for the same posting, so the overlap guard
+        # reads each of them once more, only after staging has finished
+        # (precedent: test_single_file_event_profile; an archive keeps one
+        # flow per member record, and differing originals hold the row).
+        assert prior_records == [0, 2, 3, 3]
         job = complete(client, cid, view)
         assert job["stage"] == "done" and job["result"]["ok"] == 3, job
         facts = database.q_raw("select payer_account,payee_account,amount,currency,balance,trade_time,summary from flows where case_id=? order by id", [cid])

@@ -1,0 +1,135 @@
+"""Run one approved local review using a pinned official Harness installation."""
+from collections.abc import Callable
+from dataclasses import dataclass
+from hashlib import file_digest
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+from .desktop_model_trial import ProviderError
+
+
+# Pins are for the two tested Mac arm64 installation images. Their offline
+# manifests bind the remaining executable and profile bytes.
+SUPPORTED_RELEASES = {
+    "cd5ef8148158c3a752a658978873241fdf8e2bbc": (
+        "506ad1fc7c40f71ce8c6afe08724fdd55020c1a527d7a7a185c559d39ecfcaf1", "0.84.2",
+        "245e0321af97d3c21dd4e7104457334dfe3c3ba7982d0db75363e354565f8cbb",
+        "bfa5b3d9bd0cb5aa312c80370dae0dab8a7ae1a14f94eb6be1cd7074a03a46ca",
+        "9575365ce609dca8e1fd4fa72471d55006e1e0f81310c0808f93abc4bc14bbf9"),
+    "4b399c39a6d1479cd84ca591b4d7c88e24d38a96": (
+        "dbe5dc43a686cad2e2c6d20c94a7d56abbfad8dd62213a7a8a7c91662b3537d1", "1.3.0",
+        "ba7073582822078d8c90bca3facacc46690bc5366fab4b815aeef9148cd6e854",
+        "99078f4074c9216c14a932777f5d4483dfa08e68d37aa888e8c593db7e395724",
+        "4e9ed07b06a91d844485874c251f312b610d015a4a4fd32c78cde58a7862a3f1"),
+}
+_PROFILE_FILES = ("package.json", "cordis.patch.yml", "stdin-task.mjs", "witness-tool.mjs")
+_PROTOCOLS = {"openai-completions", "openai-responses"}
+_SANDBOX = """(version 1)
+(allow default)
+(deny file-write*)
+(allow file-write* (subpath (param "FUNDS_TRACE_REVIEW_DIR")))
+(deny network*)
+(allow network-outbound (remote ip (param "FUNDS_TRACE_REVIEW_GATE")))
+"""
+
+
+@dataclass(frozen=True)
+class Artifact:
+    path: Path
+    sha256: str
+
+    def verify(self):
+        try:
+            path = self.path.resolve(strict=True)
+            with path.open("rb") as material:
+                if file_digest(material, "sha256").hexdigest() == self.sha256:
+                    return path
+        except OSError:
+            pass
+        raise ProviderError("official review installation invalid")
+
+
+@dataclass(frozen=True)
+class OfficialReviewInstall:
+    revision: str
+    pi_ai: str
+    lock: Artifact
+    node: Artifact
+    installed_lock: Artifact
+    pi_package: Artifact
+    loader: Artifact
+    cli: Artifact
+    tsconfig: Artifact
+    profile: tuple[Artifact, ...]
+
+    def verify(self):
+        versions = (self.lock.sha256, self.pi_ai, self.node.sha256, self.installed_lock.sha256, self.pi_package.sha256)
+        if (SUPPORTED_RELEASES.get(self.revision) != versions
+                or sorted(asset.path.name for asset in self.profile) != sorted(_PROFILE_FILES)):
+            raise ProviderError("unsupported official review release")
+        self.lock.verify()
+        self.installed_lock.verify()
+        self.pi_package.verify()
+        return tuple(asset.verify() for asset in (self.node, self.loader, self.cli, self.tsconfig, *self.profile))
+
+
+class LocalOfficialReviewHost:
+    """A privately selected build. A failed run never selects a different release."""
+
+    def __init__(self, install: OfficialReviewInstall):
+        if sys.platform != "darwin" or getattr(sys, "frozen", False):
+            raise ProviderError("official review host is limited to Mac source trials")
+        install.verify()
+        self.install = install
+
+    def run(self, material, *, protocol, gate_port, client_key, page_choices, before_request,
+            inspect_session: Callable[[Path, subprocess.CompletedProcess], None] | None = None):
+        if protocol not in _PROTOCOLS or not 1 <= gate_port <= 65535:
+            raise ProviderError("unapproved official review transport")
+        payload = material.encode()
+        if not 1 <= len(payload) <= 65536:
+            raise ProviderError("official review input outside local budget")
+        install = self.install
+        # Upgrade and rollback select a separately installed image. A live host
+        # must refuse if a trusted installation path has been replaced since registration.
+        node, loader, cli, tsconfig, *profile_files = install.verify()
+        with TemporaryDirectory(prefix="funds-trace-official-review-") as dirname:
+            workspace = Path(dirname).resolve()
+            home = workspace / "home"
+            cache = workspace / "cache"
+            empty = workspace / "empty"
+            profile = home / "profiles" / "fundstrace-review"
+            for folder in (cache, empty, profile):
+                folder.mkdir(parents=True, mode=0o700)
+            for asset, path in zip(install.profile, profile_files, strict=True):
+                copied = profile / asset.path.name
+                shutil.copyfile(path, copied)
+                Artifact(copied, asset.sha256).verify()
+            sandbox = workspace / "review.sb"
+            sandbox.write_text(_SANDBOX)
+            command = [
+                "/usr/bin/sandbox-exec", "-f", str(sandbox),
+                "-D", f"FUNDS_TRACE_REVIEW_DIR={workspace}", "-D", f"FUNDS_TRACE_REVIEW_GATE=localhost:{gate_port}",
+                str(node), "--import", str(loader), str(cli),
+                "--profile", profile.name,
+            ]
+            environment = {
+                "HOME": str(empty), "DSH_HOME": str(home), "TMPDIR": str(cache),
+                "XDG_CACHE_HOME": str(cache), "PATH": f"{node.parent}:/usr/bin:/bin",
+                "TSX_TSCONFIG_PATH": str(tsconfig), "P149_PROTOCOL": protocol,
+                "P149_GATE_PORT": str(gate_port), "P149_CLIENT_KEY": client_key,
+                "P151_ALLOWED_PAGES": json.dumps(list(page_choices)),
+            }
+            before_request()
+            try:
+                result = subprocess.run(command, input=payload, cwd=empty, env=environment,
+                                        capture_output=True, timeout=90, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                raise ProviderError("official review runtime unavailable") from None
+            if inspect_session is not None:
+                inspect_session(workspace, result)
+            return result

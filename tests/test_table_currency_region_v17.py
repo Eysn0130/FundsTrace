@@ -59,7 +59,10 @@ def test_dated_numeric_header_overlap_does_not_fabricate_certain_flows(suffix):
     ("美元", "USD", "USD", "transaction_valid"),
     ("", "USD", "USD", "transaction_valid"),
     ("USD", "", "USD", "transaction_valid"),
-    ("", "", "CNY", "transaction_valid"),
+    # Currency columns present but blank: the row may belong to a foreign-currency
+    # account, so it stays pending instead of defaulting to CNY (only a table with
+    # no currency column at all keeps the CNY default; see test_default_currency).
+    ("", "", None, "invalid_currency"),
     ("USD", "CNY", None, "invalid_currency"),
     ("UNKNOWN", "USD", None, "invalid_currency"),
     ("02", "", None, "invalid_currency"),

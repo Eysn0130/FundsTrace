@@ -85,7 +85,7 @@ def _selection(cid, source_id, member_path):
                 json_extract_string(r.resolution_evidence,'$.endpoints.payer.name'),o.payer_name,'') raw_payer_name,
             coalesce(json_extract_string(l.ledger_evidence,'$.row.payee_name'),
                 json_extract_string(r.resolution_evidence,'$.endpoints.payee.name'),o.payee_name,'') raw_payee_name,
-            case when o.fact_event_id is null then 'flow:'||cast(o.id as varchar) else 'event:'||o.fact_event_id end report_fact
+            case when o.fact_event_id is null then 'flow:'||cast(coalesce(o.fact_kept_id,o.id) as varchar) else 'event:'||o.fact_event_id end report_fact
         from selected_observations o join _report_member_links r on r.case_id=o.case_id and r.flow_id=o.id
         left join (select * from source_ledger_records where case_id=? and source_id=? and member_path=?) l
             on l.case_id=r.case_id and l.source_id=r.source_id and l.record_no=r.record_no
