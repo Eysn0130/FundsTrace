@@ -79,7 +79,10 @@ def _selected_scope(case_id, sources, targets, card):
     [(ledger, account)] = ledgers
     found = db.q_raw("""select json_extract_string(details_json,'$.bank') issuer,
               json_extract_string(details_json,'$.account_number') account
-        from resolution_entities where case_id=? and entity_id=? and kind='account'""", [case_id, ledger])
+        from resolution_entities where case_id=? and entity_id=? and kind='account'
+          -- An endpoint separated or marked by stated institutions is not a resolved account.
+          and coalesce(json_extract_string(details_json,'$.status'),'') not in ('institution_separated','institution_pending')""",
+        [case_id, ledger])
     if not found or account != found[0]["account"] or not found[0]["issuer"]:
         return None
     return {"ledger": ledger, "account": account, "issuer": found[0]["issuer"], "currency": card["currency"],

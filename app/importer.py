@@ -711,12 +711,13 @@ def _row_key(r, default_currency=""):
     return key + ("explicit_offset", _tkey(r["trade_time_utc"]), r.get("trade_time_original"), r.get("trade_time_offset")) if r.get("trade_time_utc") is not None else key
 
 
-_ISO_SEPARATOR = re.compile(r"^(\d{4}-\d{2}-\d{2})(?:[Tt]|[ \t]+)(?=\d{2}:)")
+# The same closed set of separators as import_validation.time_text_variants.
+_ISO_SEPARATOR = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](?=\d{2}:)")
 
 
 def comparable_time_original(text):
     """An explicit-offset time text with its date/clock separator made ``T``."""
-    return _ISO_SEPARATOR.sub(r"\1T", text.strip()) if isinstance(text, str) else text
+    return _ISO_SEPARATOR.sub(r"\1T", text) if isinstance(text, str) else text
 
 
 def _posting_key(r, default_currency=""):

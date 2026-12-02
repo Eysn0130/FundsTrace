@@ -193,11 +193,11 @@ def test_equal_account_numbers_at_two_banks_stay_separate_endpoints(client, make
     seven = next(edge for edge in graph["edges"] if edge["total"] == "7.00")
     assert seven["source"] != seven["target"]
     stated = sorted((node.get("display_account") or node["account"], node.get("bank") or "") for node in graph["nodes"])
-    assert stated == sorted([("001122", one), ("001122", two), ("SYN-THIRD", "")])
+    assert stated == sorted([("001122", "工商银行"), ("001122", "建设银行"), ("SYN-THIRD", "")])
     registry = client.get(f"/api/v1/cases/{case_id}/resolution")
     assert registry.status_code == 200, registry.text
     assert sorted((entity["account_number"], entity["bank"], entity["status"]) for entity in registry.json()["entities"]) == sorted([
-        ("001122", one, "institution_separated"), ("001122", two, "institution_separated")])
+        ("001122", "工商银行", "institution_separated"), ("001122", "建设银行", "institution_separated")])
 
 
 def test_two_bank_spellings_of_one_institution_keep_one_endpoint(client, make_case):
@@ -224,7 +224,7 @@ def test_a_row_stating_no_institution_stays_on_the_bare_number(client, make_case
     _import(client, case_id, "unlabelled.csv", blob)
     graph = _graph(client, case_id, [item["id"] for item in _flows(client, case_id)])
     banks = sorted((node.get("display_account") or node["account"], node.get("bank") or "") for node in graph["nodes"])
-    assert banks == sorted([("005566", ""), ("005566", "建设银行城南支行"), ("005566", "中国工商银行"), ("SYN-U-THIRD", "")])
+    assert banks == sorted([("005566", ""), ("005566", "建设银行"), ("005566", "工商银行"), ("SYN-U-THIRD", "")])
     assert sorted(edge["total"] for edge in graph["edges"]) == ["1.00", "2.00", "4.00"]
 
 
@@ -313,14 +313,154 @@ def test_names_that_may_be_two_institutions_stay_together_marked_for_review(clie
     assert [item["account"] for item in suggested] == ["004455"]
 
 
-def test_two_unrelated_unrecognized_names_are_separated(client, make_case):
-    case_id = make_case()
-    blob = _table([BANK_HEAD,
-        ["2026-04-08 10:00:00", "SYN-X-1", "006677", "SYN-Tia", "虚构银行", "SYN-X-THIRD", "SYN-Uma", "", "8.00", "CNY"],
-        ["2026-04-08 11:00:00", "SYN-X-2", "006677", "SYN-Val", "合成甲银行", "SYN-X-THIRD", "SYN-Uma", "", "9.00", "CNY"]], "csv")
-    _import(client, case_id, "unrelated.csv", blob)
+def _stated(client, case_id, account, names, own_rows=()):
+    blob = _table([BANK_HEAD, *(
+        [f"2026-04-08 1{index}:00:00", f"SYN-N-{index}", account, "SYN-Tia", name, "SYN-N-THIRD", "SYN-Uma", "", "5.00", "CNY"]
+        for index, name in enumerate(names))], "csv")
+    _import(client, case_id, "stated.csv", blob)
     graph = _graph(client, case_id, [item["id"] for item in _flows(client, case_id)])
-    assert len(graph["nodes"]) == 3 and len(graph["edges"]) == 2
+    return {node["account"]: node for node in graph["nodes"]}, graph
+
+
+@pytest.mark.parametrize("names", [
+    ("中国工商银行", "虚构银行"),                 # one side has no recognized brand
+    ("中国工商银行", "Synthetic Bank Ltd"),       # a Latin name outside the table
+    ("合成甲银行", "虚构银行"),                   # neither is recognized
+    ("中国建设银行", "合成支付有限公司"),         # a payment institution
+    ("中国建设银行", "合成清算中心"),             # a clearing institution
+    ("深圳发展银行", "平安银行"),                 # a renamed bank
+    ("中信银行", "中信证券"),                     # a group name shared with a non-bank
+    ("中国银行", "厦门银行", "青岛银行"),
+    ("中国银行", "国家开发银行"),
+    ("中国银行", "中国人民银行"),
+    ("甲县农村信用合作联社", "乙县农村商业银行"),  # one rural family, different places
+])
+def test_names_not_certainly_two_institutions_stay_together_marked(client, make_case, names):
+    case_id = make_case()
+    nodes, graph = _stated(client, case_id, "006677", names)
+    assert sorted(nodes) == ["006677", "SYN-N-THIRD"]
+    assert nodes["006677"]["status"] == "institution_pending"
+    assert [edge["cnt"] for edge in graph["edges"]] == [len(names)]
+
+
+@pytest.mark.parametrize("names", [
+    ("中国工商银行", "未知"), ("中国工商银行", "无"), ("中国工商银行", "null"), ("中国工商银行", "N/A"),
+    ("中国工商银行", "他行"), ("中国工商银行", "本行"), ("中国工商银行", "其他银行"), ("中国工商银行", "营业部"),
+    ("中国工商银行", "手机银行"), ("中国工商银行", "网上银行"), ("中国工商银行", "跨行"),
+    ("中国工商银行", "ICBC"), ("建设银行", "CCB"), ("农行", "ABC"), ("中国银行", "BOC 合成分行"),
+    ("交通银行", "BOCOM"), ("招商银行", "CMB"), ("汇丰银行", "HSBC"),
+])
+def test_placeholders_channels_and_brand_abbreviations_state_no_other_institution(client, make_case, names):
+    case_id = make_case()
+    nodes, _ = _stated(client, case_id, "006688", names)
+    assert sorted(nodes) == ["006688", "SYN-N-THIRD"]
+    assert nodes["006688"].get("status") is None
+
+
+@pytest.mark.parametrize("names", [("中国银行", "汇丰银行"), ("ICBC", "CCB"), ("工行城南支行", "建行"), ("中国银行", "HSBC")])
+def test_two_recognized_brands_are_separated(client, make_case, names):
+    case_id = make_case()
+    nodes, graph = _stated(client, case_id, "006699", names)
+    assert len(nodes) == 3 and len(graph["edges"]) == 2
+
+
+def test_the_bank_of_china_is_never_the_same_as_another_bank():
+    from app.evidence_resolution import _institution, _institution_relation
+    china = _institution("中国银行")
+    assert china == ("中国银行", "中国银行")
+    for other in ("汇丰银行", "厦门银行", "青岛银行", "国家开发银行", "中国人民银行"):
+        assert _institution_relation(china, _institution(other)) != "same", other
+    assert _institution_relation(_institution("厦门银行"), _institution("青岛银行")) == "uncertain"
+
+
+def test_a_separated_endpoint_keeps_its_identity_and_main_mark_under_another_spelling(client, make_case):
+    case_id = make_case()
+    row = lambda number, bank: _table([BANK_HEAD, [
+        "2026-04-09 10:00:00", number, "008811", "SYN-Wes", bank, "SYN-K-THIRD", "SYN-Xan", "", "5.00", "CNY"]], "csv")
+    _import(client, case_id, "one.csv", row("SYN-K-1", "中国工商银行"))
+    _import(client, case_id, "two.csv", row("SYN-K-2", "建设银行"))
+    first = next(item["payer_account"] for item in _flows(client, case_id) if item["trade_no"] == "SYN-K-1")
+    assert first.startswith("fte_")
+    marked = client.post("/api/main-accounts", json={"case_id": case_id, "account": first, "name": "SYN-Wes"})
+    assert marked.status_code == 200, marked.text
+    _import(client, case_id, "three.csv", row("SYN-K-3", "工行合成路支行"))
+    items = _flows(client, case_id)
+    assert {item["payer_account"] for item in items if item["trade_no"] in ("SYN-K-1", "SYN-K-3")} == {first}
+    graph = _graph(client, case_id, [item["id"] for item in items])
+    assert {node["account"]: node["is_main"] for node in graph["nodes"] if node.get("display_account") == "008811"}[first] == 1
+    assert [node["bank"] for node in graph["nodes"] if node["account"] == first] == ["工商银行"]
+
+
+def test_an_account_with_its_own_ledger_is_never_separated_and_folds_once(client, make_case):
+    """Counterparties name two brands for a number whose own book states none: one endpoint, one transfer."""
+    case_id = make_case()
+    head = ["本方账号", "本方户名", "对方账号", "对方户名", "对方开户行", "借贷标志", "交易金额", "余额", "交易时间", "交易流水号", "币种"]
+    book = lambda rows: _table([head, *rows], "csv")
+    _import(client, case_id, "payer.csv", book([
+        ["SYN-O-A", "SYN payer", "009922", "SYN own", "中国工商银行", "借", "100.00", "400.00", "2026-04-10 09:00:00", "SYN-O-1", "CNY"]]))
+    _import(client, case_id, "other.csv", book([
+        ["SYN-O-C", "SYN other", "009922", "SYN own", "建设银行", "借", "30.00", "70.00", "2026-04-10 10:00:00", "SYN-O-2", "CNY"]]))
+    _import(client, case_id, "own.csv", book([
+        ["009922", "SYN own", "SYN-O-A", "SYN payer", "", "贷", "100.00", "600.00", "2026-04-10 09:00:00", "SYN-O-1", "CNY"],
+        ["009922", "SYN own", "SYN-O-C", "SYN other", "", "贷", "30.00", "630.00", "2026-04-10 10:00:00", "SYN-O-2", "CNY"]]))
+    items = _flows(client, case_id)
+    assert len(items) == 4 and {item["payee_account"] for item in items} == {"009922"}
+    graph = _graph(client, case_id, [item["id"] for item in items])
+    nodes = {node["account"]: node for node in graph["nodes"]}
+    assert sorted(nodes) == ["009922", "SYN-O-A", "SYN-O-C"]
+    assert nodes["009922"]["status"] == "institution_pending"
+    assert sorted((edge["source"], edge["cnt"], edge["total"], len(edge["ids"])) for edge in graph["edges"]) == [
+        ("SYN-O-A", 1, "100.00", 2), ("SYN-O-C", 1, "30.00", 2)]
+    assert graph["transaction_count"] == 2
+
+
+def test_a_separated_number_that_gains_its_own_ledger_keeps_declarations(client, make_case):
+    case_id = make_case()
+    row = lambda number, bank: _table([BANK_HEAD, [
+        "2026-04-11 10:00:00", number, "SYN-G-P", "SYN-Yue", "", "009933", "SYN-Zoe", bank, "5.00", "CNY"]], "csv")
+    _import(client, case_id, "one.csv", row("SYN-G-1", "中国工商银行"))
+    _import(client, case_id, "two.csv", row("SYN-G-2", "建设银行"))
+    first = next(item["payee_account"] for item in _flows(client, case_id) if item["trade_no"] == "SYN-G-1")
+    assert client.post("/api/main-accounts", json={"case_id": case_id, "account": first, "name": "SYN-Zoe"}).status_code == 200
+    head = ["本方账号", "本方户名", "对方账号", "对方户名", "借贷标志", "交易金额", "余额", "交易时间", "交易流水号", "币种"]
+    _import(client, case_id, "own.csv", _table([head, [
+        "009933", "SYN-Zoe", "SYN-G-Q", "SYN-Abe", "借", "1.00", "9.00", "2026-04-12 10:00:00", "SYN-G-3", "CNY"]], "csv"))
+    items = _flows(client, case_id)
+    assert {item["payee_account"] for item in items if item["trade_no"] in ("SYN-G-1", "SYN-G-2")} == {"009933"}
+    graph = _graph(client, case_id, [item["id"] for item in items])
+    node = next(node for node in graph["nodes"] if node["account"] == "009933")
+    assert (node["status"], node["is_main"]) == ("institution_pending", 1)
+
+
+def test_a_separator_variant_duplicate_survives_a_case_package_round_trip(client, make_case):
+    case_id = make_case()
+    _import(client, case_id, "ledger.csv", _ledger("2026-01-02T10:00:00+08:00"))
+    second = _import(client, case_id, "ledger.csv", _ledger("2026-01-02 10:00:00+08:00"))
+    assert (second["ok"], second["rows_dup"]) == (0, 1)
+    package = client.get(f"/api/cases/{case_id}/export")
+    assert package.status_code == 200, package.text
+    restored = client.post("/api/cases/import", files={"file": ("variant.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    [item] = _flows(client, restored.json()["case_id"])
+    assert (item["amount"], item["trade_time"]) == ("100.00", "2026-01-02T10:00:00+08:00")
+    assert len(_sources(client, restored.json()["case_id"], item["id"])) == 2
+
+
+def test_a_task_number_is_not_an_issued_posting_number(client, make_case):
+    """A query task's number differs between two exports, not between two postings."""
+    case_id = make_case()
+    blob = _table([[*PAYMENT_HEAD, "任务流水号"], [*PAYMENT_ROW, "TASK0001"], [*PAYMENT_ROW, "TASK0002"]], "csv")
+    result = _import(client, case_id, "tasks.csv", blob)
+    assert result["ok"] == 0 and _flows(client, case_id) == []
+
+
+def test_a_row_without_an_ordinal_meets_two_flows_numbered_apart_as_pending(client, make_case):
+    case_id = make_case()
+    _import(client, case_id, "numbered.csv", _table([["序号", *PAYMENT_HEAD], ["1", *PAYMENT_ROW], ["2", *PAYMENT_ROW]], "csv"))
+    later = _import(client, case_id, "plain.csv", _table([PAYMENT_HEAD, PAYMENT_ROW], "csv"))
+    assert (later["ok"], later["rows_dup"]) == (0, 0)
+    items = _flows(client, case_id)
+    assert sorted(len(_sources(client, case_id, item["id"])) for item in items) == [1, 1]
 
 
 @pytest.mark.parametrize("heading", ["序号", "行号", "顺序号", "笔号", "记录号", "流水序号"])

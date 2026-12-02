@@ -303,6 +303,8 @@ _ISSUED_NUMBER = re.compile(r"(?:流水号|流水编号|凭证号|凭证编号|�
 # Per-row numbering of one table: it tells the rows of that table apart and
 # says nothing about a row of another table.
 _ROW_ORDINAL = frozenset(("序号", "行号", "顺序号", "笔号", "记录号", "流水序号"))
+# Numbers of a query task or request, shared by every row it returned.
+_REQUEST_NUMBER = re.compile(r"任务|查询|请求|申请|反馈")
 _REMARK_HEADING = re.compile(r"备注|附言|说明|用途|摘要|留言|注释|remark|memo|note|comment", re.IGNORECASE)
 
 
@@ -326,9 +328,12 @@ def _unmapped_cells(original, mapped):
     return cells
 
 
+def _issued(name):
+    return name not in _ROW_ORDINAL and bool(_ISSUED_NUMBER.search(name)) and not _REQUEST_NUMBER.search(name)
+
+
 def _issued_numbers(cells):
-    return {name: text for name, (_, text) in cells.items()
-            if name not in _ROW_ORDINAL and _ISSUED_NUMBER.search(name) and text}
+    return {name: text for name, (_, text) in cells.items() if _issued(name) and text}
 
 
 def _row_ordinals(cells):
@@ -369,7 +374,7 @@ def _unmapped_relation(item, original, other, mapped, *, registered=False):
     if not differing:
         return None
     cited = [(name, (left.get(name) or right[name])[0] + 1) for name in differing]
-    issued = [name for name in differing if name in _ROW_ORDINAL or _ISSUED_NUMBER.search(name)]
+    issued = [name for name in differing if name in _ROW_ORDINAL or _issued(name)]
     if (len(issued) == len(differing) and not item.get("trade_no")
             and all(name in left and name in right and _usable_reference(left[name][1])
                     and _usable_reference(right[name][1]) for name in issued)):
@@ -971,14 +976,16 @@ def held_rows(case, plan, rows, session, snapshot):
                         break
                     registered_cells = _unmapped_cells(registered_row, frozenset())
                     numbers = _issued_numbers(registered_cells) if registered_cells is not None else {}
-                    if numbers and _same_issued_numbers(own_numbers, numbers) is None:
+                    # A row ordinal of another table can never be matched.
+                    if ((numbers or registered_cells and _row_ordinals(registered_cells))
+                            and _same_issued_numbers(own_numbers, numbers) is None):
                         numbered.add(fid)
                 else:
                     if len(numbered) > 1:
                         # Several registered postings of these facts are told
-                        # apart by a number this row does not state.
+                        # apart by a number or row ordinal this row cannot match.
                         plan.setdefault("_card_conflict_notes", {})[pos] = (
-                            "本案已有多条规范字段相同、按各自编号分别登记的原行，本行未载明该编号，"
+                            "本案已有多条规范字段相同、按各自编号或序号分别登记的原行，本行未载明可核对的编号，"
                             f"无法核对属于哪一条，本行待核（{SOURCE_REFERENCE_POLICY}）。")
                         held.add(pos)
                         continue
