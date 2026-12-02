@@ -154,6 +154,9 @@ def test_all_retained_html_dependencies_are_packaged():
     navigation_css = (builder.ROOT / "static" / "navigation.css").read_text(encoding="utf-8")
     assert "/static/ui-icons/rail-update.svg" in navigation_css
     required.add("ui-icons/rail-update.svg")
+    models_css = (builder.ROOT / "static" / "desktop-models.css").read_text(encoding="utf-8")
+    assert "/static/ui-icons/rail-model.svg" in models_css
+    required.add("ui-icons/rail-model.svg")
     assert required <= set(builder.STATIC_NAMES), f"Unpackaged UI dependencies: {required - set(builder.STATIC_NAMES)}"
     assert all((builder.ROOT / "static" / name).is_file() for name in required)
     for path, fragments in svg_references.items():

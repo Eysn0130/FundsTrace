@@ -237,7 +237,7 @@ def _mark_preview_currency_version(database, import_id, version):
     with database.transaction():
         [saved] = database.q_raw("select request_json from import_sessions where import_id=?", [import_id])
         persisted = json.loads(saved["request_json"])
-        assert persisted[imports.SOURCE_CURRENCY_INTERPRETATION_KEY] == imports.SOURCE_CURRENCY_INTERPRETATION_VERSION == 5
+        assert persisted[imports.SOURCE_CURRENCY_INTERPRETATION_KEY] == imports.SOURCE_CURRENCY_INTERPRETATION_VERSION == 6
         persisted[imports.SOURCE_CURRENCY_INTERPRETATION_KEY] = version
         database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(persisted), import_id])
 

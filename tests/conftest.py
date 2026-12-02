@@ -49,6 +49,11 @@ def database(tmp_path, monkeypatch):
         if db._con is not None:
             db._con.close()
         db._con = None
+    # Process memory of returned commits belongs to the database just closed.
+    from app.services import imports
+    with imports._unreported_lock:
+        imports._unreported.clear()
+        imports._report_failures.clear()
 
 
 @pytest.fixture
