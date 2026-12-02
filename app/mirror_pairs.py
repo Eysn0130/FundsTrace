@@ -57,6 +57,14 @@ def _candidates(case_id):
         order by coalesce(b.trade_time_utc,b.trade_time),b.id""", [case_id])
 
 
+def _shift(value, delta):
+    """value + delta, held at the first or last representable date or time."""
+    try:
+        return value + delta
+    except OverflowError:
+        return type(value).max if delta > timedelta(0) else type(value).min
+
+
 def _clock(row):
     return row["trade_time_utc"] if row["trade_time_utc"] is not None else row["trade_time"]
 
@@ -74,7 +82,7 @@ def _precision(case_id, rows):
         key = (row["payer_account"], row["payee_account"], row["amount"], row["currency"],
                row["self_account"] != row["payer_account"])
         day = row["trade_time"].date()
-        return any(day + timedelta(days=delta) in days.get(key, ()) for delta in (-1, 0, 1))
+        return any(_shift(day, DAY * delta) in days.get(key, ()) for delta in (-1, 0, 1))
 
     midnight = [row["id"] for row in rows if row["trade_time"] is not None
                 and row["trade_time"].hour == row["trade_time"].minute == row["trade_time"].second == 0
@@ -113,9 +121,11 @@ def _coverage(case_id, accounts):
           and trade_time is not null group by self_account""", [case_id, sorted(accounts)])}
 
 
-def pairs(case_id):
-    """Return [(kept_id, folded_id, rule)] for the current effective case."""
-    rows = _candidates(case_id)
+def pairs(case_id, held=frozenset()):
+    """Return [(kept_id, folded_id, rule)] for the current effective case.
+
+    Records in ``held`` carry a user's verdict and are left out of the rules."""
+    rows = [row for row in _candidates(case_id) if row["id"] not in held]
     if not rows:
         return []
     dated = _precision(case_id, rows)
@@ -269,15 +279,15 @@ def _index(payees, dated):
     def ranges(payer):
         day = _day(payer)
         if payer["id"] in dated:
-            yield (every_day, *every_day.range(day - DAY, day + DAY))
+            yield (every_day, *every_day.range(_shift(day, -DAY), _shift(day, DAY)))
             return
         same = clock.get(payer["basis"])
         if same is not None:
-            yield (same, *same.range(_clock(payer) - PENDING_WINDOW, _clock(payer) + PENDING_WINDOW))
-        yield (dated_day, *dated_day.range(day - DAY, day + DAY))
+            yield (same, *same.range(_shift(_clock(payer), -PENDING_WINDOW), _shift(_clock(payer), PENDING_WINDOW)))
+        yield (dated_day, *dated_day.range(_shift(day, -DAY), _shift(day, DAY)))
         for basis, other in by_day.items():
             if basis != payer["basis"]:
-                yield (other, *other.range(day - DAY, day + DAY))
+                yield (other, *other.range(_shift(day, -DAY), _shift(day, DAY)))
 
     return ranges, [*clock.values(), *by_day.values(), every_day, dated_day]
 
@@ -340,10 +350,10 @@ def _matching(payers, payees, dated):
         start, queue = 0, deque()
         for payee in right:
             clock = _clock(payee)
-            while start < len(left) and _clock(left[start]) <= clock + PENDING_WINDOW:
+            while start < len(left) and _clock(left[start]) <= _shift(clock, PENDING_WINDOW):
                 queue.append(left[start])
                 start += 1
-            while queue and _clock(queue[0]) < clock - PENDING_WINDOW:
+            while queue and _clock(queue[0]) < _shift(clock, -PENDING_WINDOW):
                 queue.popleft()
             if queue:
                 payer = queue.popleft()
@@ -513,15 +523,34 @@ def effective_decision(group_members, sources, decisions):
     return max(valid, key=lambda item: (_PRIORITY.get(item["actor"], 0), item["seq"]))
 
 
+def _user_decided(case_id, decisions):
+    """Member sets whose binding decision is the user's, sources unchanged."""
+    sets = {frozenset(item["members"]) for item in decisions.values() if item["actor"] == "user"}
+    sources = _sources(case_id, {member for members in sets for member in members})
+    return {members for members in sets
+            if (effective_decision(members, sources, decisions) or {}).get("actor") == "user"}
+
+
 def rebuild(case_id):
     """Replace this case's pairs and pending groups inside the caller's transaction.
 
     Returns True when the stored pairs or group verdicts changed.
     """
-    found = pairs(case_id)
-    used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
-    _, groups = _pending(case_id, used, set())
     decisions = _decisions(case_id)
+    # A user's verdict is checked before the rules run: while its members and
+    # their sources stand, no rule may pair them again (a later import can make
+    # the date rule applicable to records the user already judged). Once the
+    # members no longer form exactly one group the verdict has lapsed, and
+    # the rules see those records again.
+    decided = _user_decided(case_id, decisions)
+    while True:
+        found = pairs(case_id, frozenset().union(*decided))
+        used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
+        _, groups = _pending(case_id, used, set())
+        standing = decided & {frozenset(group["members"]) for group in groups}
+        if standing == decided:
+            break
+        decided = standing
     sources = _sources(case_id, {member for group in groups for member in group["members"]})
     for group in groups:
         decision = effective_decision(group["members"], sources, decisions)
@@ -636,18 +665,21 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     return {"decision_id": decision_id, "group_key": group, "verdict": verdict, "analysis_revision": revision}
 
 
-def pending_on_canvas(case_id, canvas_id, *, include_oversize=False):
+def pending_on_canvas(case_id, canvas_id, *, include_oversize=False, flow_ids=None):
     """Undecided groups with tracked members on both sides of this canvas.
 
     Oversized groups count as recorded too but are never offered for a
-    decision; export notes include them."""
+    decision; export notes include them. With ``flow_ids`` (the records an
+    export shows) both sides must also be among those records."""
+    shown = None if flow_ids is None else sorted({int(value) for value in flow_ids})
     rows = db.q_raw("""select g.group_key,g.score_same,g.facts_json,m.flow_id,m.side,
-            exists(select 1 from tracked_flows t where t.case_id=m.case_id and t.canvas_id=? and t.flow_id=m.flow_id) tracked
+            exists(select 1 from tracked_flows t where t.case_id=m.case_id and t.canvas_id=? and t.flow_id=m.flow_id)
+                and (?::bigint[] is null or list_contains(?::bigint[],m.flow_id)) tracked
         from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
         where g.case_id=? and g.verdict is null and (? or not g.oversize)
           and g.group_key in (select m2.group_key from mirror_group_members m2 join tracked_flows t
               on t.case_id=m2.case_id and t.flow_id=m2.flow_id and t.canvas_id=? where m2.case_id=?)
-        order by g.group_key,m.flow_id""", [canvas_id, case_id, include_oversize, canvas_id, case_id])
+        order by g.group_key,m.flow_id""", [canvas_id, shown, shown, case_id, include_oversize, canvas_id, case_id])
     groups = {}
     for row in rows:
         item = groups.setdefault(row["group_key"], {"group_key": row["group_key"], "score_same": row["score_same"],
@@ -683,10 +715,11 @@ def groups_for_rows(case_id, flow_ids):
     return [{**item, "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int)} for item in groups.values()]
 
 
-def undecided_count(case_id, canvas_id=None):
-    """Undecided groups (case-wide, or with both sides on a canvas) for export notes."""
+def undecided_count(case_id, canvas_id=None, flow_ids=None):
+    """Undecided groups for export notes: case-wide, with both sides on a
+    canvas, or with both sides among the records of that canvas an export shows."""
     if canvas_id is not None:
-        return len(pending_on_canvas(case_id, canvas_id, include_oversize=True))
+        return len(pending_on_canvas(case_id, canvas_id, include_oversize=True, flow_ids=flow_ids))
     return db.q_raw("select count(*) n from mirror_groups where case_id=? and verdict is null", [case_id])[0]["n"]
 
 
