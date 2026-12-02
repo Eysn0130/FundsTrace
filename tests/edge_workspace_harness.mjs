@@ -266,11 +266,11 @@ test('edge workspace renders four complete columns, exact per-currency totals an
   assert.equal(request.searchParams.get('case_id'), '1'); assert.equal(request.searchParams.get('ids'), '17,18'); assert.equal(request.searchParams.get('size'), '500');
 });
 
-test('returned flows display by time then string ID without mutating the source order', async () => {
+test('returned flows display by time then ID (shorter first, then by text) without mutating the source order', async () => {
   const h = harness(), rows = [flow(21, { trade_time: '2026-10-17 13:00:00' }), flow(2, { trade_time: '2026-10-17 12:00:00' }),
     flow(10, { trade_time: '2026-10-17 12:00:00' }), flow(3, { trade_time: '2026-10-16 15:00:00' })];
   const before = JSON.stringify(rows); await opened(h, edge('SYN-TIMELINE', [21, 2, 10, 3]), rows, 4);
-  assert.deepEqual(h.rows().map(row => row.dataset.flowId), ['3', '10', '2', '21']);
+  assert.deepEqual(h.rows().map(row => row.dataset.flowId), ['3', '2', '10', '21']);
   assert.equal(JSON.stringify(rows), before, 'ordering the view must preserve the response objects and order');
 });
 
@@ -469,4 +469,18 @@ for (const pure of [true, false]) test(`source observations keep ${pure ? 'pure 
   } else {
     assert.match(h.document.querySelector('.edge-totals').textContent, /¥10\.00/);
   }
+});
+
+test('rows state their own reported name when the relation carries conflicting names', async () => {
+  const h = harness(), model = edge('SYN-NAMES');
+  Object.assign(model.data, { target_name: '多个来源户名', target_names: ['SYN-Anne', '<i>SYN-Zhou</i>'], source_names: ['合成付款方'] });
+  await opened(h, model, [flow(17, { payer_name: '合成付款方', payee_name: 'SYN-Anne' }), flow(18, { payer_name: '合成付款方', payee_name: '<i>SYN-Zhou</i>' })]);
+  const parties = h.element('drawerBody').querySelector('.edge-parties').textContent;
+  assert.match(parties, /多个来源户名/); assert.match(parties, /各笔户名见下方明细各行/);
+  assert.deepEqual(h.rows().map(row => row.querySelector('.edge-row-names').textContent), ['收款户名 SYN-Anne', '收款户名 <i>SYN-Zhou</i>']);
+  assert.equal(h.element('drawerBody').innerHTML.includes('<i>SYN-Zhou</i>'), false, 'names are escaped');
+  for (const row of h.rows()) assert.equal(row.querySelectorAll('td').length, 4);
+  // One agreed name on both sides: rows carry no name line.
+  const plain = harness(); await opened(plain);
+  assert.equal(plain.rows().some(row => row.querySelector('.edge-row-names')), false);
 });

@@ -27,7 +27,7 @@ function harness(groups) {
     request: (trigger, ids) => context.requestMirrorJudgment(trigger, ids),
     close: () => { modal.style.display = 'none'; state.ctx = null; context.mirrorJudgmentClosed(); },
     decide: key => vm.runInContext(`mirrorJudgment.decided.add(${JSON.stringify(key)})`, context),
-    dots: (edges, pending) => [...context.mirrorDotEdgeKeys(edges, pending)],
+    dots: (edges, pending) => [...context.mirrorDotEdgeHits(edges, pending).keys()],
   };
 }
 const group = (key, payer, payee) => ({ group_key: key, payer_ids: [payer], payee_ids: [payee], member_ids: [payer, payee],
@@ -118,7 +118,7 @@ test('only tracking sources/destinations and the edge dot request a judgment (P0
       if (!/function\s+$/.test(text.slice(Math.max(0, match.index - 9), match.index))) calls.push([name, match[1]]);
     }
   }
-  assert.deepEqual(calls, [['app.js', "'dot', model.data?.ids ?? model.ids ?? []"], ['canvas-editor.js', "'track', revealedIds"]]);
+  assert.deepEqual(calls, [['app.js', "'dot', hits"], ['canvas-editor.js', "'track', revealedIds"]]);
 });
 
 test('a failed open is not retried in the same round', async () => {
@@ -191,6 +191,132 @@ test('the canvas dot marks only edges holding both rows of an undecided pair (P0
 
 test("clicking an edge dot asks about that edge's undecided group (P0-3)", async () => {
   const h = harness([group('g1', '10', '13'), group('g2', '11', '14')]);
-  h.request('dot', ['11', '14', '99']); await wait();
+  clickDot(h, { source: 'A', target: 'B', ids: ['11', '14', '99'] }); await wait();
   assert.deepEqual(h.opened, ['11']);
+  // An edge without a dot has nothing to ask.
+  const none = harness([group('g1', '10', '13')]);
+  clickDot(none, { source: 'A', target: 'B', ids: ['10', '99'] }); await wait();
+  assert.deepEqual(none.opened, []);
+});
+
+// The real edge:click branch for the dot, run against the dots the canvas drew.
+function clickDot(h, edge) {
+  const from = app.indexOf("if (MIRROR_DOT_SHAPES.includes(ev.target?.get?.('name'))) {");
+  const to = app.indexOf('return;', from);
+  assert.ok(from > 0 && to > from);
+  const pending = h.state.lastGraph.mirror_pending;
+  h.run(`state.graphView = { mirrorDotEdges: mirrorDotEdgeHits(${JSON.stringify([edge])}, ${JSON.stringify(pending)}) };
+    const MIRROR_DOT_SHAPES = ['funds-mirror-dot'];
+    (ev => { ${app.slice(from, to)} return; } })({ target: { get: () => 'funds-mirror-dot' },
+      item: { getModel: () => (${JSON.stringify({ ...edge, data: edge })}) } });`);
+}
+
+test('clicking a dot opens the group the dot was drawn for, at a row of that edge', async () => {
+  // One A=>B edge under a 10:01-10:21 window: the 10.00 pair has only its
+  // incoming row (2) inside; the 100.00 pair (3, 4) is whole and draws the dot.
+  for (const pending of [[group('g10', '1', '2'), group('g100', '3', '4')], [group('g100', '3', '4'), group('g10', '1', '2')]]) {
+    const h = harness(pending), edge = { source: 'A', target: 'B', ids: [2, 3, 4] };
+    assert.deepEqual(h.dots([edge], pending), ['A=>B']);
+    clickDot(h, edge); await wait();
+    assert.deepEqual(h.opened, ['3'], 'the 100.00 pair, anchored inside the window');
+    h.decide('g100'); h.state.lastGraph.mirror_pending = pending.filter(item => item.group_key !== 'g100');
+    h.close(); await wait();
+    assert.deepEqual(h.opened, ['3'], 'the half-shown 10.00 pair is not asked about');
+  }
+});
+
+test('a dot covering two whole pairs asks about both, each at its own visible row', async () => {
+  const pending = [group('g10', '1', '2'), group('g100', '3', '4'), group('other', '7', '8')];
+  const h = harness(pending), edge = { source: 'A', target: 'B', ids: [1, 2, 3, 4] };
+  clickDot(h, edge); await wait();
+  assert.deepEqual(h.opened, ['1']);
+  h.decide('g10'); h.state.lastGraph.mirror_pending = pending.slice(1);
+  h.close(); await wait();
+  assert.deepEqual(h.opened, ['1', '3']);
+});
+
+test('the dot anchors at the pair on the edge, not at a pair of the group left outside', async () => {
+  // A 2+2 group whose first matched pair (20, 22) is outside the window.
+  const four = { group_key: 'g4', payer_ids: ['20', '21'], payee_ids: ['22', '23'], member_ids: ['20', '21', '22', '23'],
+    facts: { pairs: [{ kept: '20', folded: '22' }, { kept: '21', folded: '23' }] } };
+  const h = harness([four]);
+  clickDot(h, { source: 'A', target: 'B', ids: [21, 23] }); await wait();
+  assert.deepEqual(h.opened, ['21']);
+});
+
+test('a queued dot group is re-anchored when the window changed before its turn', async () => {
+  // A 2+2 group and a plain pair share the edge; the dot queues both.
+  const four = { group_key: 'g4', payer_ids: ['20', '21'], payee_ids: ['22', '23'], member_ids: ['20', '21', '22', '23'],
+    facts: { pairs: [{ kept: '20', folded: '22' }, { kept: '21', folded: '23' }] } };
+  const pending = [group('g1', '10', '13'), four];
+  const h = harness(pending);
+  clickDot(h, { source: 'A', target: 'B', ids: [10, 13, 20, 21, 22, 23] }); await wait();
+  assert.deepEqual(h.opened, ['10']);
+  // While the first modal is open the window narrows: pair 20/22 leaves the edge, 21/23 stays.
+  h.run(`state.graphView.mirrorDotEdges = mirrorDotEdgeHits(${JSON.stringify([{ source: 'A', target: 'B', ids: [10, 13, 21, 23] }])}, ${JSON.stringify(pending)})`);
+  h.decide('g1'); h.state.lastGraph.mirror_pending = [four];
+  h.close(); await wait();
+  assert.deepEqual(h.opened, ['10', '21'], 'opened at the pair the current window still shows');
+});
+
+test('a queued dot group whose dot left the display opens at a member row still shown', async () => {
+  const pending = [group('g1', '10', '13'), group('g2', '11', '14')];
+  const h = harness(pending);
+  clickDot(h, { source: 'A', target: 'B', ids: [10, 11, 13, 14] }); await wait();
+  assert.deepEqual(h.opened, ['10']);
+  // The window now shows only the incoming row of g2: no dot for it any more.
+  h.state.graphView.mirrorDotEdges = new Map();
+  h.state.graph = { getEdges: () => [{ getModel: () => ({ source: 'A', target: 'B', data: { ids: [10, 13, 14] } }) }] };
+  h.decide('g1'); h.state.lastGraph.mirror_pending = [pending[1]];
+  h.close(); await wait();
+  assert.deepEqual(h.opened, ['10', '14']);
+});
+
+// The real 同笔 column markup and the real api() error reading.
+function markup(groups) {
+  const from = app.indexOf('function mirrorGroupBasis('), to = app.indexOf('// A judgment changes which transaction-table rows', from);
+  const context = vm.createContext({ esc: value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
+    moneyHtml: (amount, currency) => `${currency} ${amount}`, fmtCount: String });
+  vm.runInContext(app.slice(from, to), context);
+  const visible = new Set(groups.flatMap(item => item.member_ids.map(String)));
+  const html = context.mirrorGroupMarkup({ data: { mirror_groups: groups } }, visible);
+  return [...html.matchAll(/<button[^>]*data-mirror-verdict="(\w+)"[^>]*?( disabled)?>[\s\S]*?<b>([^<]*)<\/b>[\s\S]*?<b>([^<]*)<\/b>[\s\S]*?<span class="sg-basis">([\s\S]*?)<\/span><\/button>/g)]
+    .map(([, verdict, disabled, label, score, basis]) => ({ verdict, disabled: !!disabled, label, score, basis }));
+}
+
+test('a batch whose every pair contradicts by reference does not offer "same batch"', () => {
+  const blocked = { group_key: 'g', payer_ids: ['1', '2'], payee_ids: ['3'], member_ids: ['1', '2', '3'], score_same: 15, verdict: null,
+    facts: { payer_count: 2, payee_count: 1, amount: '100.00', currency: 'CNY', pairs: [], pair_count: 0, reference_conflict: true } };
+  const [same, separate] = markup([blocked]);
+  assert.deepEqual([same.verdict, same.label, same.disabled, same.score], ['same', '同一批', true, '15/100']);
+  assert.equal(same.basis, '两侧参考号同域不同号，无法配成同一批；可答各自独立');
+  assert.deepEqual([separate.verdict, separate.label, separate.disabled, separate.score], ['separate', '各自独立', false, '85/100']);
+  assert.match(separate.basis, /付款方 2 条 · 收款方 1 条/);
+  // A batch with a pair to state stays offered, and says it holds such references.
+  const open = { ...blocked, facts: { ...blocked.facts, pairs: [{ kept: '2', folded: '3', gap_seconds: 600, dates: ['2026-01-01'] }], pair_count: 1 } };
+  const [offered] = markup([open]);
+  assert.equal(offered.disabled, false); assert.match(offered.basis, /含同域不同号的参考号/);
+  // One payer against one payee keeps its pair and is always the user's to answer.
+  const single = { group_key: 's', payer_ids: ['1'], payee_ids: ['3'], member_ids: ['1', '3'], score_same: 15, verdict: null,
+    facts: { payer_count: 1, payee_count: 1, amount: '100.00', currency: 'CNY', pair_count: 1, reference_conflict: true,
+      pairs: [{ kept: '1', folded: '3', gap_seconds: 1, dates: ['2026-01-01'] }] } };
+  assert.deepEqual(markup([single]).map(item => [item.label, item.disabled]), [['同一笔', false], ['两笔', false]]);
+});
+
+test('the modal keeps an unavailable "same" disabled when it re-syncs its controls', () => {
+  // syncContextSelection re-enables the options once the modal is ready; the same rule must hold there.
+  const marker = "filter(button => button.dataset.mirrorVerdict).forEach(button => {";
+  const sync = app.slice(app.indexOf(marker), app.indexOf(marker) + 700);
+  assert.ok(sync.includes("button.dataset.mirrorVerdict === 'same' && mirrorSameUnavailable(group)"));
+});
+
+test('a refused request shows its message, never the raw error body', async () => {
+  const from = app.indexOf('async function api('), to = app.indexOf('const jsonOpts', from);
+  assert.ok(from > 0 && to > from);
+  const failing = body => { const context = vm.createContext({ caseContext: () => ({}), fetch: async () => ({ ok: false, status: 409, text: async () => body }) });
+    vm.runInContext(app.slice(from, to), context); return context.api('/synthetic').then(() => 'resolved', error => error.message); };
+  assert.equal(await failing('{"error":{"code":"http_409","message":"请求失败，请检查输入后重试"}}'), '请求失败，请检查输入后重试');
+  assert.equal(await failing('{"detail":"同笔分组已变化，请重新打开追踪核对"}'), '同笔分组已变化，请重新打开追踪核对');
+  assert.equal(await failing('{"unexpected":true}'), '请求失败，请稍后重试');
+  assert.equal(await failing('纯文本提示'), '纯文本提示');
 });

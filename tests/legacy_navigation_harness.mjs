@@ -3817,3 +3817,26 @@ test('image sampling synchronously revokes camera animation before saving its ma
   assert.equal(h.run('exportCameraCancelled'),true);
   h.timers.findLast(timer=>timer.delay===400).callback();await pending;
 });
+
+test('the real Excel, PNG and PDF export commands name the displayed canvas membership', async () => {
+  const h=harness('app.js');samplingGraph(h);
+  const digest='ab'.repeat(32);
+  h.run(`state.lastGraph.membership_digest='${digest}';state.lastGraph.analysis_revision='${'0'.repeat(32)}'`);
+  const seen=[];
+  h.network((path,options={})=>{seen.push([String(path),options.body]);return response({});});
+  for(const format of ['png','pdf']){const pending=h.sampleExport(format);await finishSample(h);await pending;}
+  await h.sampleExport('xlsx');
+  const exports=seen.filter(([path])=>path.startsWith('/api/export/'));
+  assert.deepEqual(exports.map(([path])=>path.split('?')[0]),['/api/export/graph.png','/api/export/graph.pdf','/api/export/tracked.xlsx']);
+  for(const [,body] of exports.slice(0,2)){
+    const sent=JSON.parse(body);
+    assert.equal(sent.membership_digest,digest);assert.equal(sent.expected_revision,'0'.repeat(32));
+    assert.ok(Array.isArray(sent.flow_ids));assert.equal(typeof sent.canvas_id,'number');
+  }
+  const query=new URL(exports[2][0],'http://synthetic.invalid').searchParams;
+  assert.equal(query.get('membership_digest'),digest);assert.equal(query.get('expected_revision'),'0'.repeat(32));
+  // A graph that carries no digest (an older response) sends none rather than an empty one.
+  h.run('delete state.lastGraph.membership_digest');seen.length=0;
+  await h.sampleExport('xlsx');
+  assert.equal(new URL(seen.find(([path])=>path.startsWith('/api/export/'))[0],'http://synthetic.invalid').searchParams.has('membership_digest'),false);
+});

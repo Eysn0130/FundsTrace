@@ -2,6 +2,8 @@
 (function (root) {
   'use strict';
   const finite = Number.isFinite;
+  // Endpoint escape of the shared edge key (app.js edgeKey): no two pairs collide.
+  const edgeKeyPart = value => String(value).replace(/%/g, '%25').replace(/=>/g, '=%3E');
   const valid = box => box && [box.minX, box.minY, box.maxX, box.maxY].every(finite)
     && box.maxX >= box.minX && box.maxY >= box.minY;
   const inside = (box, viewport) => box.minX >= viewport.minX - 1e-6 && box.maxX <= viewport.maxX + 1e-6
@@ -46,7 +48,7 @@
       if (!shape || typeof shape.attr !== 'function') return [];
       const bounds = labelBounds(item, kind);
       return valid(bounds) ? [{ item, shape, kind, bounds, key: kind === 'node' ? String(item.getModel?.().id)
-        : `${item.getModel?.().source}=>${item.getModel?.().target}` }] : [];
+        : `${edgeKeyPart(item.getModel?.().source)}=>${edgeKeyPart(item.getModel?.().target)}` }] : [];
     });
     try {
       graph.setAutoPaint?.(false);

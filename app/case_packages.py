@@ -109,9 +109,9 @@ def export_package(case_id):
         has_resolution = bool(con.execute("select 1 from import_sources where case_id=? and parser_version in (" + ",".join("?" for _ in evidence_resolution.PROFILES) + ") limit 1", [case_id, *sorted(evidence_resolution.PROFILES)]).fetchone())
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
             has_operations = bool(con.execute("select 1 from import_source_operations where case_id=? limit 1", [case_id]).fetchone())
-            # Only decisions whose every member record is still in this case.
-            # Only decisions whose members and sources still hold; dead ones stay
-            # in this database as history but are not carried.
+            # Only decisions that still state a fact about two present records
+            # (see mirror_pairs.pair_facts); replaced or dead ones stay in this
+            # database as history but are not carried.
             from . import mirror_pairs
             decisions = mirror_pairs.valid_decision_ids(case_id)
             base_format = 7 if has_zoned else 6 if has_operations else 5 if has_resolution else 4 if has_table_records else 3 if has_cancellation_rules else 2
@@ -164,7 +164,17 @@ def export_package(case_id):
                         from mirror_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
                             params=[decisions, case_id, decisions]).write_parquet(str(path))
                 elif table == "mirror_decision_members":
-                    con.sql(f"select {cols} from mirror_decision_members where case_id=? and decision_id in (select unnest(?::varchar[]))",
+                    # A carried decision keeps its members that are still records
+                    # of this case; a source withdrawn since is not referenced.
+                    con.sql("""select distinct m.decision_id, m.flow_id, m.side,
+                            case when s.source_id is null then '' else m.source_id end source_id,
+                            case when s.source_id is null then 0 else m.source_row end source_row,
+                            case when s.source_id is null then '' else m.sha256 end sha256,
+                            case when s.source_id is null then '' else m.parser_version end parser_version
+                        from mirror_decision_members m
+                        join flows f on f.case_id=m.case_id and f.id=m.flow_id
+                        left join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
+                        where m.case_id=? and m.decision_id in (select unnest(?::varchar[]))""",
                             params=[case_id, decisions]).write_parquet(str(path))
                 else:
                     con.sql(f"select {cols} from {table} where case_id = ?", params=[case_id]).write_parquet(str(path))

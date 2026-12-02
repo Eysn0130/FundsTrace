@@ -96,6 +96,16 @@ def _totals(rows):
     return [{"currency": currency, "amount": money_string(amount)} for currency, amount in sorted(totals.items(), key=lambda item: item[0] or "")]
 
 
+def _clock_summary(counted, observed):
+    """Time fields of the counted rows, comparable only if every observation is.
+
+    A fold counts one record for money, but the folded observation keeps its
+    own clock: a zoned and an unqualified side still share no time axis."""
+    if len(transaction_time.domains(observed)) > 1:
+        return {"time_basis": "mixed", "time_ordering": "unknown", "time_min": None, "time_max": None}
+    return transaction_time.summary(counted)
+
+
 def _load(body):
     # A bounded full canvas is necessary before mirror matching: filtering first
     # could turn a later ledger mirror into a second transaction.
@@ -147,7 +157,8 @@ def _load(body):
         for pair in db.q_raw("select flow_id,peer_id from mirror_pairs where case_id=? and flow_id in (select unnest(?::bigint[]))",
                              [body.case_id, folds]):
             mirrors[pair["flow_id"]] = [pair["peer_id"]]
-    time_summary = transaction_time.summary(scope_rows)
+    time_summary = _clock_summary(scope_rows, graphable)
+    selected_time = _clock_summary(selected, selected_raw)
     for collection in (rows, scope_rows, selected):
         for row in collection:
             row["trade_time_wall"] = row.get("trade_time_wall", row["trade_time"])
@@ -163,7 +174,7 @@ def _load(body):
         "excluded_undated_count": sum(row["trade_time"] is None for row in scope_rows) if not body.include_undated else 0,
         "excluded_non_graphable_count": len(rows) - sum(bool(row["payer_account"] and row["payee_account"]) for row in rows),
         **time_summary, "scope_time_basis": time_summary["time_basis"],
-        "time_basis": transaction_time.summary(selected)["time_basis"], "time_ordering": transaction_time.summary(selected)["time_ordering"], "time_filter_basis": "utc" if (body.start or body.end) is not None and (body.start or body.end).tzinfo is not None else "source_wall_clock",
+        "time_basis": selected_time["time_basis"], "time_ordering": selected_time["time_ordering"], "time_filter_basis": "utc" if (body.start or body.end) is not None and (body.start or body.end).tzinfo is not None else "source_wall_clock",
         "funds": selected_funds, "scope_funds": scope_funds,
         "amount_totals": funds_projection.public_fields(selected_funds)["amount_totals"],
     }
@@ -252,7 +263,7 @@ def _resolution_metadata(case_id):
             "resolution_revision": resolution["revision"] if resolution is not None else None}
 
 
-def _graph(rows, mirrors):
+def _graph(rows, mirrors, by_id):
     grouped, accounts = defaultdict(list), {}
     for row in rows:
         grouped[(row["payer_account"], row["payee_account"])].append(row)
@@ -272,13 +283,16 @@ def _graph(rows, mirrors):
     for (source, target), values in sorted(grouped.items()):
         dated = [row["trade_time"] for row in values if row["trade_time"] is not None]
         funds = funds_projection.summarize_rows(values)
-        edges.append({"source": source, "target": target, "source_name": max(row["payer_name"] or "" for row in values),
-                      "target_name": max(row["payee_name"] or "" for row in values),
+        clocks = _clock_summary(values, [by_id[flow_id] for row in values for flow_id in [row["id"], *mirrors.get(row["id"], [])]])
+        source_name, source_names = evidence_resolution.reported_names(row["payer_name"] for row in values)
+        target_name, target_names = evidence_resolution.reported_names(row["payee_name"] for row in values)
+        edges.append({"source": source, "target": target, "source_name": source_name, "target_name": target_name,
+                      "source_names": source_names, "target_names": target_names,
                       "funds": funds, **funds_projection.transaction_fields(values),
                       **({"time_basis_pending": True} if any(row.get("fact_time_pending") for row in values) else {}),
                       **({"funds_pending": True} if any(row.get("fact_pair_pending") for row in values) else {}),
                       "currencies": [value["currency"] for value in funds["totals"]],
-                      "tmin": transaction_time.summary(values)["time_min"], "tmax": transaction_time.summary(values)["time_max"], "time_basis": transaction_time.summary(values)["time_basis"],
+                      "tmin": clocks["time_min"], "tmax": clocks["time_max"], "time_basis": clocks["time_basis"],
                       "ids": [str(flow_id) for row in values for flow_id in [row["id"], *mirrors.get(row["id"], [])]],
                       "summaries": sorted({row["summary"] for row in values if row["summary"]})})
     return nodes, edges
@@ -293,10 +307,8 @@ def time_projection(body, *, ledger_display=False):
     eligible = selected
     transactions = funds_projection.transaction_fields(eligible)
     summary = {**summary, 'selected_count': len(eligible), 'transactions': transactions,
-               'time_basis': transaction_time.summary(eligible)['time_basis'],
-               'time_ordering': transaction_time.summary(eligible)['time_ordering'],
                'amount_totals': transactions['amount_totals']}
-    nodes, edges = _graph(eligible, mirrors)
+    nodes, edges = _graph(eligible, mirrors, by_id)
     event_resolution.decorate_edges(body.case_id, edges)
     evidence_resolution.decorate_accounts(body.case_id, nodes,
         source_sql="select * from effective_flows where case_id=? and id in (select unnest(?::bigint[]))",
@@ -409,9 +421,11 @@ def paths(body):
                                   "count": funds_projection.public_fields(funds_projection.summarize_rows(values))["cnt"],
                                   "amount": funds_projection.public_fields(funds_projection.summarize_rows(values))["total"],
                                   "flow_ids": [str(row["id"]) for row in values],
-                                  "first_time": transaction_time.summary(values)["time_min"],
-                                  "last_time": transaction_time.summary(values)["time_max"]}
-                                 for source, target, step_currency, values in steps]})
+                                  "first_time": clocks["time_min"], "last_time": clocks["time_max"]}
+                                 for source, target, step_currency, values in steps
+                                 # Folded observations keep their own clock: mixed bases give no range.
+                                 for clocks in [_clock_summary(values, [by_id[flow_id] for row in values
+                                                                        for flow_id in [row["id"], *mirrors.get(row["id"], [])]])]]})
         from . import principal_evidence
         result[-1]["principal"] = principal_evidence.path_result(
             body.case_id, body, result[-1], by_id, budget=principal_budget)

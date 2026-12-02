@@ -2,6 +2,8 @@
 (function (root) {
   'use strict';
   const finite = Number.isFinite;
+  // Endpoint escape of the shared edge key (app.js edgeKey): no two pairs collide.
+  const edgeKeyPart = value => String(value).replace(/%/g, '%25').replace(/=>/g, '=%3E');
   const intersects = (a, b) => a.minX <= b.maxX && a.maxX >= b.minX && a.minY <= b.maxY && a.maxY >= b.minY;
   const valid = b => b && ['minX','minY','maxX','maxY'].every(k => finite(b[k]));
   const union = (a,b) => valid(b) ? {minX:Math.min(a.minX,b.minX),minY:Math.min(a.minY,b.minY),maxX:Math.max(a.maxX,b.maxX),maxY:Math.max(a.maxY,b.maxY)} : a;
@@ -27,7 +29,7 @@
         minX = Math.min(minX, e.lx - (e.bw || 300) / 2); maxX = Math.max(maxX, e.lx + (e.bw || 300) / 2);
         minY = Math.min(minY, e.ly - (e.bh || 80) / 2); maxY = Math.max(maxY, e.ly + (e.bh || 80) / 2);
       }
-      edgeBounds.set(e.source + '=>' + e.target, union({ minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad },e.bounds));
+      edgeBounds.set(edgeKeyPart(e.source) + '=>' + edgeKeyPart(e.target), union({ minX: minX - pad, minY: minY - pad, maxX: maxX + pad, maxY: maxY + pad },e.bounds));
     }
     function query(viewport, padding = 0) {
       if (!viewport || !['minX','minY','maxX','maxY'].every(k => finite(viewport[k]))
