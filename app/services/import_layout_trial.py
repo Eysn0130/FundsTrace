@@ -141,6 +141,8 @@ def _region(rows, region, profile, reference_policy, sign_contract, tiered_proof
     # different currency.
     preamble_foreign, preamble_blank = table_import._preamble_foreign_currency(rows[:region.header_row - 1])
     blank_like = table_import.BLANK_LIKE_CNY_BASES
+    # A ¥ currency cell, also the yen sign, yields to a preamble naming the yen.
+    preamble_yen = table_import._yen_note_row(rows[:region.header_row - 1])
     unbound_columns = {}
     for number in range(region.header_row + 1, region.last_row + 1):
         row = rows[number - 1]
@@ -164,13 +166,14 @@ def _region(rows, region, profile, reference_policy, sign_contract, tiered_proof
                 column, basis = table_import._unbound_currency_reading(row, headers, candidates, unbound_columns)
                 preamble = (preamble_withhold if basis == table_import.DEFAULT_CNY_BASIS
                             else preamble_blank if basis in blank_like else preamble_foreign)
-                if column or preamble:
+                if column or preamble or basis == table_import.SIGN_CURRENCY_CNY_BASIS and preamble_yen:
                     parsed, disposition, reason = None, "unresolved", "invalid_currency"
             elif parsed is not None and (
                     parsed.get("currency") == "CNY"
                     and (preamble_blank if details.get("currency_basis") in blank_like else preamble_foreign)
                     or details.get("currency_basis") in blank_like
-                    and table_import._blank_currency_withheld_by(row, headers, candidates, unbound_columns)):
+                    and table_import._blank_currency_withheld_by(row, headers, candidates, unbound_columns)
+                    or details.get("currency_basis") == table_import.SIGN_CURRENCY_CNY_BASIS and preamble_yen):
                 parsed, disposition, reason = None, "unresolved", "invalid_currency"
             if parsed is not None:
                 preview = preview_flow(parsed)

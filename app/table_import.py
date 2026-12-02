@@ -1070,6 +1070,22 @@ def _note_row(row):
             or any(literal in text.lower() for literal in _CNY_LITERALS) else None)
 
 
+_YEN_MENTION = re.compile(r"日元|日圆|円|(?<![A-Za-z0-9])JPY(?![A-Za-z0-9])|(?<![A-Za-z])JP¥", re.I)
+
+
+def _yen_note_row(rows, transactions=()):
+    """The first note row naming the yen (日元, 日圆, 円, JPY, JP¥), in the scope the strict reading reads.
+
+    rows is a list of rows (None for a transaction row, never read) or a
+    mapping of kept note rows as for currency_note_row. A currency cell
+    written only as ¥, which is also the yen sign, then cannot be read as CNY.
+    """
+    if isinstance(rows, dict):
+        rows = [None if number in transactions else rows.get(number, ()) for number in range(1, max(rows, default=0) + 1)]
+    return next((number for number, row in enumerate(rows, 1) if row is not None and any(
+        _YEN_MENTION.search(unicodedata.normalize("NFKC", _text(cell))) for cell in row)), None)
+
+
 def currency_note_row(rows, transactions):
     """The first row whose note keeps a table without a currency column from CNY.
 
@@ -6316,13 +6332,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
            prove_previous_money=False, reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, ordinary_source_posting=False,
            posting_selection=None, transaction_text_columns=False, foreign_elsewhere=None,
-          withhold_sheets=None, report_currency_notes=False):
+          withhold_sheets=None, report_currency_notes=False, withhold_yen=None):
     """Interpret every source record and return a write-free versioned plan.
 
     foreign_elsewhere names another member of the same upload that states a
     non-CNY currency; a table without a currency column then keeps no CNY
     default. withhold_sheets carries the same decision for sheets of this
-    source, found by a first pass (see currency_note_row).
+    source, found by a first pass (see currency_note_row); withhold_yen holds
+    the ¥ currency cells of sheets whose notes name the yen (see _yen_note_row).
     """
     arguments = dict(locals())
     suffix = suffix.lower()
@@ -6713,12 +6730,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # Currency notes are read after this pass, by the rows it actually turned
     # into transactions; a sheet that kept a CNY default under a foreign note
     # (its own or another sheet's) is parsed once more with that note.
-    note_rows, note_transactions, defaulted = {}, {}, set()
+    note_rows, note_transactions, defaulted, yen_signed = {}, {}, set(), set()
     for sheet in sheets:
         raw_rows = sheet["rows"]
         kept_notes = note_rows.setdefault(sheet["path"], {})
         sheet_transactions = note_transactions.setdefault(sheet["path"], set())
         forced = (withhold_sheets or {}).get(sheet["path"])
+        yen_forced = (withhold_yen or {}).get(sheet["path"])
         sections = confirmed_sections.get(sheet["path"], {})
         if confirmed_layout is not None and not sections:
             _append_auxiliary_sheet(plan, sheet, confirmed_field_description=True,
@@ -6747,6 +6765,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # foreign list or numeric code contradicts only a blank one.
         preamble_foreign_row, preamble_blank_row = (_preamble_foreign_currency(raw_rows[:header_no])
                                                     if header_no else (None, None))
+        preamble_yen_row = _yen_note_row(raw_rows[:header_no]) if header_no else None
         # Against a CNY column only a preamble label or amount statement can
         # contradict it; without a currency column every note of the sheet is
         # read strictly (the preamble below, the rest after this pass).
@@ -7054,6 +7073,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     currency_reason = f"表前第 {preamble_row} 行写明的币种与原列不一致，金额待核。"
                 else:
                     currency_reason = None
+                if (not currency_reason and result is not None
+                        and parsed_details.get("currency_basis") == SIGN_CURRENCY_CNY_BASIS):
+                    # ¥ is also the yen sign: a note of this sheet naming the
+                    # yen keeps it from CNY (later notes by a second pass).
+                    if preamble_yen_row:
+                        currency_reason = f"原表第 {preamble_yen_row} 行写到日元，本行币种格的¥不能确认为人民币，金额待核。"
+                    elif yen_forced:
+                        currency_reason = yen_forced
+                    else:
+                        yen_signed.add(sheet["path"])
                 if currency_reason:
                     result, disposition, reason = None, "unresolved", "invalid_currency"
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
@@ -7304,7 +7333,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     if use_tiers and not recorded_tier:
         raise TableImportError("分层规则无法重放已登记的表头边界")
     notes = {path: currency_note_row(kept, note_transactions[path]) for path, kept in note_rows.items()}
-    if withhold_sheets is None and defaulted:
+    if withhold_sheets is None and (defaulted or yen_signed):
         names = {sheet["path"]: sheet["name"] or sheet["path"] for sheet in sheets}
         needed = {}
         for path in defaulted:
@@ -7312,7 +7341,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 needed[path] = f"原表第 {notes[path]} 行的币种说明不能确认为人民币，金额待核。"
             elif other := next((item for item in note_rows if item != path and notes.get(item)), None):
                 needed[path] = f"同一上传的「{names[other]}」写明或提到非人民币币种，金额待核。"
-        if needed:
+        yen_needed = {path: f"原表第 {row} 行写到日元，本行币种格的¥不能确认为人民币，金额待核。"
+                      for path in yen_signed if (row := _yen_note_row(note_rows[path], note_transactions[path]))}
+        if needed or yen_needed:
             # Release this pass before the second one holds its own copy.
             plan["rows"].clear()
             plan["records"].clear()
@@ -7322,7 +7353,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             # The first pass consumed a member's one-shot decode; decode again.
             decoded = (None if arguments["decoded_csv"] is None
                        else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
-            return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "withhold_sheets": needed})
+            return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "withhold_sheets": needed,
+                             "withhold_yen": yen_needed})
     if report_currency_notes:
         plan["_currency_note"] = next((row for row in notes.values() if row), None)
         plan["_default_cny"] = bool(defaulted - set(withhold_sheets or ()))

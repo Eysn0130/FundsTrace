@@ -891,13 +891,46 @@ def test_a_compound_word_heads_a_value_only_before_a_colon_or_alone(client, make
 
 @pytest.mark.parametrize("cover,head,cell,booked", [
     ("", "币种,币种名称", "¥,日元", False), ("币种：人民币/日元", "币种", "¥", False), ("币种：日元", "币种", "¥", False),
-    ("币种：人民币/日元", "币种", "人民币", True), ("日元账户交易明细", "币种", "¥", True), ("", "币种名称", "¥", True),
+    ("币种：人民币/日元", "币种", "人民币", True), ("日元账户交易明细", "币种", "¥", False), ("", "币种名称", "¥", True),
     ("币种：人民币/日元", "币种名称", "¥", False)])
 def test_a_yen_sign_cell_yields_to_what_a_blank_cell_yields_to(client, make_case, cover, head, cell, booked):
     """¥ is CNY but also the yen sign: a currency-like column of its row, or a preamble label listing
-    a foreign currency, holds it as it holds a blank cell. A title does not, as for a blank cell."""
+    a foreign currency, holds it as it holds a blank cell; so does any note naming the yen."""
     cid = make_case("Synthetic yen sign cell")
     blob = (f"{cover}\n" if cover else "") + f"{HEAD},{head}\n{ROW},{cell}\n"
     source = register(client, cid, ("plain.csv", blob.encode()))
     rows = [row for row in source["rows"].values() if row["disposition"] != "auxiliary"]
     assert [row["reason_code"] for row in rows] == ["transaction_valid" if booked else "invalid_currency"]
+
+
+@pytest.mark.parametrize("cover,where,booked", [
+    ("日元账户交易明细", "preamble", False), ("日圆", "preamble", False), ("JPY", "preamble", False),
+    ("円", "preamble", False), ("注：以上金额为日元", "after", False),
+    # Not the yen: a title over a ¥ cell does not hold it, as for a blank cell.
+    ("美元账户交易明细", "preamble", True), (None, None, True)])
+@pytest.mark.parametrize("sign", ["¥", "￥"])
+def test_a_note_naming_the_yen_holds_a_yen_sign_cell(client, make_case, cover, where, booked, sign):
+    """¥ is also the yen sign: a note of the sheet naming the yen (日元, 日圆, 円, JPY, JP¥), before or
+    after the table, keeps it from CNY and names its row. A blank cell is not affected."""
+    cid = make_case("Synthetic yen note over yen sign")
+    rows = [[*HEAD.split(","), "币种"], [*ROW.split(","), sign]]
+    if where == "preamble":
+        rows.insert(0, [cover])
+    elif where == "after":
+        rows.append([cover])
+    source = register(client, cid, ("plain.csv", _encode(rows, ".csv")))
+    [row] = [row for row in source["rows"].values() if row["details"].get("reason", "").startswith(("原表第", "资金"))]
+    if booked:
+        assert row["reason_code"] == "transaction_valid"
+        assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
+    else:
+        line = 1 if where == "preamble" else 3
+        assert (row["reason_code"], row["details"]["reason"]) == (
+            "invalid_currency", f"原表第 {line} 行写到日元，本行币种格的¥不能确认为人民币，金额待核。")
+        assert funds(client, cid)[0] == 0
+
+
+def test_a_note_naming_the_yen_leaves_a_blank_cell_cny(client, make_case):
+    cid = make_case("Synthetic yen note over blank cell")
+    register(client, cid, ("plain.csv", f"日元账户交易明细\n{HEAD},币种\n{ROW},\n".encode()))
+    assert funds(client, cid) == (1, [{"currency": "CNY", "amount": "12.34"}])
