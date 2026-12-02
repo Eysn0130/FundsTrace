@@ -209,6 +209,154 @@ def test_a_traditional_label_reads_as_its_simplified_form(client, make_case, tra
                          funds(client, cid)))
     assert outcomes[0] == outcomes[1]
 
+
+# Item 3, continued: every closed list and label reads its traditional form as the simplified one.
+
+TRADITIONAL_PAIRS = [
+    # Currency labels, their tails and compound words.
+    ("幣種：歐元", "币种：欧元"), ("幣別：英鎊", "币别：英镑"), ("貨幣：韓元", "货币：韩元"), ("原幣：新臺幣", "原币：新台币"),
+    ("幣種名稱：日圓", "币种名称：日圆"), ("貨幣代碼：USD", "货币代码：USD"), ("幣別類型：港幣", "币别类型：港币"),
+    ("貨幣單位：美元", "货币单位：美元"), ("幣種符號：€", "币种符号：€"), ("幣種說明：見附表", "币种说明：见附表"),
+    ("貨幣兌換：美元", "货币兑换：美元"), ("貨幣兌換服務", "货币兑换服务"), ("貨幣基金：美元", "货币基金：美元"),
+    ("貨幣資金：美元", "货币资金：美元"), ("貨幣市場：美元", "货币市场：美元"), ("某某貨幣市場基金", "某某货币市场基金"),
+    ("數字貨幣：USDT", "数字货币：USDT"), ("數字貨幣錢包明細", "数字货币钱包明细"), ("虛擬貨幣名稱：USDT", "虚拟货币名称：USDT"),
+    # Account-kind labels.
+    ("賬戶類型：歐元活期", "账户类型：欧元活期"), ("帳戶類別：美元活期", "帐户类别：美元活期"),
+    ("賬戶性質：港幣定期", "账户性质：港币定期"), ("賬戶種類：英鎊儲蓄", "账户种类：英镑储蓄"),
+    # Qualifiers, the closed list and several currencies.
+    ("幣種：人民幣（現鈔）", "币种：人民币（现钞）"), ("幣別：人民幣 現匯", "币别：人民币 现汇"), ("幣種：人民幣鈔戶", "币种：人民币钞户"),
+    ("幣種：人民幣匯戶", "币种：人民币汇户"), ("幣種：人民幣鈔匯", "币种：人民币钞汇"), ("幣種：本幣", "币种：本币"),
+    ("幣種：現匯", "币种：现汇"), ("幣種：人民幣元", "币种：人民币元"), ("幣種：全部", "币种：全部"), ("幣種：多幣種", "币种：多币种"),
+    ("幣種：本外幣", "币种：本外币"), ("幣別：人民幣及歐元", "币别：人民币及欧元"), ("幣別：歐元與人民幣", "币别：欧元与人民币"),
+    # Foreign names.
+    *[(f"幣種：{trad}", f"币种：{simp}") for trad, simp in (
+        ("澳門元", "澳门元"), ("澳門幣", "澳门币"), ("澳幣", "澳币"), ("盧布", "卢布"), ("盧比", "卢比"), ("泰銖", "泰铢"),
+        ("韓幣", "韩币"), ("臺幣", "台币"), ("蘭特", "兰特"), ("茲羅提", "兹罗提"), ("澳大利亞元", "澳大利亚元"),
+        ("俄羅斯盧布", "俄罗斯卢布"), ("菲律賓比索", "菲律宾比索"), ("馬來西亞林吉特", "马来西亚林吉特"), ("泰國銖", "泰国铢"),
+        ("韓國元", "韩国元"), ("印尼盧比", "印尼卢比"), ("印度尼西亞盧比", "印度尼西亚卢比"), ("新臺灣元", "新台湾元"),
+        ("澳門帕塔卡", "澳门帕塔卡"), ("巴西里亞爾", "巴西里亚尔"), ("巴西雷亞爾", "巴西雷亚尔"),
+        ("以色列新謝克爾", "以色列新谢克尔"), ("丹麥克朗", "丹麦克朗"), ("沙特里亞爾", "沙特里亚尔"), ("阿聯酋迪拉姆", "阿联酋迪拉姆"),
+        ("波蘭茲羅提", "波兰兹罗提"), ("南非蘭特", "南非兰特"), ("外幣", "外币"), ("新西蘭元", "新西兰元"), ("印度盧比", "印度卢比"))],
+    # Account block labels beside or above a currency label.
+    *[(f"幣別,{trad}", f"币别,{simp}") for trad, simp in (
+        ("戶名", "户名"), ("賬號", "账号"), ("帳號", "帐号"), ("開戶行", "开户行"), ("開戶銀行", "开户银行"),
+        ("證件號碼", "证件号码"), ("證件類型", "证件类型"), ("客戶名稱", "客户名称"), ("查詢期間", "查询期间"),
+        ("最後交易時間", "最后交易时间"), ("銷戶日期", "销户日期"), ("賬戶狀態", "账户状态"), ("鈔匯標誌", "钞汇标志"),
+        ("可用餘額", "可用余额"), ("備註", "备注"), ("卡號", "卡号"), ("開戶網點代碼", "开户网点代码"))],
+    ("戶名,賬號,幣別,開戶行\n張三,SYN-A,,某支行", "户名,账号,币别,开户行\n张三,SYN-A,,某支行"),
+    ("戶名,賬號,幣別\n張三,SYN-A,歐元", "户名,账号,币别\n张三,SYN-A,欧元"),
+]
+
+
+def _rows(text):
+    return [line.split(",") for line in text.split("\n")]
+
+
+@pytest.mark.parametrize("traditional,simplified", TRADITIONAL_PAIRS)
+def test_a_traditional_note_reads_as_its_simplified_form(traditional, simplified):
+    for reading in (table_import._preamble_withholds_cny, table_import._preamble_foreign_currency,
+                    table_import._yen_note_row):
+        assert reading(_rows(traditional)) == reading(_rows(simplified))
+    note = [table_import._note_row(row) is not None for row in _rows(traditional)]
+    assert note == [table_import._note_row(row) is not None for row in _rows(simplified)]
+
+
+@pytest.mark.parametrize("traditional,simplified", [
+    ("交易幣別", "交易币别"), ("幣種名稱", "币种名称"), ("貨幣代碼", "货币代码"), ("幣別代號", "币别代号"), ("幣種碼", "币种码"),
+    ("幣種類型", "币种类型"), ("貨幣種類", "货币种类"), ("幣種簡稱", "币种简称"), ("貨幣單位", "货币单位"), ("幣種符號", "币种符号"),
+    ("交易金額幣別", "交易金额币别"), ("貨幣匯率", "货币汇率"), ("幣別匯率", "币别汇率"), ("轉入貨幣金額", "转入货币金额"),
+    ("原幣名稱", "原币名称")])
+def test_a_traditional_heading_reads_as_its_simplified_form(traditional, simplified):
+    norm = table_import._norm
+    assert table_import._currency_heading(norm(traditional)) == table_import._currency_heading(norm(simplified))
+
+
+@pytest.mark.parametrize("value", ["人民幣", "人民幣 現鈔", "人民幣（現匯）", "人民幣元", "港幣", "歐元", "人民幣及歐元"])
+def test_a_traditional_currency_like_cell_reads_as_its_simplified_form(value):
+    simplified = value.translate(str.maketrans("幣現鈔匯歐", "币现钞汇欧"))
+    assert table_import._cny_words(value) == table_import._cny_words(simplified)
+
+
+@pytest.mark.parametrize("cover", ["戶名,賬號,幣別,開戶行\n張三,SYN-A,,某支行", "幣別,帳號\n,SYN-A", "幣種：人民幣（現鈔）",
+                                   "幣別：人民幣 現匯", "鈔匯標誌：現鈔"])
+def test_a_traditional_account_block_or_qualifier_keeps_the_default(client, make_case, cover):
+    cid = make_case("Synthetic traditional block")
+    rows = _rows(cover)
+    width = max(len(HEAD), *(len(row) for row in rows))
+    padded = [[*row, *[""] * (width - len(row))] for row in [*rows, HEAD, FIRST]]
+    source = register(client, cid, ("plain.csv", _encode(padded, ".csv")))
+    [row] = _movements(source)
+    assert (row["reason_code"], row["details"]["currency_basis"]) == ("transaction_valid", DEFAULT_BASIS)
+    assert funds(client, cid) == CNY_1234
+
+
+@pytest.mark.parametrize("heading", ["貨幣匯率", "幣別匯率"])
+def test_a_traditional_rate_column_is_not_a_currency_column(client, make_case, heading):
+    cid = make_case("Synthetic traditional rate column")
+    source = register(client, cid, ("plain.csv", _encode([[*HEAD, heading], [*FIRST, "1.00"]], ".csv")))
+    [row] = _movements(source)
+    assert (row["reason_code"], row["details"]["currency_basis"]) == ("transaction_valid", DEFAULT_BASIS)
+    assert funds(client, cid) == CNY_1234
+
+
+@pytest.mark.parametrize("cover,reason", [
+    ("幣別：歐元", "表前第 1 行写明的币种与原列不一致，金额待核。"),
+    ("幣別：英鎊", "表前第 1 行写明的币种与原列不一致，金额待核。"),
+    ("幣別：韓元", "表前第 1 行写明的币种与原列不一致，金额待核。"),
+    ("幣別：新臺幣", "表前第 1 行写明的币种与原列不一致，金额待核。"),
+    ("幣別：人民幣及歐元", "表前第 1 行写明的币种与原列不一致，金额待核。")])
+def test_a_traditional_preamble_holds_a_blank_currency_cell(client, make_case, cover, reason):
+    cid = make_case("Synthetic traditional preamble over a blank cell")
+    source = register(client, cid, ("plain.csv", _encode([[cover], [*HEAD, "币种"], [*FIRST, ""]], ".csv")))
+    [row] = _movements(source)
+    assert (row["reason_code"], row["details"]["reason"]) == ("invalid_currency", reason)
+    assert funds(client, cid)[0] == 0
+
+
+def test_a_traditional_yen_note_holds_a_yen_sign_cell(client, make_case):
+    cid = make_case("Synthetic traditional yen note")
+    source = register(client, cid, ("plain.csv", _encode([["注：日圓帳戶"], [*HEAD, "币种"], [*FIRST, "¥"]], ".csv")))
+    [row] = _movements(source)
+    assert (row["reason_code"], row["details"]["reason"]) == (
+        "invalid_currency", "原表第 1 行写到日元，本行币种格的¥不能确认为人民币，金额待核。")
+    assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("value", ["人民幣", "人民幣元"])
+def test_a_bound_currency_cell_written_in_traditional_cny_books_cny(client, make_case, value):
+    cid = make_case("Synthetic bound traditional CNY")
+    source = register(client, cid, ("plain.csv", _encode([[*HEAD, "币种"], [*FIRST, value]], ".csv")))
+    [row] = _movements(source)
+    assert row["reason_code"] == "transaction_valid"
+    assert funds(client, cid) == CNY_1234
+
+
+def test_a_bound_currency_cell_written_as_hkd_in_traditional_stays_pending(client, make_case):
+    cid = make_case("Synthetic bound traditional HKD")
+    source = register(client, cid, ("plain.csv", _encode([[*HEAD, "币种"], [*FIRST, "港幣"]], ".csv")))
+    [row] = _movements(source)
+    assert row["reason_code"] == "invalid_currency"
+    assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("heading", ["外币符号", "外币名称", "外币代码", "币符"])
+@pytest.mark.parametrize("value", ["无", "無", "-", "—", "156", ""])
+def test_a_foreign_sign_column_with_a_placeholder_books_cny(client, make_case, heading, value):
+    cid = make_case("Synthetic placeholder in a sign column")
+    source = register(client, cid, ("plain.csv", _encode([[*HEAD, heading], [*FIRST, value]], ".csv")))
+    [row] = _movements(source)
+    assert (row["reason_code"], row["details"]["currency_basis"]) == ("transaction_valid", BLANK_BASIS)
+    assert funds(client, cid) == CNY_1234
+
+
+def test_a_placeholder_in_an_established_currency_like_column_still_holds(client, make_case):
+    # Only the newly read sign and name columns take a placeholder as blank.
+    cid = make_case("Synthetic placeholder in 币种名称")
+    source = register(client, cid, ("plain.csv", _encode([[*HEAD, "币种名称"], [*FIRST, "-"]], ".csv")))
+    [row] = _movements(source)
+    assert row["reason_code"] == "invalid_currency"
+    assert funds(client, cid)[0] == 0
+
 # Item 4, continued: which formats show another currency, and the rows they bear on.
 
 @pytest.mark.parametrize("number_format,held", [("[$€-407]#,##0.00", True), ("£#,##0.00", True), ('"¥"#,##0.00', False)])
@@ -229,8 +377,8 @@ def test_an_xls_amount_format_is_read_as_in_xlsx(client, make_case, number_forma
 
 @pytest.mark.parametrize("number_format", [
     "[$€-407]#,##0.00", "[$€-x-euro2] #,##0.00", "[$USD] #,##0.00", "[$$-409]#,##0.00", "[$US$-409]#,##0.00",
-    '"US$"#,##0.00', "£#,##0.00", "\\€#,##0.00", "_($* #,##0.00_);_($* (#,##0.00);_($* \"-\"??_);_(@_)",
-    "$#,##0.00_);($#,##0.00)", "[$¥-411]#,##0.00", '#,##0.00"美元"', '#,##0.00" HKD"', "[$₩-412]#,##0",
+    '"US$"#,##0.00', "£#,##0.00", "\\€#,##0.00", "_($* #,##0.00_)", "$#,##0.00", '"$"#,##0.00',
+    "$#,##0.00_);($#,##0.00);0.00", "[$¥-411]#,##0.00", '#,##0.00"美元"', '#,##0.00" HKD"', "[$₩-412]#,##0",
     '"¥"#,##0.00;"$"#,##0.00', "[$HK$-C04]#,##0.00"])
 def test_an_amount_format_showing_another_currency_is_read(number_format):
     assert table_import._format_names_other_currency(number_format)
@@ -244,6 +392,84 @@ def test_an_amount_format_showing_another_currency_is_read(number_format):
     "_ ￥* #,##0.00_ ;_ ￥* -#,##0.00_ ", "[$RMB] #,##0.00", "[$CNY] #,##0.00"])
 def test_an_amount_format_without_another_currency_is_not(number_format):
     assert not table_import._format_names_other_currency(number_format)
+
+
+BUILTIN_CURRENCY_IDS = (5, 6, 7, 8, 42, 44)
+
+
+def _builtin_strings():
+    from openpyxl.styles.numbers import BUILTIN_FORMATS
+    from xlrd.formatting import std_format_strings
+    return [*(BUILTIN_FORMATS[i] for i in BUILTIN_CURRENCY_IDS), *(std_format_strings[i] for i in BUILTIN_CURRENCY_IDS)]
+
+
+@pytest.mark.parametrize("number_format", _builtin_strings())
+def test_a_builtin_currency_format_filled_in_by_the_reader_is_not_read(number_format):
+    # The workbook names only the number (5-8, 42, 44); Excel shows the
+    # locale's currency there (¥ in Chinese Windows), so the $ the reader fills
+    # in is no statement.
+    assert not table_import._format_names_other_currency(number_format)
+
+
+def test_the_builtin_currency_strings_are_exactly_the_readers_ones():
+    assert table_import._BUILTIN_CURRENCY_FORMATS == frozenset(_builtin_strings())
+
+
+@pytest.mark.parametrize("builtin", [7, 44])
+def test_an_xlsx_amount_with_a_builtin_currency_format_books_cny(client, make_case, builtin):
+    import zipfile
+    from openpyxl.styles.numbers import BUILTIN_FORMATS
+    cid = make_case("Synthetic builtin currency format")
+    blob = _encode([HEAD, FIRST[:3]], ".xlsx", {(2, 4): (12.34, BUILTIN_FORMATS[builtin])})
+    with zipfile.ZipFile(io.BytesIO(blob)) as book:
+        styles = book.read("xl/styles.xml")
+    assert b"$" not in styles and f'numFmtId="{builtin}"'.encode() in styles
+    source = register(client, cid, ("plain.xlsx", blob))
+    [row] = _movements(source)
+    assert (row["reason_code"], row["details"]["currency_basis"]) == ("transaction_valid", DEFAULT_BASIS)
+    assert funds(client, cid) == CNY_1234
+
+
+@pytest.mark.parametrize("builtin", [7, 44])
+def test_an_xls_amount_with_a_builtin_currency_format_books_cny(client, make_case, builtin):
+    from xlwt.Style import StyleCollection
+    from xls_fixtures import Cell, workbook
+    cid = make_case("Synthetic XLS builtin currency format")
+    # xlwt writes these strings as the built-in number only, with no FORMAT record.
+    written = StyleCollection._std_num_fmt_list[builtin if builtin < 23 else builtin - 37 + 23]
+    blob = workbook([("Sheet1", [HEAD, [*FIRST[:3], Cell(12.34, written)]])])
+    assert b"$" not in blob
+    source = register(client, cid, ("plain.xls", blob))
+    [row] = _movements(source)
+    assert (row["reason_code"], row["details"]["currency_basis"]) == ("transaction_valid", DEFAULT_BASIS)
+    assert funds(client, cid) == CNY_1234
+
+
+@pytest.mark.parametrize("number_format", ["$#,##0.00", "[$$-409]#,##0.00"])
+def test_an_xlsx_amount_with_a_written_dollar_format_stays_pending(client, make_case, number_format):
+    cid = make_case("Synthetic written dollar format")
+    blob = _encode([HEAD, FIRST[:3]], ".xlsx", {(2, 4): (12.34, number_format)})
+    source = register(client, cid, ("plain.xlsx", blob))
+    [row] = _movements(source)
+    assert (row["reason_code"], row["details"]["reason"]) == (
+        "invalid_currency", "原表第 4 列本行金额格的显示格式写有非人民币币种，金额待核。")
+    assert funds(client, cid)[0] == 0
+
+
+@pytest.mark.parametrize("cell,held", [("", True), ("人民币", False)])
+def test_an_amount_format_bears_on_a_blank_currency_like_column_only(client, make_case, cell, held):
+    cid = make_case("Synthetic euro format beside an unbound currency column")
+    blob = _encode([[*HEAD, "币种名称"], [*FIRST[:3], "", cell]], ".xlsx", {(2, 4): (12.34, "[$€-407]#,##0.00")})
+    source = register(client, cid, ("plain.xlsx", blob))
+    [row] = _movements(source)
+    if held:
+        assert (row["reason_code"], row["details"]["reason"]) == (
+            "invalid_currency", "原表第 4 列本行金额格的显示格式写有非人民币币种，金额待核。")
+        assert funds(client, cid)[0] == 0
+    else:
+        assert (row["reason_code"], row["details"]["currency_basis"]) == (
+            "transaction_valid", "原表类币种栏本行写明人民币，按人民币计")
+        assert funds(client, cid) == CNY_1234
 
 
 @pytest.mark.parametrize("number_format", ["¥#,##0.00", '"¥"#,##0.00', "[$¥-804]#,##0.00", '#,##0.00"元"',
@@ -320,8 +546,21 @@ def test_a_unit_statement_holds_a_blank_currency_cell(client, make_case):
     assert funds(client, cid)[0] == 0
 
 
+@pytest.mark.parametrize("cell", ["", "人民币"])
+def test_a_payment_statement_does_not_contradict_a_currency_column(client, make_case, cell):
+    # With a currency column only labels, amount statements and account kinds
+    # are read against it; 所有款项均以美元支付 is neither.
+    cid = make_case("Synthetic payment statement over a currency column")
+    source = register(client, cid, ("plain.csv", _encode([["所有款项均以美元支付"], [*HEAD, "币种"], [*FIRST, cell]], ".csv")))
+    [row] = _movements(source)
+    assert row["reason_code"] == "transaction_valid"
+    assert funds(client, cid) == CNY_1234
+
+
 @pytest.mark.parametrize("cover", ["Unit: 元", "Unit: CNY", "单位：元", "所有款项均以人民币支付", "按美元汇率折算为人民币",
-                                   "产品名称：某某美元货币基金", "户名：张福林", "李福林账户交易明细"])
+                                   "产品名称：某某美元货币基金", "户名：张福林", "李福林账户交易明细", "Business Unit: USD Desk",
+                                   "本卡境外消费可以美元支付", "如以外币支付，按当日汇率折算人民币", "不以美元支付",
+                                   "若以港币付款则另行通知"])
 def test_a_statement_naming_no_foreign_currency_keeps_the_default(client, make_case, cover):
     cid = make_case("Synthetic neutral statement")
     source = register(client, cid, ("plain.csv", _encode([[cover], HEAD, FIRST], ".csv")))
@@ -337,7 +576,8 @@ def test_a_unit_or_payment_statement_reads_as_a_currency_statement(cell):
 
 
 @pytest.mark.parametrize("cell", ["Unit: 元", "Business Unit Report", "按美元汇率折算为人民币", "以人民币支付",
-                                  "本账户不办理美元业务", "某某美元货币基金"])
+                                  "本账户不办理美元业务", "某某美元货币基金", "Business Unit: USD Desk", "可以美元支付",
+                                  "不以美元支付", "如以外币支付", "若以港币付款", "不得以美元支付", "如需以美元支付"])
 def test_other_statements_do_not(cell):
     assert not table_import._foreign_currency_statement().search(cell)
 
@@ -378,13 +618,31 @@ def test_without_a_currency_column_a_joined_label_passes_only_cny_with_its_quali
 
 # Compatibility: a ready saved under interpretation 5, and a source booked by the old reading.
 
-def test_a_ready_saved_under_interpretation_5_asks_for_a_new_preview(client, database, make_case):
+def _v5_carrier(kind):
+    """A file whose one movement interpretation 5 booked as CNY and 6 holds."""
+    if kind == "csv":
+        return "plain.csv", _encode([["Unit: USD"], HEAD, FIRST], ".csv")
+    if kind == "xlsx":
+        return "plain.xlsx", _encode([HEAD, FIRST[:3]], ".xlsx", {(2, 4): (12.34, "[$€-407]#,##0.00")})
+    if kind == "xls":
+        from xls_fixtures import Cell, workbook
+        return "plain.xls", workbook([("Sheet1", [HEAD, [*FIRST[:3], Cell(12.34, "[$€-407]#,##0.00")]])])
+    import zipfile
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("member.csv", _encode([["Unit: USD"], HEAD, FIRST], ".csv"))
+    return "plain.zip", out.getvalue()
+
+
+@pytest.mark.parametrize("kind", ["csv", "xlsx", "xls", "zip"])
+def test_a_ready_saved_under_interpretation_5_asks_for_a_new_preview(client, database, make_case, kind):
     import json
     import time
     from app.services import imports
-    cid = make_case("Synthetic currency interpretation 5 ready")
-    view = client.post(f"/api/v1/cases/{cid}/imports/preview",
-                       files={"file": ("plain.csv", _encode([["Unit: USD"], HEAD, FIRST], ".csv"))}).json()
+    cid = make_case(f"Synthetic currency interpretation 5 ready {kind}")
+    view = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": _v5_carrier(kind)})
+    assert view.status_code == 200, view.text
+    view = view.json()
     with database.transaction():
         [saved] = database.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
         persisted = json.loads(saved["request_json"])
