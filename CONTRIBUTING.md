@@ -84,7 +84,7 @@ FUND_DATA_DIR=/absolute/path/to/private-runtime .venv/bin/python run.py
 
 ## 运行目录与上传清理
 
-`FUND_DATA_DIR` 统一控制 `fund.duckdb`、上传、照片、`license.dat`、`runtime.log` 和绘图缓存；未设置时使用被忽略的 `data/`。不要在原业务数据目录上试运行新候选。
+`FUND_DATA_DIR` 统一控制 `fund.duckdb`、上传、照片、`license.dat`、`runtime.log`、`logs/diagnostics.jsonl`（只含类名与代码位置的失败诊断，不随删案删除，见[导入生命周期](docs/import-lifecycle.md#回执回滚与明确恢复)）和绘图缓存；未设置时使用被忽略的 `data/`。不要在原业务数据目录上试运行新候选。
 
 React 的“导入记录”提供任务进度、完成回执、继续导入和上传清理；“核对 → 来源追溯”显示摘要、源位置及可用原件。继续导入前必须重新预览并确认，重启不会自动重放写入；没有可靠来源的历史数据明确显示缺失。完整流程及来源规则见 [导入生命周期](docs/import-lifecycle.md)。
 

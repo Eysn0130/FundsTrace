@@ -37,6 +37,8 @@ Python 已移除产品许可门卫，`/api/license/info` 明确返回 `activatio
 
 [desktop_backend.py](../desktop_backend.py) 从 stdin 读取严格的 `{protocol:1, token, dataDir, synthetic}` 后才导入应用。随机 token 只经父进程管道和 Main 持有的精确 origin 请求头传递，不进入 URL、argv、renderer、日志或导出。后端绑定 `127.0.0.1:0`，Main 健康检查后才加载页面；冻结后端拒绝 source-only synthetic 模式。
 
+Main 继续丢弃 sidecar 的 stderr，不把未经清理的 traceback 落盘。导入失败、中断恢复和 sidecar 未捕获的异常，只按[导入生命周期](import-lifecycle.md#回执回滚与明确恢复)所述，在数据目录 `logs/diagnostics.jsonl` 记录异常类名和各帧的模块名、函数名、行号，不记文件名、路径、消息和数据；sidecar 只在数据库模块加载后才记录。
+
 桌面认证仍覆盖页面、API、静态资源，核对 token、精确 Host、Origin／Fetch Metadata，并设置 CSP／no-store。独立 session 拒绝未知网络、导航、窗口和权限；renderer 保持 sandbox、contextIsolation、webSecurity，关闭 nodeIntegration。免激活不削弱本地服务归属认证。[Electron 安全规则](https://www.electronjs.org/docs/latest/tutorial/security)
 
 正常退出走 Main → stdin EOF → 后端关闭，超时只终止所持句柄的归属子进程。服务崩溃显示故障，不自动重放导入。持久任务恢复仍由 Python 服务负责；窗口退出 hook、普通案件崩溃重开与导入进行中恢复是不同证据。[app 生命周期](https://www.electronjs.org/docs/latest/api/app)

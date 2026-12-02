@@ -300,7 +300,16 @@ if __name__ == "__main__":
         main()
     except (KeyboardInterrupt, BrokenPipeError):
         pass
-    except Exception:
+    except Exception as error:
         # Do not echo bootstrap, paths, signing configuration or import values.
         print("FundsTrace backend failed to start or stopped unexpectedly.", file=sys.stderr, flush=True)
+        # Record only once the database module (and so the bootstrap's data
+        # directory) is loaded; the record holds the class and code
+        # locations, never values.
+        if "app.db" in sys.modules:
+            try:
+                from app import diagnostics
+                diagnostics.record("backend_stopped", error=error)
+            except Exception:
+                pass
         sys.exit(1)
