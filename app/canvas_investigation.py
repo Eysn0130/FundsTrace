@@ -213,10 +213,11 @@ def _load(body, *, timeline=False):
             raise HTTPException(422, {"code": "time_basis_incomparable",
                                       "message": "播放时刻须与窗口内记录同为UTC或同为来源壁钟；含有区与未标时区记录的范围不能播放"})
         selected = [row for row in selected if row["trade_time"] is None or transaction_time.not_after(row, body.until)]
-        # A point inside a day has reached, but does not prove, its records with no proved time of day.
-        day = transaction_time.open_day(body.until)
-        unsettled = [row for row in selected if row["id"] in date_only and row["trade_time"] == day]
-        selected = [row for row in selected if not (row["id"] in date_only and row["trade_time"] == day)]
+        # A point inside a day has reached, but does not prove, its records with no proved time of day;
+        # nor does any point those of the day a window ends inside.
+        days = transaction_time.open_days(body.end, body.until)
+        unsettled = [row for row in selected if row["id"] in date_only and row["trade_time"] in days]
+        selected = [row for row in selected if not (row["id"] in date_only and row["trade_time"] in days)]
         # A window starting inside a day may hold that day's records with no proved time of day, or
         # not: the window leaves them out by their midnight, and every frame lists them apart.
         edge = transaction_time.open_start(body.start, body.until)

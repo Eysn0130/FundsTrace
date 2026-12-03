@@ -585,15 +585,20 @@ test('a frame names the records its point reaches without proving, and cannot be
   assert.equal(g.element('investigationKeep').disabled, true);
 });
 
-test('a window starting inside a day says its records of unknown time stay apart, also at a day end', async () => {
+test('a window starting or ending inside a day says its records of unknown time stay apart, also at a day end', async () => {
   const h = fixture(), opening = h.api.execute('timeWindow'); h.respond(0); await opening;
-  // The range line names a bare start after its day's midnight only.
-  for (const [start, named] of [['2026-03-04 06:00:00', true], ['2026-03-04 00:00:00', false], ['2026-03-04 06:00:00+08:00', false]]) {
-    h.element('investigationStart').value = start; h.element('investigationEnd').value = '';
+  // The range line names a bare start after its day's midnight and a bare end before its day's last instant.
+  const tail = ' 在当日内部：该日时刻未知的记录可能在窗口内外，各帧都单独列出、不计入。';
+  for (const [start, end, named] of [['2026-03-04 06:00:00', '', '起点 2026-03-04 06:00:00'], ['2026-03-04 00:00:00', '', ''],
+    ['2026-03-04 06:00:00+08:00', '', ''], ['', '2026-03-04 06:00:00', '终点 2026-03-04 06:00:00'],
+    ['', '2026-03-04 23:59:59.999999', ''], ['2026-03-04 06:00:00', '2026-03-05 12:00:00', '起点 2026-03-04 06:00:00、终点 2026-03-05 12:00:00']]) {
+    h.element('investigationStart').value = start; h.element('investigationEnd').value = end;
     const checking = h.element('investigationTimePreview').click(); await flush();
-    const result = projection(); result.window = { start, end: null, include_undated: true, until: null };
+    const result = projection(); result.window = { start: start || null, end: end || null, include_undated: true, until: null };
     h.respond(h.calls.length - 1, result); await checking;
-    assert.equal(h.element('investigationTimeRange').textContent.includes(`起点 ${start} 在当日内部：该日时刻未知的记录可能在窗口内外，各帧都单独列出、不计入。`), named, start);
+    const text = h.element('investigationTimeRange').textContent;
+    assert.equal(text.includes(tail), !!named, `${start} — ${end}`);
+    if (named) assert.ok(text.endsWith(named + tail), text);
   }
   // A day-end frame names no day of its own but still lists the start day's record, and still cannot become a window.
   const g = fixture();

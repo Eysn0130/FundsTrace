@@ -2,10 +2,12 @@
 
 One synthetic table, three rows on one day: R2 writes only the date 2026-03-04
 (A pays B 10.00), R3 writes 2026-03-04 00:00:00 (A pays C 20.00) and R4 writes
-09:00:00 (A pays D 30.00). A point inside the day, midnight included, proves R3
-and, from 09:00, R4. R2 happened that day at a time the table does not give, so
-it is proved only at the day's end. Expected values are written by hand from
-these rows.
+09:00:00 (A pays D 30.00). A point from 09:00 proves R4. R2 happened that day at
+a time the table does not give, and so may R3: a written 00:00:00 without an
+offset is mostly a dropped time of day that cannot be restored, and a transfer
+at exactly midnight is rare. Both are proved only at the day's end, so a frame
+waits to count them and never counts them wrongly. Expected values are written
+by hand from these rows.
 """
 import csv
 import io
@@ -23,7 +25,7 @@ ROWS = [["2026-03-04", "SYN-DAY-1", "SYN-A", "SYN-B", "10.00", "CNY"],
         ["2026-03-04 00:00:00", "SYN-DAY-2", "SYN-A", "SYN-C", "20.00", "CNY"],
         ["2026-03-04 09:00:00", "SYN-DAY-3", "SYN-A", "SYN-D", "30.00", "CNY"]]
 DAY_END = "2026-03-04 23:59:59.999999"
-SENTENCE = "确定 1 笔 · ¥20.00；另有当日时刻未知 1 笔 · ¥10.00，未计入"
+SENTENCE = "确定 1 笔 · ¥30.00；另有当日时刻未知 2 笔 · ¥30.00，未计入"
 
 
 def cny(amount):
@@ -78,35 +80,36 @@ def html_title(client, time_window):
     return response.text
 
 
-TWENTY = (1, cny("20.00"), [("SYN-A", "SYN-C")])
+THIRTY = (1, cny("30.00"), [("SYN-A", "SYN-D")])
 
 
-@pytest.mark.parametrize("point", ["2026-03-04 00:00:00", "2026-03-04 06:00:00"])
-def test_a_point_inside_the_day_does_not_count_the_date_only_record(client, make_case, point):
+@pytest.mark.parametrize("point,shown", [("2026-03-04 00:00:00", (0, [], [])), ("2026-03-04 06:00:00", (0, [], [])),
+                                         ("2026-03-04 09:00:00", THIRTY)])
+def test_a_point_inside_the_day_counts_neither_the_date_nor_the_written_midnight(client, make_case, point, shown):
     cid, ids = scene(client, make_case)
     frame = projection(client, cid, until=point)
-    assert counted(frame) == TWENTY
+    assert counted(frame) == shown
     assert frame["summary"]["time_of_day_unknown"] == {
-        "date": "2026-03-04", "cnt": 1, "amount_totals": cny("10.00"), "ids": [ids["SYN-DAY-1"]],
-        "possible_same_count": 0, "source_ledger_count": 0}
+        "date": "2026-03-04", "cnt": 2, "amount_totals": cny("30.00"),
+        "ids": sorted([ids["SYN-DAY-1"], ids["SYN-DAY-2"]], key=int), "possible_same_count": 0, "source_ledger_count": 0}
     # The current view of the frame and its paths read the same records.
-    assert view_edges(client, cid, until=point) == [("SYN-A", "SYN-C", cny("20.00"))]
+    assert view_edges(client, cid, until=point) == [(source, target, totals) for source, target in shown[2]
+                                                    for totals in [shown[1]]]
     paths = client.post("/api/canvas/investigation/paths", json={
-        "case_id": cid, "include_undated": False, "until": point, "start_account": "SYN-A", "end_account": "SYN-B"})
+        "case_id": cid, "include_undated": False, "until": point, "start_account": "SYN-A", "end_account": "SYN-C"})
     assert paths.status_code == 200, paths.text
     assert paths.json()["paths"] == []
-    assert paths.json()["summary"]["time_of_day_unknown"]["cnt"] == 1
+    assert paths.json()["summary"]["time_of_day_unknown"]["cnt"] == 2
 
 
-def test_the_day_s_end_counts_the_date_only_record(client, make_case):
+def test_the_day_s_end_counts_the_date_and_the_written_midnight(client, make_case):
     cid, _ = scene(client, make_case)
     points = [item["time"] for item in projection(client, cid)["timeline"]]
-    assert points == ["2026-03-04 00:00:00", "2026-03-04 09:00:00", DAY_END]
+    assert points == ["2026-03-04 09:00:00", DAY_END]
     frames = [projection(client, cid, until=point) for point in points]
     assert [counted(frame) for frame in frames] == [
-        TWENTY, (2, cny("50.00"), [("SYN-A", "SYN-C"), ("SYN-A", "SYN-D")]),
-        (3, cny("60.00"), [("SYN-A", "SYN-B"), ("SYN-A", "SYN-C"), ("SYN-A", "SYN-D")])]
-    assert [unknown(frame) for frame in frames] == [(1, cny("10.00")), (1, cny("10.00")), (0, [])]
+        THIRTY, (3, cny("60.00"), [("SYN-A", "SYN-B"), ("SYN-A", "SYN-C"), ("SYN-A", "SYN-D")])]
+    assert [unknown(frame) for frame in frames] == [(2, cny("30.00")), (0, [])]
     # A later day's midnight lies after the whole of 2026-03-04.
     assert counted(projection(client, cid, until="2026-03-05 00:00:00")) == counted(frames[-1])
     assert view_edges(client, cid, until=DAY_END) == [
@@ -118,12 +121,11 @@ def test_a_window_still_selects_the_date_only_record_by_its_date(client, make_ca
     window = {"end": "2026-03-04 06:00:00"}
     # The window rule is unchanged: the record of 2026-03-04 lies in a window ending that day.
     assert counted(projection(client, cid, **window)) == (2, cny("30.00"), [("SYN-A", "SYN-B"), ("SYN-A", "SYN-C")])
-    # Its day ends after the window: the window's end is its last point, which does not prove it.
+    # Their day ends after the window: the window's end is their point, which does not prove them.
     points = [item["time"] for item in projection(client, cid, **window)["timeline"]]
-    assert points == ["2026-03-04 00:00:00", "2026-03-04 06:00:00"]
-    for point in points:
-        frame = projection(client, cid, **window, until=point)
-        assert (counted(frame), unknown(frame)) == (TWENTY, (1, cny("10.00")))
+    assert points == ["2026-03-04 06:00:00"]
+    frame = projection(client, cid, **window, until=points[0])
+    assert (counted(frame), unknown(frame)) == ((0, [], []), (2, cny("30.00")))
 
 
 def test_a_window_ending_inside_the_only_day_of_a_record_keeps_it_in_the_last_frame(client, make_case):
@@ -134,7 +136,7 @@ def test_a_window_ending_inside_the_only_day_of_a_record_keeps_it_in_the_last_fr
     points = [item["time"] for item in projection(client, cid, **window)["timeline"]]
     assert points == ["2026-03-03 10:00:00", "2026-03-04 23:59:59"]
     last = projection(client, cid, **window, until=points[-1])
-    assert (counted(last), unknown(last)) == (TWENTY, (1, cny("10.00")))
+    assert (counted(last), unknown(last)) == ((1, cny("20.00"), [("SYN-A", "SYN-C")]), (1, cny("10.00")))
 
 
 def test_both_ledgers_of_one_transfer_before_and_after_it_is_judged_the_same(client, make_case):
@@ -267,26 +269,26 @@ def test_the_controller_and_every_export_state_the_same_first_frame(client, make
     assert all(answer["status"] == 200 for answer in answers.values())
     assert shown["errors"] == []
     frame, description, html = frame_sentences(client, shown)
-    assert "累计至 2026-03-04 00:00:00 · 1/3 · " + SENTENCE + " · 临时预览" in frame, frame
-    assert "窗口内累计至 2026-03-04 00:00:00：" + SENTENCE + " · 排除无时间记录" in description, description
-    assert "窗口内累计至 2026-03-04 00:00:00：" + SENTENCE + "</" in html
-    assert shown["edges"] == [["SYN-A", "SYN-C", cny("20.00")]]
-    # Saved as a window, the frame would count the record by its date again.
+    assert "累计至 2026-03-04 09:00:00 · 1/2 · " + SENTENCE + " · 临时预览" in frame, frame
+    assert "窗口内累计至 2026-03-04 09:00:00：" + SENTENCE + " · 排除无时间记录" in description, description
+    assert "窗口内累计至 2026-03-04 09:00:00：" + SENTENCE + "</" in html
+    assert shown["edges"] == [["SYN-A", "SYN-D", cny("30.00")]]
+    # Saved as a window, the frame would count the records by their date again.
     assert shown["keep_disabled"] is True
     assert "不能应用此帧" in frame
 
 
 def test_a_narrower_view_names_its_frame_figures_as_the_whole_canvas(client, make_case, tmp_path):
     cid, _ = scene(client, make_case)
-    # The first frame draws A paying C; the view keeps A alone, as a neighborhood can.
+    # The first frame draws A paying D; the view keeps A alone, as a neighborhood can.
     shown, answers = played_in_controller(client, cid, tmp_path, start="", end="", scope_accounts=["SYN-A"])
     assert any(key.startswith("/api/graph/view\n") for key in answers)
     assert shown["errors"] == []
     sentence = "全画布本帧：" + SENTENCE + "（可能大于当前可见子图）"
     frame, description, html = frame_sentences(client, shown)
     assert sentence in frame, frame
-    assert "窗口内累计至 2026-03-04 00:00:00，" + sentence + " · 排除无时间记录" in description, description
-    assert "窗口内累计至 2026-03-04 00:00:00，" + sentence + "</" in html
+    assert "窗口内累计至 2026-03-04 09:00:00，" + sentence + " · 排除无时间记录" in description, description
+    assert "窗口内累计至 2026-03-04 09:00:00，" + sentence + "</" in html
 
 
 def test_two_currencies_read_the_same_in_the_play_bar_and_the_exports(client, make_case, tmp_path):

@@ -701,9 +701,10 @@ def _graph(case_id: int, canvas_id: int, view=None):
             point_clause, point_params = transaction_time.sql_not_after(view.until, "f")
             clauses.append(point_clause)
             clause_params += point_params
-            # A point inside a day has reached, but does not prove, its records with no proved time of day.
+            # A point inside a day has reached, but does not prove, its records with no proved time of day;
+            # nor does any point those of the day the window ends inside.
             from . import time_precision
-            unsettled = time_precision.unsettled(case_id, view.until, windowed, params + list(time_params))
+            unsettled = time_precision.unsettled(case_id, view.until, windowed, params + list(time_params), end=view.end)
             if unsettled:
                 clauses.append("f.id not in (select unnest(?::bigint[]))")
                 clause_params.append(unsettled)
