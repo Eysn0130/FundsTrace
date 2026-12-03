@@ -413,8 +413,9 @@ def paths(body):
     grouped = defaultdict(list)
     for row in selected:
         grouped[(row["payer_account"], row["payee_account"], row["currency"])].append(row)
-    # Hops from each account to an end account within one currency: a step left out
-    # is counted only when its target could still reach the end in the hops left.
+    # Hops from each account to an end account by directed relations within one currency:
+    # a step left out is counted only when its target reaches the end in the hops left.
+    # Time and accounts already passed are not considered, so the counts are upper bounds.
     distance = {}
     if chronological:
         reverse = defaultdict(set)

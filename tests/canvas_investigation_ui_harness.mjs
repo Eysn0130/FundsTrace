@@ -450,7 +450,7 @@ test('strict paths print each compared credit and debit time and count the steps
   assert.doesNotMatch(html, /2026-01-02 00:00:00/);
   const status = h.element('investigationStatus').textContent;
   assert.match(status, /搜索或展示已达上限/);
-  assert.match(status, /可在剩余跳数内通向终点的相邻交易中，另有 2 处先后未能确定（只有日期、同一时刻没有记账顺序或时间依据不同），3 处按中转账户的入账、出账时刻比对为出账在前，未列入严格时间路径，可改用“有向关系可达”查看；搜索未完成，以上计数只含已检查部分。/);
+  assert.match(status, /按有向关系可在剩余跳数内通向终点的相邻交易中（不考虑时序和已经过的账户，计数为上界），另有 2 处先后未能确定（只有日期、同一时刻没有记账顺序或时间依据不同），3 处按中转账户的入账、出账时刻比对为出账在前，未列入严格时间路径，可改用“有向关系可达”查看；搜索未完成，以上计数只含已检查部分。/);
   h.element('pathMode').value = 'topological';
   const relation = h.element('pathSearch').click(); await flush();
   assert.equal(h.calls[1].body.mode, 'topological');
