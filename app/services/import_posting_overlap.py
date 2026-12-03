@@ -312,11 +312,14 @@ SOURCE_REFERENCE_POLICY = "unmapped-source-reference-v1"
 POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 POSTING_IDENTITY_VERSION = 2
 _REFERENCE_HOLDS = "_source_reference_holds"
-# ``{(source id or None for this upload, member path, physical row): (header row, header width, number cells)}``.
+# Plan entries a staged preview plan must encode, so their keys are strings
+# (``number_key``) and their values lists:
+# ``{number_key(source id or None for this upload, member path, physical row):
+# [header row, header width, number cells]}``.
 NUMBER_CELLS = "_source_number_cells"
-# Member paths of this upload whose every row's number cells were read (M5).
+# Sorted member paths of this upload whose every row's number cells were read (M5).
 NUMBER_MEMBERS = "_source_number_members"
-# ``{(member path, physical row): basis}``: why a row of this upload was kept
+# ``{number_key(None, member path, physical row): basis}``: why a row of this upload was kept
 # apart from fact-equal rows without proof that they are two payments
 # (``ordinal``, ``r1`` or ``possible``); the same-side analysis links only
 # such rows (``app.same_side_pairs``).
@@ -880,6 +883,11 @@ def _one_posting(item, peer, original, other, same_region, evidence, container, 
     return literal == item["trade_no"] and set(region.positions.get((column, literal), ())) <= twins()
 
 
+def number_key(source_id, member_path, source_row):
+    """A plan key for one physical row's number data: a string, as staged plans need."""
+    return json.dumps([source_id, member_path, int(source_row)], ensure_ascii=False)
+
+
 def folding_profile(profile):
     """Whether an ordinary single table of this profile folds fact-equal rows (``held_rows``)."""
     return (profile not in table_archive.SUPPORTED_PROFILES and profile not in evidence_resolution.OCCURRENCE_PROFILES
@@ -901,9 +909,9 @@ def _capture_numbers(plan, session, snapshot):
                       if len(d.get("header_rows") or ()) > 1
                       or any(_issued(name) or name in _ROW_ORDINAL for name in map(table._norm, d.get("columns") or ()))}
     # A one-region table with no such heading states no number on any row.
-    plan.setdefault(NUMBER_MEMBERS, set()).update(
-        path for path, d in docs.items() if path not in wanted_members and len(d.get("header_rows") or ()) == 1)
+    complete = {path for path, d in docs.items() if path not in wanted_members and len(d.get("header_rows") or ()) == 1}
     if not wanted_members:
+        plan[NUMBER_MEMBERS] = sorted(complete)
         return
     members = {m["member_path"]: m["sha256"] for m in plan["members"] if m["member_path"] in wanted_members}
     wanted = defaultdict(set)
@@ -914,15 +922,17 @@ def _capture_numbers(plan, session, snapshot):
     roles = defaultdict(set)
     for column in plan.get("mapping_evidence", ()):
         roles[column["member_path"], column["header_row"]].add(column["column_index"] - 1)
-    read, complete, counted = plan.setdefault(NUMBER_CELLS, {}), plan.setdefault(NUMBER_MEMBERS, set()), Counter()
+    read, counted = {}, Counter()
     for (path, number), original in found.items():
         cells = _unmapped_cells(original, frozenset(roles.get((path, original[0]), ())))
         if cells is None:
             continue
         counted[path] += 1
         if numbers := number_cells(cells):
-            read[None, path, number] = (original[0], len(original[2][0]), numbers)
+            read[number_key(None, path, number)] = [original[0], len(original[2][0]), [list(cell) for cell in numbers]]
     complete.update(path for path, rows in wanted.items() if counted[path] == len(rows))
+    plan[NUMBER_MEMBERS] = sorted(complete)
+    plan[NUMBER_CELLS] = read
 
 
 def _stored_numbers(case, keys):
@@ -1080,15 +1090,17 @@ def held_rows(case, plan, rows, session, snapshot):
     # Every issued number and row ordinal read here, of this upload (source
     # ``None``) and of registered rows: the same-side analysis reads them
     # from the case instead of the originals (``app.same_side_pairs``).
-    read = plan.setdefault(NUMBER_CELLS, {})
+    read = dict(plan.get(NUMBER_CELLS) or {})
     for (path, number), original in actual.items():
         cells = _unmapped_cells(original, frozenset().union(*roles.get((path, original[0]), {}).values())) if original else None
         if cells is not None and (found := number_cells(cells)):
-            read[None, path, number] = (original[0], len(original[2][0]), found)
+            read[number_key(None, path, number)] = [original[0], len(original[2][0]), [list(cell) for cell in found]]
     for src, rows_read in old.items():
         for (path, number), original in rows_read.items():
             if (cells := _unmapped_cells(original, frozenset())) is not None and (found := number_cells(cells)):
-                read[src, path, number] = (original[0], len(original[2][0]), found)
+                read[number_key(src, path, number)] = [original[0], len(original[2][0]), [list(cell) for cell in found]]
+    plan[NUMBER_CELLS] = read
+    bases = {}
     # Number cells stored for registered rows (M5): an import reads them
     # instead of the originals, so a cleaned original or a package-restored
     # source compares as it did when it was imported.
@@ -1173,7 +1185,6 @@ def held_rows(case, plan, rows, session, snapshot):
         # ordinal alone separates from a row of this table with the same
         # issued numbers (or with none).
         separate, claimed, links, numbered_flows, listed = {}, {}, {}, {}, set()
-        bases = plan.setdefault(ROW_BASES, {})
 
         def separated(pos, numbers, cited, where, note=None, basis=None):
             """Keep a row apart: its own flow unless a flow of the same numbers takes it below."""
@@ -1182,7 +1193,7 @@ def held_rows(case, plan, rows, session, snapshot):
                 listed.add(pos)
             if basis:
                 record = plan["records"][pos - 1]
-                bases.setdefault((record["member_path"], record["source_row"]), basis)
+                bases.setdefault(number_key(None, record["member_path"], record["source_row"]), basis)
             cells = "、".join(f"R{number}C{column}「{name}」" for name, column in cited[:8])
             plan.setdefault("_source_reference_notes", {})[pos] = note or (
                 f"{where}另有规范字段相同的原行，未映射的原格{cells}所载"
@@ -1538,6 +1549,7 @@ def held_rows(case, plan, rows, session, snapshot):
         if _group_bijection(region, column, literal, members, old):
             for pos, fid, _, _ in members:
                 _support(plan, held, pos, fid)
+    plan[ROW_BASES] = bases
     return held
 
 
@@ -1552,7 +1564,8 @@ def record_number_cells(case, source_id, plan):
     found = plan.get(NUMBER_CELLS) or {}
     values = [(src or source_id, path, number, header, width, column, heading, literal, kind)
               for (src, path, number), (header, width, cells) in sorted(
-                  found.items(), key=lambda item: (item[0][0] or "", *item[0][1:]))
+                  ((tuple(json.loads(key)), value) for key, value in found.items()),
+                  key=lambda item: (item[0][0] or "", *item[0][1:]))
               for column, heading, literal, kind in cells]
     if values:
         db.x("""insert or ignore into source_number_cells(case_id,source_id,member_path,source_row,header_row,header_width,
@@ -1564,7 +1577,8 @@ def record_number_cells(case, source_id, plan):
     if complete:
         db.x("""insert or ignore into source_number_members(case_id,source_id,member_path)
                 select ?,?,unnest(?::varchar[])""", [case, source_id, complete])
-    bases = sorted((path, int(row), basis) for (path, row), basis in (plan.get(ROW_BASES) or {}).items())
+    bases = sorted((path, int(row), basis) for (_, path, row), basis in
+                   ((json.loads(key), basis) for key, basis in (plan.get(ROW_BASES) or {}).items()))
     if bases:
         db.x("""insert or ignore into source_row_bases(case_id,source_id,member_path,source_row,basis)
                 select ?,?,unnest(?::varchar[]),unnest(?::bigint[]),unnest(?::varchar[])""",

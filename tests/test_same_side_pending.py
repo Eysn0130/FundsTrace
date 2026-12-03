@@ -499,3 +499,29 @@ def test_a_payment_judged_one_counts_once_in_case_analysis(client, make_case):
     funds = response.json()["funds"]
     assert (funds["count"], funds["observation_count"], funds["folded_observation_count"], funds["totals"]) == (
         {"lower": 0, "upper": 1}, 2, 1, [{"currency": "CNY", "amount": None, "lower": "0.00", "upper": "100.00"}])
+
+
+def test_an_oversized_group_is_marked_whole_and_answered_pair_by_pair(client, make_case):
+    """70 rows of one number apart only by their ordinal: one group past the 64-member limit.
+
+    The canvas marks it without listing pairs; the pair pages count all
+    2,415 pairs; one pair answered "same" counts 69 payments.
+    """
+    case_id = make_case()
+    _upload(client, case_id, "list.csv", _listed([("SYN-A0001", str(ordinal)) for ordinal in range(1, 71)]))
+    items = client.get(f"/api/v1/cases/{case_id}/flows", params={"page_size": 100}).json()["items"]
+    assert len(items) == 70
+    graph = _graph(client, case_id, [item["id"] for item in items])
+    [group] = graph["same_side_pending"]
+    assert (group["oversize"], group["open_pairs"], len(group["member_ids"])) == (True, None, 70)
+    page = client.get(f"/api/v1/cases/{case_id}/same-side-groups/{group['group_key']}/pairs",
+                      params={"limit": 5, "anchor": group["member_ids"][-1]}).json()
+    assert (page["total"], len(page["items"])) == (2415, 5)
+    assert all(group["member_ids"][-1] in (item["left"]["id"], item["right"]["id"]) for item in page["items"])
+    pair = [page["items"][0]["left"]["id"], page["items"][0]["right"]["id"]]
+    revision = client.get("/api/graph", params={"case_id": case_id}).json()["analysis_revision"]
+    answered = client.post(f"/api/v1/cases/{case_id}/same-side-decisions", json={
+        "group_key": group["group_key"], "member_ids": pair, "verdict": "same", "analysis_revision": revision})
+    assert answered.status_code == 200, answered.text
+    [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+    assert (edge["cnt"], edge["total"]) == (69, "6900.00")

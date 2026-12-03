@@ -443,11 +443,12 @@ def backfill(case_id):
                     continue
                 counted[path] += 1
                 if numbers := import_posting_overlap.number_cells(read):
-                    cells[source_id, path, number] = (original[0], len(original[2][0]), numbers)
+                    cells[import_posting_overlap.number_key(source_id, path, number)] = [
+                        original[0], len(original[2][0]), [list(cell) for cell in numbers]]
             import_posting_overlap.record_number_cells(case_id, source_id, {
                 import_posting_overlap.NUMBER_CELLS: cells,
-                import_posting_overlap.NUMBER_MEMBERS: {path for path, numbers in positions.items()
-                                                        if counted[path] == len(numbers)}})
+                import_posting_overlap.NUMBER_MEMBERS: sorted(path for path, numbers in positions.items()
+                                                              if counted[path] == len(numbers))})
         rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids])
         folding = {row["source_id"] for row in db.q_raw(
             "select source_id,parser_version from import_sources where case_id=?", [case_id])
@@ -591,27 +592,26 @@ def pair_page(case_id, group_key, offset=0, limit=20, anchor=None):
     stored = db.q_raw("select oversize from same_side_groups where case_id=? and group_key=?", [case_id, group_key])
     if not stored:
         return None
+    anchor = None if anchor is None else int(anchor)
     if stored[0]["oversize"]:
+        # Too many pairs to store: count them all, describe only this page,
+        # those holding the anchor first.
         groups, rows = _groups(case_id)
         group = next((item for item in groups if item["key"] == group_key), None)
-        classes, apart, _, _ = _resolve(case_id, groups, rows)
-        candidates = []
-        if group is not None:
-            for index, left in enumerate(group["members"]):
-                for right in group["members"][index + 1:]:
-                    relation = _pair_relation(group, left, right)
-                    if relation in (None, "distinct"):
-                        continue
-                    judged = _judged(group, rows, classes, left, right, apart)
-                    candidates.append({"left_id": left, "right_id": right, "relation": relation, "judged": judged})
-                    if len(candidates) > offset + limit + OPEN_PAIR_LIMIT:
-                        break
+        members = group["members"] if group is not None else []
+        order = sorted(members, key=lambda flow_id: flow_id != anchor)
+        candidates = [(left, right) for index, left in enumerate(order) for right in order[index + 1:]
+                      if _pair_relation(group, left, right) not in (None, "distinct")]
+        window = candidates[offset:offset + limit]
+        classes, apart, _, _ = _resolve(case_id, groups, rows) if window else (None, None, None, None)
+        candidates = [{"left_id": min(pair), "right_id": max(pair), "relation": _pair_relation(group, *pair),
+                       "judged": _judged(group, rows, classes, *pair, apart) if pair in window else None}
+                      for pair in candidates]
     else:
         candidates = db.q_raw("""select left_id,right_id,relation,judged from same_side_group_pairs
             where case_id=? and group_key=? order by left_id,right_id""", [case_id, group_key])
-    if anchor is not None:
-        anchor = int(anchor)
-        candidates.sort(key=lambda item: anchor not in (item["left_id"], item["right_id"]))
+        if anchor is not None:
+            candidates.sort(key=lambda item: anchor not in (item["left_id"], item["right_id"]))
     page = candidates[offset:offset + limit]
     records = _records(case_id, sorted({flow_id for item in page for flow_id in (item["left_id"], item["right_id"])}))
     return {"group_key": group_key, "anchor": None if anchor is None else str(anchor), "total": len(candidates),
