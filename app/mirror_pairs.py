@@ -29,7 +29,8 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
    row order and record IDs never choose. Where this evidence still leaves a
    choice between records that differ (their clocks, posting places, or
    numbers of a shape both sides write), the rule folds none of them: they
-   are left for judgment (see settle).
+   are left for judgment (see settle). A component over GROUP_LIMIT records
+   gets the same answer or, past the work limits, none (v9, see _large).
 
 Confirmed and conflicting event members never enter: reference proof wins.
 User verdicts are facts about pairs of records and apply before these rules
@@ -43,6 +44,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
 from datetime import date, timedelta
 import hashlib
+from itertools import accumulate
 import json
 import re
 import unicodedata
@@ -50,7 +52,7 @@ import unicodedata
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v8"
+POLICY = "ledger-mirror-pairs-v9"
 TOLERANCE = timedelta(seconds=120)
 PENDING_WINDOW = timedelta(hours=24)
 GROUP_LIMIT = 64
@@ -332,6 +334,11 @@ def _kuhn(lefts, adjacent):
 
 _SHARED, _CLOCK = 1 << 48, 1 << 20
 SEARCH_LIMIT = 5000
+# Work limits past GROUP_LIMIT records (see _large): a component compared
+# exactly, pairs listed for one rule component, pairs the posting-order
+# dynamic programming walks.
+EXACT_MEMBERS, EXACT_PAIRS = 96, 2400
+LISTED_PAIRS = MONOTONE_PAIRS = 250_000
 
 
 class _Undecided(Exception):
@@ -479,23 +486,47 @@ def _pairings(left, right, best, state, flexible, ranks, kind, uncrossed):
     return found, first
 
 
+def _compose(left, right, best, state, flexible, ranks, kind, fits=None):
+    """The pairs of the one composition the preferred optimal matchings share
+    (see _pairings), or None when they differ or the search runs past
+    SEARCH_LIMIT. The uncrossed ones are preferred, all optimal ones when none
+    is. ``fits`` (see _fits) keeps the uncrossed ones to pairs crossing no
+    locked pair; False means the locked pairs cross each other, so no
+    matching of the whole component is uncrossed."""
+    uncrossed = state
+    if fits is False or fits and any(value == "fixed" and not fits(*pair) for pair, value in state.items()):
+        uncrossed = None
+    elif fits:
+        uncrossed = {pair: value if fits(*pair) else None for pair, value in state.items()}
+    try:
+        compositions = set()
+        if uncrossed is not None:
+            compositions, first = _pairings(left, right, best, uncrossed, flexible, ranks, kind, True)
+        if not compositions:
+            compositions, first = _pairings(left, right, best, state, flexible, ranks, kind, False)
+    except _Undecided:
+        return None  # too many ways to weigh: left to the user
+    return first if len(compositions) == 1 else None
+
+
 def settle(payers, payees, allowed, *, positions, numbers, apart_members, dated, timed=True):
     """The pairs one rule folds among these records, as [(payer, payee)].
 
-    ``allowed`` holds the (payer, payee) ids the rule may pair, among at most
-    GROUP_LIMIT records. Records the allowed pairs connect are settled
-    together. In each such component the optimal pairings are the maximum
-    matchings with the most pairs naming one number, then the least squared
-    seconds (none for a date-only side); among them those crossing neither
-    ledger's posting order (see _posting_positions) are preferred, all of
-    them when none is. They are found exactly (_slack, _pairings). When the
-    preferred ones pair records that differ in different ways (by side,
-    posting rank, precision, a number of a shape both sides of the component
-    write, or a pair told apart), the evidence does not decide: the rule folds
-    nothing in that component and its records are left for judgment, as it
-    does when the search grows past SEARCH_LIMIT. Records alike in all of
-    these are interchangeable and never make a choice; a number only one side
-    writes tells nothing apart."""
+    ``allowed`` holds the (payer, payee) ids the rule may pair. Records the
+    allowed pairs connect are settled together. In each such component the
+    optimal pairings are the maximum matchings with the most pairs naming one
+    number, then the least squared seconds (none for a date-only side); among
+    them those crossing neither ledger's posting order (see
+    _posting_positions) are preferred, all of them when none is. A component
+    of at most GROUP_LIMIT records is compared exactly (_slack, _pairings); a
+    larger one gets the same answer or none (see _large). When the preferred
+    ones pair records that differ in different ways (by side, posting rank,
+    precision, a number of a shape both sides of the component write, or a
+    pair told apart), the evidence does not decide: the rule folds nothing in
+    that component and its records are left for judgment, as it does when the
+    search grows past SEARCH_LIMIT. Records alike in all of these are
+    interchangeable and never make a choice; a number only one side writes
+    tells nothing apart."""
     union = _Union([row["id"] for row in (*payers, *payees)])
     for payer, payee in allowed:
         union.union(payer, payee)
@@ -531,17 +562,246 @@ def settle(payers, payees, allowed, *, positions, numbers, apart_members, dated,
                                         if scope in shapes) for table, shapes in zip(numbers, both)),
                             row["id"] if row["id"] in apart_members else None)
                 for side, rows in (("payer", left), ("payee", right)) for row in rows}
+        if len(left) + len(right) > GROUP_LIMIT:
+            result.extend(_large(left, right, found, ranks=ranks, kind=kind, tiers=tiers, numbers=numbers, timed=timed))
+            continue
         left_ids, right_ids = [row["id"] for row in left], [row["id"] for row in right]
-        best, state, flexible = _slack(left_ids, right_ids, {pair: tiers(*pair) for pair in found})
-        try:
-            compositions, first = _pairings(left_ids, right_ids, best, state, flexible, ranks, kind, True)
-            if not compositions:
-                compositions, first = _pairings(left_ids, right_ids, best, state, flexible, ranks, kind, False)
-        except _Undecided:
-            continue  # too many ways to weigh: left to the user
-        if len(compositions) == 1:
-            result.extend(first)
+        chosen = _compose(left_ids, right_ids, *_slack(left_ids, right_ids, {pair: tiers(*pair) for pair in found}),
+                          ranks, kind)
+        result.extend(chosen or ())
     return result
+
+
+def _window_pairs(left, right):
+    """How many payer/payee pairs of these records are within 120 seconds."""
+    stamps = sorted(_stamp(row) for row in right)
+    return sum(bisect_right(stamps, _shift(_stamp(row), TOLERANCE)) - bisect_left(stamps, _shift(_stamp(row), -TOLERANCE))
+               for row in left)
+
+
+def _plain(left, right, found, shared):
+    """Whether the 120-second rule allows every pair of these records within
+    120 seconds (no numbers contradict, none was told apart) and none of them
+    names one number: then uncrossing two crossing pairs keeps both allowed
+    and never adds squared seconds (see _monotone)."""
+    return not any(pair in shared for pair in found) and _window_pairs(left, right) == len(found)
+
+
+def _fits(locked, ranks):
+    """Which pairs cross no locked pair, as a test (payer, payee) -> bool, or
+    False when the locked pairs cross one another."""
+    places = sorted((ranks[payer], ranks[payee]) for payer, payee in locked)
+    top, current, group = -1, -1, None
+    for payer, payee in places:
+        if payer != group:
+            top, group = max(top, current), payer
+        if payee < top:
+            return False
+        current = max(current, payee)
+    payer_ranks = [payer for payer, _ in places]
+    below = list(accumulate((payee for _, payee in places), max))
+    above = list(accumulate((payee for _, payee in reversed(places)), min))[::-1]
+
+    def fits(payer, payee):
+        place, other = ranks[payer], ranks[payee]
+        low, high = bisect_left(payer_ranks, place), bisect_right(payer_ranks, place)
+        return (low == 0 or below[low - 1] <= other) and (high == len(places) or other <= above[high])
+    return fits
+
+
+def _augmentable(found, matching):
+    """Whether a path alternating from an unmatched payer through these pairs
+    reaches an unmatched payee: ``matching`` {payer: payee} is then not maximum."""
+    out = defaultdict(list)
+    for payer, payee in found:
+        out[payer].append(payee)
+    owner = {payee: payer for payer, payee in matching.items()}
+    frontier = [payer for payer in out if payer not in matching]
+    reached, seen = set(frontier), set()
+    while frontier:
+        following = []
+        for payer in frontier:
+            for payee in out[payer]:
+                if payee not in seen:
+                    seen.add(payee)
+                    if payee not in owner:
+                        return True
+                    if owner[payee] not in reached:
+                        reached.add(owner[payee])
+                        following.append(owner[payee])
+        frontier = following
+    return False
+
+
+_GAIN = 1 << 40
+
+
+def _monotone(left, right, ranks, kind, fits=None):
+    """The optimal uncrossed matchings of a plain 120-second component (see
+    _plain), by dynamic programming along both ledgers' posting order.
+
+    Some optimal matching of such a component is uncrossed (uncrossing two
+    crossing pairs keeps both within 120 seconds and never adds squared
+    seconds), so the preferred matchings are the uncrossed ones with the most
+    pairs, then the least squared seconds; ``fits`` limits them to pairs
+    crossing no locked pair (see _fits). Records of one posting place must be
+    alike (else None): each composition is then one canonical matching, in
+    which the matched records of a place come first by ID and pairs follow
+    the posting order. Returns (value, one optimal matching as [(payer,
+    payee)], whether it is the only composition), or None when the pairs
+    within 120 seconds pass MONOTONE_PAIRS."""
+    payers = sorted(left, key=lambda row: (ranks[row["id"]], row["id"]))
+    payees = sorted(right, key=lambda row: (ranks[row["id"]], row["id"]))
+    for rows in (payers, payees):
+        if any(ranks[a["id"]] == ranks[b["id"]] and kind[a["id"]] != kind[b["id"]] for a, b in zip(rows, rows[1:])):
+            return None
+    origin = min(_stamp(row) for row in (*payers, *payees))
+    clock = [int((_stamp(row) - origin).total_seconds()) for row in payers]
+    other = [int((_stamp(row) - origin).total_seconds()) for row in payees]
+    n, m, span = len(payers), len(payees), int(TOLERANCE.total_seconds())
+    reach = [(bisect_left(other, at - span), bisect_right(other, at + span)) for at in clock]
+    if sum(high - low for low, high in reach) > MONOTONE_PAIRS:
+        return None
+    # Whether the next record shares this one's posting place.
+    same_payer = [i + 1 < n and ranks[payers[i]["id"]] == ranks[payers[i + 1]["id"]] for i in range(n)]
+    same_payee = [j + 1 < m and ranks[payees[j]["id"]] == ranks[payees[j + 1]["id"]] for j in range(m)]
+
+    def advance(i, j, skipped_payer, skipped_payee):
+        """The next state past records no pair can reach any more, or None at
+        the end. A skipped flag: an earlier record of the current place was
+        left unmatched, so this one is too (canonical form)."""
+        while i < n and j < m:
+            if other[j] < clock[i] - span:
+                skipped_payee, j = same_payee[j], j + 1
+            elif clock[i] < other[j] - span:
+                skipped_payer, i = same_payer[i], i + 1
+            else:
+                return i, j, skipped_payer, skipped_payee
+        return None
+
+    def moves(state):
+        i, j, skipped_payer, skipped_payee = state
+        yield 0, advance(i + 1, j, same_payer[i], skipped_payee), None
+        yield 0, advance(i, j + 1, skipped_payer, same_payee[j]), None
+        if not skipped_payer and not skipped_payee and (fits is None or fits(payers[i]["id"], payees[j]["id"])):
+            yield _GAIN - (clock[i] - other[j]) ** 2, advance(i + 1, j + 1, False, False), (i, j)
+
+    best, flags = {None: 0}, ((False,), (False, True))
+    for i in range(n - 1, -1, -1):
+        (low, high), after = reach[i], same_payer[i]
+        payer_flags = flags[bool(i) and same_payer[i - 1]]
+        below = i + 1 < n and clock[i + 1]
+        for j in range(high - 1, low - 1, -1):
+            payee_flags = flags[bool(j) and same_payee[j - 1]]
+            # Pair payer i with payee j (each next state found directly while
+            # it is within 120 seconds), or leave either unmatched.
+            pair = -1
+            if fits is None or fits(payers[i]["id"], payees[j]["id"]):
+                following = ((i + 1, j + 1, False, False) if below is not False and j + 1 < m
+                             and abs(below - other[j + 1]) <= span else advance(i + 1, j + 1, False, False))
+                pair = _GAIN - (clock[i] - other[j]) ** 2 + best[following]
+            if len(payer_flags) == len(payee_flags) == 1:
+                best[i, j, False, False] = max(
+                    pair, best[(i + 1, j, after, False) if below is not False and below <= other[j] + span
+                               else advance(i + 1, j, after, False)],
+                    best[(i, j + 1, False, same_payee[j]) if j + 1 < high else advance(i, j + 1, False, same_payee[j])])
+                continue
+            leave_payer = {flag: best[advance(i + 1, j, after, flag)] for flag in payee_flags}
+            leave_payee = {flag: best[advance(i, j + 1, flag, same_payee[j])] for flag in payer_flags}
+            for skipped_payer in payer_flags:
+                for skipped_payee in payee_flags:
+                    value = max(leave_payer[skipped_payee], leave_payee[skipped_payer])
+                    best[i, j, skipped_payer, skipped_payee] = (
+                        value if skipped_payer or skipped_payee or pair < value else pair)
+    start = advance(0, 0, False, False)
+    value = best[start]
+    # Every pair on some optimal path: one composition exactly when they are
+    # as many as the pairs of one optimal matching.
+    pairs, seen, stack, chosen, state = set(), set(), [start], [], start
+    while stack:
+        current = stack.pop()
+        if current is None or current in seen:
+            continue
+        seen.add(current)
+        for gain, following, pair in moves(current):
+            if gain + best[following] == best[current]:
+                pairs.update([pair] if pair else ())
+                stack.append(following)
+    while state is not None:
+        gain, state, pair = next(move for move in moves(state) if move[0] + best[move[1]] == best[state])
+        chosen.extend([pair] if pair else ())
+    return (value, [(payers[i]["id"], payees[j]["id"]) for i, j in chosen],
+            len(pairs) == len(chosen))
+
+
+def _large(left, right, found, *, ranks, kind, tiers, numbers, timed):
+    """settle for one component over GROUP_LIMIT records: the pairs the exact
+    comparison folds there, or none where the work limits cannot show them
+    (the records then wait for the user).
+
+    A plain 120-second component (see _plain) is solved along the posting
+    order (_monotone). Otherwise the pairs naming one number are locked where
+    that is shown to change nothing (_locked), and failing that a component
+    within EXACT_MEMBERS and EXACT_PAIRS is compared exactly."""
+    named = {flow_id for table in numbers for flow_id in table}
+    shared = {pair for pair in found if pair[0] in named and pair[1] in named
+              and any(_shares(table, *pair) for table in numbers)}
+    if timed and _plain(left, right, found, shared) and (plan := _monotone(left, right, ranks, kind)) is not None:
+        return plan[1] if plan[2] else []
+    if (chosen := _locked(left, right, found, shared, ranks=ranks, kind=kind, tiers=tiers, timed=timed)) is not None:
+        return chosen
+    left_ids, right_ids = [row["id"] for row in left], [row["id"] for row in right]
+    if len(left_ids) + len(right_ids) <= EXACT_MEMBERS and len(found) <= EXACT_PAIRS:
+        return _compose(left_ids, right_ids, *_slack(left_ids, right_ids, {pair: tiers(*pair) for pair in found}),
+                        ranks, kind) or []
+    return []
+
+
+def _locked(left, right, found, shared, *, ranks, kind, tiers, timed):
+    """Lock each payer and payee that name one number while neither can pair
+    with another record naming one of its numbers, and settle the rest: the
+    pairs folded (none when the evidence leaves a choice), or None when it
+    cannot be shown that locking changes nothing.
+
+    Locking changes nothing when it costs no pair (the locked pairs and a
+    maximum matching of the rest form a maximum matching of the component)
+    and no other matching of the rest has more pairs naming one number than
+    its optimal ones: then every optimal matching of the component holds
+    every locked pair, and its other pairs are an optimal matching of the
+    rest. The rest is compared exactly within EXACT_MEMBERS and EXACT_PAIRS,
+    else along the posting order when plain (see _plain); either way with the
+    component's kinds and posting ranks, its uncrossed pairings kept from
+    crossing a locked pair, and all its optimal pairings counted when the
+    locked pairs cross one another. So the answer is the exact comparison's
+    of the whole component."""
+    degree = Counter(flow_id for pair in shared for flow_id in pair)
+    locked = sorted(pair for pair in shared if degree[pair[0]] == degree[pair[1]] == 1)
+    if not locked:
+        return None
+    held = {flow_id for pair in locked for flow_id in pair}
+    rest_left, rest_right = [row for row in left if row["id"] not in held], [row for row in right if row["id"] not in held]
+    rest = [pair for pair in found if pair[0] not in held and pair[1] not in held]
+    fits = _fits(locked, ranks)
+    if len(rest_left) + len(rest_right) <= EXACT_MEMBERS and len(rest) <= EXACT_PAIRS:
+        ids = [row["id"] for row in rest_left], [row["id"] for row in rest_right]
+        best, state, flexible = _slack(*ids, {pair: tiers(*pair) for pair in rest})
+        adjacent = defaultdict(list)
+        for payer, payee in rest:
+            if (payer, payee) in shared:
+                adjacent[payer].append(payee)
+        if (len(_kuhn(sorted(adjacent), adjacent)) > sum(pair in shared for pair in best.items())
+                or _augmentable(found, {**dict(locked), **best})):
+            return None
+        chosen = _compose(*ids, best, state, flexible, ranks, kind, fits)
+        return [] if chosen is None else [*locked, *chosen]
+    if not (timed and fits and _plain(rest_left, rest_right, rest, shared)):
+        return None
+    plan, preferred = _monotone(rest_left, rest_right, ranks, kind), _monotone(rest_left, rest_right, ranks, kind, fits)
+    # When every optimal pairing of the rest crosses a locked pair, all of
+    # them count, and only the uncrossed are listed here.
+    if plan is None or preferred is None or preferred[0] != plan[0] or _augmentable(found, {**dict(locked), **dict(plan[1])}):
+        return None
+    return [*locked, *preferred[1]] if preferred[2] else []
 
 
 def _window(nodes):
@@ -568,9 +828,10 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
     Records in ``held`` are locked by a user's "same" verdict and take no part.
     ``apart`` holds frozenset({id, id}) pairs a user judged separate: the rules
     never pair those two with each other, but each may pair with other records.
-    Records the rule relates are settled in connected components; one over
-    GROUP_LIMIT members takes a maximum matching in time order (see _augment)
-    without weighing the evidence, so work grows with the records."""
+    Records the rule relates are settled in connected components (settle).
+    For one over GROUP_LIMIT members the allowed pairs are listed without
+    comparing contradicting numbers pair by pair (_listed); past LISTED_PAIRS
+    it folds nothing and waits for the user."""
     rows = [row for row in _candidates(case_id) if row["id"] not in held]
     if not rows:
         return []
@@ -611,8 +872,8 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
             if not left or not right:
                 continue
             if len(left) + len(right) > GROUP_LIMIT:
-                found = _augment(left, right, lambda nodes: _Pool(
-                    nodes, _window, lambda payer, payee: abs(_stamp(payer) - _stamp(payee)) <= TOLERANCE, rules)).items()
+                allowed = _listed(left, right, _window, lambda payer, payee: abs(_stamp(payer) - _stamp(payee)) <= TOLERANCE,
+                                  rules)
             else:
                 right = sorted(right, key=_stamp)
                 stamps = [_stamp(row) for row in right]
@@ -620,7 +881,7 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
                            for index in range(bisect_left(stamps, _shift(_stamp(payer), -TOLERANCE)),
                                               bisect_right(stamps, _shift(_stamp(payer), TOLERANCE)))
                            if rules.allows(payer["id"], right[index]["id"])]
-                found = settle(left, right, allowed, **evidence)
+            found = [] if allowed is None else settle(left, right, allowed, **evidence)
             for payer, payee in found:
                 kept, folded = sorted((by_id[payer], by_id[payee]), key=lambda row: (_clock(row), row["id"]))
                 result.append((kept["id"], folded["id"], "120s"))
@@ -640,12 +901,12 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
                     or any(day in coverage.get(account, ()) for account in (payer_account, payee_account))):
                 continue
             if len(members) > GROUP_LIMIT:
-                found = _augment(payers, payees, lambda nodes: _Pool(
-                    nodes, _same_day(dated), lambda payer, payee: payer["id"] in dated or payee["id"] in dated, rules)).items()
+                allowed = _listed(payers, payees, _same_day(dated),
+                                  lambda payer, payee: payer["id"] in dated or payee["id"] in dated, rules)
             else:
                 allowed = [(payer["id"], payee["id"]) for payer in payers for payee in payees
                            if (payer["id"] in dated or payee["id"] in dated) and rules.allows(payer["id"], payee["id"])]
-                found = settle(payers, payees, allowed, timed=False, **evidence)
+            found = [] if allowed is None else settle(payers, payees, allowed, timed=False, **evidence)
             by_id = {row["id"]: row for row in members}
             for payer, payee in found:
                 timed = [by_id[flow_id] for flow_id in (payer, payee) if flow_id not in dated]
@@ -896,6 +1157,37 @@ class _Pool:
                     self._remove(key)
                     return key
         return None
+
+
+def _listed(payers, payees, index, adjacent, rules):
+    """Every pair one rule allows among these records, as [(payer, payee)],
+    or None past LISTED_PAIRS.
+
+    As in _Pool, payees are split by the number scopes they carry: a payer
+    takes every payee in its ranges of a part sharing none of its scopes
+    (only pairs told apart are checked), and of a part sharing one only the
+    payees naming one of its own numbers, checked pair by pair; so pairs
+    whose numbers contradict are never compared one by one."""
+    parts, sharing = defaultdict(list), defaultdict(list)
+    for node in payees:
+        parts[rules.scopes(node["id"])].append(node)
+        for number in rules.numbers(node["id"]):
+            sharing[number].append(node)
+    ranges = {part: index(nodes)[0] for part, nodes in parts.items()}
+    found = []
+    for payer in payers:
+        own, mine = payer["id"], rules.scopes(payer["id"])
+        named = {node["id"]: node for number in rules.numbers(own) for node in sharing.get(number, ())}
+        found.extend((own, key) for key, node in named.items() if adjacent(payer, node) and rules.allows(own, key))
+        told = own in rules.members
+        for part, reach in ranges.items():
+            if not part & mine:
+                for run, low, high in reach(payer):
+                    found.extend((own, node["id"]) for node in run.items[low:high]
+                                 if not told or frozenset((own, node["id"])) not in rules.apart)
+        if len(found) > LISTED_PAIRS:
+            return None
+    return found
 
 
 def _augment(payers, payees, pool, match=None):
