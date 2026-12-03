@@ -366,6 +366,14 @@ _NUMBER_SEPARATORS = re.compile(r"[-_./\s]")
 _NUMBER_PREFIX = re.compile(r"^(?:(?:NO|No)(?:[.:]|(?=[0-9]))|编号)")
 
 
+def _unlabelled(text):
+    return _NUMBER_PREFIX.sub("", unicodedata.normalize("NFKC", text).strip(), count=1).casefold()
+
+
+def _digits(value):
+    return (value.lstrip("0") or "0") if re.fullmatch(r"[0-9]+", value) else value
+
+
 def _number_key(text):
     """An issued number or row ordinal as two exports of one posting may write it.
 
@@ -375,28 +383,57 @@ def _number_key(text):
     cell 123 of an Excel copy, or ``PAY0001``, ``pay0001``, ``PAY-0001`` and
     ``NO.PAY0001``, are one number; ``NOVA1`` and ``VA1`` are two.
     """
-    value = _NUMBER_PREFIX.sub("", unicodedata.normalize("NFKC", text).strip(), count=1)
-    value = _NUMBER_SEPARATORS.sub("", value.casefold())
-    return (value.lstrip("0") or "0") if re.fullmatch(r"[0-9]+", value) else value
+    return _digits(_NUMBER_SEPARATORS.sub("", _unlabelled(text)))
+
+
+def _number_reading(text):
+    """``(key, parts)``: the key, and the parts of a number written with separators.
+
+    ``parts`` are the pieces between ``-_./`` and spaces, each of digits only
+    without its leading zeros, or ``None`` for a number written in one piece:
+    ``PAY-1-23`` reads ``("pay123", ("pay", "1", "23"))``.
+    """
+    unlabelled = _unlabelled(text)
+    parts = [_digits(part) for part in _NUMBER_SEPARATORS.split(unlabelled) if part]
+    return _digits(_NUMBER_SEPARATORS.sub("", unlabelled)), tuple(parts) if len(parts) > 1 else None
+
+
+def _same_reading(left, right):
+    """Two numbers written in parts agree part by part, whatever their separators.
+
+    ``PAY-1-23`` (batch 1, payment 23) and ``PAY-12-3`` (batch 12, payment 3)
+    are two numbers; ``PAY-1-23``, ``PAY_1_23`` and ``PAY-01-23`` are one.
+    When either is written in one piece the keys are compared, so
+    ``PAY-0001`` and ``PAY0001`` are one number.
+    """
+    if left[1] is not None and right[1] is not None:
+        return left[1] == right[1]
+    return left[0] == right[0]
 
 
 def _same_number(name, left, right):
-    """Whether two cells of one heading agree; numbers are compared by their key."""
+    """Whether two cells of one heading agree; numbers are compared by their reading."""
     if _issued(name) or name in _ROW_ORDINAL:
-        return _number_key(left) == _number_key(right)
+        return _same_reading(_number_reading(left), _number_reading(right))
     return left == right
 
 
 def _issued_numbers(cells):
-    return {name: _number_key(text) for name, (_, text) in cells.items() if _issued(name) and text}
+    return {name: _number_reading(text) for name, (_, text) in cells.items() if _issued(name) and text}
 
 
 def _row_ordinals(cells):
-    return {name: _number_key(text) for name, (_, text) in cells.items() if name in _ROW_ORDINAL and text}
+    return {name: _number_reading(text) for name, (_, text) in cells.items() if name in _ROW_ORDINAL and text}
+
+
+def _same_numbers(left, right):
+    """Whether two rows' ``(issued numbers, row ordinals)`` name the same numbers alike."""
+    return all(a.keys() == b.keys() and all(_same_reading(a[name], b[name]) for name in a) for a, b in zip(left, right))
 
 
 def _reference_token(numbers):
-    return hashlib.sha256(json.dumps([sorted(part.items()) for part in numbers], ensure_ascii=False,
+    return hashlib.sha256(json.dumps([sorted((name, reading[1] or reading[0]) for name, reading in part.items())
+                                      for part in numbers], ensure_ascii=False,
                                      separators=(",", ":")).encode()).hexdigest()
 
 
@@ -467,10 +504,11 @@ def _same_issued_numbers(numbers, registered):
     """Whether a registered row states this posting's issued numbers.
 
     ``True`` when every number both rows name is equal, ``False`` when one
-    differs, ``None`` when they name none in common.
+    differs, ``None`` when they name none in common. Row ordinals compare the
+    same way.
     """
     shared = numbers.keys() & registered.keys()
-    return all(numbers[name] == registered[name] for name in shared) if shared else None
+    return all(_same_reading(numbers[name], registered[name]) for name in shared) if shared else None
 
 
 def _card_sets(present, roles, plan):
@@ -966,11 +1004,15 @@ def held_rows(case, plan, rows, session, snapshot):
         signatures, twin_rows = {}, {}
         # Rows of a standalone table that an issued number separates from a
         # fact-equal row: {position: its issued numbers}, and the registered
-        # flow each set of numbers already holds.
-        separate, claimed, links, numbered_flows = {}, {}, {}, {}
+        # flow each set of numbers already holds. ``listed``: rows a row
+        # ordinal alone separates from a row of this table with the same
+        # issued numbers.
+        separate, claimed, links, numbered_flows, listed = {}, {}, {}, {}, set()
 
         def separated(pos, numbers, cited, where):
             separate[pos] = numbers
+            if not any(_issued(name) for name, _ in cited):
+                listed.add(pos)
             cells = "、".join(f"R{number}C{column}「{name}」" for name, column in cited[:8])
             plan.setdefault("_source_reference_notes", {})[pos] = (
                 f"{where}另有规范字段相同的原行，未映射的原格{cells}所载编号不同，"
@@ -1125,7 +1167,11 @@ def held_rows(case, plan, rows, session, snapshot):
                     same = _same_issued_numbers(
                         separate[pos][0], _issued_numbers(registered_cells) if registered_cells is not None else {})
                     if same is not None:
-                        if same:
+                        # A row only its ordinal tells apart from a row of the
+                        # same number is a registered row of that number only
+                        # under the same ordinal: one flow, one table row.
+                        if same and (pos not in listed or _same_issued_numbers(
+                                separate[pos][1], _row_ordinals(registered_cells)) is not False):
                             numbered_flows.setdefault(pos, []).append(fid)
                         continue
                     plan.setdefault("_card_conflict_notes", {})[pos] = (
@@ -1154,20 +1200,29 @@ def held_rows(case, plan, rows, session, snapshot):
         # must not take it, or the former link of that row could not follow
         # the row to its restored flow (``correct_former_folds``). Then by the
         # numbers registered rows of other bytes state, then by replay.
+        # Rows whose numbers agree are one posting and share the first such
+        # row's token, also where one writes a number in parts and the other
+        # in one piece.
+        tokens, firsts = {}, []
         for pos, numbers in sorted(separate.items()):
+            first = next((other for other in firsts if _same_numbers(separate[other], numbers)), None)
+            if first is None:
+                firsts.append(pos)
+            tokens[pos] = _reference_token(numbers) if first is None else tokens[first]
+        for pos in sorted(separate):
             record = plan["records"][pos - 1]
             if (pos not in held and replays.get(pos) is not None
                     and replays[pos] in created.get((members.get(record["member_path"]), record["source_row"]), ())):
-                claimed.setdefault(replays[pos], _reference_token(numbers))
-        for pos, numbers in sorted(separate.items()):
-            token = _reference_token(numbers)
+                claimed.setdefault(replays[pos], tokens[pos])
+        for pos in sorted(separate):
+            token = tokens[pos]
             for fid in () if pos in held else numbered_flows.get(pos, ()):
                 if claimed.setdefault(fid, token) == token:
                     links.setdefault(pos, fid)
-        for pos, numbers in sorted(separate.items()):
+        for pos in sorted(separate):
             if pos in held:
                 continue
-            token = _reference_token(numbers)
+            token = tokens[pos]
             fid = links.get(pos, replays.get(pos))
             if fid is not None and claimed.setdefault(fid, token) == token:
                 plan.setdefault("_card_existing_postings", {})[pos] = fid

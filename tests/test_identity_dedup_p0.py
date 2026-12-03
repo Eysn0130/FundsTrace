@@ -1186,3 +1186,99 @@ def test_the_row_that_wrote_a_flow_keeps_it_when_its_bytes_wrote_another_flow_to
                              params={"expected_batch_id": str(again["batch_id"])})
     assert response.status_code == 200, response.text
     assert payee() == sorted([folded, restored])
+
+
+LISTED_HEAD = [*PAYMENT_HEAD, "支付唯一编号", "行号"]
+LISTED_ROWS = [[*PAYMENT_ROW, "PAY-A0001", "1"], [*PAYMENT_ROW, "PAY-A0001", "2"]]
+
+
+def _row_ordinals_by_flow(client, case_id):
+    """{flow id: the C7 row ordinals its active source rows state}."""
+    ordinals = {}
+    for item in _flows(client, case_id):
+        for source in _sources(client, case_id, item["id"]):
+            page = client.get(f"/api/v1/cases/{case_id}/imports/{source['source_id']}/review",
+                              params={"member_path": source["member_path"], "view": "all"})
+            assert page.status_code == 200, page.text
+            [row] = [entry for entry in page.json()["items"] if entry["source_row"] == source["member_row"]]
+            [cell] = [cell for cell in row["original"] if cell["column"] == 7]
+            ordinals.setdefault(item["id"], set()).add(cell["value"])
+    return ordinals
+
+
+@pytest.mark.parametrize("withdrawn", ["first", "reordered"])
+def test_a_list_of_one_number_imported_again_in_another_row_order_keeps_each_row_on_its_flow(
+        client, make_case, withdrawn):
+    """Review control: one issuer number on two rows the table numbers 1 and 2, then the same rows swapped.
+
+    Each row ordinal stays with its own flow: the swapped file adds nothing,
+    and withdrawing either import, or uploading it again, keeps two payments.
+    """
+    case_id = make_case()
+    first_view = _send(client, case_id, "issued.csv", _table([LISTED_HEAD, *LISTED_ROWS], "csv"))
+    first = _commit(client, case_id, first_view)
+    assert (first["ok"], first["rows_dup"]) == (2, 0)
+    flow_ids = sorted(item["id"] for item in _flows(client, case_id))
+
+    def state():
+        items = _flows(client, case_id)
+        assert sorted(item["id"] for item in items) == flow_ids
+        [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+        ordinals = _row_ordinals_by_flow(client, case_id)
+        # One flow never holds rows of different table ordinals.
+        assert sorted(sorted(found) for found in ordinals.values()) == [["1"], ["2"]]
+        return edge["cnt"], edge["total"]
+
+    reordered_blob = _table([LISTED_HEAD, *LISTED_ROWS[::-1]], "csv")
+    reordered_view = _send(client, case_id, "issued.csv", reordered_blob)
+    reordered = _commit(client, case_id, reordered_view)
+    assert (reordered["ok"], reordered["rows_dup"]) == (0, 2)
+    assert state() == (2, "200.00")
+
+    view, receipt, blob = ((first_view, first, _table([LISTED_HEAD, *LISTED_ROWS], "csv")) if withdrawn == "first"
+                           else (reordered_view, reordered, reordered_blob))
+    response = client.delete(f"/api/v1/cases/{case_id}/sources/{view['import_id']}/operation",
+                             params={"expected_batch_id": str(receipt["batch_id"])})
+    assert response.status_code == 200, response.text
+    assert state() == (2, "200.00")
+    again = _import(client, case_id, "issued.csv", blob)
+    assert (again["ok"], again["rows_dup"]) == (0, 2)
+    assert state() == (2, "200.00")
+
+
+@pytest.mark.parametrize("numbers,receipt,paid", [
+    # The 1st batch's 23rd payment and the 12th batch's 3rd: two numbers.
+    (("PAY-1-23", "PAY-12-3"), (2, 0), (2, "200.00")),
+    # Another separator, or a leading zero of a digit segment: one number.
+    (("PAY-1-23", "PAY_1_23"), (1, 1), (1, "100.00")),
+    (("PAY-01-23", "PAY-1-23"), (1, 1), (1, "100.00")),
+    # Only one side written with a separator: compared without separators, as before.
+    (("PAY-0001", "PAY0001"), (1, 1), (1, "100.00")),
+], ids=["segments-apart", "separator-kind", "segment-zero", "one-side-separated"])
+@pytest.mark.parametrize("files", ["one-table", "two-files"])
+def test_segmented_payment_numbers_are_compared_segment_by_segment(client, make_case, numbers, receipt, paid, files):
+    """Review control: one issuer, the same second A→B 100, numbers of a batch and a payment within it."""
+    case_id = make_case()
+    head = [*PAYMENT_HEAD, "支付唯一编号"]
+    if files == "one-table":
+        result = _import(client, case_id, "segmented.csv",
+                         _table([head, [*PAYMENT_ROW, numbers[0]], [*PAYMENT_ROW, numbers[1]]], "csv"))
+        assert (result["ok"], result["rows_dup"]) == receipt
+    else:
+        first = _import(client, case_id, "segmented.csv", _table([head, [*PAYMENT_ROW, numbers[0]]], "csv"))
+        second = _import(client, case_id, "segmented.csv", _table([head, [*PAYMENT_ROW, numbers[1]]], "csv"))
+        assert (first["ok"] + second["ok"], second["rows_dup"]) == receipt
+    items = _flows(client, case_id)
+    [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+    assert (edge["cnt"], edge["total"]) == paid
+
+
+def test_one_number_written_in_parts_and_in_one_piece_beside_another_number_is_one_payment(client, make_case):
+    """PAY-0001 and PAY0001 are one payment even where PAY-0002 separates both from a third row."""
+    case_id = make_case()
+    result = _import(client, case_id, "segmented.csv", _table([[*PAYMENT_HEAD, "支付唯一编号"], [*PAYMENT_ROW, "PAY-0001"],
+                                                               [*PAYMENT_ROW, "PAY0001"], [*PAYMENT_ROW, "PAY-0002"]], "csv"))
+    assert (result["ok"], result["rows_dup"]) == (2, 1)
+    items = _flows(client, case_id)
+    [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
