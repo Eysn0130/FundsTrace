@@ -3,7 +3,8 @@
 Naive historical values are never assigned a zone. Stable display order across
 domains is not evidence of chronology.
 """
-from datetime import datetime, timezone
+from datetime import datetime, time, timezone
+import re
 
 FIELDS = ("trade_time_utc", "trade_time_original", "trade_time_offset")
 
@@ -14,7 +15,6 @@ def parsed(value):
 
 
 def bound(value):
-    import re
     stamp = parsed(value)
     if stamp is not None and stamp.tzinfo is not None:
         if isinstance(value, str):
@@ -156,3 +156,25 @@ def sql_not_after(point, alias=""):
     if point.tzinfo is not None:
         return f"{p}trade_time_utc<=?", [utc_bound(point)]
     return f"({p}trade_time_utc is null and {p}trade_time<=?)", [point]
+
+
+# A record whose source proves no time of day (time_precision.day_only: only its
+# date, or a midnight without time evidence) happened that day at an unknown time.
+# A bare point inside the day, its midnight included, does not prove it; the day's
+# last instant does. The window still selects it by that date.
+def day_end(stamp):
+    return datetime.combine(stamp.date(), time.max)
+
+
+def open_day(point):
+    """The midnight of the day a bare point lies inside, or None at an instant or a day's end."""
+    if point is None or point.tzinfo is not None or point.time() == time.max:
+        return None
+    return datetime.combine(point.date(), time.min)
+
+
+def point_text(value):
+    """A playback point as shown: a bare point at a day's last instant holds the whole day."""
+    value = text(value)
+    return value[:10] + " 当日结束" if isinstance(value, str) and re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}[ T]23:59:59\.999999", value) else value

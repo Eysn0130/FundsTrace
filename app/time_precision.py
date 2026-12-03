@@ -60,3 +60,16 @@ def day_only(case_id, stamps):
                 (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1""",
             [case_id, ids[offset:offset + CHUNK]]))
     return {key for key, stamp in midnight.items() if of(stamp, evidence.get(int(key)) or {})[0] != "time"}
+
+
+def unsettled(case_id, point, source_sql, params):
+    """IDs, among the records ``source_sql`` selects, of the bare point's own day with no proved time of day (day_only).
+
+    The point has reached such a record's stored midnight but does not prove it
+    happened yet (transaction_time.open_day)."""
+    midnight = transaction_time.open_day(point)
+    if midnight is None:
+        return []
+    rows = db.q_raw("select id,trade_time from (" + source_sql + ") s where trade_time_utc is null and trade_time=?",
+                    [*params, midnight])
+    return sorted(day_only(case_id, {row["id"]: row["trade_time"] for row in rows}))
