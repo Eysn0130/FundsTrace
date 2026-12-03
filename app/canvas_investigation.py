@@ -125,11 +125,16 @@ def _display_record(row, mirrors):
         transaction_time.clock(entry) or datetime.min, int(entry["id"])))
 
 
-def _display_stamp(record):
-    """The displayed record's time keyed as _load keys the selection: aware UTC when zoned."""
-    if record.get("trade_time_utc") is not None:
-        return transaction_time.clock(record).replace(tzinfo=timezone.utc)
-    return record.get("trade_time")
+def _first_stamp(row, mirrors, by_id):
+    """When a cumulative window first holds this fact: the time of its earliest record in the selection.
+
+    The window selects a fact once any of its records falls inside, so a playback
+    point is that record's time, whichever record the fact displays and
+    whichever was imported first. Records keep the form _load gives them.
+    """
+    stamps = [by_id[flow_id]["trade_time"] for flow_id in [row["id"], *mirrors.get(row["id"], [])]
+              if by_id[flow_id]["trade_time"] is not None]
+    return min(stamps, default=None)
 
 
 def _step_times(values, observed, mirrors):
@@ -372,8 +377,9 @@ def time_projection(body, *, ledger_display=False):
     policy = _resolution_metadata(body.case_id)
     timeline = defaultdict(list)
     for row in eligible:
-        stamp = _display_stamp(_display_record(row, mirrors))
-        if stamp is not None and summary["time_basis"] != "mixed":
+        # One clock basis only: the selection's records then compare with each other.
+        stamp = _first_stamp(row, mirrors, by_id) if summary["time_basis"] != "mixed" else None
+        if stamp is not None:
             timeline[stamp].append(row)
     ledger = (funds_projection.canvas_ledger_summary(
         body.case_id, original_ids, transactions, summary["funds"]["observation_count"]) if ledger_display else None)

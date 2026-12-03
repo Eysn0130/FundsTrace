@@ -26,6 +26,18 @@ def bound(value):
             raise ValueError("时间偏移须精确到分钟")
     return stamp
 
+def utc_bound(value):
+    """An offset interval bound as naive UTC.
+
+    A bound on the calendar's first or last day can convert past it; no record
+    lies beyond, so the bound becomes the calendar's own edge.
+    """
+    try:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    except OverflowError:
+        return datetime.min if value.year == datetime.min.year else datetime.max
+
+
 def basis(row):
     return "utc" if row.get("trade_time_utc") is not None else "unqualified"
 
@@ -105,7 +117,7 @@ def window(start=None, end=None, alias=""):
         raw = value
         value = bound(value)
         if absolute:
-            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+            value = utc_bound(value)
         elif op == "<=" and isinstance(raw, str) and len(raw) == 10:
             value = value.replace(hour=23, minute=59, second=59, microsecond=999999)
         clauses.append(column + op + "?")
@@ -120,6 +132,6 @@ def matches(row, start, end):
     if value is None:
         return False
     if absolute:
-        start = start.astimezone(timezone.utc).replace(tzinfo=None) if start else None
-        end = end.astimezone(timezone.utc).replace(tzinfo=None) if end else None
+        start = utc_bound(start) if start else None
+        end = utc_bound(end) if end else None
     return (start is None or value >= start) and (end is None or value <= end)

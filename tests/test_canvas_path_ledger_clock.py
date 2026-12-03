@@ -405,3 +405,53 @@ def test_a_utc_window_counts_each_unzoned_observation_it_cannot_compare(client, 
     [flow] = value["flows"]
     assert (flow["trade_time_utc"], flow["original_ids"]) == ("2026-01-02T09:00:00Z", [flow["trade_time_entry_id"]])
     assert [item["time"] for item in value["timeline"]] == ["2026-01-02 09:00:00+00:00"]
+
+
+def time_window(client, cid, **window):
+    response = client.post("/api/canvas/investigation/time", json={"case_id": cid, **window})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+@pytest.mark.parametrize("payee_first", [False, True])
+def test_each_playback_frame_holds_exactly_the_transfers_timed_up_to_it(client, make_case, payee_first):
+    """B's ledger credits A's payment at 10:00:00, A's ledger records it at 10:01:00, and B pays C at 10:00:30."""
+    cid = make_case("Synthetic playback frames")
+    payer = ledger("payer.csv", [f"2026-01-02 10:01:00,{ZA},{ZB},借,100.00,900.00"])
+    payee = ledger("payee.csv", [f"2026-01-02 10:00:00,{ZB},{ZA},贷,100.00,600.00",
+                                 f"2026-01-02 10:00:30,{ZB},{ZC},借,60.00,540.00"])
+    for carrier in ((payee, payer) if payee_first else (payer, payee)):
+        register(client, cid, carrier)
+    records = {item["trade_time"]: item["id"] for item in listing(client, cid)["items"]}
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": [int(key) for key in records.values()]}).status_code == 200
+    base = time_window(client, cid)
+    # The two records of A paying B fold into one transfer by the 120-second rule.
+    assert base["transaction_count"] == 2
+    # A point is when the cumulative window first holds a transfer: its earliest record.
+    points = [(item["time"], item["funds"]["count"]["upper"]) for item in base["timeline"]]
+    assert points == [("2026-01-02 10:00:00", 1), ("2026-01-02 10:00:30", 1)]
+    held = 0
+    for stamp, count in points:
+        held += count
+        frame = time_window(client, cid, end=stamp, include_undated=False)
+        assert frame["transaction_count"] == held, stamp
+    # The listed time still prefers the payer's record the window holds, and names it.
+    def listed(value):
+        return next((flow["trade_time"], flow["trade_time_entry_id"]) for flow in value["flows"] if flow["source"] != flow["target"]
+                    and records["2026-01-02 10:00:00"] in flow["original_ids"])
+    assert listed(base) == ("2026-01-02 10:01:00", records["2026-01-02 10:01:00"])
+    assert listed(time_window(client, cid, end="2026-01-02 10:00:00", include_undated=False)) == (
+        "2026-01-02 10:00:00", records["2026-01-02 10:00:00"])
+
+
+@pytest.mark.parametrize("window", [{"start": "0001-01-01T00:00:00+08:00"}, {"end": "9999-12-31T23:59:59-08:00"},
+                                    {"start": "0001-01-01T00:00:00+08:00", "end": "9999-12-31T23:59:59-08:00"}])
+def test_offset_windows_past_the_calendar_in_utc_are_valid(client, make_case, window):
+    cid = make_case("Synthetic canvas calendar bounds")
+    register(client, cid, ledger("payer.csv", [f"2026-01-02T09:00:00Z,{ZA},{ZB},借,100.00,900.00"]))
+    ids = [int(item["id"]) for item in listing(client, cid)["items"]]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
+    assert time_window(client, cid, **window)["transaction_count"] == 1
+    for mode in ("topological", "chronological"):
+        [path] = strict(client, cid, ZA, ZB, mode, **window)["paths"]
+        assert path["display_accounts"] == [ZA, ZB]

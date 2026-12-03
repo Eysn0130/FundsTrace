@@ -5,7 +5,7 @@ assertions or matching balances. Only own observations carry the account balance
 Matched cancellation journals cannot reconstruct historical availability: fail
 closed until that history is supplied, rather than reading effective_flows.
 """
-from datetime import datetime, time, timezone
+from datetime import datetime, time
 from decimal import Decimal, localcontext
 from itertools import groupby
 import json
@@ -44,25 +44,13 @@ def _metadata(case_id, ids):
     return event_resolution.ledger_metadata(case_id, ids)
 
 
-def _utc_bound(value):
-    """A zoned interval bound as naive UTC.
-
-    A bound on the calendar's first or last day can convert past it; no record
-    lies beyond, so the bound becomes the calendar's own edge.
-    """
-    try:
-        return value.astimezone(timezone.utc).replace(tzinfo=None)
-    except OverflowError:
-        return datetime.min if value.year == datetime.min.year else datetime.max
-
-
 def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
     """Read currency gaps from active source links, including historical tables."""
     from .table_import import BLANK_CURRENCY_CNY_BASIS, DEFAULT_CNY_BASIS
     has_window = start is not None
     zoned = has_window and start.tzinfo is not None
     if zoned:
-        start, end = (_utc_bound(value) for value in (start, end))
+        start, end = (transaction_time.utc_bound(value) for value in (start, end))
     # Historical ordinary tables may retain a CNY default without registering
     # identity evidence. The operation and journal determine live support.
     # An unqualified midnight can represent a date-only posting after start.
@@ -109,7 +97,7 @@ def read(case_id, account, currency, start, end):
         return {"status": "unknown", "reasons": ["unqualified_ledger_time"], "rows": []}
     source_start, source_end = start, end
     if kinds["zoned"]:
-        start, end = (_utc_bound(value) for value in (start, end))
+        start, end = (transaction_time.utc_bound(value) for value in (start, end))
     window = [start, end, start, start]
     # Filter the narrow original ledger before identity joins. No graph or
     # effective/net cancellation predicate is allowed to remove competitors.
