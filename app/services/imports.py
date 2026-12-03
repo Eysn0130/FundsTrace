@@ -51,6 +51,7 @@ _NARRATIVE_DECISIONS = "_narrative_decisions_v1"
 _ACCOUNT_USE_CODE_TRIAL = "_account_use_code_trial_v1"
 _REFERENCE_COLUMNS_TRIAL = "_verified_reference_columns_v1"
 _TRANSACTION_STATUS_POLICY = "_transaction_status_policy"
+_HISTORY_ADMISSION = "_history_admission_v1"
 _REFERENCE_MODEL_BASIS = "model_verified_source_columns"
 _REFERENCE_RULE_BASIS = "rule_verified_source_columns"
 _PDF_TEXT_READERS = {
@@ -66,6 +67,7 @@ _active_stages = ("parsing", "importing")
 _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done": "导入完成",
              "error": "导入失败，请检查文件与列映射后重试", "ready": "等待确认导入"}
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
+           "preview_history_changed": "本案其他来源已变化，可入账的原行与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
            "layout_preview_changed": "已确认物理表区的案件来源发生变化，请上传原件重新核对",
@@ -77,6 +79,53 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "no_importable_rows": "没有可导入的数据行，请检查列映射",
            "import_integrity_failed": "入库一致性校验失败，本次写入已全部回滚；原有数据未改动，请重试或联系维护人员",
            "import_failed": _messages["error"]}
+
+
+# Imports of this process whose data transaction returned from its commit
+# while the completion report is not known to be written, each with its
+# worker thread. Process memory only: what another connection can read of a
+# receipt, or a restart, never enters it.
+_unreported = {}
+_unreported_lock = threading.Lock()
+_report_failures = set()
+
+
+def _report_committed(*, wait=True):
+    """Publish completion reports that their exited workers failed to write.
+
+    Only the report is written, from the receipt already durable with its
+    facts; no parsing or financial write is repeated. A worker still alive
+    keeps its own report, and startup recovery keeps the previous owner's.
+    A read-only caller passes wait=False: it never queues behind a writer and
+    leaves the report to a later request.
+    """
+    if not _unreported or db.in_read_snapshot() or getattr(db._transaction_state, "depth", 0):
+        # An enclosing transaction or snapshot belongs to its own operation.
+        return
+    with _unreported_lock:
+        exited = [(import_id, worker) for import_id, worker in _unreported.items() if not worker.is_alive()]
+    if not exited or not db._lock.acquire(blocking=wait):
+        return
+    try:
+        for import_id, worker in exited:
+            try:
+                with db.transaction():
+                    db.x("""update import_sessions set stage='done',updated_at=? where import_id=? and owner_token=?
+                              and stage='importing' and result_json is not null""", [_now(), import_id, OWNER_TOKEN])
+            except Exception as error:
+                # Still unreported; the next request tries again.
+                with _unreported_lock:
+                    first = import_id not in _report_failures
+                    _report_failures.add(import_id)
+                if first:
+                    diagnostics.record("import_completion_report_failed", error=error, import_id=import_id)
+                continue
+            with _unreported_lock:
+                _report_failures.discard(import_id)
+                if _unreported.get(import_id) is worker:
+                    del _unreported[import_id]
+    finally:
+        db._lock.release()
 
 
 def _now():
@@ -516,6 +565,7 @@ def _bind_feedback_plan(case_id, parsed):
         if previous and previous != {record["details"]["own_identity_sha256"]}:
             conflicting_originals.append(record["record_no"])
     if conflicting_originals:
+        _note_history_admission(plan, conflicting_originals, "cancellation_identity_conflict", records=records)
         feedback_import.revoke_cancellations(plan, conflicting_originals)
         changed = True
     kept = []
@@ -528,6 +578,7 @@ def _bind_feedback_plan(case_id, parsed):
         previous = existing.get((path, members[path], source_row))
         if previous and previous != {record["details"]["own_identity_sha256"]}:
             changed = True
+            _note_history_admission(plan, [row["_source_row"]], "own_identity_conflict", [row], records)
             record.update(disposition="review" if legacy_guard else "unresolved", reason_code="own_identity_conflict",
                           record_key=feedback_import.record_key(path, members[path], source_row))
             if legacy_guard:
@@ -581,10 +632,58 @@ def _bind_feedback_plan(case_id, parsed):
                              for record in plan["records"] if record["disposition"] in ("review", "unresolved")][:3]
 
 
+def _note_history_admission(plan, numbers, basis, rows=(), records=None):
+    """Record which rows this case's stored sources decided, and their money.
+
+    Only called once history changed the plan, so a plan no stored source
+    touches stays byte-identical for the preview cache.
+    """
+    noted = plan.setdefault(_HISTORY_ADMISSION, {})
+    # One in-memory set and one forward pass: neither the staged rows nor
+    # the staged records are probed once per row.
+    wanted = set(numbers) - noted.keys()
+    money = {row["_source_row"]: (str(row.get("amount")), row.get("currency") or "")
+             for row in rows if row["_source_row"] in wanted}
+    for number in sorted(wanted):
+        record = records[number] if records is not None else plan["records"][number - 1]
+        noted[number] = [record["member_path"], record["source_row"], basis, *money.get(number, ("", ""))]
+
+
+def _history_admission(plan, spans=None):
+    """The rows history decided, as closed record-number spans and one digest.
+
+    The digest covers each row's source position, outcome, amount and
+    currency. With spans, only the rows inside them are read.
+    """
+    noted = plan.get(_HISTORY_ADMISSION, {})
+    numbers = sorted(noted)
+    if spans is not None:
+        # Spans are stored ascending and disjoint.
+        starts = [first for first, _last in spans]
+        numbers = [number for number in numbers
+                   if (index := bisect_right(starts, number)) and number <= spans[index - 1][1]]
+    if spans is None:
+        spans = []
+        for number in numbers:
+            if spans and spans[-1][1] == number - 1:
+                spans[-1][1] = number
+            else:
+                spans.append([number, number])
+    digest = hashlib.sha256(_json([[number, *noted[number]] for number in numbers]).encode()).hexdigest()
+    return {"spans": spans, "sha256": digest}
+
+
+def _remember_history_admission(request, plan):
+    # Stored even when history decided nothing: its absence marks a preview
+    # that was never bound to this case's history.
+    request[_HISTORY_ADMISSION] = _history_admission(plan)
+
+
 def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_import.HISTORY_CONFLICT_BASIS,
                              reason="同一来源已存在不同资金解释，本次未新增流水，防止重复累计"):
     if not conflicting:
         return
+    _note_history_admission(plan, conflicting, basis, rows)
     for number in conflicting:
         record = plan["records"][number - 1]
         record.update(disposition="unresolved", reason_code="conflicting_field")
@@ -604,6 +703,7 @@ def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_impo
             if pair["witness_record_no"] in conflicting:
                 dependent.add(pair["original_record_no"])
         if dependent:
+            _note_history_admission(plan, dependent, "cancellation_historical_conflict")
             table_cancellations.revoke_pairs(plan, dependent, reason="cancellation_historical_conflict")
         else:
             table_cancellations.refresh_stats(plan)
@@ -864,6 +964,7 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats):
                 if invalid:
                     conflicting.add(original)
     if conflicting:
+        _note_history_admission(plan, conflicting, "cancellation_historical_conflict")
         table_cancellations.revoke_pairs(plan, conflicting, reason="cancellation_historical_conflict")
         stats.clear()
         stats.update(plan["stats"])
@@ -986,6 +1087,7 @@ def _bind_table_plan_history(case_id, parsed, *, source=None):
                     or any((previous.get(key) or "") != (row.get(key) or "") for key in ("self_account", "self_name"))):
                 conflicting.add(original_no)
     if conflicting:
+        _note_history_admission(plan, conflicting, "cancellation_historical_conflict")
         table_cancellations.revoke_pairs(plan, conflicting, reason="cancellation_historical_conflict")
         stats.clear()
         stats.update(plan["stats"])
@@ -1528,6 +1630,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 _bind_feedback_plan(cid, parsed)
                 _bind_table_plan(cid, parsed, source=session)
                 _remember_posting_overlap(request, parsed[0].attrs.get("table_plan"))
+                if bound_plan := parsed[0].attrs.get("table_plan") or parsed[0].attrs.get("feedback_plan"):
+                    _remember_history_admission(request, bound_plan)
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
                 request[_INTAKE_ITEMS] = _intake_materials(parsed)
             session["request_json"] = _json(request) if request else None
@@ -1966,6 +2070,19 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                       updated_at=?,expires_at=? where import_id=?""",
                  [parsed[2], _json(parsed[3]), _json(list(parsed[0].columns)), now, now + dt.timedelta(days=7), import_id])
             db.x("delete from import_file_gc where import_id=?", [import_id])
+            request.pop(_HISTORY_ADMISSION, None)
+            if bound_plan := parsed[0].attrs.get("table_plan") or parsed[0].attrs.get("feedback_plan"):
+                _remember_history_admission(request, bound_plan)
+            if not is_table:
+                # Only this binding is refreshed; the rest of a feedback
+                # package's stored request stays as its preview wrote it.
+                kept = json.loads(session.get("request_json") or "{}")
+                if kept.get(_HISTORY_ADMISSION) != request.get(_HISTORY_ADMISSION):
+                    kept.pop(_HISTORY_ADMISSION, None)
+                    if _HISTORY_ADMISSION in request:
+                        kept[_HISTORY_ADMISSION] = request[_HISTORY_ADMISSION]
+                    session["request_json"] = _json(kept) if kept else None
+                    db.x("update import_sessions set request_json=? where import_id=?", [session["request_json"], import_id])
             if is_table:
                 request.update(mode=parsed[2], mapping=parsed[3], _table_overrides=overrides,
                                _manual_mapping_evidence_v1=overrides)
@@ -2209,6 +2326,22 @@ def _run(import_id):
             _bind_feedback_plan(session["case_id"], parsed)
             from .import_posting_overlap import HOLD
             _bind_table_plan(session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()))
+            # The confirmation covers the rows the case's stored sources
+            # decided when it was previewed. One that is released or decided
+            # differently now is written only after a new preview shows it.
+            # Rows first held by this recheck keep booking nothing, as before.
+            if (plan or table_plan) is not None and not is_pdf:
+                confirmed = request.get(_HISTORY_ADMISSION)
+                if confirmed is None:
+                    # A ready session from before this binding, or a preview
+                    # made without a case: what history held then is unknown.
+                    # Any stored source of the case, withdrawn ones included,
+                    # could have decided its rows.
+                    stale = bool(db.q_raw("select 1 from import_sources where case_id=? limit 1", [session["case_id"]]))
+                else:
+                    stale = _history_admission(plan or table_plan, confirmed["spans"]) != confirmed
+                if stale:
+                    raise ServiceError(409, "preview_history_changed", _errors["preview_history_changed"])
             if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
                 raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
@@ -2347,10 +2480,16 @@ def _run(import_id):
             db.x("""update import_sessions set done=?,total=?,result_json=?,error_code=null,
                       updated_at=?,expires_at=? where import_id=? and owner_token=?""",
                  [processed_total, processed_total, _json(receipt), _now(), _now() + dt.timedelta(days=30), import_id, OWNER_TOKEN])
+        # The data commit has returned. If the report below fails, a later
+        # request of this process publishes it once this thread has exited.
+        with _unreported_lock:
+            _unreported[import_id] = threading.current_thread()
         # Report completion only after the data commit has returned.
         with db.transaction():
             db.x("""update import_sessions set stage='done',updated_at=? where import_id=? and owner_token=?
                       and stage='importing' and result_json is not null""", [_now(), import_id, OWNER_TOKEN])
+        with _unreported_lock:
+            _unreported.pop(import_id, None)
         completing.close()
     except Exception as error:
         code = ("import_integrity_failed" if isinstance(error, import_validation.IntegrityError) else
@@ -2622,6 +2761,7 @@ def _needs_currency_repreview(session, stored, columns, profile, manifest):
 
 
 def _commit(case_id, import_id, body, surface, *, trial_roles=False):
+    _report_committed()
     with db.transaction():
         session = _session(case_id, import_id, surface, bind=True)
         if getattr(body, "column_edits", None) is not None:
@@ -2765,6 +2905,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                     ordinary_book_review.check_owner(session,book_receipt,revision)
                 request[ordinary_book_review.KEY] = book_receipt
             request['material_group_id']=material_group_id
+            if _HISTORY_ADMISSION in stored:
+                request[_HISTORY_ADMISSION] = stored[_HISTORY_ADMISSION]
             if SOURCE_CURRENCY_INTERPRETATION_KEY in stored:
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = stored[SOURCE_CURRENCY_INTERPRETATION_KEY]
             if _stored_bank_name_policy(stored):
@@ -2880,11 +3022,13 @@ def _progress(case_id, import_id, surface):
 
 
 def progress(case_id, import_id):
+    _report_committed(wait=False)
     with db.read_snapshot():
         return _progress(case_id, import_id, "v1")
 
 
 def legacy_progress(import_id, case_id=None):
+    _report_committed(wait=False)
     with db.read_snapshot():
         return _progress(case_id, import_id, "legacy")
 
@@ -2950,6 +3094,7 @@ def source_metadata(case_id, source_id):
 
 
 def withdraw_source(case_id, source_id, expected_batch_id):
+    _report_committed()
     with db.transaction():
         cid = _cid(case_id)
         original = _registered_original(cid, source_id)
@@ -3547,6 +3692,7 @@ def _source_references(source_id):
 
 
 def list_sessions(case_id, limit=100, import_id=None):
+    _report_committed(wait=False)
     cid = _cid(case_id)
     limit = max(1, min(int(limit), 200))
     if import_id is None:

@@ -28,9 +28,12 @@ class _ReviewExchange:
     # The host's profile decides which registered name it offers the model.
     tool_names = wire.TOOL_NAMES
 
-    def __init__(self, provider, prompt, offers, read, before_request, binding, tool_budget=1):
+    def __init__(self, provider, prompt, offers, read, before_request, binding, tool_budget=1, *,
+                 answer_schema=None):
         if type(tool_budget) is not int or tool_budget < 1:
             raise ValueError("Invalid review tool budget")
+        if answer_schema is not None and type(answer_schema) is not dict:
+            raise ValueError("Invalid review answer schema")
         self.provider = provider
         self.prompt = prompt
         self.pages = tuple(offers)
@@ -38,6 +41,9 @@ class _ReviewExchange:
         self.before_request = before_request
         self.binding = binding
         self.tool_budget = tool_budget
+        # The direct path's answer schema. It constrains only a request that offers no tool.
+        self.answer_schema = answer_schema
+        self.answer_constrained = False
         self.path = wire.PATHS[provider.protocol]
         self.requests = []
         self.tool = None
@@ -53,9 +59,10 @@ class _ReviewExchange:
         self.failed = False
         self.terminal_failure = None
 
-    def allowed_request(self, payload, protocol, prompt, pages, call, witness):
-        return wire.allowed_request(payload, protocol, prompt, pages, call, witness, tool=self.tool,
-                                    earlier=[done[:2] for done in self.rounds])
+    def approved_request(self, payload, protocol, prompt, pages, call, witness):
+        """The body this review expects in place of `payload`, or None when they differ."""
+        return wire.approved_request(payload, protocol, prompt, pages, call, witness, tool=self.tool,
+                                     earlier=[done[:2] for done in self.rounds])
 
     def _refuse(self, stage, message):
         # The first failure of a review keeps its stage.
@@ -79,21 +86,30 @@ class _ReviewExchange:
         # A follow-up must deliver the result of the open tool call. Nothing
         # follows a direct answer or a failed turn.
         check = (data, self.provider.protocol, self.prompt, self.pages, self.call, self.witness)
+        approved = None
         if self.requests:
-            allowed = self.witness is not None and self.allowed_request(*check)
+            if self.witness is not None:
+                approved = self.approved_request(*check)
         else:
             # The first request fixes the one name this review uses throughout.
-            allowed = False
             for name in self.tool_names:
                 self.tool = name
-                if self.allowed_request(*check):
-                    allowed = True
+                approved = self.approved_request(*check)
+                if approved is not None:
                     break
-        if not allowed:
+        if approved is None:
             raise ValueError("Unapproved native review body")
+        # The host's bytes end here. The model receives the gate's own
+        # serialization of the approved body with the registered fields appended.
+        constrain = (self.answer_schema is not None and not approved.get("tools")
+                     and self.provider.answer_format == "json_schema")
+        forwarded, added = wire.forwarded_request(approved, self.provider.protocol, self.prompt,
+                                                  self.answer_schema if constrain else None)
         self.before_request()
-        self.requests.append({"request_sha256": _digest(raw)})
-        body = self.provider._forward(self.path, raw)
+        self.requests.append({"request_sha256": _digest(raw), "forwarded_sha256": _digest(forwarded),
+                              "forwarded_bytes": len(forwarded), "added_fields": added})
+        self.answer_constrained = self.answer_constrained or constrain
+        body = self.provider._forward(self.path, forwarded)
         self.requests[-1]["response_sha256"] = _digest(body)
         try:
             result = wire.terminal(body, self.provider.protocol)
@@ -104,7 +120,7 @@ class _ReviewExchange:
             self.terminal_failure = "native_stream_rejected"
             raise
         if isinstance(result, wire.WitnessCall):
-            if self.read is not None and result.name != self.tool:
+            if self.pages and result.name != self.tool:
                 self._refuse("native_stream_rejected", "Review tool under a name this review did not offer")
             if len(self.rounds) + (self.call is not None) >= self.tool_budget:
                 self._refuse("tool_budget_exceeded", "Review tool outside its budget")
@@ -214,6 +230,8 @@ class _ReviewExchange:
         proof = {"runtime_revision": self.provider.host.install.revision, "protocol": self.provider.protocol,
                  "source_prompt_sha256": _digest(self.prompt.encode()), "native_http": 200,
                  "native_wire_sha256": self.requests[0]["request_sha256"],
+                 "forwarded_wire_sha256": self.requests[0]["forwarded_sha256"],
+                 "forwarding": self._forwarding(),
                  "native_response_sha256": self.requests[-1]["response_sha256"], "native_turns": self.requests,
                  "native_and_host_proposal_identical": True, "tool_count": len(receipts),
                  "tool_budget": self.tool_budget, "firsts": self.provider.first_transport}
@@ -226,11 +244,30 @@ class _ReviewExchange:
         return proof
 
 
+    def _forwarding(self):
+        """What the gate made of the host's requests on their way to the model."""
+        if self.answer_schema is None:
+            answer = {"mode": "none", "reason": "no_schema_registered"}
+        elif self.answer_constrained:
+            answer = {"mode": "json_schema",
+                      "schema_sha256": _digest(models._json(self.answer_schema).encode())}
+        else:
+            answer = {"mode": "none", "reason": "disabled_by_configuration"
+                      if self.provider.answer_format == "none" else "tools_offered"}
+        return {"serialization": wire.SERIALIZATION, "fixed_fields": dict(wire.FIXED_FIELDS), "answer_format": answer}
+
+
 class OfficialReviewProvider(models._LoopbackProvider):
     """First answers stay native. The official host handles only the approved review."""
 
-    def __init__(self, endpoints, host, protocol):
+    def __init__(self, endpoints, host, protocol, *, answer_format="json_schema"):
+        if answer_format not in wire.ANSWER_FORMATS:
+            raise ValueError("Unregistered review answer format")
         super().__init__(endpoints)
+        # Whether a review without tools carries the direct path's answer
+        # constraint. The receipt names the choice. Support for the field on the
+        # model server's chat and responses routes is pending a run with the real model.
+        self.answer_format = answer_format
         self.host = host
         self.protocol = protocol
         self.first_transport = {}
@@ -251,19 +288,26 @@ class OfficialReviewProvider(models._LoopbackProvider):
         return result
 
     def _completion(self, material, schema, *, before_request):
-        return self._review(material + "\n请按上面字段原样给一个JSON对象。", {}, None, before_request, None)
+        return self._review(material + "\n请按上面字段原样给一个JSON对象。", {}, None, before_request, None,
+                            answer_schema=schema)
 
-    def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=1):
-        """`tool_budget` is the calling domain's grant of source reads for this one review."""
-        return self._review(prompt, offers, read, fresh, binding, tool_budget=tool_budget)
+    def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=1, answer_schema=None):
+        """`tool_budget` is the calling domain's grant of source reads for this one review.
+
+        `answer_schema`, when the domain has one, constrains the answer of a review that offers no tool.
+        """
+        return self._review(prompt, offers, read, fresh, binding, tool_budget=tool_budget,
+                            answer_schema=answer_schema)
 
     exchange_type = _ReviewExchange
 
-    def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=1):
+    def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=1, answer_schema=None):
         self.official_review_receipt = None
         self.last_review_stage = "review_unavailable"
-        session = self.exchange_type(self, prompt, offers, read, fresh, binding, tool_budget)
+        session = self.exchange_type(self, prompt, offers, read, fresh, binding, tool_budget,
+                                     answer_schema=answer_schema)
         secret = secrets.token_hex(24)
+        expected_key = ("Bearer " + secret).encode()
         guard = Lock()
 
         class Handler(BaseHTTPRequestHandler):
@@ -285,8 +329,9 @@ class OfficialReviewProvider(models._LoopbackProvider):
 
             def do_POST(self):
                 status, mime, data = 409, _JSON, b'{"error":"review_gateway_refused"}'
+                # Compared as bytes: a header may carry characters outside ASCII.
                 if self.client_address[0] == "127.0.0.1" and hmac.compare_digest(
-                    self.headers.get("Authorization", ""), "Bearer " + secret
+                    self.headers.get("Authorization", "").encode("utf-8", "replace"), expected_key
                 ):
                     with guard:
                         try:

@@ -5814,7 +5814,7 @@ function readContextRecord(selection, id, signal) {
 
 function contextOriginalMarkup(original) {
   return `<article>
-    <p>${esc(original.filename)} · ${esc(original.sheet || original.member_path)} · 原行 ${esc(original.source_row)}</p>
+    <p>${[original.filename, original.sheet || original.member_path].filter(Boolean).map(esc).join(' · ')} · 原行 ${esc(original.source_row)}</p>
     ${original.download_url ? `<a class="btn small" href="${esc(original.download_url)}" download>查看原件</a>` : ''}
     <dl>${(original.cells || []).map(cell => `<dt>${esc(cell.header)}</dt><dd>${esc(cell.value || '—')}</dd>`).join('')}</dl></article>`;
 }
