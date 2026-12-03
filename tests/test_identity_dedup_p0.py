@@ -1114,3 +1114,39 @@ def test_rows_of_one_issuer_list_numbered_apart_by_the_table_are_each_counted(cl
     items = _flows(client, case_id)
     [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
     assert (edge["cnt"], edge["total"]) == paid
+
+
+@pytest.mark.parametrize("y_first", [False, True])
+def test_a_restored_instruction_keeps_its_own_row_when_another_file_repeats_its_number(client, make_case, monkeypatch, y_first):
+    """Review control: before the rule, y.csv repeated PAY000002 with an extra remark and folded into one flow too.
+
+    Whichever file wrote that flow keeps it: payments.csv's R2, or y.csv
+    (whose number R3 then matches). The row of the re-import that does not
+    keep it is restored as its own flow, and the former link of that row
+    follows it, so withdrawing the re-import still leaves both instructions.
+    """
+    from app.services import import_posting_overlap
+    case_id = make_case()
+    y_blob = _table([[*FOLDED_HEAD, "客户备注"], ["2026-03-04 09:10:11", "SYN-F-A", "SYN-F-B", "13.51", "CNY", "PAY000002", "synthetic note"]], "csv")
+    with monkeypatch.context() as former:
+        former.setattr(import_posting_overlap, "_unmapped_relation", lambda *args, **kwargs: None)
+        files = [("y.csv", y_blob), ("payments.csv", FOLDED_BLOB)] if y_first else [("payments.csv", FOLDED_BLOB), ("y.csv", y_blob)]
+        receipts = [_import(client, case_id, name, blob) for name, blob in files]
+    assert sum(receipt["ok"] for receipt in receipts) == 1
+    [folded] = [item["id"] for item in _flows(client, case_id)]
+    view = _send(client, case_id, "payments.csv", FOLDED_BLOB)
+    again = _commit(client, case_id, view)
+    assert (again["ok"], again["rows_dup"], again.get("rows_corrected")) == (1, 1, 1)
+    [restored] = [item["id"] for item in _flows(client, case_id) if item["id"] != folded]
+    # payments.csv's R2 wrote the folded flow and keeps it; after y.csv wrote it, R3 keeps it by its number.
+    kept, moved = (3, 2) if y_first else (2, 3)
+    assert again["source_corrections"][0]["source_row"] == moved
+    rows = {item["id"]: [(source["source_id"] == view["import_id"], source["member_row"])
+                         for source in _sources(client, case_id, item["id"])] for item in _flows(client, case_id)}
+    assert (True, kept) in rows[folded] and (True, moved) in rows[restored]
+    response = client.delete(f"/api/v1/cases/{case_id}/sources/{view['import_id']}/operation",
+                             params={"expected_batch_id": str(again["batch_id"])})
+    assert response.status_code == 200, response.text
+    items = _flows(client, case_id)
+    [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+    assert (edge["cnt"], edge["total"]) == (2, "27.02")

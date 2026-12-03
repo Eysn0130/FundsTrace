@@ -812,7 +812,7 @@ def held_rows(case, plan, rows, session, snapshot):
                json_exists(r.details_json,'$.source_text_bindings'),
                s.filename,s.sheet,s.row_kind,s.sha256,m.encoding,r.record_key,
                json_extract_string(r.details_json,'$.occurrence_scope'),
-               json_exists(r.details_json,'$.{table.VERIFIED_REFERENCE_OCCURRENCE}')
+               json_exists(r.details_json,'$.{table.VERIFIED_REFERENCE_OCCURRENCE}'),f.disposition
         from flows v semi join (
           select unnest(?::boolean[]) is_utc,unnest(?::timestamp[]) tm,
             unnest(?::decimal(38,2)[]) amt,unnest(?::varchar[]) cur,
@@ -833,15 +833,19 @@ def held_rows(case, plan, rows, session, snapshot):
     # an ordinary standalone text CSV: the only other carrier whose bytes an
     # archive member replays (never an Excel alias).
     journal, ordinary, rank, scopes, vouchered = {}, set(), {}, {}, set()
+    # {(member digest, physical row): the flow that row's record wrote}.
+    created = {}
     linkable = table_archive.SUPPORTED_PROFILES | table.SUPPORTED_PROFILES
     precedence = {profile: index for index, profile in enumerate(table_archive.PROFILE_PRECEDENCE)}
     while batch := cursor.fetchmany(1024):
         for fid, *values in batch:
             prior = dict(zip(fields, values[:len(fields)]))
             (src, version, member, sha, number, alternate,
-             filename, sheet, row_kind, source_sha, encoding, record_key, declared, voucher) = values[len(fields):]
+             filename, sheet, row_kind, source_sha, encoding, record_key, declared, voucher, link) = values[len(fields):]
             if (key := _key(prior)) not in incoming:
                 continue
+            if link == "imported":
+                created.setdefault((sha, number), fid)
             members, positions, profile = previous.setdefault(src, ({}, defaultdict(set), version))
             members[member] = sha
             positions[member].add(number)
@@ -961,7 +965,7 @@ def held_rows(case, plan, rows, session, snapshot):
         # Rows of a standalone table that an issued number separates from a
         # fact-equal row: {position: its issued numbers}, and the registered
         # flow each set of numbers already holds.
-        separate, claimed, links = {}, {}, {}
+        separate, claimed, links, numbered_flows = {}, {}, {}, {}
 
         def separated(pos, numbers, cited, where):
             separate[pos] = numbers
@@ -1119,11 +1123,8 @@ def held_rows(case, plan, rows, session, snapshot):
                     same = _same_issued_numbers(
                         separate[pos][0], _issued_numbers(registered_cells) if registered_cells is not None else {})
                     if same is not None:
-                        # A flow folded before this rule may carry several
-                        # issued numbers; it stays with the first of them.
-                        token = _reference_token(separate[pos])
-                        if same and claimed.setdefault(fid, token) == token:
-                            links.setdefault(pos, fid)
+                        if same:
+                            numbered_flows.setdefault(pos, []).append(fid)
                         continue
                     plan.setdefault("_card_conflict_notes", {})[pos] = (
                         f"本案已登记的可比原行未载明同一编号，无法核对是否同一笔，本行待核（{SOURCE_REFERENCE_POLICY}）。")
@@ -1145,6 +1146,22 @@ def held_rows(case, plan, rows, session, snapshot):
                 held.add(item["_source_row"])
                 contested[item["_source_row"]]=(item,original,key,number)
                 break
+        # A flow folded before this rule may carry several issued numbers; it
+        # stays with one of them. First with the row that wrote it, replayed
+        # from the same bytes: another file stating a sibling row's number
+        # must not take it, or the former link of that row could not follow
+        # the row to its restored flow (``correct_former_folds``). Then by the
+        # numbers registered rows of other bytes state, then by replay.
+        for pos, numbers in sorted(separate.items()):
+            record = plan["records"][pos - 1]
+            if (pos not in held and replays.get(pos) is not None
+                    and created.get((members.get(record["member_path"]), record["source_row"])) == replays[pos]):
+                claimed.setdefault(replays[pos], _reference_token(numbers))
+        for pos, numbers in sorted(separate.items()):
+            token = _reference_token(numbers)
+            for fid in () if pos in held else numbered_flows.get(pos, ()):
+                if claimed.setdefault(fid, token) == token:
+                    links.setdefault(pos, fid)
         for pos, numbers in sorted(separate.items()):
             if pos in held:
                 continue
