@@ -920,6 +920,22 @@ def folding_profile(profile):
             and profile in table.SUPPORTED_PROFILES)
 
 
+def pending_kind(profile):
+    """``table`` or ``archive`` for rows a same-side pending pair may join, else None (M4).
+
+    Ordinary single tables and the table members of an ordinary archive.
+    Evidence tables and evidence archives, tables whose originals decide
+    each row, bank 39-column workbooks and trial tables keep their rows by
+    their own rules: an import never calls their rows pending beside
+    another's, and the analysis never links them (``app.same_side_pairs``).
+    """
+    if folding_profile(profile):
+        return "table"
+    if profile in table_archive.SUPPORTED_PROFILES and profile not in evidence_resolution.OCCURRENCE_PROFILES:
+        return "archive"
+    return None
+
+
 def _capture_numbers(plan, session, snapshot):
     """Read the number cells of every row of a folding table once (M5).
 
@@ -1017,6 +1033,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     # A standalone table whose writer folds fact-equal rows without reading
     # their originals.
     folding = not container and not evidence and not compare_originals and replayable
+    # An ordinary archive keeps each record, but a record that reads as every
+    # row of a registered flow, number for number, joins it as a standalone
+    # table's row does (B1), so the archive and the table meet alike in
+    # either order (review of e40a2ed, item 1).
+    archive_b1 = pending_kind(plan["profile"]) == "archive"
     if commit and (folding or container or evidence):
         # Every table, archive member and evidence table registers the cells
         # a later import or the same-side analysis compares (M5, review
@@ -1061,6 +1082,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     # an ordinary standalone text CSV: the only other carrier whose bytes an
     # archive member replays (never an Excel alias).
     journal, ordinary, rank, scopes, vouchered = {}, set(), {}, {}, set()
+    # The upload digest of each registered source, and the registered rows a
+    # same-side pending pair may join (``pending_kind``, no verified voucher).
+    source_shas, pending_rows = {}, set()
     # {(member digest, physical row): the flows that row's records wrote}. The
     # same bytes may have written more than one, e.g. as the payer's and as
     # the payee's book.
@@ -1085,6 +1109,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 scopes[src, member, number] = declared
             if voucher:
                 vouchered.add(fid)
+            source_shas[src] = source_sha
+            if pending_kind(version) and not voucher:
+                pending_rows.add((src, member, number))
             if replayable and version in linkable:
                 journal[src, member, number] = record_key
                 if ordinary_csv_member(version, {"filename": filename, "sheet": sheet, "row_kind": row_kind, "sha256": source_sha},
@@ -1138,6 +1165,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     held = set()
     groups = {}
     linked = plan.get("_trial_occurrence_links", {})
+    # Registered flows an archive record of this upload joined (one each).
+    archive_taken = set()
 
     def foldable(item, fid):
         # A standalone table folds a row without a number into a flow that
@@ -1216,17 +1245,23 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         # issued numbers (or with none).
         separate, claimed, links, numbered_flows, listed = {}, {}, {}, {}, set()
 
-        def separated(pos, numbers, cited, where, note=None, basis=None):
-            """Keep a row apart: its own flow unless a flow of the same numbers takes it below."""
+        def separated(pos, numbers, cited, where, note=None, basis=None, pending=True):
+            """Keep a row apart: its own flow unless a flow of the same numbers takes it below.
+
+            ``pending``: the pair is left to the user (the canvas dot); a row
+            carrying a verified voucher, or beside one, is kept apart without.
+            """
             separate[pos] = numbers
             if basis == "ordinal":
                 listed.add(pos)
             cells = "、".join(f"R{number}C{column}「{name}」" for name, column in cited[:8])
             plan.setdefault("_source_reference_notes", {})[pos] = note or (
                 f"{where}另有规范字段相同的原行，未映射的原格{cells}所载"
-                + ("编号可能相同、无从证明，按各自原行分别登记并待核" if basis == "possible" else
-                   "编号相同、只差逐行编号，按各自原行分别登记并待核" if basis == "ordinal" else
-                   "编号不同，按各自原行分别登记")
+                + ("编号可能相同、无从证明" if basis == "possible" else
+                   "编号相同、只差逐行编号" if basis == "ordinal" else "编号不同")
+                + ("，按各自原行分别登记" if basis is None else
+                   "，按各自原行分别登记并待核" if pending else
+                   "，一方载有已核凭证，按各自原行分别登记，不作同侧待核")
                 + f"（{SOURCE_REFERENCE_POLICY}）。")
 
         def facts(row):
@@ -1273,7 +1308,17 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             fid, prior, src, old_member, _, old_number, _ = entry
             if (src, old_member, old_number) not in listed_registered:
                 own, found = registered_numbers(entry), False
-                if own is not None and own[2]:
+                if own is not None and pending_kind(previous[src][2]) == "archive":
+                    # An archive keeps each record: two records of it under one
+                    # number (or none), in any member, name no single payment.
+                    for other in history.get(key, ()):
+                        if other[0] == fid or other[2] != src or not _same_facts(prior, other[1]):
+                            continue
+                        theirs = registered_numbers(other)
+                        if theirs is not None and theirs[1] == own[1]:
+                            found = True
+                            break
+                elif own is not None and own[2]:
                     for other in history.get(key, ()):
                         if (other[0] == fid or (other[2], other[3]) != (src, old_member) or other[5] == old_number
                                 or not _same_facts(prior, other[1])):
@@ -1284,6 +1329,18 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                             break
                 listed_registered[src, old_member, old_number] = found
             return listed_registered[src, old_member, old_number]
+
+        # Records of this archive that state one number (or none) under equal
+        # facts: the number names no single payment of the archive, so none of
+        # them joins another file's flow (R1 for an archive, review item 2).
+        archive_listed = set()
+        if archive_b1:
+            alike = defaultdict(list)
+            for item, member, _, original in present:
+                cells = _unmapped_cells(original, region_mapped(member, original)) if original else None
+                if cells is not None:
+                    alike[facts(item), tuple(sorted(_issued_numbers(cells).items()))].append(item["_source_row"])
+            archive_listed = {pos for found in alike.values() if len(found) > 1 for pos in found}
 
         for item, member, number, original in present:
             pos=item["_source_row"]
@@ -1331,7 +1388,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 # restored it.
                 if relation is not None and relation[0] in ("distinct", "possible", "ordinal"):
                     separated(pos, relation[1], relation[2], "同表",
-                              basis=relation[0] if relation[0] in PENDING_BASES else None)
+                              basis=relation[0] if relation[0] in PENDING_BASES else None,
+                              pending=not (verified or table.VERIFIED_REFERENCE_OCCURRENCE
+                                           in plan["records"][peer["_source_row"] - 1]["details"]))
                     continue
                 if relation is None and facts(item) == facts(peer) and _one_posting(
                         item, peer, original, other,
@@ -1444,14 +1503,48 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 elif states:
                     basis = ("possible" if "possible" in states.values() else
                              "r1" if "r1" in states.values() else None)
+                    # Pending (the dot) only beside a registered row a pending
+                    # pair may join, and never for a verified voucher (M4): the
+                    # note says what the analysis shows (review item 4).
+                    pending = not verified and any(
+                        found in ("possible", "r1") and any((entry[2], entry[3], entry[5]) in pending_rows
+                                                            for entry in flows[fid] if entry[4] != own_bytes[0])
+                        for fid, found in states.items())
                     cited = [(name, own_cells[name][0] + 1) for name in sorted(own_numbers)] or [
                         (name, own_cells[name][0] + 1) for name in sorted(own_cells) if name in _ROW_ORDINAL]
                     cells = "、".join(f"R{number}C{column}「{name}」" for name, column in cited[:8]) or "（无编号）"
-                    separated(pos, numbers, cited, "本案已登记来源", basis=basis, note=None if basis is None else (
+                    separated(pos, numbers, cited, "本案已登记来源", basis=basis, pending=pending, note=None if basis is None else (
                         f"本案已登记来源另有规范字段相同的原行，原格{cells}"
                         + ("所载编号与其可能相同、无从证明" if basis == "possible" else
-                           "所载编号在那份清单里列在只差逐行编号的几行上、不指向唯一一笔")
-                        + f"，本行按原行另行登记并待核（{SOURCE_REFERENCE_POLICY}）。"))
+                           "所载编号在那份清单或压缩包里重列于几行、不指向唯一一笔")
+                        + ("，本行按原行另行登记并待核" if pending else
+                           "，本行按原行另行登记；本行载有已核凭证，不作同侧待核" if verified else
+                           "，本行按原行另行登记；那条记录的来源不参与同侧待核")
+                        + f"（{SOURCE_REFERENCE_POLICY}）。"))
+            if (archive_b1 and original and pos not in bound and pos not in replays and pos not in archive_listed
+                    and (archive_cells := _unmapped_cells(original, mapped)) is not None):
+                # B1 for an archive record: it joins the first registered flow
+                # of its facts that it reads as row for row, holding no record
+                # of this archive and taken by no other record of it.
+                archive_numbers = _issued_numbers(archive_cells)
+                by_flow = defaultdict(list)
+                for entry in history.get(key, ()):
+                    by_flow[entry[0]].append(entry)
+                for fid, entries in sorted(by_flow.items()):
+                    if (fid in archive_taken
+                            or any(own != (importer._posting_key(entry[1]), entry[1].get("self_account") or "",
+                                           entry[1].get("self_name") or "") for entry in entries)
+                            or any(source_shas.get(entry[2]) == session.get("sha256") for entry in entries)):
+                        continue
+                    numbers = [registered_numbers(entry) for entry in entries]
+                    if (all(found is not None and vector_relation(archive_numbers, found[1]) == "same" for found in numbers)
+                            and not any(registered_listed(entry) for entry in entries)
+                            and not any((item.get("trade_time_original") or "") != (entry[1].get("trade_time_original") or "")
+                                        and _respelled_differences(original, old.get(entry[2], {}).get((entry[3], entry[5])), mapped)
+                                        for entry in entries)):
+                        plan.setdefault("_card_existing_postings", {})[pos] = fid
+                        archive_taken.add(fid)
+                        break
             for fid, prior, src, old_member, sha, old_number, alternate in history.get(key, ()):
                 # Only exact already-linked physical positions can establish a
                 # prior flow for the proved pair. Compare all other competitors.

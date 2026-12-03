@@ -404,12 +404,19 @@ def test_v4_history_binding_does_not_merge_different_cases_or_archive_member_pat
     current = preview(client, cid, archive_bytes([(path, payload)], nested=True), "current.zip")
     assert (current["table_summary"]["accepted"], current["table_summary"]["unresolved"]) == (3, 0)
     job = commit_view(client, cid, current)
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (3, 0)
     if scope == "other-case":
+        assert (job["result"]["ok"], job["result"]["rows_dup"]) == (3, 0)
         assert case_flows(database, original_case) == before
         assert client.get(f"/api/v1/cases/{cid}/sources/{old['import_id']}/report").status_code == 404
     else:
-        assert case_flows(database, cid)[:3] == before and len(case_flows(database, cid)) == 6
+        # Another member path is no physical history of the old rows. An
+        # archive record that reads as a registered flow row for row, with no
+        # record of its own archive there, joins it as a standalone table's
+        # row does (B1, same-side review of e40a2ed item 1): the CNY rows.
+        # The old profile read the third row as CNY; this one reads USD, so
+        # it is a payment of its own.
+        assert (job["result"]["ok"], job["result"]["rows_dup"]) == (1, 2)
+        assert case_flows(database, cid)[:3] == before and len(case_flows(database, cid)) == 4
 
 
 def test_v4_history_conflict_new_money_and_receipt_roll_back_together_after_late_failure(

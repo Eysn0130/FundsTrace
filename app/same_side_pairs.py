@@ -39,7 +39,7 @@ import heapq
 from itertools import islice
 import json
 
-from . import db, importer, table_archive, table_import
+from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
@@ -75,12 +75,6 @@ def _candidates(case_id):
     return [ids for ids in groups.values() if len(ids) > 1]
 
 
-def _source_kind(profile):
-    """``table`` for an ordinary single table, ``archive`` for an archive's table members, else None (M4)."""
-    return ("table" if import_posting_overlap.folding_profile(profile) else
-            "archive" if profile in table_archive.SUPPORTED_PROFILES else None)
-
-
 def _rows(case_id, flow_ids):
     """``{flow id: [row]}``: each active table source row with its identity and number cells."""
     found = defaultdict(list)
@@ -98,7 +92,7 @@ def _rows(case_id, flow_ids):
             order by fs.flow_id,fs.source_id,r.member_path,r.source_row""", [case_id, sorted(flow_ids)]):
         row["identity"] = (row["source_sha256"], int(row["source_size"]), row["member_path"], row["member_sha256"],
                            int(row["source_row"]))
-        row["kind"] = _source_kind(row["parser_version"])
+        row["kind"] = import_posting_overlap.pending_kind(row["parser_version"])
         row["verified"] = bool(row["verified"])
         row["scope"] = row["scope"] if import_posting_overlap._declared(row["scope"]) else None
         found[row["flow_id"]].append(row)
@@ -142,24 +136,27 @@ def _rows(case_id, flow_ids):
 
 
 def _row_relation(left, right):
-    """``"distinct"``, a pending relation, or ``None`` when nothing links the two rows.
+    """``"distinct"``, ``"apart"``, a pending relation, or ``None`` when nothing links the two rows.
 
     Read from the two rows' registered cells and table regions only, so the
     answer does not depend on which arrived first: numbers that differ part
     by part are ``"distinct"``; numbers that may be one are ``"possible"``;
     one number on two rows of one table region (a list told apart by its row
     ordinal) is ``"ordinal"``, on rows of two regions or files
-    ``"same_number"``. Rows a rule keeps apart on other grounds link nothing
-    (M4): a source that neither folds nor is an archive table member, two
-    records of one archive, a verified voucher, institutions declared apart.
+    ``"same_number"``. Two records of one archive are ``"apart"``: the
+    archive keeps each record, so they are never one payment, whatever
+    joins them (M4, review of e40a2ed item 2). Rows a rule keeps apart on
+    other grounds link nothing (M4): a source ``pending_kind`` leaves out, a
+    verified voucher, institutions declared apart.
     """
     if left["issued"] is None or right["issued"] is None:
         return None
     relation = vector_relation(left["issued"], right["issued"])
     if relation == "distinct":
         return "distinct"
+    if left["kind"] == right["kind"] == "archive" and left["source_sha256"] == right["source_sha256"]:
+        return "apart"
     if (not left["kind"] or not right["kind"] or left["verified"] or right["verified"]
-            or left["kind"] == right["kind"] == "archive" and left["source_sha256"] == right["source_sha256"]
             or left["scope"] and right["scope"] and left["scope"] != right["scope"]):
         return None
     if relation == "possible":
@@ -170,14 +167,17 @@ def _row_relation(left, right):
 _RANK = {"possible": 3, "same_number": 2, "ordinal": 1}
 
 
+_APART = ("distinct", "apart")
+
+
 def _flow_relation(left_rows, right_rows):
-    """The pending relation of two flows, ``"distinct"`` or ``None``."""
+    """The pending relation of two flows, ``"distinct"``, ``"apart"`` (never one payment) or ``None``."""
     found = None
     for left in left_rows:
         for right in right_rows:
             relation = _row_relation(left, right)
-            if relation == "distinct":
-                return "distinct"
+            if relation in _APART:
+                return relation
             if relation is not None and (found is None or _RANK[relation] > _RANK[found]):
                 found = relation
     return found
@@ -294,7 +294,7 @@ def _groups(case_id):
             if left == right and len(by_signature[keys[left]]) < 2:
                 continue
             found = _flow_relation(rows[by_signature[keys[left]][0]], rows[by_signature[keys[right]][0]])
-            if found in (None, "distinct"):
+            if found is None or found in _APART:
                 continue
             relation[keys[left], keys[right]] = relation[keys[right], keys[left]] = found
             if left == right:
@@ -337,7 +337,7 @@ DORMANT = {
     "same_flow": "两侧原行现已是同一条记录",
     "other_group": "两条记录现已不在同一待核组",
     "event": "参考号已确认为事件，按事件计",
-    "conflict": "与编号逐段不同的记录或“不是同一笔”的认定相冲突，须先撤回那项认定",
+    "conflict": "与编号逐段不同的记录、同一压缩包的另一条记录或“不是同一笔”的认定相冲突，须先撤回那项认定",
 }
 
 
@@ -423,16 +423,17 @@ def _conflicts(rows, classes, left, right, apart):
     """``(reason, decision ids)`` why joining the classes of two flows would be wrong, or ``None``.
 
     ``separate``: a verdict tells two of their flows apart (that verdict);
-    ``distinct``: two of their flows state numbers that differ part by part
-    (the "same" verdicts that formed the two classes).
+    ``distinct``: two of their flows state numbers that differ part by part,
+    ``apart``: two of their flows are records of one archive (the "same"
+    verdicts that formed the two classes).
     """
     for x in classes.members(left):
         for y in classes.members(right):
             if decision_id := apart.between(x, y):
                 return "separate", [decision_id]
-            if _flow_relation(rows[x], rows[y]) == "distinct":
+            if (relation := _flow_relation(rows[x], rows[y])) in _APART:
                 roots = {classes.find(left), classes.find(right)}
-                return "distinct", [decision_id for decision_id, first, _ in classes.joined if classes.find(first) in roots]
+                return relation, [decision_id for decision_id, first, _ in classes.joined if classes.find(first) in roots]
     return None
 
 
@@ -480,7 +481,7 @@ def _judged(rows, classes, left, right, apart):
     if classes.find(left) == classes.find(right):
         return "same"
     found = _conflicts(rows, classes, left, right, apart)
-    return None if found is None else {"separate": "separate", "distinct": "excluded"}[found[0]]
+    return None if found is None else {"separate": "separate", "distinct": "excluded", "apart": "excluded"}[found[0]]
 
 
 def _withdrawable(standing, left, right, judged):
@@ -941,6 +942,8 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
                 raise ServiceError(409, "same_side_conflict",
                                    f"其中一条已与编号逐段不同的记录认定为同一笔{_named(case_id, blocking)}；请先撤回那项认定"
                                    if reason == "distinct" else
+                                   f"这样会把同一压缩包的两条记录并为一笔（压缩包逐记录各为一笔）{_named(case_id, blocking)}"
+                                   if reason == "apart" else
                                    f"两组记录之间已有“不是同一笔”的认定{_named(case_id, blocking)}；请先撤回那项认定")
             supersedes = current[1]
             side_rows = sorted({(side, *row["identity"], flow_id) for side, flow_id in (("left", left), ("right", right))
