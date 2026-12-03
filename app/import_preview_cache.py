@@ -48,12 +48,12 @@ def stamp(parsed):
             return None
     store.flush()
     store._con.commit()
-    # Number cells, complete members and bases are what one binding read
+    # Number cells and complete members are what one binding read
     # from the case; every binding pops and reads them again
     # (import_posting_overlap.held_rows), so they are no part of the parse.
-    from .services.import_posting_overlap import NUMBER_CELLS, NUMBER_MEMBERS, ROW_BASES
+    from .services.import_posting_overlap import NUMBER_CELLS, NUMBER_MEMBERS
     metadata = {key: value for key, value in plan.items()
-                if key not in (*sequences, "_plan_store", "_details_pool", NUMBER_CELLS, NUMBER_MEMBERS, ROW_BASES)}
+                if key not in (*sequences, "_plan_store", "_details_pool", NUMBER_CELLS, NUMBER_MEMBERS)}
     metadata.update(_present_sequences=tuple(kind for kind in sequences if kind in plan),
                     _frame_columns=list(frame.columns), _sheet=sheet, _mode=mode, _mapping=mapping,
                     _stats=stats, _counts=store._counts, _ends=store._ends,

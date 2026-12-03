@@ -91,10 +91,15 @@ def _reported_number(value):
     return isinstance(value,str) and value.strip().isascii() and value.strip().isdigit() and bool(value.strip().strip("0"))
 
 
-def _usable_reference(value):
+@lru_cache(maxsize=65536)
+def _usable_text(value):
     token = bank_posting_pairs._identifier(value)
     return bool(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9./_-]{0,127}", token)
                 and any(ch in "123456789" for ch in token))
+
+
+def _usable_reference(value):
+    return isinstance(value, str) and _usable_text(value)
 
 
 def _book_scope(values, columns):
@@ -319,11 +324,9 @@ _REFERENCE_HOLDS = "_source_reference_holds"
 NUMBER_CELLS = "_source_number_cells"
 # Sorted member paths of this upload whose every row's number cells were read (M5).
 NUMBER_MEMBERS = "_source_number_members"
-# ``{number_key(None, member path, physical row): basis}``: why a row of this upload was kept
-# apart from fact-equal rows without proof that they are two payments
-# (``ordinal``, ``r1`` or ``possible``); the same-side analysis links only
-# such rows (``app.same_side_pairs``).
-ROW_BASES = "_same_side_bases"
+# Why a row of this upload was kept apart from fact-equal rows without proof
+# that they are two payments; only its note says so. The same-side analysis
+# reads the registered cells instead (``app.same_side_pairs``).
 PENDING_BASES = ("ordinal", "r1", "possible")
 
 
@@ -350,26 +353,47 @@ _REQUEST_NUMBER = re.compile(r"任务|查询|请求|申请|反馈")
 _REMARK_HEADING = re.compile(r"备注|附言|说明|用途|摘要|留言|注释|remark|memo|note|comment", re.IGNORECASE)
 
 
-def _unmapped_cells(original, mapped):
-    """Named cells of a readable original row that no mapped field reads."""
-    if not original or original[2] is None or len(original) < 11:
-        return None
-    headings, literals = original[2]
-    skip = original[10] | mapped
-    cells = {}
-    for index, (heading, literal) in enumerate(zip(headings, literals)):
+@lru_cache(maxsize=512)
+def _heading_plan(headings, skip):
+    """``(named, ambiguous)`` columns of one header row outside ``skip``.
+
+    ``named``: ``(index, normalized heading)`` of each first column of its
+    name; ``ambiguous``: unnamed columns and later columns of a repeated name.
+    Read once per region, not once per row (review item 7).
+    """
+    named, ambiguous, seen = [], [], set()
+    for index, heading in enumerate(headings):
         if index in skip:
             continue
         name = table._norm(heading)
-        text = literal.strip() if isinstance(literal, str) else "" if literal is None else str(literal)
-        if not name or name.lower().startswith("unnamed") or name in cells:
-            if text:
-                return None
+        if not name or name.lower().startswith("unnamed") or name in seen:
+            ambiguous.append(index)
             continue
-        cells[name] = (index, text)
-    return cells
+        seen.add(name)
+        named.append((index, name))
+    return tuple(named), tuple(ambiguous)
 
 
+def _cell_literal(literal):
+    return literal.strip() if isinstance(literal, str) else "" if literal is None else str(literal)
+
+
+def _unmapped_cells(original, mapped):
+    """Named cells of a readable original row that no mapped field reads.
+
+    None when an unnamed column, or a later column of a repeated name, holds
+    text: what such a cell states cannot be named.
+    """
+    if not original or original[2] is None or len(original) < 11:
+        return None
+    headings, literals = original[2]
+    named, ambiguous = _heading_plan(headings, original[10] | mapped)
+    if any(_cell_literal(literals[index]) for index in ambiguous if index < len(literals)):
+        return None
+    return {name: (index, _cell_literal(literals[index]) if index < len(literals) else "") for index, name in named}
+
+
+@lru_cache(maxsize=4096)
 def _issued(name):
     return name not in _ROW_ORDINAL and bool(_ISSUED_NUMBER.search(name)) and not _REQUEST_NUMBER.search(name)
 
@@ -978,7 +1002,6 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     plan.pop(_REFERENCE_HOLDS,None)
     plan.pop(NUMBER_CELLS,None)
     plan.pop(NUMBER_MEMBERS,None)
-    plan.pop(ROW_BASES,None)
     if not rows or not session or session["surface"] != "v1" or session["suffix"] not in SUFFIXES:
         return set()
     archived = session["suffix"] == _ZIP
@@ -994,7 +1017,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     # A standalone table whose writer folds fact-equal rows without reading
     # their originals.
     folding = not container and not evidence and not compare_originals and replayable
-    if folding and commit:
+    if commit and (folding or container or evidence):
+        # Every table, archive member and evidence table registers the cells
+        # a later import or the same-side analysis compares (M5, review
+        # item 9): a restored package then reads as the originals did.
         _capture_numbers(plan, session, snapshot)
     incoming = defaultdict(list)
     for row in rows:
@@ -1105,7 +1131,6 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             if (cells := _unmapped_cells(original, frozenset())) is not None and (found := number_cells(cells)):
                 read[number_key(src, path, number)] = [original[0], len(original[2][0]), [list(cell) for cell in found]]
     plan[NUMBER_CELLS] = read
-    bases = {}
     # Number cells stored for registered rows (M5): an import reads them
     # instead of the originals, so a cleaned original or a package-restored
     # source compares as it did when it was imported.
@@ -1196,9 +1221,6 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             separate[pos] = numbers
             if basis == "ordinal":
                 listed.add(pos)
-            if basis:
-                record = plan["records"][pos - 1]
-                bases.setdefault(number_key(None, record["member_path"], record["source_row"]), basis)
             cells = "、".join(f"R{number}C{column}「{name}」" for name, column in cited[:8])
             plan.setdefault("_source_reference_notes", {})[pos] = note or (
                 f"{where}另有规范字段相同的原行，未映射的原格{cells}所载"
@@ -1296,7 +1318,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                         # ZIP keeps different physical records by key. It
                         # cannot consume the standalone same-row fold.
                         and (not archived or original[2] != other[2])
-                        and (original[2] == other[2]) == (identity == importer._posting_key(peer))):
+                        and (original[2] == other[2]) == (identity == facts(peer)[0])):
                     continue
                 # Institutions declared apart keep separate books; verified
                 # independent vouchers are kept or folded by their own proof.
@@ -1401,8 +1423,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 if replay is not None or joinable:
                     # Its replayed flow, else the first flow it reads as row
                     # for row. A row this upload keeps apart from another
-                    # takes it under its numbers' token, below.
-                    if pos not in separate:
+                    # takes it under its numbers' token, below. With one
+                    # registered flow of these facts the writer's own fold
+                    # reaches it, so a preview of bytes uploaded again stays
+                    # the pure parse it was (import_preview_cache).
+                    if pos not in separate and len(flows) > 1:
                         plan.setdefault("_card_existing_postings", {})[pos] = replay if replay is not None else joinable[0]
                     elif replay is None:
                         numbered_flows[pos] = joinable
@@ -1554,7 +1579,6 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         if _group_bijection(region, column, literal, members, old):
             for pos, fid, _, _ in members:
                 _support(plan, held, pos, fid)
-    plan[ROW_BASES] = bases
     return held
 
 
@@ -1563,8 +1587,7 @@ def record_number_cells(case, source_id, plan):
 
     The number cells of this upload go under ``source_id``, those of
     registered rows under their own source; a row already stored keeps its
-    cells (copies of one original). Members read whole are marked complete,
-    and each row kept apart without proof gets its basis (``ROW_BASES``).
+    cells (copies of one original). Members read whole are marked complete.
     """
     found = plan.get(NUMBER_CELLS) or {}
     values = [(src or source_id, path, number, header, width, column, heading, literal, kind)
@@ -1582,12 +1605,6 @@ def record_number_cells(case, source_id, plan):
     if complete:
         db.x("""insert or ignore into source_number_members(case_id,source_id,member_path)
                 select ?,?,unnest(?::varchar[])""", [case, source_id, complete])
-    bases = sorted((path, int(row), basis) for (_, path, row), basis in
-                   ((json.loads(key), basis) for key, basis in (plan.get(ROW_BASES) or {}).items()))
-    if bases:
-        db.x("""insert or ignore into source_row_bases(case_id,source_id,member_path,source_row,basis)
-                select ?,?,unnest(?::varchar[]),unnest(?::bigint[]),unnest(?::varchar[])""",
-             [case, source_id, *map(list, zip(*bases))])
     return len(values)
 
 

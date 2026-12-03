@@ -56,8 +56,7 @@ MIRROR_PKG_COLS = {
 SAME_SIDE_PKG_COLS = {
     "source_number_cells": "source_id, member_path, source_row, header_row, header_width, column_index, heading, literal",
     "source_number_members": "source_id, member_path",
-    "source_row_bases": "source_id, member_path, source_row, basis",
-    "same_side_decisions": "decision_id, seq, verdict, actor, policy, created_at_utc, supersedes",
+    "same_side_decisions": "decision_id, seq, verdict, actor, policy, created_at_utc, supersedes, scope",
     "same_side_decision_members": "decision_id, side, source_sha256, source_size, member_path, member_sha256, source_row, flow_id",
 }
 _ALL_PKG_COLS = {**CASE_PKG_COLS, **PROVENANCE_PKG_COLS, **JOURNAL_PKG_COLS, **EVIDENCE_PKG_COLS, **OPERATION_PKG_COLS,
@@ -130,13 +129,13 @@ def export_package(case_id):
             # and, while the case has a pending group or a decision, the
             # number cells its analysis reads (a restored case has no originals).
             # Same-side data (format 9): every decision no later one replaced,
-            # dormant ones included, and the number cells, complete members
-            # and bases the analysis reads (a restored case has no originals).
+            # dormant ones included, and the number cells and complete members
+            # the analysis reads (a restored case has no originals).
             same_side = same_side_pairs.valid_decision_ids(case_id)
             # A case whose tables state no number at all keeps its format: the
             # complete-member marks of such tables travel only beside cells.
             has_cells = any(con.execute(f"select 1 from {table} where case_id=? limit 1", [case_id]).fetchone()
-                            for table in ("source_number_cells", "source_row_bases", "same_side_groups"))
+                            for table in ("source_number_cells", "same_side_groups"))
             base_format = 7 if has_zoned else 6 if has_operations else 5 if has_resolution else 4 if has_table_records else 3 if has_cancellation_rules else 2
             metadata={
                 "name": case_name, "exported_at": datetime.datetime.now().isoformat(),
@@ -204,7 +203,8 @@ def export_package(case_id):
                             params=[case_id, decisions]).write_parquet(str(path))
                 elif table == "same_side_decisions":
                     con.sql("""select decision_id, seq, verdict, actor, policy, created_at_utc,
-                            case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes
+                            case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes,
+                            coalesce(scope, 'pair') as scope
                         from same_side_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
                             params=[same_side, case_id, same_side]).write_parquet(str(path))
                 elif table == "same_side_decision_members":
@@ -2046,7 +2046,6 @@ def _validate_package(content, directory):
                        else "decision_id,flow_id,source_id,source_row" if table == "mirror_decision_members"
                        else "source_id,member_path,source_row,column_index" if table == "source_number_cells"
                        else "source_id,member_path" if table == "source_number_members"
-                       else "source_id,member_path,source_row" if table == "source_row_bases"
                        else "decision_id,side,source_sha256,source_size,member_path,member_sha256,source_row"
                        if table == "same_side_decision_members" else "account")
                 if check.execute(f"select 1 from {table} group by {key} having count(*) > 1 limit 1").fetchone():
@@ -2074,9 +2073,16 @@ def _validate_package(content, directory):
                 ]
                 if any(check.execute(query).fetchone() for query in checks):
                     _invalid("同笔认定表引用无效")
-            same_side_tables = {"source_number_cells", "source_number_members", "source_row_bases"} & paths.keys()
+            same_side_tables = {"source_number_cells", "source_number_members"} & paths.keys()
             if same_side_tables and ("import_records" not in paths or "import_members" not in paths):
                 _invalid("同侧编号原格须与来源日志一同提供")
+            # Every same-side column is required but a decision's supersedes:
+            # a comparison with NULL would pass the checks below (review item 8).
+            for table in SAME_SIDE_PKG_COLS.keys() & paths.keys():
+                required = [column.strip() for column in SAME_SIDE_PKG_COLS[table].split(",") if column.strip() != "supersedes"]
+                if check.execute(f"select 1 from {table} where " + " or ".join(f"{column} is null" for column in required)
+                                 + " limit 1").fetchone():
+                    _invalid(f"{table} 含空值")
             if "source_number_cells" in paths:
                 # The kind of a cell is read from its heading on restore; a
                 # heading outside the closed lists is no number cell.
@@ -2098,27 +2104,28 @@ def _validate_package(content, directory):
                     where not exists(select 1 from import_members m where m.source_id=n.source_id and m.member_path=n.member_path)
                     limit 1""").fetchone():
                 _invalid("同侧完整成员引用无效")
-            if "source_row_bases" in paths and check.execute("""select 1 from source_row_bases b
-                    where b.basis not in ('ordinal','r1','possible')
-                      or not exists(select 1 from import_records r where r.source_id=b.source_id
-                                    and r.member_path=b.member_path and r.source_row=b.source_row)
-                    limit 1""").fetchone():
-                _invalid("同侧分开依据引用无效")
             if "same_side_decisions" in paths:
                 checks = [
                     """select 1 from same_side_decisions d where d.verdict not in ('same','separate','open') or d.actor<>'user'
+                        or d.scope not in ('pair','group') or d.scope='group' and d.verdict='same'
                         or length(d.policy) not between 1 and 128 or not regexp_full_match(d.decision_id,'[0-9a-f]{32}')
                         or (d.supersedes is not null and not exists(select 1 from same_side_decisions e
                             where e.decision_id=d.supersedes and e.seq<d.seq)) limit 1""",
                     "select 1 from same_side_decisions group by seq having count(*) > 1 limit 1",
                     "select 1 from same_side_decisions where supersedes is not null group by supersedes having count(*) > 1 limit 1",
-                    """select 1 from same_side_decision_members m where m.side not in ('left','right') or m.source_row < 2
+                    """select 1 from same_side_decision_members m where m.side not in ('left','right','group') or m.source_row < 2
                         or m.source_size < 0 or not regexp_full_match(m.source_sha256,'[0-9a-f]{64}')
                         or not regexp_full_match(m.member_sha256,'[0-9a-f]{64}')
                         or m.decision_id not in (select decision_id from same_side_decisions)
                         or (m.flow_id <> 0 and m.flow_id not in (select id from flows)) limit 1""",
-                    """select 1 from same_side_decisions d where (select count(distinct m.side) from same_side_decision_members m
-                        where m.decision_id=d.decision_id) <> 2 limit 1""",
+                    # A pair decision names two sides, left and right; a group
+                    # decision names two rows or more, all of side "group".
+                    """select 1 from same_side_decisions d where case when d.scope='pair'
+                        then (select count(distinct m.side) filter (where m.side in ('left','right'))
+                                <> 2 or count(*) filter (where m.side='group') > 0
+                              from same_side_decision_members m where m.decision_id=d.decision_id)
+                        else (select count(*) < 2 or count(*) filter (where m.side<>'group') > 0
+                              from same_side_decision_members m where m.decision_id=d.decision_id) end limit 1""",
                     """select 1 from same_side_decision_members l join same_side_decision_members r
                         on r.decision_id=l.decision_id and l.side='left' and r.side='right'
                         and (l.source_sha256,l.source_size,l.member_path,l.member_sha256,l.source_row)
@@ -2415,18 +2422,17 @@ def import_package(content):
                                     unnest(?::varchar[])""",
                                 [new_cid, *map(list, zip(*rows)),
                                  ["issued" if import_posting_overlap._issued(row[6]) else "ordinal" for row in rows]])
-                    for table, columns in (("source_number_members", "member_path"),
-                                           ("source_row_bases", "member_path,p.source_row,p.basis")):
-                        if table in paths:
-                            con.execute(f"""insert into {table}(case_id,source_id,{columns.replace("p.", "")})
-                                select ?,s.new_id,p.{columns} from read_parquet(?) p
-                                join {mappings['import_sources']} s on s.old_id=p.source_id""", [new_cid, str(paths[table])])
+                    if "source_number_members" in paths:
+                        con.execute(f"""insert into source_number_members(case_id,source_id,member_path)
+                            select ?,s.new_id,p.member_path from read_parquet(?) p
+                            join {mappings['import_sources']} s on s.old_id=p.source_id""",
+                            [new_cid, str(paths["source_number_members"])])
                     if "same_side_decisions" in paths:
                         # Decisions name original rows; the rebuild below finds
                         # the restored flows holding them.
                         con.execute("""insert into same_side_decisions(case_id,decision_id,seq,verdict,actor,policy,
-                                created_at_utc,supersedes)
-                            select ?,decision_id,seq,verdict,actor,policy,created_at_utc,supersedes from read_parquet(?)""",
+                                created_at_utc,supersedes,scope)
+                            select ?,decision_id,seq,verdict,actor,policy,created_at_utc,supersedes,scope from read_parquet(?)""",
                             [new_cid, str(paths["same_side_decisions"])])
                         con.execute(f"""insert into same_side_decision_members(case_id,decision_id,side,source_sha256,source_size,
                                 member_path,member_sha256,source_row,flow_id)
@@ -2477,7 +2483,7 @@ def delete_package_case(case_id):
                     shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("source_ledger_index", "flow_source_cards", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "source_row_bases", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("source_ledger_index", "flow_source_cards", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])

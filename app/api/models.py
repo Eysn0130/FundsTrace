@@ -1005,17 +1005,22 @@ class SameSideDecisionRequest(ContractModel):
     Two flows of one ledger side with equal facts that no rule proves one
     payment or two: one issuer number listed on rows a row ordinal alone
     tells apart, or two spellings that may be one number (``PAY123`` beside
-    ``PAY-1-23``). ``member_ids`` names exactly those two flows. ``same``
-    counts them as one payment, ``separate`` closes the pair, ``open``
-    withdraws the earlier answer. Refusals name their reason:
+    ``PAY-1-23``). With ``scope`` "pair", ``member_ids`` names exactly those
+    two flows: ``same`` counts them as one payment, ``separate`` closes the
+    pair, ``open`` withdraws the earlier answer. With ``scope`` "group",
+    ``member_ids`` names every member of the group as the client saw it:
+    ``separate`` says no two of its payments are one, ``open`` withdraws the
+    group's latest such answer. Refusals name their reason:
     ``analysis_revision_stale`` and ``same_side_group_changed`` (409),
     ``same_side_pair_invalid`` (422), ``same_side_pair_already_judged`` and
     ``same_side_conflict`` (409: a "same" joining flows whose numbers differ
-    part by part, or that the user told apart; withdraw that answer first)."""
+    part by part or that the user told apart, a "separate" of flows other
+    answers join; the message names those answers, to withdraw first)."""
     group_key: str = Field(pattern=r"^[0-9a-f]{32}$")
-    member_ids: list[Identifier] = Field(min_length=2, max_length=2)
+    member_ids: list[Identifier] = Field(min_length=2, max_length=100_000)
     verdict: Literal["same", "separate", "open"]
     analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+    scope: Literal["pair", "group"] = "pair"
 
 
 class SameSideDecisionResult(ContractModel):
@@ -1055,6 +1060,9 @@ class SameSidePairCandidate(ContractModel):
     # "excluded": one record is already judged the same payment as a record
     # whose number differs from the other's part by part.
     judged: Literal["same", "separate", "excluded"] | None
+    # Whether this pair's own answer decides it: not a chain of other
+    # answers, nor a group answer (withdrawn on the group).
+    withdrawable: bool
 
 
 class SameSidePairPage(ContractModel):

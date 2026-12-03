@@ -173,7 +173,8 @@ def same_side_decision(case_id: CaseId, body: SameSideDecisionRequest):
     """Answer whether two same-side flows of a pending group are one payment."""
     from app import same_side_pairs
     cases.require_case(case_id)
-    return same_side_pairs.decide(int(case_id), body.group_key, body.member_ids, body.verdict, body.analysis_revision)
+    return same_side_pairs.decide(int(case_id), body.group_key, body.member_ids, body.verdict, body.analysis_revision,
+                                  scope=body.scope)
 
 
 @router.get("/cases/{case_id}/same-side-groups/{group_key}/pairs", response_model=SameSidePairPage,

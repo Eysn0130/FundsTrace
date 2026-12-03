@@ -9442,7 +9442,7 @@
       },
       "SameSideDecisionRequest": {
         "additionalProperties": false,
-        "description": "A user's answer about two flows of one same-side pending group.\n\nTwo flows of one ledger side with equal facts that no rule proves one\npayment or two: one issuer number listed on rows a row ordinal alone\ntells apart, or two spellings that may be one number (``PAY123`` beside\n``PAY-1-23``). ``member_ids`` names exactly those two flows. ``same``\ncounts them as one payment, ``separate`` closes the pair, ``open``\nwithdraws the earlier answer. Refusals name their reason:\n``analysis_revision_stale`` and ``same_side_group_changed`` (409),\n``same_side_pair_invalid`` (422), ``same_side_pair_already_judged`` and\n``same_side_conflict`` (409: a \"same\" joining flows whose numbers differ\npart by part, or that the user told apart; withdraw that answer first).",
+        "description": "A user's answer about two flows of one same-side pending group.\n\nTwo flows of one ledger side with equal facts that no rule proves one\npayment or two: one issuer number listed on rows a row ordinal alone\ntells apart, or two spellings that may be one number (``PAY123`` beside\n``PAY-1-23``). With ``scope`` \"pair\", ``member_ids`` names exactly those\ntwo flows: ``same`` counts them as one payment, ``separate`` closes the\npair, ``open`` withdraws the earlier answer. With ``scope`` \"group\",\n``member_ids`` names every member of the group as the client saw it:\n``separate`` says no two of its payments are one, ``open`` withdraws the\ngroup's latest such answer. Refusals name their reason:\n``analysis_revision_stale`` and ``same_side_group_changed`` (409),\n``same_side_pair_invalid`` (422), ``same_side_pair_already_judged`` and\n``same_side_conflict`` (409: a \"same\" joining flows whose numbers differ\npart by part or that the user told apart, a \"separate\" of flows other\nanswers join; the message names those answers, to withdraw first).",
         "properties": {
           "analysis_revision": {
             "pattern": "^[0-9a-f]{32}$",
@@ -9459,10 +9459,19 @@
               "pattern": "^[1-9][0-9]*$",
               "type": "string"
             },
-            "maxItems": 2,
+            "maxItems": 100000,
             "minItems": 2,
             "title": "Member Ids",
             "type": "array"
+          },
+          "scope": {
+            "default": "pair",
+            "enum": [
+              "pair",
+              "group"
+            ],
+            "title": "Scope",
+            "type": "string"
           },
           "verdict": {
             "enum": [
@@ -9584,13 +9593,18 @@
           },
           "right": {
             "$ref": "#/components/schemas/SameSideRecord"
+          },
+          "withdrawable": {
+            "title": "Withdrawable",
+            "type": "boolean"
           }
         },
         "required": [
           "left",
           "right",
           "relation",
-          "judged"
+          "judged",
+          "withdrawable"
         ],
         "title": "SameSidePairCandidate",
         "type": "object"

@@ -70,7 +70,10 @@ def test_a_package_exported_during_the_conflict_carries_the_verdict(client, make
     cid, batch = judged_case(client, make_case)
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
-    assert meta["format"] == 8 and {"mirror_decisions.parquet", "mirror_decision_members.parquet"} <= names
+    # Format 9 when the ledgers' number cells travel too (same-side data,
+    # registered for every table since review item 9); it carries format 8's
+    # same-pair tables over the same base format.
+    assert meta["format"] in (8, 9) and {"mirror_decisions.parquet", "mirror_decision_members.parquet"} <= names
     assert edge_count(client, restored) == (1, "100.00", 0)
     # The restored case withdraws the same unrelated batch: still one transfer,
     # and nothing is asked again.

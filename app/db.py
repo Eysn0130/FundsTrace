@@ -439,14 +439,6 @@ create table if not exists source_number_members (
     case_id integer not null, source_id varchar not null, member_path varchar not null,
     primary key (case_id, source_id, member_path)
 );
--- Why an import kept a row apart from fact-equal rows without proof that they
--- are two payments (ordinal, r1, possible): the same-side analysis links only
--- such rows. Import facts, packaged (format 9).
-create table if not exists source_row_bases (
-    case_id integer not null, source_id varchar not null, member_path varchar not null,
-    source_row bigint not null, basis varchar not null,
-    primary key (case_id, source_id, member_path, source_row)
-);
 -- Same-side pending groups and folds (app/same_side_pairs.py): derived with
 -- events and mirror folds, never packaged.
 create table if not exists same_side_state (
@@ -456,6 +448,8 @@ create table if not exists same_side_groups (
     case_id integer not null, group_key varchar not null, oversize boolean not null, policy varchar not null,
     primary key (case_id, group_key)
 );
+-- An oversized group stores no pairs: ``settled`` when every pair is judged.
+alter table same_side_groups add column if not exists settled boolean default false;
 create table if not exists same_side_group_members (
     case_id integer not null, group_key varchar not null, flow_id bigint not null,
     primary key (case_id, flow_id)
@@ -478,6 +472,9 @@ create table if not exists same_side_decisions (
     created_at_utc timestamp not null, supersedes varchar,
     primary key (case_id, decision_id)
 );
+-- ``pair``: two flows, sides left and right. ``group``: every row of a group
+-- (side ``group``), all of them not one payment with one another.
+alter table same_side_decisions add column if not exists scope varchar default 'pair';
 create table if not exists same_side_decision_members (
     case_id integer not null, decision_id varchar not null, side varchar not null,
     source_sha256 varchar not null, source_size bigint not null, member_path varchar not null,

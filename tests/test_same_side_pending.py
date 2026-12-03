@@ -128,6 +128,53 @@ def test_withdrawing_any_file_and_uploading_its_bytes_again_returns_to_the_same_
     assert _state(client, restored) == REVIEW_STATE
 
 
+RESAVED = {"A.csv": ("SYN-1-23", "csv"), "A2.xlsx": ("SYN-1-23", "xlsx"), "B.csv": ("SYN123", "csv")}
+
+
+def _resaved(name):
+    number, kind = RESAVED[name]
+    return _numbered((number,), kind)
+
+
+def _fresh_state(client, make_case, names, judged):
+    """A new case of ``names`` alone, in that order, with the pair judged one payment when ``judged``."""
+    case_id = make_case(f"Synthetic fresh {'-'.join(names)} {judged}")
+    for name in names:
+        _import(client, case_id, name, _resaved(name))
+    if judged:
+        answered = _decide(client, case_id, [("A2.xlsx", 2), ("B.csv", 2)], "same")
+        assert answered.status_code == 200, answered.text
+    return _state(client, case_id)
+
+
+@pytest.mark.parametrize("judged", [False, True], ids=["open", "judged"])
+@pytest.mark.parametrize("order", [("A.csv", "A2.xlsx", "B.csv"), ("B.csv", "A.csv", "A2.xlsx"), ("A.csv", "B.csv", "A2.xlsx")],
+                         ids=lambda order: "-".join(name.split(".")[0] for name in order))
+def test_withdrawing_a_file_reads_as_a_new_case_of_the_files_left_in_any_order(client, make_case, order, judged):
+    """Review blocking item 1: A (SYN-1-23), A2 (A saved again as Excel), B (SYN123).
+
+    A2 reads as A and joins its payment; B may be that payment: two payments,
+    one pending pair, in every order. Withdrawing A leaves A2 and B, which
+    read exactly as a new case of A2 and B: the same amount, the same pending
+    pair (or, judged one payment before the withdrawal, the same single
+    payment), whichever file came first.
+    """
+    case_id = make_case()
+    uploads = {name: _upload(client, case_id, name, _resaved(name)) for name in order}
+    copied = tuple(sorted((("A.csv", 2), ("A2.xlsx", 2))))
+    assert _state(client, case_id) == (2, "200.00", [copied, B2], [[(copied, B2)]])
+    if judged:
+        answered = _decide(client, case_id, [("A.csv", 2), ("B.csv", 2)], "same")
+        assert answered.status_code == 200, answered.text
+        assert _state(client, case_id)[:2] == (1, "100.00")
+    _withdraw(client, case_id, uploads["A.csv"])
+    rest = [name for name in order if name != "A.csv"]
+    expected = _fresh_state(client, make_case, rest, judged)
+    assert _state(client, case_id) == expected
+    assert expected == ((1, "100.00", [(("A2.xlsx", 2),), B2], []) if judged else
+                        (2, "200.00", [(("A2.xlsx", 2),), B2], [[((("A2.xlsx", 2),), B2)]]))
+
+
 def test_rows_of_a_file_in_reverse_order_meet_the_same_reading(client, make_case):
     """C's rows reversed: SYN999 on R2, SYN123 on R3; the same four payments and the same pending row."""
     case_id = make_case()
@@ -354,25 +401,36 @@ def test_records_an_archive_keeps_apart_carry_no_dot(client, make_case):
     assert (count, len(flows), pending) == (2, 2, [])
 
 
-def test_a_database_written_before_the_cells_were_stored_reads_them_once_on_start(client, database, make_case):
+@pytest.mark.parametrize("card_stale", [False, True])
+def test_a_database_written_before_the_cells_were_stored_reads_them_once_on_start(client, database, make_case, card_stale):
     """Legacy: a list split by its ordinal before numbers were stored. The first start reads the retained
-    original, stores the cells and the basis the import records now, and the pair becomes pending."""
+    original and stores the cells; the pair becomes pending from them.
+
+    ``card_stale``: the card projection of that database is also stale, so an
+    earlier startup step rebuilds the case first; the read still happens
+    (review item 4).
+    """
     case_id = make_case()
     _upload(client, case_id, "list.csv", _listed([("SYN-A0001", "1"), ("SYN-A0001", "2")]))
-    for table in ("source_number_cells", "source_number_members", "source_row_bases", "same_side_state"):
+    for table in ("source_number_cells", "source_number_members", "same_side_state"):
         database.x(f"delete from {table} where case_id=?", [case_id])
     from app import same_side_pairs
     with database.transaction():
         same_side_pairs.rebuild(case_id)
     database.x("delete from same_side_state where case_id=?", [case_id])
+    if card_stale:
+        database.x("""insert into resolution_projection_versions(case_id,card_version) values (?,'synthetic-old')
+                      on conflict(case_id) do update set card_version=excluded.card_version""", [case_id])
+        assert database.q_raw("select count(*) n from resolution_state where case_id=?", [case_id]) == [{"n": 1}]
     assert _state(client, case_id)[3] == []
     with database._lock:
         database._con.close()
         database._con = None
     database.con()
     assert _state(client, case_id) == (2, "200.00", [L2, L3], [[(L2, L3)]])
-    assert database.q_raw("select basis from source_row_bases where case_id=? order by source_row", [case_id]) == [
-        {"basis": "ordinal"}, {"basis": "ordinal"}]
+    assert database.q_raw("select count(*) n from source_number_cells where case_id=?", [case_id]) == [{"n": 4}]
+    assert database.q_raw("select numbers_version from same_side_state where case_id=?", [case_id]) == [
+        {"numbers_version": same_side_pairs.NUMBERS_VERSION}]
 
 
 SPELLINGS = ["SYN-1-23", "SYN-12-3", "SYN123", "SYN-01-23", "SYN999", "SYN_1_23", "SYN-0001", "SYN0001", ""]
@@ -427,6 +485,17 @@ def test_random_files_read_the_same_in_any_order_after_withdrawals_and_a_package
         _, restored = export_import(client, case_id)
         assert _uploaded_state(client, restored) == state
 
+    # Withdrawing each file reads as a new case of the files left (review
+    # blocking item 1): what links rows never depends on who came first.
+    for name in sorted(files):
+        _withdraw(client, case_id, uploads[name])
+        fresh = make_case(f"Synthetic invariant {seed} without {name}")
+        for other in orders[-1]:
+            if other != name:
+                _import(client, fresh, other, files[other])
+        assert _uploaded_state(client, case_id) == _uploaded_state(client, fresh), (files, name)
+        uploads[name] = _upload(client, case_id, name, files[name])
+        assert _uploaded_state(client, case_id) == expected
     churn(case_id, expected)
     if expected[3]:
         left, right = expected[3][0][0]
@@ -525,3 +594,207 @@ def test_an_oversized_group_is_marked_whole_and_answered_pair_by_pair(client, ma
     assert answered.status_code == 200, answered.text
     [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
     assert (edge["cnt"], edge["total"]) == (69, "6900.00")
+
+
+def test_a_payment_judged_one_counts_once_in_the_principal_ledger(client, make_case):
+    """Review item 5: an own ledger lists two records that may be one payment (SYN-1-23, SYN123) until the
+    user judges them one; then it lists the kept record only."""
+    from datetime import datetime
+    from app import principal_ledger
+    head = ["本方账号", "对方账号", "借贷标志", "交易金额", "交易时间", "币种", "支付唯一编号"]
+    rows = [["SYN-OWN-B", "SYN-OTHER-C", "借", "100.00", "2026-03-04 09:10:11", "CNY", number] for number in ("SYN-1-23", "SYN123")]
+    case_id = make_case()
+    _upload(client, case_id, "book.csv", _table([head, *rows], "csv"))
+
+    def ledger():
+        return [row["id"] for row in principal_ledger.read(
+            case_id, "SYN-OWN-B", "CNY", datetime(2026, 3, 4), datetime(2026, 3, 5))["rows"]]
+
+    listed = ledger()
+    assert len(listed) == 2
+    revision = client.get("/api/graph", params={"case_id": case_id}).json()["analysis_revision"]
+    group = _group(client, case_id, listed[0])
+    answered = client.post(f"/api/v1/cases/{case_id}/same-side-decisions", json={
+        "group_key": group["group_key"], "verdict": "same", "analysis_revision": revision, "member_ids": listed})
+    assert answered.status_code == 200, answered.text
+    assert ledger() == [min(listed, key=int)]
+
+
+def _rewritten(content, table, select):
+    """The package with ``{table}.parquet`` replaced by ``select`` over it (``{rows}``)."""
+    import io
+    import tempfile
+    import zipfile
+    import duckdb
+    source, target = zipfile.ZipFile(io.BytesIO(content)), io.BytesIO()
+    with tempfile.TemporaryDirectory() as folder, zipfile.ZipFile(target, "w") as archive:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if item.filename == f"{table}.parquet":
+                before, after = f"{folder}/before.parquet", f"{folder}/after.parquet"
+                with open(before, "wb") as stream:
+                    stream.write(data)
+                con = duckdb.connect()
+                con.execute(f"copy ({select.format(rows=f'read_parquet({before!r})')}) to {after!r} (format parquet)")
+                con.close()
+                with open(after, "rb") as stream:
+                    data = stream.read()
+            archive.writestr(item.filename, data)
+    return target.getvalue()
+
+
+NULLABLE = {"source_number_cells": ("source_row", "header_row", "header_width", "column_index", "heading", "literal"),
+            "source_number_members": ("member_path",),
+            "same_side_decisions": ("seq", "verdict", "actor", "policy", "created_at_utc", "scope"),
+            "same_side_decision_members": ("side", "source_sha256", "source_size", "member_path", "member_sha256",
+                                           "source_row", "flow_id")}
+
+
+def test_a_format_nine_package_with_an_empty_or_forged_same_side_value_is_refused(client, database, make_case):
+    """Review item 8: every same-side column of a format 9 package is required (a decision's supersedes
+    excepted); an empty one, a group decision "same" or a group of one row is refused (400), no case added."""
+    from test_mirror_pending_groups import package_meta
+    case_id = _judged_list(client, make_case)
+    content = client.get(f"/api/cases/{case_id}/export").content
+    meta, names = package_meta(content)
+    assert meta["format"] == 9 and {f"{table}.parquet" for table in NULLABLE} <= names
+    cases_before = database.q_raw("select count(*) n from cases")[0]["n"]
+    forged = [_rewritten(content, table, f"select * replace (case when true then null else {column} end as {column}) from {{rows}}")
+              for table, columns in NULLABLE.items() for column in columns]
+    forged += [_rewritten(content, "same_side_decisions", "select * replace ('group' as scope) from {rows}"),
+               _rewritten(content, "same_side_decision_members", "select * replace ('group' as side) from {rows} limit 1")]
+    for package in forged:
+        response = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package)})
+        assert response.status_code == 400, response.text
+    assert database.q_raw("select count(*) n from cases")[0]["n"] == cases_before
+    restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", content)})
+    assert restored.status_code == 200, restored.text
+
+
+def _archive(members):
+    import io
+    import zipfile
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        for path, numbers in members.items():
+            archive.writestr(path, _numbered(numbers))
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("packaged", [False, True])
+def test_rows_compared_with_an_archive_member_after_a_package_round_trip_read_as_before(client, make_case, packaged):
+    """Review item 9: an archive member's number cells are registered at import, so after a package
+    round trip (no originals) a copy of its row still joins it and SYN123 is still pending beside it."""
+    case_id = make_case()
+    _import(client, case_id, "Z.zip", _archive({"first/payments.csv": ("SYN-1-23",)}))
+    if packaged:
+        _, case_id = export_import(client, case_id)
+    copy = _import(client, case_id, "Z-copy.xlsx", _numbered(("SYN-1-23",), "xlsx"))
+    assert (copy["ok"], copy["rows_dup"]) == (0, 1)
+    _import(client, case_id, "C.csv", _numbered(("SYN123",)))
+    count, total, flows, pending = _state(client, case_id)
+    [archived] = [rows for rows in flows if ("Z-copy.xlsx", 2) in rows]
+    assert (count, total, len(archived), pending) == (2, "200.00", 2, [[(C2, archived)]])
+
+
+def _decide_group(client, case_id, verdict, anchor=("list.csv", 2)):
+    revision = client.get("/api/graph", params={"case_id": case_id}).json()["analysis_revision"]
+    group = _group(client, case_id, anchor if isinstance(anchor, str) else _flow_of(client, case_id, anchor))
+    return client.post(f"/api/v1/cases/{case_id}/same-side-decisions", json={
+        "group_key": group["group_key"], "verdict": verdict, "analysis_revision": revision,
+        "member_ids": group["member_ids"], "scope": "group"})
+
+
+def _pages(client, case_id, anchor=("list.csv", 2)):
+    """Every pair of the anchor's group, page by page, as ``(rows, rows, judged, withdrawable)``."""
+    group = _group(client, case_id, _flow_of(client, case_id, anchor))
+    names = {}
+    for item in _flows(client, case_id):
+        names[str(item["id"])] = sorted((source["filename"], source["member_row"]) for source in _sources(client, case_id, item["id"]))[0]
+    found, offset = [], 0
+    while True:
+        page = client.get(f"/api/v1/cases/{case_id}/same-side-groups/{group['group_key']}/pairs",
+                          params={"offset": offset, "limit": 20}).json()
+        found += [(names[item["left"]["id"]], names[item["right"]["id"]], item["judged"], item["withdrawable"]) for item in page["items"]]
+        offset += 20
+        if offset >= page["total"]:
+            return group, page["total"], found
+
+
+def test_a_group_answered_all_apart_closes_every_pair_and_can_be_withdrawn(client, make_case):
+    """Review item 6: eight rows of one number apart only by their ordinal, 28 pairs on two pages.
+
+    One pair judged one payment; then 其余全部不是同一笔 closes the other
+    pairs at once: 7 payments, no dot, no export note. The pairs it closes
+    are withdrawn on the group, not one by one; withdrawing it reopens them.
+    """
+    case_id = make_case()
+    _upload(client, case_id, "list.csv", _listed([("SYN-A0001", str(ordinal)) for ordinal in range(1, 9)]))
+    group, total, pairs = _pages(client, case_id)
+    assert (total, len(pairs), group["open"]) == (28, 28, True)
+    assert _decide(client, case_id, [("list.csv", 2), ("list.csv", 3)], "same").status_code == 200
+    answered = _decide_group(client, case_id, "separate")
+    assert answered.status_code == 200, answered.text
+    group, total, pairs = _pages(client, case_id)
+    judged = sorted((judged, withdrawable) for _, _, judged, withdrawable in pairs)
+    assert (total, group["open"], judged) == (28, False, [("same", True)] + [("separate", False)] * 27)
+    assert [item["seq"] for item in group["group_verdicts"]] == [2]
+    count, money, _, pending = _state(client, case_id)
+    assert (count, money, pending) == (7, "700.00", [])
+    from app import same_side_pairs
+    assert same_side_pairs.undecided_count(case_id) == 0
+    again = _decide_group(client, case_id, "separate")
+    assert (again.status_code, again.json()["error"]["code"]) == (409, "same_side_pair_already_judged")
+    refused = _decide(client, case_id, [("list.csv", 4), ("list.csv", 5)], "open")
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "same_side_pair_already_judged")
+    withdrawn = _decide_group(client, case_id, "open")
+    assert withdrawn.status_code == 200, withdrawn.text
+    group, _, pairs = _pages(client, case_id)
+    assert (group["open"], group["group_verdicts"], sum(judged is None for _, _, judged, _ in pairs)) == (True, [], 27)
+    # The group's answer travels in the package.
+    assert _decide_group(client, case_id, "separate").status_code == 200
+    _, restored = export_import(client, case_id)
+    assert _state(client, restored)[:2] == (7, "700.00") and _state(client, restored)[3] == []
+
+
+def test_a_pair_joined_through_other_answers_names_them_when_told_apart(client, make_case):
+    """Review low item 11: R2≡R3 and R3≡R4 make R2 and R4 one payment through those answers; that pair
+    offers no withdrawal of its own, and telling it apart is refused naming answers 1 and 2."""
+    case_id = make_case()
+    _upload(client, case_id, "list.csv", _listed([("SYN-A0001", str(ordinal)) for ordinal in range(1, 4)]))
+    for pair in ([("list.csv", 2), ("list.csv", 3)], [("list.csv", 3), ("list.csv", 4)]):
+        assert _decide(client, case_id, pair, "same").status_code == 200
+    _, _, pairs = _pages(client, case_id)
+    assert sorted(pairs) == [(("list.csv", 2), ("list.csv", 3), "same", True), (("list.csv", 2), ("list.csv", 4), "same", False),
+                             (("list.csv", 3), ("list.csv", 4), "same", True)]
+    refused = _decide(client, case_id, [("list.csv", 2), ("list.csv", 4)], "separate")
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "same_side_conflict")
+    assert "第 1 项认定" in refused.json()["error"]["message"] and "第 2 项认定" in refused.json()["error"]["message"]
+
+
+def test_an_oversized_group_answered_all_apart_carries_no_dot(client, make_case):
+    """Review item 6: seventy rows of one number; 其余全部不是同一笔 settles the group: 70 payments, no dot."""
+    case_id = make_case()
+    _upload(client, case_id, "list.csv", _listed([("SYN-A0001", str(ordinal)) for ordinal in range(1, 71)]))
+    items = client.get(f"/api/v1/cases/{case_id}/flows", params={"page_size": 100}).json()["items"]
+    answered = _decide_group(client, case_id, "separate", anchor=str(items[0]["id"]))
+    assert answered.status_code == 200, answered.text
+    graph = _graph(client, case_id, [item["id"] for item in items])
+    assert graph["same_side_pending"] == [] and (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (70, "7000.00")
+    from app import same_side_pairs
+    assert same_side_pairs.undecided_count(case_id) == 0
+    group = _group(client, case_id, str(items[0]["id"]))
+    page = group["pair_page"]
+    assert (group["open"], page["total"], {item["judged"] for item in page["items"]}) == (False, 2415, {"separate"})
+
+
+def test_uploading_the_same_bytes_again_keeps_the_group_key(client, make_case):
+    """Review low item 10: the group key digests each original row once, so a repeat upload of the same
+    bytes (each row now held by two sources) names the same group."""
+    case_id = make_case()
+    blob = _listed([("SYN-A0001", "1"), ("SYN-A0001", "2")])
+    _upload(client, case_id, "list.csv", blob)
+    before = _group(client, case_id, _flow_of(client, case_id, ("list.csv", 2)))["group_key"]
+    again = _import(client, case_id, "list.csv", blob)
+    assert again["ok"] == 0
+    assert _group(client, case_id, _flow_of(client, case_id, ("list.csv", 2)))["group_key"] == before
