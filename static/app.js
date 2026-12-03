@@ -4899,12 +4899,15 @@ function revokeContext(context, token) {
 const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false, anchors: new Map() };
 
 /* Edges of this display that show an undecided group (counted as recorded
- * until judged): at least one payer-side and one payee-side member of the
- * group on the edge, whether or not the group has a suggested pair (a group
- * whose every pair contradicts has none, open PR review 6). Each hit names
- * the group and the row the modal opens at: a suggested pair whole on the
- * edge, else the first payer-side member shown. A window showing one side
- * only has no dot. */
+ * until judged): an open pair of the group (adjacent, not yet answered) whole
+ * on the edge, whether or not the group has a suggested pair (a group whose
+ * every pair contradicts has none, open PR review 6). A pair the user already
+ * told apart marks nothing, even beside a member whose own pair is open but
+ * off this edge (second recheck, item 4). Each hit names the group and the
+ * row the modal opens at: a suggested pair whole on the edge and still open,
+ * else the payer of the first open pair shown. A window showing one side
+ * only has no dot. A group listed without open pairs (past the server's
+ * limit) is marked by a member of each side on the edge. */
 function mirrorDotEdgeHits(edges, pending) {
   const groups = [], hits = new Map();
   for (const group of pending || []) {
@@ -4913,16 +4916,20 @@ function mirrorDotEdgeHits(edges, pending) {
     if (!payers.size || !payees.size) continue;
     const pairs = (group.facts?.pairs || []).filter(pair => pair?.kept != null && pair?.folded != null)
       .map(pair => [String(pair.kept), String(pair.folded)]);
-    groups.push({ group_key: group.group_key, payers, payees, pairs });
+    const open = Array.isArray(group.open_pairs) ? group.open_pairs.map(pair => pair.map(String)) : null;
+    groups.push({ group_key: group.group_key, payers, payees, pairs, open });
   }
   if (!groups.length) return hits;
   for (const edge of edges || []) {
     if (!edge || edge.kind === 'source_ledger') continue;
     const ids = (edge.ids || []).map(String), shown = new Set(ids), found = [];
     for (const group of groups) {
-      const payer = ids.find(id => group.payers.has(id));
-      if (payer == null || !ids.some(id => group.payees.has(id))) continue;
-      const pair = group.pairs.find(([kept, folded]) => shown.has(kept) && shown.has(folded));
+      const whole = ([left, right]) => shown.has(left) && shown.has(right);
+      const open = group.open ? group.open.filter(whole) : null;
+      const payer = open ? open[0]?.[0] : ids.find(id => group.payers.has(id));
+      if (payer == null || !open && !ids.some(id => group.payees.has(id))) continue;
+      const pair = group.pairs.find(item => whole(item)
+        && (!open || open.some(([left, right]) => item.includes(left) && item.includes(right))));
       found.push({ group_key: group.group_key, anchor: pair ? pair[0] : payer });
     }
     if (found.length) hits.set(edgeKey(edge), found);
@@ -5079,14 +5086,19 @@ function mirrorSameBlocked(group, multi) {
 }
 
 /* The candidate pairs of a group, a page at a time, each with its two
- * original records (time, amount, summary) and its own answer, so the user
- * names the pair a voucher supports (open PR review 7). */
+ * original records (time, amount, summary, and where present its own
+ * ledger's serial, balance and original line) and its own answer, so the
+ * user names the pair a voucher supports (open PR review 7; second recheck,
+ * item 6). */
 function mirrorPairsMarkup(group) {
   const page = group.pair_page;
   if (!page || group.verdict) return '';
   const key = esc(group.group_key);
+  const origin = row => row.source_file && row.source_row != null
+    ? ` · ${esc([row.source_file, row.source_sheet].filter(Boolean).join(' · '))} · 原行 ${esc(row.source_row)}` : '';
   const record = (label, row) => `<span class="sg-pair-row"><b>${label}</b> <time>${esc(row.trade_time || '—')}</time>
-    · ${moneyHtml(row.amount, row.currency)}${row.summary ? ` · ${esc(row.summary)}` : ''}</span>`;
+    · ${moneyHtml(row.amount, row.currency)}${row.summary ? ` · ${esc(row.summary)}` : ''}${row.trade_no ? ` · 流水号 ${esc(row.trade_no)}` : ''}${
+      row.balance != null ? ` · 余额 ${moneyHtml(row.balance, row.currency)}` : ''}${origin(row)}</span>`;
   const items = (page.items || []).map(item => {
     const tags = [item.suggested && '建议配对', item.gap_seconds != null && `相差 ${mirrorGapText(item.gap_seconds)}`,
       item.reference_conflict && '参考号同域不同号', item.order_conflict && '摘要单号不同',
@@ -5122,7 +5134,8 @@ function mirrorGroupMarkup(selection, visible) {
         <span class="sg-main"><b>${label}</b></span>
         <span class="sg-score"><span class="sr-only">评分 </span><b>${esc(`${value}/100`)}</b></span>
         <span class="sg-basis">${verdict === 'same' && blocked ? esc(blocked)
-          : verdict === 'separate' && group.oversize ? esc('记录过多，请在下方逐对认定') : mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
+          : verdict === 'separate' && group.oversize ? esc('记录过多，请在下方逐对认定')
+          : (verdict === 'same' && group.facts?.rule ? '规则已判同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
     return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
       ${option('same', multi ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
       <p class="sg-judgment" role="status">${complete || group.oversize ? '' : '筛选后只显示部分相关流水。'}</p>${mirrorPairsMarkup(group)}</div>`;

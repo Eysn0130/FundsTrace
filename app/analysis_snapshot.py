@@ -15,7 +15,7 @@ from . import db
 
 # Bump when interpretation changes without a source write. Keep the persisted
 # case generation and existing 32-hex wire format; old exports must be refreshed.
-POLICY = "source-evidence-analysis-v10-mirror-pairs-v7"
+POLICY = "source-evidence-analysis-v11-mirror-pairs-v8"
 
 
 def invalidate(case_id, *, refresh_source_index=True):

@@ -446,3 +446,43 @@ test('open PR review 7: naming a pair posts that pair only, within the request l
   await context.submitMirrorDecision(selection, 'v', 'separate');
   assert.deepEqual(sent[1][1], { group_key: 'v', member_ids: ['1', '2', '3'], verdict: 'separate', analysis_revision: 'r1' });
 });
+
+// Second recheck, item 4: a dot needs a pair on the edge that is still open
+// (adjacent, without the user's answer), not merely a member of each side.
+test('the dot needs an open pair on the edge, not just a member of each side', () => {
+  const h = harness([]);
+  const told = { group_key: 'g', payer_ids: ['1', '2'], payee_ids: ['3'], member_ids: ['1', '2', '3'],
+    facts: { pairs: [] }, open_pairs: [['2', '3']] };
+  assert.deepEqual(h.dots([{ source: 'A', target: 'B', ids: [1, 3] }], [told]), [], 'P1-Q was told apart');
+  const hits = h.run(`[...mirrorDotEdgeHits(${JSON.stringify([{ source: 'A', target: 'B', ids: [1, 2, 3] }])}, ${JSON.stringify([told])}).values()]`);
+  assert.deepEqual(JSON.parse(JSON.stringify(hits)), [[{ group_key: 'g', anchor: '2' }]], 'opened at the open pair');
+});
+
+// Second recheck, item 6: a listed pair names each original row by its local
+// serial, balance and source line, so a voucher can be matched to it.
+test('each listed pair shows the serial, balance and source line of its two rows', () => {
+  const row = (id, serial, balance, file, line) => ({ ...record(id, '10:00:00', '转账'), trade_no: serial, balance,
+    source_file: file, source_sheet: null, source_row: line });
+  const group = { ...voucherGroup, pair_page: { ...voucherGroup.pair_page, total: 1, items: [
+    { payer: row('1', 'SYN-A-LOCAL-0001', '9900.00', 'payer.csv', 2), payee: { ...record('3', '10:10:00', '转账'),
+      trade_no: null, balance: null, source_file: null, source_sheet: null, source_row: null },
+      suggested: false, gap_seconds: 600, reference_conflict: false, order_conflict: false, judged: null }] } };
+  const html = markupHtml([group]);
+  const [item] = [...html.matchAll(/<li class="sg-pair">([\s\S]*?)<\/li>/g)];
+  const text = item[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  assert.equal(text, '付 2026-01-02 10:00:00 · CNY 100.00 · 转账 · 流水号 SYN-A-LOCAL-0001 · 余额 CNY 9900.00 · payer.csv · 原行 2'
+    + '收 2026-01-02 10:10:00 · CNY 100.00 · 转账 相差 10 分钟 同一笔两笔');
+});
+
+// Second recheck, item 2: the pair a rule folded shows as answered "same" by
+// the rule, and the user may answer "two transfers".
+test('a pair the rule folded says so and can be answered two transfers', () => {
+  const rule = { group_key: 'r', payer_ids: ['1'], payee_ids: ['2'], member_ids: ['1', '2'], score_same: 85, verdict: 'same',
+    oversize: false, facts: { payer_count: 1, payee_count: 1, amount: '100.00', currency: 'CNY', pair_count: 1, rule: '120s',
+      pairs: [{ kept: '1', folded: '2', gap_seconds: 30, dates: ['2026-01-02'] }] } };
+  const [same, separate] = markup([rule]);
+  assert.deepEqual([same.label, same.disabled, separate.label, separate.disabled], ['同一笔', false, '两笔', false]);
+  assert.equal(same.basis, '规则已判同一笔 · 两侧相差 1 分钟 · CNY 100.00');
+  assert.equal(separate.basis, '两侧相差 1 分钟 · CNY 100.00');
+  assert.match(markupHtml([rule]), /data-mirror-verdict="same"[^>]*aria-pressed="true"/);
+});

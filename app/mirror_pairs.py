@@ -7,8 +7,8 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
 1. Same payer, payee, positive amount, ISO currency and time basis; one record
    from each endpoint's own ledger (self_account is exactly that endpoint).
    Records within one ledger never pair. Each record pairs at most once.
-2. Timed records pair FIFO in (clock, id) order within 120 seconds (seconds
-   truncated). The earlier record is kept, the later one folded.
+2. Timed records pair within 120 seconds (seconds truncated). The earlier
+   record is kept, the later one folded.
    Two records that both declare a scoped event reference of the same scope
    (issuer, channel, business scope) with different numbers are two orders
    of one numbering authority and never pair by rule. Nor do two records
@@ -19,8 +19,16 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
    difference lowers the score but the user still decides. Unlabelled
    numbers and a bank's own serial, voucher or teller numbers never block.
 3. Remaining records pair on the same source date when at least one side has
-   date precision only, in record order, unless that date is the first or last
-   day of either ledger's coverage. The timed record (else the lower ID) is kept.
+   date precision only, unless that date is the first or last day of either
+   ledger's coverage. The timed record (else the lower ID) is kept.
+4. Within each rule the pairs are a maximum matching of the records the rule
+   allows to pair (v8): a contradicting pair never takes a record that another
+   pair needs. Among maximum matchings, pairs naming one number come first,
+   then the nearest clocks, then each ledger's own posting order (a declared
+   记账顺序号, else balances that chain). Physical row order and record IDs
+   never choose. Where this evidence still leaves a choice between records
+   that differ (their clocks, posting places or numbers), the rule folds none
+   of them: they are left for judgment (see settle).
 
 Confirmed and conflicting event members never enter: reference proof wins.
 User verdicts are facts about pairs of records and apply before these rules
@@ -31,7 +39,7 @@ candidates) fold like any other: the rule needs no reference proof.
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from datetime import date, timedelta
 import hashlib
 import json
@@ -41,7 +49,7 @@ import unicodedata
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v7"
+POLICY = "ledger-mirror-pairs-v8"
 TOLERANCE = timedelta(seconds=120)
 PENDING_WINDOW = timedelta(hours=24)
 GROUP_LIMIT = 64
@@ -53,7 +61,7 @@ def _candidates(case_id):
     """Only keys with records from at least two different own ledgers."""
     return db.q_raw(f"""with base as (
             select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
-                f.trade_time,f.trade_time_utc,f.summary,f.trade_no,
+                f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.balance,
                 f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
                 f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
                 case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
@@ -204,6 +212,200 @@ def _order_numbers(rows):
     return found
 
 
+def _shares(numbers, left, right):
+    """Both records name one number of one scope (or shape): positive evidence."""
+    ours, theirs = numbers.get(left), numbers.get(right)
+    return bool(ours and theirs) and any(scope in theirs and values & theirs[scope] for scope, values in ours.items())
+
+
+def _numbers_of(numbers, flow_id):
+    return frozenset((scope, frozenset(values)) for scope, values in (numbers.get(flow_id) or {}).items())
+
+
+def _stamp(row):
+    return _clock(row).replace(microsecond=0)
+
+
+def _chain(block, paying):
+    """One ledger's same-second records of one key in the order their balances
+    chain (each balance is the previous one moved by the amount), or None."""
+    if any(row["balance"] is None for row in block):
+        return None
+    step = -block[0]["amount"] if paying else block[0]["amount"]
+    by_balance = {row["balance"]: row for row in block}
+    if len(by_balance) != len(block):
+        return None
+    heads = [row for row in block if row["balance"] - step not in by_balance]
+    if len(heads) != 1:
+        return None
+    ordered = [heads[0]]
+    while (following := by_balance.get(ordered[-1]["balance"] + step)) is not None and len(ordered) < len(block):
+        ordered.append(following)
+    return ordered if len(ordered) == len(block) else None
+
+
+def _posting_positions(case_id, rows):
+    """Each record's place among its own ledger's records of one key booked in
+    the same second (or on the same date-only day).
+
+    A declared 记账顺序号 within one posting scope orders such a block, else
+    balances that chain. A block neither orders is left unordered: all its
+    records share place 0. Physical row order and record IDs never order it."""
+    blocks = defaultdict(list)
+    for row in rows:
+        blocks[(row["payer_account"], row["payee_account"], row["amount"], row["currency"], row["basis"],
+                row["self_account"] == row["payer_account"], _stamp(row))].append(row)
+    tied = [(key[5], block) for key, block in blocks.items() if len(block) > 1]
+    if not tied:
+        return {}
+    from . import event_resolution, principal_ledger
+    metadata = event_resolution.ledger_metadata(case_id, [str(row["id"]) for _, block in tied for row in block])
+    positions = {}
+    for paying, block in tied:
+        declared = principal_ledger.source_order([{"id": str(row["id"])} for row in block], metadata)
+        by_id = {str(row["id"]): row for row in block}
+        ordered = [by_id[row["id"]] for row in declared] if declared is not None else _chain(block, paying)
+        if ordered is not None:
+            positions.update({row["id"]: place for place, row in enumerate(ordered)})
+    return positions
+
+
+def _ranks(rows, positions):
+    """Rank of each record by (second, posting place); unordered ties share one."""
+    keys = sorted((_stamp(row), positions.get(row["id"], 0)) for row in rows)
+    return {row["id"]: bisect_left(keys, (_stamp(row), positions.get(row["id"], 0))) for row in rows}
+
+
+def _assign(cost):
+    """Minimum-cost maximum matching {payer: payee} over ``cost`` {(payer, payee): int}.
+
+    Successive shortest augmenting paths (Bellman-Ford over the residual
+    graph): the matching grows to maximum size, each size at least cost."""
+    out = defaultdict(list)
+    for (payer, payee), value in sorted(cost.items()):
+        out[payer].append((payee, value))
+    match_payer, match_payee = {}, {}
+    while True:
+        reach_payer = {payer: 0 for payer in out if payer not in match_payer}
+        reach_payee, via_payee = {}, {}
+        changed = True
+        while changed:
+            changed = False
+            for payer, distance in list(reach_payer.items()):
+                for payee, value in out[payer]:
+                    if match_payer.get(payer) != payee and distance + value < reach_payee.get(payee, distance + value + 1):
+                        reach_payee[payee], via_payee[payee], changed = distance + value, payer, True
+            for payee, distance in list(reach_payee.items()):
+                payer = match_payee.get(payee)
+                if payer is not None and distance - cost[(payer, payee)] < reach_payer.get(payer, distance - cost[(payer, payee)] + 1):
+                    reach_payer[payer], changed = distance - cost[(payer, payee)], True
+        free = [payee for payee in reach_payee if payee not in match_payee]
+        if not free:
+            return match_payer
+        payee = min(free, key=lambda item: (reach_payee[item], item))
+        while payee is not None:
+            payer = via_payee[payee]
+            previous = match_payer.get(payer)  # reached through it; None for the free payer the path starts at
+            match_payer[payer], match_payee[payee] = payee, payer
+            payee = previous
+
+
+def _kuhn(lefts, adjacent):
+    """A maximum matching {left: right}: each left in turn takes the first
+    neighbour it can reach by an augmenting path (iterative depth-first)."""
+    taken = {}
+    for start in lefts:
+        seen, stack, via = set(), [(start, iter(adjacent.get(start, ())))], []
+        while stack:
+            right = next((item for item in stack[-1][1] if item not in seen), None)
+            if right is None:
+                stack.pop()
+                if via:
+                    via.pop()
+                continue
+            seen.add(right)
+            if right not in taken:
+                for (left, _), item in zip(stack, [*via, right]):
+                    taken[item] = left
+                break
+            via.append(right)
+            stack.append((taken[right], iter(adjacent.get(taken[right], ()))))
+    return {left: right for right, left in taken.items()}
+
+
+_SHARED, _CLOCK, _PENALTY = 1 << 48, 1 << 20, 64
+
+
+def settle(payers, payees, allowed, *, positions, numbers, apart_members, dated, timed=True):
+    """The pairs one rule folds among these records, as [(payer, payee)].
+
+    ``allowed`` holds the (payer, payee) ids the rule may pair. Records the
+    allowed pairs connect are settled together. In each such component the
+    pairs form a maximum matching; among maximum matchings pairs naming one
+    number count first, then the nearest clocks (squared seconds, none for a
+    date-only side), then each ledger's posting order (squared rank
+    differences, see _posting_positions). When another matching does equally
+    well and pairs records that differ (by clock, posting place, numbers,
+    precision or a pair told apart), the evidence does not decide: the rule
+    folds nothing in that component and its records are left for judgment.
+    Records alike in all of these are interchangeable and never make a choice.
+    A component over GROUP_LIMIT members takes a maximum matching in time and
+    posting order without that comparison."""
+    union = _Union([row["id"] for row in (*payers, *payees)])
+    for payer, payee in allowed:
+        union.union(payer, payee)
+    by_id = {row["id"]: row for row in (*payers, *payees)}
+    components = defaultdict(lambda: ([], []))
+    for row in payers:
+        components[union.find(row["id"])][0].append(row)
+    for row in payees:
+        components[union.find(row["id"])][1].append(row)
+    edges = defaultdict(list)
+    for payer, payee in allowed:
+        edges[union.find(payer)].append((payer, payee))
+    result = []
+    for root, (left, right) in components.items():
+        if not left or not right:
+            continue
+        found = edges[root]
+        if len(found) == 1:
+            result.extend(found)
+            continue
+        ranks = {**_ranks(left, positions), **_ranks(right, positions)}
+
+        def weight(payer, payee):
+            seconds = int(abs((_stamp(by_id[payer]) - _stamp(by_id[payee])).total_seconds())) if timed and not (
+                payer in dated or payee in dated) else 0
+            shared = any(_shares(table, payer, payee) for table in numbers)
+            return -shared * _SHARED + seconds * seconds * _CLOCK + (ranks[payer] - ranks[payee]) ** 2
+
+        if len(left) + len(right) > GROUP_LIMIT:
+            order = lambda flow_id: (_stamp(by_id[flow_id]), positions.get(flow_id, 0), flow_id)
+            adjacent = defaultdict(list)
+            for payer, payee in found:
+                adjacent[payer].append(payee)
+            for payer, options in adjacent.items():
+                options.sort(key=lambda payee: (weight(payer, payee), payee))
+            result.extend(_kuhn(sorted(adjacent, key=order), adjacent).items())
+            continue
+        cost = {(payer, payee): weight(payer, payee) for payer, payee in found}
+        best = _assign(cost)
+        total = sum(cost[pair] for pair in best.items())
+        kind = {flow_id: (side, ranks[flow_id], flow_id in dated, *(_numbers_of(table, flow_id) for table in numbers),
+                          flow_id if flow_id in apart_members else None)
+                for side, rows in (("payer", left), ("payee", right)) for flow_id in (row["id"] for row in rows)}
+        used = Counter((kind[payer], kind[payee]) for payer, payee in best.items())
+        for classes, count in used.items():
+            penalized = {pair: value * _PENALTY + ((kind[pair[0]], kind[pair[1]]) == classes)
+                         for pair, value in cost.items()}
+            other = _assign(penalized)
+            if sum(penalized[pair] for pair in other.items()) < total * _PENALTY + count:
+                break  # an equally good matching pairs other records: left to the user
+        else:
+            result.extend(best.items())
+    return result
+
+
 def pairs(case_id, held=frozenset(), apart=frozenset()):
     """Return [(kept_id, folded_id, rule)] for the current effective case.
 
@@ -217,59 +419,59 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
     from . import event_resolution
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
     orders = _order_numbers(rows)
+    positions = _posting_positions(case_id, rows)
+    apart_members = {flow_id for pair in apart for flow_id in pair}
+    evidence = {"positions": positions, "numbers": (references, orders), "apart_members": apart_members, "dated": dated}
 
-    def contradict(left, right):
-        return _numbers_contradict(references, left, right) or _numbers_contradict(orders, left, right)
+    def allows(payer, payee):
+        return (frozenset((payer, payee)) not in apart and not _numbers_contradict(references, payer, payee)
+                and not _numbers_contradict(orders, payer, payee))
+
+    def sides(members):
+        payers = [row for row in members if row["self_account"] == row["payer_account"]]
+        return payers, [row for row in members if row["self_account"] != row["payer_account"]]
 
     result, used = [], set()
-    queues = defaultdict(deque)
+    by_key = defaultdict(list)
     for row in rows:
-        if row["id"] in dated:
+        if row["id"] not in dated:
+            by_key[(row["payer_account"], row["payee_account"], row["amount"], row["currency"], row["basis"])].append(row)
+    for members in by_key.values():
+        payers, payees = sides(members)
+        if not payers or not payees:
             continue
-        key = (row["payer_account"], row["payee_account"], row["amount"], row["currency"], row["basis"])
-        stamp = _clock(row).replace(microsecond=0)
-        queue = queues[key]
-        while queue and stamp - queue[0][0] > TOLERANCE:
-            queue.popleft()
-        partner = next((item for item in queue if item[1] != row["self_account"]
-                        and frozenset((item[2], row["id"])) not in apart and not contradict(item[2], row["id"])), None)
-        if partner is not None:
-            queue.remove(partner)
-            kept = partner[2]
-            result.append((kept, row["id"], "120s"))
-            used.update((kept, row["id"]))
-        else:
-            queue.append((stamp, row["self_account"], row["id"]))
+        payees.sort(key=_stamp)
+        stamps = [_stamp(row) for row in payees]
+        allowed = [(payer["id"], payees[index]["id"]) for payer in payers
+                   for index in range(bisect_left(stamps, _shift(_stamp(payer), -TOLERANCE)),
+                                      bisect_right(stamps, _shift(_stamp(payer), TOLERANCE)))
+                   if allows(payer["id"], payees[index]["id"])]
+        by_id = {row["id"]: row for row in members}
+        for payer, payee in settle(payers, payees, allowed, **evidence):
+            kept, folded = sorted((by_id[payer], by_id[payee]), key=lambda row: (_clock(row), row["id"]))
+            result.append((kept["id"], folded["id"], "120s"))
+            used.update((payer, payee))
     if dated:
         rest = [row for row in rows if row["id"] not in used]
         coverage = _coverage(case_id, {row["self_account"] for row in rest})
         days = defaultdict(list)
         for row in rest:
-            day = row["trade_time"].date() if row["trade_time"] is not None else None
-            if day is not None:
+            if row["trade_time"] is not None:
                 days[(row["payer_account"], row["payee_account"], row["amount"], row["currency"],
-                      row["basis"], day)].append(row)
-        for (*_, day), members in days.items():
-            if not any(row["id"] in dated for row in members):
-                continue
-            waiting = deque()
-            for row in sorted(members, key=lambda item: item["id"]):
-                partner = next((item for item in waiting if item["self_account"] != row["self_account"]
-                                and (item["id"] in dated or row["id"] in dated)
-                                and frozenset((item["id"], row["id"])) not in apart
-                                and not contradict(item["id"], row["id"])), None)
-                if partner is None:
-                    waiting.append(row)
-                    continue
-                if any(day in coverage.get(item["self_account"], ()) for item in (partner, row)):
+                      row["basis"], row["trade_time"].date())].append(row)
+        for (payer_account, payee_account, *_, day), members in days.items():
+            payers, payees = sides(members)
+            if (not payers or not payees or not any(row["id"] in dated for row in members)
                     # Boundary day of either ledger: left for user judgment (P0-2).
-                    waiting.remove(partner)
-                    continue
-                waiting.remove(partner)
-                timed = [item for item in (partner, row) if item["id"] not in dated]
-                kept = timed[0] if timed else min(partner, row, key=lambda item: item["id"])
-                folded = row if kept is partner else partner
-                result.append((kept["id"], folded["id"], "same_day"))
+                    or any(day in coverage.get(account, ()) for account in (payer_account, payee_account))):
+                continue
+            allowed = [(payer["id"], payee["id"]) for payer in payers for payee in payees
+                       if (payer["id"] in dated or payee["id"] in dated) and allows(payer["id"], payee["id"])]
+            by_id = {row["id"]: row for row in members}
+            for payer, payee in settle(payers, payees, allowed, timed=False, **evidence):
+                timed = [by_id[flow_id] for flow_id in (payer, payee) if flow_id not in dated]
+                kept = timed[0]["id"] if timed else min(payer, payee)
+                result.append((kept, payee if kept == payer else payer, "same_day"))
     return result
 
 
@@ -551,26 +753,14 @@ def _matching_apart(left_rows, right_rows, dated, apart):
     told apart, or whose scoped references contradict.
 
     Augmenting paths over the explicit adjacent pairs, payers and payees in
-    time order: used only for decidable groups (at most GROUP_LIMIT members)."""
+    time order, for a group of any size (an oversized one too, so its
+    suggested pairs skip the same pairs)."""
     ranges, _ = _index(right_rows, dated)
     order = {row["id"]: (row["trade_time"], row["id"]) for row in right_rows}
     adjacent = {payer["id"]: sorted({run.items[position]["id"] for run, low, high in ranges(payer) for position in range(low, high)
                                      if frozenset((payer["id"], run.items[position]["id"])) not in apart}, key=order.get)
                 for payer in left_rows}
-    taken = {}
-
-    def place(payer, seen):
-        for payee in adjacent[payer]:
-            if payee not in seen:
-                seen.add(payee)
-                if payee not in taken or place(taken[payee], seen):
-                    taken[payee] = payer
-                    return True
-        return False
-
-    for payer in left_rows:
-        place(payer["id"], set())
-    return {payer: payee for payee, payer in taken.items()}
+    return _kuhn([row["id"] for row in left_rows], adjacent)
 
 
 def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, orders=None):
@@ -591,17 +781,19 @@ def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, ord
     # reference, so it lowers the score and never takes the answer from the
     # user. One payer and one payee leave no choice: that pair is shown (with
     # its low score) and only the user's own "same" can state it.
+    # A group over GROUP_LIMIT members is never answered as a whole, but its
+    # suggested pairs (shown in its pair list) skip the same pairs.
     found = {}
     for flag, numbers in (("reference_conflict", references), ("order_conflict", orders)):
-        if numbers and 2 < len(members) <= GROUP_LIMIT and any(flow_id in numbers for flow_id in members):
-            found[flag] = frozenset(frozenset((left["id"], right["id"])) for left in left_rows for right in right_rows
-                                    if _numbers_contradict(numbers, left["id"], right["id"]))
+        if numbers and len(members) > 2:
+            named = [row for row in right_rows if row["id"] in numbers]
+            found[flag] = frozenset(frozenset((left["id"], right["id"])) for left in left_rows if left["id"] in numbers
+                                    for right in named if _numbers_contradict(numbers, left["id"], right["id"]))
     flags = {flag: True for flag, contradicting in found.items() if contradicting}
     apart = frozenset(apart) | found.get("reference_conflict", frozenset())
 
     def maximum(excluded):
-        return (_matching_apart(left_rows, right_rows, dated, excluded) if len(members) <= GROUP_LIMIT and excluded
-                else _matching(left_rows, right_rows, dated))
+        return _matching_apart(left_rows, right_rows, dated, excluded) if excluded else _matching(left_rows, right_rows, dated)
 
     matching = maximum(apart)
     if found.get("order_conflict"):
@@ -736,7 +928,7 @@ def pair_facts(case_id, decisions, rows):
             named = [(payers[0], payees[0])]
         else:
             members = [rows.get(flow_id) for flow_id in (*payers, *payees)]
-            if not payers or not payees or any(row is None for row in members):
+            if not payers or not payees or any(row is None or not row["shaped"] for row in members):
                 continue
             named = _group(members[:len(payers)], members[len(payers):], _precision(case_id, members))["pairs"]
         for pair in map(frozenset, named):
@@ -755,27 +947,35 @@ def pair_facts(case_id, decisions, rows):
 
 
 def _present(case_id, flow_ids):
-    """The named records that are still effective records of this case in the
-    two-ledger shape, by id, whatever their event membership.
+    """The named records that are still effective records of this case, by id,
+    whatever their current relation or event membership.
 
-    ``confirmed`` marks a record a scoped reference now confirms as an event:
-    reference proof counts it, so no fact about it is applied meanwhile. Any
-    other membership (a reference reused by an unrelated ledger, say) says
-    nothing about whether two judged records are one transfer."""
+    A fact stands while its two records are effective records of the case
+    (second recheck, item 3): withdrawn account evidence can, for a while,
+    make a record read as a transfer between an account and itself, and the
+    fact must still be kept and carried by packages. ``shaped`` marks a record
+    now in the two-ledger shape (two different endpoints, its own ledger one
+    of them, a positive amount in an ISO currency, a source time): only then
+    can a fact about it apply (see _applies). ``confirmed`` marks a record a
+    scoped reference now confirms as an event: reference proof counts it, so
+    no fact about it is applied meanwhile. Any other membership (a reference
+    reused by an unrelated ledger, say) says nothing about whether two judged
+    records are one transfer."""
     if not flow_ids:
         return {}
     return {row["id"]: row for row in db.q_raw(f"""
         select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
             f.trade_time,f.trade_time_utc,f.summary,f.trade_no,
             case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
+            coalesce(f.amount>0 and f.currency in {_CURRENCIES_SQL}
+                and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
+                and f.payer_account<>f.payee_account
+                and f.self_account in (f.payer_account,f.payee_account)
+                and f.trade_time is not null, false) shaped,
             exists(select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                    and m.status='confirmed') confirmed
         from effective_flows f
-        where f.case_id=? and f.id in (select unnest(?::bigint[])) and f.amount>0 and f.currency in {_CURRENCIES_SQL}
-          and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
-          and f.payer_account<>f.payee_account
-          and f.self_account in (f.payer_account,f.payee_account)
-          and f.trade_time is not null""", [case_id, sorted(flow_ids)])}
+        where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, sorted(flow_ids)])}
 
 
 def _standing(case_id):
@@ -802,14 +1002,17 @@ def _applies(pair, fact, rows, decisions):
     """Whether a standing fact applies to the records as they are now.
 
     It waits while a scoped reference confirms either record as an event
-    (the event counts it), and a "same" fact also while its two records do
-    not sit on one relation: the same payer and payee account, amount and
-    currency, one in the payer's own ledger and one in the payee's, on the
-    sides the user judged them. Account evidence withdrawn after the answer
-    can split them onto two relations; once it returns, the fact applies
-    again. A waiting fact still stands and is still carried by packages."""
+    (the event counts it), or either record is out of the two-ledger shape
+    (one reading as a transfer between an account and itself, say), and a
+    "same" fact also while its two records do not sit on one relation: the
+    same payer and payee account, amount and currency, one in the payer's own
+    ledger and one in the payee's, on the sides the user judged them. Account
+    evidence withdrawn after the answer can split them onto two relations, or
+    a corrected account list can turn each onto its own account; once the
+    evidence returns, the fact applies again. A waiting fact still stands and
+    is still carried by packages."""
     members = [rows[flow_id] for flow_id in sorted(pair)]
-    if any(row["confirmed"] for row in members):
+    if any(row["confirmed"] or not row["shaped"] for row in members):
         return False
     if fact[0] != "same":
         return True
@@ -916,7 +1119,7 @@ def ensure():
 
 
 _ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
-        f.trade_time,f.trade_time_utc,f.summary,f.trade_no,
+        f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.balance,
         f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
         f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
         case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
@@ -965,9 +1168,36 @@ def _group_pairs(case_id, group_key):
     return result
 
 
-def _pair_row(row):
+def _pair_sources(case_id, flow_ids):
+    """Each record's original file, sheet and physical row, from the source
+    the trace review opens first. A single uploaded table is named by its
+    upload; a member of an uploaded folder or archive by its own path."""
+    if not flow_ids:
+        return {}
+    return {row["flow_id"]: {"source_file": row["filename"] if row["member_path"] in ("", "table.csv") else row["member_path"],
+                             "source_sheet": row["sheet"] or None, "source_row": int(row["source_row"])}
+            for row in db.q_raw("""select fs.flow_id,s.filename,r.member_path,r.source_row,
+                    json_extract_string(r.details_json,'$.sheet') sheet
+                from flow_sources fs
+                join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+                join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+                left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
+                where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
+                qualify row_number() over (partition by fs.flow_id order by
+                    (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1""",
+                [case_id, sorted(flow_ids)])}
+
+
+def _pair_row(row, source=None):
+    """One original record of a listed pair, with what tells it from its
+    neighbours: its own ledger's serial, balance and original line (second
+    recheck, item 6). Missing ones are null; money stays a decimal string."""
+    source = source or {}
     return {"id": str(row["id"]), "trade_time": row["trade_time"].isoformat(sep=" ") if row["trade_time"] else None,
-            "amount": format(row["amount"], ".2f"), "currency": row["currency"], "summary": row["summary"] or ""}
+            "amount": format(row["amount"], ".2f"), "currency": row["currency"], "summary": row["summary"] or "",
+            "trade_no": row["trade_no"] or None, "balance": None if row["balance"] is None else format(row["balance"], ".2f"),
+            "source_file": source.get("source_file"), "source_sheet": source.get("source_sheet"),
+            "source_row": source.get("source_row")}
 
 
 def pair_page(case_id, group_key, offset=0, limit=PAIR_PAGE, anchor=None):
@@ -985,10 +1215,12 @@ def pair_page(case_id, group_key, offset=0, limit=PAIR_PAGE, anchor=None):
                                  item["payer"]["trade_time"], item["payer"]["id"],
                                  item["payee"]["trade_time"], item["payee"]["id"]))
     limit = max(1, min(int(limit), PAIR_PAGE_LIMIT))
+    page = found[offset:offset + limit]
+    sources = _pair_sources(case_id, {item[side]["id"] for item in page for side in ("payer", "payee")})
     return {"group_key": group_key, "anchor": None if anchor is None else str(anchor),
             "total": len(found), "offset": offset, "limit": limit,
-            "items": [{**item, "payer": _pair_row(item["payer"]), "payee": _pair_row(item["payee"])}
-                      for item in found[offset:offset + limit]]}
+            "items": [{**item, **{side: _pair_row(item[side], sources.get(item[side]["id"])) for side in ("payer", "payee")}}
+                      for item in page]}
 
 
 def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="user", scope="group"):
@@ -1029,7 +1261,14 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         members = {int(row["flow_id"]): row["side"] for row in db.q_raw(
             "select flow_id,side from mirror_group_members where case_id=? and group_key=?", [case_id, group])}
         if not rows:
-            raise changed
+            # A pair the rules folded is answered like a group of these two
+            # records (second recheck, item 2), whichever scope names it.
+            rule = next((item for item in rule_groups(case_id, named) if item["group_key"] == group), None)
+            if rule is None or set(map(int, rule["member_ids"])) != named:
+                raise changed
+            rows = [{"oversize": False, "score_same": rule["score_same"], "facts_json": json.dumps(rule["facts"])}]
+            members = {int(flow_id): side for side in ("payer", "payee") for flow_id in rule[side + "_ids"]}
+            scope = "group"
         if scope == "group" and rows[0]["oversize"]:
             # The stored group is over the member limit: never answered whole.
             raise ServiceError(409, "mirror_pair_scope_required", OVERSIZE_REFUSAL)
@@ -1101,14 +1340,40 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     return {"decision_id": decision_id, "group_key": group, "verdict": verdict, "analysis_revision": revision}
 
 
-def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
-    """Undecided groups with tracked members on both sides of this canvas.
+OPEN_PAIR_LIMIT = 4096
 
-    Oversized groups are listed too, marked ``oversize``: they are never
-    answered as a whole, but each of their pairs can be named (open PR
-    review 7), so the canvas marks them like any other group. With
-    ``flow_ids`` (the records an export shows) both sides must also be among
-    those records."""
+
+def _open_pairs(case_id, payers, payees, apart):
+    """Adjacent payer/payee pairs among these rows that no standing fact
+    answers, as sorted (payer, payee) ids, at most OPEN_PAIR_LIMIT + 1."""
+    dated = _precision(case_id, [*payers, *payees])
+    ranges, _ = _index(payees, dated)
+    found = set()
+    for payer in sorted(payers, key=lambda row: row["id"]):
+        for run, low, high in ranges(payer):
+            for position in range(low, high):
+                pair = (payer["id"], run.items[position]["id"])
+                if frozenset(pair) not in apart:
+                    found.add(pair)
+                    if len(found) > OPEN_PAIR_LIMIT:
+                        return sorted(found)
+    return sorted(found)
+
+
+def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
+    """Undecided groups with an open pair between members shown on this canvas.
+
+    A pair is open while its payer and payee are adjacent in the group's
+    relation and no standing fact answers it (second recheck, item 4): a
+    group whose shown pairs the user already told apart is not undecided
+    there, though a pair with a record kept off the canvas still is. Each
+    group lists those ``open_pairs`` (payer, payee) for the canvas to mark
+    the edges holding one, or None past OPEN_PAIR_LIMIT (the canvas then
+    marks an edge showing both sides). Oversized groups are listed too,
+    marked ``oversize``: they are never answered as a whole, but each of
+    their pairs can be named (open PR review 7). With ``flow_ids`` (the
+    records an export shows) both records of an open pair must also be
+    among those records."""
     shown = None if flow_ids is None else sorted({int(value) for value in flow_ids})
     rows = db.q_raw("""select g.group_key,g.score_same,g.facts_json,g.oversize,m.flow_id,m.side,
             exists(select 1 from tracked_flows t where t.case_id=m.case_id and t.canvas_id=? and t.flow_id=m.flow_id)
@@ -1122,13 +1387,27 @@ def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
     for row in rows:
         item = groups.setdefault(row["group_key"], {"group_key": row["group_key"], "score_same": row["score_same"],
                                                     "facts": json.loads(row["facts_json"]), "oversize": bool(row["oversize"]),
-                                                    "payer_ids": [], "payee_ids": [], "tracked_sides": set()})
+                                                    "payer_ids": [], "payee_ids": [], "tracked": {"payer": [], "payee": []}})
         item[row["side"] + "_ids"].append(str(row["flow_id"]))
         if row["tracked"]:
-            item["tracked_sides"].add(row["side"])
-    return [{**{key: value for key, value in item.items() if key != "tracked_sides"},
-             "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int)}
-            for item in groups.values() if item["tracked_sides"] == {"payer", "payee"}]
+            item["tracked"][row["side"]].append(int(row["flow_id"]))
+    groups = [item for item in groups.values() if all(item["tracked"].values())]
+    if not groups:
+        return []
+    shown_rows = {row["id"]: row for row in db.q_raw(_ROW_SQL, [case_id, sorted(
+        {flow_id for item in groups for side in item["tracked"].values() for flow_id in side})])}
+    standing, _ = _standing_facts(case_id)
+    apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate")
+    result = []
+    for item in groups:
+        payers, payees = ([shown_rows[flow_id] for flow_id in item["tracked"][side] if flow_id in shown_rows]
+                          for side in ("payer", "payee"))
+        found = _open_pairs(case_id, payers, payees, apart) if payers and payees else []
+        if found:
+            result.append({**{key: value for key, value in item.items() if key != "tracked"},
+                           "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int),
+                           "open_pairs": None if len(found) > OPEN_PAIR_LIMIT else [[str(payer), str(payee)] for payer, payee in found]})
+    return result
 
 
 def groups_for_rows(case_id, flow_ids):
@@ -1151,6 +1430,36 @@ def groups_for_rows(case_id, flow_ids):
                                                     "oversize": row["oversize"], "payer_ids": [], "payee_ids": []})
         item[row["side"] + "_ids"].append(str(row["flow_id"]))
     return [{**item, "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int)} for item in groups.values()]
+
+
+def rule_groups(case_id, flow_ids):
+    """Pairs the 120-second or same-day rule folded that hold these records,
+    each shown as an answered group of its two records (second recheck,
+    item 2): verdict "same", the rule in its facts. The user may answer it
+    "separate": that is stored as a fact about the pair, which the rules never
+    pair again, and the user may later answer it "same" again."""
+    if not flow_ids:
+        return []
+    named = sorted({int(value) for value in flow_ids})
+    found = db.q_raw("""select kept_id,peer_id,rule from mirror_pairs where case_id=? and flow_id=kept_id
+        and rule in ('120s','same_day') and (kept_id in (select unnest(?::bigint[])) or peer_id in (select unnest(?::bigint[])))
+        order by kept_id""", [case_id, named, named])
+    if not found:
+        return []
+    rows = {row["id"]: row for row in db.q_raw(_ROW_SQL, [case_id, sorted({row[key] for row in found
+                                                                          for key in ("kept_id", "peer_id")})])}
+    result = []
+    for pair in found:
+        members = [rows[flow_id] for flow_id in (pair["kept_id"], pair["peer_id"]) if flow_id in rows]
+        payers = [row for row in members if row["self_account"] == row["payer_account"]]
+        payees = [row for row in members if row["self_account"] != row["payer_account"]]
+        if len(payers) != 1 or len(payees) != 1:
+            continue
+        group = _group(payers, payees, _precision(case_id, members))
+        result.append({"group_key": group["key"], "score_same": group["score"], "facts": {**group["facts"], "rule": pair["rule"]},
+                       "verdict": "same", "oversize": False, "payer_ids": [str(payers[0]["id"])],
+                       "payee_ids": [str(payees[0]["id"])], "member_ids": sorted(map(str, group["members"]), key=int)})
+    return result
 
 
 def undecided_count(case_id, canvas_id=None, flow_ids=None):
