@@ -792,14 +792,50 @@ def test_the_same_payment_exported_again_with_a_space_is_one(client, make_case):
 ORDINAL_HEAD = ["序号", *PAID_HEAD[:-1]]
 
 
-def test_rows_of_one_table_numbered_apart_stay_two_whatever_the_balance(client, make_case):
-    """Without a mapped transaction number, a differing ordinal of one table separates rows under one balance."""
-    head = ["序号", "本方账号", "本方户名", "对方账号", "对方户名", "借贷标志", "交易金额", "余额", "交易时间", "币种"]
-    row = lambda number, counter, direction, balance: [number, "SYN-P-A", "SYN A", counter, f"SYN {counter[-1]}", direction,
-                                                       "100.00", balance, MOMENT, "CNY"]
-    first, _, paid, _ = _paid_case(client, make_case, [row("1", "SYN-P-B", "借", "900.00"), row("2", "SYN-P-C", "贷", "1000.00"),
-                                                       row("3", "SYN-P-B", "借", "900.00")], [], head)
-    assert (first["ok"], first["rows_dup"], paid) == (3, 0, [(2, "200.00")])
+ORDINAL_BOOK_HEAD = ["序号", "本方账号", "本方户名", "对方账号", "对方户名", "借贷标志", "交易金额", "余额", "交易时间", "币种"]
+
+
+def _ordinal_row(number, counter, direction, balance):
+    return [number, "SYN-P-A", "SYN A", counter, f"SYN {counter[-1]}", direction, "100.00", balance, MOMENT, "CNY"]
+
+
+def test_rows_of_one_table_numbered_apart_under_one_balance_stay_pending(client, make_case):
+    """Only the ordinal differs and the running balance is equal, as where two pages of one export overlap.
+
+    Neither two postings nor proved one: both rows stay pending and add nothing.
+    """
+    case_id = make_case()
+    view = _send(client, case_id, "pages.csv", _table([ORDINAL_BOOK_HEAD, _ordinal_row("1", "SYN-P-B", "借", "900.00"),
+                                                       _ordinal_row("2", "SYN-P-C", "贷", "1000.00"),
+                                                       _ordinal_row("3", "SYN-P-B", "借", "900.00")], "csv"))
+    result = _commit(client, case_id, view)
+    assert (result["ok"], result["rows_dup"]) == (1, 0)
+    records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
+    assert [record["disposition"] for record in records] == ["unresolved", "imported", "unresolved"]
+    assert [item["payee_account"] for item in _flows(client, case_id)] == ["SYN-P-A"]
+
+
+def test_rows_of_one_table_numbered_apart_under_different_balances_are_two(client, make_case):
+    first, _, paid, _ = _paid_case(client, make_case, [_ordinal_row("1", "SYN-P-B", "借", "900.00"),
+                                                       _ordinal_row("2", "SYN-P-B", "借", "800.00")], [], ORDINAL_BOOK_HEAD)
+    assert (first["ok"], first["rows_dup"], paid) == (2, 0, [(2, "200.00")])
+
+
+@pytest.mark.parametrize("first_number,second_number,kind", [
+    ("000123", 123, "xlsx"),             # an Excel copy keeps the number, not its leading zeros
+    ("PAY0001", "pay0001", "csv"), ("PAY0001", "PAY-0001", "csv"), ("PAY0001", "NO.PAY0001", "csv"),
+])
+def test_one_payment_number_written_two_ways_is_one_payment(client, make_case, first_number, second_number, kind):
+    """Another export of the same ledger writes the same payment number another way: one payment, as on main."""
+    case_id = make_case()
+    first = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
+        _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", first_number)], "csv"))
+    second = _import(client, case_id, f"ledger.{kind}", _table([PAID_HEAD,
+        _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", second_number)], kind))
+    assert (first["ok"], second["ok"], second["rows_dup"]) == (1, 0, 1)
+    items = _flows(client, case_id)
+    assert [item["amount"] for item in items] == ["100.00"]
+    assert len(_sources(client, case_id, items[0]["id"])) == 2
 
 
 def test_rows_of_one_table_numbered_apart_under_one_transaction_number_stay_pending(client, make_case):
