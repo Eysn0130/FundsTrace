@@ -2,6 +2,7 @@
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from decimal import Decimal
+from functools import lru_cache
 import hashlib
 import json
 import re
@@ -374,24 +375,19 @@ def _digits(value):
     return (value.lstrip("0") or "0") if re.fullmatch(r"[0-9]+", value) else value
 
 
-def _number_key(text):
+@lru_cache(maxsize=4096)
+def _number_reading(text):
     """An issued number or row ordinal as two exports of one posting may write it.
 
-    NFKC; without a leading "NO."/"No."/"NO:"/"No:", "NO" right before a
-    digit, or "编号"; case folded, without ``-_./`` and spaces, and a number
-    of digits only without its leading zeros: ``000123`` in a CSV and the
-    cell 123 of an Excel copy, or ``PAY0001``, ``pay0001``, ``PAY-0001`` and
-    ``NO.PAY0001``, are one number; ``NOVA1`` and ``VA1`` are two.
-    """
-    return _digits(_NUMBER_SEPARATORS.sub("", _unlabelled(text)))
-
-
-def _number_reading(text):
-    """``(key, parts)``: the key, and the parts of a number written with separators.
-
-    ``parts`` are the pieces between ``-_./`` and spaces, each of digits only
-    without its leading zeros, or ``None`` for a number written in one piece:
-    ``PAY-1-23`` reads ``("pay123", ("pay", "1", "23"))``.
+    ``(key, parts)``. The key: NFKC; without a leading "NO."/"No."/"NO:"/
+    "No:", "NO" right before a digit, or "编号"; case folded, without
+    ``-_./`` and spaces, and a number of digits only without its leading
+    zeros. ``000123`` in a CSV and the cell 123 of an Excel copy, or
+    ``PAY0001``, ``pay0001``, ``PAY-0001`` and ``NO.PAY0001``, have one key;
+    ``NOVA1`` and ``VA1`` two. ``parts`` are the pieces between ``-_./`` and
+    spaces, each of digits only without its leading zeros, or ``None`` for a
+    number written in one piece: ``PAY-1-23`` reads
+    ``("pay123", ("pay", "1", "23"))``.
     """
     unlabelled = _unlabelled(text)
     parts = [_digits(part) for part in _NUMBER_SEPARATORS.split(unlabelled) if part]
@@ -1201,23 +1197,42 @@ def held_rows(case, plan, rows, session, snapshot):
         # must not take it, or the former link of that row could not follow
         # the row to its restored flow (``correct_former_folds``). Then by the
         # numbers registered rows of other bytes state, then by replay.
-        # Rows whose numbers agree are one posting and share the first such
-        # row's token, also where one writes a number in parts and the other
-        # in one piece.
-        tokens, firsts = {}, []
+        # Rows whose numbers agree are one posting and share one token. A row
+        # joins a group only when its numbers agree with every row in it: a
+        # number written in one piece agrees with two numbers their parts tell
+        # apart, and joins the group it meets first.
+        tokens, agreeing, used = {}, [], set()
         for pos, numbers in sorted(separate.items()):
-            first = next((other for other in firsts if _same_numbers(separate[other], numbers)), None)
-            if first is None:
-                firsts.append(pos)
-            tokens[pos] = _reference_token(numbers) if first is None else tokens[first]
+            group = next((group for group in agreeing
+                          if all(_same_numbers(separate[other], numbers) for other in group)), None)
+            if group is None:
+                token = _reference_token(numbers)
+                # Two groups may begin with one reading (PAY-01-23, PAY-1-23); keep their tokens apart.
+                agreeing.append(group := [])
+                if token in used:
+                    token = f"{token}:{len(agreeing)}"
+                used.add(token)
+            else:
+                token = tokens[group[0]]
+            group.append(pos)
+            tokens[pos] = token
         for pos in sorted(separate):
             record = plan["records"][pos - 1]
             if (pos not in held and replays.get(pos) is not None
                     and replays[pos] in created.get((members.get(record["member_path"]), record["source_row"]), ())):
                 claimed.setdefault(replays[pos], tokens[pos])
+        # A listed row uploaded again from the same bytes keeps the flow its
+        # physical row is registered on before a row of another file under
+        # the same ordinal can lead a sibling row to it.
+        for pos in sorted(separate):
+            if (pos in listed and pos not in held and pos in replays
+                    and claimed.setdefault(replays[pos], tokens[pos]) == tokens[pos]):
+                links[pos] = replays[pos]
         for pos in sorted(separate):
             token = tokens[pos]
-            for fid in () if pos in held else numbered_flows.get(pos, ()):
+            if pos in held or pos in listed and pos in links:
+                continue
+            for fid in sorted(set(numbered_flows.get(pos, ()))):
                 if claimed.setdefault(fid, token) == token:
                     links.setdefault(pos, fid)
                     # A listed row takes one flow; the others of its number
@@ -1230,16 +1245,20 @@ def held_rows(case, plan, rows, session, snapshot):
         # payment, so the number counts the rows of the file that states it
         # most often.
         replayed = set(replays.values())
+        owners = {}
+        for fid, token in claimed.items():
+            owners.setdefault(token, fid)
         for pos in sorted(separate):
             if pos not in listed or pos in held or pos in links or pos in replays:
                 continue
             token = tokens[pos]
-            fid = next((fid for fid, owner in claimed.items() if owner == token), None)
+            fid = owners.get(token)
             if fid is None:
                 fid = next((fid for fid in sorted({*numbered_flows.get(pos, ()), *renumbered.get(pos, ())})
                             if fid not in claimed and fid not in replayed), None)
             if fid is not None:
                 claimed.setdefault(fid, token)
+                owners.setdefault(token, fid)
                 links[pos] = fid
         for pos in sorted(separate):
             if pos in held:

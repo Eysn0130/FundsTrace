@@ -874,9 +874,22 @@ def test_a_number_that_begins_with_no_keeps_its_letters(client, make_case):
     ("\uff2e\uff2f\uff0ePAY0001", "pay0001"), ("NO0001", "1"), ("编号PAY0001", "pay0001"), ("PAY-0001", "pay0001"),
     ("000123", "123"), ("NOVA1", "nova1"), ("VA1", "va1"),
 ])
-def test_the_number_key_reads_only_a_written_label(text, key):
-    from app.services.import_posting_overlap import _number_key
-    assert _number_key(text) == key
+def test_the_number_reading_strips_only_a_written_label(text, key):
+    from app.services.import_posting_overlap import _number_reading
+    assert _number_reading(text)[0] == key
+
+
+@pytest.mark.parametrize("left,right,same", [
+    ("PAY-1-23", "PAY-12-3", False), ("PAY-1-23", "PAY_1_23", True), ("PAY-01-23", "PAY-1-23", True),
+    ("PAY-0001", "PAY0001", True), ("PAY 1/23", "PAY.1.23", True), ("NO.PAY-1-23", "PAY-1-23", True),
+    # Not transitive where one side is written in one piece.
+    ("PAY-1-23", "PAY123", True), ("PAY123", "PAY-12-3", True),
+    ("PAY-0001", "PAY-1", True), ("PAY-1", "PAY1", True), ("PAY-0001", "PAY1", False),
+])
+def test_numbers_written_in_parts_are_read_part_by_part(left, right, same):
+    from app.services.import_posting_overlap import _number_reading, _same_reading
+    assert _same_reading(_number_reading(left), _number_reading(right)) is same
+    assert _same_reading(_number_reading(right), _number_reading(left)) is same
 
 
 # Review controls: one payment per row, A→B 100 CNY, no balance and no local serial number.
@@ -1333,3 +1346,42 @@ def test_files_of_one_number_count_the_rows_of_the_longest_list(client, make_cas
     again = _import(client, case_id, "issued.csv", files[withdrawn])
     assert (again["ok"], again["rows_dup"]) == (count - min(count, kept), min(count, kept))
     assert paid() == (most, f"{most}00.00")
+
+
+def test_a_list_uploaded_again_as_it_was_keeps_its_rows_on_their_flows(client, make_case):
+    """Review control: X states ordinals 1, 2; Y states 8, 7; V states 2, 7. Y is then uploaded again unchanged.
+
+    Y's rows replay their own flows: nothing is added or moved, and
+    withdrawing that upload keeps two payments.
+    """
+    case_id = make_case()
+    x = _import(client, case_id, "issued.csv", _listed(("1", "2")))
+    y_blob = _listed(("8", "7"))
+    y = _import(client, case_id, "issued.csv", y_blob)
+    v = _import(client, case_id, "issued.csv", _listed(("2", "7")))
+    assert [(receipt["ok"], receipt["rows_dup"]) for receipt in (x, y, v)] == [(2, 0), (0, 2), (0, 2)]
+    view = _send(client, case_id, "issued.csv", y_blob)
+    again = _commit(client, case_id, view)
+    assert (again["ok"], again["rows_dup"], again.get("rows_corrected", 0)) == (0, 2, 0)
+
+    def paid():
+        items = _flows(client, case_id)
+        [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+        return edge["cnt"], edge["total"]
+
+    assert paid() == (2, "200.00")
+    response = client.delete(f"/api/v1/cases/{case_id}/sources/{view['import_id']}/operation",
+                             params={"expected_batch_id": str(again["batch_id"])})
+    assert response.status_code == 200, response.text
+    assert paid() == (2, "200.00")
+
+
+def test_a_number_written_in_one_piece_joins_only_the_numbers_it_agrees_with_all_of(client, make_case):
+    """PAY123 agrees with PAY-1-23 and with PAY-12-3, which are two numbers: never fewer than three payments."""
+    case_id = make_case()
+    result = _import(client, case_id, "segmented.csv", _table([[*PAYMENT_HEAD, "支付唯一编号"],
+        *([*PAYMENT_ROW, number] for number in ("PAY123", "PAY-1-23", "PAY-12-3", "PAY999"))], "csv"))
+    assert (result["ok"], result["rows_dup"]) == (3, 1)
+    items = _flows(client, case_id)
+    [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+    assert (edge["cnt"], edge["total"]) == (3, "300.00")
