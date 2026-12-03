@@ -11,8 +11,12 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
    truncated). The earlier record is kept, the later one folded.
    Two records that both declare a scoped event reference of the same scope
    (issuer, channel, business scope) with different numbers are two orders
-   of one numbering authority and never pair by rule; numbers in free summary
-   text or ordinary local serials carry no such scope and do not block.
+   of one numbering authority and never pair by rule. Nor do two records
+   whose free summaries carry order numbers of one shape (same non-digit
+   prefix with a letter, same length) with different values, such as
+   PAY-0001 and PAY-0002 (v6): the canvas never folds by guess, so the pair
+   is left for judgment. Each bank's own local serials differ in shape and
+   do not block.
 3. Remaining records pair on the same source date when at least one side has
    date precision only, in record order, unless that date is the first or last
    day of either ledger's coverage. The timed record (else the lower ID) is kept.
@@ -30,11 +34,13 @@ from collections import defaultdict, deque
 from datetime import timedelta
 import hashlib
 import json
+import re
+import unicodedata
 
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v5"
+POLICY = "ledger-mirror-pairs-v6"
 TOLERANCE = timedelta(seconds=120)
 PENDING_WINDOW = timedelta(hours=24)
 GROUP_LIMIT = 64
@@ -46,7 +52,7 @@ def _candidates(case_id):
     """Only keys with records from at least two different own ledgers."""
     return db.q_raw(f"""with base as (
             select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
-                f.trade_time,f.trade_time_utc,
+                f.trade_time,f.trade_time_utc,f.summary,
                 case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
             from effective_flows f
             where f.case_id=? and f.amount>0 and f.currency in {_CURRENCIES_SQL}
@@ -127,10 +133,43 @@ def _coverage(case_id, accounts):
           and trade_time is not null group by self_account""", [case_id, sorted(accounts)])}
 
 
-def _references_contradict(references, left, right):
-    """Both records declare a reference in one scope, and no number is shared."""
-    ours, theirs = references.get(left), references.get(right)
-    return bool(ours and theirs) and any(scope in theirs and not numbers & theirs[scope] for scope, numbers in ours.items())
+def _numbers_contradict(numbers, left, right):
+    """Both records state numbers of one scope (or shape), and none is shared.
+
+    ``numbers`` maps a record to {scope: {number}}: declared references by
+    their scope, or free-text order numbers by their shape."""
+    ours, theirs = numbers.get(left), numbers.get(right)
+    return bool(ours and theirs) and any(scope in theirs and not values & theirs[scope] for scope, values in ours.items())
+
+
+_ORDER_TOKEN = re.compile(r"[0-9A-Z]+(?:[-_.][0-9A-Z]+)*")
+
+
+def _fold_text(value):
+    return unicodedata.normalize("NFKC", value or "").upper()
+
+
+def _order_numbers(rows):
+    """Order numbers written in each record's free summary, by shape.
+
+    A shape is (non-digit prefix, length): PAY-0001 and PAY-0002 share one,
+    so two records showing only these are two orders. Only a token with a
+    letter before its first digit counts, compared after width and case
+    folding; bare digits (amounts, dates, card or bank serials) and the
+    pair's own account numbers are no order numbers. Two banks' local serials
+    normally differ in prefix or length and do not meet."""
+    found = {}
+    for row in rows:
+        accounts = {_fold_text(row["payer_account"]), _fold_text(row["payee_account"])}
+        shapes = defaultdict(set)
+        for token in _ORDER_TOKEN.findall(_fold_text(row.get("summary"))):
+            digit = next((index for index, char in enumerate(token) if char.isdigit()), None)
+            if digit is None or not any(char.isalpha() for char in token[:digit]) or token in accounts:
+                continue
+            shapes[(token[:digit], len(token))].add(token)
+        if shapes:
+            found[row["id"]] = shapes
+    return found
 
 
 def pairs(case_id, held=frozenset(), apart=frozenset()):
@@ -145,8 +184,10 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
     dated = _precision(case_id, rows)
     from . import event_resolution
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
+    orders = _order_numbers(rows)
 
-    contradict = lambda left, right: _references_contradict(references, left, right)
+    def contradict(left, right):
+        return _numbers_contradict(references, left, right) or _numbers_contradict(orders, left, right)
 
     result, used = [], set()
     queues = defaultdict(deque)
@@ -204,7 +245,7 @@ def _pending_candidates(case_id, used):
     """Opposite own-ledger records of one key left unfolded by the rules."""
     rows = db.q_raw(f"""with base as (
             select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
-                f.trade_time,f.trade_time_utc,
+                f.trade_time,f.trade_time_utc,f.summary,
                 case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
             from effective_flows f
             where f.case_id=? and f.amount>0 and f.currency in {_CURRENCIES_SQL}
@@ -498,7 +539,7 @@ def _matching_apart(left_rows, right_rows, dated, apart):
     return {payer: payee for payee, payer in taken.items()}
 
 
-def _group(left_rows, right_rows, dated, apart=frozenset(), references=None):
+def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, orders=None):
     """One judgment group (payer rows, payee rows) with its maximum matching.
 
     The matching is what a "same" answer states pair by pair, so it skips
@@ -511,12 +552,16 @@ def _group(left_rows, right_rows, dated, apart=frozenset(), references=None):
     rows_by_id = {row["id"]: row for row in (*left_rows, *right_rows)}
     # Among several members the algorithm chooses the pairs, so it also skips
     # a pair whose two records declare different numbers of one reference
-    # scope. One payer and one payee leave no choice: that pair is shown (with
-    # its low score) and only the user's own "same" can state it.
-    conflicts = frozenset()
-    if references and 2 < len(members) <= GROUP_LIMIT and any(flow_id in references for flow_id in members):
-        conflicts = frozenset(frozenset((left["id"], right["id"])) for left in left_rows for right in right_rows
-                              if _references_contradict(references, left["id"], right["id"]))
+    # scope, or show different order numbers of one shape in their free
+    # summaries. One payer and one payee leave no choice: that pair is shown
+    # (with its low score) and only the user's own "same" can state it.
+    conflicts, flags = frozenset(), {}
+    for flag, numbers in (("reference_conflict", references), ("order_conflict", orders)):
+        if numbers and 2 < len(members) <= GROUP_LIMIT and any(flow_id in numbers for flow_id in members):
+            found = frozenset(frozenset((left["id"], right["id"])) for left in left_rows for right in right_rows
+                              if _numbers_contradict(numbers, left["id"], right["id"]))
+            if found:
+                conflicts, flags[flag] = conflicts | found, True
     apart = frozenset(apart) | conflicts
     told_apart = len(members) <= GROUP_LIMIT and bool(apart)
     matching = (_matching_apart(left_rows, right_rows, dated, apart) if told_apart
@@ -544,8 +589,7 @@ def _group(left_rows, right_rows, dated, apart=frozenset(), references=None):
                        for kept, folded, gap, _ in matched[:GROUP_LIMIT]],
              "pair_count": len(matched),
              "least_count": len(members) - len(matched), "separate_count": len(members)}
-    if conflicts:
-        facts["reference_conflict"] = True
+    facts.update(flags)
     return {"key": group_key(members), "members": members,
             "sides": {row["id"]: "payer" for row in left_rows} | {row["id"]: "payee" for row in right_rows},
             "oversize": oversize, "score": score, "facts": facts,
@@ -574,6 +618,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset()):
     dated = dated_hint | _precision(case_id, rows)
     from . import event_resolution
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
+    orders = _order_numbers(rows)
     # Told-apart pairs by member, so each group looks only at its own.
     judged = defaultdict(set)
     for pair in apart:
@@ -598,12 +643,14 @@ def _pending(case_id, used, dated_hint, apart=frozenset()):
             # "same" answer would then turn over is one the user told apart
             # personally, and only the user's own "same" on this group does it.
             # In any other group the matching skips the pairs told apart.
-            group = _group(left_rows, right_rows, dated, frozenset() if answered else own, references)
-            if (group["facts"].get("reference_conflict") and not group["pairs"]
-                    or any(_references_contradict(references, kept, folded) for kept, folded in group["pairs"])):
-                # Two numbers of one numbering scope: unlikely one transfer.
-                group["score"] = min(group["score"], 15)
-                group["facts"]["reference_conflict"] = True
+            group = _group(left_rows, right_rows, dated, frozenset() if answered else own, references, orders)
+            for flag, numbers in (("reference_conflict", references), ("order_conflict", orders)):
+                if (group["facts"].get(flag) and not group["pairs"]
+                        or any(_numbers_contradict(numbers, kept, folded) for kept, folded in group["pairs"])):
+                    # Two numbers of one numbering scope, or two order numbers
+                    # of one shape: unlikely one transfer.
+                    group["score"] = min(group["score"], 15)
+                    group["facts"][flag] = True
             group["verdict"] = "separate" if answered else None
             groups.append(group)
     return [], groups
@@ -798,7 +845,9 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         stated = ([sorted(members)] if verdict == "separate" else
                   [[int(pair["kept"]), int(pair["folded"])] for pair in facts.get("pairs", ())])
         if not stated:
-            raise HTTPException(409, "两侧参考号同域不同号，没有可按同一批合并的配对；可认定各自独立" if facts.get("reference_conflict")
+            reason = ("两侧参考号同域不同号" if facts.get("reference_conflict")
+                      else "两侧摘要单号不同" if facts.get("order_conflict") else None)
+            raise HTTPException(409, f"{reason}，没有可按同一批合并的配对；可认定各自独立" if reason
                                 else "这些记录此前已逐对认定为不是同一笔，没有可按同一笔合并的配对")
         if any(flow_id not in members for pair in stated for flow_id in pair):
             raise HTTPException(409, "同笔分组已变化，请重新打开追踪核对")

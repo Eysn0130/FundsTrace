@@ -303,6 +303,23 @@ test('a batch whose every pair contradicts by reference does not offer "same bat
   assert.deepEqual(markup([single]).map(item => [item.label, item.disabled]), [['同一笔', false], ['两笔', false]]);
 });
 
+test('different order numbers of one shape in the summaries are named in the basis', () => {
+  // One payer, one payee (PAY-0001 / PAY-0002 in the free summaries): the pair is shown, the user answers.
+  const single = { group_key: 's', payer_ids: ['1'], payee_ids: ['3'], member_ids: ['1', '3'], score_same: 15, verdict: null,
+    facts: { payer_count: 1, payee_count: 1, amount: '100.00', currency: 'CNY', pair_count: 1, order_conflict: true,
+      pairs: [{ kept: '1', folded: '3', gap_seconds: 1, dates: ['2026-01-01'] }] } };
+  const [same, separate] = markup([single]);
+  assert.deepEqual([same.label, same.disabled, same.score, separate.score], ['同一笔', false, '15/100', '85/100']);
+  assert.equal(same.basis, '两侧相差 0 分钟 · CNY 100.00 · 两侧摘要单号不同');
+  // A batch with no uncontradicted pair says why "same batch" is unavailable.
+  const blocked = { group_key: 'g', payer_ids: ['1', '2'], payee_ids: ['3'], member_ids: ['1', '2', '3'], score_same: 15, verdict: null,
+    facts: { payer_count: 2, payee_count: 1, amount: '100.00', currency: 'CNY', pairs: [], pair_count: 0, order_conflict: true } };
+  const [batch, apart] = markup([blocked]);
+  assert.deepEqual([batch.label, batch.disabled], ['同一批', true]);
+  assert.equal(batch.basis, '两侧摘要单号不同，无法配成同一批；可答各自独立');
+  assert.match(apart.basis, /付款方 2 条 · 收款方 1 条 · 每条 CNY 100.00 · 含摘要单号不同的记录/);
+});
+
 test('the modal keeps an unavailable "same" disabled when it re-syncs its controls', () => {
   // syncContextSelection re-enables the options once the modal is ready; the same rule must hold there.
   const marker = "filter(button => button.dataset.mirrorVerdict).forEach(button => {";

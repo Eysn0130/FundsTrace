@@ -5034,19 +5034,21 @@ function mirrorJudgmentClosed() {
 
 function mirrorGroupBasis(group) {
   const facts = group.facts || {}, money = moneyHtml(facts.amount, facts.currency);
-  if ((facts.payer_count || 0) > 1 || (facts.payee_count || 0) > 1) {
-    return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${facts.reference_conflict ? ' · 含同域不同号的参考号' : ''}`;
-  }
+  const multi = (facts.payer_count || 0) > 1 || (facts.payee_count || 0) > 1;
+  const conflicts = [facts.reference_conflict && (multi ? '含同域不同号的参考号' : '两侧参考号同域不同号'),
+    facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同')].filter(Boolean).map(text => ` · ${text}`).join('');
+  if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
   const pair = facts.pairs?.[0];
   if (pair?.gap_seconds != null) {
     const gap = pair.gap_seconds < 3600 ? `${Math.round(pair.gap_seconds / 60)} 分钟` : `${(pair.gap_seconds / 3600).toFixed(1)} 小时`;
-    return `两侧相差 ${esc(gap)} · ${money}${facts.reference_conflict ? ' · 两侧参考号同域不同号' : ''}`;
+    return `两侧相差 ${esc(gap)} · ${money}${conflicts}`;
   }
-  return `两侧日期 ${esc((pair?.dates || []).join('／'))} · ${money}${facts.reference_conflict ? ' · 两侧参考号同域不同号' : ''}`;
+  return `两侧日期 ${esc((pair?.dates || []).join('／'))} · ${money}${conflicts}`;
 }
 
 /* No pair of the group can be stated as one transfer (every candidate pair
- * carries contradicting references, or was told apart): "same" is not offered. */
+ * carries contradicting references or summary order numbers, or was told
+ * apart): "same" is not offered. */
 function mirrorSameUnavailable(group) { return Number(group?.facts?.pair_count) === 0; }
 
 function mirrorGroupMarkup(selection, visible) {
@@ -5057,8 +5059,9 @@ function mirrorGroupMarkup(selection, visible) {
     const multi = group.payer_ids.length > 1 || group.payee_ids.length > 1;
     const score = Number(group.score_same) || 0;
     const unpairable = mirrorSameUnavailable(group);
-    const blocked = !unpairable ? '' : group.facts?.reference_conflict
-      ? `两侧参考号同域不同号，无法配成${multi ? '同一批' : '同一笔'}；可答${multi ? '各自独立' : '两笔'}`
+    const reason = group.facts?.reference_conflict ? '两侧参考号同域不同号' : group.facts?.order_conflict ? '两侧摘要单号不同' : '';
+    const blocked = !unpairable ? '' : reason
+      ? `${reason}，无法配成${multi ? '同一批' : '同一笔'}；可答${multi ? '各自独立' : '两笔'}`
       : `各对此前均已认定不是同一笔，无可合并的配对`;
     const option = (verdict, label, value) => `<button class="sg-item sg-mirror" type="button" data-mirror-verdict="${verdict}"
         data-group="${esc(group.group_key)}" aria-pressed="${String(group.verdict === verdict)}"${complete && !(verdict === 'same' && unpairable) ? '' : ' disabled'}>
