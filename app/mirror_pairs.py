@@ -974,11 +974,12 @@ def pair_page(case_id, group_key, offset=0, limit=PAIR_PAGE, anchor=None):
     """One page of a pending group's candidate pairs, for naming one pair.
 
     Pairs holding the anchor record come first, then the suggested pairs, then
-    the rest by time. Raises 409 when the group is no longer stored."""
-    from fastapi import HTTPException
+    the rest by time. Raises 409 ``mirror_group_changed`` when the group is
+    no longer stored."""
+    from .services.cases import ServiceError
     found = _group_pairs(case_id, group_key)
     if found is None:
-        raise HTTPException(409, "同笔分组已变化，请重新打开追踪核对")
+        raise ServiceError(409, "mirror_group_changed", "同笔分组已变化，请重新打开追踪核对")
     anchor = None if anchor is None else int(anchor)
     found.sort(key=lambda item: (anchor not in (item["payer"]["id"], item["payee"]["id"]), not item["suggested"],
                                  item["payer"]["trade_time"], item["payer"]["id"],
@@ -1019,15 +1020,21 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     named = {int(value) for value in member_ids}
     if scope == "pair" and (len(named) != 2 or len(member_ids) != 2):
         raise ServiceError(422, "mirror_pair_sides", "逐对认定须恰好指定付款、收款各一条记录")
+    changed = ServiceError(409, "mirror_group_changed", "同笔分组已变化，请重新打开追踪核对")
     with db._lock, db.transaction():
         if analysis_snapshot.revision(case_id) != expected_revision:
-            raise HTTPException(409, "分析已更新，请重新打开追踪核对后再认定")
+            raise ServiceError(409, "analysis_revision_stale", "分析已更新，请重新打开追踪核对后再认定")
         rows = db.q_raw("select oversize,score_same,facts_json from mirror_groups where case_id=? and group_key=?",
                         [case_id, group])
         members = {int(row["flow_id"]): row["side"] for row in db.q_raw(
             "select flow_id,side from mirror_group_members where case_id=? and group_key=?", [case_id, group])}
-        if not rows or (set(members) != named if scope == "group" else not named <= set(members)):
-            raise HTTPException(409, "同笔分组已变化，请重新打开追踪核对")
+        if not rows:
+            raise changed
+        if scope == "group" and rows[0]["oversize"]:
+            # The stored group is over the member limit: never answered whole.
+            raise ServiceError(409, "mirror_pair_scope_required", OVERSIZE_REFUSAL)
+        if set(members) != named if scope == "group" else not named <= set(members):
+            raise changed
         facts = json.loads(rows[0]["facts_json"])
         standing, _ = _standing_facts(case_id)
         if scope == "pair":
@@ -1052,8 +1059,6 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                                                  pair["payee"]["trade_time"].date().isoformat()})}]}
         else:
             pair_hint = '请逐对认定（scope: "pair"）'
-            if rows[0]["oversize"]:
-                raise ServiceError(409, "mirror_pair_scope_required", OVERSIZE_REFUSAL)
             # "Separate" is one statement about every payer/payee pair of the
             # group. "Same" states exactly the pairs the user was shown as one
             # transfer, each recorded on its own so it stands or lapses with its
@@ -1063,7 +1068,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
             stated = ([sorted(members)] if verdict == "separate" else
                       [[int(pair["kept"]), int(pair["folded"])] for pair in facts.get("pairs", ())])
             if any(flow_id not in members for pair in stated for flow_id in pair):
-                raise HTTPException(409, "同笔分组已变化，请重新打开追踪核对")
+                raise changed
             if not stated:
                 raise ServiceError(409, "mirror_pair_scope_required",
                                    f"两侧参考号同域不同号，没有可按同一批合并的配对；可认定各自独立，或{pair_hint}"

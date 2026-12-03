@@ -257,3 +257,46 @@ def test_review_7_an_oversized_group_refuses_a_whole_answer_with_the_pair_hint(c
         assert refused.value.status == 409 and refused.value.code == "mirror_pair_scope_required"
         assert 'scope: "pair"' in refused.value.message
     assert edge_of(client.get("/api/graph", params={"case_id": cid}).json()) == (65, "6500.00")
+
+
+def large_group(client, make_case, name):
+    cid = make_case(name)
+    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", f"{9900 - 100 * n}.00", "转账")
+                                                          for n in range(33)]))
+    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 10:10:00", "100.00", f"{100 + 100 * n}.00", "转账")
+                                                          for n in range(32)]))
+    graph = tracked(client, cid)
+    group, = graph["mirror_pending"]
+    return cid, graph, group
+
+
+def test_a_long_whole_group_request_is_validated_like_any_other(client, make_case):
+    # Over the 64-member limit, a request still fails for what is wrong with
+    # it; only a real oversized group is told to name pairs.
+    cid, graph, group = large_group(client, make_case, "Synthetic review 7 long request")
+    body = {"group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": "same",
+            "analysis_revision": graph["analysis_revision"]}
+    post = lambda case, payload: client.post(f"/api/v1/cases/{case}/mirror-decisions", json=payload)
+    for broken in ({**body, "unexpected": 1}, {**body, "verdict": "maybe"}, {**body, "group_key": "G"},
+                   {key: value for key, value in body.items() if key != "analysis_revision"},
+                   {**body, "member_ids": [*body["member_ids"][:-1], "x"]}):
+        assert post(cid, broken).status_code == 422, broken
+    assert post(999999, body).status_code == 404
+    refused(post(cid, {**body, "group_key": "f" * 32}), 409, "mirror_group_changed")
+    refused(post(cid, {**body, "analysis_revision": "0" * 32}), 409, "analysis_revision_stale")
+    refused(post(cid, body), 409, "mirror_pair_scope_required")
+
+
+def test_a_stale_or_changed_request_names_its_reason(client, make_case):
+    cid, graph, rows = voucher_case(client, make_case)
+    group, = graph["mirror_pending"]
+    repair_out, repair_in = rows[("设备检修", "09:30:00")], rows[("设备检修", "10:00:00")]
+    refused(name_pair(client, cid, group, repair_out, repair_in, "same", "0" * 32), 409, "analysis_revision_stale")
+    refused(name_pair(client, cid, group, repair_out, "999999", "same", graph["analysis_revision"]), 409, "mirror_group_changed")
+    refused(decide(client, cid, {**group, "member_ids": group["member_ids"][:2]}, "separate", graph["analysis_revision"]),
+            409, "mirror_group_changed")
+
+
+def test_a_page_of_a_group_that_changed_names_the_reason(client, make_case):
+    cid, _, _ = voucher_case(client, make_case)
+    refused(client.get(f"/api/v1/cases/{cid}/mirror-groups/{'f' * 32}/pairs"), 409, "mirror_group_changed")

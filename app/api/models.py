@@ -1,7 +1,7 @@
 """Explicit JSON models: identifiers and decimal amounts never use JS numbers."""
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer
 
 
 Identifier = Annotated[str, Field(pattern=r"^[1-9][0-9]*$")]
@@ -924,29 +924,19 @@ class MirrorDecisionRequest(ContractModel):
     member). "pair" names one payer and one payee record of the group
     (``member_ids`` lists exactly those two), any adjacent pair, also in a
     group too large to answer as a whole. A whole-group answer to an
-    oversized group (also one listing more members than the limit), and a
-    whole-group "same" whose suggested pairs do not pair every member, are
-    refused with 409 ``mirror_pair_scope_required``. A refused pair answer
-    names its reason: ``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or
+    oversized group (more than 64 members), and a whole-group "same" whose
+    suggested pairs do not pair every member, are refused with 409
+    ``mirror_pair_scope_required``. Other refusals name their reason:
+    ``analysis_revision_stale``, ``mirror_group_changed``, and for a pair
+    ``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or
     ``mirror_pair_already_judged``."""
     group_key: str = Field(pattern=r"^[0-9a-f]{32}$")
-    member_ids: list[Identifier] = Field(min_length=2, max_length=64)
+    # A hard bound only: whether a group can be answered as a whole (at most
+    # 64 members) is checked against the stored group, after validation.
+    member_ids: list[Identifier] = Field(min_length=2, max_length=4096)
     verdict: Literal["same", "separate"]
     analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
     scope: Literal["group", "pair"] = "group"
-
-    @model_validator(mode="before")
-    @classmethod
-    def _oversized_whole_group(cls, data):
-        # Only a group over the member limit can list more members than one
-        # request carries: refuse it as such (409, pointing to scope "pair")
-        # before the list is read against the limit (a 422).
-        if (isinstance(data, dict) and data.get("scope", "group") == "group"
-                and isinstance(data.get("member_ids"), list) and len(data["member_ids"]) > 64):
-            from app.mirror_pairs import OVERSIZE_REFUSAL
-            from app.services.cases import ServiceError
-            raise ServiceError(409, "mirror_pair_scope_required", OVERSIZE_REFUSAL)
-        return data
 
 
 class MirrorPairRecord(ContractModel):

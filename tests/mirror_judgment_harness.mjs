@@ -366,6 +366,9 @@ test('a refused request shows its message, never the raw error body', async () =
     vm.runInContext(app.slice(from, to), context); return context.api('/synthetic').then(() => 'resolved', error => error.message); };
   assert.equal(await failing('{"error":{"code":"http_409","message":"请求失败，请检查输入后重试"}}'), '请求失败，请检查输入后重试');
   assert.equal(await failing('{"detail":"同笔分组已变化，请重新打开追踪核对"}'), '同笔分组已变化，请重新打开追踪核对');
+  // A coded v1 refusal keeps its reason for the modal's notice.
+  assert.equal(await failing('{"error":{"code":"mirror_group_changed","message":"同笔分组已变化，请重新打开追踪核对"}}'),
+    '同笔分组已变化，请重新打开追踪核对');
   assert.equal(await failing('{"unexpected":true}'), '请求失败，请稍后重试');
   assert.equal(await failing('纯文本提示'), '纯文本提示');
 });
