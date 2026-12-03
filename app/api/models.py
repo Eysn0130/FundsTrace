@@ -234,6 +234,10 @@ class Flow(PreviewFlow):
     # Both records of a two-ledger mirror pair present: kept or folded (light row).
     mirror_role: Literal["kept", "folded"] | None = None
     mirror_peer_id: Identifier | None = None
+    # Two or more records of a same-side payment the user judged one present:
+    # the kept record, or a later one (light row), and the kept record's ID.
+    same_side_role: Literal["kept", "folded"] | None = None
+    same_side_kept_id: Identifier | None = None
     analysis_revision: str | None = None
     payer_display_account: str = ""
     payee_display_account: str = ""
@@ -993,6 +997,75 @@ class MirrorDecisionResult(ContractModel):
     group_key: str
     verdict: Literal["same", "separate"]
     analysis_revision: str
+
+
+class SameSideDecisionRequest(ContractModel):
+    """A user's answer about two flows of one same-side pending group.
+
+    Two flows of one ledger side with equal facts that no rule proves one
+    payment or two: one issuer number listed on rows a row ordinal alone
+    tells apart, or two spellings that may be one number (``PAY123`` beside
+    ``PAY-1-23``). ``member_ids`` names exactly those two flows. ``same``
+    counts them as one payment, ``separate`` closes the pair, ``open``
+    withdraws the earlier answer. Refusals name their reason:
+    ``analysis_revision_stale`` and ``same_side_group_changed`` (409),
+    ``same_side_pair_invalid`` (422), ``same_side_pair_already_judged`` and
+    ``same_side_conflict`` (409: a "same" joining flows whose numbers differ
+    part by part, or that the user told apart; withdraw that answer first)."""
+    group_key: str = Field(pattern=r"^[0-9a-f]{32}$")
+    member_ids: list[Identifier] = Field(min_length=2, max_length=2)
+    verdict: Literal["same", "separate", "open"]
+    analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class SameSideDecisionResult(ContractModel):
+    decision_id: str
+    group_key: str
+    verdict: Literal["same", "separate", "open"]
+    analysis_revision: str
+
+
+class SameSideNumberCell(ContractModel):
+    """An issued number or row ordinal as the original cell states it."""
+    heading: str
+    column: int
+    value: str
+    kind: Literal["issued", "ordinal"]
+
+
+class SameSideRecord(ContractModel):
+    """One flow of a same-side pair: its facts and its first active original row."""
+    id: Identifier
+    trade_time: str | None
+    amount: Amount
+    currency: str
+    summary: str
+    trade_no: str | None
+    balance: Amount | None
+    source_file: str | None
+    source_sheet: str | None
+    source_row: int | None
+    number_cells: list[SameSideNumberCell]
+
+
+class SameSidePairCandidate(ContractModel):
+    left: SameSideRecord
+    right: SameSideRecord
+    relation: Literal["possible", "same_number", "ordinal"]
+    # "excluded": one record is already judged the same payment as a record
+    # whose number differs from the other's part by part.
+    judged: Literal["same", "separate", "excluded"] | None
+
+
+class SameSidePairPage(ContractModel):
+    """One page of a same-side pending group's pairs."""
+    group_key: str
+    analysis_revision: str
+    anchor: Identifier | None
+    total: int
+    offset: int
+    limit: int
+    items: list[SameSidePairCandidate]
 
 
 class WithdrawnImport(ContractModel):

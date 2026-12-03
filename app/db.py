@@ -423,6 +423,67 @@ create table if not exists mirror_decision_members (
     sha256 varchar not null, parser_version varchar not null,
     primary key (case_id, decision_id, flow_id, source_id, source_row)
 );
+-- Issued numbers and row ordinals an import read from unmapped original
+-- cells (app/services/import_posting_overlap.py). A copy of original cells
+-- for the same-side analysis, packaged (format 9) since a restored case has
+-- no originals to read them again.
+create table if not exists source_number_cells (
+    case_id integer not null, source_id varchar not null, member_path varchar not null,
+    source_row bigint not null, header_row bigint not null, header_width bigint not null,
+    column_index integer not null, heading varchar not null, literal varchar not null, kind varchar not null,
+    primary key (case_id, source_id, member_path, source_row, column_index)
+);
+-- Members whose every row had its number cells read: a row of one without
+-- cells states no number (M5).
+create table if not exists source_number_members (
+    case_id integer not null, source_id varchar not null, member_path varchar not null,
+    primary key (case_id, source_id, member_path)
+);
+-- Why an import kept a row apart from fact-equal rows without proof that they
+-- are two payments (ordinal, r1, possible): the same-side analysis links only
+-- such rows. Import facts, packaged (format 9).
+create table if not exists source_row_bases (
+    case_id integer not null, source_id varchar not null, member_path varchar not null,
+    source_row bigint not null, basis varchar not null,
+    primary key (case_id, source_id, member_path, source_row)
+);
+-- Same-side pending groups and folds (app/same_side_pairs.py): derived with
+-- events and mirror folds, never packaged.
+create table if not exists same_side_state (
+    case_id integer primary key, policy varchar not null, numbers_version varchar not null default ''
+);
+create table if not exists same_side_groups (
+    case_id integer not null, group_key varchar not null, oversize boolean not null, policy varchar not null,
+    primary key (case_id, group_key)
+);
+create table if not exists same_side_group_members (
+    case_id integer not null, group_key varchar not null, flow_id bigint not null,
+    primary key (case_id, flow_id)
+);
+create table if not exists same_side_group_pairs (
+    case_id integer not null, group_key varchar not null, left_id bigint not null, right_id bigint not null,
+    relation varchar not null, judged varchar,
+    primary key (case_id, left_id, right_id)
+);
+create table if not exists same_side_folds (
+    case_id integer not null, flow_id bigint not null, kept_id bigint not null,
+    primary key (case_id, flow_id)
+);
+-- Same-side decisions are case facts: append-only, packaged (format 9). Each
+-- side names the original rows (source digest and size, member path and
+-- digest, physical row) of one flow when the user answered.
+create table if not exists same_side_decisions (
+    case_id integer not null, decision_id varchar not null, seq bigint not null,
+    verdict varchar not null, actor varchar not null, policy varchar not null,
+    created_at_utc timestamp not null, supersedes varchar,
+    primary key (case_id, decision_id)
+);
+create table if not exists same_side_decision_members (
+    case_id integer not null, decision_id varchar not null, side varchar not null,
+    source_sha256 varchar not null, source_size bigint not null, member_path varchar not null,
+    member_sha256 varchar not null, source_row bigint not null, flow_id bigint not null,
+    primary key (case_id, decision_id, side, source_sha256, source_size, member_path, member_sha256, source_row)
+);
 -- Disposable event-maintenance cache. Source journals remain authoritative;
 -- case packages exclude these tables and rebuild them after restoration.
 create table if not exists event_projection_cache_state (
@@ -760,6 +821,15 @@ def con():
                       select *,row_number() over(partition by case_id,account order by
                         source='manual' desc,marked_at desc,raw_account) choice from effective_main_account_declarations
                     ) select case_id,account,name,source,marked_at,raw_account from ranked where choice=1""")
+                # Every record a fold joins, with the record that represents its
+                # fact: a same-side payment judged one (same_side_folds) joins its
+                # kept record, and that record its two-ledger mirror (mirror_pairs).
+                candidate.execute("""create or replace view fact_fold_members as
+                    select s.case_id,s.flow_id,coalesce(mp.kept_id,s.kept_id) kept_id from same_side_folds s
+                      left join mirror_pairs mp on mp.case_id=s.case_id and mp.flow_id=s.kept_id
+                    union all
+                    select mp.case_id,mp.flow_id,mp.kept_id from mirror_pairs mp
+                      where not exists(select 1 from same_side_folds s where s.case_id=mp.case_id and s.flow_id=mp.flow_id)""")
                 for stmt in INDEXES.strip().split(";"):
                     if stmt.strip():
                         candidate.execute(stmt)
@@ -780,7 +850,8 @@ def con():
                 from . import evidence_resolution, event_resolution
                 evidence_resolution.ensure_card_projection()
                 event_resolution.ensure_bank_projection()
-                from . import mirror_pairs
+                from . import mirror_pairs, same_side_pairs
+                same_side_pairs.ensure()
                 mirror_pairs.ensure()
             except BaseException:
                 _con = None

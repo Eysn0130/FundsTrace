@@ -1,4 +1,5 @@
 """Case-bound review of postings, candidate provenance and manual selection."""
+from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import time
 from decimal import Decimal
@@ -438,6 +439,20 @@ def _decorate_rows(case_id, rows, roles):
             if row is not None and pair["peer_id"] in present:
                 row["mirror_role"] = "kept" if pair["kept_id"] == pair["flow_id"] else "folded"
                 row["mirror_peer_id"] = str(pair["peer_id"])
+        # A same-side payment the user judged one: the later records render
+        # light beside the kept one when two or more are in this view.
+        folds = db.q_raw("select flow_id,kept_id from same_side_folds where case_id=? and kept_id in "
+                         "(select kept_id from same_side_folds where case_id=? and flow_id in (select unnest(?::bigint[])))",
+                         [case_id, case_id, sorted(present)])
+        shown = defaultdict(set)
+        for fold in folds:
+            if fold["flow_id"] in present:
+                shown[fold["kept_id"]].add(fold["flow_id"])
+        for fold in folds:
+            row = rows.get(fold["flow_id"], rows.get(str(fold["flow_id"])))
+            if row is not None and len(shown[fold["kept_id"]]) > 1:
+                row["same_side_role"] = "kept" if fold["kept_id"] == fold["flow_id"] else "folded"
+                row["same_side_kept_id"] = str(fold["kept_id"])
     _recorded_counter_columns(case_id, locators)
     for row in rows.values():
         row["review_roles"] = roles.get(row["id"], [])
@@ -1230,6 +1245,8 @@ def read(case_id, canvas_id, anchor_id, count, first, context_reader, *, overvie
             candidate.update(event_state="confirmed", event_id=anchor.get("event_id"),
                              context_group=anchor.get("context_group"), context_relation="same_transaction")
     mirror_groups = _mirror_groups(case_id, rows, anchor_id)
+    from .. import same_side_pairs
+    same_side_groups = same_side_pairs.groups_for_rows(case_id, [int(key) for key in rows])
 
     accounts = [anchor[key] for key in ("payer_account", "payee_account") if anchor.get(key)]
     undated = db.q("""with accounts as (select unnest(?::varchar[]) account)
@@ -1264,7 +1281,7 @@ def read(case_id, canvas_id, anchor_id, count, first, context_reader, *, overvie
             "rows": _wire_rows(rows),
             "ordering": {"status": "partial" if reasons else "ok", "reasons": sorted(reasons)},
             "suggestions": _public_clues(suggestions),
-            "mirror_groups": mirror_groups,
+            "mirror_groups": mirror_groups, "same_side_groups": same_side_groups,
             "review": {"token": token, "directional_funds": directional_funds, "pair": pair, "principal": principal,
                        "cards": cards, **({"recorded_destination": destination} if destination else {}),
                        **recorded_scope}}
@@ -1318,9 +1335,10 @@ def _mirror_groups(case_id, rows, anchor_id=None):
 
 def _edge_pair_badges(case_id, rows):
     members = {row["flow_id"]: row for row in event_resolution.members(case_id, rows)}
-    # Two-ledger mirror folds count once already; they carry no pending badge.
+    # Folded records (two-ledger mirrors, same-side payments judged one)
+    # count once already; they carry no pending badge.
     folded = {item["flow_id"] for item in db.q_raw(
-        "select flow_id from mirror_pairs where case_id=? and flow_id in (select unnest(?::bigint[]))",
+        "select flow_id from fact_fold_members where case_id=? and flow_id in (select unnest(?::bigint[]))",
         [case_id, [int(key) for key in rows]])} if rows else set()
     observed = {}
     for row in rows.values():
@@ -1389,6 +1407,8 @@ def edge(body, context_reader, *, product=False):
     roles = {}
     destination = _add_recorded_destination(case_id, forward, rows, roles) if product else None
     mirror_groups = _mirror_groups(case_id, rows)
+    from .. import same_side_pairs
+    same_side_groups = same_side_pairs.groups_for_rows(case_id, [int(key) for key in rows])
     _decorate_rows(case_id, rows, roles)
     _edge_pair_badges(case_id, rows)
     front_money = [row for row in forward if not row.get("source_ledger")]
@@ -1418,7 +1438,7 @@ def edge(body, context_reader, *, product=False):
     token = _issue(case_id, canvas_id, 0, revision, rows, front_money, back_money, membership=membership,
                    trace_cards=suggestions)
     return {"anchor": {**forward[0], "id": None}, "analysis_revision": revision, "rows": _wire_rows(rows),
-            "mirror_groups": mirror_groups,
+            "mirror_groups": mirror_groups, "same_side_groups": same_side_groups,
             "ordering": {"status": "partial" if limited else "ok", "reasons": ["edge_context_limit"] if limited else []},
             "suggestions": _public_clues(suggestions), "review": {"token": token, "kind": "edge", "reference": reference, "cards": cards,
                                                    "directional_funds": directional_funds,

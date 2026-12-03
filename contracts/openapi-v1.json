@@ -1269,6 +1269,33 @@
             "title": "Raw Self Account",
             "type": "string"
           },
+          "same_side_kept_id": {
+            "anyOf": [
+              {
+                "pattern": "^[1-9][0-9]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Same Side Kept Id"
+          },
+          "same_side_role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "kept",
+                  "folded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Same Side Role"
+          },
           "self_account": {
             "title": "Self Account",
             "type": "string"
@@ -9413,6 +9440,330 @@
         "title": "ReviewAssistanceRequest",
         "type": "object"
       },
+      "SameSideDecisionRequest": {
+        "additionalProperties": false,
+        "description": "A user's answer about two flows of one same-side pending group.\n\nTwo flows of one ledger side with equal facts that no rule proves one\npayment or two: one issuer number listed on rows a row ordinal alone\ntells apart, or two spellings that may be one number (``PAY123`` beside\n``PAY-1-23``). ``member_ids`` names exactly those two flows. ``same``\ncounts them as one payment, ``separate`` closes the pair, ``open``\nwithdraws the earlier answer. Refusals name their reason:\n``analysis_revision_stale`` and ``same_side_group_changed`` (409),\n``same_side_pair_invalid`` (422), ``same_side_pair_already_judged`` and\n``same_side_conflict`` (409: a \"same\" joining flows whose numbers differ\npart by part, or that the user told apart; withdraw that answer first).",
+        "properties": {
+          "analysis_revision": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Analysis Revision",
+            "type": "string"
+          },
+          "group_key": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Group Key",
+            "type": "string"
+          },
+          "member_ids": {
+            "items": {
+              "pattern": "^[1-9][0-9]*$",
+              "type": "string"
+            },
+            "maxItems": 2,
+            "minItems": 2,
+            "title": "Member Ids",
+            "type": "array"
+          },
+          "verdict": {
+            "enum": [
+              "same",
+              "separate",
+              "open"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "group_key",
+          "member_ids",
+          "verdict",
+          "analysis_revision"
+        ],
+        "title": "SameSideDecisionRequest",
+        "type": "object"
+      },
+      "SameSideDecisionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "analysis_revision": {
+            "title": "Analysis Revision",
+            "type": "string"
+          },
+          "decision_id": {
+            "title": "Decision Id",
+            "type": "string"
+          },
+          "group_key": {
+            "title": "Group Key",
+            "type": "string"
+          },
+          "verdict": {
+            "enum": [
+              "same",
+              "separate",
+              "open"
+            ],
+            "title": "Verdict",
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision_id",
+          "group_key",
+          "verdict",
+          "analysis_revision"
+        ],
+        "title": "SameSideDecisionResult",
+        "type": "object"
+      },
+      "SameSideNumberCell": {
+        "additionalProperties": false,
+        "description": "An issued number or row ordinal as the original cell states it.",
+        "properties": {
+          "column": {
+            "title": "Column",
+            "type": "integer"
+          },
+          "heading": {
+            "title": "Heading",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "issued",
+              "ordinal"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "heading",
+          "column",
+          "value",
+          "kind"
+        ],
+        "title": "SameSideNumberCell",
+        "type": "object"
+      },
+      "SameSidePairCandidate": {
+        "additionalProperties": false,
+        "properties": {
+          "judged": {
+            "anyOf": [
+              {
+                "enum": [
+                  "same",
+                  "separate",
+                  "excluded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Judged"
+          },
+          "left": {
+            "$ref": "#/components/schemas/SameSideRecord"
+          },
+          "relation": {
+            "enum": [
+              "possible",
+              "same_number",
+              "ordinal"
+            ],
+            "title": "Relation",
+            "type": "string"
+          },
+          "right": {
+            "$ref": "#/components/schemas/SameSideRecord"
+          }
+        },
+        "required": [
+          "left",
+          "right",
+          "relation",
+          "judged"
+        ],
+        "title": "SameSidePairCandidate",
+        "type": "object"
+      },
+      "SameSidePairPage": {
+        "additionalProperties": false,
+        "description": "One page of a same-side pending group's pairs.",
+        "properties": {
+          "analysis_revision": {
+            "title": "Analysis Revision",
+            "type": "string"
+          },
+          "anchor": {
+            "anyOf": [
+              {
+                "pattern": "^[1-9][0-9]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anchor"
+          },
+          "group_key": {
+            "title": "Group Key",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/SameSidePairCandidate"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "offset": {
+            "title": "Offset",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "group_key",
+          "analysis_revision",
+          "anchor",
+          "total",
+          "offset",
+          "limit",
+          "items"
+        ],
+        "title": "SameSidePairPage",
+        "type": "object"
+      },
+      "SameSideRecord": {
+        "additionalProperties": false,
+        "description": "One flow of a same-side pair: its facts and its first active original row.",
+        "properties": {
+          "amount": {
+            "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "balance": {
+            "anyOf": [
+              {
+                "pattern": "^-?[0-9]+\\.[0-9]{2}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Balance"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Id",
+            "type": "string"
+          },
+          "number_cells": {
+            "items": {
+              "$ref": "#/components/schemas/SameSideNumberCell"
+            },
+            "title": "Number Cells",
+            "type": "array"
+          },
+          "source_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source File"
+          },
+          "source_row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Row"
+          },
+          "source_sheet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Sheet"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          },
+          "trade_no": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trade No"
+          },
+          "trade_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trade Time"
+          }
+        },
+        "required": [
+          "id",
+          "trade_time",
+          "amount",
+          "currency",
+          "summary",
+          "trade_no",
+          "balance",
+          "source_file",
+          "source_sheet",
+          "source_row",
+          "number_cells"
+        ],
+        "title": "SameSideRecord",
+        "type": "object"
+      },
       "SourceBalanceChange": {
         "additionalProperties": false,
         "properties": {
@@ -16467,6 +16818,275 @@
           }
         },
         "summary": "Review Model Trial",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/same-side-decisions": {
+      "post": {
+        "description": "Answer whether two same-side flows of a pending group are one payment.",
+        "operationId": "v1_same_side_decision",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SameSideDecisionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SameSideDecisionResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Same Side Decision",
+        "tags": [
+          "v1"
+        ]
+      }
+    },
+    "/api/v1/cases/{case_id}/same-side-groups/{group_key}/pairs": {
+      "get": {
+        "description": "Pairs of one same-side pending group, a page at a time.",
+        "operationId": "v1_same_side_group_pairs",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "case_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[1-9][0-9]{0,18}$",
+              "title": "Case Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "group_key",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{32}$",
+              "title": "Group Key",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "maximum": 1000000,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 64,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "anchor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[1-9][0-9]{0,18}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Anchor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SameSidePairPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid file or request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Application is not activated"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Case, session or source not found"
+          },
+          "405": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "HTTP method is not supported"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "State conflict or source unavailable"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Invalid parameters or mapping"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Operation failed safely"
+          }
+        },
+        "summary": "Same Side Group Pairs",
         "tags": [
           "v1"
         ]

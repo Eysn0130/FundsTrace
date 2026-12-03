@@ -114,13 +114,16 @@ def _fact_members(case_id, flows, *, partial=False):
                 where case_id=? and status='confirmed' and event_id in (select unnest(?::varchar[]))""",
                 [case_id, names[offset:offset + funds_projection.CHUNK]]):
             members[events[entry["event_id"]]].append(entry["flow_id"])
-    # A two-ledger mirror fold keeps one record; its peer is the other ledger's entry.
+    # A fold keeps one record: a two-ledger mirror's peer is the other ledger's
+    # entry, and a same-side payment judged one adds its other records.
     kept = [int(row["id"]) for row in flows if (str(row["id"]) not in members if partial
-                                                else row.get("fact_kept_id") is not None)]
+                                                else row.get("fact_rep_id", row.get("fact_kept_id")) is not None)]
     for offset in range(0, len(kept), funds_projection.CHUNK):
-        members.update((row["flow_id"], [row["flow_id"], row["peer_id"]]) for row in db.q_raw(
-            """select cast(flow_id as varchar) flow_id,cast(peer_id as varchar) peer_id from mirror_pairs
-            where case_id=? and flow_id in (select unnest(?::bigint[]))""",
+        members.update((row["flow_id"], [row["flow_id"], *(peer for peer in row["members"] if peer != row["flow_id"])])
+                       for row in db.q_raw(
+            """select cast(m.flow_id as varchar) flow_id,list(cast(o.flow_id as varchar) order by o.flow_id) members
+            from fact_fold_members m join fact_fold_members o on o.case_id=m.case_id and o.kept_id=m.kept_id
+            where m.case_id=? and m.flow_id in (select unnest(?::bigint[])) group by m.flow_id""",
             [case_id, kept[offset:offset + funds_projection.CHUNK]]))
     return members
 

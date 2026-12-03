@@ -242,14 +242,17 @@ def declared_references(case_id, flow_ids):
 
 
 def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None):
-    """Maintain events, then two-ledger mirror folds, in the caller's transaction.
+    """Maintain events, then same-side and two-ledger mirror folds, in the caller's transaction.
 
     Mirror pairs depend on the final event membership (confirmed and conflict
     members never fold), so they are recomputed after every return path.
     """
-    from . import mirror_pairs
+    from . import mirror_pairs, same_side_pairs
     result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full,
                              pair_decision=pair_decision)
+    # Same-side folds read event membership and come before the two-ledger
+    # rule, which pairs one record of each same-side payment.
+    same_side_pairs.rebuild(case_id)
     mirror_pairs.rebuild(case_id)
     return result
 

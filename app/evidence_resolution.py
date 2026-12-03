@@ -1029,7 +1029,7 @@ def ensure_card_projection():
         [_FORMER_INSTITUTION_REASON, *_FORMER_INSTITUTION_STATUSES])}
     cases = sorted({row["case_id"] for row in stale} | former)
     if cases:
-        from . import analysis_snapshot, mirror_pairs
+        from . import analysis_snapshot, mirror_pairs, same_side_pairs
         # One case per transaction: a startup stopped midway keeps the cases
         # already done (their version mark commits with them).
         for case_id in cases:
@@ -1044,7 +1044,8 @@ def ensure_card_projection():
                 # Endpoints changed: two-ledger folds depend on them, and a
                 # changed fold changes the counts, so the revision moves too.
                 # A repaired split always moves it: its nodes are other nodes.
-                if mirror_pairs.rebuild(case_id) or case_id in former:
+                same_side = same_side_pairs.rebuild(case_id)
+                if mirror_pairs.rebuild(case_id) or same_side or case_id in former:
                     analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         db.con().execute("checkpoint")
 

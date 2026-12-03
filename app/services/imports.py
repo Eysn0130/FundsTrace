@@ -2429,6 +2429,8 @@ def _run(import_id):
                     """, [session["case_id"], session["case_id"]])[0]["n"]
             if table_plan is not None:
                 _write_feedback_journal(session["case_id"], import_id, table_plan)
+                from .import_posting_overlap import record_number_cells
+                record_number_cells(session["case_id"], import_id, table_plan)
                 import_validation.verify_table_write(session["case_id"], import_id, table_plan["profile"], manifest)
                 if is_pdf_text:
                     actual = db.q_raw("""select f.self_account from flows f join flow_sources s

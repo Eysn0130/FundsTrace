@@ -496,7 +496,7 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             member = memberships.get(str(row["id"]), {})
             # Internal fold keys never reach this DTO. Mirror fields appear only
             # on rows of a two-ledger pair whose both records are listed.
-            for key in ("fact_kept_id", "fact_mirror_peer_id", "fact_mirror_rule"):
+            for key in ("fact_rep_id", "fact_kept_id", "fact_mirror_peer_id", "fact_mirror_rule"):
                 row.pop(key, None)
             if row.get("mirror_role") is None:
                 row.pop("mirror_role", None)
@@ -824,6 +824,9 @@ def _graph(case_id: int, canvas_id: int, view=None):
     source_ledger.attach_graph(case_id, canvas_id, result, view)
     # Pending same-pair groups with both sides on this canvas (ticket P0-2).
     result["mirror_pending"] = mirror_pairs.pending_on_canvas(case_id, canvas_id)
+    # Same-side rows no rule proves one payment or two (app/same_side_pairs.py).
+    from . import same_side_pairs
+    result["same_side_pending"] = same_side_pairs.pending_on_canvas(case_id, canvas_id)
     return result
 
 
@@ -2272,12 +2275,17 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         raise HTTPException(422, "带分析修订或画布成员摘要的导出必须指定案件")
     if case_id is None:
         return ""
-    from . import analysis_snapshot, mirror_pairs
+    from . import analysis_snapshot, mirror_pairs, same_side_pairs
     with db._lock:
         if expected is not None:
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership)
-        return mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)) if note else ""
+        if not note:
+            return ""
+        # Two-ledger groups, then same-side groups (D8): both still counted as recorded.
+        return "；".join(text for text in (
+            mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)),
+            same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, flow_ids))) if text)
 
 
 def _graph_png_bytes(image: str) -> bytes:
@@ -2409,6 +2417,8 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
             row.update(event_id=member.get("event_id", ""), event_state=member.get("status", "unknown"))
         # Inside the same lock as the rows it describes.
         mirror_note = mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id))
+        from . import same_side_pairs
+        same_side_note = same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id))
         registry = {}
         if resolution:
             wanted = {row[side + "_account"] for row in rows for side in ("payer", "payee")
@@ -2421,7 +2431,8 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
                 params=[case_id, canvas_id, case_id])
             registry = {item["account"]: item for item in metadata}
     snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows}
-    return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note)
+    return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note,
+                             same_side_note=same_side_note)
 
 
 def _tracked_export_data(case_id, canvas_id):
@@ -2439,7 +2450,8 @@ def _tracked_export_data(case_id, canvas_id):
     return rows, _pending_accounts(case_id, canvas_id)
 
 
-def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, registry, snapshot=None, mirror_note=""):
+def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, registry, snapshot=None, mirror_note="",
+                      same_side_note=""):
     cols = {"trade_time": "交易时间", "trade_no": "交易流水号",
             "payer_name": "付款户名", "payer_account": "付款账号", "payer_bank": "付款开户行",
             "payee_name": "收款户名", "payee_account": "收款账号", "payee_bank": "收款开户行",
@@ -2553,6 +2565,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 ("未确定记录", "资金效果未确定的记录未计入流水统计；非资金事件单独保留，不计入金额与交易笔数。"),
                 ("统计策略", "evidence-bounded-funds-v1"),
             ] + ([("同笔待认定", mirror_note)] if mirror_note else [])
+              + ([("同侧待认定", same_side_note)] if same_side_note else [])
               + ([("解析修订", current_resolution["revision"]),
                    ("账务记录口径", "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).to_excel(w, index=False, sheet_name="统计口径")
         # openpyxl otherwise interprets user strings beginning '=' as formulas
