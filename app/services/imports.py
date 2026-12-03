@@ -2483,7 +2483,9 @@ def _run(import_id):
             if not pdf_source_only:
                 receipt["resolution"] = evidence_resolution.rebuild(session["case_id"])
                 from .. import event_resolution
-                event_resolution.rebuild(session["case_id"], changed_sources=[import_id])
+                # A former import whose link this import moved changed too.
+                event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
+                    {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
             from . import materials
             materials.register(session['case_id'],import_id,request.get('material_group_id') or import_id)
             if receipt["ok"] and _TRIAL_LAYOUT_DECISION in request:

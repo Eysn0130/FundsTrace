@@ -37,7 +37,7 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 
 会话同时绑定案件与 surface。v1 不能接管 legacy 会话，legacy 不能读写 v1 会话。v1 列表可显示同案 legacy 记录，React 将它导向 G6 工作区。新建 legacy 会话可在预览时绑定案件；未绑定者在第一次有效重新预览／提交时绑定，此后不能换案。旧进度接口须提供绑定案件，不接受 glob。此前旧磁盘缓存和旧进程内任务不会被扫描或伪装成新的持久会话。
 
-同一会话并发提交只启动一次；`parsing/importing/done` 状态再次提交返回 `started:false`，不覆盖冻结请求。错误后可重新预览并确认重试。事务同时提交流水、批次、主账号、来源关联与成功回执。`result.ok` 为本次新增流水，`rows_dup` 为重复行，`skipped` 为解析跳过行，`batch_id` 为字符串；进度 `done/total` 不能当作新增笔数。
+同一会话并发提交只启动一次；`parsing/importing/done` 状态再次提交返回 `started:false`，不覆盖冻结请求。错误后可重新预览并确认重试。事务同时提交流水、批次、主账号、来源关联与成功回执。`result.ok` 为本次新增流水，`rows_dup` 为重复行，`skipped` 为解析跳过行，`batch_id` 为字符串；进度 `done/total` 不能当作新增笔数。重导原件补回旧规则合并的指令时，旧导入同一原行的重复关联在同一事务内改挂到补回的流水：`rows_corrected` 为改挂条数，`source_corrections` 逐条给出旧来源 `source_id`、记录号 `record_no`、成员路径 `member_path`、物理行 `source_row` 及改挂前后的 `from_flow_id`／`to_flow_id`（字符串）；没有改挂时两个字段都不出现。旧导入的回执不变。条件见[普通表格的判重与账户身份](import-lifecycle.md#普通表格的判重与账户身份)。
 
 任务、尝试次数和回执存于数据库。完成状态只在数据事务提交返回后单独标记，`done` 之前进度和会话列表都不返回 `result`。完成标记写失败时，本进程在数据提交已返回且工作线程退出后，由后续的进度、导入记录、提交或按原件撤回请求补标 `done`，不重放写入。预览确认绑定了当时受本案历史来源留置的原行；提交时这些原行被释放或判定不同，或会话没有该绑定而本案已有登记来源，任务以 `error/preview_history_changed` 结束、零写入，重新预览后可再确认。启动恢复把回执已提交的旧进程 `importing` 任务补标 `done`，其余遗留活动任务标为 `error/import_interrupted`，均不自动重放；用户从“导入记录”继续，重新预览原文件后确认。已完成回执可重读，即使原文件后来已清理。`ready` 尚未形成任务，进度接口返回 404，应从会话列表发现。`source_available/recoverable` 是廉价文件元数据提示，实际预览／提交仍须完整内容核验。
 
