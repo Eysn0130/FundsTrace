@@ -374,21 +374,23 @@ def _reference_token(numbers):
 def _unmapped_relation(item, original, other, mapped, *, registered=False):
     """What the unmapped cells of two fact-equal rows say about their postings.
 
-    ``None``: nothing differs, or only an ordinary remark, which is no evidence
-    of a second settlement; or the rows report one running balance after a
-    movement, which a second posting would have changed. ``("distinct",
-    numbers, columns)``: a number the issuer assigns per posting is present on
-    both rows and differs, the rows carry no mapped transaction number, and
-    nothing else differs; within one table region a differing row ordinal
-    (序号, 行号 ...) counts the same way. ``numbers`` is ``(issued numbers,
-    row ordinals)`` of the first row. ``("unknown", columns)``: any other
-    difference, whose role is not established; the row stays pending.
-    ``registered`` compares with a row of another registered table: only the
-    columns both tables name are read, since one export may simply carry
-    more, and its row ordinals are not read at all.
+    ``("distinct", numbers, columns)``: a number the issuer assigns per
+    posting (支付编号, 凭证号 ...) is stated on both rows and differs. That is
+    two postings whatever else agrees: a running balance restored by the
+    movements between them, a local serial number both reuse, or a time
+    written with ``T`` on one and a space on the other. Within one table
+    region a differing row ordinal (序号, 行号 ...) counts the same way when
+    nothing else differs and the rows carry no mapped transaction number;
+    under one mapped transaction number it leaves both rows pending.
+    ``numbers`` is ``(issued numbers, row ordinals)`` of the first row.
+    ``None``: nothing differs, only an ordinary remark, or the rows report
+    one running balance after a movement and only cells of no established
+    role differ (a second posting would have changed the balance).
+    ``("unknown", columns)``: any other difference, whose role is not
+    established; the row stays pending. ``registered`` compares with a row of
+    another registered table: only the columns both tables name are read,
+    since one export may simply carry more, and its row ordinals are not read.
     """
-    if item.get("balance") not in (None, "") and Decimal(item["amount"]):
-        return None
     left = _unmapped_cells(original, mapped)
     right = _unmapped_cells(other, frozenset() if registered else mapped)
     if left is None or right is None:
@@ -402,12 +404,31 @@ def _unmapped_relation(item, original, other, mapped, *, registered=False):
     if not differing:
         return None
     cited = [(name, (left.get(name) or right[name])[0] + 1) for name in differing]
-    issued = [name for name in differing if name in _ROW_ORDINAL or _issued(name)]
-    if (len(issued) == len(differing) and not item.get("trade_no")
-            and all(name in left and name in right and _usable_reference(left[name][1])
-                    and _usable_reference(right[name][1]) for name in issued)):
-        return "distinct", (_issued_numbers(left), _row_ordinals(left)), cited
+    numbers = (_issued_numbers(left), _row_ordinals(left))
+
+    def stated(name):
+        return name in left and name in right and _usable_reference(left[name][1]) and _usable_reference(right[name][1])
+
+    issued = [name for name in differing if _issued(name)]
+    if issued and all(stated(name) for name in issued):
+        return "distinct", numbers, cited
+    ordinals = [name for name in differing if name in _ROW_ORDINAL]
+    if ordinals and len(ordinals) == len(differing) and all(stated(name) for name in ordinals):
+        return ("unknown", cited) if item.get("trade_no") else ("distinct", numbers, cited)
+    if item.get("balance") not in (None, "") and Decimal(item["amount"]):
+        return None
     return "unknown", cited
+
+
+def _respelled_differences(original, registered_row, mapped):
+    """Names of the cells both tables name that differ, beyond remarks and request numbers."""
+    left = _unmapped_cells(original, mapped)
+    right = _unmapped_cells(registered_row, frozenset())
+    if left is None or right is None:
+        return []
+    return sorted(name for name in left.keys() & right.keys()
+                  if left[name][1] != right[name][1] and not _REMARK_HEADING.search(name)
+                  and not (_REQUEST_NUMBER.search(name) and _ISSUED_NUMBER.search(name)))
 
 
 def _same_issued_numbers(numbers, registered):
@@ -696,7 +717,9 @@ def _one_posting(item, peer, original, other, same_region, evidence, container, 
     running balance after a movement under a transaction number that this
     table region gives to no other row (``twins()`` are the physical rows
     with these facts). A second posting would have moved the balance; a
-    number shared with a reversal or another leg proves nothing.
+    number shared with a reversal or another leg proves nothing. A standalone
+    table asks this only when its unmapped cells do not tell the rows apart:
+    a differing issued number or row ordinal outweighs one running balance.
     """
     if evidence:
         folded = (item.get("_occurrence_key") and item["_occurrence_key"] == peer.get("_occurrence_key")
@@ -918,7 +941,9 @@ def held_rows(case, plan, rows, session, snapshot):
         def facts(row):
             number = row["_source_row"]
             if number not in signatures:
-                signatures[number] = (importer._row_key(row), row.get("self_account") or "", row.get("self_name") or "")
+                # The writer folds by this reading: a time written with T or a
+                # space is one fact here as there.
+                signatures[number] = (importer._posting_key(row), row.get("self_account") or "", row.get("self_name") or "")
             return signatures[number]
 
         def twins(row, path):
@@ -933,7 +958,7 @@ def held_rows(case, plan, rows, session, snapshot):
             if pos in held:
                 continue
             anchor=membership.get(pos)
-            identity = importer._row_key(item)
+            identity = importer._posting_key(item)
             scope = item.get("_occurrence_scope")
             verified = table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][pos - 1]["details"]
             mapped = frozenset().union(*roles.get((member, original[0]), {}).values()) if original else frozenset()
@@ -961,7 +986,7 @@ def held_rows(case, plan, rows, session, snapshot):
                         # ZIP keeps different physical records by key. It
                         # cannot consume the standalone same-row fold.
                         and (not archived or original[2] != other[2])
-                        and (original[2] == other[2]) == (identity == importer._row_key(peer))):
+                        and (original[2] == other[2]) == (identity == importer._posting_key(peer))):
                     continue
                 # Institutions declared apart keep separate books; verified
                 # independent vouchers are kept or folded by their own proof.
@@ -969,13 +994,16 @@ def held_rows(case, plan, rows, session, snapshot):
                         and scope != peer["_occurrence_scope"]
                         or verified and table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][peer["_source_row"] - 1]["details"]):
                     continue
-                if facts(item) == facts(peer) and _one_posting(
+                # A differing issued number or row ordinal outweighs one
+                # running balance: the movements between the rows may have
+                # restored it.
+                if relation is not None and relation[0] == "distinct":
+                    separated(pos, relation[1], relation[2], "同表")
+                    continue
+                if relation is None and facts(item) == facts(peer) and _one_posting(
                         item, peer, original, other,
                         bool(original and other and member == peer_member and original[0] == other[0]),
                         evidence, container, lambda: twins(item, member)):
-                    continue
-                if relation is not None and relation[0] == "distinct":
-                    separated(pos, relation[1], relation[2], "同表")
                     continue
                 if relation is not None:
                     cells = "、".join(f"R{number}C{column}「{name}」" for name, column in relation[1][:8])
@@ -998,12 +1026,24 @@ def held_rows(case, plan, rows, session, snapshot):
                 for fid, prior, src, old_member, sha, old_number, _ in history.get(key, ()):
                     if sha == members.get(member) and pos in replays:
                         continue
-                    if own != (importer._row_key(prior), prior.get("self_account") or "", prior.get("self_name") or ""):
+                    if own != (importer._posting_key(prior), prior.get("self_account") or "", prior.get("self_name") or ""):
                         continue
                     registered_row = old.get(src, {}).get((old_member, old_number))
                     relation = _unmapped_relation(item, original, registered_row, mapped, registered=True)
                     if relation is not None and relation[0] == "distinct":
                         separated(pos, relation[1], relation[2], "本案已登记来源")
+                        break
+                    # A time written with T on one row and a space on the other
+                    # is one reading only for a copy: when any other cell both
+                    # tables name differs (a row ordinal included), neither
+                    # reuse nor a new posting is proved.
+                    if ((item.get("trade_time_original") or "") != (prior.get("trade_time_original") or "")
+                            and (cells := _respelled_differences(original, registered_row, mapped))):
+                        plan.setdefault("_card_conflict_notes", {})[pos] = (
+                            f"本案已登记来源有规范字段相同、仅时间写法不同的原行，同名原格{'、'.join(cells[:8])}原值不同，"
+                            f"无法认定为同一行的另存，本行待核（{SOURCE_REFERENCE_POLICY}）。")
+                        plan.setdefault(_REFERENCE_HOLDS, {})[pos] = True
+                        held.add(pos)
                         break
                     registered_cells = _unmapped_cells(registered_row, frozenset())
                     numbers = _issued_numbers(registered_cells) if registered_cells is not None else {}
@@ -1021,6 +1061,8 @@ def held_rows(case, plan, rows, session, snapshot):
                         plan.setdefault(_REFERENCE_HOLDS, {})[pos] = True
                         held.add(pos)
                         continue
+                if pos in held:
+                    continue
             for fid, prior, src, old_member, sha, old_number, alternate in history.get(key, ()):
                 # Only exact already-linked physical positions can establish a
                 # prior flow for the proved pair. Compare all other competitors.
@@ -1038,7 +1080,7 @@ def held_rows(case, plan, rows, session, snapshot):
                     continue
                 other = old.get(src,{}).get((old_member,old_number))
                 if pos in separate and own == (
-                        importer._row_key(prior), prior.get("self_account") or "", prior.get("self_name") or ""):
+                        importer._posting_key(prior), prior.get("self_account") or "", prior.get("self_name") or ""):
                     # A registered row of other bytes is this posting only
                     # when its own original states the same issued number.
                     registered_cells = _unmapped_cells(other, frozenset())
@@ -1063,7 +1105,7 @@ def held_rows(case, plan, rows, session, snapshot):
                     continue
                 if _distinct(item,original,prior,other):
                     continue
-                if identity == importer._row_key(prior) and (
+                if identity == importer._posting_key(prior) and (
                         (member, members.get(member), number) == (old_member,sha,old_number)
                         or not archived and original and other and member == old_member and original[0] == other[0]
                            and original[2] is not None and original[2] == other[2]):

@@ -719,3 +719,103 @@ def test_one_account_number_is_one_account_whatever_its_bank_is_written(client, 
     assert registry.status_code == 200, registry.text
     assert "fte_" not in registry.text and "institution_" not in registry.text
     assert "fte_" not in client.get(f"/api/v1/cases/{case_id}/flows").text
+
+
+PAID_HEAD = ["本方账号", "本方户名", "对方账号", "对方户名", "借贷标志", "交易金额", "余额", "交易时间", "交易流水号", "币种", "支付编号"]
+
+
+def _paid(moment, counter, direction, balance, serial, payment):
+    return ["SYN-P-A", "SYN A", counter, f"SYN {counter[-1]}", direction, "100.00", balance, moment, serial, "CNY", payment]
+
+
+def test_a_second_payment_in_another_file_is_not_folded_by_its_balance_or_its_time_spelling(client, make_case):
+    """A pays B 100 (balance 900), receives 100 from C (1000) and pays B 100 again (900) in one second.
+
+    Both payments reuse the local serial number; their payment numbers differ.
+    The second file holds only the third row, its time written with a space.
+    """
+    case_id = make_case()
+    moment = "2026-12-01T10:00:00+08:00"
+    first = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
+        _paid(moment, "SYN-P-B", "借", "900.00", "BANK20261201001234", "PAY0001"),
+        _paid(moment, "SYN-P-C", "贷", "1000.00", "BANK20261201001235", "PAY0003")], "csv"))
+    assert (first["ok"], first["rows_dup"]) == (2, 0)
+    second = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
+        _paid(moment.replace("T", " "), "SYN-P-B", "借", "900.00", "BANK20261201001234", "PAY0002")], "csv"))
+    assert (second["ok"], second["rows_dup"]) == (1, 0)
+    items = _flows(client, case_id)
+    assert len(items) == 3
+    graph = _graph(client, case_id, [item["id"] for item in items])
+    paid = [edge for edge in graph["edges"] if (edge["source"], edge["target"]) == ("SYN-P-A", "SYN-P-B")]
+    assert [(edge["cnt"], edge["total"]) for edge in paid] == [(2, "200.00")]
+
+
+_PAID_CASES = iter(range(1, 1000))
+
+
+def _paid_case(client, make_case, first_rows, second_rows, head=PAID_HEAD):
+    """Import one table, then optionally a second one of the same name; report A→B and the second's records."""
+    case_id = make_case(f"Synthetic paid case {next(_PAID_CASES)}")
+    first = _import(client, case_id, "ledger.csv", _table([head, *first_rows], "csv"))
+    second = _send(client, case_id, "ledger.csv", _table([head, *second_rows], "csv")) if second_rows else None
+    result = _commit(client, case_id, second) if second else None
+    items = _flows(client, case_id)
+    graph = _graph(client, case_id, [item["id"] for item in items])
+    paid = [(edge["cnt"], edge["total"]) for edge in graph["edges"] if (edge["source"], edge["target"]) == ("SYN-P-A", "SYN-P-B")]
+    records = (client.get(f"/api/v1/cases/{case_id}/imports/{second['import_id']}/records").json()["items"] if second else [])
+    return first, result, paid, [record["disposition"] for record in records]
+
+
+MOMENT = "2026-12-01T10:00:00+08:00"
+SPACED = MOMENT.replace("T", " ")
+
+
+@pytest.mark.parametrize("second_moment", [MOMENT, SPACED])
+def test_payments_told_apart_by_their_number_stay_two_whatever_the_balance(client, make_case, second_moment):
+    """Equal balance, one local serial number, different payment numbers: two payments, in one file or two."""
+    rows = [_paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "PAY0001"),
+            _paid(MOMENT, "SYN-P-C", "贷", "1000.00", "BANK20261201001235", "PAY0003")]
+    third = _paid(second_moment, "SYN-P-B", "借", "900.00", "BANK20261201001234", "PAY0002")
+    first, second, paid, dispositions = _paid_case(client, make_case, rows, [third])
+    assert (second["ok"], second["rows_dup"], dispositions, paid) == (1, 0, ["imported"], [(2, "200.00")])
+    first, second, paid, _ = _paid_case(client, make_case, [*rows, third], [])
+    assert (first["ok"], first["rows_dup"], paid) == (3, 0, [(2, "200.00")])
+
+
+def test_the_same_payment_exported_again_with_a_space_is_one(client, make_case):
+    rows = [_paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "PAY0001")]
+    again = [_paid(SPACED, "SYN-P-B", "借", "900.00", "BANK20261201001234", "PAY0001")]
+    first, second, paid, dispositions = _paid_case(client, make_case, rows, again)
+    assert (second["ok"], second["rows_dup"], dispositions, paid) == (0, 1, ["duplicate"], [(1, "100.00")])
+
+
+ORDINAL_HEAD = ["序号", *PAID_HEAD[:-1]]
+
+
+def test_rows_of_one_table_numbered_apart_stay_two_whatever_the_balance(client, make_case):
+    """Without a mapped transaction number, a differing ordinal of one table separates rows under one balance."""
+    head = ["序号", "本方账号", "本方户名", "对方账号", "对方户名", "借贷标志", "交易金额", "余额", "交易时间", "币种"]
+    row = lambda number, counter, direction, balance: [number, "SYN-P-A", "SYN A", counter, f"SYN {counter[-1]}", direction,
+                                                       "100.00", balance, MOMENT, "CNY"]
+    first, _, paid, _ = _paid_case(client, make_case, [row("1", "SYN-P-B", "借", "900.00"), row("2", "SYN-P-C", "贷", "1000.00"),
+                                                       row("3", "SYN-P-B", "借", "900.00")], [], head)
+    assert (first["ok"], first["rows_dup"], paid) == (3, 0, [(2, "200.00")])
+
+
+def test_rows_of_one_table_numbered_apart_under_one_transaction_number_stay_pending(client, make_case):
+    row = lambda number, counter, direction, balance, serial: [number, "SYN-P-A", "SYN A", counter, f"SYN {counter[-1]}", direction,
+                                                               "100.00", balance, MOMENT, serial, "CNY"]
+    first, _, paid, _ = _paid_case(client, make_case, [row("1", "SYN-P-B", "借", "900.00", "BANK20261201001234"),
+                                                       row("2", "SYN-P-C", "贷", "1000.00", "BANK20261201001235"),
+                                                       row("3", "SYN-P-B", "借", "900.00", "BANK20261201001234")], [], ORDINAL_HEAD)
+    assert (first["ok"], first["rows_dup"], paid) == (1, 0, [])
+
+
+def test_a_row_of_another_file_differing_only_by_its_ordinal_and_time_spelling_is_pending(client, make_case):
+    """Another table's ordinal says nothing, but nor is that row a plain copy once its time is respelled."""
+    row = lambda number, moment: [number, "SYN-P-A", "SYN A", "SYN-P-B", "SYN B", "借", "100.00", "900.00", moment,
+                                  "BANK20261201001234", "CNY"]
+    first, second, paid, dispositions = _paid_case(client, make_case, [row("1", MOMENT)], [row("3", SPACED)], ORDINAL_HEAD)
+    assert (second["ok"], second["rows_dup"], dispositions, paid) == (0, 0, ["unresolved"], [(1, "100.00")])
+    first, second, paid, dispositions = _paid_case(client, make_case, [row("1", MOMENT)], [row("3", MOMENT)], ORDINAL_HEAD)
+    assert (second["ok"], second["rows_dup"], dispositions, paid) == (0, 1, ["duplicate"], [(1, "100.00")])
