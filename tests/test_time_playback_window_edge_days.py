@@ -167,3 +167,16 @@ def test_a_saved_window_s_export_names_how_its_bounds_inside_a_day_select_record
     for window in ({"start": "2026-03-04 00:00:00", "end": "2026-03-04"}, {"start": "2026-03-04T06:00:00+08:00"},
                    {**WINDOW, "until": "2026-03-04 09:00:00", "preview": True}):
         assert "在当日内部" not in html_title(client, {**window, "include_undated": True})
+
+
+def test_an_export_request_without_record_days_embeds_none(client):
+    """A request written before ``dates`` existed embeds its frame unchanged; a newer one carries the days."""
+    frame = {"until": "2026-03-04 09:00:00", "include_undated": False, "preview": True,
+             "settled_transactions": {"cnt": 1, "amount_totals": cny("30.00")},
+             "time_of_day_unknown": {"date": "2026-03-04", "cnt": 2, "amount_totals": cny("30.00"),
+                                     "possible_same_count": 0, "source_ledger_count": 0}}
+    older = html_title(client, frame)
+    assert '"time_of_day_unknown": {"cnt": 2' in older and '"dates"' not in older
+    assert "另有时刻未知 2 笔 · ¥30.00，未计入</" in older
+    newer = html_title(client, {**frame, "time_of_day_unknown": {**frame["time_of_day_unknown"], "dates": ["2026-03-04"]}})
+    assert '"dates": ["2026-03-04"]' in newer and "另有时刻未知 2 笔 · ¥30.00（2026-03-04），未计入</" in newer

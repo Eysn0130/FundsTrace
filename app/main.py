@@ -1859,7 +1859,7 @@ class GraphOpenDay(GraphFrameFacts):
     list records of the window's start day."""
     date: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     # The days of the listed records, which a later frame names (a window's start day).
-    dates: list[Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]] = Field(default_factory=list, max_length=1000)
+    dates: Optional[list[Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]]] = Field(default=None, max_length=1000)
     # Of those records, how many may be the same transfer as a counted record (undecided).
     possible_same_count: int = Field(default=0, ge=0, le=2_147_483_647, strict=True)
     source_ledger_count: int = Field(default=0, ge=0, le=2_147_483_647, strict=True)
@@ -2016,6 +2016,9 @@ def export_graph_html(body: GraphHtmlIn):
             for key in ("until", "settled_transactions", "time_of_day_unknown", "narrower_view"):
                 if getattr(body.view.time_window, key) is None:
                     data["view"]["time_window"].pop(key, None)
+            unknown = body.view.time_window.time_of_day_unknown
+            if unknown is not None and unknown.dates is None:
+                data["view"]["time_window"]["time_of_day_unknown"].pop("dates", None)
     payload = json.dumps(data, ensure_ascii=False)
     payload = payload.replace("</", "<\\/")   # 防止 JSON 中的字符串提前闭合 script
     # One clause for both titles: a request without the optional view still
