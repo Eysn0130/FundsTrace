@@ -143,18 +143,21 @@ def _row_relation(left, right):
     by part are ``"distinct"``; numbers that may be one are ``"possible"``;
     one number on two rows of one table region (a list told apart by its row
     ordinal) is ``"ordinal"``, on rows of two regions or files
-    ``"same_number"``. Two records of one archive are ``"apart"``: the
-    archive keeps each record, so they are never one payment, whatever
-    joins them (M4, review of e40a2ed item 2). Rows a rule keeps apart on
-    other grounds link nothing (M4): a source ``pending_kind`` leaves out, a
-    verified voucher, institutions declared apart.
+    ``"same_number"``. Two records of one archive member are ``"apart"``:
+    the archive keeps each record of a member, so they are never one
+    payment, whatever joins them (M4); records of two members meet as two
+    files' rows (reviews of e40a2ed item 2, 6f70b3c item 2). Rows a rule
+    keeps apart on other grounds link nothing (M4): a source
+    ``pending_kind`` leaves out, a verified voucher, institutions declared
+    apart.
     """
     if left["issued"] is None or right["issued"] is None:
         return None
     relation = vector_relation(left["issued"], right["issued"])
     if relation == "distinct":
         return "distinct"
-    if left["kind"] == right["kind"] == "archive" and left["source_sha256"] == right["source_sha256"]:
+    if (left["kind"] == right["kind"] == "record" and left["source_sha256"] == right["source_sha256"]
+            and left["member_path"] == right["member_path"]):
         return "apart"
     if (not left["kind"] or not right["kind"] or left["verified"] or right["verified"]
             or left["scope"] and right["scope"] and left["scope"] != right["scope"]):
@@ -188,7 +191,7 @@ def _bucket(row):
     if row["issued"] is None:
         return ("unread", row["identity"])
     return ("cells", row["region"], tuple(sorted(row["issued"].items())), row["kind"],
-            row["source_sha256"] if row["kind"] == "archive" else None, row["verified"], row["scope"])
+            (row["source_sha256"], row["member_path"]) if row["kind"] == "record" else None, row["verified"], row["scope"])
 
 
 def _number_key(reading):
@@ -337,7 +340,7 @@ DORMANT = {
     "same_flow": "两侧原行现已是同一条记录",
     "other_group": "两条记录现已不在同一待核组",
     "event": "参考号已确认为事件，按事件计",
-    "conflict": "与编号逐段不同的记录、同一压缩包的另一条记录或“不是同一笔”的认定相冲突，须先撤回那项认定",
+    "conflict": "与编号逐段不同的记录、同一成员里的另一条记录或“不是同一笔”的认定相冲突，须先撤回那项认定",
 }
 
 
@@ -942,7 +945,7 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
                 raise ServiceError(409, "same_side_conflict",
                                    f"其中一条已与编号逐段不同的记录认定为同一笔{_named(case_id, blocking)}；请先撤回那项认定"
                                    if reason == "distinct" else
-                                   f"这样会把同一压缩包的两条记录并为一笔（压缩包逐记录各为一笔）{_named(case_id, blocking)}"
+                                   f"这样会把同一压缩包同一成员（或同一份证据表）的两条记录并为一笔（逐记录各为一笔）{_named(case_id, blocking)}"
                                    if reason == "apart" else
                                    f"两组记录之间已有“不是同一笔”的认定{_named(case_id, blocking)}；请先撤回那项认定")
             supersedes = current[1]

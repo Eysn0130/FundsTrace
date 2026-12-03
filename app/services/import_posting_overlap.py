@@ -41,9 +41,17 @@ def _decode_table(raw, suffix, profile):
     return table._excel(raw, suffix, mark_errors=True)
 
 
-def _registered_sheets(stream, suffix, profile, wanted):
+def _registered_sheets(stream, suffix, profile, wanted, decoded=None):
+    """Decoded sheets of the wanted members; ``decoded`` keeps them for another read of one binding."""
+    def sheets_of(leaf, read, kind):
+        if decoded is None:
+            return _decode_table(read(), kind, profile)
+        if (leaf, kind, profile) not in decoded:
+            decoded[leaf, kind, profile] = _decode_table(read(), kind, profile)
+        return decoded[leaf, kind, profile]
+
     if suffix != _ZIP:
-        for sheet in _decode_table(stream.read(), suffix, profile):
+        for sheet in sheets_of(None, stream.read, suffix):
             yield sheet["path"], sheet
         return
 
@@ -57,7 +65,7 @@ def _registered_sheets(stream, suffix, profile, wanted):
         try:
             stream.seek(0)
             with import_originals._member(stream, leaf) as payload:
-                sheets = _decode_table(payload.read(), kind, profile)
+                sheets = sheets_of(leaf, payload.read, kind)
         except (table.TableImportError, ValueError, OSError, BadZipFile):
             continue
         for sheet in sheets:
@@ -213,7 +221,7 @@ class _RegionCitations:
         return "column_repeat" if repeated else "exclusive"
 
 
-def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False):
+def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False, decoded=None):
     """Only decode originals of rows that already have posting competitors.
 
     A read failure yields no rows, or is raised to a caller that must tell it
@@ -225,7 +233,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
     found = {}
     try:
         with snapshot({**session, "source_state": session.get("source_state", "retained")}, snapshot=True) as stream:
-            for path, sheet in _registered_sheets(stream, suffix, profile, wanted):
+            for path, sheet in _registered_sheets(stream, suffix, profile, wanted, decoded):
                 rows = sheet["rows"]
                 document = docs.get(path)
                 if not document or members.get(path) != sheet["sha256"]:
@@ -921,22 +929,29 @@ def folding_profile(profile):
 
 
 def pending_kind(profile):
-    """``table`` or ``archive`` for rows a same-side pending pair may join, else None (M4).
+    """``table``, ``record`` or None: how rows of a source meet same-side pending pairs (M4).
 
-    Ordinary single tables and the table members of an ordinary archive.
-    Evidence tables and evidence archives, tables whose originals decide
-    each row, bank 39-column workbooks and trial tables keep their rows by
-    their own rules: an import never calls their rows pending beside
-    another's, and the analysis never links them (``app.same_side_pairs``).
+    ``table``: an ordinary single table, which folds rows of one region that
+    read alike. ``record``: a source that keeps each record of a member,
+    every archive (an evidence folder's included) and every evidence table
+    (review of 6f70b3c, item 1); its records meet other members and files
+    as a table's rows do. None: tables read through their originals (direct
+    CSV, bank 39-column workbooks) and trial tables, an archive of trial
+    members included, which keep their rows by their own rules: an import
+    never calls their rows pending beside another's, and the analysis never
+    links them (``app.same_side_pairs``).
     """
     if folding_profile(profile):
         return "table"
-    if profile in table_archive.SUPPORTED_PROFILES and profile not in evidence_resolution.OCCURRENCE_PROFILES:
-        return "archive"
+    if profile == table_archive.TRIAL_MEMBER_PROFILE:
+        return None
+    if (profile in table_archive.SUPPORTED_PROFILES
+            or profile in evidence_resolution.OCCURRENCE_PROFILES and profile in table.SUPPORTED_PROFILES):
+        return "record"
     return None
 
 
-def _capture_numbers(plan, session, snapshot):
+def _capture_numbers(plan, session, snapshot, decoded=None):
     """Read the number cells of every row of a folding table once (M5).
 
     Only members whose headings name an issued number or a row ordinal are
@@ -958,7 +973,7 @@ def _capture_numbers(plan, session, snapshot):
     for record in plan["records"]:
         if record["member_path"] in members and record.get("source_row"):
             wanted[record["member_path"]].add(int(record["source_row"]))
-    found = _original_rows(session, members, docs, wanted, plan["profile"], snapshot)
+    found = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, decoded=decoded)
     roles = defaultdict(set)
     for column in plan.get("mapping_evidence", ()):
         roles[column["member_path"], column["header_row"]].add(column["column_index"] - 1)
@@ -1033,16 +1048,19 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     # A standalone table whose writer folds fact-equal rows without reading
     # their originals.
     folding = not container and not evidence and not compare_originals and replayable
-    # An ordinary archive keeps each record, but a record that reads as every
-    # row of a registered flow, number for number, joins it as a standalone
-    # table's row does (B1), so the archive and the table meet alike in
-    # either order (review of e40a2ed, item 1).
-    archive_b1 = pending_kind(plan["profile"]) == "archive"
+    # An archive keeps each record of a member, but its members meet one
+    # another and registered flows as separate files would: a record that
+    # reads as every row of a flow, number for number, joins it (B1), so the
+    # archive, its members and a table meet alike in any order and carrier
+    # (reviews of e40a2ed item 1 and 6f70b3c items 1 and 2).
+    record_b1 = pending_kind(plan["profile"]) == "record"
+    # This upload's tables, decoded once for the cells and the competing rows.
+    decoded = {}
     if commit and (folding or container or evidence):
         # Every table, archive member and evidence table registers the cells
         # a later import or the same-side analysis compares (M5, review
         # item 9): a restored package then reads as the originals did.
-        _capture_numbers(plan, session, snapshot)
+        _capture_numbers(plan, session, snapshot, decoded)
     incoming = defaultdict(list)
     for row in rows:
         # The guard only acts on a comparable monetary observation in this
@@ -1082,9 +1100,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     # an ordinary standalone text CSV: the only other carrier whose bytes an
     # archive member replays (never an Excel alias).
     journal, ordinary, rank, scopes, vouchered = {}, set(), {}, {}, set()
-    # The upload digest of each registered source, and the registered rows a
-    # same-side pending pair may join (``pending_kind``, no verified voucher).
-    source_shas, pending_rows = {}, set()
+    # The registered rows a same-side pending pair may join (``pending_kind``,
+    # no verified voucher), and each registered row's occurrence scope.
+    pending_rows, raw_scopes = set(), {}
     # {(member digest, physical row): the flows that row's records wrote}. The
     # same bytes may have written more than one, e.g. as the payer's and as
     # the payee's book.
@@ -1105,11 +1123,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             positions[member].add(number)
             history[key].append((fid, prior, src, member, sha, number, alternate))
             rank[src] = precedence.get(version, len(precedence))
+            raw_scopes[src, member, number] = declared or ""
             if _declared(declared):
                 scopes[src, member, number] = declared
             if voucher:
                 vouchered.add(fid)
-            source_shas[src] = source_sha
             if pending_kind(version) and not voucher:
                 pending_rows.add((src, member, number))
             if replayable and version in linkable:
@@ -1132,7 +1150,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         for item in (*incoming[key],*read_only[key]):
             record = plan["records"][item["_source_row"] - 1]
             wanted[record["member_path"]].add(record["source_row"])
-    actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True)
+    actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded)
     old = {}
     for src, (prior_members, positions, profile) in previous.items():
         saved = db.q_raw("""select * from import_sessions
@@ -1165,8 +1183,6 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     held = set()
     groups = {}
     linked = plan.get("_trial_occurrence_links", {})
-    # Registered flows an archive record of this upload joined (one each).
-    archive_taken = set()
 
     def foldable(item, fid):
         # A standalone table folds a row without a number into a flow that
@@ -1308,11 +1324,13 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             fid, prior, src, old_member, _, old_number, _ = entry
             if (src, old_member, old_number) not in listed_registered:
                 own, found = registered_numbers(entry), False
-                if own is not None and pending_kind(previous[src][2]) == "archive":
-                    # An archive keeps each record: two records of it under one
-                    # number (or none), in any member, name no single payment.
+                if own is not None and pending_kind(previous[src][2]) == "record":
+                    # An archive keeps each record of a member: two records of
+                    # one member under one number (or none) name no single
+                    # payment. Other members are other files (6f70b3c, item 2).
                     for other in history.get(key, ()):
-                        if other[0] == fid or other[2] != src or not _same_facts(prior, other[1]):
+                        if (other[0] == fid or (other[2], other[3]) != (src, old_member)
+                                or not _same_facts(prior, other[1])):
                             continue
                         theirs = registered_numbers(other)
                         if theirs is not None and theirs[1] == own[1]:
@@ -1330,17 +1348,96 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 listed_registered[src, old_member, old_number] = found
             return listed_registered[src, old_member, old_number]
 
-        # Records of this archive that state one number (or none) under equal
-        # facts: the number names no single payment of the archive, so none of
-        # them joins another file's flow (R1 for an archive, review item 2).
-        archive_listed = set()
-        if archive_b1:
+        def archive_target(item, member, number, original, numbers, scope):
+            """The first registered flow a record of this upload joins (B1), or None.
+
+            Every row of the flow reads as the record number for number, no row
+            of it is listed (R1) or is another record of the same member, no
+            institution is declared apart, no verified voucher holds it, and a
+            time written otherwise shows no other differing cell. A registered
+            copy of the same member bytes is that member: its own row is the
+            record's copy, another of its rows a sibling record.
+            """
+            mapped_here = region_mapped(member, original)
+            by_flow = defaultdict(list)
+            for entry in history.get(key, ()):
+                by_flow[entry[0]].append(entry)
+            for fid, entries in sorted(by_flow.items()):
+                if (fid in vouchered
+                        or any(facts(item) != (importer._posting_key(entry[1]), entry[1].get("self_account") or "",
+                                               entry[1].get("self_name") or "") for entry in entries)
+                        or any(entry[4] == members.get(member) and entry[5] != number for entry in entries)
+                        or any(_declared(scope) and _declared(scopes.get((entry[2], entry[3], entry[5])))
+                               and scopes[entry[2], entry[3], entry[5]] != scope for entry in entries)):
+                    continue
+                found = [registered_numbers(entry) for entry in entries]
+                if (all(numbers_read is not None and vector_relation(numbers, numbers_read[1]) == "same"
+                        for numbers_read in found)
+                        and not any(registered_listed(entry) for entry in entries)
+                        and not any((item.get("trade_time_original") or "") != (entry[1].get("trade_time_original") or "")
+                                    and _respelled_differences(original, old.get(entry[2], {}).get((entry[3], entry[5])),
+                                                               mapped_here)
+                                    for entry in entries)):
+                    return fid
+            return None
+
+        # Records of this archive under equal facts and numbers (or none):
+        # two of one member name no single payment there, so none of them
+        # joins another's flow (R1 for an archive member); the others meet as
+        # rows of separate files would: one payment, joining a registered flow
+        # they read as (6f70b3c, item 2). ``archive_alias``: record -> the
+        # record it is written with; ``archive_join``: record -> flow.
+        archive_listed, archive_alias, archive_join = set(), {}, {}
+        if record_b1:
             alike = defaultdict(list)
-            for item, member, _, original in present:
+            by_key, by_row = {}, {}
+            for entry in history.get(key, ()):
+                if (record_key := journal.get((entry[2], entry[3], entry[5]))) is not None:
+                    # The writer's choice: the archive profile of precedence first.
+                    ranked = (rank.get(entry[2], len(precedence)), entry[0])
+                    by_key[record_key] = min(by_key.get(record_key, ranked), ranked)
+                by_row.setdefault((entry[4], entry[5], raw_scopes.get((entry[2], entry[3], entry[5]), "")), (0, entry[0]))
+
+            def written_again(item, member, number):
+                """``(rank, flow)`` a record of these bytes is registered on, or None:
+                an archive's by its record key, an evidence source's by its
+                occurrence (the same member and row under the same scope)."""
+                return (by_row.get((members.get(member), number, item.get("_occurrence_scope") or "")) if evidence
+                        else by_key.get(item.get("_record_key")))
+
+            for item, member, number, original in present:
+                pos = item["_source_row"]
                 cells = _unmapped_cells(original, region_mapped(member, original)) if original else None
-                if cells is not None:
-                    alike[facts(item), tuple(sorted(_issued_numbers(cells).items()))].append(item["_source_row"])
-            archive_listed = {pos for found in alike.values() if len(found) > 1 for pos in found}
+                if (cells is None or pos in held or pos in bound
+                        or table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][pos - 1]["details"]):
+                    continue
+                scope = item.get("_occurrence_scope")
+                alike[facts(item), tuple(sorted(_issued_numbers(cells).items())), scope if _declared(scope) else None].append(
+                    (pos, item, member, number, original, _issued_numbers(cells), scope))
+            for records in alike.values():
+                per_member = Counter(record[2] for record in records)
+                archive_listed.update(record[0] for record in records if per_member[record[2]] > 1)
+                # A record uploaded again keeps the flow the writer replays it
+                # onto. With another record of its class in this upload it is
+                # named here: the writer reuses a flow once per upload, and two
+                # records of one class may share it. New records of the class
+                # join that flow.
+                again = {record[0]: found for record in records
+                         if record[0] not in archive_listed
+                         and (found := written_again(record[1], record[2], record[3])) is not None}
+                free = sorted((record for record in records
+                               if record[0] not in archive_listed and record[0] not in replays and record[0] not in again),
+                              key=lambda record: record[0])
+                if len(again) + len(free) > 1:
+                    archive_join.update((pos, found[1]) for pos, found in again.items())
+                if not free:
+                    continue
+                leader = free[0]
+                for record in free[1:]:
+                    archive_alias[record[0]] = leader[1]
+                target = min(again.values())[1] if again else archive_target(*leader[1:])
+                if target is not None:
+                    archive_join.update((record[0], target) for record in free)
 
         for item, member, number, original in present:
             pos=item["_source_row"]
@@ -1521,30 +1618,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                            "，本行按原行另行登记；本行载有已核凭证，不作同侧待核" if verified else
                            "，本行按原行另行登记；那条记录的来源不参与同侧待核")
                         + f"（{SOURCE_REFERENCE_POLICY}）。"))
-            if (archive_b1 and original and pos not in bound and pos not in replays and pos not in archive_listed
-                    and (archive_cells := _unmapped_cells(original, mapped)) is not None):
-                # B1 for an archive record: it joins the first registered flow
-                # of its facts that it reads as row for row, holding no record
-                # of this archive and taken by no other record of it.
-                archive_numbers = _issued_numbers(archive_cells)
-                by_flow = defaultdict(list)
-                for entry in history.get(key, ()):
-                    by_flow[entry[0]].append(entry)
-                for fid, entries in sorted(by_flow.items()):
-                    if (fid in archive_taken
-                            or any(own != (importer._posting_key(entry[1]), entry[1].get("self_account") or "",
-                                           entry[1].get("self_name") or "") for entry in entries)
-                            or any(source_shas.get(entry[2]) == session.get("sha256") for entry in entries)):
-                        continue
-                    numbers = [registered_numbers(entry) for entry in entries]
-                    if (all(found is not None and vector_relation(archive_numbers, found[1]) == "same" for found in numbers)
-                            and not any(registered_listed(entry) for entry in entries)
-                            and not any((item.get("trade_time_original") or "") != (entry[1].get("trade_time_original") or "")
-                                        and _respelled_differences(original, old.get(entry[2], {}).get((entry[3], entry[5])), mapped)
-                                        for entry in entries)):
-                        plan.setdefault("_card_existing_postings", {})[pos] = fid
-                        archive_taken.add(fid)
-                        break
+            if pos in archive_join:
+                plan.setdefault("_card_existing_postings", {})[pos] = archive_join[pos]
+            if pos in archive_alias:
+                leader = archive_alias[pos]
+                plan.setdefault("_card_posting_keys", {})[pos] = (
+                    leader["_record_key"], leader.get("_occurrence_key"), leader.get("_occurrence_scope"), leader["_source_row"])
             for fid, prior, src, old_member, sha, old_number, alternate in history.get(key, ()):
                 # Only exact already-linked physical positions can establish a
                 # prior flow for the proved pair. Compare all other competitors.

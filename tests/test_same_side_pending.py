@@ -15,7 +15,9 @@ values are worked by hand from the rows below. The contract:
 modal and ``POST /api/v1/cases/{id}/same-side-decisions``. The controls held
 on a7a8b6d already and keep holding.
 """
+import io
 import itertools
+import zipfile
 
 import pytest
 
@@ -395,14 +397,13 @@ def test_rows_compared_after_a_package_round_trip_read_as_before(client, make_ca
     assert (count, total, flows, pending) == (2, "200.00", [copied, C2], [[(copied, C2)]])
 
 
-def test_records_an_archive_keeps_apart_carry_no_dot(client, make_case):
-    """M4: an archive keeps each member record, whatever its number; no import basis, no pending pair."""
-    import io
-    import zipfile
+def test_records_one_archive_member_keeps_apart_carry_no_dot(client, make_case):
+    """M4 within one member (narrowed by the review of 6f70b3c, item 2): a member keeps each record,
+    whatever its number; two records of it are no pending pair. Two members are two files
+    (``test_two_members_of_one_archive_that_may_share_a_number_are_pending_and_can_be_judged``)."""
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as archive:
-        archive.writestr("first/payments.csv", _numbered(("SYN-1-23",)))
-        archive.writestr("second/payments.csv", _numbered(("SYN123",)))
+        archive.writestr("first/payments.csv", _numbered(("SYN-1-23", "SYN123")))
     case_id = make_case()
     _import(client, case_id, "payments.zip", out.getvalue())
     count, _, flows, pending = _state(client, case_id)
@@ -838,21 +839,21 @@ def test_an_archive_record_and_a_table_row_of_one_number_are_one_payment_in_eith
 
 
 @pytest.mark.parametrize("table_first", [True, False], ids=["table-first", "archive-first"])
-def test_two_records_of_one_archive_are_never_one_payment_through_a_table_row(client, make_case, table_first):
-    """Review of e40a2ed, item 2: two members of one archive each state SYN-P1, and C.csv states it too.
+def test_two_records_of_one_archive_member_are_never_one_payment_through_a_table_row(client, make_case, table_first):
+    """Review of e40a2ed item 2, narrowed by the review of 6f70b3c (item 2) to one member.
 
-    The archive keeps both records and names no single payment by SYN-P1, so
-    C joins neither: three payments, C pending with each record, the two
-    records never a pair. Judged C≡a, the pair C–b can no longer be one
-    payment, and joining b to them is refused.
+    One member of an archive lists SYN-P1 on two records and C.csv states it
+    too. The member keeps both records and names no single payment by SYN-P1,
+    so C joins neither: three payments, C pending with each record, the two
+    records never a pair. Judged C≡R2, the pair C–R3 can no longer be one
+    payment, and joining R3 to them is refused.
     """
     case_id = make_case()
-    # Three spellings of one reading, so no two files share their bytes.
-    files = {"C.csv": _numbered(("SYN-P1",)),
-             "Z.zip": _archive({"a/payments.csv": ("SYN_P1",), "b/payments.csv": ("SYN P1",)})}
+    # Spellings of one reading, so no two files share their bytes.
+    files = {"C.csv": _numbered(("SYN-P1",)), "Z.zip": _archive({"a/payments.csv": ("SYN_P1", "SYN P1")})}
     for name in (("C.csv", "Z.zip") if table_first else ("Z.zip", "C.csv")):
         _import(client, case_id, name, files[name])
-    a, b = (("Z.zip/a/payments.csv", 2),), (("Z.zip/b/payments.csv", 2),)
+    a, b = (("Z.zip/a/payments.csv", 2),), (("Z.zip/a/payments.csv", 3),)
     assert _state(client, case_id) == (3, "300.00", [C2, a, b], [[(C2, a), (C2, b)]])
     assert _decide(client, case_id, [C2[0], a[0]], "same").status_code == 200
     _, _, pairs = _pages(client, case_id, C2[0])
@@ -864,41 +865,144 @@ def test_two_records_of_one_archive_are_never_one_payment_through_a_table_row(cl
     assert "同一压缩包" in refused.json()["error"]["message"]
 
 
-def test_an_evidence_archive_and_a_table_row_that_may_share_a_number_are_not_pending_in_either_order(client, make_case):
-    """Review of e40a2ed, low item 4: an evidence folder's archive keeps its records by its own rule.
+MONTHS = {"jan.csv": [("100.00", "SYN-P1"), ("200.00", "SYN-J1")], "feb.csv": [("100.00", "SYN_P1"), ("300.00", "SYN-F1")]}
 
-    Beside C.csv's SYN123 its SYN-1-23 record is no pending pair, and the
-    import of C says so instead of "待核".
+
+def _month(rows, kind="csv"):
+    return _table([NUMBER_HEAD, *([*PAYMENT_ROW[:3], amount, "CNY", number] for amount, number in rows)], kind)
+
+
+def _months_state(client, case_id):
+    """(count, total, open pairs, whether the two SYN-P1 rows and C's share one flow)."""
+    count, total, flows, pending = _state(client, case_id)
+    shared = [rows for rows in flows if any(name.endswith("jan.csv") and row == 2 for name, row in rows)]
+    together = len(shared) == 1 and any(name.endswith("feb.csv") and row == 2 for name, row in shared[0])
+    return count, total, len(pending), together
+
+
+@pytest.mark.parametrize("third", ["none", "first", "last"])
+@pytest.mark.parametrize("carrier", ["files", "zip", "zip-reversed"])
+def test_overlapping_members_of_one_archive_read_as_the_same_files_uploaded_apart(client, make_case, carrier, third):
+    """Review of 6f70b3c, item 2: January and February each list SYN-P1 (one payment, the overlap).
+
+    Two CSVs, or one archive of both in either member order, with or without
+    a third table C stating SYN-P1 first or last: three payments, 600, the
+    overlap one payment, no dot. Withdrawing a file and uploading its bytes
+    again, and a package round trip, keep it.
+    """
+    case_id = make_case()
+    members = {name: _month(rows) for name, rows in MONTHS.items()}
+    if carrier == "files":
+        files = dict(members)
+    else:
+        names = sorted(members, reverse=carrier == "zip-reversed")
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as archive:
+            for name in names:
+                archive.writestr(name, members[name])
+        files = {"Z.zip": out.getvalue()}
+    table = {"C.xlsx": _numbered(("SYN P1",), "xlsx")}
+    order = ([*table] if third == "first" else []) + [*files] + ([*table] if third == "last" else [])
+    blobs = {**files, **table}
+    uploads = {name: _upload(client, case_id, name, blobs[name]) for name in order}
+    expected = (3, "600.00", 0, True)
+    assert _months_state(client, case_id) == expected
+    for name in order:
+        _withdraw(client, case_id, uploads[name])
+        uploads[name] = _upload(client, case_id, name, blobs[name])
+        assert _months_state(client, case_id) == expected
+    _, restored = export_import(client, case_id)
+    assert _months_state(client, restored) == expected
+
+
+@pytest.mark.parametrize("carrier", ["files", "zip"])
+def test_two_members_of_one_archive_that_may_share_a_number_are_pending_and_can_be_judged(client, make_case, carrier):
+    """Review of 6f70b3c, item 2: SYN-1-23 in one member, SYN123 in another, as two files would be."""
+    case_id = make_case()
+    members = {"a.csv": _numbered(("SYN-1-23",)), "b.csv": _numbered(("SYN123",))}
+    files = members if carrier == "files" else {"Z.zip": _archive({"a/payments.csv": ("SYN-1-23",), "b/payments.csv": ("SYN123",)})}
+    for name, blob in files.items():
+        _import(client, case_id, name, blob)
+    count, total, flows, pending = _state(client, case_id)
+    assert (count, total, len(pending), len(pending[0]) if pending else 0) == (2, "200.00", 1, 1)
+    [[(left, right)]] = pending
+    answered = _decide(client, case_id, [left[0], right[0]], "same")
+    assert answered.status_code == 200, answered.text
+    assert _state(client, case_id)[:2] == (1, "100.00")
+
+
+@pytest.mark.parametrize("variant", ["same", "possible"])
+@pytest.mark.parametrize("folder_first", [True, False], ids=["folder-first", "table-first"])
+def test_an_evidence_archive_record_and_a_table_row_read_alike_in_either_order(client, make_case, variant, folder_first):
+    """Review of 6f70b3c, item 1: an evidence folder's archive record and C.csv's row.
+
+    The same reference (SYN-E1, spelled SYN_E1 in C): one payment in either
+    order. C without a reference: two payments with a dot in either order,
+    and C's import note says so.
     """
     from test_folder_evidence import accepted
-    for folder_first in (True, False):
-        case_id = make_case(f"Synthetic evidence folder {folder_first}")
-        steps = [lambda: accepted(client, case_id, [("ledger.csv", _numbered(("SYN-1-23",)))], scope_bank=None),
-                 lambda: _upload(client, case_id, "C.csv", _numbered(("SYN123",)))]
-        for step in (steps if folder_first else steps[::-1]):
-            step()
-        from app import db, same_side_pairs
-        assert db.q_raw("select count(*) n from flows where case_id=?", [case_id]) == [{"n": 2}]
-        assert db.q_raw("select count(*) n from same_side_group_pairs where case_id=?", [case_id]) == [{"n": 0}]
-        assert same_side_pairs.undecided_count(case_id) == 0
-        notes = " ".join(row["r"] or "" for row in db.q_raw(
-            "select json_extract_string(details_json,'$.reason') r from import_records where case_id=?", [case_id]))
-        assert "并待核" not in notes
+    from app import db
+    case_id = make_case()
+    plain = _numbered(("SYN_E1",) if variant == "same" else ("",))
+    steps = [lambda: accepted(client, case_id, [("ledger.csv", _numbered(("SYN-E1",)))], scope_bank=None),
+             lambda: _upload(client, case_id, "C.csv", plain)]
+    for step in (steps if folder_first else steps[::-1]):
+        step()
+    count = db.q_raw("select count(*) n from flows where case_id=? and id in (select id from source_effective_flows where case_id=?)",
+                     [case_id, case_id])[0]["n"]
+    from app import same_side_pairs
+    if variant == "same":
+        assert (count, same_side_pairs.undecided_count(case_id)) == (1, 0)
+    else:
+        assert (count, same_side_pairs.undecided_count(case_id)) == (2, 1)
         if folder_first:
-            assert "那条记录的来源不参与同侧待核" in notes
+            notes = " ".join(row["r"] or "" for row in db.q_raw(
+                "select json_extract_string(details_json,'$.reason') r from import_records where case_id=?", [case_id]))
+            assert "并待核" in notes and "不参与同侧待核" not in notes
 
 
-def test_only_ordinary_tables_and_archives_join_pending_pairs():
-    """Low item 4: one rule for the dot and the import note (``pending_kind``)."""
+def test_tables_archives_and_evidence_tables_meet_pending_pairs_by_one_rule():
+    """One rule for the dot and the import note (``pending_kind``; review of 6f70b3c, item 1).
+
+    Ordinary tables fold; every archive (an evidence folder's included) and
+    every evidence table keeps each record of a member and meets others as a
+    table does; direct CSVs, bank 39-column workbooks and trial tables (an
+    archive of trial members included) stay out.
+    """
     from app import evidence_resolution, table_archive, table_import
     from app.services import import_posting_overlap as overlap
     assert overlap.pending_kind("funds-trace-table-v69") == "table"
-    assert overlap.pending_kind("funds-trace-table-archive-v66") == "archive"
-    for profiles in (evidence_resolution.OCCURRENCE_PROFILES, table_import.CSV_DIRECT_ORIGINAL_PROFILES,
-                     table_import.BANK_FEEDBACK39_WORKBOOK_PROFILES, table_import.TRIAL_TABLE_PROFILES):
+    assert {overlap.pending_kind(profile) for profile in table_archive.SUPPORTED_PROFILES
+            if profile != table_archive.TRIAL_MEMBER_PROFILE} == {"record"}
+    assert overlap.pending_kind(table_archive.TRIAL_MEMBER_PROFILE) is None
+    assert overlap.pending_kind("funds-trace-table-v71") == "record"
+    assert {overlap.pending_kind(profile) for profile in evidence_resolution.OCCURRENCE_PROFILES
+            if profile in table_import.SUPPORTED_PROFILES} == {"record"}
+    for profiles in (table_import.CSV_DIRECT_ORIGINAL_PROFILES, table_import.BANK_FEEDBACK39_WORKBOOK_PROFILES,
+                     table_import.TRIAL_TABLE_PROFILES):
         assert {overlap.pending_kind(profile) for profile in profiles} == {None}
-    assert "funds-trace-table-archive-v67" in table_archive.SUPPORTED_PROFILES
-    assert overlap.pending_kind("funds-trace-table-archive-v67") is None
+
+
+@pytest.mark.parametrize("variant", ["same", "possible"])
+@pytest.mark.parametrize("evidence_first", [True, False], ids=["evidence-first", "table-first"])
+def test_an_evidence_table_row_and_a_table_row_read_alike_in_either_order(client, database, make_case, variant, evidence_first):
+    """Review of 6f70b3c, item 1, for an evidence table (an event ledger): the same numbers, the event
+    reference included, are one payment in either order; a table row stating only the reference (the
+    other number missing) is a second payment with a dot in either order."""
+    from test_event_import import csv_rows, transaction
+    from app import same_side_pairs
+    case_id = make_case()
+    ledger = transaction("SYN-A", **{"支付唯一编号": "SYN-E1"})
+    table = {name: value for name, value in ledger.items() if name not in ("参考号机构", "参考号渠道", "参考号业务域")}
+    table["支付唯一编号"] = "SYN_E1" if variant == "same" else ""
+    steps = [("ledger.csv", csv_rows([ledger])), ("table.csv", csv_rows([table]))]
+    for name, blob in (steps if evidence_first else steps[::-1]):
+        _import(client, case_id, name, blob)
+    profiles = {row["parser_version"] for row in database.q_raw("select parser_version from import_sources where case_id=?", [case_id])}
+    assert profiles == {"funds-trace-table-v71", "funds-trace-table-v69"}
+    count = database.q_raw("""select count(*) n from flows where case_id=?
+        and id in (select id from source_effective_flows where case_id=?)""", [case_id, case_id])[0]["n"]
+    assert (count, same_side_pairs.undecided_count(case_id)) == ((1, 0) if variant == "same" else (2, 1))
 
 
 @pytest.mark.parametrize("exclusion", ["voucher", "institutions", "one_institution"])
