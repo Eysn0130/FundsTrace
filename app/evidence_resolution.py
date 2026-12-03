@@ -1114,6 +1114,18 @@ def _display_details(value):
     return item
 
 
+NAME_CONFLICT = "多个来源户名"
+
+
+def reported_names(values):
+    """(label, names) for the names the selected rows report for one party.
+
+    One reported name is shown as is. Several are never reduced to one of
+    them: the label states the conflict and the names stay listed."""
+    names = sorted({value for value in values if value})
+    return (NAME_CONFLICT if len(names) > 1 else names[0] if names else ""), names
+
+
 def decorate_accounts(case_id, rows, *, key="account", source_sql=None, params=None):
     """Keep query keys opaque while exposing original display identifiers."""
     ids = sorted({row.get(key) for row in rows if row.get(key)})
@@ -1130,7 +1142,7 @@ def decorate_accounts(case_id, rows, *, key="account", source_sql=None, params=N
         row.update({field: item[field] if item else (account if field in {"display_account", "account_number"} else "" if field in {"bank", "kind", "status"} else [])
                     for field in ("display_account", "account_number", "bank", "kind", "cards", "names", "status")})
         if item and len(item["names"]) > 1:
-            row["name"] = "多个来源户名"
+            row["name"] = NAME_CONFLICT
         if item and len(item["names"]) == 1 and not row.get("name"):
             row["name"] = item["names"][0]
     from . import representative_cards

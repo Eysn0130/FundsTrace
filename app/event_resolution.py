@@ -214,6 +214,33 @@ def _observations(case_id, source_ids=None):
     return rows
 
 
+def declared_references(case_id, flow_ids):
+    """Valid scoped reference declarations per record: {flow_id: {scope: {references}}}.
+
+    A scope is (issuer, channel, business scope), within which a reference is
+    unique by the explicit contract. Only active sources of the contract's
+    profiles count; ordinary serial numbers and free text never appear here."""
+    found = defaultdict(lambda: defaultdict(set))
+    if not flow_ids:
+        return found
+    profiles = sorted(PROFILES)
+    rows = db.q_raw(f"""select fs.flow_id,json_extract_string(r.details_json,'$.{DETAIL_FIELD}') evidence
+        from flow_sources fs
+        join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+        join evidence_sources b on b.case_id=fs.case_id and b.source_id=fs.source_id and b.active
+        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
+          and s.parser_version in ({",".join("?" for _ in profiles)}) and r.disposition<>'removed'
+          and contains(r.details_json, '"{DETAIL_FIELD}"')""", [case_id, sorted(flow_ids), *profiles])
+    for row in rows:
+        try:
+            evidence = validate_reference(row["evidence"])
+        except (ValueError, TypeError):
+            continue
+        found[row["flow_id"]][tuple(evidence[key] for key in ("issuer", "channel", "business_scope"))].add(evidence["reference"])
+    return found
+
+
 def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=None):
     """Maintain events, then two-ledger mirror folds, in the caller's transaction.
 

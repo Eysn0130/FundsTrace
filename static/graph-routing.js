@@ -8,6 +8,8 @@
   'use strict';
   const EPS = 1e-7, SAMPLES = 24, METRICS = ['nodeHits', 'nodeLabelHits', 'edgeLabelHits', 'overlaps', 'crossings'];
   const finite = point => point && Number.isFinite(point.x) && Number.isFinite(point.y);
+  // Endpoint escape of the shared edge key (app.js edgeKey): no two pairs collide.
+  const edgeKeyPart = value => String(value).replace(/%/g, '%25').replace(/=>/g, '=%3E');
   const compareId = (a, b) => a < b ? -1 : a > b ? 1 : 0;
   const metrics = () => ({nodeHits:0, nodeLabelHits:0, edgeLabelHits:0, overlaps:0, crossings:0});
   const bounds = (a, b, gap = 0) => ({minX:Math.min(a.x,b.x)-gap, minY:Math.min(a.y,b.y)-gap,
@@ -107,7 +109,7 @@
   }
   function model(input) {
     const nodes=new Map();for(const node of input.nodes||[])if(node&&node.id!=null&&finite(node)&&!nodes.has(String(node.id)))nodes.set(String(node.id),node);
-    const edges=(input.edges||[]).map(edge=>({...edge,id:String(edge.id??`${edge.source}=>${edge.target}`),source:String(edge.source),target:String(edge.target)}))
+    const edges=(input.edges||[]).map(edge=>({...edge,id:String(edge.id??`${edgeKeyPart(edge.source)}=>${edgeKeyPart(edge.target)}`),source:String(edge.source),target:String(edge.target)}))
       .filter(edge=>nodes.has(edge.source)&&nodes.has(edge.target)).sort((a,b)=>compareId(a.id,b.id)||compareId(a.source,b.source)||compareId(a.target,b.target));
     const pairs=new Set(edges.map(edge=>JSON.stringify([edge.source,edge.target])));
     for(const edge of edges)edge.hasReverse=edge.source!==edge.target&&pairs.has(JSON.stringify([edge.target,edge.source]));
