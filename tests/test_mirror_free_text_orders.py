@@ -68,6 +68,8 @@ STILL_ONE = [
     ("订单 京东0001", "订单 京东0002"),  # a Chinese prefix: the rule cannot tell (documented limit)
     ("订单 1234567", "订单 1234568"),  # bare numbers under 8 digits are no order numbers
     ("订单 PAY-0001", "转账"),  # only one side names an order (documented limit)
+    ("支付订单 20260101", "支付订单 20260102"),  # eight digits reading as a date are no order numbers
+    ("订单号 19991231", "订单号 20000101"),
 ]
 
 # Each pair names two different orders of one shape: the rule leaves it to the user.
@@ -77,6 +79,11 @@ TWO_ORDERS = [
     ("商户订单号:2026010222001400001234", "平台订单 2026010222001400001235"),
     ("ORDER NO.PAY-0001", "order_id pay-0002"),
     ("订单 ＰＡＹ－０００１", "订单 pay-0002"),
+    ("订单号码 PAY0001", "订单号码：PAY0002"),  # 订单号码 is a label like 订单号
+    ("订单#PAY0001", "订单 # PAY0002"),  # '#' may stand between label and number
+    ("订单＃PAY0001", "订单号#PAY0002"),
+    ("支付订单 202601011", "支付订单 202601012"),  # nine or more bare digits are still order numbers
+    ("支付订单 20261301", "支付订单 20261302"),  # eight digits that are no date (month 13)
 ]
 
 
@@ -250,3 +257,52 @@ def test_a_batch_where_every_pair_names_different_orders_keeps_its_matching(clie
     assert decide(client, cid, group, "same", graph["analysis_revision"]).status_code == 200
     edge, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
     assert (edge["cnt"], edge["total"]) == (2, "200.00")
+
+
+def review_pair(client, make_case, payer_summary, payee_summary):
+    """Open PR review 5's literal input: 10:00:00 out of SYN-A's ledger, 10:01:30
+    into SYN-B's, local serials SYN-L01 / SYN-R02, no scoped reference."""
+    cid = case(client, make_case, [("2026-01-02 10:00:00", "100.00", "50.00", payer_summary, "SYN-L01")],
+               [("2026-01-02 10:01:30", "100.00", "200.00", payee_summary, "SYN-R02")])
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    edge, = graph["edges"]
+    return cid, graph, edge
+
+
+@pytest.mark.parametrize("verdict,expected", [("same", (1, "100.00")), ("separate", (2, "200.00"))])
+def test_review_5_different_summary_orders_can_be_judged_either_way(client, make_case, verdict, expected):
+    cid, graph, edge = review_pair(client, make_case, "订单号：PAY0001", "订单号：PAY0002")
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
+    group, = graph["mirror_pending"]
+    assert group["score_same"] <= 15 and group["facts"]["order_conflict"] is True
+    response = decide(client, cid, group, verdict, graph["analysis_revision"])
+    assert response.status_code == 200, response.text
+    judged = client.get("/api/graph", params={"case_id": cid}).json()
+    edge, = judged["edges"]
+    assert (edge["cnt"], edge["total"]) == expected and judged["mirror_pending"] == []
+
+
+@pytest.mark.parametrize("payer_summary,payee_summary", [
+    ("订单号：PAY0001", "订单号：PAY0001"),  # the same order on both sides
+    ("订单号：PAY0001", "6222020000001234567"),  # an order on one side, a bank card number on the other
+    ("转账", "转账"),  # only the local serials differ
+])
+def test_review_5_controls_still_fold(client, make_case, payer_summary, payee_summary):
+    _, graph, edge = review_pair(client, make_case, payer_summary, payee_summary)
+    assert (edge["cnt"], edge["total"]) == (1, "100.00") and graph["mirror_pending"] == []
+
+
+def test_review_5_an_undeclared_payment_number_column_is_not_compared(client, make_case):
+    # Each bank numbers its own side of one transfer, so two ledgers' own
+    # "支付编号" differ by nature. The column declares no issuer or numbering
+    # scope and maps to no field; only the scoped reference contract makes two
+    # numbers comparable (tests/test_core_trace_review_15.py).
+    cid = make_case(f"Synthetic free-text orders {next(_names)}")
+    head = HEAD + ",支付编号"
+    register(client, cid, ("payer.csv", f"{head}\n2026-01-02 10:00:00,{A},{B},借,100.00,50.00,转账,SYN-L01,PAY0001\n".encode()))
+    register(client, cid, ("payee.csv", f"{head}\n2026-01-02 10:01:30,{B},{A},贷,100.00,200.00,转账,SYN-R02,PAY0002\n".encode()))
+    ids = [int(item["id"]) for item in listing(client, cid)["items"]]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    edge, = graph["edges"]
+    assert (edge["cnt"], edge["total"]) == (1, "100.00") and graph["mirror_pending"] == []

@@ -918,11 +918,46 @@ class ImportSourceMetadata(ContractModel):
 
 
 class MirrorDecisionRequest(ContractModel):
-    """A user's decision on one pending same-pair group (ticket P0-2)."""
+    """A user's decision on one pending same-pair group (ticket P0-2).
+
+    ``scope`` "group" answers the whole group (``member_ids`` lists every
+    member). "pair" names one payer and one payee record of the group
+    (``member_ids`` lists exactly those two), any adjacent pair, also in a
+    group too large to answer as a whole."""
     group_key: str = Field(pattern=r"^[0-9a-f]{32}$")
     member_ids: list[Identifier] = Field(min_length=2, max_length=64)
     verdict: Literal["same", "separate"]
     analysis_revision: str = Field(pattern=r"^[0-9a-f]{32}$")
+    scope: Literal["group", "pair"] = "group"
+
+
+class MirrorPairRecord(ContractModel):
+    id: Identifier
+    trade_time: str | None
+    amount: str
+    currency: str
+    summary: str
+
+
+class MirrorPairCandidate(ContractModel):
+    payer: MirrorPairRecord
+    payee: MirrorPairRecord
+    suggested: bool
+    gap_seconds: int | None
+    reference_conflict: bool
+    order_conflict: bool
+    judged: Literal["separate"] | None
+
+
+class MirrorPairPage(ContractModel):
+    """One page of a pending group's candidate pairs (open PR review 7)."""
+    group_key: str
+    analysis_revision: str
+    anchor: Identifier | None
+    total: int
+    offset: int
+    limit: int
+    items: list[MirrorPairCandidate]
 
 
 class MirrorDecisionResult(ContractModel):

@@ -32,7 +32,7 @@ from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
-from datetime import timedelta
+from datetime import date, timedelta
 import hashlib
 import json
 import re
@@ -41,7 +41,7 @@ import unicodedata
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v6"
+POLICY = "ledger-mirror-pairs-v7"
 TOLERANCE = timedelta(seconds=120)
 PENDING_WINDOW = timedelta(hours=24)
 GROUP_LIMIT = 64
@@ -147,10 +147,12 @@ def _numbers_contradict(numbers, left, right):
 
 # A closed set of order labels (after width and case folding). A bank's own
 # numbering (流水号, 凭证号, 交易单号, 柜员, 日志号, 传票号 ...) is not in it.
+# Chinese labels match as substrings, so a longer phrase ending in one
+# (网银转账订单号, 全局支付订单) is read too: a known limit, see money-contract.
 _ORDER_LABEL = ("支付订单号|支付订单|商户订单号|商户订单|商家订单号|商家订单|交易订单号|交易订单|平台订单号|平台订单"
-                "|订单编号|订单号|订单|(?<![0-9A-Z])ORDER(?:[ _-]?(?:NO|ID|NUMBER))?(?![A-Z])")
-# The number follows its label directly, with only spaces or colons between.
-_ORDER_NUMBER = re.compile(rf"(?:{_ORDER_LABEL})\.?[\s:]*([0-9A-Z]+(?:[-_.][0-9A-Z]+)*)")
+                "|订单编号|订单号码|订单号|订单|(?<![0-9A-Z])ORDER(?:[ _-]?(?:NO|ID|NUMBER))?(?![A-Z])")
+# The number follows its label directly, with only spaces, colons or # between.
+_ORDER_NUMBER = re.compile(rf"(?:{_ORDER_LABEL})\.?[\s:#]*([0-9A-Z]+(?:[-_.][0-9A-Z]+)*)")
 _ENDPOINT_COLUMNS = ("raw_payer_account", "raw_payee_account", "raw_self_account", "payer_card", "payee_card",
                      "self_card", "self_source_card", "payer_display_account", "payee_display_account",
                      "self_display_account", "payer_account", "payee_account")
@@ -160,11 +162,23 @@ def _fold_text(value):
     return unicodedata.normalize("NFKC", value or "").upper()
 
 
+def _is_date(token):
+    """Eight bare digits that read as a 19xx or 20xx calendar date (YYYYMMDD)."""
+    if len(token) != 8 or not token.isdigit() or token[:2] not in {"19", "20"}:
+        return False
+    try:
+        date(int(token[:4]), int(token[4:6]), int(token[6:]))
+    except ValueError:
+        return False
+    return True
+
+
 def _order_numbers(rows):
     """Order numbers each record's free summary names, by shape.
 
     Only a token right after an order label counts: one with a letter before
-    its first digit, or a bare number of at least 8 digits (platform orders).
+    its first digit, or a bare number of at least 8 digits (platform orders)
+    other than an 8-digit 19xx/20xx date (YYYYMMDD).
     A shape is (non-digit prefix, length), so PAY-0001 and PAY-0002 share one
     and two records showing only these name two orders. Compared after width
     and case folding. A token equal to the record's own serial (trade_no), or
@@ -183,7 +197,7 @@ def _order_numbers(rows):
             if digit is None or token in excluded:
                 continue
             prefix = token[:digit]
-            if any(char.isalpha() for char in prefix) or token.isdigit() and len(token) >= 8:
+            if any(char.isalpha() for char in prefix) or token.isdigit() and len(token) >= 8 and not _is_date(token):
                 shapes[(prefix, len(token))].add(token)
         if shapes:
             found[row["id"]] = shapes
@@ -740,12 +754,40 @@ def pair_facts(case_id, decisions, rows):
     return facts
 
 
+def _present(case_id, flow_ids):
+    """The named records that are still effective records of this case in the
+    two-ledger shape, by id, whatever their event membership.
+
+    ``confirmed`` marks a record a scoped reference now confirms as an event:
+    reference proof counts it, so no fact about it is applied meanwhile. Any
+    other membership (a reference reused by an unrelated ledger, say) says
+    nothing about whether two judged records are one transfer."""
+    if not flow_ids:
+        return {}
+    return {row["id"]: row for row in db.q_raw(f"""
+        select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
+            f.trade_time,f.trade_time_utc,f.summary,f.trade_no,
+            case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
+            exists(select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
+                   and m.status='confirmed') confirmed
+        from effective_flows f
+        where f.case_id=? and f.id in (select unnest(?::bigint[])) and f.amount>0 and f.currency in {_CURRENCIES_SQL}
+          and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
+          and f.payer_account<>f.payee_account
+          and f.self_account in (f.payer_account,f.payee_account)
+          and f.trade_time is not null""", [case_id, sorted(flow_ids)])}
+
+
 def _standing_facts(case_id):
-    """(facts whose two records are both present candidates, those rows by id)."""
+    """(facts whose two records are both still present, those rows by id).
+
+    A fact stands while its two records stand: later imports, withdrawals of
+    other records, or a reference conflict found among other ledgers never
+    end it (open PR review 4)."""
     decisions = _decisions(case_id)
     if not decisions:
         return {}, {}
-    rows = {row["id"]: row for row in _pending_candidates(case_id, set())}
+    rows = _present(case_id, {flow_id for item in decisions.values() for flow_id in item["sides"]})
     return {pair: fact for pair, fact in pair_facts(case_id, decisions, rows).items() if all(flow_id in rows for flow_id in pair)}, rows
 
 
@@ -765,6 +807,8 @@ def rebuild(case_id):
     facts, rows = _standing_facts(case_id)
     locked, held, apart = [], set(), set()
     for pair, (relation, _) in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
+        if any(rows[flow_id]["confirmed"] for flow_id in pair):
+            continue  # a confirmed event counts the record; the fact waits
         if relation == "separate":
             apart.add(pair)
             continue
@@ -840,12 +884,91 @@ def ensure():
         db.con().execute("checkpoint")
 
 
-def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="user"):
+_ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
+        f.trade_time,f.trade_time_utc,f.summary,f.trade_no,
+        f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
+        f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
+        case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
+    from effective_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))"""
+PAIR_PAGE = 20
+PAIR_PAGE_LIMIT = 64
+
+
+def _group_pairs(case_id, group_key):
+    """Every adjacent payer/payee pair of one stored group, described.
+
+    Returns None when no such group is stored. A pair is adjacent as in the
+    group's own relation (same-basis clocks within 24 hours, else the same or
+    an adjacent day). ``suggested`` marks the pairs a whole-group "same"
+    states; ``judged`` a standing "separate" fact about the pair."""
+    sides = {int(row["flow_id"]): row["side"] for row in db.q_raw(
+        "select flow_id,side from mirror_group_members where case_id=? and group_key=?", [case_id, group_key])}
+    if not sides:
+        return None
+    rows = {row["id"]: row for row in db.q_raw(_ROW_SQL, [case_id, sorted(sides)])}
+    payers = [rows[flow_id] for flow_id, side in sides.items() if side == "payer" and flow_id in rows]
+    payees = [rows[flow_id] for flow_id, side in sides.items() if side == "payee" and flow_id in rows]
+    if not payers or not payees:
+        return []
+    dated = _precision(case_id, [*payers, *payees])
+    ranges, _ = _index(payees, dated)
+    adjacent = list(dict.fromkeys((payer["id"], run.items[position]["id"]) for payer in payers
+                                  for run, low, high in ranges(payer) for position in range(low, high)))
+    from . import event_resolution
+    references = event_resolution.declared_references(case_id, list(rows))
+    orders = _order_numbers(list(rows.values()))
+    standing, _ = _standing_facts(case_id)
+    apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate" and pair <= set(rows))
+    suggested = {frozenset(pair) for pair in _group(payers, payees, dated, apart, references, orders)["pairs"]} - apart
+    result = []
+    for payer_id, payee_id in adjacent:
+        left, right = rows[payer_id], rows[payee_id]
+        timed = (payer_id not in dated and payee_id not in dated and left["basis"] == right["basis"])
+        pair = frozenset((payer_id, payee_id))
+        result.append({"payer": left, "payee": right, "suggested": pair in suggested,
+                       "gap_seconds": int(abs((_clock(left) - _clock(right)).total_seconds())) if timed else None,
+                       "reference_conflict": _numbers_contradict(references, payer_id, payee_id),
+                       "order_conflict": _numbers_contradict(orders, payer_id, payee_id),
+                       "judged": "separate" if pair in apart else None})
+    return result
+
+
+def _pair_row(row):
+    return {"id": str(row["id"]), "trade_time": row["trade_time"].isoformat(sep=" ") if row["trade_time"] else None,
+            "amount": format(row["amount"], ".2f"), "currency": row["currency"], "summary": row["summary"] or ""}
+
+
+def pair_page(case_id, group_key, offset=0, limit=PAIR_PAGE, anchor=None):
+    """One page of a pending group's candidate pairs, for naming one pair.
+
+    Pairs holding the anchor record come first, then the suggested pairs, then
+    the rest by time. Raises 409 when the group is no longer stored."""
+    from fastapi import HTTPException
+    found = _group_pairs(case_id, group_key)
+    if found is None:
+        raise HTTPException(409, "同笔分组已变化，请重新打开追踪核对")
+    anchor = None if anchor is None else int(anchor)
+    found.sort(key=lambda item: (anchor not in (item["payer"]["id"], item["payee"]["id"]), not item["suggested"],
+                                 item["payer"]["trade_time"], item["payer"]["id"],
+                                 item["payee"]["trade_time"], item["payee"]["id"]))
+    limit = max(1, min(int(limit), PAIR_PAGE_LIMIT))
+    return {"group_key": group_key, "anchor": None if anchor is None else str(anchor),
+            "total": len(found), "offset": offset, "limit": limit,
+            "items": [{**item, "payer": _pair_row(item["payer"]), "payee": _pair_row(item["payee"])}
+                      for item in found[offset:offset + limit]]}
+
+
+def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="user", scope="group"):
     """Record one same-pair decision (append-only) and refresh the folds.
 
     Only the user writes in P0-2; the caller never chooses the actor. A stale
     analysis revision, a changed group or an oversized group is refused (409),
     so a repeated click applies once.
+
+    ``scope="pair"`` names one payer and one payee record of the group, any
+    adjacent pair the user chooses (open PR review 7): the verdict is stated
+    about that pair only. It works for oversized groups too, so each request
+    stays within the request's member limit.
     """
     from datetime import datetime, timezone
     from uuid import uuid4
@@ -853,6 +976,11 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     from . import analysis_snapshot
     if verdict not in {"same", "separate"}:
         raise HTTPException(422, "认定只能是同一笔或两笔")
+    if scope not in {"group", "pair"}:
+        raise HTTPException(422, "认定范围只能是整组或一对")
+    named = {int(value) for value in member_ids}
+    if scope == "pair" and (len(named) != 2 or len(member_ids) != 2):
+        raise HTTPException(422, "逐对认定须恰好指定付款、收款各一条记录")
     with db._lock, db.transaction():
         if analysis_snapshot.revision(case_id) != expected_revision:
             raise HTTPException(409, "分析已更新，请重新打开追踪核对后再认定")
@@ -860,27 +988,47 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                         [case_id, group])
         members = {int(row["flow_id"]): row["side"] for row in db.q_raw(
             "select flow_id,side from mirror_group_members where case_id=? and group_key=?", [case_id, group])}
-        if not rows or set(members) != {int(value) for value in member_ids}:
+        if not rows or (set(members) != named if scope == "group" else not named <= set(members)):
             raise HTTPException(409, "同笔分组已变化，请重新打开追踪核对")
-        if rows[0]["oversize"]:
-            raise HTTPException(409, "该组记录过多，暂不能在此认定")
-        sources = _sources(case_id, set(members))
         facts = json.loads(rows[0]["facts_json"])
-        # "Separate" is one statement about every payer/payee pair of the
-        # group. "Same" states exactly the pairs the user was shown as one
-        # transfer, each recorded on its own so it stands or lapses with its
-        # two records; unmatched members of the batch are stated nothing about.
-        stated = ([sorted(members)] if verdict == "separate" else
-                  [[int(pair["kept"]), int(pair["folded"])] for pair in facts.get("pairs", ())])
-        if not stated:
-            raise HTTPException(409, "两侧参考号同域不同号，没有可按同一批合并的配对；可认定各自独立" if facts.get("reference_conflict")
-                                else "这些记录此前已逐对认定为不是同一笔，没有可按同一笔合并的配对")
-        if any(flow_id not in members for pair in stated for flow_id in pair):
-            raise HTTPException(409, "同笔分组已变化，请重新打开追踪核对")
         standing, _ = _standing_facts(case_id)
+        if scope == "pair":
+            if {members[flow_id] for flow_id in named} != {"payer", "payee"}:
+                raise HTTPException(409, "逐对认定须指定付款、收款各一条记录")
+            payer, payee = sorted(named, key=lambda flow_id: members[flow_id] != "payer")
+            pair = next((item for item in _group_pairs(case_id, group) or ()
+                         if (item["payer"]["id"], item["payee"]["id"]) == (payer, payee)), None)
+            if pair is None:
+                raise HTTPException(409, "这两条记录不在同一候选范围内")
+            if standing.get(frozenset(named), ("", ""))[0] == verdict:
+                raise HTTPException(409, "这一对已有相同认定")
+            stated = [[payer, payee]]
+            # The basis keeps the group's flags and this pair's gap and dates.
+            facts = {**{key: value for key, value in facts.items() if key not in {"pairs", "pair_count", "least_count",
+                                                                                   "separate_count"}},
+                     "named_pair": True, "reference_conflict": pair["reference_conflict"],
+                     "order_conflict": pair["order_conflict"],
+                     "pairs": [{"gap_seconds": pair["gap_seconds"],
+                                "dates": sorted({pair["payer"]["trade_time"].date().isoformat(),
+                                                 pair["payee"]["trade_time"].date().isoformat()})}]}
+        else:
+            if rows[0]["oversize"]:
+                raise HTTPException(409, "该组记录过多，请逐对认定")
+            # "Separate" is one statement about every payer/payee pair of the
+            # group. "Same" states exactly the pairs the user was shown as one
+            # transfer, each recorded on its own so it stands or lapses with its
+            # two records; unmatched members of the batch are stated nothing about.
+            stated = ([sorted(members)] if verdict == "separate" else
+                      [[int(pair["kept"]), int(pair["folded"])] for pair in facts.get("pairs", ())])
+            if not stated:
+                raise HTTPException(409, "两侧参考号同域不同号，没有可按同一批合并的配对；可认定各自独立或逐对认定" if facts.get("reference_conflict")
+                                    else "这些记录此前已逐对认定为不是同一笔，没有可按同一笔合并的配对")
+            if any(flow_id not in members for pair in stated for flow_id in pair):
+                raise HTTPException(409, "同笔分组已变化，请重新打开追踪核对")
+            # Record IDs are renumbered across case packages; keep only facts.
+            facts["pairs"] = [{"gap_seconds": pair["gap_seconds"], "dates": pair["dates"]} for pair in facts.get("pairs", ())]
+        sources = _sources(case_id, {flow_id for pair in stated for flow_id in pair})
         seq = db.q_raw("select coalesce(max(seq),0)+1 n from mirror_decisions where case_id=?", [case_id])[0]["n"]
-        # Record IDs are renumbered across case packages; keep only facts.
-        facts["pairs"] = [{"gap_seconds": pair["gap_seconds"], "dates": pair["dates"]} for pair in facts.get("pairs", ())]
         basis = json.dumps({"facts": facts, "score_same": rows[0]["score_same"]}, ensure_ascii=False)
         now, decision_ids = datetime.now(timezone.utc).replace(tzinfo=None), []
         for offset, stated_members in enumerate(stated):
@@ -901,26 +1049,28 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     return {"decision_id": decision_id, "group_key": group, "verdict": verdict, "analysis_revision": revision}
 
 
-def pending_on_canvas(case_id, canvas_id, *, include_oversize=False, flow_ids=None):
+def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
     """Undecided groups with tracked members on both sides of this canvas.
 
-    Oversized groups count as recorded too but are never offered for a
-    decision; export notes include them. With ``flow_ids`` (the records an
-    export shows) both sides must also be among those records."""
+    Oversized groups are listed too, marked ``oversize``: they are never
+    answered as a whole, but each of their pairs can be named (open PR
+    review 7), so the canvas marks them like any other group. With
+    ``flow_ids`` (the records an export shows) both sides must also be among
+    those records."""
     shown = None if flow_ids is None else sorted({int(value) for value in flow_ids})
-    rows = db.q_raw("""select g.group_key,g.score_same,g.facts_json,m.flow_id,m.side,
+    rows = db.q_raw("""select g.group_key,g.score_same,g.facts_json,g.oversize,m.flow_id,m.side,
             exists(select 1 from tracked_flows t where t.case_id=m.case_id and t.canvas_id=? and t.flow_id=m.flow_id)
                 and (?::bigint[] is null or list_contains(?::bigint[],m.flow_id)) tracked
         from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
-        where g.case_id=? and g.verdict is null and (? or not g.oversize)
+        where g.case_id=? and g.verdict is null
           and g.group_key in (select m2.group_key from mirror_group_members m2 join tracked_flows t
               on t.case_id=m2.case_id and t.flow_id=m2.flow_id and t.canvas_id=? where m2.case_id=?)
-        order by g.group_key,m.flow_id""", [canvas_id, shown, shown, case_id, include_oversize, canvas_id, case_id])
+        order by g.group_key,m.flow_id""", [canvas_id, shown, shown, case_id, canvas_id, case_id])
     groups = {}
     for row in rows:
         item = groups.setdefault(row["group_key"], {"group_key": row["group_key"], "score_same": row["score_same"],
-                                                    "facts": json.loads(row["facts_json"]), "payer_ids": [], "payee_ids": [],
-                                                    "tracked_sides": set()})
+                                                    "facts": json.loads(row["facts_json"]), "oversize": bool(row["oversize"]),
+                                                    "payer_ids": [], "payee_ids": [], "tracked_sides": set()})
         item[row["side"] + "_ids"].append(str(row["flow_id"]))
         if row["tracked"]:
             item["tracked_sides"].add(row["side"])
@@ -955,7 +1105,7 @@ def undecided_count(case_id, canvas_id=None, flow_ids=None):
     """Undecided groups for export notes: case-wide, with both sides on a
     canvas, or with both sides among the records of that canvas an export shows."""
     if canvas_id is not None:
-        return len(pending_on_canvas(case_id, canvas_id, include_oversize=True, flow_ids=flow_ids))
+        return len(pending_on_canvas(case_id, canvas_id, flow_ids=flow_ids))
     return db.q_raw("select count(*) n from mirror_groups where case_id=? and verdict is null", [case_id])[0]["n"]
 
 

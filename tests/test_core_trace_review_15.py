@@ -122,11 +122,11 @@ def test_two_banks_different_local_serials_still_fold_as_one_transfer(client, ma
     assert_counted(edge, 1, "100.00")
 
 
-@pytest.mark.parametrize("previous", ["ledger-mirror-pairs-v4", "ledger-mirror-pairs-v5"])
+@pytest.mark.parametrize("previous", ["ledger-mirror-pairs-v4", "ledger-mirror-pairs-v5", "ledger-mirror-pairs-v6"])
 def test_a_database_folded_under_the_previous_policy_is_recounted_at_startup(client, database, make_case, previous):
     # v4 folded the contradicting scoped orders by the 120-second rule; v5 did
     # not, but still folded different order numbers of one shape in free
-    # summaries. v6 folds neither.
+    # summaries. v6 did not read 订单号码 or a '#' after a label. v7 folds none.
     from app import analysis_snapshot, mirror_pairs
     if previous == "ledger-mirror-pairs-v4":
         edge = canvas(client, make_case,
@@ -134,8 +134,14 @@ def test_a_database_folded_under_the_previous_policy_is_recounted_at_startup(cli
                                                        "交易时间": "2026-01-01 10:00:00"}),
                       transaction("SYN-B", **SCOPE, **{"跨账簿事件参考号": "PAY-0002", "交易流水号": "SYN-B-LOCAL-7788",
                                                        "交易时间": "2026-01-01 10:00:01"}))
-    else:
+    elif previous == "ledger-mirror-pairs-v5":
         edge = free_summary_orders(client, make_case)
+    else:
+        edge = canvas(client, make_case,
+                      ordinary(transaction("SYN-A", **{"摘要": "订单号码 PAY0001", "交易流水号": "SYN-A-LOCAL-0001",
+                                                       "交易时间": "2026-01-01 10:00:00"})),
+                      ordinary(transaction("SYN-B", **{"摘要": "订单#PAY0002", "交易流水号": "SYN-B-LOCAL-7788",
+                                                       "交易时间": "2026-01-01 10:00:01"})))
     assert_counted(edge, 2, "200.00")
     cid = database.q_raw("select max(id) id from cases")[0]["id"]
     first, second = sorted(int(value) for value in edge["ids"])
@@ -149,7 +155,7 @@ def test_a_database_folded_under_the_previous_policy_is_recounted_at_startup(cli
     fresh, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
     assert_counted(fresh, 2, "200.00")
     assert analysis_snapshot.revision(cid) != before
-    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v6"
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == mirror_pairs.POLICY == "ledger-mirror-pairs-v7"
 
 
 def test_contradicting_orders_are_offered_for_judgment_with_a_low_score_and_the_reason(client, make_case, database):
