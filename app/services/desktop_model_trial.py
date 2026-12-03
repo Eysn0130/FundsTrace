@@ -21,6 +21,8 @@ _MAX_BYTES = 128 * 1024
 _SECONDS = 60
 _CONTEXT = 8192
 _PREDICT = 256
+# The recheck model decodes greedily from this seed on every path.
+_SEED = 20261122
 _MAX_REFS = 6
 # Assistance exposes at most 120 characters per reference. Equal prefixes at
 # this boundary do not establish equal source values.
@@ -650,7 +652,7 @@ class _LoopbackProvider:
                 or any(type(token) is not int or token < 0 for token in tokens)):
             raise ProviderError("invalid model prompt tokens")
         result = request("/completion", {
-            "prompt": tokens, "n_predict": _PREDICT, "temperature": 0, "seed": 20261122,
+            "prompt": tokens, "n_predict": _PREDICT, "temperature": 0, "seed": _SEED,
             "json_schema": schema, "cache_prompt": False,
         })
         if on_generation is not None:
