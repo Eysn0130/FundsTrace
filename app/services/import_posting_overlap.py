@@ -833,8 +833,10 @@ def held_rows(case, plan, rows, session, snapshot):
     # an ordinary standalone text CSV: the only other carrier whose bytes an
     # archive member replays (never an Excel alias).
     journal, ordinary, rank, scopes, vouchered = {}, set(), {}, {}, set()
-    # {(member digest, physical row): the flow that row's record wrote}.
-    created = {}
+    # {(member digest, physical row): the flows that row's records wrote}. The
+    # same bytes may have written more than one, e.g. as the payer's and as
+    # the payee's book.
+    created = defaultdict(set)
     linkable = table_archive.SUPPORTED_PROFILES | table.SUPPORTED_PROFILES
     precedence = {profile: index for index, profile in enumerate(table_archive.PROFILE_PRECEDENCE)}
     while batch := cursor.fetchmany(1024):
@@ -845,7 +847,7 @@ def held_rows(case, plan, rows, session, snapshot):
             if (key := _key(prior)) not in incoming:
                 continue
             if link == "imported":
-                created.setdefault((sha, number), fid)
+                created[sha, number].add(fid)
             members, positions, profile = previous.setdefault(src, ({}, defaultdict(set), version))
             members[member] = sha
             positions[member].add(number)
@@ -1155,7 +1157,7 @@ def held_rows(case, plan, rows, session, snapshot):
         for pos, numbers in sorted(separate.items()):
             record = plan["records"][pos - 1]
             if (pos not in held and replays.get(pos) is not None
-                    and created.get((members.get(record["member_path"]), record["source_row"])) == replays[pos]):
+                    and replays[pos] in created.get((members.get(record["member_path"]), record["source_row"]), ())):
                 claimed.setdefault(replays[pos], _reference_token(numbers))
         for pos, numbers in sorted(separate.items()):
             token = _reference_token(numbers)

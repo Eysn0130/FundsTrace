@@ -1150,3 +1150,39 @@ def test_a_restored_instruction_keeps_its_own_row_when_another_file_repeats_its_
     items = _flows(client, case_id)
     [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
     assert (edge["cnt"], edge["total"]) == (2, "27.02")
+
+
+def _commit_with_own(client, case_id, view, own_column):
+    """Re-preview with the own account read from ``own_column``, then confirm."""
+    again = client.post(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/preview",
+                        json={"mode": view["mode"], "mapping": {**view["mapping"], "self_account": own_column}})
+    assert again.status_code == 200, again.text
+    return _commit(client, case_id, again.json())
+
+
+def test_the_row_that_wrote_a_flow_keeps_it_when_its_bytes_wrote_another_flow_too(client, make_case, monkeypatch):
+    """The same bytes were imported as the payer's book and as the payee's book: R2 wrote one flow in each.
+
+    A re-import as the payee's book replays R2 onto the payee's flow, which
+    R2 wrote too; y.csv's PAY000002 there must not take it for R3.
+    """
+    from app.services import import_posting_overlap
+    case_id = make_case()
+    y_blob = _table([[*FOLDED_HEAD, "客户备注"], ["2026-03-04 09:10:11", "SYN-F-A", "SYN-F-B", "13.51", "CNY", "PAY000002", "synthetic note"]], "csv")
+    with monkeypatch.context() as former:
+        former.setattr(import_posting_overlap, "_unmapped_relation", lambda *args, **kwargs: None)
+        for name, blob, own in (("payments.csv", FOLDED_BLOB, "付款方账号"), ("payments.csv", FOLDED_BLOB, "收款方账号"),
+                                ("y.csv", y_blob, "收款方账号")):
+            _commit_with_own(client, case_id, _send(client, case_id, name, blob), own)
+    payee = lambda: sorted(item["id"] for item in _flows(client, case_id) if item["self_account"] == "SYN-F-B")
+    [folded] = payee()
+    view = _send(client, case_id, "payments.csv", FOLDED_BLOB)
+    again = _commit_with_own(client, case_id, view, "收款方账号")
+    assert (again["ok"], again["rows_dup"], again.get("rows_corrected")) == (1, 1, 1)
+    [restored] = [flow_id for flow_id in payee() if flow_id != folded]
+    assert [(entry["source_row"], entry["from_flow_id"], entry["to_flow_id"]) for entry in again["source_corrections"]] == [
+        (3, folded, restored)]
+    response = client.delete(f"/api/v1/cases/{case_id}/sources/{view['import_id']}/operation",
+                             params={"expected_batch_id": str(again["batch_id"])})
+    assert response.status_code == 200, response.text
+    assert payee() == sorted([folded, restored])
