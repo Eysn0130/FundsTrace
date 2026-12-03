@@ -410,7 +410,8 @@ def _unmapped_relation(item, original, other, mapped, *, registered=False):
     written with ``T`` on one and a space on the other. Within one table
     region a differing row ordinal (序号, 行号 ...) counts the same way when
     nothing else differs and the rows carry no mapped transaction number;
-    under one mapped transaction number it leaves both rows pending.
+    under one mapped transaction number, or one issued number both rows
+    state, it leaves both rows pending.
     ``numbers`` is ``(issued numbers, row ordinals)`` of the first row.
     ``None``: nothing differs, only an ordinary remark, or the rows report
     one running balance after a movement and only cells of no established
@@ -446,7 +447,10 @@ def _unmapped_relation(item, original, other, mapped, *, registered=False):
     if ordinals and len(ordinals) == len(differing) and all(stated(name) for name in ordinals):
         # Pages of one export merged with an overlapping row look like this
         # under one running balance: neither two postings nor proved one.
-        return ("unknown", cited) if item.get("trade_no") or balanced else ("distinct", numbers, cited)
+        # So does one issued number listed twice; an equal number is no
+        # proof of one posting either.
+        shared = any(_issued(name) and stated(name) for name in names)
+        return ("unknown", cited) if item.get("trade_no") or balanced or shared else ("distinct", numbers, cited)
     if balanced:
         return None
     return "unknown", cited

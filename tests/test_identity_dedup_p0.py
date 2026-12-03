@@ -1092,3 +1092,30 @@ def test_a_failed_reimport_leaves_the_former_fold_as_it_was(client, make_case, m
     [item] = _flows(client, case_id)
     assert sorted((source["source_id"], source["member_row"], source["disposition"]) for source in _sources(client, case_id, item["id"])) == [
         (first_view["import_id"], 2, "imported"), (first_view["import_id"], 3, "duplicate")]
+
+
+@pytest.mark.parametrize("heading", ["支付唯一编号", "本笔支付唯一编号"])
+@pytest.mark.parametrize("numbers,ordinals,receipt,paid", [
+    # One issuer number listed twice, numbered apart only by the table: neither two payments nor proved one.
+    (("PAY-A0001", "PAY-A0001"), ("1", "2"), (0, 0), None),
+    # Different issuer numbers: two payments, whatever the ordinals.
+    (("PAY-A0001", "PAY-A0002"), ("1", "2"), (2, 0), (2, "200.00")),
+    # Every cell equal: one row repeated, folded into one payment as before.
+    (("PAY-A0001", "PAY-A0001"), ("1", "1"), (1, 1), (1, "100.00")),
+], ids=["same-number-ordinals-apart", "numbers-apart", "all-equal"])
+def test_one_issuer_number_numbered_apart_by_the_table_is_held(client, make_case, heading, numbers, ordinals, receipt, paid):
+    """Review control 8a: one issuer's list, same second A→B 100, no balance and no local serial number."""
+    case_id = make_case()
+    view = _send(client, case_id, "issued.csv", _table([[*PAYMENT_HEAD, heading, "行号"],
+                                                        [*PAYMENT_ROW, numbers[0], ordinals[0]],
+                                                        [*PAYMENT_ROW, numbers[1], ordinals[1]]], "csv"))
+    result = _commit(client, case_id, view)
+    assert (result["ok"], result["rows_dup"]) == receipt
+    items = _flows(client, case_id)
+    edges = _graph(client, case_id, [item["id"] for item in items])["edges"] if items else []
+    assert [(edge["cnt"], edge["total"]) for edge in edges] == ([paid] if paid else [])
+    if paid is None:
+        assert result["table_summary"]["unresolved"] == 2
+        assert [example["source_row"] for example in result["table_summary"]["unresolved_examples"]] == [2, 3]
+        records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
+        assert [record["disposition"] for record in records] == ["unresolved", "unresolved"]
