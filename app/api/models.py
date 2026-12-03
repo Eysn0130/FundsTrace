@@ -923,7 +923,9 @@ class MirrorDecisionRequest(ContractModel):
     ``scope`` "group" answers the whole group (``member_ids`` lists every
     member). "pair" names one payer and one payee record of the group
     (``member_ids`` lists exactly those two), any adjacent pair, also in a
-    group too large to answer as a whole."""
+    group too large to answer as a whole. A whole-group answer to an
+    oversized group, and a whole-group "same" whose suggested pairs do not
+    pair every member, are refused with 409 ``mirror_pair_scope_required``."""
     group_key: str = Field(pattern=r"^[0-9a-f]{32}$")
     member_ids: list[Identifier] = Field(min_length=2, max_length=64)
     verdict: Literal["same", "separate"]

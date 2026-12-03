@@ -244,15 +244,13 @@ def test_a_batch_with_no_uncontradicted_partner_leaves_those_members_unstated(cl
         "analysis_revision": graph["analysis_revision"]})
     assert refused.status_code == 409
     assert group["score_same"] <= 15
-    # The reason is the references, not an earlier answer of the user. It is
-    # read from the function: v1 rewrites every 409 into its generic message
-    # (请求失败，请检查输入后重试), so the modal shows the reason itself
-    # (asserted in tests/mirror_judgment_harness.mjs).
-    from fastapi import HTTPException
-    from app import mirror_pairs
-    with pytest.raises(HTTPException) as raised:
-        mirror_pairs.decide(cid, group["group_key"], group["member_ids"], "same", graph["analysis_revision"])
-    assert raised.value.status_code == 409 and "参考号同域不同号" in raised.value.detail and "此前" not in raised.value.detail
+    # The reason is the references, not an earlier answer of the user, and the
+    # refusal points to naming a pair (scope "pair"). v1 passes this refusal's
+    # message through; the modal also shows the reason itself (asserted in
+    # tests/mirror_judgment_harness.mjs).
+    error = refused.json()["error"]
+    assert error["code"] == "mirror_pair_scope_required"
+    assert "参考号同域不同号" in error["message"] and "此前" not in error["message"] and 'scope: "pair"' in error["message"]
     edge, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
     assert (edge["cnt"], edge["total"]) == (3, "300.00")
     assert len(client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]) == 1

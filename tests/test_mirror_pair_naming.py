@@ -21,6 +21,8 @@ import re
 from pathlib import Path
 import subprocess
 
+import pytest
+
 from test_cross_source_support import register
 from test_event_import import csv_rows, transaction
 from test_folder_evidence import accepted
@@ -183,3 +185,48 @@ def test_review_7_a_group_over_the_limit_is_listed_and_answered_pair_by_pair(cli
     assert edge_of(judged) == (64, "6400.00")
     rest, = judged["mirror_pending"]
     assert rest["oversize"] is False and len(rest["member_ids"]) == 63
+
+
+def refuses_whole_same(response):
+    """A whole-group "same" the suggested pairs cannot state: 409, pointing to scope "pair"."""
+    assert response.status_code == 409, response.text
+    error = response.json()["error"]
+    assert error["code"] == "mirror_pair_scope_required"
+    assert "逐对认定" in error["message"] and 'scope: "pair"' in error["message"]
+
+
+def test_review_7_an_uneven_group_is_never_answered_same_as_a_whole(client, make_case):
+    # The interface offers no whole-group "same" here; an embedding host
+    # calling v1 directly cannot do it either: the API would pick the 09:00
+    # purchase as the counterpart.
+    cid, graph, rows = voucher_case(client, make_case)
+    group, = graph["mirror_pending"]
+    refuses_whole_same(decide(client, cid, group, "same", graph["analysis_revision"]))
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    assert edge_of(graph) == (3, "300.00") and len(graph["mirror_pending"]) == 1
+    assert decide(client, cid, group, "separate", graph["analysis_revision"]).status_code == 200
+
+
+def test_review_6_a_group_without_suggested_pairs_points_to_naming_a_pair(client, make_case):
+    cid, graph = all_conflicting(client, make_case)
+    group, = graph["mirror_pending"]
+    refuses_whole_same(decide(client, cid, group, "same", graph["analysis_revision"]))
+
+
+def test_review_7_an_oversized_group_refuses_a_whole_answer_with_the_pair_hint(client, make_case):
+    from app import mirror_pairs
+    from app.services.cases import ServiceError
+    cid = make_case("Synthetic review 7 large group whole answer")
+    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", f"{9900 - 100 * n}.00", "转账")
+                                                          for n in range(33)]))
+    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 10:10:00", "100.00", f"{100 + 100 * n}.00", "转账")
+                                                          for n in range(32)]))
+    graph = tracked(client, cid)
+    group, = graph["mirror_pending"]
+    for verdict in ("same", "separate"):
+        # Past the v1 member limit, so only a direct call reaches the check.
+        with pytest.raises(ServiceError) as refused:
+            mirror_pairs.decide(cid, group["group_key"], group["member_ids"], verdict, graph["analysis_revision"])
+        assert refused.value.status == 409 and refused.value.code == "mirror_pair_scope_required"
+        assert 'scope: "pair"' in refused.value.message
+    assert edge_of(client.get("/api/graph", params={"case_id": cid}).json()) == (65, "6500.00")

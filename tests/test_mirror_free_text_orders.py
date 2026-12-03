@@ -12,7 +12,7 @@ synthetic.
 """
 from test_cross_source_support import register
 from test_ledger_mirror_pairs import listing
-from test_mirror_pending_groups import decide
+from test_mirror_pending_groups import decide, name_pairs, refused_whole_same
 
 import itertools
 
@@ -246,15 +246,17 @@ def test_a_batch_prefers_pairs_without_different_orders_when_that_costs_no_pair(
 
 def test_a_batch_where_every_pair_names_different_orders_keeps_its_matching(client, make_case):
     # P1 (PAY-1001) and P2 (PAY-1003) against Q1 (PAY-1002): no pair is free
-    # of different orders, so the batch keeps its maximum matching and "same
-    # batch" still answers.
+    # of different orders, so the batch keeps its maximum matching. Two
+    # against one leaves a payer unpaired, so "same batch" is refused and the
+    # user names the pair; different orders never take that answer away.
     cid = case(client, make_case,
                [("2026-01-02 10:00:00", "100.00", "900.00", "订单 PAY-1001"), ("2026-01-02 10:30:00", "100.00", "800.00", "订单 PAY-1003")],
                [("2026-01-02 10:10:00", "100.00", "600.00", "订单 PAY-1002")])
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     group, = graph["mirror_pending"]
     assert group["facts"]["pair_count"] == 1 and group["facts"]["order_conflict"] is True and group["score_same"] <= 15
-    assert decide(client, cid, group, "same", graph["analysis_revision"]).status_code == 200
+    refused_whole_same(decide(client, cid, group, "same", graph["analysis_revision"]))
+    name_pairs(client, cid, group["facts"]["pairs"])
     edge, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
     assert (edge["cnt"], edge["total"]) == (2, "200.00")
 

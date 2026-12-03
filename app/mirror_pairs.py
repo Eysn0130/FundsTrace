@@ -968,7 +968,9 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     ``scope="pair"`` names one payer and one payee record of the group, any
     adjacent pair the user chooses (open PR review 7): the verdict is stated
     about that pair only. It works for oversized groups too, so each request
-    stays within the request's member limit.
+    stays within the request's member limit. A whole-group answer is refused
+    (409, ``mirror_pair_scope_required``) for an oversized group, and "same"
+    also when the suggested pairs do not pair every member.
     """
     from datetime import datetime, timezone
     from uuid import uuid4
@@ -1012,19 +1014,30 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                                 "dates": sorted({pair["payer"]["trade_time"].date().isoformat(),
                                                  pair["payee"]["trade_time"].date().isoformat()})}]}
         else:
+            # Refusals that a pair answer resolves name it; v1 passes a
+            # service error's message through (an HTTP 409 detail it does not).
+            from .services.cases import ServiceError
+            pair_hint = '请逐对认定（scope: "pair"）'
             if rows[0]["oversize"]:
-                raise HTTPException(409, "该组记录过多，请逐对认定")
+                raise ServiceError(409, "mirror_pair_scope_required", f"该组记录过多，不能整组认定；{pair_hint}")
             # "Separate" is one statement about every payer/payee pair of the
             # group. "Same" states exactly the pairs the user was shown as one
             # transfer, each recorded on its own so it stands or lapses with its
-            # two records; unmatched members of the batch are stated nothing about.
+            # two records. It is accepted only when those pairs pair every
+            # member: otherwise the suggestion, not the user, would choose
+            # which record is the counterpart (open PR review 7).
             stated = ([sorted(members)] if verdict == "separate" else
                       [[int(pair["kept"]), int(pair["folded"])] for pair in facts.get("pairs", ())])
-            if not stated:
-                raise HTTPException(409, "两侧参考号同域不同号，没有可按同一批合并的配对；可认定各自独立或逐对认定" if facts.get("reference_conflict")
-                                    else "这些记录此前已逐对认定为不是同一笔，没有可按同一笔合并的配对")
             if any(flow_id not in members for pair in stated for flow_id in pair):
                 raise HTTPException(409, "同笔分组已变化，请重新打开追踪核对")
+            if not stated:
+                raise ServiceError(409, "mirror_pair_scope_required",
+                                   f"两侧参考号同域不同号，没有可按同一批合并的配对；可认定各自独立，或{pair_hint}"
+                                   if facts.get("reference_conflict") else
+                                   f"这些记录此前已逐对认定为不是同一笔，没有可按同一批合并的配对；如需改答，{pair_hint}")
+            if verdict == "same" and {flow_id for pair in stated for flow_id in pair} != set(members):
+                raise ServiceError(409, "mirror_pair_scope_required",
+                                   f"建议配对不能配齐全部成员（两侧条数不同或有记录配不上），不能整组认定为同一批；{pair_hint}")
             # Record IDs are renumbered across case packages; keep only facts.
             facts["pairs"] = [{"gap_seconds": pair["gap_seconds"], "dates": pair["dates"]} for pair in facts.get("pairs", ())]
         sources = _sources(case_id, {flow_id for pair in stated for flow_id in pair})
