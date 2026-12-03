@@ -219,7 +219,11 @@ def test_real_subprocess_finishes_and_leaves_a_private_report(tmp_path):
     )
     path = tmp_path / 'report.json'
     result = guard.run_guarded([sys.executable, '-c', code], tmp_path / 'run', path)
-    assert result['completed'] is True, result
+    # Name why a run did not complete: the full report is long and a
+    # truncated failure message hides the reason.
+    reason = {key: result.get(key) for key in ('abort_reason', 'errors', 'exit_code', 'worker_completed',
+                                               'monitor_complete', 'elapsed_seconds', 'samples', 'disk_samples')}
+    assert result['completed'] is True, reason
     assert result['exit_code'] == 0
     assert result['cleanup_complete']
     assert path.stat().st_mode & 0o777 == 0o600
