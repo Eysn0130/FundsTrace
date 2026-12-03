@@ -53,6 +53,10 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 
 `.fundcase` 格式 2 携带来源元数据与关联，明确不含原始上传、会话、任务或回执；仍接受格式 1。包不是原始证据文件备份，详见 [生命周期与案件包](import-lifecycle.md)。
 
+## 同侧待核
+
+`POST /api/v1/cases/{case_id}/same-side-decisions` 认定同一账本一侧的两条待核流水（`SameSideDecisionRequest`：`group_key`、恰两条 `member_ids`、`verdict` 为 `same`／`separate`／`open`、`analysis_revision`），返回 `SameSideDecisionResult`；拒绝时 409 `analysis_revision_stale`、`same_side_group_changed`、`same_side_pair_already_judged`、`same_side_conflict`（会把编号逐段不同的流水并为一笔，或与“不是同一笔”冲突，须先撤回），422 `same_side_pair_invalid`。`GET /api/v1/cases/{case_id}/same-side-groups/{group_key}/pairs` 分页列出一组的待核对（`SameSidePairPage`），每对两条 `SameSideRecord` 带来源文件、工作表、物理行与编号原格，`relation` 为 `possible`／`same_number`／`ordinal`，`judged` 为 `same`／`separate`／`excluded` 或空。v1 流水项另带 `same_side_role`／`same_side_kept_id`。旧版 `/api/graph` 增加 `same_side_pending`（形同 `mirror_pending`），追踪核对 `/api/context/{flow_id}`（review）与 `POST /api/context/edge` 增加 `same_side_groups`（含 `pair_page` 与休眠认定的 `dormant` 原因）。口径见[金额契约](money-contract.md#有效流水与条件事件统计)“同侧待核”。含同侧组、认定、编号格或分开依据的案件导出 `.fundcase` 格式 9（`base_format` 照旧，可同时带格式 8 的同笔认定表）；新规则下多数含编号列的案件包都是格式 9，旧客户端无法打开，0.2.1 之前可接受。
+
 ## 错误与生成
 
 JSON 错误统一为 `{"error":{"code":"...","message":"..."}}`。400 表示文件或请求不能处理，403 未激活，404 案件／会话／来源不存在或不属于当前范围，405 方法不支持，409 状态冲突（案件重名、原文件缺失／变化、已开始会话重新预览等），422 参数或映射无效，500 内部失败。界面可显示 `message` 并根据 `code` 决定恢复动作。响应和任务轮询不返回服务器路径、异常原文或 traceback。应用组装时同时挂载 `router` 并调用 `install_error_handlers(app)`，覆盖 v1 路由级 404／405；旧路径沿用兼容异常格式。
