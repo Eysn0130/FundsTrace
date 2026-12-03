@@ -1373,7 +1373,10 @@ def test_a_list_uploaded_again_as_it_was_keeps_its_rows_on_their_flows(client, m
     (("PAY-1-23", "PAY123", "PAY-01-23"), 1),
     (("PAY-1-23", "PAY123", "PAY-01-23", "PAY-12-3"), 3),
     (("PAY-0001", "PAY0001", "PAY-0002"), 2),
-], ids=["ambiguous", "ambiguous-beside-another", "one-number", "ambiguous-beside-one-number", "leading-zeros"])
+    # One number in parts spelled with two keys: neither number in one piece joins it.
+    (("PAY-0001", "PAY-1", "PAY0001", "PAY1"), 3),
+], ids=["ambiguous", "ambiguous-beside-another", "one-number", "ambiguous-beside-one-number", "leading-zeros",
+        "two-pieces-of-one-number"])
 @pytest.mark.parametrize("order", ["as-listed", "reversed", "rotated"])
 def test_a_number_that_reads_as_two_numbers_of_its_table_is_counted_on_its_own(client, make_case, numbers, payments, order):
     """Within one table region of equal facts, the count never depends on the row order or on unrelated rows."""
@@ -1421,3 +1424,42 @@ def test_two_lists_folded_by_the_former_rule_uploaded_again_restore_one_payment(
                              params={"expected_batch_id": str(receipt["batch_id"])})
     assert response.status_code == 200, response.text
     assert paid() == (2, "200.00")
+
+
+@pytest.mark.parametrize("numbers,payments", [
+    (("PAY-1-23", "PAY-12-3", "PAY123"), 3),
+    (("PAY-1-23", "PAY-12-3", "PAY123", "PAY999"), 4),
+    (("PAY-1-23", "PAY123", "PAY-01-23", "PAY-12-3"), 3),
+    (("PAY-0001", "PAY0001", "PAY-0002"), 2),
+], ids=["ambiguous", "ambiguous-beside-another", "ambiguous-beside-one-number", "leading-zeros"])
+@pytest.mark.parametrize("copy", ["xlsx", "reversed", "rotated"])
+def test_another_copy_of_a_table_with_an_ambiguous_number_adds_nothing(client, make_case, numbers, payments, copy):
+    """Review control: the same rows again, saved as xlsx or in another row order.
+
+    A registered row states the same number only as this table's region
+    reads it, so the copy adds nothing, and withdrawing and uploading it
+    again changes nothing either.
+    """
+    case_id = make_case()
+    head = [*PAYMENT_HEAD, "支付唯一编号"]
+    first = _import(client, case_id, "segmented.csv", _table([head, *([*PAYMENT_ROW, number] for number in numbers)], "csv"))
+    assert first["ok"] == payments
+    rows = {"xlsx": numbers, "reversed": numbers[::-1], "rotated": (*numbers[1:], numbers[0])}[copy]
+    kind = "xlsx" if copy == "xlsx" else "csv"
+    blob = _table([head, *([*PAYMENT_ROW, number] for number in rows)], kind)
+
+    def paid():
+        items = _flows(client, case_id)
+        [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+        return edge["cnt"], edge["total"]
+
+    view = _send(client, case_id, f"copy.{kind}", blob)
+    again = _commit(client, case_id, view)
+    assert (again["ok"], again["rows_dup"]) == (0, len(numbers))
+    assert paid() == (payments, f"{payments}00.00")
+    response = client.delete(f"/api/v1/cases/{case_id}/sources/{view['import_id']}/operation",
+                             params={"expected_batch_id": str(again["batch_id"])})
+    assert response.status_code == 200, response.text
+    assert paid() == (payments, f"{payments}00.00")
+    assert (_import(client, case_id, f"copy.{kind}", blob)["ok"]) == 0
+    assert paid() == (payments, f"{payments}00.00")

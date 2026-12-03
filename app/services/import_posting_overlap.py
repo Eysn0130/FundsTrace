@@ -1067,8 +1067,8 @@ def held_rows(case, plan, rows, session, snapshot):
             return twin_rows[number]
 
         # The numbers of each table region's fact-equal rows, every row read
-        # against all the others (``_region_numbers``).
-        regions = {}
+        # against all the others (``_region_numbers``), and their texts.
+        regions, region_texts, widened = {}, {}, {}
         located = {item["_source_row"]: (item, member, original) for item, member, _, original in present}
 
         def region_mapped(member, original):
@@ -1084,7 +1084,24 @@ def held_rows(case, plan, rows, session, snapshot):
                             if _issued(name) or name in _ROW_ORDINAL:
                                 texts[name].add(text)
                 regions[where] = {name: _region_numbers(found) for name, found in texts.items()}
+                region_texts[where] = texts
             return regions[where]
+
+        def reads_alike(item, member, original, registered_cells):
+            """Whether each issued number a registered row shares with this row
+            reads as one number among the numbers of this row's region."""
+            region_numbers(item, member, original)
+            where = (member, original[0], facts(item))
+            for name, (_, text) in (_unmapped_cells(original, region_mapped(member, original)) or {}).items():
+                if not (_issued(name) and text and name in registered_cells and registered_cells[name][1]):
+                    continue
+                stated = registered_cells[name][1]
+                if (where, name, stated) not in widened:
+                    widened[where, name, stated] = _region_numbers({*region_texts[where].get(name, ()), stated})
+                reading = widened[where, name, stated]
+                if reading[text] != reading[stated]:
+                    return False
+            return True
 
         for item, member, number, original in present:
             pos=item["_source_row"]
@@ -1220,6 +1237,10 @@ def held_rows(case, plan, rows, session, snapshot):
                     registered_cells = _unmapped_cells(other, frozenset())
                     same = _same_issued_numbers(
                         separate[pos][0], _issued_numbers(registered_cells) if registered_cells is not None else {})
+                    # Read with this region's numbers: beside PAY-1-23 and
+                    # PAY-12-3 here, a registered PAY-1-23 is not PAY123.
+                    if same:
+                        same = reads_alike(item, member, original, registered_cells)
                     if same is not None:
                         # A row only its ordinal tells apart from a row of the
                         # same number first looks for the flow of its ordinal.
