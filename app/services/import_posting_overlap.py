@@ -422,18 +422,53 @@ def _row_ordinals(cells):
     return {name: _number_reading(text) for name, (_, text) in cells.items() if name in _ROW_ORDINAL and text}
 
 
-def _same_numbers(left, right):
-    """Whether two rows' ``(issued numbers, row ordinals)`` name the same numbers alike."""
-    return all(a.keys() == b.keys() and all(_same_reading(a[name], b[name]) for name in a) for a, b in zip(left, right))
+def _region_numbers(texts):
+    """``{text: the number it states}`` for one column of one table region's fact-equal rows.
+
+    Numbers written in parts are one number when their parts agree; numbers
+    written in one piece, when their keys agree. A number in one piece also
+    reads as each number in parts one of whose spellings has its key. It is
+    that number only when it reads as no other one and that number is read
+    so by no other number in one piece; otherwise it stays a number of its
+    own, never joined to any. Beside PAY-1-23 and PAY-12-3, PAY123 is a
+    third number; beside PAY-1-23 and PAY-01-23 alone it is theirs. Every
+    row is read against all the others, whatever their order.
+    """
+    readings = {text: _number_reading(text) for text in texts}
+    pieces, parted, spellings = set(), defaultdict(set), defaultdict(set)
+    for key, parts in readings.values():
+        if parts is None:
+            pieces.add(key)
+        else:
+            parted[key].add(parts)
+            spellings[parts].add(key)
+
+    def number(key, parts):
+        if parts is None and len(parted[key]) == 1:
+            [only] = parted[key]
+            if len(spellings[only] & pieces) == 1:
+                parts = only
+        return ("parts", parts) if parts is not None else ("piece", key)
+
+    return {text: number(*reading) for text, reading in readings.items()}
+
+
+def _same_in(region):
+    """Compare two cells of one heading as numbers of one table region (``_region_numbers``)."""
+    def same(name, left, right):
+        found = region.get(name)
+        if found is not None and left in found and right in found:
+            return found[left] == found[right]
+        return _same_number(name, left, right)
+    return same
 
 
 def _reference_token(numbers):
-    return hashlib.sha256(json.dumps([sorted((name, reading[1] or reading[0]) for name, reading in part.items())
-                                      for part in numbers], ensure_ascii=False,
+    return hashlib.sha256(json.dumps([sorted(part.items()) for part in numbers], ensure_ascii=False,
                                      separators=(",", ":")).encode()).hexdigest()
 
 
-def _unmapped_relation(item, original, other, mapped, *, registered=False):
+def _unmapped_relation(item, original, other, mapped, *, registered=False, same=_same_number):
     """What the unmapped cells of two fact-equal rows say about their postings.
 
     ``("distinct", numbers, columns)``: a number the issuer assigns per
@@ -452,6 +487,7 @@ def _unmapped_relation(item, original, other, mapped, *, registered=False):
     established; the row stays pending. ``registered`` compares with a row of
     another registered table: only the columns both tables name are read,
     since one export may simply carry more, and its row ordinals are not read.
+    ``same`` compares two cells of one heading.
     """
     left = _unmapped_cells(original, mapped)
     right = _unmapped_cells(other, frozenset() if registered else mapped)
@@ -459,7 +495,7 @@ def _unmapped_relation(item, original, other, mapped, *, registered=False):
         return None
     names = left.keys() & right.keys() - _ROW_ORDINAL if registered else left.keys() | right.keys()
     differing = sorted(name for name in names
-                       if not _same_number(name, left.get(name, (None, ""))[1], right.get(name, (None, ""))[1])
+                       if not same(name, left.get(name, (None, ""))[1], right.get(name, (None, ""))[1])
                        and not _REMARK_HEADING.search(name)
                        # A task or query number is not assigned per posting.
                        and not (_REQUEST_NUMBER.search(name) and _ISSUED_NUMBER.search(name)))
@@ -1030,6 +1066,26 @@ def held_rows(case, plan, rows, session, snapshot):
                                      if other_path == path and facts(other_row) == facts(row)}
             return twin_rows[number]
 
+        # The numbers of each table region's fact-equal rows, every row read
+        # against all the others (``_region_numbers``).
+        regions = {}
+        located = {item["_source_row"]: (item, member, original) for item, member, _, original in present}
+
+        def region_mapped(member, original):
+            return frozenset().union(*roles.get((member, original[0]), {}).values())
+
+        def region_numbers(item, member, original):
+            where = (member, original[0], facts(item))
+            if where not in regions:
+                texts = defaultdict(set)
+                for row, row_member, _, row_original in present:
+                    if row_original and (row_member, row_original[0], facts(row)) == where:
+                        for name, (_, text) in (_unmapped_cells(row_original, region_mapped(member, original)) or {}).items():
+                            if _issued(name) or name in _ROW_ORDINAL:
+                                texts[name].add(text)
+                regions[where] = {name: _region_numbers(found) for name, found in texts.items()}
+            return regions[where]
+
         for item, member, number, original in present:
             pos=item["_source_row"]
             if pos in held:
@@ -1039,11 +1095,12 @@ def held_rows(case, plan, rows, session, snapshot):
             scope = item.get("_occurrence_scope")
             verified = table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][pos - 1]["details"]
             mapped = frozenset().union(*roles.get((member, original[0]), {}).values()) if original else frozenset()
+            same_cells = _same_in(region_numbers(item, member, original)) if folding and original else _same_number
             for peer, peer_member, _, other in () if pos in bound or container and pos in replays else present:
                 unreadable_member = archived and (original is None or other is None)
                 # A standalone table folds fact-equal rows of one region. The
                 # cells no field reads may still tell the two rows apart.
-                relation = (_unmapped_relation(item, original, other, mapped)
+                relation = (_unmapped_relation(item, original, other, mapped, same=same_cells)
                             if folding and peer is not item and original and other and member == peer_member
                             and original[0] == other[0] and facts(item) == facts(peer) else None)
                 if (peer is item or anchor is not None and membership.get(peer["_source_row"])==anchor
@@ -1197,25 +1254,15 @@ def held_rows(case, plan, rows, session, snapshot):
         # must not take it, or the former link of that row could not follow
         # the row to its restored flow (``correct_former_folds``). Then by the
         # numbers registered rows of other bytes state, then by replay.
-        # Rows whose numbers agree are one posting and share one token. A row
-        # joins a group only when its numbers agree with every row in it: a
-        # number written in one piece agrees with two numbers their parts tell
-        # apart, and joins the group it meets first.
-        tokens, agreeing, used = {}, [], set()
-        for pos, numbers in sorted(separate.items()):
-            group = next((group for group in agreeing
-                          if all(_same_numbers(separate[other], numbers) for other in group)), None)
-            if group is None:
-                token = _reference_token(numbers)
-                # Two groups may begin with one reading (PAY-01-23, PAY-1-23); keep their tokens apart.
-                agreeing.append(group := [])
-                if token in used:
-                    token = f"{token}:{len(agreeing)}"
-                used.add(token)
-            else:
-                token = tokens[group[0]]
-            group.append(pos)
-            tokens[pos] = token
+        # Rows stating one number of their region are one posting and share
+        # one token; an ambiguous number keeps a token of its own.
+        tokens = {}
+        for pos in separate:
+            item, member, original = located[pos]
+            region = region_numbers(item, member, original)
+            cells = _unmapped_cells(original, region_mapped(member, original)) or {}
+            tokens[pos] = _reference_token([{name: region[name][text] for name, (_, text) in cells.items()
+                                             if text and pick(name)} for pick in (_issued, _ROW_ORDINAL.__contains__)])
         for pos in sorted(separate):
             record = plan["records"][pos - 1]
             if (pos not in held and replays.get(pos) is not None
@@ -1249,7 +1296,9 @@ def held_rows(case, plan, rows, session, snapshot):
         for fid, token in claimed.items():
             owners.setdefault(token, fid)
         for pos in sorted(separate):
-            if pos not in listed or pos in held or pos in links or pos in replays:
+            # A row whose own replayed flow another row took looks for a free one.
+            if (pos not in listed or pos in held or pos in links
+                    or pos in replays and claimed.get(replays[pos], tokens[pos]) == tokens[pos]):
                 continue
             token = tokens[pos]
             fid = owners.get(token)

@@ -1286,17 +1286,6 @@ def test_segmented_payment_numbers_are_compared_segment_by_segment(client, make_
     assert (edge["cnt"], edge["total"]) == paid
 
 
-def test_one_number_written_in_parts_and_in_one_piece_beside_another_number_is_one_payment(client, make_case):
-    """PAY-0001 and PAY0001 are one payment even where PAY-0002 separates both from a third row."""
-    case_id = make_case()
-    result = _import(client, case_id, "segmented.csv", _table([[*PAYMENT_HEAD, "支付唯一编号"], [*PAYMENT_ROW, "PAY-0001"],
-                                                               [*PAYMENT_ROW, "PAY0001"], [*PAYMENT_ROW, "PAY-0002"]], "csv"))
-    assert (result["ok"], result["rows_dup"]) == (2, 1)
-    items = _flows(client, case_id)
-    [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
-    assert (edge["cnt"], edge["total"]) == (2, "200.00")
-
-
 def _listed(ordinals):
     return _table([LISTED_HEAD, *([*PAYMENT_ROW, "PAY-A0001", ordinal] for ordinal in ordinals)], "csv")
 
@@ -1376,12 +1365,59 @@ def test_a_list_uploaded_again_as_it_was_keeps_its_rows_on_their_flows(client, m
     assert paid() == (2, "200.00")
 
 
-def test_a_number_written_in_one_piece_joins_only_the_numbers_it_agrees_with_all_of(client, make_case):
-    """PAY123 agrees with PAY-1-23 and with PAY-12-3, which are two numbers: never fewer than three payments."""
+@pytest.mark.parametrize("numbers,payments", [
+    # PAY123 reads as PAY-1-23 and as PAY-12-3, two numbers: it is ambiguous and counted on its own.
+    (("PAY123", "PAY-1-23", "PAY-12-3"), 3),
+    (("PAY123", "PAY-1-23", "PAY-12-3", "PAY999"), 4),
+    # PAY-1-23 and PAY-01-23 are one number in parts; PAY123 reads as that number only.
+    (("PAY-1-23", "PAY123", "PAY-01-23"), 1),
+    (("PAY-1-23", "PAY123", "PAY-01-23", "PAY-12-3"), 3),
+    (("PAY-0001", "PAY0001", "PAY-0002"), 2),
+], ids=["ambiguous", "ambiguous-beside-another", "one-number", "ambiguous-beside-one-number", "leading-zeros"])
+@pytest.mark.parametrize("order", ["as-listed", "reversed", "rotated"])
+def test_a_number_that_reads_as_two_numbers_of_its_table_is_counted_on_its_own(client, make_case, numbers, payments, order):
+    """Within one table region of equal facts, the count never depends on the row order or on unrelated rows."""
+    rows = {"as-listed": numbers, "reversed": numbers[::-1], "rotated": (*numbers[1:], numbers[0])}[order]
     case_id = make_case()
     result = _import(client, case_id, "segmented.csv", _table([[*PAYMENT_HEAD, "支付唯一编号"],
-        *([*PAYMENT_ROW, number] for number in ("PAY123", "PAY-1-23", "PAY-12-3", "PAY999"))], "csv"))
-    assert (result["ok"], result["rows_dup"]) == (3, 1)
+                                                               *([*PAYMENT_ROW, number] for number in rows)], "csv"))
+    assert (result["ok"], result["rows_dup"]) == (payments, len(numbers) - payments)
     items = _flows(client, case_id)
     [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
-    assert (edge["cnt"], edge["total"]) == (3, "300.00")
+    assert (edge["cnt"], edge["total"]) == (payments, f"{payments}00.00")
+
+
+@pytest.mark.parametrize("order", ["b-then-a", "a-then-b"])
+@pytest.mark.parametrize("withdrawn", ["earlier", "later"])
+def test_two_lists_folded_by_the_former_rule_uploaded_again_restore_one_payment(client, make_case, monkeypatch, order, withdrawn):
+    """Review control: before the rule, B (ordinals 1, 2) and then A (5, 6) of one number folded into one flow.
+
+    Uploading both again unchanged, in either order, restores the second
+    payment once: the first re-upload adds it, the second reuses it, and
+    withdrawing either re-upload keeps two payments.
+    """
+    from app.services import import_posting_overlap
+    case_id = make_case()
+    blobs = {"b": _listed(("1", "2")), "a": _listed(("5", "6"))}
+    with monkeypatch.context() as former:
+        former.setattr(import_posting_overlap, "_unmapped_relation", lambda *args, **kwargs: None)
+        assert [(receipt["ok"], receipt["rows_dup"]) for receipt in
+                (_import(client, case_id, "issued.csv", blobs[name]) for name in ("b", "a"))] == [(1, 1), (0, 2)]
+
+    def paid():
+        items = _flows(client, case_id)
+        [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+        return edge["cnt"], edge["total"]
+
+    assert paid() == (1, "100.00")
+    uploads = []
+    for name in (("b", "a") if order == "b-then-a" else ("a", "b")):
+        view = _send(client, case_id, "issued.csv", blobs[name])
+        uploads.append((view, _commit(client, case_id, view)))
+    assert [(receipt["ok"], receipt["rows_dup"], receipt.get("rows_corrected", 0)) for _, receipt in uploads] == [(1, 1, 1), (0, 2, 1)]
+    assert paid() == (2, "200.00")
+    view, receipt = uploads[0 if withdrawn == "earlier" else 1]
+    response = client.delete(f"/api/v1/cases/{case_id}/sources/{view['import_id']}/operation",
+                             params={"expected_batch_id": str(receipt["batch_id"])})
+    assert response.status_code == 200, response.text
+    assert paid() == (2, "200.00")
