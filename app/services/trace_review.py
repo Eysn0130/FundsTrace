@@ -1278,14 +1278,23 @@ def _edge_members(case_id, canvas_id, left, right, ids):
 
 def _mirror_groups(case_id, rows, anchor_id=None):
     """Same-pair groups for the modal (P0-2): undecided groups touching the
-    rows, and decided ones that include the anchor. Members of a group that
-    can be answered as a whole join the row set. A group with more than one
-    candidate pair also carries the first page of its pairs, each with its two
-    original records, so the user can name the pair a voucher supports; an
-    oversized group is offered only that way (open PR review 7)."""
+    rows, and decided ones that include the anchor, the pair a rule folded the
+    anchor into among them (answered "same" by the rule, so the user can tell
+    it apart), and each standing answer of the user about a pair holding the
+    anchor that no listed group holds (so it can be seen and answered again).
+    Members of a group that can be answered as a whole join the row set. A
+    group with more than one candidate pair also carries the first page of its
+    pairs, each with its two original records, so the user can name the pair
+    a voucher supports; an oversized group is offered only that way (open PR
+    review 7)."""
     from .. import mirror_pairs
     groups = [group for group in mirror_pairs.groups_for_rows(case_id, [int(key) for key in rows])
               if group["verdict"] is None or anchor_id is not None and str(anchor_id) in group["member_ids"]]
+    if anchor_id is not None:
+        groups += mirror_pairs.rule_groups(case_id, [int(anchor_id)])
+        held = [set(group["member_ids"]) for group in groups]
+        groups += [group for group in mirror_pairs.fact_groups(case_id, [int(anchor_id)])
+                   if not any(set(group["member_ids"]) <= members for members in held)]
     extra = sorted({int(key) for group in groups if not group["oversize"] for key in group["member_ids"]}
                    - {int(key) for key in rows})
     if extra:

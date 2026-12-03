@@ -107,9 +107,12 @@ def test_a_same_amount_neighbour_cannot_fold_records_judged_separate(client, mak
     register(client, cid, out("payer-later.csv", ("2026-01-04 10:00:00", "3.00", "896.00")))
     register(client, cid, into("payee-later.csv", ("2026-01-04 11:00:00", "100.00", "702.00")))
     # The two judged records are never folded with each other. Their
-    # neighbourhood now holds a third record, so the question is open again:
-    # every record counts as recorded and the edge is marked.
-    assert canvas(client, cid) == (4, "203.00", 1)
+    # neighbourhood now holds a third record, so the question is open again
+    # for the case: every record counts as recorded. The canvas shows only the
+    # pair told apart (the new record is not on it), so its edge has no dot
+    # (second recheck, item 4).
+    assert canvas(client, cid) == (4, "203.00", 0)
+    assert mirror_pairs.undecided_count(cid) == 1
     hundred = [item for item in listing(client, cid)["items"] if item["amount"] == "100.00"]
     assert [item["mirror_role"] for item in hundred] == [None, None, None]
     # 1 + 2 + 100 + 100 + 3 + 100.
@@ -127,7 +130,9 @@ def test_the_equal_neighbour_on_the_outgoing_side_changes_nothing_either(client,
     assert decide(client, cid, group, "separate").status_code == 200
     register(client, cid, out("payer-later.csv", ("2026-01-04 10:00:00", "100.00", "799.00")))
     register(client, cid, into("payee-later.csv", ("2026-01-04 11:00:00", "4.00", "606.00")))
-    assert canvas(client, cid) == (4, "203.00", 1)
+    # Open for the case, not on the canvas: its only pair was told apart.
+    assert canvas(client, cid) == (4, "203.00", 0)
+    assert mirror_pairs.undecided_count(cid) == 1
     # 1 + 2 + 100 + 100 + 100 + 4.
     assert case_counted(client, cid) == (6, "307.00", 0)
 
@@ -211,14 +216,19 @@ def neighbour_case(client, make_case, name):
     register(client, cid, into("payee-later.csv", ("2026-01-05 11:00:00", "4.00", "606.00")))
     assert canvas(client, cid) == (4, "203.00", 0)
     neighbour = register(client, cid, into("payee-neighbour.csv", ("2026-01-04 11:00:00", "100.00", "702.00")))
-    assert canvas(client, cid) == (4, "203.00", 1)   # the third record reopens the question
+    # The third record reopens the question for the case; the canvas, which
+    # shows only the pair told apart, has no dot (second recheck, item 4).
+    assert canvas(client, cid) == (4, "203.00", 0)
+    assert mirror_pairs.undecided_count(cid) == 1
     return cid, neighbour
 
 
 def answer(client, cid, verdict):
-    graph = client.get("/api/graph", params={"case_id": cid}).json()
-    [group] = graph["mirror_pending"]
-    assert decide(client, cid, group, verdict).status_code == 200
+    """Answer the undecided group as the trace review modal lists it."""
+    [group] = [item for item in mirror_pairs.groups_for_rows(cid, [int(item["id"]) for item in listing(client, cid)["items"]])
+               if item["verdict"] is None]
+    revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
+    assert decide(client, cid, group, verdict, revision).status_code == 200
     return group
 
 
@@ -255,8 +265,8 @@ def test_withdrawing_a_neighbour_judged_independent_leaves_the_pair_separate(cli
 
 def test_a_same_batch_answer_does_not_pair_records_already_told_apart(client, make_case):
     cid, _ = neighbour_case(client, make_case, "Synthetic same batch around a separate pair")
-    graph = client.get("/api/graph", params={"case_id": cid}).json()
-    [group] = graph["mirror_pending"]
+    [group] = [item for item in mirror_pairs.groups_for_rows(cid, [int(item["id"]) for item in listing(client, cid)["items"]])
+               if item["verdict"] is None]
     hundred = {item["id"]: item["trade_time"] for item in listing(client, cid)["items"] if item["amount"] == "100.00"}
     # One outgoing (3 January, date only) against two incoming. The pair shown
     # for "same batch" is not the one the user told apart (3 January 15:00):
