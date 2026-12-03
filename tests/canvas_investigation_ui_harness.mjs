@@ -129,6 +129,8 @@ function fixture() {
     rebind(caseId, source = state.lastGraph) { state.caseId = caseId; state.caseGeneration++; state.lastGraph = source; window.FundsInvestigation.sync(); },
   };
 }
+// tests/time_playback_harness.mjs drives this fixture with public API responses.
+export { fixture, flush };
 
 test('bounded display remains empty while pending or failed and only an explicit retry sends another request', async () => {
   const h = fixture(), original = JSON.stringify(h.state.lastGraph);
@@ -253,9 +255,9 @@ async function startPlayback(h) {
   const opening = h.api.execute('timePlayback'); h.respond(h.calls.length - 1); await opening;
   const start = h.element('investigationStartPlayback').click(); await flush();
   h.respond(h.calls.length - 1); await flush();
-  // The first cumulative frame has a narrower end boundary and its own request.
-  assert.equal(h.calls.at(-1).body.end, time1, JSON.stringify({calls:h.calls.map(call=>call.body),status:h.element('investigationStatus').textContent,toasts:h.toasts})); h.respond(h.calls.length - 1); await start; await flush();
-  assert.equal(h.api.exportWindow().end, time1); assert.equal(h.api.exportWindow().preview, true);
+  // The first cumulative frame keeps the window, adds its timeline point and has its own request.
+  assert.equal(h.calls.at(-1).body.until, time1, JSON.stringify({calls:h.calls.map(call=>call.body),status:h.element('investigationStatus').textContent,toasts:h.toasts})); h.respond(h.calls.length - 1); await start; await flush();
+  assert.equal(h.api.exportWindow().until, time1); assert.equal(h.api.exportWindow().preview, true);
 }
 
 test('editing and applying a saved microsecond boundary preserves all digits', async () => {
@@ -315,12 +317,12 @@ test('playback controls preserve saved scope and wait for layout, history and no
     if (mode === 'layout') h.env.layoutJob = {}; else if (mode === 'history') h.setBusy(true); else h.setDragging(true);
     await h.element('investigationNext').click(); await flush();
     assert.equal(h.calls.length, count, `${mode} blocks a new frame read`);
-    assert.equal(h.api.exportWindow().end, time1);
+    assert.equal(h.api.exportWindow().until, time1);
     h.env.layoutJob = null; h.setBusy(false); h.setDragging(false); h.api.sync();
   }
   assert.deepEqual(h.state.presentation.timeWindow, saved); assert.equal(h.commands.length, 0);
   const next = h.element('investigationNext').click(); await flush(); assert.equal(h.calls.length, count + 1);
-  h.respond(count, projection('0.02')); await next; await flush(); assert.equal(h.api.exportWindow().end, time2);
+  h.respond(count, projection('0.02')); await next; await flush(); assert.equal(h.api.exportWindow().until, time2);
   await h.element('investigationKeep').click();
   assert.equal(h.state.presentation.timeWindow.end, time2); assert.equal(h.api.exportWindow().preview, false);
   assert.equal(h.commands.length, 1, 'only applying the playback window enters display history');
@@ -332,7 +334,7 @@ test('playback frames never request a fit or consume a saved-canvas opening fit'
   await startPlayback(h);
   const next = h.element('investigationNext').click(); await flush();
   h.respond(h.calls.length - 1, projection('0.02')); await next; await flush();
-  assert.equal(h.api.exportWindow().end, time2);
+  assert.equal(h.api.exportWindow().until, time2);
   assert.equal(h.fitRequests.length, 2, 'both cumulative frames were rendered');
   assert.deepEqual(h.fitRequests, [false, false]);
   assert.equal(openingFits, 0, 'frame publication does not inherit opening camera ownership');
@@ -341,7 +343,7 @@ test('playback frames never request a fit or consume a saved-canvas opening fit'
 for (const interruption of ['pointer', 'stop', 'history-busy', 'layout-busy', 'dragging', 'hidden', 'resize', 'pause', 'binding-change']) test(`pending playback frame is discarded after ${interruption}`, async () => {
   const h = fixture(); await startPlayback(h);
   const next = h.element('investigationNext').click(); await flush(); const pending = h.calls.length - 1;
-  assert.equal(h.calls[pending].body.end, time2);
+  assert.equal(h.calls[pending].body.until, time2);
   if (interruption === 'pointer') await h.element('graphContainer').dispatch('pointerdown');
   else if (interruption === 'stop') await h.element('investigationStop').click();
   else if (interruption === 'history-busy') h.setBusy(true);
@@ -356,7 +358,7 @@ for (const interruption of ['pointer', 'stop', 'history-busy', 'layout-busy', 'd
   else h.rebind(2);
   h.respond(pending, projection('0.02')); await next; await flush();
   if (interruption === 'stop' || interruption === 'binding-change') assert.equal(h.api.exportWindow(), null);
-  else assert.equal(h.api.exportWindow().end, time1);
+  else assert.equal(h.api.exportWindow().until, time1);
   assert.equal(h.commands.length, 0); assert.equal(h.timers.size, 0);
 });
 
@@ -367,7 +369,7 @@ test('a cancelled frame continuation cannot cancel a newer explicit request for 
   await h.element('investigationNext').click(); await flush();
   assert.equal(h.calls.length, pending + 1, 'the newer frame may reuse the existing read for this exact timestamp');
   h.respond(pending, projection('0.02')); await flush();
-  assert.equal(h.api.exportWindow().end, time2, 'only the latest explicit frame intent owns publication');
+  assert.equal(h.api.exportWindow().until, time2, 'only the latest explicit frame intent owns publication');
   assert.equal(h.element('investigationNext').disabled, true, 'the final frame was reached');
 });
 
@@ -381,13 +383,45 @@ for (const mode of ['refused', 'layout', 'history', 'export', 'drag']) test(`app
   if (mode === 'drag') h.setDragging(true);
   await h.element('investigationKeep').click();
   assert.equal(h.renders(), before); assert.equal(h.api.exportWindow()?.preview, true);
-  assert.equal(h.api.exportWindow()?.end, time1); assert.equal(h.element('investigationTransport').hidden, false);
+  assert.equal(h.api.exportWindow()?.until, time1); assert.equal(h.element('investigationTransport').hidden, false);
   assert.deepEqual(h.state.presentation.timeWindow, saved); assert.equal(h.commands.length, 0);
   assert.equal(h.currentVisible().edges[0].amount_totals[0].amount, '0.01');
   h.setAccepted(true); h.env.layoutJob = null; h.setBusy(false); h.setDragging(false); h.state.graphView.exportDepth = 0;
   await h.element('investigationKeep').click();
   assert.equal(h.api.exportWindow()?.preview, false); assert.equal(h.state.presentation.timeWindow.end, time1);
   assert.equal(h.element('investigationTransport').hidden, true); assert.equal(h.commands.length, 1);
+});
+
+async function playZoned(h, start, end, point) {
+  const zoned = projection(); zoned.timeline = [{ time: point }];
+  const opening = h.api.execute('timePlayback'); h.respond(0); await opening;
+  h.element('investigationStart').value = start; h.element('investigationEnd').value = end;
+  const playing = h.element('investigationStartPlayback').click(); await flush();
+  h.respond(1, zoned); await flush();
+  const frame = h.calls[2].body; h.respond(2, zoned); await playing; await flush();
+  return frame;
+}
+
+test('a frame keeps source wall-clock bounds beside its instant point and is not saved as one window', async () => {
+  const h = fixture(), point = '2026-03-04 09:00:00+00:00';
+  const frame = await playZoned(h, '2026-03-04 08:00:00', '2026-03-04 10:00:00', point);
+  assert.deepEqual([frame.start, frame.end, frame.until], ['2026-03-04 08:00:00', '2026-03-04 10:00:00', point]);
+  assert.match(h.api.description(), /2026-03-04 08:00:00 — 2026-03-04 10:00:00（含边界） · 窗口内累计至 2026-03-04 09:00:00\+00:00/);
+  assert.equal(h.element('investigationKeep').disabled, true);
+  assert.match(h.element('investigationKeep').title, /不能存为单一时间窗口/);
+  const saved = clone(h.state.presentation.timeWindow);
+  await h.element('investigationKeep').click();
+  assert.deepEqual(clone(h.state.presentation.timeWindow), saved); assert.equal(h.commands.length, 0);
+  assert.equal(h.api.exportWindow().preview, true);
+});
+
+test('a frame whose point shares the offset bounds\' basis is saved with the point as its end', async () => {
+  const h = fixture(), point = '2026-03-04 09:00:00+00:00';
+  await playZoned(h, '2026-03-04 08:00:00+08:00', '2026-03-04 18:00:00+08:00', point);
+  assert.equal(h.element('investigationKeep').disabled, false);
+  await h.element('investigationKeep').click();
+  assert.deepEqual(clone(h.state.presentation.timeWindow), { start: '2026-03-04 08:00:00+08:00', end: point, includeUndated: false });
+  assert.equal(h.commands.length, 1);
 });
 
 for (const mode of ['layout', 'history', 'export', 'drag']) test(`ending playback during ${mode} cannot redraw or cancel the active operation`, async () => {

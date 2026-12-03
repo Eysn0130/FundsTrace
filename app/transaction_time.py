@@ -135,3 +135,24 @@ def matches(row, start, end):
         start = utc_bound(start) if start else None
         end = utc_bound(end) if end else None
     return (start is None or value >= start) and (end is None or value <= end)
+
+
+# A playback point cumulates the records a window selected on the clock they
+# share: an offset point compares UTC instants, a bare point source wall clocks.
+# It never replaces a window bound, whose basis may differ.
+def point_basis(point):
+    return "utc" if point.tzinfo is not None else "unqualified"
+
+
+def not_after(row, point):
+    """Whether a dated record of the point's basis is not later than the point."""
+    if basis(row) != point_basis(point):
+        return False
+    return clock(row) <= (utc_bound(point) if point.tzinfo is not None else point)
+
+
+def sql_not_after(point, alias=""):
+    p = alias + "." if alias else ""
+    if point.tzinfo is not None:
+        return f"{p}trade_time_utc<=?", [utc_bound(point)]
+    return f"({p}trade_time_utc is null and {p}trade_time<=?)", [point]

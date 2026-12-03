@@ -3,8 +3,17 @@
 (function (root) {
   'use strict';
   const emptyWindow = () => ({ start: '', end: '', includeUndated: true });
-  const normalizeWindow = input => ({ start: input?.start || '', end: input?.end || '', includeUndated: input?.includeUndated !== false });
-  const hasWindow = input => !!(input?.start || input?.end || input?.includeUndated === false);
+  // A playback frame keeps the user's bounds and adds `until`, the timeline point it
+  // cumulates the window's records up to on their own clock. Saved windows have none.
+  const normalizeWindow = input => ({ start: input?.start || '', end: input?.end || '', includeUndated: input?.includeUndated !== false,
+    ...(input?.until ? { until: input.until } : {}) });
+  const hasWindow = input => !!(input?.start || input?.end || input?.until || input?.includeUndated === false);
+  const zoned = value => /(?:Z|[+-]\d{2}:\d{2})$/.test(value);
+  // A frame is one saved window only when its point shares the bounds' basis: the
+  // point then becomes the end bound. Source wall-clock bounds with an instant point are not.
+  const savedFrame = w => [w.start, w.end].filter(Boolean).every(value => zoned(value) === zoned(w.until))
+    ? { start: w.start, end: w.until, includeUndated: w.includeUndated } : null;
+  const UNSAVED_FRAME = '本次播放按来源壁钟窗口选取记录、按绝对时刻累计，各帧不能存为单一时间窗口；需要保存时请改用带偏移的边界';
   const windowKey = input => JSON.stringify(normalizeWindow(input));
   const selected = () => [...(state.graphSelection?.ids || [])];
   const ready = () => !!state.caseId && !!state.graph && !state.graphLoading && !layoutJob
@@ -49,17 +58,18 @@
   function exportWindow() {
     const value = effectiveWindow();
     return active() ? { start: value.start || null, end: value.end || null,
-      include_undated: value.includeUndated, preview: !!preview } : null;
+      include_undated: value.includeUndated, preview: !!preview, ...(value.until ? { until: value.until } : {}) } : null;
   }
   function description() {
     if (!active()) return '';
     const w = effectiveWindow();
-    return `${preview ? '时间播放预览' : '时间窗口'}：${w.start || '不限起点'} — ${w.end || '不限终点'}（含边界） · ${w.includeUndated ? '含无时间记录' : '排除无时间记录'} · 按窗口内流水重算金额`;
+    return `${preview ? '时间播放预览' : '时间窗口'}：${w.start || '不限起点'} — ${w.end || '不限终点'}（含边界）${w.until ? ` · 窗口内累计至 ${w.until}` : ''} · ${w.includeUndated ? '含无时间记录' : '排除无时间记录'} · 按窗口内流水重算金额`;
   }
   function requestBody(w, scope = 'all') {
     const value = normalizeWindow(w), context = caseContext();
     const body = { case_id: context.caseId, canvas_id: context.canvasId || 0, scope,
-      start: value.start || null, end: value.end || null, include_undated: value.includeUndated };
+      start: value.start || null, end: value.end || null, include_undated: value.includeUndated,
+      ...(value.until ? { until: value.until } : {}) };
     if (scope === 'visible') {
       body.visible_accounts = state.graph.getNodes().map(item => String(item.getModel().id));
       body.visible_edges = state.graph.getEdges().map(item => { const m = item.getModel(); return { source: m.source, target: m.target }; });
@@ -352,7 +362,8 @@
     const session = playback; if (!session || !live(session.context, session.source)) return resetPreview();
     if (!ready() || state.graphSelection?.status?.().dragging) { pause(); return; }
     const ticket = ++frameToken; index = Math.max(0, Math.min(session.times.length - 1, index));
-    const w = { ...session.base, end: session.times[index], includeUndated: false };
+    // The user's window decides which records are observed; the point only cumulates them.
+    const w = { ...session.base, until: session.times[index], includeUndated: false };
     session.loading = true; updateTransport();
     try {
       await loadProjection(w);
@@ -379,6 +390,9 @@
     el('investigationSeek').max = String(playback.times.length - 1); el('investigationSeek').value = String(Math.max(0,playback.index));
     el('investigationPlay').textContent = playback.playing || playback.loading ? '暂停' : '播放';
     for (const id of ['investigationSeek','investigationPrevious','investigationNext','investigationKeep']) el(id).disabled = !!playback.loading;
+    const keepable = !!savedFrame({ ...playback.base, until: playback.times[0] });
+    el('investigationKeep').disabled ||= !keepable;
+    el('investigationKeep').title = keepable ? '' : UNSAVED_FRAME;
     el('investigationPrevious').disabled ||= playback.index <= 0;
     el('investigationNext').disabled ||= playback.index >= playback.times.length - 1;
     strip.parentElement?.style.setProperty('--investigation-transport-height', `${strip.offsetHeight}px`);
@@ -443,7 +457,7 @@
       const ids = hop.flow_ids || hop.ids || [], rows = ids.slice(0,50).map(id => flowById.get(String(id))).filter(Boolean);
       return `<details class="investigation-evidence"><summary>核查 ${ids.length} 笔依据${ids.length>50?'（屏幕前 50 笔）':''}</summary>${rows.map(f => `<p><b>流水 ${esc(f.id)}</b> · ${esc(f.amount ?? '金额待定')} ${esc(f.currency || '未标注币种')} · ${esc(stamp(f.trade_time, f.trade_time_precision) || '无时间')}${f.trade_time_entry_id && ((f.original_ids || []).length > 1 || String(f.trade_time_entry_id) !== String(f.id)) ? `（时间取自原记录 ${esc(f.trade_time_entry_id)}）` : ''}<br>${esc(f.summary || '无摘要')}<br>原始记录：${esc((f.original_ids || [f.id]).join('、'))}</p><ul>${(f.provenance || []).flatMap(record => (record.sources || []).map(source => `<li>${esc(source.filename || '来源未登记')} · ${esc(source.member_path || source.sheet || '')} · 行 ${esc(source.member_path ? source.member_row ?? '未登记' : source.source_row ?? '未登记')}${source.member_path ? ` · 包内记录 ${esc(source.source_row ?? '未登记')}` : ''} · 原记录 ${esc(record.flow_id)}<br><small>解析器 ${esc(source.parser_version || '未登记')} · SHA-256 ${esc(source.sha256 || '未登记')}</small></li>`)).join('') || '<li>未登记原始文件来源</li>'}</ul>`).join('')}</details>`;
     };
-    el('pathResults').innerHTML = `<p class="muted">${esc(accountLabel(parameters.start_account))} → ${esc(accountLabel(parameters.end_account))} · 最多 ${parameters.max_hops} 跳 · ${parameters.mode === 'chronological' ? '严格时间递增：每一跳按中转账户自身账簿的入账、出账时刻比较；排除无时间、未知币种、非正金额及先后未能确定的交易' : '有向关系可达'} · ${parameters.scope === 'visible' ? '当前显示范围' : '完整追踪图'} · ${esc(parameters.start || '不限起点')} — ${esc(parameters.end || '不限终点')}</p>${button('pathDownload','保存本次结果与完整依据 JSON')}` + paths.map((path,index) => {
+    el('pathResults').innerHTML = `<p class="muted">${esc(accountLabel(parameters.start_account))} → ${esc(accountLabel(parameters.end_account))} · 最多 ${parameters.max_hops} 跳 · ${parameters.mode === 'chronological' ? '严格时间递增：每一跳按中转账户自身账簿的入账、出账时刻比较；排除无时间、未知币种、非正金额及先后未能确定的交易' : '有向关系可达'} · ${parameters.scope === 'visible' ? '当前显示范围' : '完整追踪图'} · ${esc(parameters.start || '不限起点')} — ${esc(parameters.end || '不限终点')}${parameters.until ? ` · 窗口内累计至 ${esc(parameters.until)}` : ''}</p>${button('pathDownload','保存本次结果与完整依据 JSON')}` + paths.map((path,index) => {
       const hops = path.steps || path.edges || [], accounts = path.accounts || path.nodes || [hops[0]?.source, ...hops.map(h=>h.target)].filter(Boolean);
       return `<section class="investigation-path"><h3>路径 ${index+1} · ${esc(path.currency || '未标注币种')} · ${hops.length} 跳</h3>
         <p class="investigation-chain">${(path.display_accounts || accounts.map(accountLabel)).map(esc).join(' → ')}</p>${hopChecks(path)}
@@ -502,9 +516,10 @@
     });
     el('investigationKeep').addEventListener('click', async () => {
       if (!preview || !playback) return;
-      const w = { ...preview }, context = playback.context, source = playback.source;
+      const w = savedFrame(preview), context = playback.context, source = playback.source;
       pause();
       try {
+        if (!w) throw new Error(UNSAVED_FRAME);
         if (state.graphSelection?.status?.().dragging) throw new Error('请结束拖动后再应用当前帧');
         await edit('应用播放时间窗口', p => { p.timeWindow = w; }, context, source);
         resetPreview(true);

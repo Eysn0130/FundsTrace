@@ -1,7 +1,7 @@
 """Strict canvas paths order each step on the transit account's ledger, like the whole-case analysis."""
 import pytest
 
-from test_analysis_ledger_clock import confirmed_delayed_case, day_sources, plain, run
+from test_analysis_ledger_clock import compared_cell, confirmed_delayed_case, day_sources, plain, run
 from test_cross_source_support import register
 from test_event_import import csv_rows
 from test_folder_evidence import accepted
@@ -61,6 +61,12 @@ def test_confirmed_delayed_credit_gives_no_strict_path_in_either_import_order(cl
     [transfer] = [flow for flow in relation["flows"] if flow["id"] == path["steps"][0]["flow_ids"][0]]
     assert {item["flow_id"]: item["trade_time"] for item in transfer["provenance"]} == {
         rows["SYN-A1"]["id"]: "2026-06-02 10:00:00", rows["SYN-B1"]["id"]: "2026-06-02 10:03:00"}
+    # The credit the order rests on is B's own record, and it reads back to its cell from either side.
+    assert timed["hop_checks"][0]["credit_entry_id"] == rows["SYN-B1"]["id"]
+    cell = compared_cell(client, case, rows["SYN-B1"]["id"])
+    assert cell == ("payee.csv", 3, "SYN-B", "2026-06-02 10:03:00")
+    [credit] = [item for item in transfer["provenance"] if item["flow_id"] == rows["SYN-B1"]["id"]]
+    assert [(source["member_path"], source["member_row"]) for source in credit["sources"]] == [(cell[0], str(cell[1]))]
 
 
 @pytest.mark.parametrize(("credit_time", "orders", "split", "found", "excluded"), [

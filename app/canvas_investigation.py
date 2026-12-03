@@ -36,8 +36,11 @@ class TimeInvestigationIn(BaseModel):
     start: datetime | None = None
     end: datetime | None = None
     include_undated: bool = True
+    # A playback frame: the window's records cumulated up to a timeline point, on
+    # the clock those records share. The window bounds keep their own basis.
+    until: datetime | None = None
 
-    @field_validator("start", "end", mode="before")
+    @field_validator("start", "end", "until", mode="before")
     @classmethod
     def local_timestamp(cls, value):
         if value is None:
@@ -188,6 +191,12 @@ def _load(body):
                 selected.append(row)
         elif transaction_time.matches(row, body.start, body.end):
             selected.append(row)
+    if body.until is not None:
+        # The window decides which records are observed; the point only cumulates them.
+        if transaction_time.domains(selected) - {transaction_time.point_basis(body.until)}:
+            raise HTTPException(422, {"code": "time_basis_incomparable",
+                                      "message": "播放时刻须与窗口内记录同为UTC或同为来源壁钟；含有区与未标时区记录的范围不能播放"})
+        selected = [row for row in selected if row["trade_time"] is None or transaction_time.not_after(row, body.until)]
     selected_raw = selected
     selected, selected_funds = funds_projection.from_rows(body.case_id, selected_raw)
     memberships = {item["flow_id"]: item for item in event_resolution.members(body.case_id, [row["id"] for row in selected_raw])}
@@ -385,7 +394,8 @@ def time_projection(body, *, ledger_display=False):
         body.case_id, original_ids, transactions, summary["funds"]["observation_count"]) if ledger_display else None)
     return {
         "case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": body.scope,
-        "window": {"start": _stamp(body.start), "end": _stamp(body.end), "include_undated": body.include_undated},
+        "window": {"start": _stamp(body.start), "end": _stamp(body.end), "include_undated": body.include_undated,
+                   "until": _stamp(body.until)},
         "summary": summary, "funds": summary["funds"], "time_min": summary["time_min"], "time_max": summary["time_max"],
         "nodes": nodes, "edges": edges,
         "flows": [_flow(row, mirrors, references, by_id, _display_record(row, mirrors)) for row in selected],
