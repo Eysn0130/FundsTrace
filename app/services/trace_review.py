@@ -110,7 +110,12 @@ def _ordered(rows):
     return sorted(rows, key=lambda row: (transaction_time.clock(row) is None, transaction_time.clock(row)))
 
 
-def _locators(case_id, flow_ids, *, include_ledger=False, unique=False):
+def _locators(case_id, flow_ids, *, include_ledger=False, unique=False, every_source=False):
+    """The registered original row of each flow, most readable source first.
+
+    ``every_source`` keeps every registered row of the same flows in that
+    order instead of only the first, for callers that fall back across them.
+    """
     ledger = ("json_extract_string(r.details_json,'$.source_ledger_evidence') ledger_evidence,"
               "json_extract_string(r.details_json,'$.source_time_evidence') time_evidence,"
               "json_extract_string(r.details_json,'$.source_time_evidence_limited') time_evidence_limited,"
@@ -118,6 +123,7 @@ def _locators(case_id, flow_ids, *, include_ledger=False, unique=False):
               f"json_extract_string(r.details_json,'$.{table_import.TRIAL_MEMBER_PROFILE_FIELD}') trial_member_profile,"
               if include_ledger else "")
     unique_filter = "count(*) over (partition by fs.flow_id)=1 and " if unique else ""
+    preference = "(session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no"
     return db.q_raw(f"""select fs.flow_id,s.source_id,s.sha256,s.filename,s.parser_version,r.member_path,r.source_row,
               r.disposition,{"r.reason_code," if unique else ""}{ledger}
               r.record_no,json_extract_string(r.details_json,'$.sheet') sheet,m.encoding,session.suffix,
@@ -133,9 +139,8 @@ def _locators(case_id, flow_ids, *, include_ledger=False, unique=False):
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
         left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
         where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
-        qualify {unique_filter}row_number() over (partition by fs.flow_id order by
-            (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1
-        order by fs.flow_id""", [case_id, list(flow_ids)])
+        {"" if every_source else f"qualify {unique_filter}row_number() over (partition by fs.flow_id order by {preference})=1"}
+        order by fs.flow_id{f",{preference}" if every_source else ""}""", [case_id, list(flow_ids)])
 
 
 def _review_table_summary(receipt):
@@ -1457,6 +1462,40 @@ def _counterparty_heading_kind(entry):
     return None
 
 
+def _original_display(locator):
+    return {key: locator[key] for key in ("filename", "member_path", "sheet", "source_row")}
+
+
+def _readable_original(case_id, locators):
+    """The first of one flow's registered rows whose retained original still verifies.
+
+    ``locators`` are that flow's rows in ``_locators`` order, so the review
+    scope stays the flow and case the caller already admitted. Each original
+    is reopened through the full digest check, one at a time, and only after
+    the ones before it failed. A verified original whose row cells read wins;
+    otherwise the first verified original still offers its file. Returns
+    ``(locator, evidence, cells)``, or None when no original verifies.
+    """
+    verified, failed = None, set()
+    for locator in locators:
+        source_id, position = locator["source_id"], locator["source_row"]
+        if not locator["suffix"] or source_id in failed:
+            continue
+        with db._lock:
+            document, evidence = _original_layout(case_id, locator)
+            try:
+                stream, _ = imports.get_source_file(case_id, source_id)
+            except ServiceError as error:
+                if error.status not in (404, 409):
+                    raise
+                failed.add(source_id)
+                continue
+        if cells := _original_cells(stream, locator, document, evidence, {position}).get(position, []):
+            return locator, evidence, cells
+        verified = verified or (locator, evidence, cells)
+    return verified
+
+
 def _reviewed_record(case_id, canvas_id, anchor_id, flow_id, token):
     review = _require(token, case_id, canvas_id, anchor_id=anchor_id)
     if flow_id not in review.flow_ids:
@@ -1486,25 +1525,20 @@ def original(case_id, canvas_id, anchor_id, flow_id, token, *, product=False):
             pair.pop("ledger_correspondence")
         if not visible_ids:
             pair.pop("account_pair_lead", None)
-        locators = _locators(case_id, [flow_id])
+        locators = _locators(case_id, [flow_id], every_source=True)
         if not locators:
             return {"pair": pair, "originals": [], "message": "这条流水没有已登记的原行位置。"}
-        locator = locators[0]
-        source_id, position = locator["source_id"], locator["source_row"]
-        document, evidence = _original_layout(case_id, locator)
-        display = {key: locator[key] for key in ("filename", "member_path", "sheet", "source_row")}
-        unavailable = {"pair": pair, "originals": [{**display, "cells": [], "download_url": None}],
-                       "message": "原行位置仍可核对，原件字节当前不可用。"}
-        if not locator["suffix"]:
-            return unavailable
-        try:
-            stream, _ = imports.get_source_file(case_id, source_id)
-        except ServiceError as error:
-            if error.status not in (404, 409):
-                raise
-            return unavailable
-    download_url = None if books else f"/api/v1/cases/{case_id}/sources/{source_id}/file"
-    cells = _original_cells(stream, locator, document, evidence, {position}).get(position, [])
+    readable = _readable_original(case_id, locators)
+    if readable is None:
+        with db._lock:
+            _require(token, case_id, canvas_id, anchor_id=anchor_id)
+        located = [{**_original_display(locator), "cells": [], "download_url": None} for locator in locators]
+        return {"pair": pair, "originals": located,
+                "message": "原行位置仍可核对，原件字节当前不可用。" if len(located) == 1
+                else f"已登记的 {len(located)} 处原行位置仍可核对，各份原件字节当前均不可用。"}
+    locator, evidence, cells = readable
+    display = _original_display(locator)
+    download_url = None if books else f"/api/v1/cases/{case_id}/sources/{locator['source_id']}/file"
     message = "" if cells else "本次无法读取原始单元格，可另存原件核对。"
     if cells and (lead := pair.get("account_pair_lead")):
         witnesses = "，".join(f"第 {entry['source_row']} 行可用相邻第 "
@@ -1577,6 +1611,11 @@ def original(case_id, canvas_id, anchor_id, flow_id, token, *, product=False):
             message = f"{message} {finding}" if message else finding
     if window := pair.get("source_observation_window"):
         message = (message + " " if message else "") + window["message"]
+    if passed := locators[:next(index for index, item in enumerate(locators) if item is locator)]:
+        places = "、".join(f"{item['filename']} 第 {item['source_row']} 行" for item in passed)
+        note = (f"已登记的 {places}当前无法读取原行，本次改用同一流水登记的 "
+                f"{locator['filename']} 第 {locator['source_row']} 行。")
+        message = (message + " " if message else "") + note
     return {"pair": pair, "originals": [{**display, "cells": cells, "download_url": download_url,
             "citation_scope": _citation_scope(locator) if can_verify else None}], "message": message}
 
@@ -1646,8 +1685,13 @@ def verify_counterparty_column(case_id, canvas_id, anchor_id, flow_id, token, re
         review, row = _reviewed_record(case_id, canvas_id, anchor_id, flow_id, token)
         if review.revision != revision:
             raise HTTPException(409, "流水来源或关联已更新，请重新打开核对")
-        locators = _locators(case_id, [flow_id], include_ledger=True)
-        locator = locators[0] if locators else None
+        # The citation may name any registered row of this flow, as the record
+        # read falls back past an original that no longer verifies; any other
+        # place is compared with the preferred row and refuted.
+        locators = _locators(case_id, [flow_id], include_ledger=True, every_source=True)
+        locator = next((item for item in locators if (item["source_id"], item["member_path"], item["source_row"])
+                        == (citation["source_id"], citation["member_path"], citation["source_row"])),
+                       locators[0] if locators else None)
         scope = _citation_scope(locator) if locator else None
         if not scope:
             return outcome("insufficient", "counterparty_role_unproven")
