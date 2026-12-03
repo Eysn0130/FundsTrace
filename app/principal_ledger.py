@@ -120,8 +120,9 @@ def read(case_id, account, currency, start, end):
         return {"status": "limited", "reasons": ["account_interval_resource_limit"], "rows": []}
     dated = time_precision.day_only(case_id, {row["id"]: row["trade_time_wall"] for row in rows
                                               if row["trade_time_utc"] is None})
-    # A midnight the source wrote as a time of day keeps its exact place,
-    # including before the interval; a date competes throughout its day.
+    # An entry with a proved time of day keeps its place, including before the
+    # interval; a date or an unqualified midnight (time_precision.day_only)
+    # competes throughout its day.
     fetched = len(rows)
     rows = [row for row in rows if row["trade_time"] is None or row["trade_time"] >= start or row["id"] in dated]
     explicit_before_start = len(rows) != fetched
@@ -137,7 +138,7 @@ def read(case_id, account, currency, start, end):
     outside = [(low, high, closed) for day, low, high, closed in (
         (start.date(), datetime.combine(start.date(), time.min), start, "<"),
         (end.date(), end, datetime.combine(end.date(), time.max), "<=")) if day in days]
-    # An explicit midnight left before the start is a timed entry of the start day only.
+    # An entry with a proved time of day left before the start is a timed entry of the start day.
     if outside and (explicit_before_start and start.date() in days or db.q_raw(f"""select 1 from flows f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
         where f.case_id=? and f.currency=? and f.trade_time_utc is null and (f.self_account=? or s.entity_id=?)

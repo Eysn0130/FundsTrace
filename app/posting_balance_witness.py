@@ -19,7 +19,8 @@ def _clock(raw):
     start = table._time(text, compact_dated_clock=True)
     if start is None:
         return None
-    if table._date_only(text):
+    if table._date_only(text) or not any((start.hour, start.minute, start.second, start.microsecond)):
+        # A date, or a 00:00:00 that may be a dropped time of day (time_precision.of): the whole day.
         tick = timedelta(days=1)
     elif fraction := re.search(r":\d{2}\.(\d{1,6})$", text):
         tick = timedelta(microseconds=10 ** (6-len(fraction[1])))

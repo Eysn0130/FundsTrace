@@ -3008,7 +3008,9 @@ def _excel(raw, suffix, *, mark_errors=False):
                                 value = _XlsxError(value)
                             if formula or isinstance(value, (int, float, dt.date, dt.time)):
                                 fmt = getattr(cell, "number_format", "General")
-                                date_only = (isinstance(value, dt.date) and not isinstance(value, dt.datetime)) or (isinstance(value, dt.datetime) and value.time() == dt.time() and is_datetime(fmt) == "date")
+                                # Excel format codes ignore letter case (YYYY-MM-DD, DD/MM/YYYY), as the XLS reader reads them.
+                                date_only = (isinstance(value, dt.date) and not isinstance(value, dt.datetime)) or (
+                                    isinstance(value, dt.datetime) and value.time() == dt.time() and is_datetime((fmt or "").lower()) == "date")
                                 value = _WorkbookValue(value, fmt, formula, date_only)
                             row.append(value)
                         yield row
@@ -3124,6 +3126,18 @@ def _date_only(value):
         return True
     raw = _text(value).replace("年", "-").replace("月", "-").replace("日", "")
     return bool(re.fullmatch(r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{8}", raw))
+
+
+def _shown_time(value):
+    """A time cell's text as its sheet shows it, for retained time evidence.
+
+    The XLSX reader keeps a date cell's value as a datetime and marks a number
+    format that shows only the date (``date_only``); the XLS reader already turns
+    such a cell into a date. Both are written as the date, so the evidence of a
+    date cell and of a cell that writes 00:00:00 stay apart as in CSV text."""
+    if isinstance(value, _WorkbookValue) and value.date_only and isinstance(value.value, dt.date):
+        return (value.value.date() if isinstance(value.value, dt.datetime) else value.value).isoformat()
+    return _text(value)
 
 
 def _value(row, candidate):
@@ -7347,10 +7361,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     parsed_details["source_ledger_evidence"] = json.dumps(observation, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
                 details.update(parsed_details)
                 if profile in TIME_ROLE_PROFILES:
-                    values, limited = [], False
+                    values, limited, shown = [], False, False
                     for field in ("trade_time", "time_part"):
                         for item in row_candidates.get(field, []):
-                            value = _text(_value(row, item))
+                            cell = _value(row, item)
+                            value = _shown_time(cell)
                             if not value:
                                 continue
                             entry = {"role": item.get("time_role", "unspecified"), "column": _text(headers[item["index"]]),
@@ -7360,7 +7375,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 limited = True
                             else:
                                 values.append(entry)
-                    details["source_time_evidence"] = json.dumps({"policy": "source-time-roles-v1",
+                                shown = shown or value != _text(cell)
+                    # Only a record whose date cell is written as the sheet shows it needs
+                    # v2; any other record stays v1, which older versions restore.
+                    details["source_time_evidence"] = json.dumps({
+                        "policy": table_time_formats.SOURCE_TIME_POLICY if shown else table_time_formats.LEGACY_SOURCE_TIME_POLICY,
                         "ordinary_time_role": ("transaction" if any(value["role"] == "transaction" for value in values) else "unspecified") if result is not None else None, "values": values},
                         ensure_ascii=False, separators=(",", ":"))
                     if limited:

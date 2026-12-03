@@ -125,7 +125,7 @@ def day_sources(credit_time, orders=None, split=False):
 
 @pytest.mark.parametrize(("credit_time", "status", "delay"), [
     ("2026-01-02", "unknown", None),               # any time that day, before or after 00:05
-    ("2026-01-02 00:00:00", "continuous", 5.0),    # an explicit midnight is an exact time
+    ("2026-01-02 00:00:00", "unknown", None),      # a written midnight may be a dropped time of day
     ("2026-01-02 00:10:00", "reversed", None),
     ("2026-01-01", "continuous", None),            # the whole day precedes; no minute delay is known
 ])
@@ -144,8 +144,8 @@ def test_date_only_credit_gives_no_minute_delay_or_proved_order(client, make_cas
     assert snapshot["results"]["fast_flows"]["pairs"] == pairs
     label = {"unknown": "时序未确定", "continuous": "时序连续", "reversed": "时序不连续"}[status]
     assert f"（{label}）" in html
-    # Only the date-only credit lacks the time of day a minute window needs.
-    assert result["fast_flows"]["unassessed_observations"] == int(len(credit_time) == 10)
+    # Only the credit with no known time of day (a date, or a written midnight) lacks what a minute window needs.
+    assert result["fast_flows"]["unassessed_observations"] == int(credit_time[11:] in ("", "00:00:00"))
 
 
 def test_report_lists_every_outgoing_leg_of_a_split(client, make_case):

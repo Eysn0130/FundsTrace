@@ -144,6 +144,12 @@ def resolve(header, cells, profile, result, encoding):
     if len(offsets) != 1:
         result["reason"] = "timezone_unproved"
         return
+    if offsets == {None} and not any((stamp.hour, stamp.minute, stamp.second, stamp.microsecond)):
+        # A written 00:00:00 without an offset may be a dropped time of day, as
+        # time_precision.of reads it: only the date is reported.
+        result.update(value=stamp.date().isoformat(), trade_time_precision="date_or_midnight",
+                      resolution="day", reason="date_only")
+        return
     digits = max(_clock_digits(row[i], column_items[i]) for i, _ in clock_parts)
     resolution = _resolution(digits)
     value = stamp.isoformat(sep=" ", timespec="minutes" if digits < 0 else "seconds")

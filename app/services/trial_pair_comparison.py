@@ -507,10 +507,14 @@ def _feedback_ledger_neighbors(raw, width):
             continue
         ledger.sort()
         counts = Counter(clock for clock, _ in ledger)
+        # A 00:00:00 may be a dropped time of day (time_precision.of): its day's records have no proved order.
+        open_days = {clock.date() for clock, _ in ledger if not any((clock.hour, clock.minute, clock.second, clock.microsecond))}
         gaps = currency_gaps[account]
         for before, current, after in zip(ledger, ledger[1:], ledger[2:]):
             gap = bisect_left(gaps, before[0])
             if gap < len(gaps) and gaps[gap] <= after[0]:
+                continue
+            if any(point[0].date() in open_days for point in (before, current, after)):
                 continue
             if all(counts[point[0]] == 1 for point in (before, current, after)):
                 neighbors[current[1]] = (before[1], after[1])
