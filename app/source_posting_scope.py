@@ -233,7 +233,9 @@ def _claims(value, row, *, statement_field=True, mention=True, failure_word=True
 
 def _reported_interval(record):
     """Only use the existing original transaction-clock evidence to EXCLUDE
-    strictly later rows. A date is not an exact midnight transaction."""
+    strictly later rows. A date is not an exact midnight transaction, and nor
+    is a written 00:00:00 without an offset: like time_precision.of, it may be a
+    dropped time of day, so it bounds the row only to its whole day."""
     details = record["details"]
     if details.get("source_time_evidence_limited"):
         return None
@@ -251,7 +253,7 @@ def _reported_interval(record):
         return None
     try:
         lower = datetime.fromisoformat(stamp[0])
-        width = (timedelta(days=1) if len(stamp[0]) == 10 else
+        width = (timedelta(days=1) if len(stamp[0]) == 10 or lower.time() == datetime.min.time() else
                  timedelta(seconds=1) if stamp[1] else timedelta(minutes=1))
         return lower, lower + width, (value.get("column_index"), value.get("column"))
     except (ValueError, OverflowError):
