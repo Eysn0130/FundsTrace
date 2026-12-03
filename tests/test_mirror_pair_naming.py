@@ -126,7 +126,8 @@ def test_review_7_the_user_names_the_pair_the_voucher_supports(client, make_case
     assert [(item["payer"]["trade_time"], item["payer"]["amount"], item["payer"]["summary"]) for item in page["items"]] == [
         ("2026-01-02 09:00:00", "100.00", "采购物料"), ("2026-01-02 09:30:00", "100.00", "设备检修")]
     assert page["items"][0]["payee"] == {"id": repair_in, "trade_time": "2026-01-02 10:00:00", "amount": "100.00",
-                                         "currency": "CNY", "summary": "设备检修"}
+                                         "currency": "CNY", "summary": "设备检修", "trade_no": "SYN-B-0002-LOCAL-0001",
+                                         "balance": "600.00", "source_file": "payee.csv", "source_sheet": None, "source_row": 2}
     # Anchored at the 09:30 row, its pair comes first.
     assert pairs(client, cid, group, anchor=repair_out)["items"][0]["payer"]["id"] == repair_out
     assert name_pair(client, cid, group, repair_out, repair_in, "same", graph["analysis_revision"]).status_code == 200

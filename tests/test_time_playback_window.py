@@ -211,9 +211,9 @@ def played_in_controller(client, cid, tmp_path, **window):
 def test_the_controller_shows_only_the_window_s_ten_yuan_in_the_first_frame(client, make_case, tmp_path, start):
     cid = scene(client, make_case)
     shown, answers = played_in_controller(client, cid, tmp_path, start=start, end=END)
-    assert "1 笔 · CNY 10.00" in shown["preview"]
+    assert "1 笔 · ¥10.00" in shown["preview"]
     assert shown["errors"] == []
-    assert "1/1 · 1 笔 · CNY 10.00" in shown["frame"], shown["frame"]
+    assert "1/1 · 1 笔 · ¥10.00" in shown["frame"], shown["frame"]
     assert shown["edges"] == [["SYN-A", "SYN-B", [{"currency": "CNY", "amount": "10.00"}]]]
     # The frame kept the user's bounds as written.
     assert (shown["window"]["start"] or "", shown["window"]["end"]) == (start, END)

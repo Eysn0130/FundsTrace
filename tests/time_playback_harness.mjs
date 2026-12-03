@@ -15,6 +15,8 @@ const print = (marker, value) => console.log(marker + Buffer.from(JSON.stringify
 test('time playback over public responses', async () => {
   const { scenario, answers } = JSON.parse(readFileSync(process.env.FT_PLAYBACK_FILE, 'utf8'));
   const h = fixture();
+  // The canvas's own money format (static/app.js totalLabel), which the HTML export repeats.
+  h.env.totalLabel = (totals, fallback, currency) => h.env.FundsMoney.totals(totals, fallback, currency);
   h.state.caseId = scenario.case_id; h.state.cases = [{ id: scenario.case_id, name: 'Synthetic case' }];
   h.state.lastGraph = scenario.graph;
   let answered = 0;
@@ -39,9 +41,16 @@ test('time playback over public responses', async () => {
   const playing = h.element('investigationStartPlayback').click();
   if (!await settle()) return;
   await playing; await flush();
+  if (scenario.scope_accounts) {
+    // A narrower view of the frame, as a neighborhood draws it: its cards come from /api/graph/view.
+    const keep = new Set(scenario.scope_accounts), projected = h.currentVisible();
+    h.api.scopeGraph({ nodes: projected.nodes.filter(node => keep.has(node.account)),
+      edges: projected.edges.filter(edge => keep.has(edge.source) && keep.has(edge.target)) }, projected);
+    if (!await settle()) return;
+  }
   const status = h.element('investigationStatus');
   print('FT_PLAYBACK_RESULT=', { preview, frame: h.element('investigationFrame').textContent,
     errors: [...h.toasts.filter(item => item.type === 'err').map(item => item.message), ...(status.dataset.error === 'true' ? [status.textContent] : [])],
     edges: h.currentVisible().edges.map(edge => [edge.source, edge.target, edge.amount_totals]),
-    window: h.api.exportWindow() });
+    window: h.api.exportWindow(), description: h.api.description(), keep_disabled: h.element('investigationKeep').disabled });
 });

@@ -952,11 +952,19 @@ class MirrorDecisionRequest(ContractModel):
 
 
 class MirrorPairRecord(ContractModel):
+    """One original record of a candidate pair. Its own ledger's serial,
+    balance (a decimal string) and original file, sheet and physical row tell
+    it from its neighbours; each is null when the record has none."""
     id: Identifier
     trade_time: str | None
     amount: str
     currency: str
     summary: str
+    trade_no: str | None
+    balance: str | None
+    source_file: str | None
+    source_sheet: str | None
+    source_row: int | None
 
 
 class MirrorPairCandidate(ContractModel):

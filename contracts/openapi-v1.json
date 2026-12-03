@@ -8452,10 +8452,22 @@
       },
       "MirrorPairRecord": {
         "additionalProperties": false,
+        "description": "One original record of a candidate pair. Its own ledger's serial,\nbalance (a decimal string) and original file, sheet and physical row tell\nit from its neighbours; each is null when the record has none.",
         "properties": {
           "amount": {
             "title": "Amount",
             "type": "string"
+          },
+          "balance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Balance"
           },
           "currency": {
             "title": "Currency",
@@ -8466,9 +8478,53 @@
             "title": "Id",
             "type": "string"
           },
+          "source_file": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source File"
+          },
+          "source_row": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Row"
+          },
+          "source_sheet": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Sheet"
+          },
           "summary": {
             "title": "Summary",
             "type": "string"
+          },
+          "trade_no": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trade No"
           },
           "trade_time": {
             "anyOf": [
@@ -8487,7 +8543,12 @@
           "trade_time",
           "amount",
           "currency",
-          "summary"
+          "summary",
+          "trade_no",
+          "balance",
+          "source_file",
+          "source_sheet",
+          "source_row"
         ],
         "title": "MirrorPairRecord",
         "type": "object"
