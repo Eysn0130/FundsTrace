@@ -824,6 +824,7 @@ def test_rows_of_one_table_numbered_apart_under_different_balances_are_two(clien
 @pytest.mark.parametrize("first_number,second_number,kind", [
     ("000123", 123, "xlsx"),             # an Excel copy keeps the number, not its leading zeros
     ("PAY0001", "pay0001", "csv"), ("PAY0001", "PAY-0001", "csv"), ("PAY0001", "NO.PAY0001", "csv"),
+    ("NO.PAY0001", "PAY0001", "csv"),
 ])
 def test_one_payment_number_written_two_ways_is_one_payment(client, make_case, first_number, second_number, kind):
     """Another export of the same ledger writes the same payment number another way: one payment, as on main."""
@@ -855,3 +856,24 @@ def test_a_row_of_another_file_differing_only_by_its_ordinal_and_time_spelling_i
     assert (second["ok"], second["rows_dup"], dispositions, paid) == (0, 0, ["unresolved"], [(1, "100.00")])
     first, second, paid, dispositions = _paid_case(client, make_case, [row("1", MOMENT)], [row("3", MOMENT)], ORDINAL_HEAD)
     assert (second["ok"], second["rows_dup"], dispositions, paid) == (0, 1, ["duplicate"], [(1, "100.00")])
+
+
+def test_a_number_that_begins_with_no_keeps_its_letters(client, make_case):
+    """NOVA1 is no label before VA1: two payments, as two different numbers."""
+    case_id = make_case()
+    first = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
+        _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", "NOVA1")], "csv"))
+    second = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
+        _paid(SPACED, "SYN-P-B", "借", "900.00", "BANK20261201001234", "VA1")], "csv"))
+    assert (first["ok"], second["ok"], second["rows_dup"]) == (1, 1, 0)
+    assert sorted(item["amount"] for item in _flows(client, case_id)) == ["100.00", "100.00"]
+
+
+@pytest.mark.parametrize("text,key", [
+    ("NO.PAY0001", "pay0001"), ("No.PAY0001", "pay0001"), ("NO:PAY0001", "pay0001"), ("No\uff1aPAY0001", "pay0001"),
+    ("\uff2e\uff2f\uff0ePAY0001", "pay0001"), ("NO0001", "1"), ("编号PAY0001", "pay0001"), ("PAY-0001", "pay0001"),
+    ("000123", "123"), ("NOVA1", "nova1"), ("VA1", "va1"),
+])
+def test_the_number_key_reads_only_a_written_label(text, key):
+    from app.services.import_posting_overlap import _number_key
+    assert _number_key(text) == key

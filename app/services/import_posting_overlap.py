@@ -360,21 +360,23 @@ def _issued(name):
 
 
 _NUMBER_SEPARATORS = re.compile(r"[-_./\s]")
-# A leading "NO", "No." or "编号" before the number itself (the dot is gone by then).
-_NUMBER_PREFIX = re.compile(r"^(?:no|编号)(?=[0-9a-z])")
+# A leading label written before the number itself, read on the original text
+# (after NFKC, so a full-width colon or dot counts): "NO." or "NO:", "NO" right
+# before a digit, or "编号". "NOVA1" keeps its letters.
+_NUMBER_PREFIX = re.compile(r"^(?:(?:NO|No)(?:[.:]|(?=[0-9]))|编号)")
 
 
 def _number_key(text):
     """An issued number or row ordinal as two exports of one posting may write it.
 
-    NFKC, case folded, without ``-_./`` and spaces, without a leading "NO",
-    "No." or "编号" before a letter or digit, and a number of digits only
-    without its leading zeros: ``000123`` in a CSV and the cell 123 of an
-    Excel copy, or ``PAY0001``, ``pay0001``, ``PAY-0001`` and ``NO.PAY0001``,
-    are one number.
+    NFKC; without a leading "NO."/"No."/"NO:"/"No:", "NO" right before a
+    digit, or "编号"; case folded, without ``-_./`` and spaces, and a number
+    of digits only without its leading zeros: ``000123`` in a CSV and the
+    cell 123 of an Excel copy, or ``PAY0001``, ``pay0001``, ``PAY-0001`` and
+    ``NO.PAY0001``, are one number; ``NOVA1`` and ``VA1`` are two.
     """
-    value = _NUMBER_SEPARATORS.sub("", unicodedata.normalize("NFKC", text).casefold())
-    value = _NUMBER_PREFIX.sub("", value, count=1)
+    value = _NUMBER_PREFIX.sub("", unicodedata.normalize("NFKC", text).strip(), count=1)
+    value = _NUMBER_SEPARATORS.sub("", value.casefold())
     return (value.lstrip("0") or "0") if re.fullmatch(r"[0-9]+", value) else value
 
 
