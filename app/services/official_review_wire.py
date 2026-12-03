@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 import json
 import re
 
-from .desktop_model_trial import _RECHECK, _SEED, _json
+from .desktop_model_trial import _RECHECK, _SEED, _THINKING_OFF, _json
 
 
 CHAT = "openai-completions"
@@ -16,10 +16,11 @@ MCP_TOOL = f"mcp__{MCP_SERVER}__{TOOL}"
 # The bare name is accepted only while a profile still loads the plugin tool.
 TOOL_NAMES = (MCP_TOOL, TOOL)
 # Appended to every request the gate sends the model, as on the direct path.
-# Temperature, seed and prompt caching rest on these fields, not on how the
-# model server was started. Thinking, the chat template and the penalty
-# samplers still follow the server's start-up values.
-FIXED_FIELDS = {"temperature": 0, "seed": _SEED, "cache_prompt": False}
+# Temperature, seed, prompt caching and thinking rest on these fields, not on
+# how the model server was started: the template switch renders the same empty
+# think block the direct path checks for. The chat template itself and the
+# penalty samplers still follow the server's start-up values.
+FIXED_FIELDS = {"temperature": 0, "seed": _SEED, "cache_prompt": False, "chat_template_kwargs": _THINKING_OFF}
 # How a review without tools constrains its answer: the direct path's field, or nothing.
 ANSWER_FORMATS = ("json_schema", "none")
 SERIALIZATION = "fundstrace-compact-v1"

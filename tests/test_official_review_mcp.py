@@ -78,7 +78,8 @@ def _sent(request):
     """
     slot = "messages" if "messages" in request else "input"
     first = {"role": "user", "content": PROMPT} if slot == "messages" else RESPONSES_USER
-    return {**request, slot: [first, *request[slot][1:]], "temperature": 0, "seed": 20261122, "cache_prompt": False}
+    return {**request, slot: [first, *request[slot][1:]], "temperature": 0, "seed": 20261122, "cache_prompt": False,
+            "chat_template_kwargs": {"enable_thinking": False}}
 
 
 def _round(page, call_id="call_1", name=TOOL):

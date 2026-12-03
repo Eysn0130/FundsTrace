@@ -1,4 +1,5 @@
 """Local transport for approved original-source reviews in the official host."""
+from copy import deepcopy
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -254,7 +255,8 @@ class _ReviewExchange:
         else:
             answer = {"mode": "none", "reason": "disabled_by_configuration"
                       if self.provider.answer_format == "none" else "tools_offered"}
-        return {"serialization": wire.SERIALIZATION, "fixed_fields": dict(wire.FIXED_FIELDS), "answer_format": answer}
+        return {"serialization": wire.SERIALIZATION, "fixed_fields": deepcopy(wire.FIXED_FIELDS),
+                "answer_format": answer}
 
 
 class OfficialReviewProvider(models._LoopbackProvider):
