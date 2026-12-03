@@ -41,6 +41,7 @@ candidates) fold like any other: the rule needs no reference proof.
 from __future__ import annotations
 
 from bisect import bisect_left, bisect_right
+from array import array
 from collections import Counter, defaultdict, deque
 from datetime import date, timedelta
 import hashlib
@@ -335,10 +336,11 @@ def _kuhn(lefts, adjacent):
 _SHARED, _CLOCK = 1 << 48, 1 << 20
 SEARCH_LIMIT = 5000
 # Work limits past GROUP_LIMIT records (see _large): a component compared
-# exactly, pairs listed for one rule component, pairs the posting-order
-# dynamic programming walks.
+# exactly, pairs listed for one rule component naming numbers, records and
+# states of the posting-order dynamic programming (8 bytes a state).
 EXACT_MEMBERS, EXACT_PAIRS = 96, 2400
-LISTED_PAIRS = MONOTONE_PAIRS = 250_000
+LISTED_PAIRS = 250_000
+MONOTONE_RECORDS, MONOTONE_STATES = 20_000, 6_000_000
 
 
 class _Undecided(Exception):
@@ -647,24 +649,44 @@ def _monotone(left, right, ranks, kind, fits=None):
     crossing no locked pair (see _fits). Records of one posting place must be
     alike (else None): each composition is then one canonical matching, in
     which the matched records of a place come first by ID and pairs follow
-    the posting order. Returns (value, one optimal matching as [(payer,
-    payee)], whether it is the only composition), or None when the pairs
-    within 120 seconds pass MONOTONE_PAIRS."""
+    the posting order. One place a side pairs min(m, n) records, one
+    composition; so do as many payers as payees whose k-th records are
+    within 120 seconds of each other, in order. Returns (value, one optimal matching as [(payer, payee)],
+    whether it is the only composition), or None past MONOTONE_RECORDS
+    records or MONOTONE_STATES states (pairs within 120 seconds, counted
+    once more for each way an earlier record of a place was left)."""
     payers = sorted(left, key=lambda row: (ranks[row["id"]], row["id"]))
     payees = sorted(right, key=lambda row: (ranks[row["id"]], row["id"]))
     for rows in (payers, payees):
         if any(ranks[a["id"]] == ranks[b["id"]] and kind[a["id"]] != kind[b["id"]] for a, b in zip(rows, rows[1:])):
             return None
+    n, m = len(payers), len(payees)
+    if n + m > MONOTONE_RECORDS:
+        return None
+    payer_ids, payee_ids = [row["id"] for row in payers], [row["id"] for row in payees]
     origin = min(_stamp(row) for row in (*payers, *payees))
     clock = [int((_stamp(row) - origin).total_seconds()) for row in payers]
     other = [int((_stamp(row) - origin).total_seconds()) for row in payees]
-    n, m, span = len(payers), len(payees), int(TOLERANCE.total_seconds())
+    span = int(TOLERANCE.total_seconds())
+    if fits is None and ranks[payer_ids[0]] == ranks[payer_ids[-1]] and ranks[payee_ids[0]] == ranks[payee_ids[-1]]:
+        count = min(n, m) if abs(clock[0] - other[0]) <= span else 0
+        return count * (_GAIN - (clock[0] - other[0]) ** 2), list(zip(payer_ids[:count], payee_ids[:count])), True
+    if fits is None and n == m and all(abs(at - other[place]) <= span for place, at in enumerate(clock)):
+        # The k-th payer can take the k-th payee: that perfect matching is the
+        # only uncrossed one pairing every record, so the most pairs decide.
+        return (sum(_GAIN - (at - other[place]) ** 2 for place, at in enumerate(clock)), list(zip(payer_ids, payee_ids)),
+                True)
     reach = [(bisect_left(other, at - span), bisect_right(other, at + span)) for at in clock]
-    if sum(high - low for low, high in reach) > MONOTONE_PAIRS:
-        return None
     # Whether the next record shares this one's posting place.
-    same_payer = [i + 1 < n and ranks[payers[i]["id"]] == ranks[payers[i + 1]["id"]] for i in range(n)]
-    same_payee = [j + 1 < m and ranks[payees[j]["id"]] == ranks[payees[j + 1]["id"]] for j in range(m)]
+    same_payer = [i + 1 < n and ranks[payer_ids[i]] == ranks[payer_ids[i + 1]] for i in range(n)]
+    same_payee = [j + 1 < m and ranks[payee_ids[j]] == ranks[payee_ids[j + 1]] for j in range(m)]
+    flags = ((False,), (False, True))
+    payer_flags = [flags[bool(i) and same_payer[i - 1]] for i in range(n)]
+    payee_flags = [flags[any(same_payee[low - 1:high - 1] if low else same_payee[:max(high - 1, 0)])]
+                   for low, high in reach]
+    if sum((high - low) * len(payer_flags[i]) * len(payee_flags[i]) for i, (low, high) in enumerate(reach)) > MONOTONE_STATES:
+        return None
+    lows = [low for low, _ in reach]
 
     def advance(i, j, skipped_payer, skipped_payee):
         """The next state past records no pair can reach any more, or None at
@@ -679,42 +701,45 @@ def _monotone(left, right, ranks, kind, fits=None):
                 return i, j, skipped_payer, skipped_payee
         return None
 
+    # Best value from each state on, one int64 array per row and flags.
+    table = [None] * n
+
+    def value(state):
+        if state is None:
+            return 0
+        i, j, skipped_payer, skipped_payee = state
+        return table[i][skipped_payer, skipped_payee][j - lows[i]]
+
     def moves(state):
         i, j, skipped_payer, skipped_payee = state
         yield 0, advance(i + 1, j, same_payer[i], skipped_payee), None
         yield 0, advance(i, j + 1, skipped_payer, same_payee[j]), None
-        if not skipped_payer and not skipped_payee and (fits is None or fits(payers[i]["id"], payees[j]["id"])):
+        if not skipped_payer and not skipped_payee and (fits is None or fits(payer_ids[i], payee_ids[j])):
             yield _GAIN - (clock[i] - other[j]) ** 2, advance(i + 1, j + 1, False, False), (i, j)
 
-    best, flags = {None: 0}, ((False,), (False, True))
     for i in range(n - 1, -1, -1):
-        (low, high), after = reach[i], same_payer[i]
-        payer_flags = flags[bool(i) and same_payer[i - 1]]
-        below = i + 1 < n and clock[i + 1]
+        low, high = reach[i]
+        row = table[i] = {(a, b): array("q", bytes(8 * (high - low))) for a in payer_flags[i] for b in payee_flags[i]}
+        after, ahead = same_payer[i], table[i + 1] if i + 1 < n else None
+        below, ahead_low = (clock[i + 1], lows[i + 1]) if ahead is not None else (None, 0)
         for j in range(high - 1, low - 1, -1):
-            payee_flags = flags[bool(j) and same_payee[j - 1]]
-            # Pair payer i with payee j (each next state found directly while
-            # it is within 120 seconds), or leave either unmatched.
+            # Pair payer i with payee j, or leave either unmatched; each next
+            # state is read directly while it is within 120 seconds.
             pair = -1
-            if fits is None or fits(payers[i]["id"], payees[j]["id"]):
-                following = ((i + 1, j + 1, False, False) if below is not False and j + 1 < m
-                             and abs(below - other[j + 1]) <= span else advance(i + 1, j + 1, False, False))
-                pair = _GAIN - (clock[i] - other[j]) ** 2 + best[following]
-            if len(payer_flags) == len(payee_flags) == 1:
-                best[i, j, False, False] = max(
-                    pair, best[(i + 1, j, after, False) if below is not False and below <= other[j] + span
-                               else advance(i + 1, j, after, False)],
-                    best[(i, j + 1, False, same_payee[j]) if j + 1 < high else advance(i, j + 1, False, same_payee[j])])
-                continue
-            leave_payer = {flag: best[advance(i + 1, j, after, flag)] for flag in payee_flags}
-            leave_payee = {flag: best[advance(i, j + 1, flag, same_payee[j])] for flag in payer_flags}
-            for skipped_payer in payer_flags:
-                for skipped_payee in payee_flags:
-                    value = max(leave_payer[skipped_payee], leave_payee[skipped_payer])
-                    best[i, j, skipped_payer, skipped_payee] = (
-                        value if skipped_payer or skipped_payee or pair < value else pair)
+            if fits is None or fits(payer_ids[i], payee_ids[j]):
+                pair = _GAIN - (clock[i] - other[j]) ** 2 + (
+                    ahead[False, False][j + 1 - ahead_low] if ahead is not None and j + 1 < m
+                    and abs(below - other[j + 1]) <= span else value(advance(i + 1, j + 1, False, False)))
+            ties = same_payee[j]
+            for skipped_payee in flags[bool(j) and same_payee[j - 1]]:
+                down = (ahead[after, skipped_payee][j - ahead_low] if ahead is not None and below <= other[j] + span
+                        else value(advance(i + 1, j, after, skipped_payee)))
+                for skipped_payer in payer_flags[i]:
+                    best = max(down, row[skipped_payer, ties][j + 1 - low] if j + 1 < high
+                               else value(advance(i, j + 1, skipped_payer, ties)))
+                    row[skipped_payer, skipped_payee][j - low] = (
+                        pair if pair > best and not skipped_payer and not skipped_payee else best)
     start = advance(0, 0, False, False)
-    value = best[start]
     # Every pair on some optimal path: one composition exactly when they are
     # as many as the pairs of one optimal matching.
     pairs, seen, stack, chosen, state = set(), set(), [start], [], start
@@ -724,14 +749,33 @@ def _monotone(left, right, ranks, kind, fits=None):
             continue
         seen.add(current)
         for gain, following, pair in moves(current):
-            if gain + best[following] == best[current]:
+            if gain + value(following) == value(current):
                 pairs.update([pair] if pair else ())
                 stack.append(following)
     while state is not None:
-        gain, state, pair = next(move for move in moves(state) if move[0] + best[move[1]] == best[state])
+        gain, state, pair = next(move for move in moves(state) if move[0] + value(move[1]) == value(state))
         chosen.extend([pair] if pair else ())
-    return (value, [(payers[i]["id"], payees[j]["id"]) for i, j in chosen],
-            len(pairs) == len(chosen))
+    return value(start), [(payer_ids[i], payee_ids[j]) for i, j in chosen], len(pairs) == len(chosen)
+
+
+def _unnumbered(left, right, rules):
+    """Whether no record of these was told apart from another and no number
+    scope is written on both sides: the 120-second rule then allows every pair
+    within 120 seconds and none names one number (see _plain), so the
+    component needs no list of its pairs."""
+    if any(row["id"] in rules.members for row in (*left, *right)):
+        return False
+    return not {scope for row in left for scope in rules.scopes(row["id"])} & {
+        scope for row in right for scope in rules.scopes(row["id"])}
+
+
+def _sequence(left, right, positions):
+    """settle for one plain 120-second component over GROUP_LIMIT records
+    (see _unnumbered): records differ only by side and posting rank."""
+    ranks = {**_ranks(left, positions), **_ranks(right, positions)}
+    plan = _monotone(left, right, ranks, {row["id"]: (side, ranks[row["id"]]) for side, rows in (("payer", left), ("payee", right))
+                                          for row in rows})
+    return plan[1] if plan is not None and plan[2] else []
 
 
 def _large(left, right, found, *, ranks, kind, tiers, numbers, timed):
@@ -829,9 +873,11 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
     ``apart`` holds frozenset({id, id}) pairs a user judged separate: the rules
     never pair those two with each other, but each may pair with other records.
     Records the rule relates are settled in connected components (settle).
-    For one over GROUP_LIMIT members the allowed pairs are listed without
-    comparing contradicting numbers pair by pair (_listed); past LISTED_PAIRS
-    it folds nothing and waits for the user."""
+    One over GROUP_LIMIT members naming no number on both sides, none told
+    apart, is settled along the posting order without listing its pairs
+    (_sequence); for any other the allowed pairs are listed without comparing
+    contradicting numbers pair by pair (_listed), and past LISTED_PAIRS it
+    folds nothing and waits for the user."""
     rows = [row for row in _candidates(case_id) if row["id"] not in held]
     if not rows:
         return []
@@ -871,9 +917,12 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
         for left, right in components.values():
             if not left or not right:
                 continue
-            if len(left) + len(right) > GROUP_LIMIT:
+            if len(left) + len(right) > GROUP_LIMIT and _unnumbered(left, right, rules):
+                found = _sequence(left, right, positions)
+            elif len(left) + len(right) > GROUP_LIMIT:
                 allowed = _listed(left, right, _window, lambda payer, payee: abs(_stamp(payer) - _stamp(payee)) <= TOLERANCE,
                                   rules)
+                found = [] if allowed is None else settle(left, right, allowed, **evidence)
             else:
                 right = sorted(right, key=_stamp)
                 stamps = [_stamp(row) for row in right]
@@ -881,7 +930,7 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
                            for index in range(bisect_left(stamps, _shift(_stamp(payer), -TOLERANCE)),
                                               bisect_right(stamps, _shift(_stamp(payer), TOLERANCE)))
                            if rules.allows(payer["id"], right[index]["id"])]
-            found = [] if allowed is None else settle(left, right, allowed, **evidence)
+                found = settle(left, right, allowed, **evidence)
             for payer, payee in found:
                 kept, folded = sorted((by_id[payer], by_id[payee]), key=lambda row: (_clock(row), row["id"]))
                 result.append((kept["id"], folded["id"], "120s"))
@@ -1730,43 +1779,112 @@ PAIR_PAGE_LIMIT = 64
 OVERSIZE_REFUSAL = '该组记录过多，不能整组认定；请逐对认定（scope: "pair"）'
 
 
-def _group_pairs(case_id, group_key):
-    """Every adjacent payer/payee pair of one stored group, described.
+SUGGEST_LIMIT = 4096
 
-    Returns None when no such group is stored. A pair is adjacent as in the
-    group's own relation (same-basis clocks within 24 hours, else the same or
-    an adjacent day). ``suggested`` marks the pairs a whole-group "same"
-    states; ``judged`` a standing "separate" fact about the pair."""
+
+def _by_time(row):
+    return row["trade_time"], row["id"]
+
+
+class _GroupPairs:
+    """The adjacent payer/payee pairs of one stored group, produced on demand,
+    so a page or one named pair costs work in the group's records, never in
+    all its pairs. A pair is adjacent as in the group's own relation
+    (same-basis clocks within 24 hours, else the same or an adjacent day).
+    ``suggested`` marks the pairs a whole-group "same" states, worked out for
+    groups of at most SUGGEST_LIMIT members; ``judged`` a standing "separate"
+    fact about the pair."""
+
+    def __init__(self, case_id, sides):
+        self.rows = rows = {row["id"]: row for row in db.q_raw(_ROW_SQL, [case_id, sorted(sides)])}
+        self.payers = sorted((rows[key] for key, side in sides.items() if side == "payer" and key in rows), key=_by_time)
+        self.payees = sorted((rows[key] for key, side in sides.items() if side == "payee" and key in rows), key=_by_time)
+        self.payer_ids, self.payee_ids = {row["id"] for row in self.payers}, {row["id"] for row in self.payees}
+        self.dated = _precision(case_id, [*self.payers, *self.payees]) if self.payers and self.payees else set()
+        self.ranges, _ = _index(self.payees, self.dated)
+        from . import event_resolution
+        self.references = event_resolution.declared_references(case_id, list(rows))
+        self.orders = _order_numbers(list(rows.values()))
+        standing, _ = _standing_facts(case_id)
+        self.apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate" and pair <= set(rows))
+        self._suggested = None
+
+    def suggested(self):
+        """The suggested pairs as {(payer id, payee id)}."""
+        if self._suggested is None:
+            self._suggested = set()
+            if self.payers and self.payees and len(self.payers) + len(self.payees) <= SUGGEST_LIMIT:
+                group = _group(self.payers, self.payees, self.dated, self.apart, self.references, self.orders)
+                self._suggested = {(kept, folded) if kept in self.payer_ids else (folded, kept) for kept, folded in group["pairs"]
+                                   if frozenset((kept, folded)) not in self.apart}
+        return self._suggested
+
+    def reach(self, payer):
+        """How many payees this payer is adjacent to (the ranges never overlap)."""
+        return sum(high - low for _, low, high in self.ranges(payer))
+
+    def partners(self, payer):
+        """The payees adjacent to this payer, by time."""
+        return sorted((run.items[position] for run, low, high in self.ranges(payer) for position in range(low, high)),
+                      key=_by_time)
+
+    def describe(self, payer, payee, suggested=False):
+        timed = payer["id"] not in self.dated and payee["id"] not in self.dated and payer["basis"] == payee["basis"]
+        return {"payer": payer, "payee": payee, "suggested": suggested,
+                "gap_seconds": int(abs((_clock(payer) - _clock(payee)).total_seconds())) if timed else None,
+                "reference_conflict": _numbers_contradict(self.references, payer["id"], payee["id"]),
+                "order_conflict": _numbers_contradict(self.orders, payer["id"], payee["id"]),
+                "judged": "separate" if frozenset((payer["id"], payee["id"])) in self.apart else None}
+
+    def find(self, payer_id, payee_id):
+        """One pair described, or None when the two are not an adjacent
+        payer and payee of this group."""
+        if payer_id not in self.payer_ids or payee_id not in self.payee_ids:
+            return None
+        payer, payee = self.rows[payer_id], self.rows[payee_id]
+        return self.describe(payer, payee) if _adjacent(payer, payee, self.dated) else None
+
+    def page(self, anchor, offset, limit):
+        """(total, the described pairs from ``offset``): pairs holding the
+        anchor first, then the suggested pairs, then the rest by time."""
+        suggested = self.suggested()
+        order = lambda pair: (*_by_time(pair[0]), *_by_time(pair[1]))
+        held = self.rows.get(anchor)
+        paying, receiving = anchor in self.payer_ids, anchor in self.payee_ids
+        first = []
+        if paying:
+            first = [(held, payee) for payee in self.partners(held)]
+        elif receiving:
+            first = [(payer, held) for payer in self.payers if _adjacent(payer, held, self.dated)]
+        first.sort(key=lambda pair: ((pair[0]["id"], pair[1]["id"]) not in suggested, *order(pair)))
+        second = sorted(((self.rows[payer], self.rows[payee]) for payer, payee in suggested if anchor not in (payer, payee)),
+                        key=order)
+        listed = [*first, *second]
+        page, skip, total = listed[offset:offset + limit], max(0, offset - len(listed)), len(listed)
+        named = dict(suggested)
+        for payer in self.payers:
+            if paying and payer["id"] == anchor:
+                continue  # all its pairs come first
+            # This payer's pairs listed before the rest: with the anchor, or suggested.
+            before = {key for key in (named.get(payer["id"]), anchor if receiving and _adjacent(payer, held, self.dated)
+                                      else None) if key is not None}
+            count = self.reach(payer) - len(before)
+            total += count
+            if len(page) == limit or skip >= count:
+                skip -= min(skip, count)
+                continue
+            rest = [payee for payee in self.partners(payer) if payee["id"] not in before]
+            page += [(payer, payee) for payee in rest[skip:skip + limit - len(page)]]
+            skip = 0
+        return total, [self.describe(payer, payee, (payer["id"], payee["id"]) in suggested) for payer, payee in page]
+
+
+def _group_pairs(case_id, group_key):
+    """The pairs of one stored group (see _GroupPairs), or None when no such
+    group is stored."""
     sides = {int(row["flow_id"]): row["side"] for row in db.q_raw(
         "select flow_id,side from mirror_group_members where case_id=? and group_key=?", [case_id, group_key])}
-    if not sides:
-        return None
-    rows = {row["id"]: row for row in db.q_raw(_ROW_SQL, [case_id, sorted(sides)])}
-    payers = [rows[flow_id] for flow_id, side in sides.items() if side == "payer" and flow_id in rows]
-    payees = [rows[flow_id] for flow_id, side in sides.items() if side == "payee" and flow_id in rows]
-    if not payers or not payees:
-        return []
-    dated = _precision(case_id, [*payers, *payees])
-    ranges, _ = _index(payees, dated)
-    adjacent = list(dict.fromkeys((payer["id"], run.items[position]["id"]) for payer in payers
-                                  for run, low, high in ranges(payer) for position in range(low, high)))
-    from . import event_resolution
-    references = event_resolution.declared_references(case_id, list(rows))
-    orders = _order_numbers(list(rows.values()))
-    standing, _ = _standing_facts(case_id)
-    apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate" and pair <= set(rows))
-    suggested = {frozenset(pair) for pair in _group(payers, payees, dated, apart, references, orders)["pairs"]} - apart
-    result = []
-    for payer_id, payee_id in adjacent:
-        left, right = rows[payer_id], rows[payee_id]
-        timed = (payer_id not in dated and payee_id not in dated and left["basis"] == right["basis"])
-        pair = frozenset((payer_id, payee_id))
-        result.append({"payer": left, "payee": right, "suggested": pair in suggested,
-                       "gap_seconds": int(abs((_clock(left) - _clock(right)).total_seconds())) if timed else None,
-                       "reference_conflict": _numbers_contradict(references, payer_id, payee_id),
-                       "order_conflict": _numbers_contradict(orders, payer_id, payee_id),
-                       "judged": "separate" if pair in apart else None})
-    return result
+    return _GroupPairs(case_id, sides) if sides else None
 
 
 def _pair_sources(case_id, flow_ids):
@@ -1812,14 +1930,11 @@ def pair_page(case_id, group_key, offset=0, limit=PAIR_PAGE, anchor=None):
     if found is None:
         raise ServiceError(409, "mirror_group_changed", "同笔分组已变化，请重新打开追踪核对")
     anchor = None if anchor is None else int(anchor)
-    found.sort(key=lambda item: (anchor not in (item["payer"]["id"], item["payee"]["id"]), not item["suggested"],
-                                 item["payer"]["trade_time"], item["payer"]["id"],
-                                 item["payee"]["trade_time"], item["payee"]["id"]))
     limit = max(1, min(int(limit), PAIR_PAGE_LIMIT))
-    page = found[offset:offset + limit]
+    total, page = found.page(anchor, offset, limit)
     sources = _pair_sources(case_id, {item[side]["id"] for item in page for side in ("payer", "payee")})
     return {"group_key": group_key, "anchor": None if anchor is None else str(anchor),
-            "total": len(found), "offset": offset, "limit": limit,
+            "total": total, "offset": offset, "limit": limit,
             "items": [{**item, **{side: _pair_row(item[side], sources.get(item[side]["id"])) for side in ("payer", "payee")}}
                       for item in page]}
 
@@ -1883,8 +1998,8 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
             if {members[flow_id] for flow_id in named} != {"payer", "payee"}:
                 raise ServiceError(409, "mirror_pair_sides", "逐对认定须指定付款、收款各一条记录")
             payer, payee = sorted(named, key=lambda flow_id: members[flow_id] != "payer")
-            pair = next((item for item in _group_pairs(case_id, group) or ()
-                         if (item["payer"]["id"], item["payee"]["id"]) == (payer, payee)), None)
+            found = _group_pairs(case_id, group)
+            pair = found and found.find(payer, payee)
             if pair is None:
                 raise ServiceError(409, "mirror_pair_not_adjacent", "这两条记录不在同一候选范围内（时间相隔过远），不能认定为一对")
             if standing.get(frozenset(named), ("", ""))[0] == verdict:

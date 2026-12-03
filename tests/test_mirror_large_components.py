@@ -258,3 +258,52 @@ def test_the_large_path_agrees_with_exhaustive_enumeration_on_small_components(t
     assert used["_locked", "decided"] > 100, used
     if timed:
         assert used["_monotone", "decided"] > 100, used
+
+
+def relabelled(seed, payers, payees, allowed, positions, numbers, apart, dated):
+    """The same records under other IDs in another order (rows, numbers,
+    places, pairs told apart, date-only records), and the way back."""
+    rng = random.Random(seed)
+    ids = [row["id"] for row in (*payers, *payees)]
+    to = dict(zip(ids, rng.sample(range(10 ** 6, 2 * 10 ** 6), len(ids))))
+    back = {value: key for key, value in to.items()}
+    rows = lambda side: [{**row, "id": to[row["id"]]} for row in rng.sample(side, len(side))]
+    return (rows(payers), rows(payees), [(to[p], to[q]) for p, q in rng.sample(allowed, len(allowed))],
+            {to[key]: place for key, place in positions.items()},
+            tuple({to[key]: value for key, value in table.items()} for table in numbers),
+            {frozenset(to[key] for key in pair) for pair in apart}, {to[key] for key in dated}), back
+
+
+@pytest.mark.parametrize("timed", [True, False], ids=["120-second", "same-day"])
+def test_record_ids_and_row_order_never_choose_a_composition(timed):
+    """docs/money-contract.md: physical row order and record IDs never
+    choose. The same components under shuffled IDs and rows fold the same
+    composition (small ones exactly, large ones on the large path)."""
+    from test_mirror_settle_exhaustive import expected, instance
+    cases = [instance(seed, timed) for seed in range(1500)]
+    for family in ([numbered, chain, mixed] if timed else [same_day]):
+        for seed in range(25):
+            built = family(seed)
+            payers = [row for row in built.rows if row["side"] == "payer"]
+            payees = [row for row in built.rows if row["side"] == "payee"]
+            allowed, _ = built.settle(timed)
+            cases.append((payers, payees, allowed, built.positions, (dict(built.references), dict(built.orders)),
+                          built.apart, built.dated))
+    for seed, (payers, payees, allowed, positions, numbers, apart, dated) in enumerate(cases):
+        settle = lambda payers, payees, allowed, positions, numbers, apart, dated: mirror_pairs.settle(
+            payers, payees, allowed, positions=positions, numbers=numbers,
+            apart_members={flow_id for pair in apart for flow_id in pair}, dated=dated, timed=timed)
+        original = settle(payers, payees, allowed, positions, numbers, apart, dated)
+        moved, back = relabelled(seed, payers, payees, allowed, positions, numbers, apart, dated)
+        again = [(back[p], back[q]) for p, q in settle(*moved)]
+        for root, (_, _, kind, find) in expected(payers, payees, allowed, positions, numbers, apart, dated,
+                                                 timed).items() if len(payers) + len(payees) <= 12 else ():
+            mine = Counter((kind[p], kind[q]) for p, q in original if find(p) == root)
+            assert mine == Counter((kind[p], kind[q]) for p, q in again if find(p) == root), seed
+        if len(payers) + len(payees) > 12:
+            instance_kinds = Instance()
+            instance_kinds.rows = [*payers, *payees]
+            instance_kinds.references, instance_kinds.orders = (defaultdict(dict, table) for table in numbers)
+            instance_kinds.positions, instance_kinds.apart, instance_kinds.dated = positions, apart, dated
+            find, kind = instance_kinds.kinds(allowed)
+            assert Counter((kind[p], kind[q]) for p, q in original) == Counter((kind[p], kind[q]) for p, q in again), seed
