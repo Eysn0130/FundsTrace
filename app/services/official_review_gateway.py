@@ -4,6 +4,7 @@ from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
+import re
 import secrets
 from threading import Lock, Thread, Timer
 
@@ -14,10 +15,14 @@ from .cases import ServiceError
 _WITNESS_PATH = "/read_source_witness"
 _MCP_PATH = "/mcp"
 # One plain JSON reply per POST reads the same under each of these revisions.
-# A client asking for any other is offered the second. The list and that
-# fallback come from reading the pinned client's source; a run with the pinned
-# host has yet to confirm them.
+# A client asking for any other is offered the second. The pinned client first
+# probes with server/discover offering 2026-07-28, a revision without an
+# initialize handshake; the gate refuses the probe and the client falls back to
+# initialize with 2025-11-25 (run with the pinned host on 2026-12-03). The
+# receipt records each version exchange.
 _MCP_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+_MCP_VERSION = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_MCP_VERSION_META = "io.modelcontextprotocol/protocolVersion"
 _JSON = "application/json"
 
 
@@ -56,6 +61,7 @@ class _ReviewExchange:
         self.tool_receipt = None
         self.rounds = []
         self.mcp_methods = {}
+        self.mcp_versions = []
         self.answer = None
         self.failed = False
         self.terminal_failure = None
@@ -148,6 +154,10 @@ class _ReviewExchange:
             # The pinned client is expected to probe for versions before the
             # handshake and to fall back to initialize on this error.
             reply = {"error": {"code": -32601, "message": "Method not found"}}
+            meta = params.get("_meta")
+            offered = meta.get(_MCP_VERSION_META) if type(meta) is dict else None
+            self.mcp_versions.append({"method": method, "error": -32601, "offered":
+                                      offered if type(offered) is str and _MCP_VERSION.fullmatch(offered) else None})
         elif notice:
             self._refuse("mcp_request_unregistered", "Unregistered MCP notification")
         else:
@@ -162,7 +172,11 @@ class _ReviewExchange:
         if method == "initialize":
             # Version choice pending a run with the pinned host, see _MCP_VERSIONS.
             asked = params.get("protocolVersion")
-            return {"protocolVersion": asked if asked in _MCP_VERSIONS else _MCP_VERSIONS[1],
+            if type(asked) is not str or not _MCP_VERSION.fullmatch(asked):
+                raise ValueError("Unapproved MCP handshake")
+            answered = asked if asked in _MCP_VERSIONS else _MCP_VERSIONS[1]
+            self.mcp_versions.append({"method": method, "asked": asked, "answered": answered})
+            return {"protocolVersion": answered,
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": wire.MCP_SERVER, "version": "1"}}
         if method == "ping":
@@ -242,6 +256,8 @@ class _ReviewExchange:
             proof["witnesses"] = receipts
         if self.mcp_methods:
             proof["mcp_methods"] = self.mcp_methods
+        if self.mcp_versions:
+            proof["mcp_versions"] = self.mcp_versions
         return proof
 
 

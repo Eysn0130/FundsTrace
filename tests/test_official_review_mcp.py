@@ -35,6 +35,13 @@ ROWS = {"R2": {"C17": ["text", "合成账号0017"], "C18": ["text", ""]},
         "R3": {"C17": ["text", "合成账号0025"], "C18": None}}
 ANSWER = {"account_column": "C17"}
 REFUSED = (409, b'{"error":"review_gateway_refused"}')
+# What the pinned client's version probe carries: the 2026-07-28 revision it prefers.
+PROBE = {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                   "io.modelcontextprotocol/clientInfo": {"name": "dsh-mcp-client", "version": "0.0.1"},
+                   "io.modelcontextprotocol/clientCapabilities": {}}}
+# The landing that sequence reaches: the probe is refused, the handshake settles on 2025-11-25.
+LANDING = [{"method": "server/discover", "offered": "2026-07-28", "error": -32601},
+           {"method": "initialize", "asked": "2025-11-25", "answered": "2025-11-25"}]
 
 
 def _compact(value):
@@ -214,14 +221,14 @@ class Session:
         return self.send("/mcp", {"jsonrpc": "2.0", "method": method})
 
     def connect(self):
-        """The sequence expected of the pinned client before the first model turn: a version
-        probe, the handshake it falls back to, a request for an event stream and the tool listing.
+        """The sequence of the pinned client before the first model turn: a version probe
+        offering 2026-07-28, the handshake it falls back to, a request for an event stream and
+        the tool listing.
 
-        It follows a read-only check of the upstream 0.2.3-alpha.2 source and MCP SDK 2.2.0
-        (the client and core packages), the versions behind the 4b399c39 pin of the host module.
-        No run with the pinned host has confirmed it yet.
+        A synthetic run of the pinned 0.2.3-alpha.2 host (4b399c39, MCP SDK 2.2.0) against the
+        real gate on 2026-12-03 sent exactly these messages in this order.
         """
-        assert self.rpc("server/discover", {"_meta": {}})[1]["error"]["code"] == -32601
+        assert self.rpc("server/discover", PROBE)[1]["error"]["code"] == -32601
         assert self.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
                                        "clientInfo": {"name": "synthetic-host", "version": "0"}})[0] == 200
         assert self.notify("notifications/initialized") == (202, b"")
@@ -250,6 +257,14 @@ class Session:
                         name += part["function"].get("name", "")
                         arguments += part["function"].get("arguments", "")
         return (status, text, None) if call_id is None else (status, None, (call_id, name, json.loads(arguments)))
+
+    def connect_tools(self):
+        """The tool listing after a handshake the script made itself."""
+        assert self.send("/mcp", method="GET") == (405, b"")
+        listed = self.rpc("tools/list")[1]["result"]["tools"]
+        return [{"type": "function", "function": {"name": "mcp__fundstrace__" + tool["name"],
+                                                  "description": tool["description"],
+                                                  "parameters": tool["inputSchema"]}} for tool in listed]
 
     def call_tool(self, call):
         _, name, arguments = call
@@ -320,6 +335,7 @@ def test_review_decides_directly_without_reading_the_source():
     assert "witness" not in done.receipt
     assert done.receipt["mcp_methods"] == {
         "server/discover": 1, "initialize": 1, "notifications/initialized": 1, "tools/list": 1}
+    assert done.receipt["mcp_versions"] == LANDING
 
 
 def test_review_without_registered_pages_is_listed_no_tool():
@@ -577,6 +593,52 @@ def test_version_probe_before_the_handshake_is_answered_without_failing_the_revi
     assert (done.answer, done.stage) == (ANSWER, "terminal_matched")
     assert done.receipt["mcp_methods"] == {
         "server/discover": 1, "initialize": 2, "notifications/initialized": 1, "ping": 1, "tools/list": 1}
+    # Each fallback is on record: a probe without a version envelope, then both handshakes.
+    assert done.receipt["mcp_versions"] == [
+        {"method": "server/discover", "offered": None, "error": -32601},
+        {"method": "initialize", "asked": "2025-11-25", "answered": "2025-11-25"},
+        {"method": "initialize", "asked": "2026-01-01", "answered": "2025-06-18"}]
+
+
+def test_handshake_asking_the_probe_only_revision_lands_on_a_listed_revision_and_is_recorded():
+    # 2026-07-28 has no initialize handshake. A client that asks for it there is
+    # offered a listed revision, as for any version outside the list.
+    answered = []
+
+    def script(session):
+        assert session.rpc("server/discover", PROBE)[1]["error"]["code"] == -32601
+        answered.append(session.rpc("initialize", {"protocolVersion": "2026-07-28", "capabilities": {},
+                                                   "clientInfo": {"name": "synthetic-host", "version": "0"}}))
+        assert session.notify("notifications/initialized") == (202, b"")
+        return session.review(session.connect_tools())
+
+    done = _review([says(ANSWER)], script)
+
+    assert answered[0][1]["result"]["protocolVersion"] == "2025-06-18"
+    assert (done.answer, done.stage) == (ANSWER, "terminal_matched")
+    assert done.receipt["mcp_versions"] == [
+        LANDING[0], {"method": "initialize", "asked": "2026-07-28", "answered": "2025-06-18"}]
+
+
+@pytest.mark.parametrize("params", [
+    {}, {"protocolVersion": None}, {"protocolVersion": 20251125}, {"protocolVersion": ["2025-11-25"]},
+    {"protocolVersion": "latest"}, {"protocolVersion": "2025-11-25 "}, {"protocolVersion": "２０２５-11-25"},
+    {"protocolVersion": "2025-11-25" * 40},
+])
+def test_handshake_without_a_dated_protocol_version_is_refused(params):
+    refused = []
+
+    def script(session):
+        session.rpc("server/discover", PROBE)
+        refused.append(session.send("/mcp", {"jsonrpc": "2.0", "id": 2, "method": "initialize", "params": params}))
+        # Nothing is served after the refusal.
+        refused.append(session.send("/mcp", {"jsonrpc": "2.0", "id": 3, "method": "tools/list"}))
+        return ""
+
+    done = _review([says(ANSWER)], script)
+
+    assert refused == [REFUSED, REFUSED]
+    assert (done.answer, done.receipt, done.stage, done.seen) == (None, None, "review_unavailable", [])
 
 
 @pytest.mark.parametrize("method", ["ping", "tools/list", "server/discover"])
