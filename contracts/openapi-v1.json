@@ -8201,7 +8201,7 @@
       },
       "MirrorDecisionRequest": {
         "additionalProperties": false,
-        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group, and a whole-group \"same\" whose suggested pairs do not\npair every member, are refused with 409 ``mirror_pair_scope_required``.",
+        "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (also one listing more members than the limit), and a\nwhole-group \"same\" whose suggested pairs do not pair every member, are\nrefused with 409 ``mirror_pair_scope_required``. A refused pair answer\nnames its reason: ``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``.",
         "properties": {
           "analysis_revision": {
             "pattern": "^[0-9a-f]{32}$",

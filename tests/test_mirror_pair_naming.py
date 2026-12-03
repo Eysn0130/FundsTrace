@@ -144,13 +144,13 @@ def test_review_7_a_named_pair_is_checked_against_case_revision_members_and_verd
     other = make_case("Synthetic review 7 other case")
     assert name_pair(client, other, group, repair_out, repair_in, "same").status_code == 409  # another case
     assert name_pair(client, cid, group, repair_out, repair_in, "same", "0" * 32).status_code == 409  # stale revision
-    assert name_pair(client, cid, group, purchase, repair_out, "same", revision).status_code == 409  # two payers
+    refused(name_pair(client, cid, group, purchase, repair_out, "same", revision), 409, "mirror_pair_sides")  # two payers
     assert name_pair(client, cid, group, repair_out, "999999", "same", revision).status_code == 409  # not a member
     assert name_pair(client, cid, {"group_key": "f" * 32}, repair_out, repair_in, "same", revision).status_code == 409
     three = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
         "group_key": group["group_key"], "member_ids": group["member_ids"], "verdict": "same",
         "analysis_revision": revision, "scope": "pair"})
-    assert three.status_code == 422  # a pair names exactly two records
+    refused(three, 422, "mirror_pair_sides")  # a pair names exactly two records
     # Told apart, the pair stays told apart: saying so again is refused.
     assert name_pair(client, cid, group, purchase, repair_in, "separate", revision).status_code == 200
     graph = client.get("/api/graph", params={"case_id": cid}).json()
@@ -158,8 +158,32 @@ def test_review_7_a_named_pair_is_checked_against_case_revision_members_and_verd
     page = pairs(client, cid, group)
     assert {(item["payer"]["id"], item["judged"], item["suggested"]) for item in page["items"]} == {
         (purchase, "separate", False), (repair_out, None, True)}
-    assert name_pair(client, cid, group, purchase, repair_in, "separate", graph["analysis_revision"]).status_code == 409
+    refused(name_pair(client, cid, group, purchase, repair_in, "separate", graph["analysis_revision"]), 409,
+            "mirror_pair_already_judged")
     assert edge_of(graph) == (3, "300.00")
+
+
+def refused(response, status, code):
+    """v1 passes the reason of a refused pair through, so the modal can show it."""
+    assert response.status_code == status, response.text
+    error = response.json()["error"]
+    assert error["code"] == code and error["message"] not in {"请求失败，请检查输入后重试", "请求参数无效，请检查案件、页码和必填字段"}
+
+
+def test_review_7_a_named_pair_must_be_adjacent(client, make_case):
+    # Out 01-01 10:00 and 01-03 08:00, in 01-02 09:00 and 01-04 07:00: one
+    # chained group, but 01-01 10:00 and 01-04 07:00 are days apart.
+    cid = make_case("Synthetic review 7 distant pair")
+    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-01 10:00:00", "100.00", "900.00", "转账"),
+                                                          ("2026-01-03 08:00:00", "100.00", "800.00", "转账")]))
+    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 09:00:00", "100.00", "600.00", "转账"),
+                                                          ("2026-01-04 07:00:00", "100.00", "700.00", "转账")]))
+    graph = tracked(client, cid)
+    group, = graph["mirror_pending"]
+    by_time = {item["trade_time"][:16]: item["id"] for item in listing(client, cid)["items"]}
+    assert pairs(client, cid, group)["total"] == 3
+    refused(name_pair(client, cid, group, by_time["2026-01-01 10:00"], by_time["2026-01-04 07:00"], "same",
+                      graph["analysis_revision"]), 409, "mirror_pair_not_adjacent")
 
 
 def test_review_7_a_group_over_the_limit_is_listed_and_answered_pair_by_pair(client, make_case):
@@ -173,7 +197,10 @@ def test_review_7_a_group_over_the_limit_is_listed_and_answered_pair_by_pair(cli
     group, = graph["mirror_pending"]
     assert group["oversize"] is True and len(group["member_ids"]) == 65
     # The whole-group request keeps its member limit.
-    assert decide(client, cid, group, "separate", graph["analysis_revision"]).status_code == 422
+    # The whole-group request is refused before its member list is read
+    # against the per-request limit, pointing to scope "pair".
+    refuses_whole_same(decide(client, cid, group, "separate", graph["analysis_revision"]))
+    refuses_whole_same(decide(client, cid, group, "same", graph["analysis_revision"]))
     page = pairs(client, cid, group, limit=20)
     assert (page["total"], len(page["items"]), page["limit"]) == (33 * 32, 20, 20)
     assert sum(item["suggested"] for item in pairs(client, cid, group, limit=64)["items"]) == 32

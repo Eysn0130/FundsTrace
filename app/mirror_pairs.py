@@ -24,7 +24,7 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
 
 Confirmed and conflicting event members never enter: reference proof wins.
 User verdicts are facts about pairs of records and apply before these rules
-(see pair_facts and rebuild).
+(see pair_facts, _applies and rebuild).
 Records a pair contract left pending (bank posting pairs, single-posting
 candidates) fold like any other: the rule needs no reference proof.
 """
@@ -778,17 +778,47 @@ def _present(case_id, flow_ids):
           and f.trade_time is not null""", [case_id, sorted(flow_ids)])}
 
 
-def _standing_facts(case_id):
-    """(facts whose two records are both still present, those rows by id).
+def _standing(case_id):
+    """(facts whose two records are both still present, those rows by id, decisions).
 
     A fact stands while its two records stand: later imports, withdrawals of
     other records, or a reference conflict found among other ledgers never
-    end it (open PR review 4)."""
+    end it (open PR review 4). Whether a standing fact applies now is
+    ``_applies``."""
     decisions = _decisions(case_id)
     if not decisions:
-        return {}, {}
+        return {}, {}, {}
     rows = _present(case_id, {flow_id for item in decisions.values() for flow_id in item["sides"]})
-    return {pair: fact for pair, fact in pair_facts(case_id, decisions, rows).items() if all(flow_id in rows for flow_id in pair)}, rows
+    facts = {pair: fact for pair, fact in pair_facts(case_id, decisions, rows).items() if all(flow_id in rows for flow_id in pair)}
+    return facts, rows, decisions
+
+
+def _standing_facts(case_id):
+    facts, rows, _ = _standing(case_id)
+    return facts, rows
+
+
+def _applies(pair, fact, rows, decisions):
+    """Whether a standing fact applies to the records as they are now.
+
+    It waits while a scoped reference confirms either record as an event
+    (the event counts it), and a "same" fact also while its two records do
+    not sit on one relation: the same payer and payee account, amount and
+    currency, one in the payer's own ledger and one in the payee's, on the
+    sides the user judged them. Account evidence withdrawn after the answer
+    can split them onto two relations; once it returns, the fact applies
+    again. A waiting fact still stands and is still carried by packages."""
+    members = [rows[flow_id] for flow_id in sorted(pair)]
+    if any(row["confirmed"] for row in members):
+        return False
+    if fact[0] != "same":
+        return True
+    left, right = members
+    if any(left[key] != right[key] for key in ("payer_account", "payee_account", "amount", "currency")):
+        return False
+    judged = decisions.get(fact[1], {}).get("sides", {})
+    return all(judged.get(row["id"]) == ("payer" if row["self_account"] == row["payer_account"] else "payee")
+               for row in members) and {judged.get(row["id"]) for row in members} == {"payer", "payee"}
 
 
 def rebuild(case_id):
@@ -804,11 +834,12 @@ def rebuild(case_id):
     # rules and of other groups; "separate" keeps the two from pairing with
     # each other under any rule, while each may still pair with other records.
     # Pairs without a fact follow the rules, or are registered for judgment.
-    facts, rows = _standing_facts(case_id)
+    facts, rows, decisions = _standing(case_id)
     locked, held, apart = [], set(), set()
-    for pair, (relation, _) in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
-        if any(rows[flow_id]["confirmed"] for flow_id in pair):
-            continue  # a confirmed event counts the record; the fact waits
+    for pair, fact in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
+        if not _applies(pair, fact, rows, decisions):
+            continue  # the fact waits (see _applies)
+        relation = fact[0]
         if relation == "separate":
             apart.add(pair)
             continue
@@ -892,6 +923,7 @@ _ROW_SQL = """select f.id,f.payer_account,f.payee_account,f.self_account,f.amoun
     from effective_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))"""
 PAIR_PAGE = 20
 PAIR_PAGE_LIMIT = 64
+OVERSIZE_REFUSAL = '该组记录过多，不能整组认定；请逐对认定（scope: "pair"）'
 
 
 def _group_pairs(case_id, group_key):
@@ -976,13 +1008,17 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
     from uuid import uuid4
     from fastapi import HTTPException
     from . import analysis_snapshot
+    # Refusals the modal explains (or that point to a pair answer) are
+    # service errors: v1 passes their code and message through, while it
+    # rewrites an HTTP 409 detail into a generic message.
+    from .services.cases import ServiceError
     if verdict not in {"same", "separate"}:
         raise HTTPException(422, "认定只能是同一笔或两笔")
     if scope not in {"group", "pair"}:
         raise HTTPException(422, "认定范围只能是整组或一对")
     named = {int(value) for value in member_ids}
     if scope == "pair" and (len(named) != 2 or len(member_ids) != 2):
-        raise HTTPException(422, "逐对认定须恰好指定付款、收款各一条记录")
+        raise ServiceError(422, "mirror_pair_sides", "逐对认定须恰好指定付款、收款各一条记录")
     with db._lock, db.transaction():
         if analysis_snapshot.revision(case_id) != expected_revision:
             raise HTTPException(409, "分析已更新，请重新打开追踪核对后再认定")
@@ -996,14 +1032,15 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         standing, _ = _standing_facts(case_id)
         if scope == "pair":
             if {members[flow_id] for flow_id in named} != {"payer", "payee"}:
-                raise HTTPException(409, "逐对认定须指定付款、收款各一条记录")
+                raise ServiceError(409, "mirror_pair_sides", "逐对认定须指定付款、收款各一条记录")
             payer, payee = sorted(named, key=lambda flow_id: members[flow_id] != "payer")
             pair = next((item for item in _group_pairs(case_id, group) or ()
                          if (item["payer"]["id"], item["payee"]["id"]) == (payer, payee)), None)
             if pair is None:
-                raise HTTPException(409, "这两条记录不在同一候选范围内")
+                raise ServiceError(409, "mirror_pair_not_adjacent", "这两条记录不在同一候选范围内（时间相隔过远），不能认定为一对")
             if standing.get(frozenset(named), ("", ""))[0] == verdict:
-                raise HTTPException(409, "这一对已有相同认定")
+                raise ServiceError(409, "mirror_pair_already_judged",
+                                   "这一对已有相同认定" if verdict == "separate" else "这一对已认定为同一笔")
             stated = [[payer, payee]]
             # The basis keeps the group's flags and this pair's gap and dates.
             facts = {**{key: value for key, value in facts.items() if key not in {"pairs", "pair_count", "least_count",
@@ -1014,12 +1051,9 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                                 "dates": sorted({pair["payer"]["trade_time"].date().isoformat(),
                                                  pair["payee"]["trade_time"].date().isoformat()})}]}
         else:
-            # Refusals that a pair answer resolves name it; v1 passes a
-            # service error's message through (an HTTP 409 detail it does not).
-            from .services.cases import ServiceError
             pair_hint = '请逐对认定（scope: "pair"）'
             if rows[0]["oversize"]:
-                raise ServiceError(409, "mirror_pair_scope_required", f"该组记录过多，不能整组认定；{pair_hint}")
+                raise ServiceError(409, "mirror_pair_scope_required", OVERSIZE_REFUSAL)
             # "Separate" is one statement about every payer/payee pair of the
             # group. "Same" states exactly the pairs the user was shown as one
             # transfer, each recorded on its own so it stands or lapses with its

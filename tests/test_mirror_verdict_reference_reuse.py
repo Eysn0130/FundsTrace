@@ -94,3 +94,71 @@ def test_a_verdict_dropped_under_the_previous_policy_is_restored_at_startup(clie
     mirror_pairs.ensure()
     assert edge_count(client, cid) == (1, "100.00", 0)
     assert analysis_snapshot.revision(cid) != before
+
+
+# A "same" verdict joined two records on one payer/payee key through account
+# evidence (a bank's account list tying each own account to its card). With
+# that evidence withdrawn the two records sit on two different relations
+# again: the verdict waits, still standing and still carried by a package,
+# and applies again once the evidence returns. Synthetic records only.
+def account_joined_case(client, make_case):
+    from test_folder_evidence import account, table, transaction as feedback
+    cid = make_case("Synthetic verdict across account evidence")
+    out = feedback(**{"交易账号": "SYN-A", "交易卡号": "SYN-CA", "交易对手账卡号": "SYN-CB", "对手开户银行": "Synthetic bank B",
+                      "交易金额": "100.00", "交易时间": "2026-01-01 10:00:00"})
+    into = feedback(**{"交易账号": "SYN-B", "交易卡号": "SYN-CB", "交易对手账卡号": "SYN-CA", "对手开户银行": "Synthetic bank A",
+                       "收付标志": "入", "交易流水号": "SYN-T2", "交易金额": "100.00", "交易时间": "2026-01-01 10:10:00"})
+    manifest = ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank A"},
+                                               {"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank B"}]))
+    accepted(client, cid, [("SYN-REQUEST/Synthetic bank A交易明细信息.csv", table("transaction", [out])),
+                           ("SYN-REQUEST/Synthetic bank B交易明细信息.csv", table("transaction", [into])), manifest], scope_bank=None)
+    ids = [row["id"] for row in client.get(f"/api/v1/cases/{cid}/flows").json()["items"]]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
+    accounts = [("accounts.csv", table("account", [account(card="SYN-CA", bank="Synthetic bank A"),
+                                                   account(number="SYN-B", card="SYN-CB", bank="Synthetic bank B")]))]
+    _, result = accepted(client, cid, accounts, scope_bank=None)
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    assert [(edge["cnt"], edge["total"]) for edge in graph["edges"]] == [(2, "200.00")]
+    [group] = graph["mirror_pending"]
+    assert decide(client, cid, group, "same").status_code == 200
+    assert relations(client, cid) == ([(1, "100.00")], 0)
+    return cid, result["batch_id"], accounts
+
+
+def relations(client, cid):
+    response = client.get("/api/graph", params={"case_id": cid})
+    assert response.status_code == 200, response.text
+    graph = response.json()
+    return sorted((edge["cnt"], edge["total"]) for edge in graph["edges"]), len(graph["mirror_pending"])
+
+
+def test_a_same_verdict_waits_while_its_records_sit_on_different_relations(client, make_case):
+    from app import mirror_pairs
+    cid, batch, accounts = account_joined_case(client, make_case)
+    withdraw(client, cid, batch)
+    # Two relations, one transfer each: nothing is folded across them.
+    assert relations(client, cid) == ([(1, "100.00"), (1, "100.00")], 0)
+    assert len(mirror_pairs.valid_decision_ids(cid)) == 1  # still standing
+    accepted(client, cid, accounts, scope_bank=None)
+    assert relations(client, cid) == ([(1, "100.00")], 0)
+
+
+def test_a_package_exported_while_the_verdict_waits_carries_it(client, make_case):
+    cid, batch, accounts = account_joined_case(client, make_case)
+    withdraw(client, cid, batch)
+    content, restored = export_import(client, cid)
+    meta, names = package_meta(content)
+    assert meta["format"] == 8 and "mirror_decisions.parquet" in names
+    assert relations(client, restored) == ([(1, "100.00"), (1, "100.00")], 0)
+    accepted(client, restored, accounts, scope_bank=None)
+    assert relations(client, restored) == ([(1, "100.00")], 0)
+
+
+def test_a_previous_policy_database_with_a_waiting_verdict_upgrades(client, database, make_case):
+    from app import mirror_pairs
+    cid, batch, _ = account_joined_case(client, make_case)
+    withdraw(client, cid, batch)
+    database.x("update mirror_state set policy='ledger-mirror-pairs-v6' where case_id=?", [cid])
+    mirror_pairs.ensure()
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == mirror_pairs.POLICY
+    assert relations(client, cid) == ([(1, "100.00"), (1, "100.00")], 0)

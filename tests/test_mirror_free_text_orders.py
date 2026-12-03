@@ -60,7 +60,7 @@ STILL_ONE = [
     ("柜员A0012", "柜员A0345"),
     ("B20260101", "B20260102"),
     ("流水号 FT2601021000567", "流水号:FT2601021000568"),
-    ("交易单号 4200001234567890", "交易单号 4200001234567891"),
+    ("交易单号 0000001234567890", "交易单号 0000001234567891"),
     ("凭证号 PZ00000001 日志号 RZ00000001 传票号 CP00000001", "凭证号 PZ00000002 日志号 RZ00000002 传票号 CP00000002"),
     ("货款 支付订单 PAY-0001", "货款 支付订单 PAY-0001"),  # the same note, different own serials
     ("订单 PAY-0001", "流水号 PAY-0002"),  # an order label on one side only
@@ -286,7 +286,7 @@ def test_review_5_different_summary_orders_can_be_judged_either_way(client, make
 
 @pytest.mark.parametrize("payer_summary,payee_summary", [
     ("订单号：PAY0001", "订单号：PAY0001"),  # the same order on both sides
-    ("订单号：PAY0001", "6222020000001234567"),  # an order on one side, a bank card number on the other
+    ("订单号：PAY0001", "0000123400005678901"),  # an order on one side, a synthetic 19-digit card number on the other
     ("转账", "转账"),  # only the local serials differ
 ])
 def test_review_5_controls_still_fold(client, make_case, payer_summary, payee_summary):
