@@ -26,6 +26,18 @@ def bound(value):
             raise ValueError("时间偏移须精确到分钟")
     return stamp
 
+def utc_bound(value):
+    """An offset interval bound as naive UTC.
+
+    A bound on the calendar's first or last day can convert past it; no record
+    lies beyond, so the bound becomes the calendar's own edge.
+    """
+    try:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    except OverflowError:
+        return datetime.min if value.year == datetime.min.year else datetime.max
+
+
 def basis(row):
     return "utc" if row.get("trade_time_utc") is not None else "unqualified"
 
@@ -105,7 +117,7 @@ def window(start=None, end=None, alias=""):
         raw = value
         value = bound(value)
         if absolute:
-            value = value.astimezone(timezone.utc).replace(tzinfo=None)
+            value = utc_bound(value)
         elif op == "<=" and isinstance(raw, str) and len(raw) == 10:
             value = value.replace(hour=23, minute=59, second=59, microsecond=999999)
         clauses.append(column + op + "?")
@@ -120,6 +132,27 @@ def matches(row, start, end):
     if value is None:
         return False
     if absolute:
-        start = start.astimezone(timezone.utc).replace(tzinfo=None) if start else None
-        end = end.astimezone(timezone.utc).replace(tzinfo=None) if end else None
+        start = utc_bound(start) if start else None
+        end = utc_bound(end) if end else None
     return (start is None or value >= start) and (end is None or value <= end)
+
+
+# A playback point cumulates the records a window selected on the clock they
+# share: an offset point compares UTC instants, a bare point source wall clocks.
+# It never replaces a window bound, whose basis may differ.
+def point_basis(point):
+    return "utc" if point.tzinfo is not None else "unqualified"
+
+
+def not_after(row, point):
+    """Whether a dated record of the point's basis is not later than the point."""
+    if basis(row) != point_basis(point):
+        return False
+    return clock(row) <= (utc_bound(point) if point.tzinfo is not None else point)
+
+
+def sql_not_after(point, alias=""):
+    p = alias + "." if alias else ""
+    if point.tzinfo is not None:
+        return f"{p}trade_time_utc<=?", [utc_bound(point)]
+    return f"({p}trade_time_utc is null and {p}trade_time<=?)", [point]

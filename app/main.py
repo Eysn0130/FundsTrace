@@ -686,9 +686,24 @@ def _graph(case_id: int, canvas_id: int, view=None):
                     and (not row["payer_account"] or not row["payee_account"] or (row["payer_account"], row["payee_account"]) in pairs)]
             if not any(row["trade_time_utc"] is not None for row in ledger_rows):
                 raise HTTPException(422, {"code": "time_basis_incomparable", "message": "当前范围没有可与UTC窗口比较的显式时区记录"})
-        if time_clause:
-            source += " and ((" + time_clause + ")" + (" or f.trade_time is null)" if view.include_undated else ")")
-            params += time_params
+        clauses, clause_params = ([time_clause], list(time_params)) if time_clause else ([], [])
+        if view.until is not None:
+            # A playback frame cumulates the window's records on the clock they share. The basis is
+            # judged on the records the timeline places, those naming both accounts, as the time
+            # projection judges it; a one-sided record of the other basis only stays out of the frame.
+            windowed = source + (" and (" + time_clause + ")" if time_clause else "")
+            other = "is null" if view.until.tzinfo is not None else "is not null"
+            if db.q_raw("select 1 from (" + windowed + ") s where trade_time is not null"
+                        " and coalesce(payer_account,'')<>'' and coalesce(payee_account,'')<>''"
+                        " and trade_time_utc " + other + " limit 1", params + list(time_params)):
+                raise HTTPException(422, {"code": "time_basis_incomparable",
+                                          "message": "播放时刻须与窗口内记录同为UTC或同为来源壁钟；含有区与未标时区记录的范围不能播放"})
+            point_clause, point_params = transaction_time.sql_not_after(view.until, "f")
+            clauses.append(point_clause)
+            clause_params += point_params
+        if clauses:
+            source += " and ((" + " and ".join(clauses) + ")" + (" or f.trade_time is null)" if view.include_undated else ")")
+            params += clause_params
         elif not view.include_undated:
             source += " and f.trade_time is not null"
     prefix = funds_projection.cte(source)
@@ -1823,11 +1838,13 @@ class GraphTimeWindow(BaseModel):
     end: Optional[str] = Field(default=None, max_length=32)
     include_undated: bool = True
     preview: bool = False
+    # The playback point a preview frame cumulates the window up to.
+    until: Optional[str] = Field(default=None, max_length=32)
 
     @model_validator(mode="after")
     def validate_window(self):
         # Reuse the same local-time input contract as the live projection.
-        canvas_investigation.TimeInvestigationIn(case_id=1, start=self.start, end=self.end)
+        canvas_investigation.TimeInvestigationIn(case_id=1, start=self.start, end=self.end, until=self.until)
         return self
 
 
@@ -1914,6 +1931,8 @@ def export_graph_html(body: GraphHtmlIn):
         for key in ("relation_filter", "amount_width", "time_window", "statistics_policy", "resolution_revision", "analysis_revision", "source_funds", "source_funds_scope", "transaction_count"):
             if getattr(body.view, key) is None:
                 data["view"].pop(key, None)
+        if body.view.time_window is not None and body.view.time_window.until is None:
+            data["view"]["time_window"].pop("until", None)
     payload = json.dumps(data, ensure_ascii=False)
     payload = payload.replace("</", "<\\/")   # 防止 JSON 中的字符串提前闭合 script
     # One clause for both titles: a request without the optional view still
@@ -1969,6 +1988,8 @@ def export_graph_html(body: GraphHtmlIn):
                            f"；{'包含' if window.include_undated else '排除'}无时间流水；按窗口内实际流水重算金额")
             if window.preview:
                 scope_text += "；时间回放预览帧"
+            if window.until:
+                scope_text += f"，窗口内累计至 {window.until}"
     amount_legend = ""
     if body.view is not None and body.view.amount_width is not None:
         width = body.view.amount_width
