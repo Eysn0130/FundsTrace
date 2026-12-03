@@ -975,6 +975,109 @@ def test_a_marked_main_account_keeps_its_flows_when_its_number_is_written_under_
     assert state() == ((2, "100.00", 2), (2, "100.00"))
 
 
+def _former_bank_split(database, case_id, account, brands, pending=False):
+    """Write what an early development build left for one number stated under two banks.
+
+    Those builds (never released) gave each recognized bank of a number its
+    own internal entity and pointed that bank's rows at it, or marked the
+    number when its banks could not be told apart. They kept the card
+    projection version that main still writes, so the version alone does not
+    tell such a case apart. The rows match what that build wrote for the
+    review's synthetic control.
+    """
+    from app import evidence_resolution
+    if pending:
+        details = {"account_number": account, "bank": "", "cards": [], "display_account": account, "entity_id": account,
+                   "kind": "account", "name_conflict": False, "names": [], "parent_entity_id": None, "reliable_cards": [],
+                   "status": "institution_pending"}
+        database.x("insert into resolution_entities values (?,?,'account',?,?,'',?)",
+                   [case_id, account, account, account, evidence_resolution._json(details)])
+        return
+    for flow_id, brand in brands.items():
+        key = evidence_resolution._entity_id(brand, "account", account)
+        details = {"account_number": account, "bank": brand, "cards": [], "display_account": account, "entity_id": key,
+                   "kind": "account", "name_conflict": False, "names": ["SYN-Alice"], "parent_entity_id": None,
+                   "reliable_cards": [], "status": "institution_separated"}
+        database.x("insert into resolution_entities values (?,?,'account',?,?,?,?)",
+                   [case_id, key, account, account, brand, evidence_resolution._json(details)])
+        database.x("""insert into resolved_endpoints values
+                      (?,?,'payer',?,'institution_separated','conflicting_stated_institution',?,'','missing')""",
+                   [case_id, int(flow_id), key, account])
+
+
+def _reopen(database):
+    with database._lock:
+        database._con.close()
+        database._con = None
+    database.con()
+
+
+def _revisions(database, case_id):
+    return [database.q_raw(f"select revision from {table} where case_id=?", [case_id])
+            for table in ("resolution_state", "analysis_state")]
+
+
+@pytest.mark.parametrize("pending", [False, True], ids=["split", "marked"])
+def test_a_case_an_early_build_split_by_bank_is_rebuilt_when_main_opens_it(client, database, make_case, pending):
+    """Review item 3: such a case reopened with 0 rows on its main account and two unmarked nodes of 10 and 90.
+
+    The startup check rebuilds only a case holding rows that only those
+    builds wrote; any other case keeps its projection and its revision.
+    """
+    case_id, control = make_case(), make_case("Synthetic control")
+    row = lambda moment, serial, bank, amount: _table([BANK_HEAD, [moment, serial, "001122", "SYN-Alice", bank,
+                                                                   "SYN-X", "SYN-X name", "合成丙银行", amount, "CNY"]], "csv")
+    _import(client, case_id, "first.csv", row("2026-04-01 10:00:00", "SYN-M-1", "中国工商银行", "10.00"))
+    marked = client.post("/api/main-accounts", json={"case_id": case_id, "account": "001122", "name": "SYN-Alice"})
+    assert marked.status_code == 200, marked.text
+    _import(client, case_id, "later.csv", row("2026-04-01 11:00:00", "SYN-M-2", "中国建设银行", "90.00"))
+    _import(client, control, "control.csv", row("2026-04-01 12:00:00", "SYN-M-3", "中国工商银行", "5.00"))
+    items = _flows(client, case_id)
+    brand = {"10.00": "工商银行", "90.00": "建设银行"}
+    _former_bank_split(database, case_id, "001122", {item["id"]: brand[item["amount"]] for item in items}, pending)
+    split = _graph(client, case_id, [item["id"] for item in items])
+    assert ({node["account"]: node.get("status") for node in split["nodes"]}["001122"] == "institution_pending" if pending
+            else sorted(edge["total"] for edge in split["edges"] if edge["source"].startswith("fte_")) == ["10.00", "90.00"])
+    kept = _revisions(database, control)
+    before = _revisions(database, case_id)
+
+    _reopen(database)
+    graph = _graph(client, case_id, [item["id"] for item in items])
+    assert {node["account"]: (node["is_main"], node.get("status")) for node in graph["nodes"]} == {
+        "001122": (1, None), "SYN-X": (0, None)}
+    assert [(edge["source"], edge["target"], edge["cnt"], edge["total"]) for edge in graph["edges"]] == [
+        ("001122", "SYN-X", 2, "100.00")]
+    page = client.get("/api/account-registry/profile", params={"case_id": case_id, "account": "001122"}).json()
+    assert (page["is_main"], page["out_cnt"], page["out_amt"]) == (True, 2, "100.00")
+    registry = client.get(f"/api/v1/cases/{case_id}/resolution")
+    assert registry.status_code == 200, registry.text
+    assert "fte_" not in registry.text and "institution_" not in registry.text
+    # A client still holding the split view is refused a stale export.
+    assert _revisions(database, case_id)[1] != before[1]
+    assert _revisions(database, control) == kept
+    repaired = _revisions(database, case_id)
+    _reopen(database)
+    assert _revisions(database, case_id) == repaired
+
+
+def test_a_split_left_on_a_case_without_typed_sources_is_cleared_when_main_opens_it(client, database, make_case, flow_row):
+    """Rows written outside the typed import path never reach the identity rebuild; the split goes all the same."""
+    case_id = make_case()
+    ids = {}
+    for amount, bank in (("10.00", "中国工商银行"), ("90.00", "中国建设银行")):
+        row = flow_row(trade_no=f"SYN-D-{amount}", payer_account="001122", payer_name="SYN-Alice", payer_bank=bank,
+                       payee_account="SYN-X", amount=amount, self_account="", self_name="")
+        ids[database.q(f"insert into flows(case_id,{','.join(row)}) values (?,{','.join('?' for _ in row)}) returning id",
+                       [case_id, *row.values()])[0]["id"]] = {"10.00": "工商银行", "90.00": "建设银行"}[amount]
+    _former_bank_split(database, case_id, "001122", ids)
+    _reopen(database)
+    graph = _graph(client, case_id, list(ids))
+    assert [(edge["source"], edge["target"], edge["cnt"], edge["total"]) for edge in graph["edges"]] == [
+        ("001122", "SYN-X", 2, "100.00")]
+    assert database.q_raw("select count(*) n from resolved_endpoints where case_id=?", [case_id]) == [{"n": 0}]
+    assert database.q_raw("select count(*) n from resolution_entities where case_id=?", [case_id]) == [{"n": 0}]
+
+
 @pytest.mark.parametrize("heading", ["支付唯一编号", "本笔支付唯一编号"])
 def test_two_numbered_payments_stay_two_beside_a_teller_code_that_differs(client, make_case, heading):
     """Review control: the issuer's numbers already tell the rows apart; an unknown column cannot hold them back."""
