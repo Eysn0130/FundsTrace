@@ -867,6 +867,8 @@ def _verify_posting_links(con, case_id, rows, posting_links):
     Between preview and confirmation that flow can be withdrawn or changed;
     the whole import then fails instead of linking to a different fact or
     silently creating new money. The user re-previews the current state.
+    The link was chosen by the duplicate reading, so a time written with
+    ``T`` on one side and a space on the other is the same fact here too.
     """
     if not posting_links:
         return
@@ -886,7 +888,7 @@ def _verify_posting_links(con, case_id, rows, posting_links):
             continue
         prior = stored.get(int(fid))
         if (prior is None or not prior["supported"]
-                or _row_key(row, default_currency="CNY") != _row_key(prior)
+                or _posting_key(row, default_currency="CNY") != _posting_key(prior)
                 or any((row.get(field) or "") != (prior.get(field) or "") for field in ("self_account", "self_name"))):
             from .services.cases import ServiceError
             raise ServiceError(409, "posting_link_stale", "另一来源支撑的原观察已变化或已撤回，请重新预览后确认")

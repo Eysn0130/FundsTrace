@@ -877,3 +877,101 @@ def test_a_number_that_begins_with_no_keeps_its_letters(client, make_case):
 def test_the_number_key_reads_only_a_written_label(text, key):
     from app.services.import_posting_overlap import _number_key
     assert _number_key(text) == key
+
+
+# Review controls: one payment per row, A→B 100 CNY, no balance and no local serial number.
+REVIEW_HEAD = [*PAYMENT_HEAD, "本笔支付唯一编号"]
+REVIEW_SPACED = "2026-03-04 09:10:11+08:00"
+REVIEW_T = REVIEW_SPACED.replace(" ", "T")
+
+
+def _review_row(moment, number):
+    return [moment, "SYN-PAY-A", "SYN-PAY-B", "100.00", "CNY", number]
+
+
+@pytest.mark.parametrize("first,second,receipt,paid,sources", [
+    ([(REVIEW_SPACED, "PAY-A0001")], [(REVIEW_T, "PAY-A0001")], (0, 1), (1, "100.00"), [2]),
+    ([(REVIEW_SPACED, "PAY-A0001")], [(REVIEW_SPACED, "PAY-A0002")], (1, 0), (2, "200.00"), [1, 1]),
+    ([(REVIEW_SPACED, "PAY-A0001")], [(REVIEW_T, "PAY-A0002")], (1, 0), (2, "200.00"), [1, 1]),
+    ([(REVIEW_SPACED, "PAY-A0001"), (REVIEW_SPACED, "PAY-A0002")],
+     [(REVIEW_T, "PAY-A0001"), (REVIEW_T, "PAY-A0002")], (0, 2), (2, "200.00"), [2, 2]),
+], ids=["same-number-respelled", "other-number", "other-number-respelled", "both-numbers-respelled"])
+def test_a_time_written_with_t_or_a_space_never_changes_which_payment_a_number_names(
+        client, make_case, first, second, receipt, paid, sources):
+    """Only the date/clock separator or the payment number changes between two files of one name."""
+    case_id = make_case()
+    _import(client, case_id, "payments.csv", _table([REVIEW_HEAD, *(_review_row(*row) for row in first)], "csv"))
+    again = _import(client, case_id, "payments.csv", _table([REVIEW_HEAD, *(_review_row(*row) for row in second)], "csv"))
+    assert (again["ok"], again["rows_dup"]) == receipt
+    items = _flows(client, case_id)
+    [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+    assert (edge["cnt"], edge["total"]) == paid
+    rows = [[source["member_row"] for source in _sources(client, case_id, item["id"])] for item in items]
+    assert sorted(len(found) for found in rows) == sources
+    # Each flow holds one physical row of both files: that row's own payment number.
+    assert all(len(set(found)) == 1 for found in rows)
+
+
+@pytest.mark.parametrize("moment", [REVIEW_SPACED, REVIEW_T])
+def test_a_row_without_the_number_meets_two_payments_as_pending_whatever_its_time_spelling(client, make_case, moment):
+    case_id = make_case()
+    _import(client, case_id, "payments.csv", _table(
+        [REVIEW_HEAD, _review_row(REVIEW_SPACED, "PAY-A0001"), _review_row(REVIEW_SPACED, "PAY-A0002")], "csv"))
+    view = _send(client, case_id, "plain.csv", _table([PAYMENT_HEAD, _review_row(moment, "")[:-1]], "csv"))
+    later = _commit(client, case_id, view)
+    assert (later["ok"], later["rows_dup"]) == (0, 0)
+    records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
+    assert [record["disposition"] for record in records] == ["unresolved"]
+    items = _flows(client, case_id)
+    [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
+    assert sorted(len(_sources(client, case_id, item["id"])) for item in items) == [1, 1]
+
+
+def test_a_marked_main_account_keeps_its_flows_when_its_number_is_written_under_another_bank(client, make_case):
+    """Review control: 10 under one bank, the account marked main, then 90 under another bank."""
+    case_id = make_case()
+    row = lambda moment, serial, bank, amount: _table([BANK_HEAD, [moment, serial, "001122", "SYN-Alice", bank,
+                                                                   "SYN-X", "SYN-X name", "合成丙银行", amount, "CNY"]], "csv")
+    _import(client, case_id, "first.csv", row("2026-04-01 10:00:00", "SYN-M-1", "中国工商银行", "10.00"))
+    marked = client.post("/api/main-accounts", json={"case_id": case_id, "account": "001122", "name": "SYN-Alice"})
+    assert marked.status_code == 200, marked.text
+    later_blob = row("2026-04-01 11:00:00", "SYN-M-2", "中国建设银行", "90.00")
+    later_view = _send(client, case_id, "later.csv", later_blob)
+    later = _commit(client, case_id, later_view)
+
+    def state():
+        items = _flows(client, case_id)
+        graph = _graph(client, case_id, [item["id"] for item in items])
+        profile = client.get("/api/account-registry/profile", params={"case_id": case_id, "account": "001122"})
+        assert profile.status_code == 200, profile.text
+        page = profile.json()
+        assert {item["payer_account"] for item in items} == {"001122"}
+        assert {node["account"]: node["is_main"] for node in graph["nodes"]} == {"001122": 1, "SYN-X": 0}
+        [edge] = graph["edges"]
+        assert (page["is_main"], page["main_source"], page["has_flows"]) == (True, "manual", True)
+        return (edge["cnt"], edge["total"], len(edge["ids"])), (page["out_cnt"], page["out_amt"])
+
+    assert state() == ((2, "100.00", 2), (2, "100.00"))
+    withdrawn = client.delete(f"/api/v1/cases/{case_id}/sources/{later_view['import_id']}/operation",
+                              params={"expected_batch_id": str(later["batch_id"])})
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert state() == ((1, "10.00", 1), (1, "10.00"))
+    again = _import(client, case_id, "later.csv", later_blob)
+    assert (again["ok"], again["rows_dup"]) == (1, 0)
+    assert state() == ((2, "100.00", 2), (2, "100.00"))
+
+
+@pytest.mark.parametrize("heading", ["支付唯一编号", "本笔支付唯一编号"])
+def test_two_numbered_payments_stay_two_beside_a_teller_code_that_differs(client, make_case, heading):
+    """Review control: the issuer's numbers already tell the rows apart; an unknown column cannot hold them back."""
+    case_id = make_case()
+    view = _send(client, case_id, "issued.csv", _table([[*PAYMENT_HEAD, heading, "柜员代码"],
+                                                        [*PAYMENT_ROW, "PAY-A0001", "A0"], [*PAYMENT_ROW, "PAY-A0002", "A1"]], "csv"))
+    result = _commit(client, case_id, view)
+    assert (result["ok"], result["rows_dup"]) == (2, 0)
+    records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
+    assert [record["disposition"] for record in records] == ["imported", "imported"]
+    items = _flows(client, case_id)
+    [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
