@@ -1,5 +1,8 @@
 """Graph exports state the undecided same-pair basis for exactly what they deliver."""
 import io
+import json
+import re
+import subprocess
 import threading
 
 from PIL import Image
@@ -52,6 +55,74 @@ def raw_graph_snapshot(cid, current, edges=None):
             "view": {"scope": "all", "mode": "overview", "total_nodes": len(current["nodes"]),
                      "total_edges": len(edges), "visible_nodes": len(current["nodes"]), "visible_edges": len(edges),
                      "label_mode": "auto", "analysis_revision": current["analysis_revision"]}}
+
+
+def canvas_snapshot(cid, current):
+    """The canvas's regular G6 models of the same two accounts and one relation."""
+    nodes = [{"id": node["account"], "x": 120.0 + 320 * index, "y": 240.0, "label": f"{node['name'] or ''}\n{node['account']}",
+              "size": 32, "data": {"in_cnt": node.get("in_cnt"), "out_cnt": node.get("out_cnt")}}
+             for index, node in enumerate(current["nodes"])]
+    edges = [{"source": edge["source"], "target": edge["target"], "type": "quadratic", "label": "2笔·¥200.00",
+              "data": {key: edge[key] for key in ("cnt", "ids", "total", "amount_totals", "currencies")}}
+             for edge in current["edges"]]
+    return {**raw_graph_snapshot(cid, current), "nodes": nodes, "edges": edges}
+
+
+def view_scope(html):
+    return re.search(r'<div id="viewScope" role="note">(.*?)</div>', html, re.S).group(1)
+
+
+def models_handed_to_g6(html):
+    """Run the exported page's own script against a G6 stub and read the models it renders."""
+    embedded = [re.search(rf'<script id="{name}">(.*?)</script>', html, re.S).group(1)
+                for name in ("graph-presentation", "graph-label-geometry", "graph-routing", "graph-route-quality")]
+    runtime = "var DATA" + html.split("<script>\nvar DATA", 1)[1].split("</script>", 1)[0]
+    harness = r"""
+const vm=require('node:vm'),source=require('node:fs').readFileSync(0,'utf8');let graph;
+class Graph{constructor(){graph=this}data(data){this.models=data}render(){}getNodes(){return []}getEdges(){return []}
+  fitView(){}setAutoPaint(){}paint(){}on(){}}
+const context={G6:{Graph},window:{innerWidth:1000,innerHeight:700,addEventListener(){}},
+  document:{body:{appendChild(){}},getElementById(){return {style:{},getBoundingClientRect(){return {height:90}}}},
+    createElement(){return {style:{},toDataURL(){return 'data:synthetic'},getContext(){return {translate(){},rotate(){},fillText(){}}}}}},
+  setTimeout(){}};
+vm.runInNewContext(source,context);
+process.stdout.write(JSON.stringify({nodes:graph.models.nodes.map(n=>({id:n.id,label:n.label,x:n.x,y:n.y})),
+  edges:graph.models.edges.map(e=>({source:e.source,target:e.target,label:e.label,data:e.data}))}));
+"""
+    completed = subprocess.run(["node", "-e", harness], input="\n".join(embedded) + "\n" + runtime,
+                               text=True, capture_output=True, check=False)
+    assert completed.returncode == 0, completed.stderr
+    return json.loads(completed.stdout)
+
+
+@pytest.mark.parametrize("with_view", [True, False], ids=["view", "no-view"])
+@pytest.mark.parametrize("shape", ["raw-graph", "canvas-g6"])
+def test_html_draws_and_notes_the_same_relation_whichever_shape_is_posted(client, make_case, shape, with_view):
+    """/api/graph posted as is, or the canvas's G6 models; with or without the optional view.
+
+    Every combination draws both accounts joined by the 2 笔 200.00 relation
+    with its two record IDs, and states the undecided same-pair basis."""
+    cid = pending_case(client, make_case, f"Synthetic HTML shape {shape} {with_view}")
+    current = graph(client, cid)
+    [edge] = current["edges"]
+    ids = [str(value) for value in edge["ids"]]
+    assert (edge["cnt"], edge["total"], len(ids)) == (2, "200.00", 2)
+    body = raw_graph_snapshot(cid, current) if shape == "raw-graph" else canvas_snapshot(cid, current)
+    if not with_view:
+        del body["view"]
+    response = client.post("/api/export/graph.html", json=body)
+    assert response.status_code == 200, response.text
+    assert NOTE in view_scope(response.text)
+    data = json.loads(re.search(r"var DATA = (.*?);\nfunction buildWM", response.text, re.S).group(1))
+    for exported in (data, models_handed_to_g6(response.text)):
+        assert sorted(node["id"] for node in exported["nodes"]) == [A, B]
+        assert all(isinstance(node["x"], (int, float)) and isinstance(node["y"], (int, float)) for node in exported["nodes"])
+        assert all(node["id"] in node["label"] for node in exported["nodes"])
+        [drawn] = exported["edges"]
+        assert (drawn["source"], drawn["target"], drawn["label"]) == (A, B, "2笔·¥200.00")
+        assert [str(value) for value in drawn["data"]["ids"]] == ids
+        assert (drawn["data"]["cnt"], drawn["data"]["total"]) == (2, "200.00")
+        assert drawn["data"]["amount_totals"] == [{"currency": "CNY", "amount": "200.00"}]
 
 
 def test_html_reads_record_ids_from_raw_graph_edges_as_well(client, make_case):
