@@ -149,10 +149,10 @@ def changed_payload(changes=(), *, selected=None, reverse=False):
     return stream.getvalue().encode("utf-8-sig")
 
 
-def add_source(client, cid, data, name="source.csv"):
+def add_source(client, cid, data, name="source.csv", timeout=15):
     from test_automatic_table_import import preview
     view = preview(client, cid, data, name)
-    job = complete(client, cid, view)
+    job = complete(client, cid, view, timeout=timeout)
     assert job["stage"] == "done", job
     return view, job
 

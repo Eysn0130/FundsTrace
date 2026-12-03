@@ -204,10 +204,12 @@ def book_case(client, make_case, payments, receipts):
     from test_cross_source_support import register
     from test_mirror_free_text_orders import book
     cid = make_case(f"Synthetic dense block {next(_names)}")
+    # Thousands of rows a side take longer than the shared helper's default
+    # wait on a slow runner; the wait only bounds a stuck import.
     register(client, cid, book("payer.csv", "SYN-A-0001", "SYN-B-0002", "借",
-                               [(clock, "100.00", balance, "转账", serial) for clock, balance, serial in payments]))
+                               [(clock, "100.00", balance, "转账", serial) for clock, balance, serial in payments]), timeout=300)
     register(client, cid, book("payee.csv", "SYN-B-0002", "SYN-A-0001", "贷",
-                               [(clock, "100.00", balance, "转账", serial) for clock, balance, serial in receipts]))
+                               [(clock, "100.00", balance, "转账", serial) for clock, balance, serial in receipts]), timeout=300)
     return cid
 
 
