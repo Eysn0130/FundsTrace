@@ -391,9 +391,10 @@ def _pairings(left, right, best, state, flexible, ranks, kind, uncrossed):
     must_keep = {payee for payee in taken if payee not in flexible}
     payers = sorted(left)
     # Records alike in kind, freedom and every pair state are interchangeable.
+    # A never-usable pair reads as "" so these keys always sort.
     payee_key = {payee: (repr(kind[payee]), payee in taken, payee in flexible,
-                         tuple(state.get((payer, payee)) for payer in payers)) for payee in right}
-    profile = {payer: (repr(kind[payer]), may_stay[payer], tuple(state.get((payer, payee)) for payee in payees))
+                         tuple(state.get((payer, payee)) or "" for payer in payers)) for payee in right}
+    profile = {payer: (repr(kind[payer]), may_stay[payer], tuple(state.get((payer, payee)) or "" for payee in payees))
                for payer in left}
     order = sorted(left, key=lambda payer: (ranks[payer], profile[payer], payer))
     menus = {payer: sorted({payee_key[payee] for payee in payees if state.get((payer, payee)) == "tight" and may_take[payee]})
