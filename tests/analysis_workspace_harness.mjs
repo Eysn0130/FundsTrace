@@ -328,6 +328,28 @@ test('two rendered paths do not acquire array-separator commas between their row
   assert.equal(table.textContent.includes(','), false, 'independent small totals and synthetic names contain no commas');
 });
 
+test('time-ordered paths print the compared credit and debit times, their precision and whose ledger wrote them', async () => {
+  const h = harness(); await h.ready();
+  const check = { account: 'SYN-B', display_account: 'SYN-B<卡>', credit_time: '2026-01-02', credit_time_precision: 'date', credit_time_source: 'counterparty_ledger',
+    debit_time: '2026-01-02 00:05:00', debit_time_precision: 'time', debit_time_source: 'own_ledger', order: 'unknown' };
+  const path = { total: '12.34', currency: 'CNY', hops: 2, continuous: null, temporal_status: 'unknown', start_time: '2026-01-02 00:00:00', end_time: '2026-01-02 00:05:00',
+    hop_checks: [check], path: [{ from: 'SYN-A', to: 'SYN-B', amount: '6.17', currency: 'CNY' }, { from: 'SYN-B', to: 'SYN-C', amount: '6.17', currency: 'CNY' }] };
+  h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'time', paths: [path] } })},['paths'])`);
+  const timed = h.element('results').textContent;
+  assert.match(timed, /（时序未确定）/);
+  assert.match(timed, /SYN-B<卡>：入账 2026-01-02（仅日期）（时间取自对方账簿） → 出账 2026-01-02 00:05:00（先后未定）/);
+  assert.equal(!!h.element('results').querySelector('script'), false);
+  h.run(`render(${JSON.stringify({ paths: { count: 1, src: 'SYN-A', dst: 'SYN-C', max_hops: 4, order: 'amount', paths: [path] } })},['paths'])`);
+  assert.doesNotMatch(h.element('results').textContent, /入账 2026-01-02/, 'amount order states no timing conclusion to explain');
+  const pair = { account: 'SYN-B', in_flow: { id: '1', amount: '6.17', currency: 'CNY', from: 'SYN-A', time: '2026-01-02 10:00:00', time_source: 'counterparty_ledger' },
+    out_flows: [{ id: '2', amount: '6.17', currency: 'CNY', to: 'SYN-C', time_source: 'own_ledger' }, { id: '3', amount: '0.00', currency: 'CNY', to: 'SYN-D', time_source: 'unattributed' }],
+    out_total: '6.17', diff: '0.00', currency: 'CNY', max_delay_min: 1 };
+  h.run(`render(${JSON.stringify({ fast_flows: { count: 1, window_minutes: 30, tolerance: 0, pairs: [pair] } })},['fast_flows'])`);
+  const fast = h.element('results').textContent;
+  assert.match(fast, /2026-01-02 10:00:00（入账时间取自对方账簿）/); assert.match(fast, /SYN-D（出账时间所属账簿未标明）/);
+  assert.doesNotMatch(fast, /SYN-C（/, 'an own-ledger time carries no note');
+});
+
 test('parameters for unselected algorithms neither block nor enter a cycles-only request', async () => {
   const h = harness(); await h.ready(); await h.algorithms(['cycles']);
   await h.edit('ffWin', 'not-a-window'); await h.edit('ffTol', 'not-a-tolerance'); await h.edit('pHops', '999');

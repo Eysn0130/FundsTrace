@@ -812,6 +812,10 @@ def attach_graph(case_id, canvas_id, result, view=None):
     if view is not None:
         from . import transaction_time
         clause, params, _ = transaction_time.window(view.start, view.end, "f")
+        if getattr(view, "until", None) is not None:
+            # A playback frame holds the window's postings up to its point, as for money edges.
+            point, point_params = transaction_time.sql_not_after(view.until, "f")
+            clause, params = (f"({clause}) and {point}" if clause else point), [*params, *point_params]
         if clause:
             permitted = {str(row["id"]) for row in db.q_raw(
                 "select f.id from effective_visible_flows f where f.case_id=? and ((" + clause + ")" +

@@ -13,7 +13,7 @@ from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 from itertools import groupby
 
 from .money import money_decimal
-from . import funds_projection, time_precision, transaction_time
+from . import db, funds_projection, time_precision, transaction_time
 
 ZERO = Decimal("0.00")
 CENT = Decimal("0.01")
@@ -23,7 +23,7 @@ MONEY_CONTRACT = {
     "amounts": "exact decimal strings with two fractional digits",
     "currency": "independent groups; no implicit conversion or cross-currency pairing",
     "totals": "evidence-bounded sum of distinct transaction events; unresolved observations are ranges, not conserved principal",
-    "temporal_basis": "explicit UTC and unqualified wall clocks are separate domains; consecutive legs compare the shared account's own entries; equal instants require shared own-ledger source order; date-only entries order only against other days; rule candidates, not real-world attribution",
+    "temporal_basis": "explicit UTC and unqualified wall clocks are separate domains; consecutive legs compare the shared account's own credit and debit entries, or a fact's single record with its ledger named in time_source; equal instants and a date-only entry within its day require a shared own-ledger posting order; date-only entries otherwise order only against other days; rule candidates, not real-world attribution",
     "avg_amount": "decimal mean rounded to cents using ROUND_HALF_EVEN",
     "approximate_metrics": ["z", "sigma", "span_days", "max_delay_min", "tolerance", "return_ratio"],
 }
@@ -60,7 +60,7 @@ def _load_posting_orders(case_id, flows):
         return
     ids = [row["id"] for row in tied]
     events = list({row["fact_event_id"] for row in tied if row.get("fact_event_id")})
-    entries = db_q("""select cast(f.id as varchar) id,f.self_account,m.event_id
+    entries = db.q_raw("""select cast(f.id as varchar) id,f.self_account,m.event_id
         from effective_flows f left join event_members m
           on m.case_id=f.case_id and m.flow_id=f.id and m.status='confirmed'
         where f.case_id=? and (f.id in (select unnest(?::bigint[]))
@@ -83,34 +83,63 @@ def _load_posting_orders(case_id, flows):
                                   if len(entries) == 1}
 
 
-def _load_ledger_clocks(case_id, flows):
-    """Give each fact the time its own ledgers recorded, at the precision they wrote.
+def ledger_clocks(case_id, flows, *, orders=True):
+    """Prepare a selection's facts for time_relation and hop_checks.
 
-    A fact joining several observations shows its payer-side time whichever
-    record was imported first; comparisons on an account read that account's
-    own entry. A midnight whose source does not prove a time of day is a date.
+    The selection may hold only some records of a fact, as a canvas or a time
+    window can. A confirmed event or a two-ledger pair still reads every record
+    the case joins into it, so the transit account's own entry is compared
+    wherever it falls. The rows keep their own time; ``orders`` also reads the
+    posting orders that equal or date-only times need. These reads use ``db``
+    directly: the canvas needs them even when the analysis routes do not load.
+    """
+    _load_ledger_clocks(case_id, flows, _fact_members(case_id, flows, partial=True), show_payer_time=False)
+    if orders:
+        _load_posting_orders(case_id, flows)
+
+
+def _fact_members(case_id, flows, *, partial=False):
+    """IDs of every observation joined into each multi-record fact of the case.
+
+    A whole-case selection counts each fact's records; a ``partial`` one does
+    not, so it looks up every confirmed event and every row with a pair.
     """
     members = defaultdict(list)
     events = {row["fact_event_id"]: str(row["id"]) for row in flows
-              if row.get("fact_event_id") and row.get("observation_count", 1) > 1}
+              if row.get("fact_event_id") and (row.get("fact_status") == "confirmed" if partial
+                                               else row.get("observation_count", 1) > 1)}
     names = sorted(events)
     for offset in range(0, len(names), funds_projection.CHUNK):
-        for entry in db_q("""select event_id,cast(flow_id as varchar) flow_id from event_members
+        for entry in db.q_raw("""select event_id,cast(flow_id as varchar) flow_id from event_members
                 where case_id=? and status='confirmed' and event_id in (select unnest(?::varchar[]))""",
                 [case_id, names[offset:offset + funds_projection.CHUNK]]):
             members[events[entry["event_id"]]].append(entry["flow_id"])
     # A two-ledger mirror fold keeps one record; its peer is the other ledger's entry.
-    kept = [int(row["id"]) for row in flows if row.get("fact_kept_id") is not None]
+    kept = [int(row["id"]) for row in flows if (str(row["id"]) not in members if partial
+                                                else row.get("fact_kept_id") is not None)]
     for offset in range(0, len(kept), funds_projection.CHUNK):
-        members.update((row["flow_id"], [row["flow_id"], row["peer_id"]]) for row in db_q(
+        members.update((row["flow_id"], [row["flow_id"], row["peer_id"]]) for row in db.q_raw(
             """select cast(flow_id as varchar) flow_id,cast(peer_id as varchar) peer_id from mirror_pairs
             where case_id=? and flow_id in (select unnest(?::bigint[]))""",
             [case_id, kept[offset:offset + funds_projection.CHUNK]]))
+    return members
+
+
+def _load_ledger_clocks(case_id, flows, members=None, *, show_payer_time=True):
+    """Give each fact the time its own ledgers recorded, at the precision they wrote.
+
+    A fact joining several observations shows its payer-side time whichever
+    record was imported first, unless ``show_payer_time`` is false; comparisons
+    on an account read that account's own entry. A midnight whose source does
+    not prove a time of day is a date.
+    """
+    if members is None:
+        members = _fact_members(case_id, flows)
     joined = [row for row in flows if str(row["id"]) in members]
     entries = {}
     ids = sorted({int(key) for values in members.values() for key in values})
     for offset in range(0, len(ids), funds_projection.CHUNK):
-        entries.update((row["id"], row) for row in db_q(
+        entries.update((row["id"], row) for row in db.q_raw(
             """select cast(id as varchar) id,self_account,trade_time,trade_time_utc,trade_time_original,trade_time_offset
             from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
             [case_id, ids[offset:offset + funds_projection.CHUNK]]))
@@ -128,8 +157,9 @@ def _load_ledger_clocks(case_id, flows):
         shown = row["_ledger_entries"].get(row["payer_account"]) or min(
             recorded, key=lambda entry: (transaction_time.basis(entry), transaction_time.clock(entry) is None,
                                         transaction_time.clock(entry) or _dt.min, int(entry["id"])))
-        row.update({field: shown[field] for field in ("trade_time", *transaction_time.FIELDS)})
-        row["_shown_entry"] = shown
+        if show_payer_time:
+            row.update({field: shown[field] for field in ("trade_time", *transaction_time.FIELDS)})
+            row["_shown_entry"] = shown
     bare = {str(row["id"]): row["trade_time"] for row in flows if row.get("trade_time_utc") is None}
     bare.update((key, entry["trade_time"]) for key, entry in entries.items() if entry["trade_time_utc"] is None)
     dated = time_precision.day_only(case_id, bare)
@@ -173,26 +203,37 @@ def _time_text(row):
 def _ledger_time_text(row, account):
     """The time shown for a fact where a result is stated on one account's ledger."""
     entry = (row.get("_ledger_entries") or {}).get(account)
-    return _time_text(entry) if entry is not None else row["trade_time"]
+    return _time_text(entry if entry is not None else row)
 
 
 def _clock_source(row, account):
     """Whose record supplies the time _ledger_clock returns for this account."""
     entries = row.get("_ledger_entries")
     if entries is not None:
-        return "own_ledger" if entries.get(account) is not None else "counterparty_ledger"
+        # Records naming no own account cannot be called the counterparty's.
+        return ("own_ledger" if entries.get(account) is not None else
+                "counterparty_ledger" if any(entry["self_account"] for entry in row["_entries"]) else "unattributed")
     own = row.get("self_account")
     return "own_ledger" if own == account else "counterparty_ledger" if own else "unattributed"
+
+
+def _clock_entry_id(row, account):
+    """The original record whose time _ledger_clock returns; None when several agree or none is set."""
+    entries = row.get("_ledger_entries")
+    if entries is None:
+        return str(row["id"])
+    return entries[account]["id"] if entries.get(account) is not None else None
 
 
 def _clock_fields(row, account, prefix):
     """The time actually compared on this account, with its precision and source."""
     clock = _ledger_clock(row, account)
     if clock is None:
-        return {prefix + "_time": None, prefix + "_time_precision": None, prefix + "_time_source": None}
+        return {prefix + "_time": None, prefix + "_time_precision": None, prefix + "_time_source": None,
+                prefix + "_entry_id": None}
     text = _ledger_time_text(row, account)
     return {prefix + "_time": text[:10] if clock[2] else text, prefix + "_time_precision": "date" if clock[2] else "time",
-            prefix + "_time_source": _clock_source(row, account)}
+            prefix + "_time_source": _clock_source(row, account), prefix + "_entry_id": _clock_entry_id(row, account)}
 
 
 def _time_relation(left, right, account):
@@ -233,6 +274,14 @@ def _sequence_timing(flows):
               or any(not row.get("trade_time") for row in flows) else "continuous")
     return {"continuous": None if status == "unknown" else status == "continuous", "temporal_status": status,
             "hop_checks": checks}
+
+
+time_relation = _time_relation
+
+
+def hop_checks(flows):
+    """The compared times of consecutive facts prepared by ledger_clocks."""
+    return _sequence_timing(flows)["hop_checks"]
 
 
 def load_flows(case_id):

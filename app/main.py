@@ -12,6 +12,7 @@ import shutil
 import tempfile
 import io
 import json
+import math
 import mimetypes
 import os
 import re
@@ -685,9 +686,24 @@ def _graph(case_id: int, canvas_id: int, view=None):
                     and (not row["payer_account"] or not row["payee_account"] or (row["payer_account"], row["payee_account"]) in pairs)]
             if not any(row["trade_time_utc"] is not None for row in ledger_rows):
                 raise HTTPException(422, {"code": "time_basis_incomparable", "message": "当前范围没有可与UTC窗口比较的显式时区记录"})
-        if time_clause:
-            source += " and ((" + time_clause + ")" + (" or f.trade_time is null)" if view.include_undated else ")")
-            params += time_params
+        clauses, clause_params = ([time_clause], list(time_params)) if time_clause else ([], [])
+        if view.until is not None:
+            # A playback frame cumulates the window's records on the clock they share. The basis is
+            # judged on the records the timeline places, those naming both accounts, as the time
+            # projection judges it; a one-sided record of the other basis only stays out of the frame.
+            windowed = source + (" and (" + time_clause + ")" if time_clause else "")
+            other = "is null" if view.until.tzinfo is not None else "is not null"
+            if db.q_raw("select 1 from (" + windowed + ") s where trade_time is not null"
+                        " and coalesce(payer_account,'')<>'' and coalesce(payee_account,'')<>''"
+                        " and trade_time_utc " + other + " limit 1", params + list(time_params)):
+                raise HTTPException(422, {"code": "time_basis_incomparable",
+                                          "message": "播放时刻须与窗口内记录同为UTC或同为来源壁钟；含有区与未标时区记录的范围不能播放"})
+            point_clause, point_params = transaction_time.sql_not_after(view.until, "f")
+            clauses.append(point_clause)
+            clause_params += point_params
+        if clauses:
+            source += " and ((" + " and ".join(clauses) + ")" + (" or f.trade_time is null)" if view.include_undated else ")")
+            params += clause_params
         elif not view.include_undated:
             source += " and f.trade_time is not null"
     prefix = funds_projection.cte(source)
@@ -718,8 +734,8 @@ def _graph(case_id: int, canvas_id: int, view=None):
                 union all select payee_account,payee_name from canvas)
                 select account,max(name) as name from subjects where account in (select unnest(?::varchar[]))
                 group by account""", [case_id, canvas_id, missing]))
-    edges = db.q(prefix + f"""select payer_account as source,max(payer_name) as source_name,
-        payee_account as target,max(payee_name) as target_name,{transaction_time.sql_bounds()},
+    edges = db.q(prefix + f"""select payer_account as source,list(distinct payer_name) as source_names,
+        payee_account as target,list(distinct payee_name) as target_names,{transaction_time.sql_bounds()},
         list(distinct summary) filter(where summary is not null and summary<>'') summaries,
         list(id order by id) ids
         from selected_observations
@@ -730,6 +746,9 @@ def _graph(case_id: int, canvas_id: int, view=None):
     sources = funds_projection.account_summaries(source, params, selected=True)
     source_empty = funds_projection.empty_source_summary()
     for edge in edges:
+        # The selected rows' own names; several are a stated conflict, not one of them.
+        for side in ("source", "target"):
+            edge[side + "_name"], edge[side + "_names"] = evidence_resolution.reported_names(edge[side + "_names"])
         funds = rollups[(0, edge["source"], edge["target"])]
         edge.update(funds=funds, **sources[(0, edge["source"], edge["target"])])
         edge["currencies"] = [item["currency"] for item in edge["amount_totals"] if item["currency"]]
@@ -1819,11 +1838,13 @@ class GraphTimeWindow(BaseModel):
     end: Optional[str] = Field(default=None, max_length=32)
     include_undated: bool = True
     preview: bool = False
+    # The playback point a preview frame cumulates the window up to.
+    until: Optional[str] = Field(default=None, max_length=32)
 
     @model_validator(mode="after")
     def validate_window(self):
         # Reuse the same local-time input contract as the live projection.
-        canvas_investigation.TimeInvestigationIn(case_id=1, start=self.start, end=self.end)
+        canvas_investigation.TimeInvestigationIn(case_id=1, start=self.start, end=self.end, until=self.until)
         return self
 
 
@@ -1859,8 +1880,11 @@ class GraphHtmlIn(BaseModel):
     case_id: Optional[int] = Field(default=None, gt=0)
     # The exported canvas; with it the same-pair note counts only this canvas.
     canvas_id: Optional[int] = Field(default=None, ge=0)
+    # The canvas membership the snapshot was taken from (/api/graph's digest).
+    membership_digest: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     w: int = 1200
     h: int = 800
+    # The canvas's G6 models, or /api/graph rows as returned (see _html_snapshot_models).
     nodes: list = []
     edges: list = []
     view: Optional[GraphExportView] = None
@@ -1880,7 +1904,14 @@ class GraphHtmlIn(BaseModel):
 @app.post("/api/export/graph.html")
 def export_graph_html(body: GraphHtmlIn):
     """按前端画布快照导出可交互 HTML：与原图完全一致，节点可拖拽（自包含单文件）"""
-    _check_export_revision(body.case_id, body.view.analysis_revision if body.view else None)
+    # /api/graph rows and the canvas's G6 models become one model list first:
+    # the note, the drawing, the labels and the amounts all read that list.
+    # With the exported canvas named, the same-pair note covers the records
+    # behind its relations, as for PNG and PDF.
+    nodes, edges = _html_snapshot_models(body.nodes, body.edges, body.w, body.h)
+    pending_note = _export_basis(body.case_id, body.view.analysis_revision if body.view else None, body.canvas_id,
+                                 _snapshot_flow_ids(edges) if body.canvas_id is not None else None,
+                                 membership=body.membership_digest)
     g6 = (STATIC_DIR / "vendor" / "g6.min.js").read_text(encoding="utf-8")
     g6 = g6.replace("</script", "<\\/script")
     presentation = (STATIC_DIR / "graph-presentation.js").read_text(encoding="utf-8")
@@ -1892,16 +1923,23 @@ def export_graph_html(body: GraphHtmlIn):
     route_quality = (STATIC_DIR / "graph-route-quality.js").read_text(encoding="utf-8")
     route_quality = re.sub(r"</script", r"<\\/script", route_quality, flags=re.I)
     data = body.model_dump()
+    data["nodes"], data["edges"] = nodes, edges
     data.pop("canvas_id", None)  # scope for the same-pair note only, not display data
+    data.pop("membership_digest", None)
     # Keep older export payloads unchanged when optional display metadata is absent.
     if body.view is not None:
         for key in ("relation_filter", "amount_width", "time_window", "statistics_policy", "resolution_revision", "analysis_revision", "source_funds", "source_funds_scope", "transaction_count"):
             if getattr(body.view, key) is None:
                 data["view"].pop(key, None)
+        if body.view.time_window is not None and body.view.time_window.until is None:
+            data["view"]["time_window"].pop("until", None)
     payload = json.dumps(data, ensure_ascii=False)
     payload = payload.replace("</", "<\\/")   # 防止 JSON 中的字符串提前闭合 script
+    # One clause for both titles: a request without the optional view still
+    # states the undecided same-pair basis of the records it draws.
+    pending_clause = "；" + pending_note if pending_note else ""
     if body.view is None:
-        scope_text = f"导出图谱 {len(body.nodes)} 个账户 · {len(body.edges)} 条关系"
+        scope_text = f"导出图谱 {len(nodes)} 个账户 · {len(edges)} 条关系" + pending_clause
     else:
         view = body.view
         if view.scope == "all":
@@ -1939,10 +1977,7 @@ def export_graph_html(body: GraphHtmlIn):
                 bounds = view.source_funds.count
                 count = str(bounds.lower) if bounds.lower == bounds.upper else f"{bounds.lower}—{bounds.upper}"
                 scope_text += f"；{source_scope}事件数 {count}，原观察 {view.source_funds.observation_count} 条（该统计范围可能大于当前可见子图）"
-        from . import mirror_pairs
-        if body.case_id and (note := mirror_pairs.least_count_note(mirror_pairs.undecided_count(
-                body.case_id, body.canvas_id if body.canvas_id is not None else None))):
-            scope_text += "；" + note
+        scope_text += pending_clause
         if view.analysis_revision:
             scope_text += f"；分析修订：{view.analysis_revision}"
         labels = {"auto": "自动分级", "all": "全部", "focus": "仅重点"}
@@ -1953,6 +1988,8 @@ def export_graph_html(body: GraphHtmlIn):
                            f"；{'包含' if window.include_undated else '排除'}无时间流水；按窗口内实际流水重算金额")
             if window.preview:
                 scope_text += "；时间回放预览帧"
+            if window.until:
+                scope_text += f"，窗口内累计至 {window.until}"
     amount_legend = ""
     if body.view is not None and body.view.amount_width is not None:
         width = body.view.amount_width
@@ -1988,15 +2025,201 @@ class GraphPdfIn(BaseModel):
     description: Optional[str] = Field(default=None, max_length=8192, strict=True)
     case_id: Optional[int] = Field(default=None, gt=0)
     expected_revision: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    # The exported canvas and the records its picture shows: the scope of the
+    # same-pair note. Without them the description is kept as sent.
+    canvas_id: Optional[int] = Field(default=None, ge=0)
+    flow_ids: Optional[list[Annotated[int, Field(ge=1, le=2**63 - 1)]]] = None
+    membership_digest: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+    def described(self):
+        """The description with the undecided same-pair basis of this scope."""
+        note = _export_basis(self.case_id, self.expected_revision, self.canvas_id, self.flow_ids,
+                             note=self.canvas_id is not None and self.flow_ids is not None,
+                             membership=self.membership_digest)
+        return "\n".join(text for text in (self.description, note) if text) or self.description
 
 
-def _check_export_revision(case_id, expected):
-    if expected is not None:
-        if case_id is None:
-            raise HTTPException(422, "带分析修订的导出必须指定案件")
-        from . import analysis_snapshot
-        with db._lock:
+# The facts the canvas copies under a G6 model's ``data`` (collectGraphSnapshot
+# in static/app.js); /api/graph rows carry the same keys on the row itself.
+_HTML_NODE_FACTS = ("out_cnt", "in_cnt", "out_amt", "in_amt", "out_totals", "in_totals", "out_funds", "in_funds",
+                    "out_observation_count", "in_observation_count", "is_main", "is_same_name", "source_ledger")
+_HTML_EDGE_FACTS = ("cnt", "ids", "amount_totals", "total", "currencies", "funds", "event_summary",
+                    "pending_observation_count", "pending_pair_observation_count", "funds_pending",
+                    "time_basis_pending", "kind", "source_ledger", "source_ledger_label")
+
+
+def _record_id(value):
+    """A posted record ID (integer or decimal string) in the ID range, else None."""
+    if type(value) is int or isinstance(value, str) and value.isascii() and value.isdigit():
+        if 1 <= int(value) <= 2**63 - 1:
+            return int(value)
+    return None
+
+
+def _flag(value):
+    return value == 1 and not isinstance(value, bool)
+
+
+def _html_money(value, code="CNY"):
+    """FundsMoney.currency (static/money.js): the exact decimal string, never a float."""
+    code = "" if code is None else str(code)
+    prefix = "¥" if code == "CNY" else f"{code} " if code else "未标注币种 "
+    if value is None or value == "":
+        return prefix + "—"
+    if type(value) is int and abs(value) <= 2**53 - 1:
+        value = str(value)
+    match = re.fullmatch(r"([+-]?)([0-9]+)(?:\.([0-9]{1,2}))?", value) if isinstance(value, str) else None
+    if not match:
+        return prefix + "金额格式错误"
+    whole = re.sub(r"^0+(?=[0-9])", "", match[2])
+    fraction = (match[3] or "").ljust(2, "0")
+    sign = "-" if match[1] == "-" and (whole != "0" or fraction != "00") else ""
+    return f"{prefix}{sign}{re.sub(r'(?<=[0-9])(?=(?:[0-9]{3})+$)', ',', whole)}.{fraction}"
+
+
+def _html_edge_label(facts):
+    """edgeLabel (static/app.js) with the canvas's default money label: "2笔·¥200.00"."""
+    if facts.get("kind") == "source_ledger":
+        return ""
+    cnt, total, totals = facts.get("cnt"), facts.get("total"), facts.get("amount_totals")
+    rows = [row if isinstance(row, dict) else {} for row in totals] if isinstance(totals, list) else []
+    if cnt is None and total is None and not any(row.get("amount") is not None for row in rows):
+        return ""
+    text = str(cnt)
+    count = "—" if cnt is None else (re.sub(r"\B(?=(?:[0-9]{3})+$)", ",", text) if not isinstance(cnt, bool)
+                                     and re.fullmatch(r"-?[0-9]+", text) else "—") + "笔"
+    pending = bool(facts.get("source_observation_notice"))
+    if rows:
+        amounts = "\n".join(_html_money(row.get("amount"), row.get("currency", "CNY")) for row in rows)
+    else:
+        currencies = facts.get("currencies")
+        amounts = "—" if total is None else _html_money(total, currencies[0] if isinstance(currencies, list) and currencies else "CNY")
+    return f"{count}（同笔待核）·原额合计{amounts}" if pending else f"{count}·{amounts}"
+
+
+def _html_node_label(row):
+    """nodeLabel (static/app.js): mark, the name in 14-character lines, the number."""
+    mark = "★ " if _flag(row.get("is_main")) else "◆ " if _flag(row.get("is_same_name")) else ""
+    name = str(row.get("name") or "(未知)")
+    name = "\n".join(name[start:start + 14] for start in range(0, len(name), 14))
+    account = row.get("account")
+    number = row.get("display_account") or row.get("account_number") or (
+        "—" if str(account or "").startswith("fte_") else account or "")
+    return f"{mark}{name}\n{number}"
+
+
+def _html_node_size(row):
+    """nodeSize (static/app.js) without the canvas's own focus scale or styles."""
+    def seen(primary, fallback):
+        value = row.get(primary) if row.get(primary) is not None else row.get(fallback)
+        return value if type(value) is int else 0
+    mark = 6 if _flag(row.get("is_main")) else 3 if _flag(row.get("is_same_name")) else 0
+    return 28 + min(24, (seen("in_observation_count", "in_cnt") + seen("out_observation_count", "out_cnt")) * 2) + mark
+
+
+def _html_snapshot_models(nodes, edges, width, height):
+    """One G6 model list for the HTML export, whichever shape was posted.
+
+    The canvas posts G6 models (``id``; facts under ``data``). A script may post
+    /api/graph rows as they are (``account``; facts and record IDs on the row).
+    Rows become the models the canvas would send (ID, label, size, a ring
+    position and ``data``), so the note, the drawing, the labels and the exact
+    amount strings all come from this one list. Canvas models pass unchanged."""
+    def finite(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+    rows = [index for index, node in enumerate(nodes) if isinstance(node, dict) and "id" not in node
+            and "account" in node]
+    unplaced = [index for index in rows if not (finite(nodes[index].get("x")) and finite(nodes[index].get("y")))]
+    # Display geometry only: the rows carry no positions; G6 would otherwise scatter them at random.
+    cx, cy = max(width, 1) / 2, max(height, 1) / 2
+    radius = 0 if len(unplaced) < 2 else max(min(cx, cy) * .7, 60 * len(unplaced) / (2 * math.pi))
+    ring = {index: (round(cx + radius * math.cos(math.pi + 2 * math.pi * order / len(unplaced)), 2),
+                    round(cy + radius * math.sin(math.pi + 2 * math.pi * order / len(unplaced)), 2))
+            for order, index in enumerate(unplaced)}
+    models = list(nodes)
+    for index in rows:
+        row = nodes[index]
+        model = {key: value for key, value in row.items() if key not in _HTML_NODE_FACTS}
+        model["id"] = row["account"]
+        if model.get("label") is None:
+            model["label"] = _html_node_label(row)
+        model.setdefault("size", _html_node_size(row))
+        if index in ring:
+            model["x"], model["y"] = ring[index]
+        model["data"] = {key: row[key] for key in _HTML_NODE_FACTS if key in row}
+        models[index] = model
+    relations = []
+    for edge in edges:
+        if not isinstance(edge, dict):
+            relations.append(edge)
+            continue
+        facts = {key: edge[key] for key in _HTML_EDGE_FACTS if key in edge}
+        data = edge.get("data") if isinstance(edge.get("data"), dict) else None
+        model = dict(edge)
+        if facts or data is None:
+            # Facts on the row itself (/api/graph, or a G6 model that keeps both):
+            # move them under data. IDs named in either place both stay.
+            merged = {**facts, **(data or {})}
+            if "ids" in facts or "ids" in (data or {}):
+                merged["ids"], seen = [], set()
+                for ids in ((data or {}).get("ids"), facts.get("ids")):
+                    for value in ids if isinstance(ids, list) else ():
+                        key = _record_id(value)
+                        key = json.dumps(value, sort_keys=True, default=str) if key is None else key
+                        if key not in seen:
+                            seen.add(key)
+                            merged["ids"].append(value)
+            if "source_ledger" in (facts.get("kind"), (data or {}).get("kind")):
+                merged["kind"] = "source_ledger"
+            model = {key: value for key, value in edge.items() if key not in _HTML_EDGE_FACTS}
+            if merged or data is not None:
+                model["data"] = merged
+        shown = model["data"] if isinstance(model.get("data"), dict) else {}
+        if model.get("label") is None and (label := _html_edge_label({**edge, **shown})):
+            model["label"] = label
+        relations.append(model)
+    return models, relations
+
+
+def _snapshot_flow_ids(edges):
+    """Record IDs behind the export's normalized money relations (its note scope)."""
+    found = set()
+    for edge in edges:
+        data = edge.get("data") if isinstance(edge, dict) and isinstance(edge.get("data"), dict) else {}
+        if data.get("kind") == "source_ledger":
+            continue
+        for value in data.get("ids") if isinstance(data.get("ids"), list) else ():
+            if (record := _record_id(value)) is not None:
+                found.add(record)
+    return sorted(found)
+
+
+def _check_canvas_membership(case_id, canvas_id, membership):
+    """Refuse an export whose displayed canvas gained or lost records since.
+
+    Tracking on a canvas does not move the case's analysis revision; the digest
+    /api/graph returned is the canvas's own version. Call under db._lock."""
+    if membership is not None and trace_review.canvas_membership(case_id, canvas_id or 0) != membership:
+        raise HTTPException(409, "画布上的流水已在其他窗口变化，请刷新画布后再导出")
+
+
+def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True, membership=None):
+    """Check the export's revision and read its same-pair note in one view.
+
+    Both happen under the writer lock: a verdict or import arriving meanwhile
+    either precedes the check (the export is refused) or follows the read (the
+    file states the basis of the snapshot it carries)."""
+    if (expected is not None or membership is not None) and case_id is None:
+        raise HTTPException(422, "带分析修订或画布成员摘要的导出必须指定案件")
+    if case_id is None:
+        return ""
+    from . import analysis_snapshot, mirror_pairs
+    with db._lock:
+        if expected is not None:
             analysis_snapshot.revision(case_id, expected)
+        _check_canvas_membership(case_id, canvas_id, membership)
+        return mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)) if note else ""
 
 
 def _graph_png_bytes(image: str) -> bytes:
@@ -2016,13 +2239,13 @@ def _graph_png_bytes(image: str) -> bytes:
 @app.post("/api/export/graph.png")
 def export_graph_png(body: GraphPdfIn):
     """Keep view scope in PNG metadata, leaving the canvas pixels unchanged."""
-    _check_export_revision(body.case_id, body.expected_revision)
+    description = body.described()
     from PIL import Image, PngImagePlugin
     try:
         png = _graph_png_bytes(body.image)
         metadata = PngImagePlugin.PngInfo()
-        if body.description is not None:
-            metadata.add_itxt("Description", body.description)
+        if description is not None:
+            metadata.add_itxt("Description", description)
         out = io.BytesIO()
         with Image.open(io.BytesIO(png)) as image:
             image.save(out, "PNG", pnginfo=metadata)
@@ -2036,10 +2259,10 @@ def export_graph_png(body: GraphPdfIn):
 @app.post("/api/export/graph.pdf")
 def export_graph_pdf(body: GraphPdfIn):
     """把前端高清图谱 PNG 包装为单页 PDF，并保存范围元数据。"""
-    _check_export_revision(body.case_id, body.expected_revision)
+    description = body.described()
     try:
         png = _graph_png_bytes(body.image)
-        pdf = _png_to_pdf_lossless(png, body.description)
+        pdf = _png_to_pdf_lossless(png, description)
     except Exception:
         raise HTTPException(400, "图像转换失败：请提供有效的 PNG 图像") from None
     fname = urllib.parse.quote("资金图谱.pdf")
@@ -2101,18 +2324,21 @@ def _png_to_pdf_lossless(png: bytes, description: Optional[str] = None) -> bytes
 
 
 @app.get("/api/export/tracked.xlsx")
-def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional[str] = None):
+def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional[str] = None,
+                   membership_digest: Annotated[Optional[str], Query(pattern=r"^[0-9a-f]{64}$")] = None):
     with db._lock:
         from . import analysis_snapshot, event_resolution, funds_projection, mirror_pairs
         revision = analysis_snapshot.revision(case_id, expected_revision)
+        _check_canvas_membership(case_id, canvas_id, membership_digest)
         rows, pending = _tracked_export_data(case_id, canvas_id)
-        original_rows = rows
+        # 「原始账簿观察」 lists the selected observations in the same order as 「追踪流水」.
+        original_rows = sorted(rows, key=lambda row: (*transaction_time.order_key(row), row["id"]))
         from . import source_ledger
         source_ledger.decorate(case_id, rows)
         ledger_rows = [row for row in rows if row.get("source_ledger")]
         rows, funds = funds_projection.from_rows(case_id, [row for row in rows if not row.get("source_ledger")])
         rows = [*rows, *ledger_rows]
-        rows.sort(key=lambda row: (row["trade_time"] is None, row["trade_time"], row["id"]))
+        rows.sort(key=lambda row: (*transaction_time.order_key(row), row["id"]))
         # Preserve the existing CSV/Excel export shape. The additional coverage
         # sheet applies only when this case has versioned import evidence.
         coverage = import_coverage(case_id) if db.q_raw(
@@ -2298,7 +2524,7 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
     source = """select f.* exclude(currency),coalesce(f.currency,'') currency from effective_flows f join tracked_flows tf on tf.flow_id=f.id
         where tf.case_id=? and tf.canvas_id=? and f.case_id=?"""
     nodes = db.q_raw(funds_projection.cte(source) + f""", t as (select * from selected_facts)
-        select x.account as account, coalesce(x.currency, '') currency, max(x.name) as name,
+        select x.account as account, coalesce(x.currency, '') currency, list(distinct x.name) as names,
                sum(case when x.ispay = 1 then 1 else 0 end) as out_cnt,
                coalesce(sum(case when x.ispay = 1 then x.amount else 0 end), 0) as out_amt,
                sum(case when x.ispay = 0 then 1 else 0 end) as in_cnt,
@@ -2315,11 +2541,33 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
     """, [case_id, canvas_id, case_id, case_id, case_id])
     pending = [n for n in nodes if n["account"] not in ledgers]
     pending.sort(key=lambda x: (x["currency"], -((x["out_amt"] or 0) + (x["in_amt"] or 0)), x["account"]))
-    if not pending:
+    # Accounts the canvas locates only through source-ledger rows (the graph
+    # draws them too) are candidates as well; their signed source amounts stay
+    # out of the effective-transaction totals.
+    from . import source_ledger
+    located = {}
+    for row in source_ledger.selected_rows(case_id, canvas_id=canvas_id):
+        info = row["source_ledger"]
+        for side in (("self", "source_counter") if info["direction"] == "unknown" else ("payer", "payee")):
+            account = row["source_counter_id"] if side == "source_counter" else row[side + "_account"]
+            if account and account not in ledgers:
+                item = located.setdefault(account, {"names": set(), "records": []})
+                item["names"].add(row[side + "_name"] or "")
+                role = {"source_counter": "来源对手", "payer": "来源标注付款方", "payee": "来源标注收款方", "self": "本方"}[side]
+                book = row.get("raw_self_account") or row.get("self_account") or "未标明本方账号"
+                item["records"].append(f"本方账号 {book} 的账簿记为{role}，{source_ledger.label(info)} {row['currency'] or '未标注币种'}")
+    if not pending and not located:
         return pd.DataFrame([{"序号": 1, "户名": "（无待调取账号：图谱中的对手账户均已导入流水）"}])
-    out = []
+    out, noted = [], set()
     for i, n in enumerate(pending, 1):
         note = "同户名主账号的关联账号（其流水尚未导入）" if n.get("is_same_name") == 1 else ""
+        n["name"], names = evidence_resolution.reported_names(n["names"])
+        if len(names) > 1:
+            note = f"所选流水对该账号报有不同户名（{'、'.join(names)}），合计未按户名拆分，各笔户名见追踪流水" + ("；" + note if note else "")
+        seen = located.get(n["account"])  # one row per currency: each of them says so
+        if seen:
+            noted.add(n["account"])
+            note += ("；" if note else "") + f"另见来源记账 {len(seen['records'])} 条，资金效果待核，未计入本行合计"
         out.append({
             "序号": i,
             "户名": n.get("name") or "",
@@ -2333,6 +2581,20 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
             "首次交易": n["tmin"],
             "末次交易": n["tmax"],
             "备注": note + "；来源记录合计，确认同笔计一次；经济事件结论见资金统计；收支合计不代表本金。",
+        })
+    for account, seen in sorted(located.items()):
+        if account in noted:
+            continue
+        name, names = evidence_resolution.reported_names(seen["names"])
+        shown = "；".join(seen["records"][:3]) + (f" 等{len(seen['records'])}条" if len(seen["records"]) > 3 else "")
+        out.append({
+            # No effective transaction and so no currency: the amounts are
+            # absent (empty cells, like other missing values), not zero money.
+            "序号": len(out) + 1, "户名": name, "账号": account, "币种": "",
+            "转出笔数": "0", "转出金额": None, "转入笔数": "0", "转入金额": None, "交易总额": None,
+            "首次交易": None, "末次交易": None,
+            "备注": f"仅见来源记账，资金效果待核（{shown}）；原值与方向依来源标注，未计入有效交易合计。"
+                    + (f"来源户名不一致（{'、'.join(names)}）。" if len(names) > 1 else ""),
         })
     return pd.DataFrame(out)
 

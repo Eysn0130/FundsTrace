@@ -6,7 +6,9 @@
   const compareId = (a, b) => a < b ? -1 : a > b ? 1 : 0;
   const accountId = node => typeof node.account === 'string' ? node.account
     : typeof node.id === 'string' ? node.id : null;
-  const edgeKey = edge => edge.source + '=>' + edge.target;
+  // The unambiguous endpoint-pair key of app.js edgeKey (escaped '%' and '=>').
+  const edgeKeyPart = value => String(value).replace(/%/g, '%25').replace(/=>/g, '=%3E');
+  const edgeKey = edge => edgeKeyPart(edge.source) + '=>' + edgeKeyPart(edge.target);
 
   function createIndex(graph) {
     const nodeById = new Map(), edgeByKey = new Map(), mainNodeIds = new Set();

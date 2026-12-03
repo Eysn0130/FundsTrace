@@ -129,6 +129,8 @@ function fixture() {
     rebind(caseId, source = state.lastGraph) { state.caseId = caseId; state.caseGeneration++; state.lastGraph = source; window.FundsInvestigation.sync(); },
   };
 }
+// tests/time_playback_harness.mjs drives this fixture with public API responses.
+export { fixture, flush };
 
 test('bounded display remains empty while pending or failed and only an explicit retry sends another request', async () => {
   const h = fixture(), original = JSON.stringify(h.state.lastGraph);
@@ -253,9 +255,9 @@ async function startPlayback(h) {
   const opening = h.api.execute('timePlayback'); h.respond(h.calls.length - 1); await opening;
   const start = h.element('investigationStartPlayback').click(); await flush();
   h.respond(h.calls.length - 1); await flush();
-  // The first cumulative frame has a narrower end boundary and its own request.
-  assert.equal(h.calls.at(-1).body.end, time1, JSON.stringify({calls:h.calls.map(call=>call.body),status:h.element('investigationStatus').textContent,toasts:h.toasts})); h.respond(h.calls.length - 1); await start; await flush();
-  assert.equal(h.api.exportWindow().end, time1); assert.equal(h.api.exportWindow().preview, true);
+  // The first cumulative frame keeps the window, adds its timeline point and has its own request.
+  assert.equal(h.calls.at(-1).body.until, time1, JSON.stringify({calls:h.calls.map(call=>call.body),status:h.element('investigationStatus').textContent,toasts:h.toasts})); h.respond(h.calls.length - 1); await start; await flush();
+  assert.equal(h.api.exportWindow().until, time1); assert.equal(h.api.exportWindow().preview, true);
 }
 
 test('editing and applying a saved microsecond boundary preserves all digits', async () => {
@@ -315,12 +317,12 @@ test('playback controls preserve saved scope and wait for layout, history and no
     if (mode === 'layout') h.env.layoutJob = {}; else if (mode === 'history') h.setBusy(true); else h.setDragging(true);
     await h.element('investigationNext').click(); await flush();
     assert.equal(h.calls.length, count, `${mode} blocks a new frame read`);
-    assert.equal(h.api.exportWindow().end, time1);
+    assert.equal(h.api.exportWindow().until, time1);
     h.env.layoutJob = null; h.setBusy(false); h.setDragging(false); h.api.sync();
   }
   assert.deepEqual(h.state.presentation.timeWindow, saved); assert.equal(h.commands.length, 0);
   const next = h.element('investigationNext').click(); await flush(); assert.equal(h.calls.length, count + 1);
-  h.respond(count, projection('0.02')); await next; await flush(); assert.equal(h.api.exportWindow().end, time2);
+  h.respond(count, projection('0.02')); await next; await flush(); assert.equal(h.api.exportWindow().until, time2);
   await h.element('investigationKeep').click();
   assert.equal(h.state.presentation.timeWindow.end, time2); assert.equal(h.api.exportWindow().preview, false);
   assert.equal(h.commands.length, 1, 'only applying the playback window enters display history');
@@ -332,7 +334,7 @@ test('playback frames never request a fit or consume a saved-canvas opening fit'
   await startPlayback(h);
   const next = h.element('investigationNext').click(); await flush();
   h.respond(h.calls.length - 1, projection('0.02')); await next; await flush();
-  assert.equal(h.api.exportWindow().end, time2);
+  assert.equal(h.api.exportWindow().until, time2);
   assert.equal(h.fitRequests.length, 2, 'both cumulative frames were rendered');
   assert.deepEqual(h.fitRequests, [false, false]);
   assert.equal(openingFits, 0, 'frame publication does not inherit opening camera ownership');
@@ -341,7 +343,7 @@ test('playback frames never request a fit or consume a saved-canvas opening fit'
 for (const interruption of ['pointer', 'stop', 'history-busy', 'layout-busy', 'dragging', 'hidden', 'resize', 'pause', 'binding-change']) test(`pending playback frame is discarded after ${interruption}`, async () => {
   const h = fixture(); await startPlayback(h);
   const next = h.element('investigationNext').click(); await flush(); const pending = h.calls.length - 1;
-  assert.equal(h.calls[pending].body.end, time2);
+  assert.equal(h.calls[pending].body.until, time2);
   if (interruption === 'pointer') await h.element('graphContainer').dispatch('pointerdown');
   else if (interruption === 'stop') await h.element('investigationStop').click();
   else if (interruption === 'history-busy') h.setBusy(true);
@@ -356,7 +358,7 @@ for (const interruption of ['pointer', 'stop', 'history-busy', 'layout-busy', 'd
   else h.rebind(2);
   h.respond(pending, projection('0.02')); await next; await flush();
   if (interruption === 'stop' || interruption === 'binding-change') assert.equal(h.api.exportWindow(), null);
-  else assert.equal(h.api.exportWindow().end, time1);
+  else assert.equal(h.api.exportWindow().until, time1);
   assert.equal(h.commands.length, 0); assert.equal(h.timers.size, 0);
 });
 
@@ -367,7 +369,7 @@ test('a cancelled frame continuation cannot cancel a newer explicit request for 
   await h.element('investigationNext').click(); await flush();
   assert.equal(h.calls.length, pending + 1, 'the newer frame may reuse the existing read for this exact timestamp');
   h.respond(pending, projection('0.02')); await flush();
-  assert.equal(h.api.exportWindow().end, time2, 'only the latest explicit frame intent owns publication');
+  assert.equal(h.api.exportWindow().until, time2, 'only the latest explicit frame intent owns publication');
   assert.equal(h.element('investigationNext').disabled, true, 'the final frame was reached');
 });
 
@@ -381,13 +383,49 @@ for (const mode of ['refused', 'layout', 'history', 'export', 'drag']) test(`app
   if (mode === 'drag') h.setDragging(true);
   await h.element('investigationKeep').click();
   assert.equal(h.renders(), before); assert.equal(h.api.exportWindow()?.preview, true);
-  assert.equal(h.api.exportWindow()?.end, time1); assert.equal(h.element('investigationTransport').hidden, false);
+  assert.equal(h.api.exportWindow()?.until, time1); assert.equal(h.element('investigationTransport').hidden, false);
   assert.deepEqual(h.state.presentation.timeWindow, saved); assert.equal(h.commands.length, 0);
   assert.equal(h.currentVisible().edges[0].amount_totals[0].amount, '0.01');
   h.setAccepted(true); h.env.layoutJob = null; h.setBusy(false); h.setDragging(false); h.state.graphView.exportDepth = 0;
   await h.element('investigationKeep').click();
   assert.equal(h.api.exportWindow()?.preview, false); assert.equal(h.state.presentation.timeWindow.end, time1);
   assert.equal(h.element('investigationTransport').hidden, true); assert.equal(h.commands.length, 1);
+});
+
+async function playZoned(h, start, end, point) {
+  const zoned = projection(); zoned.timeline = [{ time: point }];
+  const opening = h.api.execute('timePlayback'); h.respond(0); await opening;
+  h.element('investigationStart').value = start; h.element('investigationEnd').value = end;
+  const playing = h.element('investigationStartPlayback').click(); await flush();
+  h.respond(1, zoned); await flush();
+  const frame = h.calls[2].body; h.respond(2, zoned); await playing; await flush();
+  return frame;
+}
+
+test('a frame keeps source wall-clock bounds beside its instant point and is not saved as one window', async () => {
+  const h = fixture(), point = '2026-03-04 09:00:00+00:00';
+  const frame = await playZoned(h, '2026-03-04 08:00:00', '2026-03-04 10:00:00', point);
+  assert.deepEqual([frame.start, frame.end, frame.until], ['2026-03-04 08:00:00', '2026-03-04 10:00:00', point]);
+  assert.match(h.api.description(), /2026-03-04 08:00:00 — 2026-03-04 10:00:00（含边界） · 窗口内累计至 2026-03-04 09:00:00\+00:00/);
+  assert.equal(h.element('investigationKeep').disabled, true);
+  // The reason is visible in the frame status, which the button names as its description.
+  assert.match(h.element('investigationFrame').textContent, /本次播放的帧不能存为时间窗口：边界未带时区偏移，记录带时区/);
+  assert.match(readFileSync(new URL('../static/index.html', import.meta.url), 'utf8'),
+    /<button[^>]*id="investigationKeep"[^>]*aria-describedby="investigationFrame"/);
+  const saved = clone(h.state.presentation.timeWindow);
+  await h.element('investigationKeep').click();
+  assert.deepEqual(clone(h.state.presentation.timeWindow), saved); assert.equal(h.commands.length, 0);
+  assert.equal(h.api.exportWindow().preview, true);
+});
+
+test('a frame whose point shares the offset bounds\' basis is saved with the point as its end', async () => {
+  const h = fixture(), point = '2026-03-04 09:00:00+00:00';
+  await playZoned(h, '2026-03-04 08:00:00+08:00', '2026-03-04 18:00:00+08:00', point);
+  assert.equal(h.element('investigationKeep').disabled, false);
+  assert.doesNotMatch(h.element('investigationFrame').textContent, /不能存为时间窗口/);
+  await h.element('investigationKeep').click();
+  assert.deepEqual(clone(h.state.presentation.timeWindow), { start: '2026-03-04 08:00:00+08:00', end: point, includeUndated: false });
+  assert.equal(h.commands.length, 1);
 });
 
 for (const mode of ['layout', 'history', 'export', 'drag']) test(`ending playback during ${mode} cannot redraw or cancel the active operation`, async () => {
@@ -413,6 +451,53 @@ test('path step displays unresolved bounds instead of an observation sum', async
       totals:[{currency:'CNY',amount:null,lower:'0.00',upper:'200.00'}]}}]}],flows:[]});
   await search;
   assert.match(h.element('pathResults').innerHTML, /CNY 0\.00–200\.00（待核）/);
+});
+
+test('strict paths print each compared credit and debit time and count the steps left open or found debit first', async () => {
+  const h = fixture(); await h.api.execute('findGraphPaths');
+  h.element('pathSource').value = 'A'; h.element('pathTarget').value = 'C'; h.element('pathMode').value = 'chronological';
+  const search = h.element('pathSearch').click(); await flush();
+  assert.equal(h.calls[0].body.mode, 'chronological');
+  const check = { account: 'B', display_account: 'SYN-B<卡>', credit_time: '2026-01-02', credit_time_precision: 'date',
+    credit_time_source: 'counterparty_ledger', debit_time: '2026-01-02 00:05:00', debit_time_precision: 'time',
+    debit_time_source: 'unattributed', order: 'credit_first', credit_entry_id: '6', credit_entry_in_scope: true,
+    debit_entry_id: '31', debit_entry_in_scope: false,
+    debit_entry_provenance: { flow_id: '31', trade_time: '2026-01-02 00:05:00', sources: [{ filename: 'synthetic.zip', member_path: 'b<1>.csv', member_row: '3', source_row: '2' }] } };
+  const steps = [{ source: 'A', target: 'B', amount: '0.01', flow_ids: ['7'], first_time: '2026-01-02', first_time_precision: 'date',
+    last_time: '2026-01-02', last_time_precision: 'date' },
+  { source: 'B', target: 'C', amount: '0.01', flow_ids: ['8'], first_time: '2026-01-02 00:05:00', first_time_precision: 'time',
+    last_time: '2026-01-02 00:05:00', last_time_precision: 'time' }];
+  const flows = [{ id: '7', amount: '0.01', currency: 'CNY', trade_time: '2026-01-02 00:00:00', trade_time_precision: 'date',
+    trade_time_entry_id: '6', original_ids: ['7', '6'], provenance: [] },
+  { id: '8', amount: '0.01', currency: 'CNY', trade_time: '2026-01-02 00:05:00', trade_time_precision: 'time',
+    trade_time_entry_id: '8', original_ids: ['8'], provenance: [] }];
+  h.respond(0, { complete: false, truncation_reason: 'result_limit', flows,
+    summary: { excluded_unproved_order_step_count: 2, excluded_reversed_order_step_count: 3, excluded_order_counts_complete: false },
+    paths: [{ accounts: ['A', 'B', 'C'], currency: 'CNY', hop_checks: [check], steps }] });
+  await search;
+  const html = h.element('pathResults').innerHTML;
+  assert.match(html, /每一跳按中转账户自身账簿的入账、出账时刻比较/);
+  assert.match(html, /SYN-B&lt;卡&gt;：入账 2026-01-02（仅日期）（时间取自对方账簿） → 出账 2026-01-02 00:05:00（时间所属账簿未标明）（原记录 31 不在当前画布或时间窗内 · b&lt;1&gt;\.csv 行 3）（先入后出）/);
+  assert.doesNotMatch(html, /<卡>/, 'account labels are escaped');
+  // The step table names its time basis, and a date-only record never shows a stored midnight.
+  assert.match(html, /<th>交易时间<br><small class="muted">同一笔优先取本次范围内的付款方原行<\/small><\/th>/);
+  assert.match(html, /<td>2026-01-02（仅日期） — 2026-01-02（仅日期）<\/td>/);
+  assert.match(html, /<td>2026-01-02 00:05:00 — 2026-01-02 00:05:00<\/td>/);
+  assert.match(html, /<b>流水 7<\/b> · 0\.01 CNY · 2026-01-02（仅日期）（时间取自原记录 6）<br>/);
+  assert.match(html, /<b>流水 8<\/b> · 0\.01 CNY · 2026-01-02 00:05:00<br>/);
+  assert.doesNotMatch(html, /2026-01-02 00:00:00/);
+  const status = h.element('investigationStatus').textContent;
+  assert.match(status, /搜索或展示已达上限/);
+  assert.match(status, /按有向关系可在剩余跳数内通向终点的相邻交易中（不考虑时序和已经过的账户，计数为上界），另有 2 处先后未能确定（只有日期、同一时刻没有记账顺序或时间依据不同），3 处按中转账户的入账、出账时刻比对为出账在前，未列入严格时间路径，可改用“有向关系可达”查看；搜索未完成，以上计数只含已检查部分。/);
+  h.element('pathMode').value = 'topological';
+  const relation = h.element('pathSearch').click(); await flush();
+  assert.equal(h.calls[1].body.mode, 'topological');
+  h.respond(1, { complete: true, summary: {}, flows: [], paths: [{ accounts: ['A', 'B', 'C'], currency: 'CNY',
+    steps: [{ source: 'A', target: 'B', amount: '0.01', flow_ids: [] }, { source: 'B', target: 'C', amount: '0.01', flow_ids: [] }] }] });
+  await relation;
+  assert.doesNotMatch(h.element('pathResults').innerHTML, /入账 /, 'a relation path states no compared times');
+  assert.match(h.element('pathResults').innerHTML, /<td>— — —<\/td>/, 'a step without times shows no date note');
+  assert.doesNotMatch(h.element('investigationStatus').textContent, /先后未能确定|出账在前|计数/);
 });
 
 test('ZIP path evidence distinguishes member line from archive record number', async () => {

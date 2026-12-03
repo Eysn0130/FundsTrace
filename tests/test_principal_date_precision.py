@@ -144,6 +144,20 @@ BOUNDARY_DAYS = {
                             ("LATE-IN", "W", "B", "50.00", "50.00", "2026-01-02 12:00:00"),
                             ("LATE-OUT", "B", "Y", "50.00", "0.00", "2026-01-02")],
                            "2026-01-01T09:00:00", "2026-01-02T08:00:00", UNKNOWN),
+    # The explicit midnight before the start is exact and belongs to the start day; the end day's
+    # date-only debit is alone on its day. The target takes 100 of 150: at least 50 from the source.
+    "end_day_alone_after_explicit_midnight": ([("EARLY", "W", "B", "50.00", "50.00", "2026-01-01 00:00:00"),
+                                               ("SOURCE", "X", "B", "100.00", "150.00", "2026-01-01 09:05:00"),
+                                               ("TARGET", "B", "Z", "100.00", "50.00", "2026-01-01 09:15:00"),
+                                               ("LATE-OUT", "B", "Y", "50.00", "0.00", "2026-01-02")],
+                                              "2026-01-01T09:00:00", "2026-01-02T08:00:00",
+                                              ("ok", [], [("50.00", "100.00", "50.00")])),
+    # The explicit midnight before the start is a timed entry of the start day, where the date-only
+    # source may fall before or after it; no other timed entry is on that day.
+    "start_day_after_explicit_midnight": ([("EARLY", "W", "B", "50.00", "50.00", "2026-01-01 00:00:00"),
+                                           ("SOURCE", "X", "B", "100.00", "150.00", "2026-01-01"),
+                                           ("TARGET", "B", "Z", "100.00", "50.00", "2026-01-02 07:00:00")],
+                                          "2026-01-01T09:00:00", "2026-01-02T08:00:00", UNKNOWN),
     # No timed entry shares the date-only day: days alone order the entries.
     "start_day_alone": ([("SOURCE", "W", "B", "100.00", "100.00", "2026-01-01"),
                          ("TARGET", "B", "Z", "100.00", "0.00", "2026-01-02 09:15:00")],
@@ -174,3 +188,30 @@ def test_partly_covered_boundary_days_with_date_only_entries(client, make_case, 
     entries, start, end, expected = BOUNDARY_DAYS[name]
     cid = make_case("Synthetic boundary day")
     assert ask(client, cid, book(client, cid, entries), network, start, end) == expected
+
+
+@pytest.mark.parametrize("network", [False, True])
+@pytest.mark.parametrize(("start", "end"), [
+    ("2026-01-01T09:00:00", "9999-12-31T23:59:59"),
+    ("0001-01-01T00:00:00", "2026-01-01T10:00:00"),
+    ("0001-01-01T00:00:00", "9999-12-31T23:59:59.999999"),
+])
+def test_calendar_bounds_are_valid_interval_ends(client, make_case, network, start, end):
+    """Four ordinary 2026 entries; only the query reaches the first or last day of the calendar."""
+    cid = make_case("Synthetic calendar bounds")
+    imported = ledger(client, cid, "2026-01-01 09:07:00", "2026-01-01 09:11:00")
+    # The 09:07 debit spends the source before the 09:11 credit funds the target: a share of 0.
+    assert ask(client, cid, imported, network, start, end) == ("ok", [], [("0.00", "0.00", "0.00")])
+
+
+@pytest.mark.parametrize("network", [False, True])
+@pytest.mark.parametrize(("start", "end"), [
+    ("0001-01-01T00:00:00+08:00", "2026-01-02T10:00:00Z"),
+    ("2026-01-01T00:00:00Z", "9999-12-31T23:59:59-08:00"),
+])
+def test_offset_calendar_bounds_beyond_utc_are_valid_interval_ends(client, make_case, network, start, end):
+    """In UTC these bounds fall before the calendar's first day or after its last."""
+    cid = make_case("Synthetic offset calendar bounds")
+    imported = book(client, cid, [("SOURCE", "X", "B", "100.00", "100.00", "2026-01-02T09:05:00Z"),
+                                  ("TARGET", "B", "Z", "100.00", "0.00", "2026-01-02T09:15:00Z")])
+    assert ask(client, cid, imported, network, start, end) == ("ok", [], [("100.00", "100.00", "100.00")])

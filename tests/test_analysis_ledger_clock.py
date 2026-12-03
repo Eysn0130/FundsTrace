@@ -40,8 +40,8 @@ def settled_ledgers():
     return ("payer.csv", csv_rows([payer])), ("payee.csv", csv_rows([onward, payee]))
 
 
-@pytest.mark.parametrize("payee_first", [False, True])
-def test_confirmed_delayed_credit_is_timed_on_the_transit_ledger(client, make_case, monkeypatch, payee_first):
+def confirmed_delayed_case(client, make_case, monkeypatch, payee_first):
+    """A paid B at 10:00, B's ledger credits it at 10:03 and pays C at 10:01; the transfer is confirmed."""
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     case = make_case("Synthetic delayed credit")
     for source in (reversed(settled_ledgers()) if payee_first else settled_ledgers()):
@@ -61,7 +61,20 @@ def test_confirmed_delayed_credit_is_timed_on_the_transit_ledger(client, make_ca
     assert decided["receipt"]["status"] == "accepted", decided
     events = client.get(api + "/flows").json()["items"]
     assert len(events) == 2  # the confirmed transfer once, and the onward payment
+    return case, rows
 
+
+def compared_cell(client, case, entry_id):
+    """The file, line, own account and written time of one original record, read back publicly."""
+    items = client.get(f"/api/v1/cases/{case}/flows/{entry_id}/sources", params={"page_size": 200}).json()["items"]
+    [cell] = [item for item in items if item["observation_flow_id"] == entry_id]
+    [written] = json.loads(cell["record_details"]["source_time_evidence"])["values"]
+    return cell["member_path"], cell["member_row"], cell["observation_account"], written["raw"]
+
+
+@pytest.mark.parametrize("payee_first", [False, True])
+def test_confirmed_delayed_credit_is_timed_on_the_transit_ledger(client, make_case, monkeypatch, payee_first):
+    case, rows = confirmed_delayed_case(client, make_case, monkeypatch, payee_first)
     result, html, snapshot = run(client, case, rows["SYN-A1"]["payer_account"], rows["SYN-B0"]["payee_account"],
                                  minimum="37.41", window=5)
     # B paid C at 10:01 and was credited by A at 10:03: the onward payment is two minutes earlier.
@@ -75,6 +88,14 @@ def test_confirmed_delayed_credit_is_timed_on_the_transit_ledger(client, make_ca
     assert (check["credit_time"], check["debit_time"], check["order"]) == (
         "2026-06-02 10:03:00", "2026-06-02 10:01:00", "debit_first")
     assert (check["credit_time_source"], check["debit_time_source"]) == ("own_ledger", "own_ledger")
+    # The original records behind the two times are B's own, whichever record represents the event.
+    assert (check["credit_entry_id"], check["debit_entry_id"]) == (rows["SYN-B1"]["id"], rows["SYN-B0"]["id"])
+    # The historical fact IDs stay integers; the original record IDs are strings.
+    assert isinstance(check["credit_id"], int) and isinstance(check["debit_id"], int)
+    # credit_id/debit_id name the facts of the two steps; *_entry_id reads back to the compared cells.
+    assert [str(check["credit_id"]), str(check["debit_id"])] == [str(step["id"]) for step in path["path"]]
+    assert compared_cell(client, case, check["credit_entry_id"]) == ("payee.csv", 3, "SYN-B", "2026-06-02 10:03:00")
+    assert compared_cell(client, case, check["debit_entry_id"]) == ("payee.csv", 2, "SYN-B", "2026-06-02 10:01:00")
     assert "SYN-B：入账 2026-06-02 10:03:00 → 出账 2026-06-02 10:01:00（先出后入）" in html
     assert result["fast_flows"]["pairs"] == [] and result["fast_flows"]["unassessed_observations"] == 0
     assert "（时序不连续）" in html and "（时序连续）" not in html
@@ -82,7 +103,7 @@ def test_confirmed_delayed_credit_is_timed_on_the_transit_ledger(client, make_ca
     assert snapshot["results"]["paths"]["paths"][0]["temporal_status"] == "reversed"
 
 
-def day_ledger(credit_time, debit_time="2026-01-02 00:05:00", orders=None):
+def day_ledger(credit_time, debit_time="2026-01-02 00:05:00", orders=None, split=False):
     def row(payer, payee, balance, stamp, ref, order):
         value = transaction("SYN-B", **{
             "付款账号": payer, "收款账号": payee, "交易金额": "100.00", "本笔交易后账面余额": balance,
@@ -91,8 +112,15 @@ def day_ledger(credit_time, debit_time="2026-01-02 00:05:00", orders=None):
             del value["记账顺序号"]
         return value
     credit, debit = orders or (None, None)
-    return csv_rows([row("SYN-X", "SYN-B", "100.00", credit_time, "IN", credit),
-                     row("SYN-B", "SYN-Z", "0.00", debit_time, "OUT", debit)])
+    rows = [row("SYN-X", "SYN-B", "100.00", credit_time, "IN", credit),
+            row("SYN-B", "SYN-Z", "0.00", debit_time, "OUT", debit)]
+    # Two files of B's ledger each number their own entry: the numbers share no posting scope.
+    return [csv_rows(rows[:1]), csv_rows(rows[1:])] if split else csv_rows(rows)
+
+
+def day_sources(credit_time, orders=None, split=False):
+    ledger = day_ledger(credit_time, orders=orders, split=split)
+    return [("credit.csv", ledger[0]), ("debit.csv", ledger[1])] if split else [("ledger.csv", ledger)]
 
 
 @pytest.mark.parametrize(("credit_time", "status", "delay"), [
@@ -167,13 +195,17 @@ def test_folded_two_ledger_transfer_is_timed_on_the_transit_ledger(client, datab
     assert "（时序不连续）" in html
 
 
-@pytest.mark.parametrize(("orders", "status", "order"), [
-    (("1", "2"), "continuous", "credit_first"),
-    (("2", "1"), "reversed", "debit_first"),
+@pytest.mark.parametrize(("orders", "split", "status", "order"), [
+    (("1", "2"), False, "continuous", "credit_first"),
+    (("2", "1"), False, "reversed", "debit_first"),
+    # A number on one entry only, the same number twice, or numbers from two files compare nothing.
+    (("1", ""), False, "unknown", "unknown"),
+    (("1", "1"), False, "unknown", "unknown"),
+    (("1", "2"), True, "unknown", "unknown"),
 ])
-def test_posting_order_on_one_ledger_orders_a_date_only_entry_within_its_day(client, make_case, orders, status, order):
+def test_posting_order_on_one_ledger_orders_a_date_only_entry_within_its_day(client, make_case, orders, split, status, order):
     case = make_case("Synthetic ordered date-only credit")
-    accepted(client, case, [("ledger.csv", day_ledger("2026-01-02", orders=orders))], scope_bank=None)
+    accepted(client, case, day_sources("2026-01-02", orders=orders, split=split), scope_bank=None)
     result, html, _ = run(client, case, "SYN-X", "SYN-Z", minimum="100.00", window=1440)
     [path] = result["paths"]["paths"]
     [check] = path["hop_checks"]
@@ -234,3 +266,12 @@ def test_a_counterparty_record_keeps_its_time_and_says_whose_ledger_wrote_it(cli
     assert "（入账时间取自对方账簿）" in html
     # B's own 10:05 credit found no later payment, but it was timed and examined.
     assert result["fast_flows"]["unassessed_observations"] == 0
+
+
+def test_joined_records_naming_no_own_account_are_not_called_the_counterparty():
+    from app import analytics
+    entries = [{"id": "1", "self_account": ""}, {"id": "2", "self_account": None}]
+    assert analytics._clock_source({"_ledger_entries": {}, "_entries": entries}, "SYN-B") == "unattributed"
+    entries[0]["self_account"] = "SYN-A"
+    assert analytics._clock_source({"_ledger_entries": {"SYN-A": entries[0]}, "_entries": entries}, "SYN-B") == "counterparty_ledger"
+    assert analytics._clock_source({"_ledger_entries": {"SYN-A": entries[0]}, "_entries": entries}, "SYN-A") == "own_ledger"

@@ -43,6 +43,26 @@ def decide(client, cid, group, verdict, revision=None):
         "analysis_revision": revision})
 
 
+def refused_whole_same(response):
+    """A whole-group "same" whose suggested pairs leave a member unpaired: 409, name pairs instead."""
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "mirror_pair_scope_required"
+
+
+def name_pairs(client, cid, pairs, verdict="same"):
+    """Answer the given (kept, folded) pairs one by one (scope "pair"), as the
+    modal's pair list does; each request names the group holding the pair now."""
+    for pair in pairs:
+        ids = {str(pair["kept"]), str(pair["folded"])}
+        group = next(item for item in mirror_pairs.groups_for_rows(cid, sorted(map(int, ids))) if ids <= set(item["member_ids"]))
+        payer = next(flow_id for flow_id in ids if flow_id in group["payer_ids"])
+        revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
+        response = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+            "group_key": group["group_key"], "member_ids": [payer, *(ids - {payer})], "verdict": verdict,
+            "analysis_revision": revision, "scope": "pair"})
+        assert response.status_code == 200, response.text
+
+
 def test_a_ten_minute_pair_counts_as_recorded_until_judged_and_can_be_changed(client, make_case):
     cid, _ = setup(client, make_case, "Synthetic ten minute pair", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
     assert upper(client, cid) == (2, "200.00", 0)
@@ -79,7 +99,12 @@ def test_three_against_two_beyond_tolerance_counts_five_until_judged(client, mak
     assert (len(group["payer_ids"]), len(group["payee_ids"]), group["score_same"]) == (3, 2, 30)
     assert decide(client, cid, group, "separate").status_code == 200
     assert upper(client, cid) == (5, "500.00", 0)
-    assert decide(client, cid, group, "same").status_code == 200
+    # Three payers against two payees: a whole-group "same" would let the
+    # suggestion choose the unpaired payer, so the pairs are named one by one.
+    [answered] = mirror_pairs.groups_for_rows(cid, [int(value) for value in group["member_ids"]])
+    refused_whole_same(decide(client, cid, answered, "same"))
+    assert upper(client, cid) == (5, "500.00", 0)
+    name_pairs(client, cid, answered["facts"]["pairs"])
     assert upper(client, cid) == (3, "300.00", 2)
 
 
@@ -348,15 +373,16 @@ def test_a_source_pair_inside_a_pending_group_is_not_deducted_and_counts_two_whe
     assert funds_projection.canvas_ledger_summary(cid, set(ids), two, 2) is None
 
 
-def test_adding_a_repeated_original_invalidates_the_decision(client, make_case):
+def test_adding_a_repeated_original_keeps_the_decision(client, make_case):
     cid, _ = setup(client, make_case, "Synthetic repeated original", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
     [group] = pending(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "separate").status_code == 200
     assert upper(client, cid)[0] == 2
-    # The same payee file again adds a source to the existing record.
+    # The same payee file again adds a source to the existing record. The
+    # verdict is about the two records, which are both still there.
     register(client, cid, payee("2026-01-02 10:10:00"))
     assert upper(client, cid) == (2, "200.00", 0)
-    assert len(pending(client, cid)["mirror_pending"]) == 1
+    assert pending(client, cid)["mirror_pending"] == []
 
 
 def test_a_zoned_base_format_seven_case_keeps_its_decision(client, make_case):

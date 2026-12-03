@@ -36,8 +36,11 @@ class TimeInvestigationIn(BaseModel):
     start: datetime | None = None
     end: datetime | None = None
     include_undated: bool = True
+    # A playback frame: the window's records cumulated up to a timeline point, on
+    # the clock those records share. The window bounds keep their own basis.
+    until: datetime | None = None
 
-    @field_validator("start", "end", mode="before")
+    @field_validator("start", "end", "until", mode="before")
     @classmethod
     def local_timestamp(cls, value):
         if value is None:
@@ -96,6 +99,64 @@ def _totals(rows):
     return [{"currency": currency, "amount": money_string(amount)} for currency, amount in sorted(totals.items(), key=lambda item: item[0] or "")]
 
 
+def _clock_summary(counted, observed):
+    """Time fields of the counted rows, comparable only if every observation is.
+
+    A fold counts one record for money, but the folded observation keeps its
+    own clock: a zoned and an unqualified side still share no time axis."""
+    if len(transaction_time.domains(observed)) > 1:
+        return {"time_basis": "mixed", "time_ordering": "unknown", "time_min": None, "time_max": None}
+    return transaction_time.summary(counted)
+
+
+def _display_record(row, mirrors):
+    """The record of this selection a fact's time is displayed from.
+
+    That is the payer's own record when the canvas and window hold it, else the
+    earliest record they hold, so the choice does not follow import order and
+    never shows a record the selection left out. Prepared by analytics.ledger_clocks,
+    it carries ``_day_only``.
+    """
+    records = row.get("_entries")
+    if not records:
+        return row
+    scope = {str(flow_id) for flow_id in [row["id"], *mirrors.get(row["id"], [])]}
+    held = [entry for entry in records if entry["id"] in scope] or [row]
+    own = [entry for entry in held if entry.get("self_account") == row["payer_account"]]
+    return own[0] if len(own) == 1 else min(held, key=lambda entry: (
+        transaction_time.basis(entry), transaction_time.clock(entry) is None,
+        transaction_time.clock(entry) or datetime.min, int(entry["id"])))
+
+
+def _first_stamp(row, mirrors, by_id):
+    """When a cumulative window first holds this fact: the time of its earliest record in the selection.
+
+    The window selects a fact once any of its records falls inside, so a playback
+    point is that record's time, whichever record the fact displays and
+    whichever was imported first. Records keep the form _load gives them.
+    """
+    stamps = [by_id[flow_id]["trade_time"] for flow_id in [row["id"], *mirrors.get(row["id"], [])]
+              if by_id[flow_id]["trade_time"] is not None]
+    return min(stamps, default=None)
+
+
+def _step_times(values, observed, mirrors):
+    """First and last displayed time of a path step, each at the precision it was recorded.
+
+    Each fact shows the record _display_record picks; a date-only record shows its date.
+    """
+    shown = [_display_record(row, mirrors) for row in values]
+    clocks = _clock_summary(shown, observed)
+    timed = [row for row in shown if row.get("trade_time") is not None]
+    result = {}
+    for name, bound, pick in (("first_time", clocks["time_min"], min), ("last_time", clocks["time_max"], max)):
+        stamp = pick(transaction_time.clock(row) for row in timed) if bound is not None else None
+        dated = stamp is not None and any(row.get("_day_only") for row in timed if transaction_time.clock(row) == stamp)
+        result.update({name: bound[:10] if dated else bound,
+                       name + "_precision": None if bound is None else "date" if dated else "time"})
+    return result
+
+
 def _load(body):
     # A bounded full canvas is necessary before mirror matching: filtering first
     # could turn a later ledger mirror into a second transaction.
@@ -130,6 +191,12 @@ def _load(body):
                 selected.append(row)
         elif transaction_time.matches(row, body.start, body.end):
             selected.append(row)
+    if body.until is not None:
+        # The window decides which records are observed; the point only cumulates them.
+        if transaction_time.domains(selected) - {transaction_time.point_basis(body.until)}:
+            raise HTTPException(422, {"code": "time_basis_incomparable",
+                                      "message": "播放时刻须与窗口内记录同为UTC或同为来源壁钟；含有区与未标时区记录的范围不能播放"})
+        selected = [row for row in selected if row["trade_time"] is None or transaction_time.not_after(row, body.until)]
     selected_raw = selected
     selected, selected_funds = funds_projection.from_rows(body.case_id, selected_raw)
     memberships = {item["flow_id"]: item for item in event_resolution.members(body.case_id, [row["id"] for row in selected_raw])}
@@ -147,7 +214,8 @@ def _load(body):
         for pair in db.q_raw("select flow_id,peer_id from mirror_pairs where case_id=? and flow_id in (select unnest(?::bigint[]))",
                              [body.case_id, folds]):
             mirrors[pair["flow_id"]] = [pair["peer_id"]]
-    time_summary = transaction_time.summary(scope_rows)
+    time_summary = _clock_summary(scope_rows, graphable)
+    selected_time = _clock_summary(selected, selected_raw)
     for collection in (rows, scope_rows, selected):
         for row in collection:
             row["trade_time_wall"] = row.get("trade_time_wall", row["trade_time"])
@@ -157,13 +225,14 @@ def _load(body):
     summary = {
         "tracked_effective_count": len(rows), "scope_raw_count": len(graphable),
         "scope_count": len(scope_rows), "selected_count": len(selected),
-        "time_incomparable_count": sum(row.get("trade_time_utc") is None and row["trade_time"] is not None for row in scope_rows) if absolute else 0,
+        # Each original observation without a zone, not each folded fact, stays out of a UTC window.
+        "time_incomparable_count": sum(row.get("trade_time_utc") is None and row["trade_time"] is not None for row in graphable) if absolute else 0,
         "mirror_duplicate_count": len(graphable) - len(scope_rows),
         "missing_time_count": sum(row["trade_time"] is None for row in scope_rows),
         "excluded_undated_count": sum(row["trade_time"] is None for row in scope_rows) if not body.include_undated else 0,
         "excluded_non_graphable_count": len(rows) - sum(bool(row["payer_account"] and row["payee_account"]) for row in rows),
         **time_summary, "scope_time_basis": time_summary["time_basis"],
-        "time_basis": transaction_time.summary(selected)["time_basis"], "time_ordering": transaction_time.summary(selected)["time_ordering"], "time_filter_basis": "utc" if (body.start or body.end) is not None and (body.start or body.end).tzinfo is not None else "source_wall_clock",
+        "time_basis": selected_time["time_basis"], "time_ordering": selected_time["time_ordering"], "time_filter_basis": "utc" if (body.start or body.end) is not None and (body.start or body.end).tzinfo is not None else "source_wall_clock",
         "funds": selected_funds, "scope_funds": scope_funds,
         "amount_totals": funds_projection.public_fields(selected_funds)["amount_totals"],
     }
@@ -194,12 +263,17 @@ def _provenance(case_id, ids):
     return grouped
 
 
-def _flow(row, mirrors, references, by_id):
+def _flow(row, mirrors, references, by_id, display=None):
+    """One fact with its original records; ``display`` is the record of them its time is shown from."""
     original_ids = [row["id"], *mirrors.get(row["id"], [])]
+    shown = row if display is None else display
     payer_display = row.get("payer_display_account") or row["payer_account"]
     payee_display = row.get("payee_display_account") or row["payee_account"]
     return {
-        "id": str(row["id"]), "trade_no": row["trade_no"], **transaction_time.public(row),
+        "id": str(row["id"]), "trade_no": row["trade_no"], **transaction_time.public(shown),
+        **({} if display is None else {"trade_time_precision": None if shown.get("trade_time") is None
+                                       else "date" if shown.get("_day_only") else "time",
+                                       "trade_time_entry_id": str(shown["id"])}),
         "source": row["payer_account"], "source_name": row["payer_name"],
         "target": row["payee_account"], "target_name": row["payee_name"],
         "source_display_account": payer_display, "target_display_account": payee_display,
@@ -252,7 +326,7 @@ def _resolution_metadata(case_id):
             "resolution_revision": resolution["revision"] if resolution is not None else None}
 
 
-def _graph(rows, mirrors):
+def _graph(rows, mirrors, by_id):
     grouped, accounts = defaultdict(list), {}
     for row in rows:
         grouped[(row["payer_account"], row["payee_account"])].append(row)
@@ -272,13 +346,17 @@ def _graph(rows, mirrors):
     for (source, target), values in sorted(grouped.items()):
         dated = [row["trade_time"] for row in values if row["trade_time"] is not None]
         funds = funds_projection.summarize_rows(values)
-        edges.append({"source": source, "target": target, "source_name": max(row["payer_name"] or "" for row in values),
-                      "target_name": max(row["payee_name"] or "" for row in values),
+        clocks = _clock_summary([_display_record(row, mirrors) for row in values],
+                                [by_id[flow_id] for row in values for flow_id in [row["id"], *mirrors.get(row["id"], [])]])
+        source_name, source_names = evidence_resolution.reported_names(row["payer_name"] for row in values)
+        target_name, target_names = evidence_resolution.reported_names(row["payee_name"] for row in values)
+        edges.append({"source": source, "target": target, "source_name": source_name, "target_name": target_name,
+                      "source_names": source_names, "target_names": target_names,
                       "funds": funds, **funds_projection.transaction_fields(values),
                       **({"time_basis_pending": True} if any(row.get("fact_time_pending") for row in values) else {}),
                       **({"funds_pending": True} if any(row.get("fact_pair_pending") for row in values) else {}),
                       "currencies": [value["currency"] for value in funds["totals"]],
-                      "tmin": transaction_time.summary(values)["time_min"], "tmax": transaction_time.summary(values)["time_max"], "time_basis": transaction_time.summary(values)["time_basis"],
+                      "tmin": clocks["time_min"], "tmax": clocks["time_max"], "time_basis": clocks["time_basis"],
                       "ids": [str(flow_id) for row in values for flow_id in [row["id"], *mirrors.get(row["id"], [])]],
                       "summaries": sorted({row["summary"] for row in values if row["summary"]})})
     return nodes, edges
@@ -289,14 +367,14 @@ def time_projection(body, *, ledger_display=False):
     original_ids = {flow_id for row in selected for flow_id in [row["id"], *mirrors.get(row["id"], [])]}
     references = _provenance(body.case_id, original_ids)
     by_id = {row["id"]: row for row in rows}
-    from . import event_resolution, funds_projection
+    from . import analytics, event_resolution, funds_projection
     eligible = selected
+    # Displayed times come from the records this selection holds, as in path research.
+    analytics.ledger_clocks(body.case_id, selected, orders=False)
     transactions = funds_projection.transaction_fields(eligible)
     summary = {**summary, 'selected_count': len(eligible), 'transactions': transactions,
-               'time_basis': transaction_time.summary(eligible)['time_basis'],
-               'time_ordering': transaction_time.summary(eligible)['time_ordering'],
                'amount_totals': transactions['amount_totals']}
-    nodes, edges = _graph(eligible, mirrors)
+    nodes, edges = _graph(eligible, mirrors, by_id)
     event_resolution.decorate_edges(body.case_id, edges)
     evidence_resolution.decorate_accounts(body.case_id, nodes,
         source_sql="select * from effective_flows where case_id=? and id in (select unnest(?::bigint[]))",
@@ -308,15 +386,19 @@ def time_projection(body, *, ledger_display=False):
     policy = _resolution_metadata(body.case_id)
     timeline = defaultdict(list)
     for row in eligible:
-        if row["trade_time"] is not None and summary["time_basis"] != "mixed":
-            timeline[row["trade_time"]].append(row)
+        # One clock basis only: the selection's records then compare with each other.
+        stamp = _first_stamp(row, mirrors, by_id) if summary["time_basis"] != "mixed" else None
+        if stamp is not None:
+            timeline[stamp].append(row)
     ledger = (funds_projection.canvas_ledger_summary(
         body.case_id, original_ids, transactions, summary["funds"]["observation_count"]) if ledger_display else None)
     return {
         "case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": body.scope,
-        "window": {"start": _stamp(body.start), "end": _stamp(body.end), "include_undated": body.include_undated},
+        "window": {"start": _stamp(body.start), "end": _stamp(body.end), "include_undated": body.include_undated,
+                   "until": _stamp(body.until)},
         "summary": summary, "funds": summary["funds"], "time_min": summary["time_min"], "time_max": summary["time_max"],
-        "nodes": nodes, "edges": edges, "flows": [_flow(row, mirrors, references, by_id) for row in selected],
+        "nodes": nodes, "edges": edges,
+        "flows": [_flow(row, mirrors, references, by_id, _display_record(row, mirrors)) for row in selected],
         "timeline": [{"time": _stamp(stamp), "funds": funds_projection.summarize_rows(values),
                       **funds_projection.public_fields(funds_projection.summarize_rows(values))}
                      for stamp, values in sorted(timeline.items())],
@@ -351,15 +433,37 @@ def paths(body):
     end_accounts = _resolve_account(body.end_account, metadata)
     # A path always stays within one currency, including explicitly unknown "".
     # Topology traverses aggregated directed relations; chronology traverses
-    # original canonical occurrences with strictly increasing local timestamps.
+    # original canonical occurrences, each proved later than the one before it
+    # on the transit account's ledger, as the whole-case analysis orders them.
+    chronological = body.mode == "chronological"
+    from . import analytics
+    analytics.ledger_clocks(body.case_id, selected, orders=chronological)
+    unproved, reversed_pairs = set(), set()
     grouped = defaultdict(list)
     for row in selected:
         grouped[(row["payer_account"], row["payee_account"], row["currency"])].append(row)
+    # Hops from each account to an end account by directed relations within one currency:
+    # a step left out is counted only when its target reaches the end in the hops left.
+    # Time and accounts already passed are not considered, so the counts are upper bounds.
+    distance = {}
+    if chronological:
+        reverse = defaultdict(set)
+        for source, target, currency in grouped:
+            reverse[(target, currency or "")].add(source)
+        frontier = deque((account, currency) for account in sorted(end_accounts)
+                         for currency in sorted({currency or "" for _, _, currency in grouped}))
+        distance = dict.fromkeys(frontier, 0)
+        while frontier:
+            node = frontier.popleft()
+            for source in reverse.get(node, ()):
+                if (source, node[1]) not in distance:
+                    distance[(source, node[1])] = distance[node] + 1
+                    frontier.append((source, node[1]))
     adjacency = defaultdict(list)
     for (source, target, currency), values in sorted(grouped.items(), key=lambda item: (item[0][0], item[0][1], item[0][2] or "")):
-        if body.mode == "chronological":
+        if chronological:
             for row in values:
-                adjacency[source].append((target, currency, [row], row["trade_time"]))
+                adjacency[source].append((target, currency, [row], row))
         else:
             adjacency[source].append((target, currency, values, None))
     queue = deque((account, [account], [], None, None) for account in sorted(start_accounts))
@@ -367,18 +471,24 @@ def paths(body):
     if len(queue) > MAX_SEARCH_STATES:
         reason = "search_state_limit"
     while queue and reason is None:
-        account, visited, steps, currency, last_time = queue.popleft()
+        account, visited, steps, currency, previous = queue.popleft()
         if len(steps) >= body.max_hops:
             continue
-        for target, edge_currency, values, stamp in adjacency.get(account, []):
+        for target, edge_currency, values, entry in adjacency.get(account, []):
             examined += 1
             if examined > MAX_SEARCH_STEPS:
                 reason = "search_step_limit"
                 break
             if target in visited or (steps and currency != edge_currency):
                 continue
-            if body.mode == "chronological" and last_time is not None and ((stamp.tzinfo is None) != (last_time.tzinfo is None) or stamp <= last_time):
-                continue
+            if chronological and previous is not None:
+                # The credit into this account must be proved earlier than the debit
+                # out of it; an order the records leave open is not a strict step.
+                relation = analytics.time_relation(previous, entry, account)
+                if relation != -1:
+                    if distance.get((target, edge_currency or ""), body.max_hops) <= body.max_hops - len(steps) - 1:
+                        (unproved if relation is None else reversed_pairs).add((previous["id"], entry["id"]))
+                    continue
             next_steps = steps + [(account, target, edge_currency, values)]
             next_visited = visited + [target]
             if target in end_accounts:
@@ -391,11 +501,16 @@ def paths(body):
                 if len(queue) >= MAX_SEARCH_STATES:
                     reason = "search_state_limit"
                     break
-                queue.append((target, next_visited, next_steps, edge_currency, stamp))
+                queue.append((target, next_visited, next_steps, edge_currency, entry))
     original_ids = {flow_id for _, steps, _ in found for _, _, _, values in steps for row in values
                     for flow_id in [row["id"], *mirrors.get(row["id"], [])]}
     references = _provenance(body.case_id, original_ids)
     by_id = {row["id"]: row for row in rows}
+    # A hop check may compare the transit account's own record of a fact that the
+    # canvas or window left out; its evidence is returned with the check.
+    scope_ids = {str(flow_id) for row in selected for flow_id in [row["id"], *mirrors.get(row["id"], [])]}
+    records = {entry["id"]: entry for row in selected for entry in row.get("_entries", ())}
+    outside = set()
     result = []
     principal_budget = {"remaining": 20}
     for accounts, steps, currency in found:
@@ -409,19 +524,48 @@ def paths(body):
                                   "count": funds_projection.public_fields(funds_projection.summarize_rows(values))["cnt"],
                                   "amount": funds_projection.public_fields(funds_projection.summarize_rows(values))["total"],
                                   "flow_ids": [str(row["id"]) for row in values],
-                                  "first_time": transaction_time.summary(values)["time_min"],
-                                  "last_time": transaction_time.summary(values)["time_max"]}
+                                  # Folded observations keep their own clock: mixed bases give no range.
+                                  **_step_times(values, [by_id[flow_id] for row in values
+                                                         for flow_id in [row["id"], *mirrors.get(row["id"], [])]], mirrors)}
                                  for source, target, step_currency, values in steps]})
+        if chronological:
+            # The pair of times each step was ordered by, and whose ledger wrote them.
+            result[-1]["hop_checks"] = [
+                {**check, "credit_id": str(check["credit_id"]), "debit_id": str(check["debit_id"]),
+                 "display_account": _display_account(check["account"], metadata),
+                 **{side + "_entry_in_scope": None if check[side + "_entry_id"] is None
+                    else check[side + "_entry_id"] in scope_ids for side in ("credit", "debit")}}
+                for check in analytics.hop_checks([values[0] for _, _, _, values in steps])]
+            outside.update(check[side + "_entry_id"] for check in result[-1]["hop_checks"]
+                           for side in ("credit", "debit") if check[side + "_entry_in_scope"] is False)
         from . import principal_evidence
         result[-1]["principal"] = principal_evidence.path_result(
             body.case_id, body, result[-1], by_id, budget=principal_budget)
+    if outside:
+        outside_references = _provenance(body.case_id, {int(flow_id) for flow_id in outside})
+        for path in result:
+            for check in path["hop_checks"]:
+                for side in ("credit", "debit"):
+                    if check[side + "_entry_in_scope"] is False:
+                        entry = records.get(check[side + "_entry_id"], {"id": check[side + "_entry_id"]})
+                        check[side + "_entry_provenance"] = {
+                            "flow_id": str(entry["id"]), **transaction_time.public(entry),
+                            "sources": outside_references.get(int(entry["id"]), [])}
+    if chronological:
+        # Distinct credit-then-debit pairs, whose debit could still reach the end, left out
+        # because the records leave their order open or put the debit first. A truncated
+        # search counts only the pairs it examined.
+        summary["excluded_unproved_order_step_count"] = len(unproved)
+        summary["excluded_reversed_order_step_count"] = len(reversed_pairs)
+        summary["excluded_order_counts_complete"] = reason is None
     evidence_ids = {row["id"] for _, steps, _ in found for _, _, _, values in steps for row in values}
     return {"case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": body.scope,
             "start_accounts": sorted(start_accounts), "end_accounts": sorted(end_accounts),
             "start_display_accounts": [_display_account(account, metadata) for account in sorted(start_accounts)],
             "end_display_accounts": [_display_account(account, metadata) for account in sorted(end_accounts)],
             "mode": body.mode, "currency": body.currency, "paths": result, "complete": reason is None,
-            "flows": [_flow(row, mirrors, references, by_id) for row in selected if row["id"] in evidence_ids],
+            "flows": [_flow(row, mirrors, references, by_id, _display_record(row, mirrors))
+                      for row in selected if row["id"] in evidence_ids],
             "truncation_reason": reason, "summary": summary,
             "completeness_scope": "simple_paths_within_requested_scope_window_currency_and_max_hops",
             "limits": {"max_hops": body.max_hops, "max_paths": body.max_paths, "search_steps": min(examined, MAX_SEARCH_STEPS),
@@ -429,5 +573,5 @@ def paths(body):
                        "max_canvas_flows": MAX_FLOWS},
             **_resolution_metadata(body.case_id),
             "semantics": "simple_directed_paths; same_currency; " +
-                         ("strictly_increasing_local_times; " if body.mode == "chronological" else "topological_only; ") +
+                         ("strictly_increasing_transit_ledger_times; " if chronological else "topological_only; ") +
                          "relationship_amounts_are_not_principal; separate_recorded_book_first_exit_attribution"}

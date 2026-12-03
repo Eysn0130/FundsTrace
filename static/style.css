@@ -1425,6 +1425,8 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 
 .context-matches { min-width: 0; min-height: 0; border-inline-start: 1px solid var(--border); }
 #ctxSuggest { display: grid; grid-template-rows: repeat(2, minmax(0, 1fr)); height: 100%; }
+/* A same-pair group listing its candidate pairs takes half the column. */
+#ctxSuggest:has(.sg-pairs) { grid-template-rows: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); }
 .context-matches .sgroup { display: flex; flex-direction: column; min-height: 0; padding: 10px 14px 12px; }
 .context-matches .sgroup + .sgroup { border-block-start: 1px solid var(--border-strong); }
 .context-matches .sg-title {
@@ -1457,6 +1459,19 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 .context-matches .sg-score b { color: inherit; font-weight: 550; }
 .context-matches .sg-judgment { margin: 0; padding: 0 8px 8px 10px; color: var(--text-primary); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .context-matches .sg-judgment:empty { padding: 0; }
+.context-matches .sg-pairs { padding: 0 8px 10px 10px; }
+.context-matches .sg-pairs-head { margin: 0 0 6px; color: var(--muted); font-size: 12px; line-height: 18px; }
+.context-matches .sg-pair-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.context-matches .sg-pair {
+  display: grid; gap: 2px; min-width: 0; padding: 6px 8px; border: 1px solid var(--context-rule); border-radius: 4px;
+  color: var(--text-primary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere;
+}
+.context-matches .sg-pair.suggested { border-inline-start: 3px solid var(--accent); padding-inline-start: 6px; }
+.context-matches .sg-pair-row b { margin-inline-end: 2px; font-weight: 650; }
+.context-matches .sg-pair-row time { font-variant-numeric: tabular-nums; }
+.context-matches .sg-pair-tags { color: var(--muted); }
+.context-matches :is(.sg-pair-actions, .sg-pair-pager) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block-start: 4px; }
+.context-matches .sg-pair-pager span { color: var(--muted); font-size: 12px; }
 .context-matches .sg-evidence { display: block; margin-top: 5px; color: var(--text-primary); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
 .context-matches .sg-field-receipt { display: block; margin-block-start: 4px; }
 .context-matches .sg-empty { padding: 10px 2px; color: var(--muted); font-size: 12px; }
@@ -1539,7 +1554,7 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 .edge-parties > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .edge-parties > div > span:first-child { color: var(--muted); font-size: 12px; }
 .edge-parties b { color: var(--text-primary); font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
-.edge-parties .mono { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.edge-parties .mono, .edge-parties .edge-party-names { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .edge-parties > img { width: 24px; height: 24px; }
 .edge-facts { display: grid; grid-template-columns: 1fr 2fr; flex: none; border-top: 1px solid var(--border); margin-bottom: 24px; font-size: 14px; }
 .edge-facts > div { display: flex; align-items: baseline; gap: 8px; padding: 12px 10px; min-width: 0; border-bottom: 1px solid var(--border); }
@@ -1561,6 +1576,7 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 .edge-time time span { display: block; margin-top: 2px; }
 #edgeTable .amt { color: var(--text-primary); min-width: 158px; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
 #edgeTable .edge-summary { min-width: 120px; max-width: 220px; overflow-wrap: anywhere; }
+#edgeTable .edge-row-names { display: block; color: var(--muted); font-size: 12px; }
 #edgeTable .edge-row-actions { position: sticky; right: 0; z-index: 1; min-width: 172px; width: 172px; white-space: nowrap; background: var(--surface-raised); border-left: 1px solid var(--border); }
 #edgeTable th:last-child { position: sticky; right: 0; z-index: 2; }
 .edge-row-actions .btn { min-height: 36px; padding: 6px 12px; border-radius: var(--control-radius); font-size: 13px; }

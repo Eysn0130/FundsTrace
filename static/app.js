@@ -92,7 +92,9 @@ async function api(path, opts = {}) {
   try {
     if (!res.ok) {
       let msg = await res.text();
-      try { msg = JSON.parse(msg).detail || msg; } catch (e) { /* 纯文本 */ }
+      // Legacy routes answer {detail}; v1 routes answer {error:{message}}. A JSON
+      // body with neither is never shown raw.
+      try { const body = JSON.parse(msg); msg = body?.detail || body?.error?.message || '请求失败，请稍后重试'; } catch (e) { /* 纯文本 */ }
       throw Object.assign(new Error(String(msg)), { status: res.status, feedbackScope: scope });
     }
     const ct = res.headers.get('content-type') || '';
@@ -568,6 +570,17 @@ function graphImageExportLines() {
   if(encoding)lines.push(`金额→线宽：${encoding.currency||'未标注币种'} ${encoding.min_amount??'—'} — ${encoding.max_amount??'—'} · sqrt · ${window.FundsInvestigation?.active?.()?'当前时间窗口内':''}全追踪图统一比例 1.5–7；未确定金额不映射线宽`);
   const temporal=window.FundsInvestigation?.description?.();if(temporal)lines.push(temporal);
   return lines;
+}
+/* Records behind the relations in the picture: the scope of an image export's
+ * undecided same-pair note. The picture draws no dot; the server writes the
+ * note for exactly these records into the PNG and PDF metadata. */
+function graphImageExportFlowIds() {
+  const ids=new Set();
+  for(const item of state.graph?.getEdges?.()||[]) {
+    const model=item.getModel(),data=model.data||model;
+    if(data.kind!=='source_ledger')for(const id of data.ids||[])ids.add(String(id));
+  }
+  return [...ids];
 }
 function newGraphView(labelMode) {
   const requested = labelMode || new URLSearchParams(window.location.search).get('label_mode');
@@ -1727,9 +1740,9 @@ function initGraph() {
     const source = ev.originalEvent || ev;
     if (source.button != null && source.button !== 0) return;
     if (MIRROR_DOT_SHAPES.includes(ev.target?.get?.('name'))) {
-      // The dot asks about the edge's undecided same-pair group (P0-3).
-      const model = ev.item.getModel();
-      requestMirrorJudgment('dot', model.data?.ids ?? model.ids ?? []);
+      // The dot asks about the undecided same-pair groups it was drawn for (P0-3).
+      const hits = state.graphView.mirrorDotEdges?.get(edgeKey(ev.item.getModel()));
+      requestMirrorJudgment('dot', hits);
       return;
     }
     c.focus?.({ preventScroll: true });
@@ -1979,7 +1992,18 @@ function initEdgeBendDrag(graph) {
 }
 
 /* ---------------- 边标签拖拽（沿线上平移） ---------------- */
-function edgeKey(m) { return m.source + '=>' + m.target; }
+/* One directed endpoint pair, recoverable without ambiguity: '%' and '=>'
+ * inside an endpoint are escaped, so the first '=>' is always the separator
+ * and two different pairs never share a key. Ordinary account texts keep the
+ * historical `source=>target` form. graph-view.js, graph-relations.js,
+ * graph-viewport.js, graph-routing.js and graph-export-geometry.js build the
+ * same key. */
+function edgeKey(m) { return edgeKeyPart(m.source) + '=>' + edgeKeyPart(m.target); }
+function edgeKeyPart(value) { return String(value).replace(/%/g, '%25').replace(/=>/g, '=%3E'); }
+function edgeKeyEndpoints(key) {
+  const at = String(key).indexOf('=>'), decode = value => value.replace(/=%3E/g, '=>').replace(/%25/g, '%');
+  return at < 0 ? null : { source: decode(key.slice(0, at)), target: decode(key.slice(at + 2)) };
+}
 function graphEdgeType(edge) {
   if (edge.source === edge.target) return 'loop';
   const type = state.edgeTypes[edgeKey(edge)] || state.edgeType;
@@ -2528,7 +2552,8 @@ async function refreshCanvasList(keepId) {
 
 function applyCanvasSnapshot(snap) {
   resetGraphView();
-  state.presentation = newGraphPresentation(snap.presentation);
+  state.presentation = newGraphPresentation(snap.display?.edgeKeys === EDGE_KEY_FORMAT ? snap.presentation
+    : legacyEdgeStyleKeys(snap.presentation, [...(snap.edges || []), ...(state.lastGraph?.edges || [])]));
   if ((snap.view?.resolution_revision ?? null) !== (state.lastGraph.resolution_revision ?? null)) {
     state.presentation = newGraphPresentation({ ...state.presentation, hiddenAccounts: [], onlyAccounts: null });
   }
@@ -2546,7 +2571,7 @@ function applyCanvasSnapshot(snap) {
   state.edgeBendPos = {}; state.edgeTypes = {};
   state.edgeSnapshotLabels = {};
   for (const e of (snap.edges || [])) {
-    const k = e.source + '=>' + e.target;
+    const k = edgeKey(e);
     if (Number.isFinite(e.lx) && Number.isFinite(e.ly)) state.edgeSnapshotLabels[k] = { lx:e.lx, ly:e.ly, bw:e.bw, bh:e.bh, manual:e.labelManual!==false };
     if(Number.isFinite(e.labelRatio)&&e.labelRatio>=0&&e.labelRatio<=1)state.edgeLabelPos[k]=e.labelRatio;
     const automatic=e.routeManual===false||e.routeManual!==true&&['screen-right','compact-arc'].includes(e.curvePolicy);
@@ -2564,6 +2589,37 @@ function applyCanvasSnapshot(snap) {
   window.FundsCanvasEditor?.syncControls?.();
   renderGraph();
   scheduleCanvasOpeningFit();
+}
+
+/* Canvases saved before the unambiguous edge key stored edge label and line
+ * styles under the plain `source=>target` text. Such a key is restored only
+ * when it names exactly one endpoint pair among the saved and current
+ * relations; a key two pairs share, or one that cannot be read one way, is
+ * dropped rather than applied to a guessed relation. Bend points, routes and
+ * label positions are saved with explicit endpoints and need no translation. */
+const EDGE_KEY_FORMAT = 'endpoint-pair-v2';
+function legacyEdgeStyleKeys(presentation, edges) {
+  if (!presentation || typeof presentation !== 'object') return presentation;
+  const named = new Map();
+  for (const edge of edges) {
+    if (edge?.source == null || edge?.target == null) continue;
+    const legacy = edge.source + '=>' + edge.target;
+    if (!named.has(legacy)) named.set(legacy, new Set());
+    named.get(legacy).add(edgeKey(edge));
+  }
+  const translate = styles => {
+    if (!styles || typeof styles !== 'object') return styles;
+    const entries = [];
+    for (const [key, value] of Object.entries(styles)) {
+      const pairs = named.get(key);
+      if (pairs?.size === 1) entries.push([[...pairs][0], value]);
+      // A relation not on the canvas now: an old key with a single reading
+      // (one separator) names its endpoints and moves to their new key.
+      else if (!pairs && key.split('=>').length === 2) entries.push([edgeKey({ source: key.split('=>')[0], target: key.split('=>')[1] }), value]);
+    }
+    return Object.fromEntries(entries);
+  };
+  return { ...presentation, edgeLabels: translate(presentation.edgeLabels), edgeStyles: translate(presentation.edgeStyles) };
 }
 
 function scheduleCanvasOpeningFit() {
@@ -3120,7 +3176,7 @@ function renderGraph(rebinding = null) {
   const filtered = typeof FundsGraphPresentation !== 'undefined'
     ? FundsGraphPresentation.displayData(scoped, state.presentation) : scoped;
   const g = window.FundsInvestigation?.scopeGraph?.(filtered, projected) || filtered;
-  view.mirrorDotEdges = mirrorDotEdgeKeys(g.edges, full.mirror_pending);
+  view.mirrorDotEdges = mirrorDotEdgeHits(g.edges, full.mirror_pending);
   updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice));
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
     : (view.fullIndex || FundsGraphView.createIndex(g));
@@ -4616,6 +4672,26 @@ function syncEdgeWorkspaceControls(workspace) {
   workspace.scroll?.sync();
 }
 
+/* Listing order shared with the Excel export: zoned rows by UTC instant, then
+ * unqualified rows by source wall clock, then undated rows. The displayed
+ * source text and the device time zone are never sort keys, and the two
+ * clocks are not interleaved because their relative order is unknown. */
+function flowTimeOrder(a, b) {
+  const key = flow => {
+    const zoned = flow.trade_time_utc != null && flow.trade_time_utc !== '';
+    const value = zoned ? flow.trade_time_utc : flow.trade_time_wall ?? flow.trade_time;
+    if (value == null || value === '') return [2, ''];
+    const [clock, fraction = ''] = String(value).replace('T', ' ').replace(/Z$/, '').split('.');
+    return [zoned ? 0 : 1, `${clock.length === 16 ? clock + ':00' : clock}.${fraction.padEnd(6, '0')}`];
+  };
+  const [domainA, clockA] = key(a), [domainB, clockB] = key(b);
+  if (domainA !== domainB) return domainA - domainB;
+  if (clockA !== clockB) return clockA < clockB ? -1 : 1;
+  // Equal clocks: by ID as the workbook orders them, without Number (IDs exceed 2**53).
+  const idA = String(a.id), idB = String(b.id);
+  return idA.length - idB.length || (idA < idB ? -1 : idA > idB ? 1 : 0);
+}
+
 function renderEdgeRows(workspace) {
   if (!edgeWorkspaceIsCurrent(workspace)) return;
   if (workspace.data.source_ledger?.count > 0) {
@@ -4626,8 +4702,11 @@ function renderEdgeRows(workspace) {
   $('#edgeTbody').innerHTML = workspace.rows.length ? workspace.rows.map(flow => {
     const time = fmtTime(flow.trade_time).replace('T', ' ').split(' ');
     const note = mirrorRowNote(flow);
+    // When the relation's rows report different names, each row states its own.
+    const names = [workspace.data.source_names?.length > 1 && `付款户名 ${flow.payer_name || '未提供'}`,
+      workspace.data.target_names?.length > 1 && `收款户名 ${flow.payee_name || '未提供'}`].filter(Boolean).join(' · ');
     return `<tr data-flow-id="${esc(flow.id)}"${flow.mirror_role === 'folded' ? ' class="mirror-folded"' : ''}><td class="edge-time"><time>${esc(time[0] || '—')}<span>${esc(time[1] || '')}</span></time>${note ? `<span class="sr-only">${esc(note.slice(1))}</span>` : ''}</td>
-      <td class="amt">${moneyHtml(flow.amount, flow.currency)}</td><td class="edge-summary">${esc(flow.summary || '—')}</td>
+      <td class="amt">${moneyHtml(flow.amount, flow.currency)}</td><td class="edge-summary">${names ? `<span class="edge-row-names">${esc(names)}</span>` : ''}${esc(flow.summary || '—')}</td>
       <td class="edge-row-actions"><button type="button" class="btn edge-context" data-id="${esc(flow.id)}" aria-label="查看流水 ${esc(flow.id)} 的前后流水">前后流水</button><button type="button" class="btn edge-more" data-id="${esc(flow.id)}" aria-haspopup="menu" aria-controls="edgeMenu" aria-expanded="false" aria-label="流水 ${esc(flow.id)} 操作"><img class="ui-icon" src="/static/ui-icons/dots.svg" alt=""></button></td></tr>`;
   }).join('') : '<tr><td colspan="4" class="edge-empty">该流向暂无已追踪流水</td></tr>';
   $('#edgeDisplayed').textContent = `已显示 ${fmtCount(workspace.rows.length)} / ${fmtCount(workspace.total)} 条记录`;
@@ -4646,8 +4725,7 @@ async function loadEdgeWorkspace(workspace = edgeWorkspace) {
     const result = await api(`/api/flows?case_id=${encodeURIComponent(workspace.context.caseId)}&ids=${encodeURIComponent(workspace.ids.join(','))}&size=500&granularity=events`);
     if (!edgeWorkspaceIsCurrent(workspace) || request !== workspace.readSequence) return;
     if (!Array.isArray(result.rows)) throw new Error('流水响应不完整');
-    workspace.rows = [...result.rows].sort((a, b) => fmtTime(a.trade_time).localeCompare(fmtTime(b.trade_time))
-      || String(a.id).localeCompare(String(b.id)));
+    workspace.rows = [...result.rows].sort(flowTimeOrder);
     workspace.total = result.total ?? workspace.data.cnt ?? result.rows.length;
     workspace.phase = 'ready'; renderEdgeRows(workspace);
   } catch (error) {
@@ -4686,7 +4764,9 @@ async function showEdgeDrawer(model, item) {
   $('#drawer').classList.remove('account-detail');
   $('#drawer').classList.add('edge-detail', 'open'); $('#drawer').inert = false;
   $('#drawer').setAttribute('aria-hidden', 'false');
-  $('#drawerBody').innerHTML = `<div class="edge-parties"><div><span>${data.kind === 'source_ledger' ? '来源标注付款方' : '付款方'}</span><b>${esc(data.source_name || '未提供户名')}</b><span class="mono">${esc(displayAccount(data.source || model.source))}</span></div><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt="转至"><div><span>${data.kind === 'source_ledger' ? '来源标注收款方' : '收款方'}</span><b>${esc(data.target_name || '未提供户名')}</b><span class="mono">${esc(displayAccount(data.target || model.target))}</span></div></div>
+  // Several reported names for one endpoint are a stated conflict; each row keeps its own name below.
+  const edgePartyNames = names => names?.length > 1 ? `<span class="edge-party-names">所选流水报有 ${names.length} 个户名：${esc(names.join('、'))}；各笔户名见下方明细各行</span>` : '';
+  $('#drawerBody').innerHTML = `<div class="edge-parties"><div><span>${data.kind === 'source_ledger' ? '来源标注付款方' : '付款方'}</span><b>${esc(data.source_name || '未提供户名')}</b>${edgePartyNames(data.source_names)}<span class="mono">${esc(displayAccount(data.source || model.source))}</span></div><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt="转至"><div><span>${data.kind === 'source_ledger' ? '来源标注收款方' : '收款方'}</span><b>${esc(data.target_name || '未提供户名')}</b>${edgePartyNames(data.target_names)}<span class="mono">${esc(displayAccount(data.target || model.target))}</span></div></div>
     <dl class="edge-facts"><div class="edge-coverage"><dt>${hasSource ? '有效交易' : '已追踪'}</dt><dd>${esc(fundsCount(data.funds, data.cnt))}${data.funds?.observation_count > data.cnt ? `（来源 ${fmtCount(data.funds.observation_count)} 条）` : ''}</dd></div>${hasSource ? '<div><dt>可查明细</dt><dd id="edgeSourceCounts">正在读取…</dd></div>' : ''}<div class="edge-totals"><dt class="sr-only">记录金额合计</dt><dd>${totals}</dd></div><div class="edge-span"><dt>时间跨度</dt><dd>${esc(span)}</dd></div></dl>
     ${data.source_ledger_label ? `<p class="source-ledger-note">${esc(data.source_ledger_label)}；关系沿用来源标注方向，不按负号反转。${data.kind === 'source_ledger' ? '端点的付款／收款角色依来源标注，不表示已证实资金转移。' : ''}</p>` : ''}
     <section class="edge-ledger" aria-labelledby="edgeLedgerTitle"><h3 id="edgeLedgerTitle">${hasSource ? '已追踪明细' : '已追踪流水'}<span${hasSource ? ' id="edgeLedgerCount"' : ''}>${hasSource ? '正在读取…' : esc(fundsCount(data.funds, data.cnt))}</span>
@@ -4816,44 +4896,63 @@ function revokeContext(context, token) {
  * adding rows (the trace review modal's 同笔 column already lists them) never
  * ask. State stays in memory per case, canvas and binding generation.
  */
-const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false };
+const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false, anchors: new Map() };
 
-/* Edges of this display that hold both rows of an undecided pair (counted
- * as recorded until judged). A window showing one side has no dot. */
-function mirrorDotEdgeKeys(edges, pending) {
-  const partners = new Map(), keys = new Set();
-  for (const group of pending || []) for (const pair of group?.facts?.pairs || []) {
-    if (pair?.kept == null || pair?.folded == null) continue;
-    const kept = String(pair.kept);
-    partners.set(kept, [...(partners.get(kept) || []), String(pair.folded)]);
+/* Edges of this display that show an undecided group (counted as recorded
+ * until judged): at least one payer-side and one payee-side member of the
+ * group on the edge, whether or not the group has a suggested pair (a group
+ * whose every pair contradicts has none, open PR review 6). Each hit names
+ * the group and the row the modal opens at: a suggested pair whole on the
+ * edge, else the first payer-side member shown. A window showing one side
+ * only has no dot. */
+function mirrorDotEdgeHits(edges, pending) {
+  const groups = [], hits = new Map();
+  for (const group of pending || []) {
+    if (group?.group_key == null) continue;
+    const payers = new Set((group.payer_ids || []).map(String)), payees = new Set((group.payee_ids || []).map(String));
+    if (!payers.size || !payees.size) continue;
+    const pairs = (group.facts?.pairs || []).filter(pair => pair?.kept != null && pair?.folded != null)
+      .map(pair => [String(pair.kept), String(pair.folded)]);
+    groups.push({ group_key: group.group_key, payers, payees, pairs });
   }
-  if (!partners.size) return keys;
+  if (!groups.length) return hits;
   for (const edge of edges || []) {
     if (!edge || edge.kind === 'source_ledger') continue;
-    const ids = new Set((edge.ids || []).map(String));
-    for (const id of ids) {
-      if ((partners.get(id) || []).some(other => ids.has(other))) { keys.add(edgeKey(edge)); break; }
+    const ids = (edge.ids || []).map(String), shown = new Set(ids), found = [];
+    for (const group of groups) {
+      const payer = ids.find(id => group.payers.has(id));
+      if (payer == null || !ids.some(id => group.payees.has(id))) continue;
+      const pair = group.pairs.find(([kept, folded]) => shown.has(kept) && shown.has(folded));
+      found.push({ group_key: group.group_key, anchor: pair ? pair[0] : payer });
     }
+    if (found.length) hits.set(edgeKey(edge), found);
   }
-  return keys;
+  return hits;
 }
 
 function mirrorJudgmentBinding() {
   return `${state.caseId}:${state.canvasId || 0}:${state.canvasGeneration}`;
 }
 
-function requestMirrorJudgment(trigger, ids = null) {
-  // Only 流向追踪 and clicking an edge's dot ask, and only about the groups
-  // those records touch.
-  if (!['track', 'dot'].includes(trigger) || !ids) return;
+function requestMirrorJudgment(trigger, scope = null) {
+  // Only 流向追踪 (with the tracked record IDs) and clicking an edge's dot
+  // (with the hits that dot was drawn for) ask, and only about those groups.
+  if (!['track', 'dot'].includes(trigger) || !scope) return;
   const binding = mirrorJudgmentBinding();
   if (mirrorJudgment.binding !== binding) {
-    Object.assign(mirrorJudgment, { binding, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false });
+    Object.assign(mirrorJudgment, { binding, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false, anchors: new Map() });
   }
   const pending = state.lastGraph?.mirror_pending || [];
-  const scope = new Set(Array.from(ids, String));
+  // A dot opens each of its groups at that pair's row on the edge; another
+  // group that merely has a row on the same edge is not asked about.
+  const hits = trigger === 'dot' ? new Map(Array.from(scope, hit => [hit.group_key, String(hit.anchor)])) : null;
+  const ids = hits ? null : new Set(Array.from(scope, String));
   // Re-tracking a member brings its group back...
-  const touched = pending.filter(group => group.member_ids.some(id => scope.has(String(id))));
+  const touched = pending.filter(group => hits ? hits.has(group.group_key) : group.member_ids.some(id => ids.has(String(id))));
+  for (const group of touched) {
+    if (hits) mirrorJudgment.anchors.set(group.group_key, hits.get(group.group_key));
+    else mirrorJudgment.anchors.delete(group.group_key);
+  }
   // ...also out of the open modal's round, so closing it does not dismiss them.
   const again = new Set(touched.map(group => group.group_key));
   again.forEach(key => mirrorJudgment.dismissed.delete(key));
@@ -4863,6 +4962,26 @@ function requestMirrorJudgment(trigger, ids = null) {
     if (!mirrorJudgment.dismissed.has(group.group_key) && !queued.has(group.group_key)) mirrorJudgment.queue.push(group.group_key);
   }
   pumpMirrorJudgment();
+}
+
+/* The row a queued group opens at. A dot's anchor was taken when the dot was
+ * clicked; the time window may have changed while the group waited, so it is
+ * confirmed against the dots of the current display and taken again from them
+ * (or from a member row a displayed relation still holds) when it left. */
+function mirrorJudgmentAnchor(key, group) {
+  const fallback = group.facts?.pairs?.[0]?.kept || group.member_ids[0];
+  if (!mirrorJudgment.anchors.has(key)) return fallback;
+  for (const hits of state.graphView?.mirrorDotEdges?.values?.() || []) {
+    const hit = hits.find(item => item.group_key === key);
+    if (hit) return String(hit.anchor);
+  }
+  const members = new Set(group.member_ids.map(String));
+  for (const item of state.graph?.getEdges?.() || []) {
+    const model = item.getModel(), data = model.data || model;
+    const shown = data.kind === 'source_ledger' ? null : (data.ids || []).map(String).find(id => members.has(id));
+    if (shown != null) return shown;
+  }
+  return fallback;
 }
 
 function pumpMirrorJudgment() {
@@ -4886,7 +5005,7 @@ function pumpMirrorJudgment() {
     const key = mirrorJudgment.queue.shift();
     const group = pending.find(item => item.group_key === key);
     if (!group || mirrorJudgment.dismissed.has(key)) continue;
-    const anchor = group.facts?.pairs?.[0]?.kept || group.member_ids[0];
+    const anchor = mirrorJudgmentAnchor(key, group);
     mirrorJudgment.current = key;
     // Groups queued before this modal opened form its round; groups that
     // tracking inside the modal adds later stay queued.
@@ -4925,35 +5044,120 @@ function mirrorJudgmentClosed() {
 
 function mirrorGroupBasis(group) {
   const facts = group.facts || {}, money = moneyHtml(facts.amount, facts.currency);
-  if ((facts.payer_count || 0) > 1 || (facts.payee_count || 0) > 1) {
-    return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}`;
-  }
+  const multi = (facts.payer_count || 0) > 1 || (facts.payee_count || 0) > 1;
+  const conflicts = [facts.reference_conflict && (multi ? '含同域不同号的参考号' : '两侧参考号同域不同号'),
+    facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同')].filter(Boolean).map(text => ` · ${text}`).join('');
+  if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
   const pair = facts.pairs?.[0];
-  if (pair?.gap_seconds != null) {
-    const gap = pair.gap_seconds < 3600 ? `${Math.round(pair.gap_seconds / 60)} 分钟` : `${(pair.gap_seconds / 3600).toFixed(1)} 小时`;
-    return `两侧相差 ${esc(gap)} · ${money}`;
-  }
-  return `两侧日期 ${esc((pair?.dates || []).join('／'))} · ${money}`;
+  if (pair?.gap_seconds != null) return `两侧相差 ${esc(mirrorGapText(pair.gap_seconds))} · ${money}${conflicts}`;
+  return `两侧日期 ${esc((pair?.dates || []).join('／'))} · ${money}${conflicts}`;
+}
+
+function mirrorGapText(seconds) {
+  return seconds < 3600 ? `${Math.round(seconds / 60)} 分钟` : `${(seconds / 3600).toFixed(1)} 小时`;
+}
+
+/* "Same" for the whole group states its suggested pairs. It is offered only
+ * when those pairs pair every member: when no pair can be stated (every
+ * candidate pair carries contradicting scoped references, or was told apart),
+ * when the sides differ in size or a member is left unpaired (which record is
+ * the counterpart is then the user's to name, open PR review 7), and for a
+ * group too large to answer at once. Different order numbers in free
+ * summaries only lower the score. */
+function mirrorSameUnavailable(group) {
+  const facts = group?.facts || {}, count = Number(facts.pair_count);
+  return !!group?.oversize || !(count > 0) || (group?.payer_ids?.length ?? facts.payer_count) !== count
+    || (group?.payee_ids?.length ?? facts.payee_count) !== count;
+}
+
+function mirrorSameBlocked(group, multi) {
+  if (group.oversize) return `记录过多（${fmtCount(group.member_ids.length)} 条），请在下方逐对认定`;
+  if (Number(group.facts?.pair_count) > 0) return '两侧条数不同或有记录配不上，请在下方逐对指定哪一对是同一笔';
+  return group.facts?.reference_conflict
+    ? `两侧参考号同域不同号，无法配成${multi ? '同一批' : '同一笔'}；可答${multi ? '各自独立' : '两笔'}${multi ? '或逐对认定' : ''}`
+    : '各对此前均已认定不是同一笔，无可合并的配对';
+}
+
+/* The candidate pairs of a group, a page at a time, each with its two
+ * original records (time, amount, summary) and its own answer, so the user
+ * names the pair a voucher supports (open PR review 7). */
+function mirrorPairsMarkup(group) {
+  const page = group.pair_page;
+  if (!page || group.verdict) return '';
+  const key = esc(group.group_key);
+  const record = (label, row) => `<span class="sg-pair-row"><b>${label}</b> <time>${esc(row.trade_time || '—')}</time>
+    · ${moneyHtml(row.amount, row.currency)}${row.summary ? ` · ${esc(row.summary)}` : ''}</span>`;
+  const items = (page.items || []).map(item => {
+    const tags = [item.suggested && '建议配对', item.gap_seconds != null && `相差 ${mirrorGapText(item.gap_seconds)}`,
+      item.reference_conflict && '参考号同域不同号', item.order_conflict && '摘要单号不同',
+      item.judged === 'separate' && '已认定两笔'].filter(Boolean);
+    const answer = (verdict, label) => `<button type="button" class="btn small" data-mirror-pair="${verdict}" data-group="${key}"
+      data-payer="${esc(item.payer.id)}" data-payee="${esc(item.payee.id)}"${verdict === 'separate' && item.judged === 'separate'
+        ? ' data-locked="true" disabled' : ''}>${label}</button>`;
+    return `<li class="sg-pair${item.suggested ? ' suggested' : ''}">${record('付', item.payer)}${record('收', item.payee)}
+      ${tags.length ? `<span class="sg-pair-tags">${esc(tags.join(' · '))}</span>` : ''}
+      <span class="sg-pair-actions">${answer('same', '同一笔')}${answer('separate', '两笔')}</span></li>`;
+  }).join('');
+  const shown = (page.items || []).length, last = page.offset + shown;
+  const step = (offset, label, open) => `<button type="button" class="btn small" data-mirror-page="${offset}" data-group="${key}"
+    ${open ? '' : ' data-locked="true" disabled'}>${label}</button>`;
+  const pager = page.total > shown ? `<span class="sg-pair-pager">${step(Math.max(0, page.offset - page.limit), '上一页', page.offset > 0)}
+    <span>第 ${fmtCount(page.offset + 1)}–${fmtCount(last)} 对</span>${step(page.offset + page.limit, '下一页', last < page.total)}</span>` : '';
+  return `<div class="sg-pairs" role="group" aria-label="逐对认定"><p class="sg-pairs-head">逐对认定 · 候选 ${fmtCount(page.total)} 对</p>
+    <ol class="sg-pair-list">${items}</ol>${pager}</div>`;
 }
 
 function mirrorGroupMarkup(selection, visible) {
   const groups = selection.data.mirror_groups || [];
   if (!groups.length) return '';
   const items = groups.map(group => {
-    const complete = group.member_ids.every(id => visible.has(String(id)));
-    const multi = group.payer_ids.length > 1 || group.payee_ids.length > 1;
+    const complete = !group.oversize && group.member_ids.every(id => visible.has(String(id)));
+    const multi = group.oversize || group.payer_ids.length > 1 || group.payee_ids.length > 1;
     const score = Number(group.score_same) || 0;
+    const unpairable = mirrorSameUnavailable(group);
+    const blocked = unpairable ? mirrorSameBlocked(group, multi) : '';
+    const together = !unpairable && multi ? ` · 按下列建议配对 ${fmtCount(group.facts?.pair_count)} 对` : '';
     const option = (verdict, label, value) => `<button class="sg-item sg-mirror" type="button" data-mirror-verdict="${verdict}"
-        data-group="${esc(group.group_key)}" aria-pressed="${String(group.verdict === verdict)}"${complete ? '' : ' disabled'}>
+        data-group="${esc(group.group_key)}" aria-pressed="${String(group.verdict === verdict)}"${complete && !(verdict === 'same' && unpairable) ? '' : ' disabled'}>
         <span class="sg-main"><b>${label}</b></span>
         <span class="sg-score"><span class="sr-only">评分 </span><b>${esc(`${value}/100`)}</b></span>
-        <span class="sg-basis">${mirrorGroupBasis(group)}</span></button>`;
+        <span class="sg-basis">${verdict === 'same' && blocked ? esc(blocked)
+          : verdict === 'separate' && group.oversize ? esc('记录过多，请在下方逐对认定') : mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
     return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
       ${option('same', multi ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
-      <p class="sg-judgment" role="status">${complete ? '' : '筛选后只显示部分相关流水。'}</p></div>`;
+      <p class="sg-judgment" role="status">${complete || group.oversize ? '' : '筛选后只显示部分相关流水。'}</p>${mirrorPairsMarkup(group)}</div>`;
   }).join('');
   return `<section class="sgroup"><h3 class="sg-title">同笔</h3>
     <div class="sg-items" tabindex="0" role="region" aria-label="同笔列表">${items}</div></section>`;
+}
+
+/* Another page of a group's candidate pairs, bound to this modal's case and
+ * analysis revision; a page from a newer revision is not shown. */
+async function loadMirrorPairPage(selection, key, offset) {
+  const context = selection.context, group = (selection.data?.mirror_groups || []).find(item => item.group_key === key);
+  if (!group?.pair_page || selection.mirrorSubmitting || selection.mirrorPaging) return;
+  selection.mirrorPaging = true; syncContextSelection();
+  try {
+    const params = new URLSearchParams({ offset: String(Math.max(0, offset)), limit: String(group.pair_page.limit || 20) });
+    if (group.pair_page.anchor) params.set('anchor', group.pair_page.anchor);
+    const page = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-groups/${encodeURIComponent(key)}/pairs?${params}`);
+    if (!contextIsCurrent(selection, context) || state.ctx !== selection) return;
+    if (page?.group_key !== key || page.analysis_revision !== selection.data.analysis_revision) {
+      toast('分析已更新，请重新打开追踪核对', 'err'); return;
+    }
+    group.pair_page = page;
+    renderSuggestions(visibleContextRows(selection));
+    // Keep the new page in view inside the 同笔 column.
+    const list = [...document.querySelectorAll('#ctxSuggest [data-mirror-group]')]
+      .find(node => node.dataset.mirrorGroup === key)?.querySelector('.sg-pairs');
+    const box = list?.closest('.sg-items');
+    if (list?.getBoundingClientRect && box) box.scrollTop += list.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  } catch (error) {
+    if (contextIsCurrent(state.ctx, context)) toast(error.message || '候选配对未读取', 'err');
+  } finally {
+    selection.mirrorPaging = false;
+    if (state.ctx && !state.ctx.closed) syncContextSelection();
+  }
 }
 
 // A judgment changes which transaction-table rows render light and select
@@ -4962,14 +5166,17 @@ async function refreshMirrorRows(context) {
   if (isCurrentCase(context) && !state.graphLoading) await doSearch(state.search.page || 1, { refresh: true });
 }
 
-async function submitMirrorDecision(selection, key, verdict) {
+/* With ``pair`` ([payer id, payee id]) the answer is about that pair only. */
+async function submitMirrorDecision(selection, key, verdict, pair = null) {
   const context = selection.context, group = (selection.data?.mirror_groups || []).find(item => item.group_key === key);
-  if (!group || selection.mirrorSubmitting) return;
+  if (!group || selection.mirrorSubmitting || selection.mirrorPaging) return;
   selection.mirrorSubmitting = true; syncContextSelection();
   try {
+    const body = pair ? { group_key: key, member_ids: pair.map(String), verdict, scope: 'pair',
+      analysis_revision: selection.data.analysis_revision }
+      : { group_key: key, member_ids: group.member_ids.map(String), verdict, analysis_revision: selection.data.analysis_revision };
     const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-decisions`, {
-      method: 'POST', ...jsonOpts({ group_key: key, member_ids: group.member_ids.map(String), verdict,
-        analysis_revision: selection.data.analysis_revision }) });
+      method: 'POST', ...jsonOpts(body) });
     if (result?.group_key !== key) return;
     mirrorJudgment.decided.add(key);
     if (!contextIsCurrent(selection, context)) {
@@ -5075,7 +5282,12 @@ function syncContextSelection() {
   $$('#ctxSuggest .sg-item').filter(button => button.dataset.mirrorVerdict).forEach(button => {
     const group = selection?.data?.mirror_groups?.find(item => item.group_key === button.dataset.group);
     const visible = new Set(visibleContextRows(selection).map(row => String(row.id)));
-    button.disabled = !ready || !!selection?.mirrorSubmitting || !group?.member_ids.every(id => visible.has(String(id)));
+    button.disabled = !ready || !!selection?.mirrorSubmitting || !!selection?.mirrorPaging || !!group?.oversize
+      || !group?.member_ids.every(id => visible.has(String(id)))
+      || button.dataset.mirrorVerdict === 'same' && mirrorSameUnavailable(group);
+  });
+  $$('#ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page]').forEach(button => {
+    button.disabled = !ready || !!selection?.mirrorSubmitting || !!selection?.mirrorPaging || button.dataset.locked === 'true';
   });
   $$('#ctxSuggest .sg-item').filter(button => !button.dataset.mirrorVerdict).forEach(button => {
     const selected = active?.key === button.dataset.key;
@@ -5423,6 +5635,18 @@ function renderSuggestions(rows) {
     button.onclick = () => {
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
       void submitMirrorDecision(selection, button.dataset.group, button.dataset.mirrorVerdict);
+    };
+  });
+  wrap.querySelectorAll('[data-mirror-pair]').forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      void submitMirrorDecision(selection, button.dataset.group, button.dataset.mirrorPair, [button.dataset.payer, button.dataset.payee]);
+    };
+  });
+  wrap.querySelectorAll('[data-mirror-page]').forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      void loadMirrorPairPage(selection, button.dataset.group, Number(button.dataset.mirrorPage));
     };
   });
   wrap.querySelectorAll('[data-destination-original]').forEach(button => {
@@ -7501,7 +7725,7 @@ function bindUI() {
     return current() ? { case_id: context.caseId, case_name: caseName, w: width, h: height, nodes: prepared.map(entry => entry.node), edges,
       presentation: newGraphPresentation(state.presentation),
       display: { layout:state.layout,edgeType:state.edgeType,edgeLabels:[...state.edgeLabels],showIds:state.showIds,showPhotos:state.showPhotos,
-        labelMode:view.labelMode,labelRenderPolicy:'clean-midpoint-v1' },
+        labelMode:view.labelMode,labelRenderPolicy:'clean-midpoint-v1',edgeKeys:EDGE_KEY_FORMAT },
       view: {scope, ...projectionMetadata, ...(state.lastGraph.resolution ? { statistics_policy: state.lastGraph.statistics_policy, resolution_revision: state.lastGraph.resolution.revision } : {}), mode: graphViewIsFiltered() ? 'filtered' : state.graphView.visibleIds ? 'neighborhood' : 'overview',
         ...(scope==='visible'&&window.FundsInvestigation?.exportWindow?.()?{time_window:window.FundsInvestigation.exportWindow()}:{}),
         ...(snapshotWidths?{amount_width:graphAmountWidthMetadata(snapshotWidths)}:{}),
@@ -7530,8 +7754,8 @@ function bindUI() {
     state.graphView.openingFit?.cancel();
     if (format === 'xlsx') {
       task.setPhase('generating');
-      const expected=state.lastGraph.analysis_revision;
-      const response = await fetch(`/api/export/tracked.xlsx?case_id=${context.caseId}&canvas_id=${context.canvasId || 0}${expected?`&expected_revision=${encodeURIComponent(expected)}`:''}`);
+      const expected=state.lastGraph.analysis_revision, membership=state.lastGraph.membership_digest;
+      const response = await fetch(`/api/export/tracked.xlsx?case_id=${context.caseId}&canvas_id=${context.canvasId || 0}${expected?`&expected_revision=${encodeURIComponent(expected)}`:''}${membership?`&membership_digest=${encodeURIComponent(membership)}`:''}`);
       const blob = await exportResponse(response, task.isCurrent);
       if (blob && task.isCurrent()) downloadBlob(blob, `资金追踪流水_案件${context.caseId}_画布${context.canvasId || 0}.xlsx`);
       return;
@@ -7547,18 +7771,20 @@ function bindUI() {
       const snapshot = await window.__collectSnapshot();
       if (!assertGraph()) return;
       if (!snapshot?.nodes?.length) throw new Error('当前范围暂无图谱');
-      const response = await fetch('/api/export/graph.html', { method: 'POST', ...jsonOpts({ ...snapshot, canvas_id: context.canvasId || 0 }) });
+      const response = await fetch('/api/export/graph.html', { method: 'POST', ...jsonOpts({ ...snapshot, canvas_id: context.canvasId || 0,
+        ...(state.lastGraph.membership_digest ? { membership_digest: state.lastGraph.membership_digest } : {}) }) });
       const blob = await exportResponse(response, current);
       if (!assertGraph()) return;
       if (blob) downloadBlob(blob, `${snapshot.case_name || '资金图谱'}_图谱.html`);
       return;
     }
-    const description = graphImageExportLines().join('\n');
+    const description = graphImageExportLines().join('\n'), flowIds = graphImageExportFlowIds();
     const url = await exportHiResPng(format === 'pdf' ? 3 : 2, current);
     if (!assertGraph()) return;
     if (!url?.startsWith('data:image/png')) throw new Error('未获得图像数据，请重试');
     task.setPhase('generating');
-    const response = await fetch(`/api/export/graph.${format}`, { method: 'POST', ...jsonOpts({ image: url, description, case_id:context.caseId, expected_revision:state.lastGraph.analysis_revision }) });
+    const response = await fetch(`/api/export/graph.${format}`, { method: 'POST', ...jsonOpts({ image: url, description, case_id:context.caseId, canvas_id:context.canvasId || 0, flow_ids:flowIds,
+      expected_revision:state.lastGraph.analysis_revision, ...(state.lastGraph.membership_digest ? { membership_digest: state.lastGraph.membership_digest } : {}) }) });
     const blob = await exportResponse(response, current);
     if (!assertGraph()) return;
     if (blob) downloadBlob(blob, `${filename}.${format}`);

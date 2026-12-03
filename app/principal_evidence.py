@@ -188,6 +188,11 @@ def path_result(case_id, body, path, by_id, *, budget=None):
     def unavailable(reason, *, limited=False):
         return {**output, "status": "limited" if limited else "unknown", "reasons": [reason]}
 
+    # A playback frame's interval ends at its point when the point shares the bounds' basis.
+    last = body.end
+    until = getattr(body, "until", None)
+    if until is not None and (last is None or (last.tzinfo is None) == (until.tzinfo is None)):
+        last = until if last is None else min(last, until)
     if any(row.get("trade_time_utc") is not None for row in by_id.values()) and any(
             value is not None and value.tzinfo is None for value in (body.start, body.end)):
         return unavailable("source_wall_window_not_absolute")
@@ -221,7 +226,7 @@ def path_result(case_id, body, path, by_id, *, budget=None):
             stamp = own.get("trade_time")
             stamp = datetime.fromisoformat(stamp) if isinstance(stamp, str) else stamp
             if (stamp is None or body.start is not None and stamp < body.start
-                    or body.end is not None and stamp > body.end):
+                    or last is not None and stamp > last):
                 return None
             identifier = str(own["id"])
             mapped[identifier] = own
@@ -247,7 +252,7 @@ def path_result(case_id, body, path, by_id, *, budget=None):
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
         where f.case_id=? and f.currency=? and coalesce(s.entity_id,f.self_account) in (select unnest(?::varchar[]))""",
         [case_id, currency, accounts])
-    start, end = body.start or span["lo"], body.end or span["hi"]
+    start, end = body.start or span["lo"], last or span["hi"]
     if start is None or end is None or start > end:
         return unavailable("no_own_ledger_entries_in_window")
     values = []
