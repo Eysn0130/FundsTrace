@@ -853,19 +853,28 @@ def open_count(case_id, canvas_id, view):
     """How many of the canvas's source postings a frame's point reaches without proving (frame_rows' second list).
 
     Only the candidates are read: unqualified records stored at the midnight of
-    the point's own day, inside the window, whose source proves no time of day.
-    A point that is an instant or a day's end leaves none open and reads none.
+    the point's own day, inside the window, or of the day a bare window starts
+    inside (transaction_time.open_start), whose source proves no time of day.
+    A point that is an instant, or a day's end with no such start day, reads none.
     """
     from . import transaction_time, time_precision
-    midnight = transaction_time.open_day(view.until)
-    if midnight is None:
+    midnight, edge = transaction_time.open_day(view.until), transaction_time.open_start(view.start, view.until)
+    conditions, values = [], []
+    if midnight is not None:
+        clause, params, _ = transaction_time.window(view.start, view.end, "f")
+        conditions.append("(f.trade_time=?" + (f" and ({clause})" if clause else "") + ")")
+        values += [midnight, *params]
+    if edge is not None:
+        # Stored before the window's start, which lies inside that day.
+        conditions.append("f.trade_time=?")
+        values.append(edge)
+    if not conditions:
         return 0
-    clause, params, _ = transaction_time.window(view.start, view.end, "f")
     candidates = db.q_raw("""select f.* from source_ledger_index l
         join effective_visible_flows f on f.case_id=l.case_id and f.id=l.flow_id
         where l.case_id=? and exists(select 1 from tracked_flows t where t.case_id=l.case_id and t.canvas_id=? and t.flow_id=l.flow_id)
-            and f.trade_time_utc is null and f.trade_time=?""" + (f" and ({clause})" if clause else ""),
-        [case_id, canvas_id, midnight, *params])
+            and f.trade_time_utc is null and (""" + " or ".join(conditions) + ")",
+        [case_id, canvas_id, *values])
     dated = time_precision.day_only(case_id, {row["id"]: row["trade_time"] for row in candidates})
     rows = [row for row in candidates if row["id"] in dated]
     entries = information(case_id, [row["id"] for row in rows]) if rows else {}

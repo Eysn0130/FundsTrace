@@ -3126,6 +3126,18 @@ def _date_only(value):
     return bool(re.fullmatch(r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{8}", raw))
 
 
+def _shown_time(value):
+    """A time cell's text as its sheet shows it, for retained time evidence.
+
+    The XLSX reader keeps a date cell's value as a datetime and marks a number
+    format that shows only the date (``date_only``); the XLS reader already turns
+    such a cell into a date. Both are written as the date, so the evidence of a
+    date cell and of a cell that writes 00:00:00 stay apart as in CSV text."""
+    if isinstance(value, _WorkbookValue) and value.date_only and isinstance(value.value, dt.date):
+        return (value.value.date() if isinstance(value.value, dt.datetime) else value.value).isoformat()
+    return _text(value)
+
+
 def _value(row, candidate):
     if "source_component" in candidate:
         return candidate["source_component"]
@@ -7350,7 +7362,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     values, limited = [], False
                     for field in ("trade_time", "time_part"):
                         for item in row_candidates.get(field, []):
-                            value = _text(_value(row, item))
+                            value = _shown_time(_value(row, item))
                             if not value:
                                 continue
                             entry = {"role": item.get("time_role", "unspecified"), "column": _text(headers[item["index"]]),
@@ -7360,7 +7372,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                 limited = True
                             else:
                                 values.append(entry)
-                    details["source_time_evidence"] = json.dumps({"policy": "source-time-roles-v1",
+                    details["source_time_evidence"] = json.dumps({"policy": table_time_formats.SOURCE_TIME_POLICY,
                         "ordinary_time_role": ("transaction" if any(value["role"] == "transaction" for value in values) else "unspecified") if result is not None else None, "values": values},
                         ensure_ascii=False, separators=(",", ":"))
                     if limited:

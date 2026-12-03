@@ -173,6 +173,19 @@ def open_day(point):
     return datetime.combine(point.date(), time.min)
 
 
+def open_start(start, point):
+    """The midnight of the day a bare window starts inside, once a bare point has reached the start.
+
+    Such a record of that day may lie before the start or after it. No point
+    proves it inside the window, so every frame lists it apart. The window,
+    played or not, still leaves it out by its stored midnight.
+    """
+    if start is None or point is None or start.tzinfo is not None or point.tzinfo is not None or point < start:
+        return None
+    midnight = datetime.combine(start.date(), time.min)
+    return None if start == midnight else midnight
+
+
 def point_text(value):
     """A playback point as shown: a bare point at a day's last instant holds the whole day."""
     value = text(value)

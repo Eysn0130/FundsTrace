@@ -16,8 +16,12 @@
   // Offset bounds select zoned records only, so their points are instants too: only this case remains.
   const UNSAVED_FRAME = '本次播放的帧不能存为时间窗口：边界未带时区偏移，记录带时区；需要保存时请改用带偏移的边界';
   // A record whose source proves no time of day is proved at that day's end, never at a point inside
-  // it. A window still selects it by that date, so such a frame cannot become a window.
-  const OPEN_DAY_FRAME = '当日时刻未知的记录存为时间窗口会按日期计入，不能应用此帧';
+  // it; one of the day a window starts inside is proved by no point. A window still selects either by
+  // its stored date (counting the first, leaving out the second), so such a frame cannot become a window.
+  const OPEN_DAY_FRAME = '当日时刻未知的记录存为时间窗口会按日期计入或排除，不能应用此帧';
+  // A bare start after its day's midnight: that day's records of unknown time may lie on either side.
+  const startsInsideDay = value => /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(value || '') && !zoned(value)
+    && !/^\d{4}-\d{2}-\d{2}[ T]00:00(?::00(?:\.0+)?)?$/.test(value);
   const UNREAD_FRAME = '此帧读数未就绪，暂不能应用此帧';
   const pointLabel = value => /^\d{4}-\d{2}-\d{2}[ T]23:59:59\.999999$/.test(value || '') ? `${value.slice(0, 10)} 当日结束` : value;
   const openDay = frame => { const open = frame?.summary?.time_of_day_unknown; return open?.cnt || open?.source_ledger_count ? open : null; };
@@ -362,7 +366,7 @@
     const times = (result.timeline || []).map(item => item.time).filter(Boolean);
     node.textContent = result.summary?.time_basis === 'mixed'
       ? '含有区与未标时区记录，绝对先后未知，不能共同播放；每笔来源时间仍保留，可按来源壁钟筛选。'
-      : times.length ? `当前所选交易时间：${pointLabel(times[0])} — ${pointLabel(times.at(-1))} · ${times.length} 个时间点；播放按时间累计，排除无时间记录；当日时刻未知的记录到当日结束才计入，当日内各帧单独列出。`
+      : times.length ? `当前所选交易时间：${pointLabel(times[0])} — ${pointLabel(times.at(-1))} · ${times.length} 个时间点；播放按时间累计，排除无时间记录；当日时刻未知的记录到当日结束才计入，当日内各帧单独列出。${startsInsideDay(result.window?.start) ? `起点 ${result.window.start} 在当日内部：该日时刻未知的记录可能在窗口内外，各帧都单独列出、不计入。` : ''}`
       : '当前窗口没有命中的带时间交易记录。';
   }
   async function timeDialog(play = false) {

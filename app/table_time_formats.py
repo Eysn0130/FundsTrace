@@ -97,11 +97,19 @@ def source_time_value(raw):
     return result
 
 
+# Retained time cells. v1 wrote a workbook date cell by its value, so a cell whose
+# number format shows only the date read as its midnight; v2 writes each cell as
+# the sheet shows it, that cell as its date. Both are read back.
+SOURCE_TIME_POLICY = "source-time-roles-v2"
+LEGACY_SOURCE_TIME_POLICY = "source-time-roles-v1"
+SOURCE_TIME_POLICIES = frozenset({LEGACY_SOURCE_TIME_POLICY, SOURCE_TIME_POLICY})
+
+
 def validate_source_time_evidence(raw):
     try:
         value = json.loads(raw)
         if (not isinstance(value, dict) or set(value) != {"policy", "ordinary_time_role", "values"}
-                or value["policy"] != "source-time-roles-v1" or value["ordinary_time_role"] not in {None, "transaction", "unspecified"}
+                or value["policy"] not in SOURCE_TIME_POLICIES or value["ordinary_time_role"] not in {None, "transaction", "unspecified"}
                 or not isinstance(value["values"], list)):
             return False
         for item in value["values"]:

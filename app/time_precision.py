@@ -13,7 +13,13 @@ CHUNK = 4096
 
 
 def of(trade_time, locator):
-    """Return (precision, source_day): 'date', 'date_or_midnight', 'time' or None."""
+    """Return (precision, source_day): 'date', 'date_or_midnight', 'time' or None.
+
+    The retained source cells decide, whatever the table format: cells that write
+    only a date give 'date'; a cell that writes a time of day, 00:00:00 included,
+    gives 'time'. Evidence that cannot tell them apart leaves a midnight
+    'date_or_midnight'.
+    """
     stamp = transaction_time.parsed(trade_time)
     if stamp is None:
         return None, None
@@ -28,8 +34,10 @@ def of(trade_time, locator):
         return unproved_clock
     if all(table_import._date_only(raw) for raw in inputs):
         return ("date", source_day) if midnight else (None, None)
-    # Workbook cells with a date format can also be recorded as midnight text.
-    if (locator.get("sheet") and midnight
+    # Before v2 a workbook date cell whose format showed only the date was written
+    # as its midnight, the same text as a cell that writes 00:00:00.
+    if (evidence.get("policy") == table_import.table_time_formats.LEGACY_SOURCE_TIME_POLICY
+            and locator.get("sheet") and midnight
             and all(table_import._date_only(raw) or raw == transaction_time.text(stamp) for raw in inputs)):
         return unproved_clock
     return "time", None

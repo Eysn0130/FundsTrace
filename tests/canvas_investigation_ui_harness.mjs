@@ -570,7 +570,7 @@ test('a frame names the records its point reaches without proving, and cannot be
   assert.ok(h.api.description().includes('窗口内累计至 2026-03-04 06:00:00：' + sentence + ' · '));
   assert.equal(h.api.exportWindow().time_of_day_unknown.source_ledger_count, 2);
   assert.equal(h.element('investigationKeep').disabled, true);
-  assert.match(h.element('investigationFrame').textContent, /当日时刻未知的记录存为时间窗口会按日期计入，不能应用此帧/);
+  assert.match(h.element('investigationFrame').textContent, /当日时刻未知的记录存为时间窗口会按日期计入或排除，不能应用此帧/);
   // A narrower view draws source postings (/api/graph/view) and names those the point leaves out.
   h.api.scopeGraph({ nodes: [{ account: 'A' }], edges: [] }, h.currentVisible());
   h.respond(h.calls.length - 1, { nodes: [{ account: 'A' }], edges: [] }); await flush(); h.api.sync();
@@ -582,6 +582,25 @@ test('a frame names the records its point reaches without proving, and cannot be
   await playAt(g, '2026-03-04 06:00:00', openFrame({ cnt: 0, amount_totals: [], ids: [], source_ledger_count: 1 }));
   assert.ok(g.element('investigationFrame').textContent.includes('1/1 · 1 笔 · CNY 20.00 · 临时预览'), g.element('investigationFrame').textContent);
   assert.equal(g.api.exportWindow().time_of_day_unknown, undefined);
+  assert.equal(g.element('investigationKeep').disabled, true);
+});
+
+test('a window starting inside a day says its records of unknown time stay apart, also at a day end', async () => {
+  const h = fixture(), opening = h.api.execute('timeWindow'); h.respond(0); await opening;
+  // The range line names a bare start after its day's midnight only.
+  for (const [start, named] of [['2026-03-04 06:00:00', true], ['2026-03-04 00:00:00', false], ['2026-03-04 06:00:00+08:00', false]]) {
+    h.element('investigationStart').value = start; h.element('investigationEnd').value = '';
+    const checking = h.element('investigationTimePreview').click(); await flush();
+    const result = projection(); result.window = { start, end: null, include_undated: true, until: null };
+    h.respond(h.calls.length - 1, result); await checking;
+    assert.equal(h.element('investigationTimeRange').textContent.includes(`起点 ${start} 在当日内部：该日时刻未知的记录可能在窗口内外，各帧都单独列出、不计入。`), named, start);
+  }
+  // A day-end frame names no day of its own but still lists the start day's record, and still cannot become a window.
+  const g = fixture();
+  await playAt(g, '2026-03-05 23:59:59.999999', openFrame({ date: null }));
+  assert.ok(g.element('investigationFrame').textContent.includes(
+    '累计至 2026-03-05 当日结束 · 1/1 · 确定 1 笔 · CNY 20.00；另有当日时刻未知 1 笔 · CNY 10.00，未计入 · 临时预览'), g.element('investigationFrame').textContent);
+  assert.equal(g.api.exportWindow().time_of_day_unknown.date, null);
   assert.equal(g.element('investigationKeep').disabled, true);
 });
 

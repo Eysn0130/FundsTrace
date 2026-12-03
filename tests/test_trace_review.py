@@ -281,11 +281,14 @@ def test_review_source_accounts_supply_direction_and_original_time_precision(cli
     assert client.get(path).json() == before
 
 
-def test_review_marks_workbook_date_or_midnight_when_journal_loses_the_cell_type(client, make_case):
+def test_review_reads_workbook_cells_as_shown_and_an_old_journal_as_possibly_dated(client, make_case):
+    """A date cell (format yyyy-mm-dd) is a date; a date-time cell (format yyyy-mm-dd h:mm:ss) at
+    midnight is a time. An old journal wrote both as midnight text and cannot tell them apart."""
     from datetime import date, datetime
     from io import BytesIO
 
     from openpyxl import Workbook
+    from app import db
     from test_automatic_table_import import preview
     from test_feedback_import_api import complete
 
@@ -300,13 +303,31 @@ def test_review_marks_workbook_date_or_midnight_when_journal_loses_the_cell_type
     workbook.save(buffer)
     source = preview(client, case, buffer.getvalue(), "synthetic.xlsx")
     assert complete(client, case, source)["result"]["ok"] == 3
-    expected = {"SYN-TYPED-DATE": ("date_or_midnight", "2026-07-05"),
-                "SYN-TYPED-MIDNIGHT": ("date_or_midnight", "2026-07-06"),
-                "SYN-TEXT-DATE": ("date", "2026-07-07")}
-    for row in client.get(f"/api/v1/cases/{case}/flows").json()["items"]:
-        opened = review(client, case, row["id"])
-        fields = next(item["review_fields"] for item in opened["rows"] if item["id"] == row["id"])
-        assert (fields["trade_time_precision"], fields["trade_time_source_date"]) == expected[row["trade_no"]]
+
+    def precisions():
+        result = {}
+        for row in client.get(f"/api/v1/cases/{case}/flows").json()["items"]:
+            opened = review(client, case, row["id"])
+            fields = next(item["review_fields"] for item in opened["rows"] if item["id"] == row["id"])
+            result[row["trade_no"]] = (fields["trade_time_precision"], fields["trade_time_source_date"])
+        return result
+    assert precisions() == {"SYN-TYPED-DATE": ("date", "2026-07-05"), "SYN-TYPED-MIDNIGHT": ("time", None),
+                            "SYN-TEXT-DATE": ("date", "2026-07-07")}
+    # The journal a source-time-roles-v1 import wrote: the date cell as its midnight.
+    with db.transaction() as con:
+        for record_no, raw in con.execute("select record_no,details_json from import_records where case_id=?", [case]).fetchall():
+            details = json.loads(raw)
+            evidence = json.loads(details["source_time_evidence"])
+            evidence["policy"] = "source-time-roles-v1"
+            for value in evidence["values"]:
+                if value["raw"] == "2026-07-05":
+                    value.update(raw="2026-07-05 00:00:00", wall_clock="2026-07-05 00:00:00")
+            details["source_time_evidence"] = json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
+            con.execute("update import_records set details_json=? where case_id=? and record_no=?",
+                        [json.dumps(details, ensure_ascii=False), case, record_no])
+    assert precisions() == {"SYN-TYPED-DATE": ("date_or_midnight", "2026-07-05"),
+                            "SYN-TYPED-MIDNIGHT": ("date_or_midnight", "2026-07-06"),
+                            "SYN-TEXT-DATE": ("date", "2026-07-07")}
     assert client.get(f"/api/v1/cases/{case}/sources/{source['import_id']}/file").content == buffer.getvalue()
 
 

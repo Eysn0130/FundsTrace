@@ -217,6 +217,14 @@ def _load(body, *, timeline=False):
         day = transaction_time.open_day(body.until)
         unsettled = [row for row in selected if row["id"] in date_only and row["trade_time"] == day]
         selected = [row for row in selected if not (row["id"] in date_only and row["trade_time"] == day)]
+        # A window starting inside a day may hold that day's records with no proved time of day, or
+        # not: the window leaves them out by their midnight, and every frame lists them apart.
+        edge = transaction_time.open_start(body.start, body.until)
+        if edge is not None:
+            possible = time_precision.day_only(body.case_id, {
+                row["id"]: row["trade_time"] for row in graphable
+                if row.get("trade_time_utc") is None and row["trade_time"] == edge})
+            unsettled += [row for row in graphable if row["id"] in possible]
     selected_raw = selected
     selected, selected_funds = funds_projection.from_rows(body.case_id, selected_raw)
     mirrors.update(_fact_records(body.case_id, selected_raw, selected))
@@ -270,11 +278,13 @@ def _fact_records(case_id, raw, facts):
 
 
 def _time_of_day_unknown(body, settled, unsettled):
-    """Facts a frame's point reaches only through records of its own day with no proved time of day.
+    """Facts a frame may hold only through records with no proved time of day.
 
-    They are listed apart from the frame's counted facts: the point does not
-    prove them, and the day's end does. A fact also proved by another record is
-    counted, not listed here. A path's currency limits them as it limits steps.
+    Those are records of the point's own day, which the day's end proves, and
+    records of the day a bare window starts inside, which no point proves. They
+    are listed apart from the frame's counted facts. A fact also proved by another
+    record is counted, not listed here. ``date`` stays the point's own day. A
+    path's currency limits them as it limits steps.
     """
     from . import funds_projection
     day = transaction_time.open_day(body.until)

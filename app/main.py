@@ -1851,8 +1851,12 @@ class GraphFrameFacts(BaseModel):
 
 
 class GraphOpenDay(GraphFrameFacts):
-    """What the frame's point reaches without proving: records of its own day with no proved time of day."""
-    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    """What the frame may hold without proving: records with no proved time of day.
+
+    They lie on the point's own day, or on the day a bare window starts inside.
+    ``date`` is the point's own day: None at a day's end, whose frame can still
+    list records of the window's start day."""
+    date: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
     # Of those records, how many may be the same transfer as a counted record (undecided).
     possible_same_count: int = Field(default=0, ge=0, le=2_147_483_647, strict=True)
     source_ledger_count: int = Field(default=0, ge=0, le=2_147_483_647, strict=True)

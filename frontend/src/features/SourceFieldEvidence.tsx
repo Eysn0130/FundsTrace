@@ -38,7 +38,8 @@ export function SourceFieldEvidence({ details, expanded = false }: { details?: R
   let times: { role: string; column: string; column_index: number; raw: string; wall_clock: string; offset: string | null; utc: string | null }[] = [];
   try {
     const value = JSON.parse(details?.source_time_evidence || 'null');
-    if (value?.policy === 'source-time-roles-v1' && Array.isArray(value.values)) times = value.values.filter((item: typeof times[number]) =>
+    // v2 writes a workbook date cell as the sheet shows it; both versions keep the same entries.
+    if (['source-time-roles-v1', 'source-time-roles-v2'].includes(value?.policy) && Array.isArray(value.values)) times = value.values.filter((item: typeof times[number]) =>
       item && ['transaction', 'posting', 'receipt', 'settlement', 'unspecified'].includes(item.role) && typeof item.column === 'string' && Number.isInteger(item.column_index)
       && typeof item.raw === 'string' && typeof item.wall_clock === 'string' && (item.offset === null || typeof item.offset === 'string')
       && (item.utc === null || typeof item.utc === 'string'));
