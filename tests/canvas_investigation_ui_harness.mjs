@@ -408,7 +408,10 @@ test('a frame keeps source wall-clock bounds beside its instant point and is not
   assert.deepEqual([frame.start, frame.end, frame.until], ['2026-03-04 08:00:00', '2026-03-04 10:00:00', point]);
   assert.match(h.api.description(), /2026-03-04 08:00:00 — 2026-03-04 10:00:00（含边界） · 窗口内累计至 2026-03-04 09:00:00\+00:00/);
   assert.equal(h.element('investigationKeep').disabled, true);
-  assert.match(h.element('investigationKeep').title, /不能存为单一时间窗口/);
+  // The reason is visible in the frame status, which the button names as its description.
+  assert.match(h.element('investigationFrame').textContent, /本次播放的帧不能存为时间窗口：边界未带时区偏移，记录带时区/);
+  assert.match(readFileSync(new URL('../static/index.html', import.meta.url), 'utf8'),
+    /<button[^>]*id="investigationKeep"[^>]*aria-describedby="investigationFrame"/);
   const saved = clone(h.state.presentation.timeWindow);
   await h.element('investigationKeep').click();
   assert.deepEqual(clone(h.state.presentation.timeWindow), saved); assert.equal(h.commands.length, 0);
@@ -419,6 +422,7 @@ test('a frame whose point shares the offset bounds\' basis is saved with the poi
   const h = fixture(), point = '2026-03-04 09:00:00+00:00';
   await playZoned(h, '2026-03-04 08:00:00+08:00', '2026-03-04 18:00:00+08:00', point);
   assert.equal(h.element('investigationKeep').disabled, false);
+  assert.doesNotMatch(h.element('investigationFrame').textContent, /不能存为时间窗口/);
   await h.element('investigationKeep').click();
   assert.deepEqual(clone(h.state.presentation.timeWindow), { start: '2026-03-04 08:00:00+08:00', end: point, includeUndated: false });
   assert.equal(h.commands.length, 1);

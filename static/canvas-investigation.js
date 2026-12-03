@@ -13,7 +13,8 @@
   // point then becomes the end bound. Source wall-clock bounds with an instant point are not.
   const savedFrame = w => [w.start, w.end].filter(Boolean).every(value => zoned(value) === zoned(w.until))
     ? { start: w.start, end: w.until, includeUndated: w.includeUndated } : null;
-  const UNSAVED_FRAME = '本次播放按来源壁钟窗口选取记录、按绝对时刻累计，各帧不能存为单一时间窗口；需要保存时请改用带偏移的边界';
+  // Offset bounds select zoned records only, so their points are instants too: only this case remains.
+  const UNSAVED_FRAME = '本次播放的帧不能存为时间窗口：边界未带时区偏移，记录带时区；需要保存时请改用带偏移的边界';
   const windowKey = input => JSON.stringify(normalizeWindow(input));
   const selected = () => [...(state.graphSelection?.ids || [])];
   const ready = () => !!state.caseId && !!state.graph && !state.graphLoading && !layoutJob
@@ -386,13 +387,14 @@
     const frame = cache.get(windowKey(effectiveWindow())), funds = frame?.funds || frame?.summary?.funds;
     const transactions = frame?.summary?.transactions;
     const amount = transactions && transactions.cnt !== null ? ` · ${transactions.cnt} 笔 · ${totalLabel(transactions.amount_totals || [])}` : funds && root.FundsFacts ? ` · ${root.FundsFacts.count(funds)} · ${root.FundsFacts.totals(funds)}` : '';
-    el('investigationFrame').textContent = playback.loading ? '正在读取当前时刻…' : `累计至 ${playback.times[Math.max(0,playback.index)]} · ${playback.index + 1}/${playback.times.length}${amount} · 临时预览`;
+    // The frame status is the visible reason "应用此帧" is unavailable; the button names it as its description.
+    const keepable = !!savedFrame({ ...playback.base, until: playback.times[0] });
+    el('investigationFrame').textContent = (playback.loading ? '正在读取当前时刻…' : `累计至 ${playback.times[Math.max(0,playback.index)]} · ${playback.index + 1}/${playback.times.length}${amount} · 临时预览`)
+      + (keepable ? '' : ` · ${UNSAVED_FRAME}`);
     el('investigationSeek').max = String(playback.times.length - 1); el('investigationSeek').value = String(Math.max(0,playback.index));
     el('investigationPlay').textContent = playback.playing || playback.loading ? '暂停' : '播放';
     for (const id of ['investigationSeek','investigationPrevious','investigationNext','investigationKeep']) el(id).disabled = !!playback.loading;
-    const keepable = !!savedFrame({ ...playback.base, until: playback.times[0] });
     el('investigationKeep').disabled ||= !keepable;
-    el('investigationKeep').title = keepable ? '' : UNSAVED_FRAME;
     el('investigationPrevious').disabled ||= playback.index <= 0;
     el('investigationNext').disabled ||= playback.index >= playback.times.length - 1;
     strip.parentElement?.style.setProperty('--investigation-transport-height', `${strip.offsetHeight}px`);

@@ -687,11 +687,14 @@ def _graph(case_id: int, canvas_id: int, view=None):
                 raise HTTPException(422, {"code": "time_basis_incomparable", "message": "当前范围没有可与UTC窗口比较的显式时区记录"})
         clauses, clause_params = ([time_clause], list(time_params)) if time_clause else ([], [])
         if view.until is not None:
-            # A playback frame cumulates the window's records on the clock they share.
+            # A playback frame cumulates the window's records on the clock they share. The basis is
+            # judged on the records the timeline places, those naming both accounts, as the time
+            # projection judges it; a one-sided record of the other basis only stays out of the frame.
             windowed = source + (" and (" + time_clause + ")" if time_clause else "")
             other = "is null" if view.until.tzinfo is not None else "is not null"
-            if db.q_raw("select 1 from (" + windowed + ") s where trade_time is not null and trade_time_utc " + other + " limit 1",
-                        params + list(time_params)):
+            if db.q_raw("select 1 from (" + windowed + ") s where trade_time is not null"
+                        " and coalesce(payer_account,'')<>'' and coalesce(payee_account,'')<>''"
+                        " and trade_time_utc " + other + " limit 1", params + list(time_params)):
                 raise HTTPException(422, {"code": "time_basis_incomparable",
                                           "message": "播放时刻须与窗口内记录同为UTC或同为来源壁钟；含有区与未标时区记录的范围不能播放"})
             point_clause, point_params = transaction_time.sql_not_after(view.until, "f")

@@ -17,6 +17,7 @@ import pytest
 from test_cross_source_support import register
 from test_export_integrity import imported
 from test_ledger_mirror_pairs import ledger, listing
+from test_source_ledger import imported as source_postings
 
 ROOT = Path(__file__).resolve().parents[1]
 HEADERS = ["交易时间", "交易流水号", "付款方账号", "收款方账号", "金额", "币种"]
@@ -111,6 +112,52 @@ def test_a_frame_s_path_source_share_interval_ends_at_its_point(client, make_cas
     # The frame without bounds is the window ending at its point, for the source share as for the steps.
     assert framed == principal(end=point)
     assert {candidate["interval"]["end"] for candidate in framed["source_candidates"]} == {"2026-01-02T09:05:00+00:00"}
+
+
+def view_edges(client, cid, **body):
+    response = client.post("/api/graph/view", json={"case_id": cid, **body})
+    assert response.status_code == 200, response.text
+    return [(edge["source"], edge["target"], edge["amount_totals"]) for edge in response.json()["edges"]]
+
+
+def test_a_one_sided_record_of_the_other_clock_does_not_refuse_a_frame(client, make_case):
+    """A paid B 10.00 at 09:00Z; A's ledger also pays 7.00 at 09:30 to no named account, with no zone."""
+    cid = make_case("Synthetic playback one-sided record")
+    register(client, cid, ledger("a.csv", ["2026-03-04T09:00:00Z,SYN-A,SYN-B,借,10.00,990.00",
+                                           "2026-03-04 09:30:00,SYN-A,,借,7.00,983.00"]))
+    items = listing(client, cid)["items"]
+    # Precondition: the 7.00 names one account and no zone.
+    assert sorted((row["amount"], row["payer_account"], row["payee_account"], row["trade_time_utc"]) for row in items) == [
+        ("10.00", "SYN-A", "SYN-B", "2026-03-04T09:00:00Z"), ("7.00", "SYN-A", "", None)]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": [int(row["id"]) for row in items]}).status_code == 200
+    window = {"end": END, "include_undated": False}
+    # The timeline places records with both accounts; the 7.00 is not one of them.
+    [point] = [item["time"] for item in projection(client, cid, **window)["timeline"]]
+    assert point == "2026-03-04 09:00:00+00:00"
+    assert held(projection(client, cid, **window, until=point)) == TEN
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    visible = {"scope": "visible", "visible_accounts": [node["account"] for node in graph["nodes"]],
+               "visible_edges": [{"source": edge["source"], "target": edge["target"]} for edge in graph["edges"]]}
+    for scope in ({}, visible):
+        assert view_edges(client, cid, **window, **scope, until=point) == [
+            ("SYN-A", "SYN-B", [{"currency": "CNY", "amount": "10.00"}])]
+
+
+@pytest.mark.parametrize(("point", "expected"), [("2037-02-03 09:00:00", (0, 1)), ("2037-02-03 09:00:01", (1, 2))])
+def test_source_ledger_rows_join_a_frame_only_up_to_its_point(client, make_case, point, expected):
+    """Source postings at 09:00:00 (10.00), 09:00:01 (-5.00) and 09:00:02 (0.00), all from 000A."""
+    cid, _, _ = source_postings(client, make_case)
+    ids = [int(row["id"]) for row in client.get(f"/api/v1/cases/{cid}/flows").json()["items"]]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
+
+    def shown(**window):
+        response = client.post("/api/graph/view", json={"case_id": cid, "include_undated": False, **window})
+        assert response.status_code == 200, response.text
+        graph = response.json()
+        [edge] = [edge for edge in graph["edges"] if (edge["source"], edge["target"]) == ("000A", "000B")]
+        return graph["source_ledger"]["count"], len(edge["ids"])
+    # The frame of a wider window holds what the window ending at its point holds.
+    assert shown(end="2037-02-03 09:00:05", until=point) == shown(end=point) == expected
 
 
 def test_a_playback_point_of_the_other_clock_is_refused(client, make_case):
