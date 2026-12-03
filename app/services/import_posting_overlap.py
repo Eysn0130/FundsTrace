@@ -964,7 +964,12 @@ def _stored_numbers(case, keys):
     return found
 
 
-def held_rows(case, plan, rows, session, snapshot):
+def held_rows(case, plan, rows, session, snapshot, *, commit=False):
+    """Rows of this upload to hold, and how the others meet registered flows.
+
+    ``commit``: the binding that writes; only it reads every row's number
+    cells for the case (a preview compares registered rows by theirs).
+    """
     plan.pop("_card_posting_keys",None)
     plan.pop("_card_existing_postings",None)
     plan.pop("_card_review_notes",None)
@@ -989,7 +994,7 @@ def held_rows(case, plan, rows, session, snapshot):
     # A standalone table whose writer folds fact-equal rows without reading
     # their originals.
     folding = not container and not evidence and not compare_originals and replayable
-    if folding:
+    if folding and commit:
         _capture_numbers(plan, session, snapshot)
     incoming = defaultdict(list)
     for row in rows:

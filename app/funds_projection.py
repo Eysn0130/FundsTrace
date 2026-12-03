@@ -199,8 +199,9 @@ def cte(source_sql, *, include_ids=False):
                 case when fact_event_id is null then coalesce(fact_rep_id,id) end) observation_count,
             count(*) filter (where fact_same_side_kept is null or fact_same_side_kept=id) over (partition by case_id,
                 fact_event_id,case when fact_event_id is null then coalesce(fact_rep_id,id) end) _funds_mirror_count,
-            count(*) filter (where fact_same_side_kept is not null) over (partition by case_id,
-                fact_same_side_kept) _funds_same_side_count{selected_ids}
+            -- All records of one same-side class share its fact's partition.
+            count(fact_same_side_kept) over (partition by case_id,
+                fact_event_id,case when fact_event_id is null then coalesce(fact_rep_id,id) end) _funds_same_side_count{selected_ids}
         from selected_observations
     ), selected_facts as (
         select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank,fact_rep_id,fact_kept_id,
