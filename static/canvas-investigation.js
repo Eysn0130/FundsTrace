@@ -15,6 +15,11 @@
     ? { start: w.start, end: w.until, includeUndated: w.includeUndated } : null;
   // Offset bounds select zoned records only, so their points are instants too: only this case remains.
   const UNSAVED_FRAME = '本次播放的帧不能存为时间窗口：边界未带时区偏移，记录带时区；需要保存时请改用带偏移的边界';
+  // A record that writes only its date is proved at that day's end, never at a point inside it.
+  // A window still selects it by that date, so such a frame cannot become a window.
+  const OPEN_DAY_FRAME = '只写日期的记录存为时间窗口会按日期计入，不能应用此帧';
+  const pointLabel = value => /^\d{4}-\d{2}-\d{2}[ T]23:59:59\.999999$/.test(value || '') ? `${value.slice(0, 10)} 当日结束` : value;
+  const openDay = frame => frame?.summary?.time_of_day_unknown?.cnt ? frame.summary.time_of_day_unknown : null;
   const windowKey = input => JSON.stringify(normalizeWindow(input));
   const selected = () => [...(state.graphSelection?.ids || [])];
   const ready = () => !!state.caseId && !!state.graph && !state.graphLoading && !layoutJob
@@ -56,15 +61,28 @@
   function effectiveWindow() { return normalizeWindow(preview || state.presentation.timeWindow); }
   function active() { return hasWindow(effectiveWindow()); }
   function projectionReady() { return (!active() || cache.has(windowKey(effectiveWindow()))) && (!activeScopeKey || cache.has(activeScopeKey)); }
+  // What a frame counts; with a point inside a day, also what it reaches only by their date.
+  function frameFacts(frame) {
+    const transactions = frame?.summary?.transactions, funds = frame?.funds || frame?.summary?.funds, open = openDay(frame);
+    const counted = transactions && transactions.cnt !== null ? `${transactions.cnt} 笔 · ${totalLabel(transactions.amount_totals || [])}`
+      : funds && root.FundsFacts ? `${root.FundsFacts.count(funds)} · ${root.FundsFacts.totals(funds)}` : '';
+    return open && counted ? `确定 ${counted}；另有当日时刻未知 ${open.cnt} 笔 · ${totalLabel(open.amount_totals || [])}，只写日期，未计入` : counted;
+  }
   function exportWindow() {
     const value = effectiveWindow();
-    return active() ? { start: value.start || null, end: value.end || null,
-      include_undated: value.includeUndated, preview: !!preview, ...(value.until ? { until: value.until } : {}) } : null;
+    if (!active()) return null;
+    const frame = value.until ? cache.get(windowKey(value)) : null, open = openDay(frame), transactions = frame?.summary?.transactions;
+    return { start: value.start || null, end: value.end || null,
+      include_undated: value.includeUndated, preview: !!preview, ...(value.until ? { until: value.until } : {}),
+      ...(open && transactions && transactions.cnt !== null ? {
+        settled_transactions: { cnt: transactions.cnt, amount_totals: transactions.amount_totals || [] },
+        time_of_day_unknown: { date: open.date, cnt: open.cnt, amount_totals: open.amount_totals || [] } } : {}) };
   }
   function description() {
     if (!active()) return '';
-    const w = effectiveWindow();
-    return `${preview ? '时间播放预览' : '时间窗口'}：${w.start || '不限起点'} — ${w.end || '不限终点'}（含边界）${w.until ? ` · 窗口内累计至 ${w.until}` : ''} · ${w.includeUndated ? '含无时间记录' : '排除无时间记录'} · 按窗口内流水重算金额`;
+    const w = effectiveWindow(), frame = w.until ? cache.get(windowKey(w)) : null;
+    const point = w.until ? ` · 窗口内累计至 ${pointLabel(w.until)}${openDay(frame) ? `：${frameFacts(frame).replace(/\n/g, ' / ')}` : ''}` : '';
+    return `${preview ? '时间播放预览' : '时间窗口'}：${w.start || '不限起点'} — ${w.end || '不限终点'}（含边界）${point} · ${w.includeUndated ? '含无时间记录' : '排除无时间记录'} · 按窗口内流水重算金额`;
   }
   function requestBody(w, scope = 'all') {
     const value = normalizeWindow(w), context = caseContext();
@@ -327,7 +345,7 @@
     const times = (result.timeline || []).map(item => item.time).filter(Boolean);
     node.textContent = result.summary?.time_basis === 'mixed'
       ? '含有区与未标时区记录，绝对先后未知，不能共同播放；每笔来源时间仍保留，可按来源壁钟筛选。'
-      : times.length ? `当前所选交易时间：${times[0]} — ${times.at(-1)} · ${times.length} 个时间点；播放按时间累计，排除无时间记录。`
+      : times.length ? `当前所选交易时间：${pointLabel(times[0])} — ${pointLabel(times.at(-1))} · ${times.length} 个时间点；播放按时间累计，排除无时间记录；只写日期的记录到当日结束才计入，当日内各帧单列为时刻未知。`
       : '当前窗口没有命中的带时间交易记录。';
   }
   async function timeDialog(play = false) {
@@ -384,17 +402,15 @@
     const strip = el('investigationTransport'); if (!strip) return;
     strip.hidden = !playback;
     if (!playback) return;
-    const frame = cache.get(windowKey(effectiveWindow())), funds = frame?.funds || frame?.summary?.funds;
-    const transactions = frame?.summary?.transactions;
-    const amount = transactions && transactions.cnt !== null ? ` · ${transactions.cnt} 笔 · ${totalLabel(transactions.amount_totals || [])}` : funds && root.FundsFacts ? ` · ${root.FundsFacts.count(funds)} · ${root.FundsFacts.totals(funds)}` : '';
+    const frame = cache.get(windowKey(effectiveWindow())), facts = frameFacts(frame), open = !playback.loading && !!openDay(frame);
     // The frame status is the visible reason "应用此帧" is unavailable; the button names it as its description.
     const keepable = !!savedFrame({ ...playback.base, until: playback.times[0] });
-    el('investigationFrame').textContent = (playback.loading ? '正在读取当前时刻…' : `累计至 ${playback.times[Math.max(0,playback.index)]} · ${playback.index + 1}/${playback.times.length}${amount} · 临时预览`)
-      + (keepable ? '' : ` · ${UNSAVED_FRAME}`);
+    el('investigationFrame').textContent = (playback.loading ? '正在读取当前时刻…' : `累计至 ${pointLabel(playback.times[Math.max(0,playback.index)])} · ${playback.index + 1}/${playback.times.length}${facts ? ` · ${facts}` : ''} · 临时预览`)
+      + (keepable ? '' : ` · ${UNSAVED_FRAME}`) + (open ? ` · ${OPEN_DAY_FRAME}` : '');
     el('investigationSeek').max = String(playback.times.length - 1); el('investigationSeek').value = String(Math.max(0,playback.index));
     el('investigationPlay').textContent = playback.playing || playback.loading ? '暂停' : '播放';
     for (const id of ['investigationSeek','investigationPrevious','investigationNext','investigationKeep']) el(id).disabled = !!playback.loading;
-    el('investigationKeep').disabled ||= !keepable;
+    el('investigationKeep').disabled ||= !keepable || open;
     el('investigationPrevious').disabled ||= playback.index <= 0;
     el('investigationNext').disabled ||= playback.index >= playback.times.length - 1;
     strip.parentElement?.style.setProperty('--investigation-transport-height', `${strip.offsetHeight}px`);
@@ -522,6 +538,7 @@
       pause();
       try {
         if (!w) throw new Error(UNSAVED_FRAME);
+        if (openDay(cache.get(windowKey(preview)))) throw new Error(OPEN_DAY_FRAME);
         if (state.graphSelection?.status?.().dragging) throw new Error('请结束拖动后再应用当前帧');
         await edit('应用播放时间窗口', p => { p.timeWindow = w; }, context, source);
         resetPreview(true);

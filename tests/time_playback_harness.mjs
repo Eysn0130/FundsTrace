@@ -43,5 +43,5 @@ test('time playback over public responses', async () => {
   print('FT_PLAYBACK_RESULT=', { preview, frame: h.element('investigationFrame').textContent,
     errors: [...h.toasts.filter(item => item.type === 'err').map(item => item.message), ...(status.dataset.error === 'true' ? [status.textContent] : [])],
     edges: h.currentVisible().edges.map(edge => [edge.source, edge.target, edge.amount_totals]),
-    window: h.api.exportWindow() });
+    window: h.api.exportWindow(), description: h.api.description(), keep_disabled: h.element('investigationKeep').disabled });
 });

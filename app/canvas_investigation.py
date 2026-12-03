@@ -11,7 +11,7 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from . import db, evidence_resolution, transaction_time
+from . import db, evidence_resolution, time_precision, transaction_time
 from .money import money_string
 
 MAX_FLOWS = 20_000
@@ -128,15 +128,24 @@ def _display_record(row, mirrors):
         transaction_time.clock(entry) or datetime.min, int(entry["id"])))
 
 
-def _first_stamp(row, mirrors, by_id):
-    """When a cumulative window first holds this fact: the time of its earliest record in the selection.
+def _first_stamp(row, mirrors, by_id, date_only, end):
+    """When a cumulative window first holds this fact: the earliest time one of its records in the selection proves.
 
-    The window selects a fact once any of its records falls inside, so a playback
-    point is that record's time, whichever record the fact displays and
-    whichever was imported first. Records keep the form _load gives them.
+    A frame counts a fact once any of its records is proved by the point, so a
+    playback point is that record's time, whichever record the fact displays and
+    whichever was imported first. A record in ``date_only`` writes only its date and
+    is proved at that day's end, or never within a source wall-clock window that
+    ends earlier. Records keep the form _load gives them.
     """
-    stamps = [by_id[flow_id]["trade_time"] for flow_id in [row["id"], *mirrors.get(row["id"], [])]
-              if by_id[flow_id]["trade_time"] is not None]
+    stamps = []
+    for flow_id in [row["id"], *mirrors.get(row["id"], [])]:
+        stamp = by_id[flow_id]["trade_time"]
+        if stamp is not None and flow_id in date_only:
+            stamp = transaction_time.day_end(stamp)
+            if end is not None and end.tzinfo is None and stamp > end:
+                continue
+        if stamp is not None:
+            stamps.append(stamp)
     return min(stamps, default=None)
 
 
@@ -168,7 +177,7 @@ def _load(body):
     if len(rows) > MAX_FLOWS:
         raise HTTPException(413, {"code": "canvas_investigation_limit", "limit": MAX_FLOWS,
                                   "message": "画布有效流水超过研判上限，请将所需流水另存为较小画布；未返回部分金额或路径"})
-    from . import funds_projection, event_resolution
+    from . import funds_projection
     mirrors = {}
     graphable = [row for row in rows if row["payer_account"] and row["payee_account"]]
     if body.scope == "visible":
@@ -191,29 +200,23 @@ def _load(body):
                 selected.append(row)
         elif transaction_time.matches(row, body.start, body.end):
             selected.append(row)
+    # Unqualified midnights whose source writes no time of day: the date alone is known.
+    date_only = time_precision.day_only(body.case_id, {row["id"]: row["trade_time"] for row in selected
+                                                       if row["trade_time"] is not None and row.get("trade_time_utc") is None})
+    unsettled = []
     if body.until is not None:
         # The window decides which records are observed; the point only cumulates them.
         if transaction_time.domains(selected) - {transaction_time.point_basis(body.until)}:
             raise HTTPException(422, {"code": "time_basis_incomparable",
                                       "message": "播放时刻须与窗口内记录同为UTC或同为来源壁钟；含有区与未标时区记录的范围不能播放"})
         selected = [row for row in selected if row["trade_time"] is None or transaction_time.not_after(row, body.until)]
+        # A point inside a day has reached, but does not prove, the records that write only that date.
+        day = transaction_time.open_day(body.until)
+        unsettled = [row for row in selected if row["id"] in date_only and row["trade_time"] == day]
+        selected = [row for row in selected if not (row["id"] in date_only and row["trade_time"] == day)]
     selected_raw = selected
     selected, selected_funds = funds_projection.from_rows(body.case_id, selected_raw)
-    memberships = {item["flow_id"]: item for item in event_resolution.members(body.case_id, [row["id"] for row in selected_raw])}
-    by_event = defaultdict(list)
-    for row in selected_raw:
-        member = memberships.get(str(row["id"]), {})
-        if member.get("status") == "confirmed":
-            by_event[member["event_id"]].append(row["id"])
-    for row in selected:
-        if row.get("fact_event_id"):
-            mirrors[row["id"]] = [item for item in by_event[row["fact_event_id"]] if item != row["id"]]
-    folds = [row["id"] for row in selected if row.get("fact_kept_id") is not None]
-    if folds:
-        # Two-ledger mirror folds keep the later record's ID with its kept record.
-        for pair in db.q_raw("select flow_id,peer_id from mirror_pairs where case_id=? and flow_id in (select unnest(?::bigint[]))",
-                             [body.case_id, folds]):
-            mirrors[pair["flow_id"]] = [pair["peer_id"]]
+    mirrors.update(_fact_records(body.case_id, selected_raw, selected))
     time_summary = _clock_summary(scope_rows, graphable)
     selected_time = _clock_summary(selected, selected_raw)
     for collection in (rows, scope_rows, selected):
@@ -236,7 +239,52 @@ def _load(body):
         "funds": selected_funds, "scope_funds": scope_funds,
         "amount_totals": funds_projection.public_fields(selected_funds)["amount_totals"],
     }
-    return rows, selected, mirrors, summary
+    if body.until is not None:
+        summary["time_of_day_unknown"] = _time_of_day_unknown(body, selected_raw, unsettled)
+    return rows, selected, mirrors, summary, date_only
+
+
+def _fact_records(case_id, raw, facts):
+    """The other records among ``raw`` of each fact: confirmed event members, or a folded mirror."""
+    from . import event_resolution
+    mirrors = {}
+    memberships = {item["flow_id"]: item for item in event_resolution.members(case_id, [row["id"] for row in raw])}
+    by_event = defaultdict(list)
+    for row in raw:
+        member = memberships.get(str(row["id"]), {})
+        if member.get("status") == "confirmed":
+            by_event[member["event_id"]].append(row["id"])
+    for row in facts:
+        if row.get("fact_event_id"):
+            mirrors[row["id"]] = [item for item in by_event[row["fact_event_id"]] if item != row["id"]]
+    folds = [row["id"] for row in facts if row.get("fact_kept_id") is not None]
+    if folds:
+        # Two-ledger mirror folds keep the later record's ID with its kept record.
+        for pair in db.q_raw("select flow_id,peer_id from mirror_pairs where case_id=? and flow_id in (select unnest(?::bigint[]))",
+                             [case_id, folds]):
+            mirrors[pair["flow_id"]] = [pair["peer_id"]]
+    return mirrors
+
+
+def _time_of_day_unknown(body, settled, unsettled):
+    """Facts a frame's point reaches only through records that write just its own date.
+
+    They are listed apart from the frame's counted facts: the point does not
+    prove them, and the day's end does. A fact also proved by another record is
+    counted, not listed here."""
+    from . import funds_projection
+    day = transaction_time.open_day(body.until)
+    facts, records = [], {}
+    if unsettled:
+        reached = settled + unsettled
+        candidates, _ = funds_projection.from_rows(body.case_id, reached)
+        records = _fact_records(body.case_id, reached, candidates)
+        proved = {row["id"] for row in settled}
+        facts = [row for row in candidates if proved.isdisjoint([row["id"], *records.get(row["id"], [])])]
+    fields = funds_projection.transaction_fields(facts)
+    return {"date": day.date().isoformat() if day is not None else None, "cnt": fields["cnt"],
+            "amount_totals": fields["amount_totals"],
+            "ids": [str(flow_id) for flow_id in sorted(flow_id for row in facts for flow_id in [row["id"], *records.get(row["id"], [])])]}
 
 
 def _provenance(case_id, ids):
@@ -363,7 +411,7 @@ def _graph(rows, mirrors, by_id):
 
 
 def time_projection(body, *, ledger_display=False):
-    rows, selected, mirrors, summary = _load(body)
+    rows, selected, mirrors, summary, date_only = _load(body)
     original_ids = {flow_id for row in selected for flow_id in [row["id"], *mirrors.get(row["id"], [])]}
     references = _provenance(body.case_id, original_ids)
     by_id = {row["id"]: row for row in rows}
@@ -387,7 +435,7 @@ def time_projection(body, *, ledger_display=False):
     timeline = defaultdict(list)
     for row in eligible:
         # One clock basis only: the selection's records then compare with each other.
-        stamp = _first_stamp(row, mirrors, by_id) if summary["time_basis"] != "mixed" else None
+        stamp = _first_stamp(row, mirrors, by_id, date_only, body.end) if summary["time_basis"] != "mixed" else None
         if stamp is not None:
             timeline[stamp].append(row)
     ledger = (funds_projection.canvas_ledger_summary(
@@ -412,7 +460,7 @@ def time_projection(body, *, ledger_display=False):
 def paths(body):
     from . import funds_projection
     from .table_import import _ISO_CURRENCIES
-    rows, selected, mirrors, summary = _load(body)
+    rows, selected, mirrors, summary, _ = _load(body)
     summary["time_window_count"] = len(selected)
     summary["excluded_by_currency_count"] = 0
     if body.currency is not None:

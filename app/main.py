@@ -701,6 +701,12 @@ def _graph(case_id: int, canvas_id: int, view=None):
             point_clause, point_params = transaction_time.sql_not_after(view.until, "f")
             clauses.append(point_clause)
             clause_params += point_params
+            # A point inside a day has reached, but does not prove, the records that write only that date.
+            from . import time_precision
+            unsettled = time_precision.unsettled(case_id, view.until, windowed, params + list(time_params))
+            if unsettled:
+                clauses.append("f.id not in (select unnest(?::bigint[]))")
+                clause_params.append(unsettled)
         if clauses:
             source += " and ((" + " and ".join(clauses) + ")" + (" or f.trade_time is null)" if view.include_undated else ")")
             params += clause_params
@@ -1833,6 +1839,30 @@ class GraphAmountWidth(BaseModel):
         return self
 
 
+class GraphFrameTotal(BaseModel):
+    currency: Optional[str] = Field(default=None, max_length=32, strict=True)
+    amount: Optional[str] = Field(default=None, max_length=48, pattern=r"^-?\d+\.\d{2}$", strict=True)
+
+
+class GraphFrameFacts(BaseModel):
+    """A frame's counted transfers and their totals by currency, as its projection returned them."""
+    cnt: int = Field(ge=0, le=2_147_483_647, strict=True)
+    amount_totals: list[GraphFrameTotal] = Field(default_factory=list, max_length=1000)
+
+
+class GraphOpenDay(GraphFrameFacts):
+    """Transfers the frame's point reaches only through records that write just its own date."""
+    date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _frame_totals(totals):
+    """Totals written as the canvas writes them (static/money.js), currencies never added."""
+    def one(row):
+        amount = money_display(row.amount) if row.amount is not None else "—"
+        return ("¥" if row.currency == "CNY" else f"{row.currency} " if row.currency else "未标注币种 ") + amount
+    return " / ".join(one(row) for row in totals) or "—"
+
+
 class GraphTimeWindow(BaseModel):
     start: Optional[str] = Field(default=None, max_length=32)
     end: Optional[str] = Field(default=None, max_length=32)
@@ -1840,6 +1870,9 @@ class GraphTimeWindow(BaseModel):
     preview: bool = False
     # The playback point a preview frame cumulates the window up to.
     until: Optional[str] = Field(default=None, max_length=32)
+    # With a point inside a day: what the point proves, and what it reaches only by date.
+    settled_transactions: Optional[GraphFrameFacts] = None
+    time_of_day_unknown: Optional[GraphOpenDay] = None
 
     @model_validator(mode="after")
     def validate_window(self):
@@ -1931,8 +1964,10 @@ def export_graph_html(body: GraphHtmlIn):
         for key in ("relation_filter", "amount_width", "time_window", "statistics_policy", "resolution_revision", "analysis_revision", "source_funds", "source_funds_scope", "transaction_count"):
             if getattr(body.view, key) is None:
                 data["view"].pop(key, None)
-        if body.view.time_window is not None and body.view.time_window.until is None:
-            data["view"]["time_window"].pop("until", None)
+        if body.view.time_window is not None:
+            for key in ("until", "settled_transactions", "time_of_day_unknown"):
+                if getattr(body.view.time_window, key) is None:
+                    data["view"]["time_window"].pop(key, None)
     payload = json.dumps(data, ensure_ascii=False)
     payload = payload.replace("</", "<\\/")   # 防止 JSON 中的字符串提前闭合 script
     # One clause for both titles: a request without the optional view still
@@ -1989,7 +2024,11 @@ def export_graph_html(body: GraphHtmlIn):
             if window.preview:
                 scope_text += "；时间回放预览帧"
             if window.until:
-                scope_text += f"，窗口内累计至 {window.until}"
+                scope_text += f"，窗口内累计至 {transaction_time.point_text(window.until)}"
+                unknown, settled = window.time_of_day_unknown, window.settled_transactions
+                if unknown is not None and unknown.cnt and settled is not None:
+                    scope_text += (f"：确定 {settled.cnt} 笔 · {_frame_totals(settled.amount_totals)}；另有当日时刻未知"
+                                   f" {unknown.cnt} 笔 · {_frame_totals(unknown.amount_totals)}，只写日期，未计入")
     amount_legend = ""
     if body.view is not None and body.view.amount_width is not None:
         width = body.view.amount_width
