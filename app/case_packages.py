@@ -858,6 +858,7 @@ def _table_journals(check, paths):
     if not set(JOURNAL_PKG_COLS).issubset(paths):
         _invalid("自动表格来源缺少成员与记录日志")
     from . import table_import, table_archive, table_cancellations, table_contracts, source_ledger, bank_posting_pairs, source_transaction_status, source_column_use, retained_directions
+    from . import import_validation
     from .services import trial_delayed_pair
     from . import pdf_text_observations
     source_profiles = {source_id: profile for source_id, profile, _time, _digest in tables}
@@ -1461,8 +1462,16 @@ def _table_journals(check, paths):
                     _invalid("原始观察与解析版本不符")
                 if ledger_entry["header_scope"] != header_regions.get((source_id, path)):
                     _invalid("来源记账范围与来源表头不一致")
+                # As below, only an ordinary table's duplicate link may name
+                # its flow under the other date/clock separator.
                 if flow_id is not None and (ledger_entry["kind"] == "context"
-                        or table_import.flow_digest(ledger_entry["row"]) != table_import.flow_digest(dict(zip(flow_fields, facts)))
+                        or not (import_validation.duplicate_digest_matches(
+                                    table_import.flow_digest(ledger_entry["row"]), dict(zip(flow_fields, facts)))
+                                if disposition == "duplicate"
+                                and source_profiles[source_id] in table_import.SUPPORTED_PROFILES
+                                and source_profiles[source_id] not in table_archive.SUPPORTED_PROFILES
+                                else table_import.flow_digest(ledger_entry["row"])
+                                == table_import.flow_digest(dict(zip(flow_fields, facts))))
                         or any(ledger_entry["row"][field] != dict(zip(flow_fields, facts)).get(field, "")
                                for field in ("self_account", "self_name"))):
                     _invalid("来源记账与保留原始分录不一致")
@@ -1719,7 +1728,13 @@ def _table_journals(check, paths):
                 if (linked_disposition != disposition or flow_id is None
                         or flow["amount"] is None or flow["amount"] <= 0
                         or flow["trade_time"] is None
-                        or digest != table_import.flow_digest(flow)):
+                        # Only an ordinary table's duplicate link may name its
+                        # flow under the other date/clock separator.
+                        or not (import_validation.duplicate_digest_matches(digest, flow)
+                                if disposition == "duplicate"
+                                and source_profiles[source_id] in table_import.SUPPORTED_PROFILES
+                                and source_profiles[source_id] not in table_archive.SUPPORTED_PROFILES
+                                else digest == table_import.flow_digest(flow))):
                     _invalid("自动表格流水与来源规范事实不一致")
                 if adopted_reference is not None:
                     _verify_package_reference_fields(details, flow, source_id, reference_columns, member_digest)

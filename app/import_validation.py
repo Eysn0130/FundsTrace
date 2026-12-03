@@ -47,6 +47,34 @@ def _hash(values):
                                      separators=(",", ":")).encode()).digest()
 
 
+_DATE_CLOCK_SEPARATOR = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](?=\d{2}:)")
+
+
+def time_text_variants(text):
+    """An explicit-offset time text under the other date/clock separator (T or one space).
+
+    Only the link of an ordinary table's duplicate row may differ from its
+    flow in this one character. Written here, not taken from the importer:
+    this module does not use the deduplication key.
+    """
+    if not isinstance(text, str) or not _DATE_CLOCK_SEPARATOR.match(text):
+        return ()
+    return tuple(variant for variant in (_DATE_CLOCK_SEPARATOR.sub(r"\g<1>" + separator, text) for separator in "T ")
+                 if variant != text)
+
+
+def duplicate_digest_matches(digest, flow):
+    """Whether an ordinary duplicate record's fact digest names this flow.
+
+    Exact, or equal once the flow's original time text takes another
+    separator: the duplicate row was the same reading written the other way.
+    """
+    if digest == table_import.flow_digest(flow):
+        return True
+    return any(digest == table_import.flow_digest({**flow, "trade_time_original": variant})
+               for variant in time_text_variants(flow.get("trade_time_original")))
+
+
 def _facts(row):
     timestamp = row["trade_time"]
     if not isinstance(timestamp, dt.datetime) or timestamp.tzinfo is not None:
@@ -211,7 +239,19 @@ def verify_table_write(case_id, source_id, profile, manifest):
             expected = manifest.pop(position, None)
             if expected is None or disposition not in {"imported", "duplicate"}:
                 raise IntegrityError("unexpected source link")
-            actual = _facts(dict(zip(_STORED_FIELDS, values)))
+            stored = dict(zip(_STORED_FIELDS, values))
+            actual = _facts(stored)
+            if actual[0] != expected[0] and disposition == "duplicate" and profile not in table_archive.SUPPORTED_PROFILES:
+                # An ordinary duplicate may link the same reading under the
+                # other date/clock separator; nothing else may differ.
+                for variant in time_text_variants(stored.get("trade_time_original")):
+                    try:
+                        candidate = _facts({**stored, "trade_time_original": variant})
+                    except IntegrityError:
+                        continue
+                    if candidate[0] == expected[0]:
+                        actual = candidate
+                        break
             if (actual[0] != expected[0]
                     or (disposition == "imported" or profile in table_archive.SUPPORTED_PROFILES)
                     and actual[1] != expected[1]):

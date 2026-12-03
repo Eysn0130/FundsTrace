@@ -836,6 +836,16 @@ class CommitStarted(ContractModel):
     started: bool
 
 
+class ImportSourceCorrection(ContractModel):
+    """A former import's link moved, by this import, to the flow its row now has."""
+    source_id: str
+    record_no: int
+    member_path: str
+    source_row: int
+    from_flow_id: Identifier
+    to_flow_id: Identifier
+
+
 class ImportResult(ContractModel):
     resolution: ResolutionSummary | None = None
     total: int
@@ -853,6 +863,8 @@ class ImportResult(ContractModel):
     feedback: FeedbackSummary | None = None
     table_summary: TableSummary | None = None
     layout_decision: ImportLayoutDecision | None = Field(default=None, exclude_if=lambda decision: decision is None)
+    rows_corrected: int = Field(default=0, exclude_if=lambda count: not count)
+    source_corrections: list[ImportSourceCorrection] = Field(default_factory=list, exclude_if=lambda items: not items)
 
 
 class ImportMemberResult(ContractModel):

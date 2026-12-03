@@ -69,6 +69,7 @@ _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
            "preview_history_changed": "本案其他来源已变化，可入账的原行与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
+           "posting_identity_repreview": "原行判重的读法已更新，旧预览接纳的行现在待核。请按同一原件重新预览后确认。",
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
            "layout_preview_changed": "已确认物理表区的案件来源发生变化，请上传原件重新核对",
            "source_changed": "上传文件校验失败，请重新上传文件",
@@ -1594,8 +1595,10 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 request = {"_table_profile": pdf_import.PROFILE, "_pdf_plan": frozen}
         elif "table_plan" in parsed[0].attrs:
             plan = parsed[0].attrs["table_plan"]
+            from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
             request = {"_table_profile": plan["profile"],
-                       SOURCE_CURRENCY_INTERPRETATION_KEY: SOURCE_CURRENCY_INTERPRETATION_VERSION}
+                       SOURCE_CURRENCY_INTERPRETATION_KEY: SOURCE_CURRENCY_INTERPRETATION_VERSION,
+                       POSTING_IDENTITY_KEY: POSTING_IDENTITY_VERSION}
             _remember_bank_name_policy(request, plan)
             _remember_direction_policies(request, plan)
             _remember_source_posting_holds(request, plan)
@@ -2087,6 +2090,8 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 request.update(mode=parsed[2], mapping=parsed[3], _table_overrides=overrides,
                                _manual_mapping_evidence_v1=overrides)
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = SOURCE_CURRENCY_INTERPRETATION_VERSION
+                from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
+                request[POSTING_IDENTITY_KEY] = POSTING_IDENTITY_VERSION
                 if table_plan := parsed[0].attrs.get("table_plan"):
                     _remember_bank_name_policy(request, table_plan)
                     _remember_direction_policies(request, table_plan)
@@ -2216,7 +2221,7 @@ def _receipt(raw):
             "bad_examples": raw.get("bad_examples", []), "self_accounts": raw.get("self_accounts", []),
             "self_accounts_count": raw.get("self_accounts_count", 0), "main_matched": raw.get("main_matched", []),
             "accounts_in_batch": raw.get("accounts_in_batch", 0), "main_detected": raw.get("main_detected", [])}
-    for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision"):
+    for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections"):
         if key in raw:
             result[key] = raw[key]
     return result
@@ -2342,6 +2347,11 @@ def _run(import_id):
                     stale = _history_admission(plan or table_plan, confirmed["spans"]) != confirmed
                 if stale:
                     raise ServiceError(409, "preview_history_changed", _errors["preview_history_changed"])
+            # A ready saved before the duplicate reading was versioned: rows its
+            # preview accepted that this reading now holds need a new preview.
+            from .import_posting_overlap import needs_new_preview
+            if needs_new_preview(request, table_plan):
+                raise ServiceError(409, "posting_identity_repreview", _errors["posting_identity_repreview"])
             if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
                 raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
@@ -2439,6 +2449,16 @@ def _run(import_id):
                 if table_plan["profile"] in table_import.SOURCE_LEDGER_PROFILES:
                     from app import source_ledger
                     receipt["source_ledger"] = source_ledger.commit(session["case_id"], import_id, receipt["batch_id"])
+                # A row this import separates by its number may still be
+                # linked, from an earlier import of the same original, to the
+                # flow the former rule folded it into.
+                from .import_posting_overlap import correct_former_folds
+                corrections = correct_former_folds(session["case_id"], import_id, [
+                    position for position, key in overlap_keys.items() if key[0] == importer.DISTINCT_REFERENCE])
+                if corrections:
+                    receipt.update(rows_corrected=len(corrections), source_corrections=corrections)
+                    from app import analysis_snapshot
+                    analysis_snapshot.invalidate(session["case_id"])
                 if "table_summary" not in receipt:
                     receipt["table_summary"] = _table_summary(table_plan)
                 from app import source_ledger
@@ -2463,7 +2483,9 @@ def _run(import_id):
             if not pdf_source_only:
                 receipt["resolution"] = evidence_resolution.rebuild(session["case_id"])
                 from .. import event_resolution
-                event_resolution.rebuild(session["case_id"], changed_sources=[import_id])
+                # A former import whose link this import moved changed too.
+                event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
+                    {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
             from . import materials
             materials.register(session['case_id'],import_id,request.get('material_group_id') or import_id)
             if receipt["ok"] and _TRIAL_LAYOUT_DECISION in request:
@@ -2947,7 +2969,9 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                     request[source_column_use.TEXT_POLICY] = stored[source_column_use.TEXT_POLICY]
                 elif source_column_use.TEXT_POLICY in stored:
                     import_preview_cache.discard(import_id)
-                from .import_posting_overlap import HOLD
+                from .import_posting_overlap import HOLD, POSTING_IDENTITY_KEY
+                if POSTING_IDENTITY_KEY in stored:
+                    request[POSTING_IDENTITY_KEY] = stored[POSTING_IDENTITY_KEY]
                 if HOLD in stored:
                     request[HOLD] = stored[HOLD]
                 if stored_policy is not None:
@@ -3108,6 +3132,9 @@ def withdraw_source(case_id, source_id, expected_batch_id):
 
 
 def withdraw_batch(case_id, batch_id):
+    # As the v1 withdrawal: a lost completion report is published first, so
+    # the withdrawal reads every committed session as the import left it.
+    _report_committed()
     with db.transaction():
         _withdraw_batch(_cid(case_id), batch_id)
     return {"ok": True}
@@ -3121,6 +3148,12 @@ def _withdraw_batch(case_id, batch_id):
           where s.case_id=? and f.batch_id=?
         union select source_id from import_source_operations where case_id=? and batch_id=?
         """, [case_id, batch_id, case_id, batch_id])]
+    # A flow written by this operation's row and still supported by another
+    # ledger's row (stored before each ledger kept its own observation) takes
+    # the own account that the remaining originals state, or none. It reads
+    # the links this operation is about to remove, inside this transaction.
+    from . import import_posting_overlap
+    import_posting_overlap.reattribute_withdrawn_ledgers(case_id, batch_id, _source)
     # Withdraw this operation's support first. A retained source metadata
     # row alone is not support: require a live operation and its flow link.
     db.x("update import_source_operations set active=false where case_id=? and batch_id=?", [case_id, batch_id])
