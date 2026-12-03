@@ -1186,6 +1186,78 @@ def held_rows(case, plan, rows, session, snapshot):
     return held
 
 
+def correct_former_folds(case, source_id, positions):
+    """Let a former fold's link of a separated row follow that row to its own flow.
+
+    Before the unmapped-cell rule, rows of one table told apart only by an
+    issued number or a row ordinal were folded into one flow: the later rows
+    were linked to the first row's flow as duplicates. Importing those
+    original bytes again separates them (``positions`` of ``source_id``,
+    written under ``importer.DISTINCT_REFERENCE``), so a separated row gets
+    its own flow while its former link still supports the first one;
+    withdrawing the new import would then drop that row's payment again.
+
+    A former link moves to the row's current flow only when it is the
+    duplicate link of an active source with the same original (digest and
+    size), the same member path and member digest, the same physical row and
+    the same recorded facts (``flow_sha256``), the two flows name the same own
+    account, each side names that physical row once, and the former flow
+    keeps another active link. Runs inside the import transaction; the
+    former receipt and record are not changed. Returns the moved links.
+    """
+    if not positions:
+        return []
+    found = db.q_raw("""
+        with incoming as (
+          select n.flow_id,n.source_row record_no,r.member_path,r.source_row,m.sha256 member_sha,s.sha256,s.size_bytes,
+                 json_extract_string(r.details_json,'$.flow_sha256') facts
+          from flow_sources n
+          join import_records r on r.case_id=n.case_id and r.source_id=n.source_id and r.record_no=n.source_row
+          join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+          join import_sources s on s.case_id=n.case_id and s.source_id=n.source_id
+          where n.case_id=? and n.source_id=? and n.source_row in (select unnest(?::bigint[]))
+        )
+        select o.source_id,o.source_row record_no,o.flow_id from_flow,i.record_no incoming,i.flow_id to_flow,
+               i.member_path,i.source_row
+        from incoming i
+        join import_sources s on s.case_id=? and s.source_id<>? and s.sha256=i.sha256 and s.size_bytes=i.size_bytes
+        join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
+        join import_members m on m.case_id=s.case_id and m.source_id=s.source_id and m.member_path=i.member_path
+          and m.sha256=i.member_sha
+        join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path
+          and r.source_row=i.source_row
+        join flow_sources o on o.case_id=r.case_id and o.source_id=r.source_id and o.source_row=r.record_no
+        join flows former on former.case_id=o.case_id and former.id=o.flow_id
+        join flows current on current.case_id=o.case_id and current.id=i.flow_id
+        where r.disposition='duplicate' and o.disposition='duplicate' and o.flow_id<>i.flow_id
+          and i.facts is not null and json_extract_string(r.details_json,'$.flow_sha256')=i.facts
+          and coalesce(former.self_account,'')=coalesce(current.self_account,'')
+          and coalesce(former.self_name,'')=coalesce(current.self_name,'')
+        order by o.source_id,o.source_row""", [case, source_id, sorted(positions), case, source_id])
+    incoming, former = defaultdict(set), Counter()
+    for item in found:
+        incoming[item["member_path"], item["source_row"]].add(item["incoming"])
+        former[item["source_id"], item["member_path"], item["source_row"]] += 1
+    moves = [item for item in found if len(incoming[item["member_path"], item["source_row"]]) == 1
+             and former[item["source_id"], item["member_path"], item["source_row"]] == 1]
+    if not moves:
+        return []
+    moving = {(item["source_id"], item["record_no"]) for item in moves}
+    support = defaultdict(set)
+    for link in db.q_raw("""select f.flow_id,f.source_id,f.source_row from flow_sources f
+            join import_source_operations op on op.case_id=f.case_id and op.source_id=f.source_id and op.active
+            where f.case_id=? and f.flow_id in (select unnest(?::bigint[]))""",
+                         [case, sorted({item["from_flow"] for item in moves})]):
+        support[link["flow_id"]].add((link["source_id"], link["source_row"]))
+    moves = [item for item in moves if support[item["from_flow"]] - moving]
+    for item in moves:
+        db.x("update flow_sources set flow_id=? where case_id=? and source_id=? and source_row=?",
+             [item["to_flow"], case, item["source_id"], item["record_no"]])
+    return [{"source_id": item["source_id"], "record_no": item["record_no"], "member_path": item["member_path"],
+             "source_row": item["source_row"], "from_flow_id": str(item["from_flow"]), "to_flow_id": str(item["to_flow"])}
+            for item in moves]
+
+
 # A record whose own account came from the mapped own-account column.
 _MAPPED_OWNER = "mapped_self_account"
 

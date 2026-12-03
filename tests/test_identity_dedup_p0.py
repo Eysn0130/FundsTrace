@@ -975,3 +975,120 @@ def test_two_numbered_payments_stay_two_beside_a_teller_code_that_differs(client
     items = _flows(client, case_id)
     [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
     assert (edge["cnt"], edge["total"]) == (2, "200.00")
+
+
+FOLDED_HEAD = ["交易时间", "付款方账号", "收款方账号", "交易金额", "交易币种", "本笔支付唯一编号"]
+FOLDED_BLOB = _table([FOLDED_HEAD, ["2026-03-04 09:10:11", "SYN-F-A", "SYN-F-B", "13.51", "CNY", "PAY000001"],
+                      ["2026-03-04 09:10:11", "SYN-F-A", "SYN-F-B", "13.51", "CNY", "PAY000002"]], "csv")
+
+
+def _former_fold(client, case_id, monkeypatch):
+    """The stored state of an import made before the unmapped-cell rule: R3 linked to R2's flow."""
+    from app.services import import_posting_overlap
+    with monkeypatch.context() as former:
+        former.setattr(import_posting_overlap, "_unmapped_relation", lambda *args, **kwargs: None)
+        view = _send(client, case_id, "payments.csv", FOLDED_BLOB)
+        receipt = _commit(client, case_id, view)
+    assert (receipt["ok"], receipt["rows_dup"]) == (1, 1)
+    [item] = _flows(client, case_id)
+    assert sorted(source["member_row"] for source in _sources(client, case_id, item["id"])) == [2, 3]
+    return view, receipt
+
+
+def _payment_numbers(client, case_id):
+    """{flow id: the C6 payment numbers its remaining source rows state}."""
+    numbers = {}
+    for item in _flows(client, case_id):
+        for source in _sources(client, case_id, item["id"]):
+            page = client.get(f"/api/v1/cases/{case_id}/imports/{source['source_id']}/review",
+                              params={"member_path": source["member_path"], "view": "all"})
+            assert page.status_code == 200, page.text
+            [row] = [entry for entry in page.json()["items"] if entry["source_row"] == source["member_row"]]
+            [cell] = [cell for cell in row["original"] if cell["column"] == 6]
+            numbers.setdefault(item["id"], []).append((source["member_row"], cell["value"]))
+    return sorted(sorted(found) for found in numbers.values())
+
+
+def _canvas_edges(client, case_id, canvas_id):
+    graph = client.get("/api/graph", params={"case_id": case_id, "canvas_id": canvas_id})
+    assert graph.status_code == 200, graph.text
+    return [(edge["cnt"], edge["total"], sorted(str(flow_id) for flow_id in edge["ids"])) for edge in graph.json()["edges"]]
+
+
+@pytest.mark.parametrize("withdrawn", ["reimport", "first"])
+def test_a_reimport_that_restores_a_folded_instruction_keeps_it_whichever_import_is_withdrawn(
+        client, make_case, monkeypatch, withdrawn):
+    """Review control: an import of the former rule folded R3 into R2's flow; the same bytes are imported again.
+
+    The re-import books R3 as its own flow, and the former import's R3 link
+    follows it there, so withdrawing either import leaves both instructions.
+    """
+    case_id = make_case()
+    first_view, first = _former_fold(client, case_id, monkeypatch)
+    [folded] = [item["id"] for item in _flows(client, case_id)]
+    first_job = client.get(f"/api/v1/cases/{case_id}/imports/{first_view['import_id']}").json()["result"]
+    view = _send(client, case_id, "payments.csv", FOLDED_BLOB)
+    again = _commit(client, case_id, view)
+    [restored] = [item["id"] for item in _flows(client, case_id) if item["id"] != folded]
+    assert (again["ok"], again["rows_dup"], again["rows_corrected"]) == (1, 1, 1)
+    assert again["source_corrections"] == [{"source_id": first_view["import_id"], "record_no": 2, "member_path": "table.csv",
+                                            "source_row": 3, "from_flow_id": folded, "to_flow_id": restored}]
+    # The former receipt stays as it was.
+    assert client.get(f"/api/v1/cases/{case_id}/imports/{first_view['import_id']}").json()["result"] == first_job
+    canvas = client.post("/api/canvases/from-flows", json={
+        "case_id": case_id, "name": "synthetic folded", "flow_ids": [int(folded), int(restored)], "snapshot": {}})
+    assert canvas.status_code == 200, canvas.text
+    canvas_id = canvas.json()["canvas_id"]
+    assert _canvas_edges(client, case_id, canvas_id) == [(2, "27.02", sorted([folded, restored]))]
+
+    target_view, target = (view, again) if withdrawn == "reimport" else (first_view, first)
+    response = client.delete(f"/api/v1/cases/{case_id}/sources/{target_view['import_id']}/operation",
+                             params={"expected_batch_id": str(target["batch_id"])})
+    assert response.status_code == 200, response.text
+    assert _canvas_edges(client, case_id, canvas_id) == [(2, "27.02", sorted([folded, restored]))]
+    assert _payment_numbers(client, case_id) == [[(2, "PAY000001")], [(3, "PAY000002")]]
+    package = client.get(f"/api/cases/{case_id}/export")
+    assert package.status_code == 200, package.text
+    copy = client.post("/api/cases/import", files={"file": ("folded.fundcase", package.content)})
+    assert copy.status_code == 200, copy.text
+    assert sorted(item["amount"] for item in _flows(client, copy.json()["case_id"])) == ["13.51", "13.51"]
+
+
+def test_every_former_import_of_the_original_follows_the_restored_instruction(client, make_case, monkeypatch):
+    """The original was imported twice under the former rule; both R3 links follow it."""
+    case_id = make_case()
+    _former_fold(client, case_id, monkeypatch)
+    from app.services import import_posting_overlap
+    with monkeypatch.context() as former:
+        former.setattr(import_posting_overlap, "_unmapped_relation", lambda *args, **kwargs: None)
+        assert (_import(client, case_id, "payments.csv", FOLDED_BLOB)["ok"]) == 0
+    view = _send(client, case_id, "payments.csv", FOLDED_BLOB)
+    again = _commit(client, case_id, view)
+    assert (again["ok"], again["rows_dup"], again["rows_corrected"]) == (1, 1, 2)
+    response = client.delete(f"/api/v1/cases/{case_id}/sources/{view['import_id']}/operation",
+                             params={"expected_batch_id": str(again["batch_id"])})
+    assert response.status_code == 200, response.text
+    assert _payment_numbers(client, case_id) == [[(2, "PAY000001")] * 2, [(3, "PAY000002")] * 2]
+
+
+def test_a_failed_reimport_leaves_the_former_fold_as_it_was(client, make_case, monkeypatch):
+    """The correction is part of the import: when the import fails, nothing of it remains."""
+    from app.services import import_posting_overlap, materials
+    case_id = make_case()
+    first_view, _ = _former_fold(client, case_id, monkeypatch)
+    view = _send(client, case_id, "payments.csv", FOLDED_BLOB)
+    moved, correct = [], import_posting_overlap.correct_former_folds
+    with monkeypatch.context() as failing:
+        failing.setattr(import_posting_overlap, "correct_former_folds", lambda *args: moved.extend(correct(*args)) or moved)
+        # Fails after the link was moved, before the receipt is written.
+        failing.setattr(materials, "register", lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("synthetic")))
+        base = f"/api/v1/cases/{case_id}/imports/{view['import_id']}"
+        assert client.post(f"{base}/commit", json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}).status_code == 200
+        deadline = time.monotonic() + 30
+        while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
+            time.sleep(.01)
+    assert (job["stage"], job["error_code"]) == ("error", "import_failed"), job
+    assert [entry["source_row"] for entry in moved] == [3]
+    [item] = _flows(client, case_id)
+    assert sorted((source["source_id"], source["member_row"], source["disposition"]) for source in _sources(client, case_id, item["id"])) == [
+        (first_view["import_id"], 2, "imported"), (first_view["import_id"], 3, "duplicate")]

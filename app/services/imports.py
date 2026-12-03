@@ -2221,7 +2221,7 @@ def _receipt(raw):
             "bad_examples": raw.get("bad_examples", []), "self_accounts": raw.get("self_accounts", []),
             "self_accounts_count": raw.get("self_accounts_count", 0), "main_matched": raw.get("main_matched", []),
             "accounts_in_batch": raw.get("accounts_in_batch", 0), "main_detected": raw.get("main_detected", [])}
-    for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision"):
+    for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections"):
         if key in raw:
             result[key] = raw[key]
     return result
@@ -2449,6 +2449,16 @@ def _run(import_id):
                 if table_plan["profile"] in table_import.SOURCE_LEDGER_PROFILES:
                     from app import source_ledger
                     receipt["source_ledger"] = source_ledger.commit(session["case_id"], import_id, receipt["batch_id"])
+                # A row this import separates by its number may still be
+                # linked, from an earlier import of the same original, to the
+                # flow the former rule folded it into.
+                from .import_posting_overlap import correct_former_folds
+                corrections = correct_former_folds(session["case_id"], import_id, [
+                    position for position, key in overlap_keys.items() if key[0] == importer.DISTINCT_REFERENCE])
+                if corrections:
+                    receipt.update(rows_corrected=len(corrections), source_corrections=corrections)
+                    from app import analysis_snapshot
+                    analysis_snapshot.invalidate(session["case_id"])
                 if "table_summary" not in receipt:
                     receipt["table_summary"] = _table_summary(table_plan)
                 from app import source_ledger

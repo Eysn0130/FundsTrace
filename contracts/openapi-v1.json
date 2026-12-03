@@ -5797,6 +5797,11 @@
               }
             ]
           },
+          "rows_corrected": {
+            "default": 0,
+            "title": "Rows Corrected",
+            "type": "integer"
+          },
           "rows_dup": {
             "title": "Rows Dup",
             "type": "integer"
@@ -5815,6 +5820,13 @@
           "skipped": {
             "title": "Skipped",
             "type": "integer"
+          },
+          "source_corrections": {
+            "items": {
+              "$ref": "#/components/schemas/ImportSourceCorrection"
+            },
+            "title": "Source Corrections",
+            "type": "array"
           },
           "source_id": {
             "anyOf": [
@@ -7668,6 +7680,48 @@
           "aligned_count"
         ],
         "title": "ImportSourceColumnRegion",
+        "type": "object"
+      },
+      "ImportSourceCorrection": {
+        "additionalProperties": false,
+        "description": "A former import's link moved, by this import, to the flow its row now has.",
+        "properties": {
+          "from_flow_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "From Flow Id",
+            "type": "string"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "record_no": {
+            "title": "Record No",
+            "type": "integer"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "source_row": {
+            "title": "Source Row",
+            "type": "integer"
+          },
+          "to_flow_id": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "To Flow Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_id",
+          "record_no",
+          "member_path",
+          "source_row",
+          "from_flow_id",
+          "to_flow_id"
+        ],
+        "title": "ImportSourceCorrection",
         "type": "object"
       },
       "ImportSourceFieldNote": {
