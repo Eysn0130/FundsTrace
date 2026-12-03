@@ -12,6 +12,7 @@ import shutil
 import tempfile
 import io
 import json
+import math
 import mimetypes
 import os
 import re
@@ -1866,6 +1867,7 @@ class GraphHtmlIn(BaseModel):
     membership_digest: Optional[str] = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     w: int = 1200
     h: int = 800
+    # The canvas's G6 models, or /api/graph rows as returned (see _html_snapshot_models).
     nodes: list = []
     edges: list = []
     view: Optional[GraphExportView] = None
@@ -1885,10 +1887,13 @@ class GraphHtmlIn(BaseModel):
 @app.post("/api/export/graph.html")
 def export_graph_html(body: GraphHtmlIn):
     """按前端画布快照导出可交互 HTML：与原图完全一致，节点可拖拽（自包含单文件）"""
+    # /api/graph rows and the canvas's G6 models become one model list first:
+    # the note, the drawing, the labels and the amounts all read that list.
     # With the exported canvas named, the same-pair note covers the records
-    # behind the snapshot's relations, as for PNG and PDF.
+    # behind its relations, as for PNG and PDF.
+    nodes, edges = _html_snapshot_models(body.nodes, body.edges, body.w, body.h)
     pending_note = _export_basis(body.case_id, body.view.analysis_revision if body.view else None, body.canvas_id,
-                                 _snapshot_flow_ids(body.edges) if body.canvas_id is not None else None,
+                                 _snapshot_flow_ids(edges) if body.canvas_id is not None else None,
                                  membership=body.membership_digest)
     g6 = (STATIC_DIR / "vendor" / "g6.min.js").read_text(encoding="utf-8")
     g6 = g6.replace("</script", "<\\/script")
@@ -1901,6 +1906,7 @@ def export_graph_html(body: GraphHtmlIn):
     route_quality = (STATIC_DIR / "graph-route-quality.js").read_text(encoding="utf-8")
     route_quality = re.sub(r"</script", r"<\\/script", route_quality, flags=re.I)
     data = body.model_dump()
+    data["nodes"], data["edges"] = nodes, edges
     data.pop("canvas_id", None)  # scope for the same-pair note only, not display data
     data.pop("membership_digest", None)
     # Keep older export payloads unchanged when optional display metadata is absent.
@@ -1910,8 +1916,11 @@ def export_graph_html(body: GraphHtmlIn):
                 data["view"].pop(key, None)
     payload = json.dumps(data, ensure_ascii=False)
     payload = payload.replace("</", "<\\/")   # 防止 JSON 中的字符串提前闭合 script
+    # One clause for both titles: a request without the optional view still
+    # states the undecided same-pair basis of the records it draws.
+    pending_clause = "；" + pending_note if pending_note else ""
     if body.view is None:
-        scope_text = f"导出图谱 {len(body.nodes)} 个账户 · {len(body.edges)} 条关系"
+        scope_text = f"导出图谱 {len(nodes)} 个账户 · {len(edges)} 条关系" + pending_clause
     else:
         view = body.view
         if view.scope == "all":
@@ -1949,8 +1958,7 @@ def export_graph_html(body: GraphHtmlIn):
                 bounds = view.source_funds.count
                 count = str(bounds.lower) if bounds.lower == bounds.upper else f"{bounds.lower}—{bounds.upper}"
                 scope_text += f"；{source_scope}事件数 {count}，原观察 {view.source_funds.observation_count} 条（该统计范围可能大于当前可见子图）"
-        if pending_note:
-            scope_text += "；" + pending_note
+        scope_text += pending_clause
         if view.analysis_revision:
             scope_text += f"；分析修订：{view.analysis_revision}"
         labels = {"auto": "自动分级", "all": "全部", "focus": "仅重点"}
@@ -2010,24 +2018,159 @@ class GraphPdfIn(BaseModel):
         return "\n".join(text for text in (self.description, note) if text) or self.description
 
 
-def _snapshot_flow_ids(edges):
-    """Record IDs behind an HTML snapshot's money relations (its note scope).
+# The facts the canvas copies under a G6 model's ``data`` (collectGraphSnapshot
+# in static/app.js); /api/graph rows carry the same keys on the row itself.
+_HTML_NODE_FACTS = ("out_cnt", "in_cnt", "out_amt", "in_amt", "out_totals", "in_totals", "out_funds", "in_funds",
+                    "out_observation_count", "in_observation_count", "is_main", "is_same_name", "source_ledger")
+_HTML_EDGE_FACTS = ("cnt", "ids", "amount_totals", "total", "currencies", "funds", "event_summary",
+                    "pending_observation_count", "pending_pair_observation_count", "funds_pending",
+                    "time_basis_pending", "kind", "source_ledger", "source_ledger_label")
 
-    The canvas posts G6 models (IDs under ``data``); a script may post the
-    /api/graph edges as they are (IDs on the edge). Both name the records, so
-    both are read: a different edge shape must never drop the note."""
-    found = set()
+
+def _record_id(value):
+    """A posted record ID (integer or decimal string) in the ID range, else None."""
+    if type(value) is int or isinstance(value, str) and value.isascii() and value.isdigit():
+        if 1 <= int(value) <= 2**63 - 1:
+            return int(value)
+    return None
+
+
+def _flag(value):
+    return value == 1 and not isinstance(value, bool)
+
+
+def _html_money(value, code="CNY"):
+    """FundsMoney.currency (static/money.js): the exact decimal string, never a float."""
+    code = "" if code is None else str(code)
+    prefix = "¥" if code == "CNY" else f"{code} " if code else "未标注币种 "
+    if value is None or value == "":
+        return prefix + "—"
+    if type(value) is int and abs(value) <= 2**53 - 1:
+        value = str(value)
+    match = re.fullmatch(r"([+-]?)([0-9]+)(?:\.([0-9]{1,2}))?", value) if isinstance(value, str) else None
+    if not match:
+        return prefix + "金额格式错误"
+    whole = re.sub(r"^0+(?=[0-9])", "", match[2])
+    fraction = (match[3] or "").ljust(2, "0")
+    sign = "-" if match[1] == "-" and (whole != "0" or fraction != "00") else ""
+    return f"{prefix}{sign}{re.sub(r'(?<=[0-9])(?=(?:[0-9]{3})+$)', ',', whole)}.{fraction}"
+
+
+def _html_edge_label(facts):
+    """edgeLabel (static/app.js) with the canvas's default money label: "2笔·¥200.00"."""
+    if facts.get("kind") == "source_ledger":
+        return ""
+    cnt, total, totals = facts.get("cnt"), facts.get("total"), facts.get("amount_totals")
+    rows = [row if isinstance(row, dict) else {} for row in totals] if isinstance(totals, list) else []
+    if cnt is None and total is None and not any(row.get("amount") is not None for row in rows):
+        return ""
+    text = str(cnt)
+    count = "—" if cnt is None else (re.sub(r"\B(?=(?:[0-9]{3})+$)", ",", text) if not isinstance(cnt, bool)
+                                     and re.fullmatch(r"-?[0-9]+", text) else "—") + "笔"
+    pending = bool(facts.get("source_observation_notice"))
+    if rows:
+        amounts = "\n".join(_html_money(row.get("amount"), row.get("currency", "CNY")) for row in rows)
+    else:
+        currencies = facts.get("currencies")
+        amounts = "—" if total is None else _html_money(total, currencies[0] if isinstance(currencies, list) and currencies else "CNY")
+    return f"{count}（同笔待核）·原额合计{amounts}" if pending else f"{count}·{amounts}"
+
+
+def _html_node_label(row):
+    """nodeLabel (static/app.js): mark, the name in 14-character lines, the number."""
+    mark = "★ " if _flag(row.get("is_main")) else "◆ " if _flag(row.get("is_same_name")) else ""
+    name = str(row.get("name") or "(未知)")
+    name = "\n".join(name[start:start + 14] for start in range(0, len(name), 14))
+    account = row.get("account")
+    number = row.get("display_account") or row.get("account_number") or (
+        "—" if str(account or "").startswith("fte_") else account or "")
+    return f"{mark}{name}\n{number}"
+
+
+def _html_node_size(row):
+    """nodeSize (static/app.js) without the canvas's own focus scale or styles."""
+    def seen(primary, fallback):
+        value = row.get(primary) if row.get(primary) is not None else row.get(fallback)
+        return value if type(value) is int else 0
+    mark = 6 if _flag(row.get("is_main")) else 3 if _flag(row.get("is_same_name")) else 0
+    return 28 + min(24, (seen("in_observation_count", "in_cnt") + seen("out_observation_count", "out_cnt")) * 2) + mark
+
+
+def _html_snapshot_models(nodes, edges, width, height):
+    """One G6 model list for the HTML export, whichever shape was posted.
+
+    The canvas posts G6 models (``id``; facts under ``data``). A script may post
+    /api/graph rows as they are (``account``; facts and record IDs on the row).
+    Rows become the models the canvas would send (ID, label, size, a ring
+    position and ``data``), so the note, the drawing, the labels and the exact
+    amount strings all come from this one list. Canvas models pass unchanged."""
+    def finite(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+    rows = [index for index, node in enumerate(nodes) if isinstance(node, dict) and "id" not in node
+            and "account" in node]
+    unplaced = [index for index in rows if not (finite(nodes[index].get("x")) and finite(nodes[index].get("y")))]
+    # Display geometry only: the rows carry no positions; G6 would otherwise scatter them at random.
+    cx, cy = max(width, 1) / 2, max(height, 1) / 2
+    radius = 0 if len(unplaced) < 2 else max(min(cx, cy) * .7, 60 * len(unplaced) / (2 * math.pi))
+    ring = {index: (round(cx + radius * math.cos(math.pi + 2 * math.pi * order / len(unplaced)), 2),
+                    round(cy + radius * math.sin(math.pi + 2 * math.pi * order / len(unplaced)), 2))
+            for order, index in enumerate(unplaced)}
+    models = list(nodes)
+    for index in rows:
+        row = nodes[index]
+        model = {key: value for key, value in row.items() if key not in _HTML_NODE_FACTS}
+        model["id"] = row["account"]
+        if model.get("label") is None:
+            model["label"] = _html_node_label(row)
+        model.setdefault("size", _html_node_size(row))
+        if index in ring:
+            model["x"], model["y"] = ring[index]
+        model["data"] = {key: row[key] for key in _HTML_NODE_FACTS if key in row}
+        models[index] = model
+    relations = []
     for edge in edges:
         if not isinstance(edge, dict):
+            relations.append(edge)
             continue
-        data = edge.get("data") if isinstance(edge.get("data"), dict) else {}
-        if "source_ledger" in (edge.get("kind"), data.get("kind")):
+        facts = {key: edge[key] for key in _HTML_EDGE_FACTS if key in edge}
+        data = edge.get("data") if isinstance(edge.get("data"), dict) else None
+        model = dict(edge)
+        if facts or data is None:
+            # Facts on the row itself (/api/graph, or a G6 model that keeps both):
+            # move them under data. IDs named in either place both stay.
+            merged = {**facts, **(data or {})}
+            if "ids" in facts or "ids" in (data or {}):
+                merged["ids"], seen = [], set()
+                for ids in ((data or {}).get("ids"), facts.get("ids")):
+                    for value in ids if isinstance(ids, list) else ():
+                        key = _record_id(value)
+                        key = json.dumps(value, sort_keys=True, default=str) if key is None else key
+                        if key not in seen:
+                            seen.add(key)
+                            merged["ids"].append(value)
+            if "source_ledger" in (facts.get("kind"), (data or {}).get("kind")):
+                merged["kind"] = "source_ledger"
+            model = {key: value for key, value in edge.items() if key not in _HTML_EDGE_FACTS}
+            if merged or data is not None:
+                model["data"] = merged
+        shown = model["data"] if isinstance(model.get("data"), dict) else {}
+        if model.get("label") is None and (label := _html_edge_label({**edge, **shown})):
+            model["label"] = label
+        relations.append(model)
+    return models, relations
+
+
+def _snapshot_flow_ids(edges):
+    """Record IDs behind the export's normalized money relations (its note scope)."""
+    found = set()
+    for edge in edges:
+        data = edge.get("data") if isinstance(edge, dict) and isinstance(edge.get("data"), dict) else {}
+        if data.get("kind") == "source_ledger":
             continue
-        for ids in (edge.get("ids"), data.get("ids")):
-            for value in ids if isinstance(ids, list) else ():
-                if type(value) is int or isinstance(value, str) and value.isascii() and value.isdigit():
-                    if 1 <= int(value) <= 2**63 - 1:
-                        found.add(int(value))
+        for value in data.get("ids") if isinstance(data.get("ids"), list) else ():
+            if (record := _record_id(value)) is not None:
+                found.add(record)
     return sorted(found)
 
 
