@@ -58,7 +58,8 @@ test('the 同侧 column names both original rows, their numbers and the answers 
     pair_page: { total: 3, items: [
       { left: row('3', 'A.csv', 'SYN-1-23'), right: row('8', 'C.csv', 'SYN123'), relation: 'possible', judged: null },
       { left: row('5', 'B.csv', 'SYN-12-3'), right: row('8', 'C.csv', 'SYN123'), relation: 'possible', judged: 'excluded' },
-      { left: row('3', 'A.csv', 'SYN-1-23'), right: row('5', 'B.csv', 'SYN-12-3'), relation: 'same_number', judged: 'same' }] } }] } };
+      { left: row('3', 'A.csv', 'SYN-1-23'), right: row('5', 'B.csv', 'SYN-12-3'), relation: 'same_number', judged: 'same',
+        withdrawable: true }] } }] } };
   const html = h.sameSideGroupMarkup(selection);
   assert.match(html, /<h3 class="sg-title">同侧<\/h3>/);
   assert.match(html, /A\.csv · 原行 2/);
@@ -72,4 +73,42 @@ test('the 同侧 column names both original rows, their numbers and the answers 
   assert.deepEqual(answers(pairs[2]), ['separate', 'open'], 'a pair judged same: separate or withdraw');
   assert.match(html, /认定暂不生效：参考号已确认为事件，按事件计/);
   assert.equal(h.sameSideGroupMarkup({ data: {} }), '', 'no group, no column');
+});
+
+test('a pair judged through other answers or a group answer offers no withdrawal of its own', () => {
+  const h = harness();
+  const row = id => ({ id, trade_time: '2026-03-04 09:10:11', amount: '100.00', currency: 'CNY', number_cells: [] });
+  const html = h.sameSideGroupMarkup({ data: { same_side_groups: [{ group_key: 'g', member_ids: ['1', '2', '3'], open: false,
+    group_verdicts: [{ decision_id: 'd', seq: 4, created_at: '2026-12-03 10:00' }],
+    pair_page: { total: 2, offset: 0, limit: 20, items: [
+      { left: row('1'), right: row('3'), relation: 'ordinal', judged: 'same', withdrawable: false },
+      { left: row('2'), right: row('3'), relation: 'ordinal', judged: 'separate', withdrawable: false }] } }] } });
+  const pairs = html.split('<li class="sg-pair">').slice(1);
+  const answers = item => [...item.matchAll(/data-same-side="(\w+)"/g)].map(match => match[1]);
+  assert.deepEqual(answers(pairs[0]), ['separate']);
+  assert.match(pairs[0], /由其他认定连带/);
+  assert.deepEqual(answers(pairs[1]), ['same']);
+  const whole = [...html.matchAll(/data-same-side-group-verdict="(\w+)"/g)].map(match => match[1]);
+  assert.deepEqual(whole, ['open'], 'no open pair left: only the group answer can be withdrawn');
+  assert.match(html, /整组认定（第 4 项，2026-12-03 10:00 UTC）/);
+  assert.match(html, /均已认定/);
+});
+
+test('a group of 28 pairs pages twenty at a time and offers every open pair one answer', () => {
+  const h = harness();
+  const row = id => ({ id, trade_time: '2026-03-04 09:10:11', amount: '100.00', currency: 'CNY', number_cells: [] });
+  const items = Array.from({ length: 20 }, (_, index) => ({ left: row('1'), right: row(String(index + 2)), relation: 'ordinal', judged: null }));
+  const group = { group_key: 'g8', member_ids: ['1', '2', '3', '4', '5', '6', '7', '8'], open: true, group_verdicts: [],
+    pair_page: { total: 28, offset: 0, limit: 20, items } };
+  let html = h.sameSideGroupMarkup({ data: { same_side_groups: [group] } });
+  const pages = html => [...html.matchAll(/data-same-side-page="(\d+)"[^>]*?(data-locked="true" disabled)?>([^<]+)</g)]
+    .map(match => [match[3], match[1], !match[2]]);
+  assert.deepEqual(pages(html), [['上一页', '0', false], ['下一页', '20', true]]);
+  assert.match(html, /第 1–20 对/);
+  assert.deepEqual([...html.matchAll(/data-same-side-group-verdict="(\w+)"/g)].map(match => match[1]), ['separate']);
+  assert.match(html, /其余全部不是同一笔/);
+  html = h.sameSideGroupMarkup({ data: { same_side_groups: [{ ...group,
+    pair_page: { ...group.pair_page, offset: 20, items: items.slice(0, 8) } }] } });
+  assert.deepEqual(pages(html), [['上一页', '0', true], ['下一页', '40', false]]);
+  assert.match(html, /第 21–28 对/);
 });

@@ -5166,7 +5166,10 @@ const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', same_number:
 /* 同侧: rows of one ledger side with equal facts that no rule proves one
  * payment or two (one number listed twice, or two spellings that may be one
  * number). Each pair names both original rows and their number cells; the
- * user answers 同一笔 (counted once), 不是同一笔, or withdraws the answer. */
+ * user answers 同一笔 (counted once), 不是同一笔, or withdraws an answer the
+ * pair itself carries (an answer reached through other answers, or through
+ * the whole group's, is withdrawn there). The pairs come a page at a time;
+ * 全部不是同一笔 answers every open pair of the group at once. */
 function sameSideGroupMarkup(selection) {
   const groups = selection.data.same_side_groups || [];
   if (!groups.length) return '';
@@ -5177,38 +5180,84 @@ function sameSideGroupMarkup(selection) {
     · ${moneyHtml(row.amount, row.currency)}${cells(row)}${origin(row)}</span>`;
   const judged = { same: '已认定同一笔', separate: '已认定不是同一笔', excluded: '另一条已与编号不同的记录认定为同一笔，不能再是同一笔' };
   const items = groups.map(group => {
-    const key = esc(group.group_key);
-    const pairs = (group.pair_page?.items || []).map(item => {
+    const key = esc(group.group_key), page = group.pair_page;
+    const pairs = (page?.items || []).map(item => {
       const answer = (verdict, label) => `<button type="button" class="btn small" data-same-side="${verdict}" data-group="${key}"
         data-left="${esc(item.left.id)}" data-right="${esc(item.right.id)}">${label}</button>`;
       const actions = item.judged === 'excluded' ? '' : `<span class="sg-pair-actions">${
         item.judged !== 'same' ? answer('same', '同一笔') : ''}${item.judged !== 'separate' ? answer('separate', '不是同一笔') : ''}${
-        item.judged ? answer('open', '撤回认定') : ''}</span>`;
-      const tags = [SAME_SIDE_RELATIONS[item.relation], judged[item.judged]].filter(Boolean);
+        item.judged && item.withdrawable ? answer('open', '撤回认定') : ''}</span>`;
+      const via = item.judged && !item.withdrawable && item.judged !== 'excluded'
+        ? (item.judged === 'same' ? '由其他认定连带' : '由整组或其他认定连带') : '';
+      const tags = [SAME_SIDE_RELATIONS[item.relation], judged[item.judged], via].filter(Boolean);
       return `<li class="sg-pair">${record('一', item.left)}${record('二', item.right)}
         <span class="sg-pair-tags">${esc(tags.join(' · '))}</span>${actions}</li>`;
     }).join('');
     const dormant = (group.dormant || []).map(note => `<p class="sg-judgment">${esc(
       `${note.verdict === 'same' ? '“同一笔”' : '“不是同一笔”'}认定暂不生效：${note.message}`)}</p>`).join('');
-    const total = group.pair_page?.total || 0;
+    const total = page?.total || 0, shown = (page?.items || []).length, last = (page?.offset || 0) + shown;
+    const step = (offset, label, open) => `<button type="button" class="btn small" data-same-side-page="${offset}" data-group="${key}"
+      ${open ? '' : ' data-locked="true" disabled'}>${label}</button>`;
+    const pager = page && total > shown ? `<span class="sg-pair-pager">${
+      step(Math.max(0, page.offset - page.limit), '上一页', page.offset > 0)}<span>第 ${fmtCount(page.offset + 1)}–${
+      fmtCount(last)} 对</span>${step(page.offset + page.limit, '下一页', last < total)}</span>` : '';
+    const whole = (verdict, label) => `<button type="button" class="btn small" data-same-side-group-verdict="${verdict}"
+      data-group="${key}">${label}</button>`;
+    const latest = (group.group_verdicts || [])[0];
+    const wholeActions = (group.open ? whole('separate', '其余全部不是同一笔') : '')
+      + (latest ? whole('open', '撤回整组认定') : '');
+    const wholeNote = latest ? `<p class="sg-judgment">${esc(`整组认定（第 ${latest.seq} 项，${latest.created_at} UTC）：组内各笔互不相同`)}</p>` : '';
     return `<div class="sg-entry" data-same-side-group="${key}"><p class="sg-pairs-head">同一账本、同时同额同对手的 ${
-      fmtCount(group.member_ids.length)} 条记录，规则无法证明是否同一笔，暂按原始记录分别计 · ${fmtCount(total)} 对</p>
-      <ol class="sg-pair-list">${pairs}</ol>${dormant}</div>`;
+      fmtCount(group.member_ids.length)} 条记录，规则无法证明是否同一笔，暂按原始记录分别计 · ${fmtCount(total)} 对${
+      group.open ? '' : ' · 均已认定'}</p>
+      ${wholeActions ? `<span class="sg-pair-actions sg-group-actions">${wholeActions}</span>` : ''}${wholeNote}
+      <ol class="sg-pair-list">${pairs}</ol>${pager}${dormant}</div>`;
   }).join('');
   return `<section class="sgroup"><h3 class="sg-title">同侧</h3>
     <div class="sg-items" tabindex="0" role="region" aria-label="同侧列表">${items}</div></section>`;
 }
 
-/* One answer about two flows of a same-side group; the counts change, so the
- * graph and this modal reload as after a same-pair answer. */
-async function submitSameSideDecision(selection, key, verdict, pair) {
-  const context = selection.context;
-  if (selection.mirrorSubmitting || selection.mirrorPaging) return;
+/* Another page of a same-side group's pairs, bound to this modal's case and
+ * analysis revision; a page from a newer revision is not shown. */
+async function loadSameSidePairPage(selection, key, offset) {
+  const context = selection.context, group = (selection.data?.same_side_groups || []).find(item => item.group_key === key);
+  if (!group?.pair_page || selection.mirrorSubmitting || selection.mirrorPaging) return;
+  selection.mirrorPaging = true; syncContextSelection();
+  try {
+    const params = new URLSearchParams({ offset: String(Math.max(0, offset)), limit: String(group.pair_page.limit || 20) });
+    if (group.pair_page.anchor) params.set('anchor', group.pair_page.anchor);
+    const page = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/same-side-groups/${encodeURIComponent(key)}/pairs?${params}`);
+    if (!contextIsCurrent(selection, context) || state.ctx !== selection) return;
+    if (page?.group_key !== key || page.analysis_revision !== selection.data.analysis_revision) {
+      toast('分析已更新，请重新打开追踪核对', 'err'); return;
+    }
+    group.pair_page = page;
+    renderSuggestions(visibleContextRows(selection));
+    // Keep the new page in view inside the 同侧 column.
+    const list = [...document.querySelectorAll('#ctxSuggest [data-same-side-group]')]
+      .find(node => node.dataset.sameSideGroup === key)?.querySelector('.sg-pair-list');
+    const box = list?.closest('.sg-items');
+    if (list?.getBoundingClientRect && box) box.scrollTop += list.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  } catch (error) {
+    if (contextIsCurrent(state.ctx, context)) toast(error.message || '候选配对未读取', 'err');
+  } finally {
+    selection.mirrorPaging = false;
+    if (state.ctx && !state.ctx.closed) syncContextSelection();
+  }
+}
+
+/* One answer about two flows of a same-side group (or, with scope "group",
+ * every open pair of it); the counts change, so the graph and this modal
+ * reload as after a same-pair answer, on the page the user was reading. */
+async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pair') {
+  const context = selection.context, group = (selection.data?.same_side_groups || []).find(item => item.group_key === key);
+  if (!group || selection.mirrorSubmitting || selection.mirrorPaging) return;
   selection.mirrorSubmitting = true; syncContextSelection();
+  const offset = group.pair_page?.offset || 0;
   try {
     const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/same-side-decisions`, {
-      method: 'POST', ...jsonOpts({ group_key: key, member_ids: pair.map(String), verdict,
-        analysis_revision: selection.data.analysis_revision }) });
+      method: 'POST', ...jsonOpts({ group_key: key, verdict, scope, analysis_revision: selection.data.analysis_revision,
+        member_ids: (scope === 'group' ? group.member_ids : pair).map(String) }) });
     if (result?.group_key !== key) return;
     await loadGraph();
     await refreshMirrorRows(context);
@@ -5217,7 +5266,14 @@ async function submitSameSideDecision(selection, key, verdict, pair) {
       analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
     const scroll = $('#ctxTableScroll').scrollTop;
     await loadContext();
-    if (state.ctx && !state.ctx.closed && contextIsCurrent(state.ctx, context)) $('#ctxTableScroll').scrollTop = scroll;
+    if (state.ctx && !state.ctx.closed && contextIsCurrent(state.ctx, context)) {
+      $('#ctxTableScroll').scrollTop = scroll;
+      const again = (state.ctx.data?.same_side_groups || []).find(item => item.group_key === key);
+      if (offset && again?.pair_page && offset < again.pair_page.total) {
+        state.ctx.mirrorSubmitting = false;
+        await loadSameSidePairPage(state.ctx, key, offset);
+      }
+    }
   } catch (error) {
     if (contextIsCurrent(state.ctx, context)) toast(error.message || '认定未完成', 'err');
   } finally {
@@ -5407,7 +5463,8 @@ function syncContextSelection() {
       || !group?.member_ids.every(id => visible.has(String(id)))
       || button.dataset.mirrorVerdict === 'same' && mirrorSameUnavailable(group);
   });
-  $$('#ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page], #ctxSuggest [data-same-side]').forEach(button => {
+  $$('#ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page], #ctxSuggest [data-same-side], '
+    + '#ctxSuggest [data-same-side-page], #ctxSuggest [data-same-side-group-verdict]').forEach(button => {
     button.disabled = !ready || !!selection?.mirrorSubmitting || !!selection?.mirrorPaging || button.dataset.locked === 'true';
   });
   $$('#ctxSuggest .sg-item').filter(button => !button.dataset.mirrorVerdict).forEach(button => {
@@ -5757,6 +5814,18 @@ function renderSuggestions(rows) {
     button.onclick = () => {
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
       void submitSameSideDecision(selection, button.dataset.group, button.dataset.sameSide, [button.dataset.left, button.dataset.right]);
+    };
+  });
+  wrap.querySelectorAll('[data-same-side-group-verdict]').forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      void submitSameSideDecision(selection, button.dataset.group, button.dataset.sameSideGroupVerdict, null, 'group');
+    };
+  });
+  wrap.querySelectorAll('[data-same-side-page]').forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      void loadSameSidePairPage(selection, button.dataset.group, Number(button.dataset.sameSidePage));
     };
   });
   [...wrap.querySelectorAll('.sg-item')].filter(button => button.dataset.mirrorVerdict).forEach(button => {
