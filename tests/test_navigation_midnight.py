@@ -148,3 +148,23 @@ def test_an_anchor_day_beyond_the_reading_bound_is_reported_not_cut(client, make
     assert (detail["picked_ids"], detail["ordering"]) == ([], limited)
     body = client.get(f"/api/context/{imported['SYN-B-IN']['id']}", params={"case_id": cid, "side": "payee", "x": 1}).json()
     assert (body["ordering"], [str(item["id"]) for item in body["rows"]]) == (limited, [imported["SYN-B-IN"]["id"]])
+
+
+def test_a_cut_after_the_anchor_names_its_boundary_in_the_window_as_in_tracking(client, make_case):
+    """Anchor IN 2026-01-02 15:00 credit; later debits 01-03 at 00:00:00, 10:00 and 11:00. One destination is asked for:
+    01-03's midnight by its clock, but either timed debit of that day may come first."""
+    cid = make_case("Synthetic later boundary midnight")
+    imported = import_books(client, cid, [
+        row("X", "B", "100.00", "100.00", "2026-01-02 15:00:00", "IN"),
+        row("B", "Z", "10.00", "90.00", "2026-01-03 00:00:00", "MID"),
+        row("B", "Y", "20.00", "70.00", "2026-01-03 10:00:00", "TEN"),
+        row("B", "W", "30.00", "40.00", "2026-01-03 11:00:00", "ELEVEN")])
+    assert client.post("/api/main-accounts", json={"case_id": cid, "account": imported["SYN-B-IN"]["self_account"]}).status_code == 200
+    anchor, midnight = imported["SYN-B-IN"]["id"], imported["SYN-B-MID"]["id"]
+    boundary = {"status": "partial", "reasons": ["neighbor_boundary_order_unknown"]}
+    response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor)], "direction": "target", "x": 1})
+    [detail] = response.json()["detail"]
+    assert (detail["picked_ids"], detail["ordering"]) == ([midnight], boundary)
+    body = client.get(f"/api/context/{anchor}", params={"case_id": cid, "side": "payee", "x": 1}).json()
+    relations = {str(item["id"]): item["context_relation"] for item in body["rows"]}
+    assert (relations, body["ordering"]) == ({anchor: "anchor", midnight: "after"}, boundary)

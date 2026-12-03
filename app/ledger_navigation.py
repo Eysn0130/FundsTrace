@@ -63,26 +63,29 @@ def _anchor_day(case_id, anchor, source, params):
     return {"start": start, "end": end, "rows": rows, "ties": ties}
 
 
-def _open_cut(case_id, source, params, selected, candidates):
+def _open_cut(case_id, anchor, source, params, selected):
     """Whether a full nearest-N selection was cut inside a day holding a record with no proved time of day.
 
     ``selected`` runs nearest first. Every chosen record lies on its side of the
     anchor; but a record of the cut day with no proved time of day may be nearer
-    than a chosen one of that day, so the cut is not proved."""
+    than a chosen one of that day, so the cut is not proved when that day holds
+    another record. The day is read from the ledger, not from the ranked rows,
+    which may stop before it ends.
+    """
     from . import time_precision
     last = selected[-1]
     if last.get("trade_time_utc") is not None or not last.get("trade_time"):
         return False
-    day = transaction_time.parsed(last["trade_time"]).date()
-    chosen = {str(row["id"]) for row in selected}
-    if not any(str(row["id"]) not in chosen and row.get("trade_time")
-               and transaction_time.parsed(row["trade_time"]).date() == day for row in candidates):
+    start = datetime.combine(transaction_time.parsed(last["trade_time"]).date(), time.min)
+    rows = _query("select f.id, f.trade_time_utc, cast(trade_time as varchar) _precise_time " + source +
+                  " and trade_time>=cast(? as timestamp) and trade_time<cast(? as timestamp) limit ?",
+                  [*params, start, start + timedelta(days=1), MAX_NEIGHBORS + 1])
+    chosen = {str(row["id"]) for row in selected} | {str(anchor["id"])}
+    if all(str(row["id"]) in chosen for row in rows):
         return False
-    midnights = _query("select f.id, f.trade_time_utc, cast(trade_time as varchar) _precise_time " + source +
-                       " and trade_time=cast(? as timestamp) limit ?",
-                       [*params, datetime.combine(day, time.min), MAX_NEIGHBORS + 1])
-    return bool(time_precision.day_only(case_id, {int(row["id"]): row["_precise_time"] for row in midnights
-                                                   if row["trade_time_utc"] is None}))
+    return bool(time_precision.day_only(case_id, {int(row["id"]): row["_precise_time"] for row in rows
+                                                   if row["trade_time_utc"] is None
+                                                   and transaction_time.parsed(row["_precise_time"]).time() == time.min}))
 
 
 def context_window(case_id, account, anchor, count, *, own_entry):
@@ -157,7 +160,7 @@ def context_window(case_id, account, anchor, count, *, own_entry):
                 break
             selected.extend((list(reversed(ordered)) if reverse else ordered)[:remaining] if ordered is not None else group)
             if len(selected) == count:
-                if _open_cut(case_id, source, params, selected, candidates):
+                if _open_cut(case_id, anchor, source, params, selected):
                     reasons.add("neighbor_boundary_order_unknown")
                 break
         return list(reversed(selected)) if reverse else selected
@@ -274,7 +277,7 @@ def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
             break
         selected.extend(group[:remaining])
         if len(selected) == count:
-            if _open_cut(case_id, source, params, selected, candidates):
+            if _open_cut(case_id, anchor, source, params, selected):
                 reasons.add("neighbor_boundary_order_unknown")
             break
     return {"rows": [_display(row) for row in selected], "status": "partial" if reasons else "ok", "reasons": sorted(reasons)}
