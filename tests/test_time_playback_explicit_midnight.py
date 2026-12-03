@@ -191,7 +191,7 @@ def test_the_controller_and_exports_state_the_workbook_frame(client, make_case, 
     shown, answers = played_in_controller(client, cid, tmp_path, start="", end="")
     assert all(answer["status"] == 200 for answer in answers.values())
     assert shown["errors"] == []
-    sentence = "确定 1 笔 · ¥30.00；另有当日时刻未知 2 笔 · ¥30.00，未计入"
+    sentence = "确定 1 笔 · ¥30.00；另有时刻未知 2 笔 · ¥30.00（2026-03-04），未计入"
     assert "累计至 2026-03-04 09:00:00 · 1/2 · " + sentence in shown["frame"], shown["frame"]
     assert "窗口内累计至 2026-03-04 09:00:00：" + sentence in shown["description"]
     assert "窗口内累计至 2026-03-04 09:00:00：" + sentence + "</" in html_title(client, shown["window"])
@@ -238,4 +238,5 @@ def test_a_case_package_keeps_the_cell_display_and_an_old_journal_reads_alike(cl
             "2026-03-04 00:00:00" if legacy else "2026-03-04", "2026-03-04 00:00:00", "2026-03-04 09:00:00"]
         policies = {json.loads(item["record_details"]["source_time_evidence"])["policy"]
                     for row in flows for item in client.get(f"/api/v1/cases/{case}/flows/{row['id']}/sources").json()["items"]}
-        assert policies == {"source-time-roles-v1" if legacy else "source-time-roles-v2"}
+        # Only the record whose date cell was written as its date is v2 (test_time_evidence_policy).
+        assert policies == ({"source-time-roles-v1"} if legacy else {"source-time-roles-v1", "source-time-roles-v2"})

@@ -1858,6 +1858,8 @@ class GraphOpenDay(GraphFrameFacts):
     ``date`` is the point's own day: None at a day's end, whose frame can still
     list records of the window's start day."""
     date: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{2}-\d{2}$")
+    # The days of the listed records, which a later frame names (a window's start day).
+    dates: list[Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")]] = Field(default_factory=list, max_length=1000)
     # Of those records, how many may be the same transfer as a counted record (undecided).
     possible_same_count: int = Field(default=0, ge=0, le=2_147_483_647, strict=True)
     source_ledger_count: int = Field(default=0, ge=0, le=2_147_483_647, strict=True)
@@ -1871,6 +1873,23 @@ def _frame_totals(totals):
     return " / ".join(one(row) for row in totals) or "—"
 
 
+def _saved_bounds_sentence(window):
+    """A saved window's bare bound inside its day: static/canvas-investigation.js savedBounds.
+
+    The window selects that day's records with no proved time of day by their
+    stored midnight: before a start inside the day, within an end inside it."""
+    def inside(value, edge):
+        try:
+            bound = transaction_time.bound(value) if value else None
+        except ValueError:
+            return False
+        if bound is None or bound.tzinfo is not None or len(value.strip()) == 10:
+            return False
+        return bound.time() != (datetime.time.min if edge == "start" else datetime.time.max)
+    return (("；起点在当日内部：该日只写日期或零点的记录按日期计在起点之前，不选入" if inside(window.start, "start") else "")
+            + ("；终点在当日内部：该日只写日期或零点的记录按日期选入" if inside(window.end, "end") else ""))
+
+
 def _frame_sentence(window):
     """What a frame's point counts and what it reaches without proving: static/canvas-investigation.js frameFacts."""
     unknown, settled = window.time_of_day_unknown, window.settled_transactions
@@ -1880,11 +1899,12 @@ def _frame_sentence(window):
         return ""
     parts = [f"确定 {settled.cnt} 笔 · {_frame_totals(settled.amount_totals)}"]
     if unknown.cnt:
-        parts.append(f"另有当日时刻未知 {unknown.cnt} 笔 · {_frame_totals(unknown.amount_totals)}，未计入"
+        parts.append(f"另有时刻未知 {unknown.cnt} 笔 · {_frame_totals(unknown.amount_totals)}"
+                     + (f"（{'、'.join(unknown.dates)}）" if unknown.dates else "") + "，未计入"
                      + (f"，其中 {unknown.possible_same_count} 条可能与已计入记录为同一笔（待认定）"
                         if unknown.possible_same_count else ""))
     if postings:
-        parts.append(f"另有当日时刻未知的来源记账 {unknown.source_ledger_count} 条，未计入")
+        parts.append(f"另有时刻未知的来源记账 {unknown.source_ledger_count} 条，未计入")
     sentence = "；".join(parts)
     return f"，全画布本帧：{sentence}（可能大于当前可见子图）" if window.narrower_view else f"：{sentence}"
 
@@ -2048,7 +2068,8 @@ def export_graph_html(body: GraphHtmlIn):
         if view.time_window is not None:
             window = view.time_window
             scope_text += (f"；交易时间：{window.start or '不限起点'} 至 {window.end or '不限终点'}（原始本地时间，含边界）"
-                           f"；{'包含' if window.include_undated else '排除'}无时间流水；按窗口内实际流水重算金额")
+                           + ("" if window.until else _saved_bounds_sentence(window))
+                           + f"；{'包含' if window.include_undated else '排除'}无时间流水；按窗口内实际流水重算金额")
             if window.preview:
                 scope_text += "；时间回放预览帧"
             if window.until:

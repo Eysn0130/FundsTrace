@@ -454,4 +454,5 @@ class PostingEvidence:
         if held:
             removed={n for n,_ in held}
             plan["rows"][:]=[r for r in plan["rows"] if r["_source_row"] not in removed]
-            plan[table.SOURCE_POSTING_HOLDS_KEY]={"policy":2,"held":held}
+            # Policy 3 bounds a note row written at 00:00:00 to its whole day; a preview held under 2 is read again.
+            plan[table.SOURCE_POSTING_HOLDS_KEY]={"policy":3,"held":held}

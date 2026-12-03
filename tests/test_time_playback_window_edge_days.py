@@ -16,7 +16,7 @@ from test_time_playback_window import played_in_controller
 
 WINDOW = {"start": "2026-03-04 06:00:00", "end": "2026-03-04 12:00:00"}
 THIRTY = (1, cny("30.00"), [("SYN-A", "SYN-D")])
-SENTENCE = "确定 1 笔 · ¥30.00；另有当日时刻未知 2 笔 · ¥30.00，未计入"
+SENTENCE = "确定 1 笔 · ¥30.00；另有时刻未知 2 笔 · ¥30.00（2026-03-04），未计入"
 
 
 def source_row(client, cid, flow_id):
@@ -41,7 +41,7 @@ def test_every_frame_lists_the_start_day_s_records_of_unknown_time_apart(client,
         assert counted(frame) == THIRTY
         assert [item["original_ids"] for item in frame["flows"]] == [[ids["SYN-DAY-3"]]]
         assert frame["summary"]["time_of_day_unknown"] == {
-            "date": "2026-03-04", "cnt": 2, "amount_totals": cny("30.00"), "ids": both(ids),
+            "date": "2026-03-04", "dates": ["2026-03-04"], "cnt": 2, "amount_totals": cny("30.00"), "ids": both(ids),
             "possible_same_count": 0, "source_ledger_count": 0}
         # The frame's view draws only what it counts.
         assert view_edges(client, cid, **WINDOW, until=point) == [("SYN-A", "SYN-D", cny("30.00"))]
@@ -76,18 +76,19 @@ def test_later_days_and_their_day_ends_keep_the_start_day_records_apart(client, 
     assert points == ["2026-03-04 09:00:00", "2026-03-05 23:59:59.999999"]
     inside = projection(client, cid, **start, until="2026-03-05 10:00:00")
     assert counted(inside) == THIRTY
-    assert (unknown(inside), inside["summary"]["time_of_day_unknown"]["ids"]) == (
-        (3, cny("35.00")), sorted([ids["SYN-DAY-1"], ids["SYN-DAY-2"], ids["SYN-DAY-5"]], key=int))
+    assert (unknown(inside), inside["summary"]["time_of_day_unknown"]["ids"], inside["summary"]["time_of_day_unknown"]["dates"]) == (
+        (3, cny("35.00")), sorted([ids["SYN-DAY-1"], ids["SYN-DAY-2"], ids["SYN-DAY-5"]], key=int), ["2026-03-04", "2026-03-05"])
     end = projection(client, cid, **start, until=points[-1])
     assert counted(end) == (2, cny("35.00"), [("SYN-A", "SYN-D"), ("SYN-A", "SYN-E")])
     opened = end["summary"]["time_of_day_unknown"]
-    assert (opened["date"], unknown(end), opened["ids"]) == (None, (2, cny("30.00")), both(ids))
+    assert (opened["date"], opened["dates"], unknown(end), opened["ids"]) == (None, ["2026-03-04"], (2, cny("30.00")), both(ids))
     # The day-end frame's export states the same figures; that frame names no day of its own.
     title = html_title(client, {**start, "end": None, "until": points[-1], "include_undated": False, "preview": True,
                                 "settled_transactions": {"cnt": 2, "amount_totals": cny("35.00")},
                                 "time_of_day_unknown": {key: opened[key] for key in (
-                                    "date", "cnt", "amount_totals", "possible_same_count", "source_ledger_count")}})
-    assert "窗口内累计至 2026-03-05 当日结束：确定 2 笔 · ¥35.00；另有当日时刻未知 2 笔 · ¥30.00，未计入</" in title
+                                    "date", "dates", "cnt", "amount_totals", "possible_same_count", "source_ledger_count")}})
+    # A later day's frame names the day of the records it lists apart.
+    assert "窗口内累计至 2026-03-05 当日结束：确定 2 笔 · ¥35.00；另有时刻未知 2 笔 · ¥30.00（2026-03-04），未计入</" in title
 
 
 def test_the_controller_and_every_export_state_the_start_day_records(client, make_case, tmp_path):
@@ -156,3 +157,13 @@ def test_a_date_only_source_posting_of_the_end_day_is_not_drawn_after_the_end(cl
         assert graph.json()["source_ledger"]["count"] == 0
         summary = projection(client, cid, **end, until=point)["summary"]["time_of_day_unknown"]
         assert (summary["cnt"], summary["source_ledger_count"]) == (0, 1)
+
+
+def test_a_saved_window_s_export_names_how_its_bounds_inside_a_day_select_records(client):
+    title = html_title(client, {**WINDOW, "include_undated": True})
+    assert ("（原始本地时间，含边界）；起点在当日内部：该日只写日期或零点的记录按日期计在起点之前，不选入"
+            "；终点在当日内部：该日只写日期或零点的记录按日期选入；包含无时间流水") in title
+    # Bounds at a day's edge, an offset or a played frame need no such clause.
+    for window in ({"start": "2026-03-04 00:00:00", "end": "2026-03-04"}, {"start": "2026-03-04T06:00:00+08:00"},
+                   {**WINDOW, "until": "2026-03-04 09:00:00", "preview": True}):
+        assert "在当日内部" not in html_title(client, {**window, "include_undated": True})

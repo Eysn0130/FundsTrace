@@ -99,7 +99,9 @@ def source_time_value(raw):
 
 # Retained time cells. v1 wrote a workbook date cell by its value, so a cell whose
 # number format shows only the date read as its midnight; v2 writes each cell as
-# the sheet shows it, that cell as its date. Both are read back.
+# the sheet shows it, that cell as its date. An import marks v2 only the records
+# whose date cell it wrote so; the rest read the same either way and stay v1.
+# Both are read back.
 SOURCE_TIME_POLICY = "source-time-roles-v2"
 LEGACY_SOURCE_TIME_POLICY = "source-time-roles-v1"
 SOURCE_TIME_POLICIES = frozenset({LEGACY_SOURCE_TIME_POLICY, SOURCE_TIME_POLICY})

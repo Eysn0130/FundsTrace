@@ -1,4 +1,5 @@
 """Bounded chronological exploration using source evidence, never import IDs."""
+from datetime import datetime, time, timedelta
 from itertools import groupby
 
 from . import db, event_resolution, principal_ledger, transaction_time
@@ -19,6 +20,30 @@ def _ordered_group(group, account, metadata):
     ordered = principal_ledger.source_order([{**row, "id": str(row["id"])} for row in group], metadata)
     by_id = {str(row["id"]): row for row in group}
     return [by_id[row["id"]] for row in ordered] if ordered is not None else None
+
+
+def _day_ties(case_id, anchor, source, params):
+    """Rows of a bare anchor's day whose order against the anchor their clocks do not prove.
+
+    ``source`` is the candidates' ``from ... where ...`` clause. A record with no
+    proved time of day (time_precision.day_only: a date, or a midnight without an
+    offset) lies somewhere in its day, so on the anchor's day it and the anchor
+    are ordered only by posting evidence, as a tie. Rows at the anchor's own time
+    are ties already and are left out here.
+    """
+    from . import time_precision
+    if anchor.get("trade_time_utc") is not None or not anchor.get("trade_time"):
+        return {}
+    midnight = datetime.combine(transaction_time.parsed(anchor["trade_time"]).date(), time.min)
+    rows = _query("select f.*, cast(trade_time as varchar) _precise_time " + source +
+                  " and trade_time>=cast(? as timestamp) and trade_time<cast(? as timestamp) order by trade_time,id limit ?",
+                  [*params, midnight, midnight + timedelta(days=1), MAX_NEIGHBORS + 1])
+    for row in rows:
+        row["trade_time"] = row.pop("_precise_time")
+    stamps = {int(row["id"]): row["trade_time"] for row in rows if row.get("trade_time_utc") is None}
+    dated = time_precision.day_only(case_id, {**stamps, int(anchor["id"]): anchor["trade_time"]})
+    return {int(row["id"]): row for row in rows if row["trade_time"] != anchor["trade_time"] and int(row["id"]) != int(anchor["id"])
+            and (int(anchor["id"]) in dated or int(row["id"]) in dated)}
 
 
 def context_window(case_id, account, anchor, count, *, own_entry):
@@ -54,6 +79,13 @@ def context_window(case_id, account, anchor, count, *, own_entry):
     for row in rows:
         row["trade_time"] = row.pop("_precise_time")
         row.pop("time_rank", None)
+    # Records of the anchor's day with no proved time of day, or all of them for such an anchor.
+    ties = _day_ties(case_id, {**anchor, "trade_time": at},
+                     "from effective_visible_flows f where case_id=? and (payer_account=? or payee_account=?)",
+                     [case_id, account, account])
+    present = {int(row["id"]) for row in rows}
+    rows = sorted([*rows, *(row for key, row in ties.items() if key not in present)],
+                  key=lambda row: (row["trade_time"], int(row["id"])))
     own = own_entry
     metadata = event_resolution.ledger_metadata(case_id, [r["id"] for r in rows] + ([own["id"]] if own else []))
     members = {r["flow_id"]: r for r in event_resolution.members(case_id, [r["id"] for r in rows])}
@@ -65,7 +97,7 @@ def context_window(case_id, account, anchor, count, *, own_entry):
         same_event = event.get("status") == member.get("status") == "confirmed" and event.get("event_id") == member.get("event_id")
         relation = "anchor" if row["id"] == anchor["id"] else "same_transaction" if same_event else None
         if relation is None:
-            if row["trade_time"] != at:
+            if row["trade_time"] != at and int(row["id"]) not in ties:
                 relation = "before" if row["trade_time"] < at else "after"
             else:
                 pair = _ordered_group([own, row], account, metadata) if own and own["id"] != row["id"] else None
@@ -94,7 +126,11 @@ def context_window(case_id, account, anchor, count, *, own_entry):
     if totals["undated"]:
         reasons.add("undated_context_entries")
     known_before = sum(row["trade_time"] == at for row in before)
-    position = None if reasons & {"posting_order_unknown", "anchor_tie_window_limit"} else totals["earlier"] + known_before + 1
+    # A tie of the anchor's day is counted where its posting order puts it, not by its stored clock.
+    day_ties = [row for row in rows if int(row["id"]) in ties and row["context_relation"] in {"before", "after", "same_time"}]
+    shift = sum(row["context_relation"] == "before" for row in day_ties) - sum(row["trade_time"] < at for row in day_ties)
+    position = (None if reasons & {"posting_order_unknown", "anchor_tie_window_limit"}
+                else totals["earlier"] + known_before + shift + 1)
     return {"rows": [_display(row) for row in [*earlier, *peers, *later]], "total": totals["total"], "pos": position,
             "ordering": {"status": "partial" if reasons else "ok", "reasons": sorted(reasons)}}
 
@@ -140,17 +176,30 @@ def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
         row["trade_time"] = row.pop("_precise_time")
     if len(rows) > MAX_NEIGHBORS:
         return {"rows": [], "status": "limited", "reasons": ["neighbor_interval_resource_limit"]}
+    # On the anchor's day a record with no proved time of day, or any record for such an
+    # anchor, is a tie: only posting order places it, never its stored midnight.
+    ties = _day_ties(case_id, anchor, f"""from effective_flows f where case_id=? and self_account=? and {endpoint}=?
+          and currency=? and coalesce(payer_account,'')<>'' and coalesce(payee_account,'')<>''
+          and payer_account<>payee_account""", [case_id, account, account, currency])
+    present = {int(row["id"]) for row in rows}
+
+    def placed(row):
+        return anchor["trade_time"] if int(row["id"]) in ties else row["trade_time"]
+    rows = [row for row in [*rows, *(row for key, row in ties.items() if key not in present)]
+            if (placed(row) <= anchor["trade_time"] if before else placed(row) >= anchor["trade_time"])]
+    rows.sort(key=lambda row: int(row["id"]))
+    rows.sort(key=placed, reverse=before)
     own = own_anchor(case_id, account, anchor) if own_entry is ... else own_entry
     metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in rows] + ([own["id"]] if own else []))
     membership = {row["flow_id"]: row for row in event_resolution.members(case_id, [anchor["id"], *(r["id"] for r in rows)])}
     anchor_event = membership.get(str(anchor["id"]), {})
     selected, reasons = [], set()
-    for time, group in groupby(rows, key=lambda row: row["trade_time"]):
+    for stamp, group in groupby(rows, key=placed):
         group = [row for row in group if row["id"] != anchor["id"] and not (
             anchor_event.get("status") == "confirmed"
             and membership.get(str(row["id"]), {}).get("status") == "confirmed"
             and membership[str(row["id"])]["event_id"] == anchor_event["event_id"])]
-        if time == anchor["trade_time"]:
+        if stamp == anchor["trade_time"]:
             proved = []
             for row in group:
                 pair = principal_ledger.source_order(

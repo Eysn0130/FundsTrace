@@ -850,7 +850,11 @@ def _shown(view):
 
 
 def open_count(case_id, canvas_id, view):
-    """How many of the canvas's source postings a frame's point reaches without proving (frame_rows' second list).
+    """How many of the canvas's source postings with no proved time of day a frame leaves uncounted.
+
+    Those are frame_rows' second list, of the point's own day and of the day the
+    window ends inside, and those of the day a bare window starts inside, which
+    the window leaves out.
 
     Only the candidates are read: unqualified records whose source proves no time
     of day, stored at the midnight of the point's own day or of the day the window

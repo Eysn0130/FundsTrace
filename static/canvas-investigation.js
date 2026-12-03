@@ -18,7 +18,7 @@
   // A record whose source proves no time of day is proved at that day's end, never at a point inside
   // it; one of the day a window starts or ends inside is proved by no point. A window still selects
   // them by the stored date (counting most, leaving out the start day's), so such a frame cannot become a window.
-  const OPEN_DAY_FRAME = '当日时刻未知的记录存为时间窗口会按日期计入或排除，不能应用此帧';
+  const OPEN_DAY_FRAME = '时刻未知的记录存为时间窗口会按日期计入或排除，不能应用此帧';
   // A bare bound inside its day (a start after its midnight, an end before its last instant):
   // that day's records of unknown time of day may lie on either side of it.
   const bareBound = value => /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}/.test(value || '') && !zoned(value);
@@ -27,6 +27,12 @@
   const UNREAD_FRAME = '此帧读数未就绪，暂不能应用此帧';
   const pointLabel = value => /^\d{4}-\d{2}-\d{2}[ T]23:59:59\.999999$/.test(value || '') ? `${value.slice(0, 10)} 当日结束` : value;
   const openDay = frame => { const open = frame?.summary?.time_of_day_unknown; return open?.cnt || open?.source_ledger_count ? open : null; };
+  // The days of the records of unknown time a frame lists, which a later day's frame needs to name.
+  const days = open => open?.dates?.length ? `（${open.dates.join('、')}）` : '';
+  // A saved bare bound inside its day selects that day's records of unknown time of day by their date
+  // (app/main.py writes the same clause in the HTML title).
+  const savedBounds = w => [startsInsideDay(w.start) ? '起点在当日内部：该日只写日期或零点的记录按日期计在起点之前，不选入' : '',
+    endsInsideDay(w.end) ? '终点在当日内部：该日只写日期或零点的记录按日期选入' : ''].filter(Boolean).map(text => ` · ${text}`).join('');
   // One line per frame: currencies are listed apart, as app/main.py writes them in the HTML title.
   const amounts = totals => totalLabel(totals || []).split('\n').join(' / ');
   const windowKey = input => JSON.stringify(normalizeWindow(input));
@@ -79,9 +85,9 @@
     const open = openDay(frame), transactions = frame?.summary?.transactions, postings = narrower() && open?.source_ledger_count;
     if (!open || !transactions || transactions.cnt === null || !open.cnt && !postings) return '';
     const parts = [`确定 ${transactions.cnt} 笔 · ${amounts(transactions.amount_totals)}`];
-    if (open.cnt) parts.push(`另有当日时刻未知 ${open.cnt} 笔 · ${amounts(open.amount_totals)}，未计入`
+    if (open.cnt) parts.push(`另有时刻未知 ${open.cnt} 笔 · ${amounts(open.amount_totals)}${days(open)}，未计入`
       + (open.possible_same_count ? `，其中 ${open.possible_same_count} 条可能与已计入记录为同一笔（待认定）` : ''));
-    if (postings) parts.push(`另有当日时刻未知的来源记账 ${open.source_ledger_count} 条，未计入`);
+    if (postings) parts.push(`另有时刻未知的来源记账 ${open.source_ledger_count} 条，未计入`);
     return narrower() ? `全画布本帧：${parts.join('；')}（可能大于当前可见子图）` : parts.join('；');
   }
   function frameFacts(frame) {
@@ -97,7 +103,7 @@
       include_undated: value.includeUndated, preview: !!preview, ...(value.until ? { until: value.until } : {}),
       ...(openSentence(frame) ? {
         settled_transactions: { cnt: transactions.cnt, amount_totals: transactions.amount_totals || [] },
-        time_of_day_unknown: { date: open.date, cnt: open.cnt, amount_totals: open.amount_totals || [],
+        time_of_day_unknown: { date: open.date, dates: open.dates || [], cnt: open.cnt, amount_totals: open.amount_totals || [],
           possible_same_count: open.possible_same_count || 0, source_ledger_count: open.source_ledger_count || 0 },
         ...(narrower() ? { narrower_view: true } : {}) } : {}) };
   }
@@ -105,7 +111,7 @@
     if (!active()) return '';
     const w = effectiveWindow(), sentence = w.until ? openSentence(cache.get(windowKey(w))) : '';
     const point = w.until ? ` · 窗口内累计至 ${pointLabel(w.until)}${sentence ? (narrower() ? '，' : '：') + sentence : ''}` : '';
-    return `${preview ? '时间播放预览' : '时间窗口'}：${w.start || '不限起点'} — ${w.end || '不限终点'}（含边界）${point} · ${w.includeUndated ? '含无时间记录' : '排除无时间记录'} · 按窗口内流水重算金额`;
+    return `${preview ? '时间播放预览' : '时间窗口'}：${w.start || '不限起点'} — ${w.end || '不限终点'}（含边界）${point}${w.until ? '' : savedBounds(w)} · ${w.includeUndated ? '含无时间记录' : '排除无时间记录'} · 按窗口内流水重算金额`;
   }
   function requestBody(w, scope = 'all') {
     const value = normalizeWindow(w), context = caseContext();
@@ -372,7 +378,7 @@
     const times = (result.timeline || []).map(item => item.time).filter(Boolean);
     node.textContent = result.summary?.time_basis === 'mixed'
       ? '含有区与未标时区记录，绝对先后未知，不能共同播放；每笔来源时间仍保留，可按来源壁钟筛选。'
-      : times.length ? `当前所选交易时间：${pointLabel(times[0])} — ${pointLabel(times.at(-1))} · ${times.length} 个时间点；播放按时间累计，排除无时间记录；当日时刻未知的记录到当日结束才计入，当日内各帧单独列出。${insideBounds(result.window)}`
+      : times.length ? `当前所选交易时间：${pointLabel(times[0])} — ${pointLabel(times.at(-1))} · ${times.length} 个时间点；播放按时间累计，排除无时间记录；时刻未知的记录（只写日期或不带偏移的零点）到当日结束才计入，当日内各帧单独列出。${insideBounds(result.window)}`
       : '当前窗口没有命中的带时间交易记录。';
   }
   async function timeDialog(play = false) {
@@ -503,7 +509,7 @@
       const ids = hop.flow_ids || hop.ids || [], rows = ids.slice(0,50).map(id => flowById.get(String(id))).filter(Boolean);
       return `<details class="investigation-evidence"><summary>核查 ${ids.length} 笔依据${ids.length>50?'（屏幕前 50 笔）':''}</summary>${rows.map(f => `<p><b>流水 ${esc(f.id)}</b> · ${esc(f.amount ?? '金额待定')} ${esc(f.currency || '未标注币种')} · ${esc(stamp(f.trade_time, f.trade_time_precision) || '无时间')}${f.trade_time_entry_id && ((f.original_ids || []).length > 1 || String(f.trade_time_entry_id) !== String(f.id)) ? `（时间取自原记录 ${esc(f.trade_time_entry_id)}）` : ''}<br>${esc(f.summary || '无摘要')}<br>原始记录：${esc((f.original_ids || [f.id]).join('、'))}</p><ul>${(f.provenance || []).flatMap(record => (record.sources || []).map(source => `<li>${esc(source.filename || '来源未登记')} · ${esc(source.member_path || source.sheet || '')} · 行 ${esc(source.member_path ? source.member_row ?? '未登记' : source.source_row ?? '未登记')}${source.member_path ? ` · 包内记录 ${esc(source.source_row ?? '未登记')}` : ''} · 原记录 ${esc(record.flow_id)}<br><small>解析器 ${esc(source.parser_version || '未登记')} · SHA-256 ${esc(source.sha256 || '未登记')}</small></li>`)).join('') || '<li>未登记原始文件来源</li>'}</ul>`).join('')}</details>`;
     };
-    el('pathResults').innerHTML = `<p class="muted">${esc(accountLabel(parameters.start_account))} → ${esc(accountLabel(parameters.end_account))} · 最多 ${parameters.max_hops} 跳 · ${parameters.mode === 'chronological' ? '严格时间递增：每一跳按中转账户自身账簿的入账、出账时刻比较；排除无时间、未知币种、非正金额及先后未能确定的交易' : '有向关系可达'} · ${parameters.scope === 'visible' ? '当前显示范围' : '完整追踪图'} · ${esc(parameters.start || '不限起点')} — ${esc(parameters.end || '不限终点')}${parameters.until ? ` · 窗口内累计至 ${esc(pointLabel(parameters.until))}` : ''}${result.summary?.time_of_day_unknown?.cnt ? ` · 另有当日时刻未知 ${result.summary.time_of_day_unknown.cnt} 笔 · ${esc(amounts(result.summary.time_of_day_unknown.amount_totals))}，未计入，不作为路径中的一跳` : ''}</p>${button('pathDownload','保存本次结果与完整依据 JSON')}` + paths.map((path,index) => {
+    el('pathResults').innerHTML = `<p class="muted">${esc(accountLabel(parameters.start_account))} → ${esc(accountLabel(parameters.end_account))} · 最多 ${parameters.max_hops} 跳 · ${parameters.mode === 'chronological' ? '严格时间递增：每一跳按中转账户自身账簿的入账、出账时刻比较；排除无时间、未知币种、非正金额及先后未能确定的交易' : '有向关系可达'} · ${parameters.scope === 'visible' ? '当前显示范围' : '完整追踪图'} · ${esc(parameters.start || '不限起点')} — ${esc(parameters.end || '不限终点')}${parameters.until ? ` · 窗口内累计至 ${esc(pointLabel(parameters.until))}` : ''}${result.summary?.time_of_day_unknown?.cnt ? ` · 另有时刻未知 ${result.summary.time_of_day_unknown.cnt} 笔 · ${esc(amounts(result.summary.time_of_day_unknown.amount_totals))}${esc(days(result.summary.time_of_day_unknown))}，未计入，不作为路径中的一跳` : ''}</p>${button('pathDownload','保存本次结果与完整依据 JSON')}` + paths.map((path,index) => {
       const hops = path.steps || path.edges || [], accounts = path.accounts || path.nodes || [hops[0]?.source, ...hops.map(h=>h.target)].filter(Boolean);
       return `<section class="investigation-path"><h3>路径 ${index+1} · ${esc(path.currency || '未标注币种')} · ${hops.length} 跳</h3>
         <p class="investigation-chain">${(path.display_accounts || accounts.map(accountLabel)).map(esc).join(' → ')}</p>${hopChecks(path)}

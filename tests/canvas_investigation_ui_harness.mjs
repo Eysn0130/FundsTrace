@@ -551,7 +551,7 @@ test('UTC preview displays selected transaction facts and replaces the initial m
 // A frame of the date-only rule: its point lies inside 2026-03-04, which some records give no time of.
 const openFrame = (unknown = {}) => ({ ...projection('20.00'), summary: { amount_totals: [{ currency: 'CNY', amount: '20.00' }],
   transactions: { cnt: 1, amount_totals: [{ currency: 'CNY', amount: '20.00' }] },
-  time_of_day_unknown: { date: '2026-03-04', cnt: 1, amount_totals: [{ currency: 'CNY', amount: '10.00' }],
+  time_of_day_unknown: { date: '2026-03-04', dates: ['2026-03-04'], cnt: 1, amount_totals: [{ currency: 'CNY', amount: '10.00' }],
     ids: ['9007199254740994'], possible_same_count: 0, source_ledger_count: 0, ...unknown } } });
 async function playAt(h, point, frame = projection()) {
   const timeline = projection(); timeline.timeline = [{ time: point }];
@@ -564,18 +564,19 @@ async function playAt(h, point, frame = projection()) {
 test('a frame names the records its point reaches without proving, and cannot become a window', async () => {
   const h = fixture();
   await playAt(h, '2026-03-04 06:00:00', openFrame({ possible_same_count: 1, source_ledger_count: 2 }));
-  const sentence = '确定 1 笔 · CNY 20.00；另有当日时刻未知 1 笔 · CNY 10.00，未计入，其中 1 条可能与已计入记录为同一笔（待认定）';
+  const sentence = '确定 1 笔 · CNY 20.00；另有时刻未知 1 笔 · CNY 10.00（2026-03-04），未计入，其中 1 条可能与已计入记录为同一笔（待认定）';
   // The whole-canvas frame draws no source postings at any point, so it does not name them.
   assert.ok(h.element('investigationFrame').textContent.includes(sentence + ' · 临时预览'), h.element('investigationFrame').textContent);
   assert.ok(h.api.description().includes('窗口内累计至 2026-03-04 06:00:00：' + sentence + ' · '));
   assert.equal(h.api.exportWindow().time_of_day_unknown.source_ledger_count, 2);
   assert.equal(h.element('investigationKeep').disabled, true);
-  assert.match(h.element('investigationFrame').textContent, /当日时刻未知的记录存为时间窗口会按日期计入或排除，不能应用此帧/);
+  assert.match(h.element('investigationFrame').textContent, /时刻未知的记录存为时间窗口会按日期计入或排除，不能应用此帧/);
+  assert.deepEqual(h.api.exportWindow().time_of_day_unknown.dates, ['2026-03-04']);
   // A narrower view draws source postings (/api/graph/view) and names those the point leaves out.
   h.api.scopeGraph({ nodes: [{ account: 'A' }], edges: [] }, h.currentVisible());
   h.respond(h.calls.length - 1, { nodes: [{ account: 'A' }], edges: [] }); await flush(); h.api.sync();
   assert.ok(h.element('investigationFrame').textContent.includes(
-    '全画布本帧：' + sentence + '；另有当日时刻未知的来源记账 2 条，未计入（可能大于当前可见子图）'), h.element('investigationFrame').textContent);
+    '全画布本帧：' + sentence + '；另有时刻未知的来源记账 2 条，未计入（可能大于当前可见子图）'), h.element('investigationFrame').textContent);
   assert.equal(h.api.exportWindow().narrower_view, true);
   // A source posting alone keeps the whole-canvas frame plain but still from becoming a window.
   const g = fixture();
@@ -600,13 +601,25 @@ test('a window starting or ending inside a day says its records of unknown time 
     assert.equal(text.includes(tail), !!named, `${start} — ${end}`);
     if (named) assert.ok(text.endsWith(named + tail), text);
   }
-  // A day-end frame names no day of its own but still lists the start day's record, and still cannot become a window.
+  // A day-end frame names no day of its own; it lists the start day's record under that day, and still cannot become a window.
   const g = fixture();
   await playAt(g, '2026-03-05 23:59:59.999999', openFrame({ date: null }));
   assert.ok(g.element('investigationFrame').textContent.includes(
-    '累计至 2026-03-05 当日结束 · 1/1 · 确定 1 笔 · CNY 20.00；另有当日时刻未知 1 笔 · CNY 10.00，未计入 · 临时预览'), g.element('investigationFrame').textContent);
+    '累计至 2026-03-05 当日结束 · 1/1 · 确定 1 笔 · CNY 20.00；另有时刻未知 1 笔 · CNY 10.00（2026-03-04），未计入 · 临时预览'), g.element('investigationFrame').textContent);
   assert.equal(g.api.exportWindow().time_of_day_unknown.date, null);
   assert.equal(g.element('investigationKeep').disabled, true);
+});
+
+test('a saved window names how its bounds inside a day select that day\'s records of unknown time', async () => {
+  for (const [start, end, expected] of [
+    ['2026-03-04 06:00:00', '2026-03-04 12:00:00', ' · 起点在当日内部：该日只写日期或零点的记录按日期计在起点之前，不选入 · 终点在当日内部：该日只写日期或零点的记录按日期选入'],
+    ['2026-03-04 00:00:00', '2026-03-04 23:59:59.999999', ''],
+    ['2026-03-04 06:00:00+08:00', '', '']]) {
+    const h = fixture();
+    h.state.presentation.timeWindow = { start, end, includeUndated: true };
+    const text = h.api.description();
+    assert.ok(text.includes(`（含边界）${expected} · 含无时间记录`), text);
+  }
 });
 
 test('a frame whose reading has left the cache cannot be applied until it is read again', async () => {
@@ -628,8 +641,8 @@ test('a frame whose reading has left the cache cannot be applied until it is rea
 test('a path searched in a frame names its point and the records it leaves unknown', async () => {
   for (const [point, label, unknown, text] of [
     ['2026-03-04 23:59:59.999999', '2026-03-04 当日结束', null, null],
-    ['2026-03-04 06:00:00', '2026-03-04 06:00:00', { cnt: 1, amount_totals: [{ currency: 'CNY', amount: '10.00' }] },
-      '另有当日时刻未知 1 笔 · CNY 10.00，未计入，不作为路径中的一跳']]) {
+    ['2026-03-04 06:00:00', '2026-03-04 06:00:00', { cnt: 1, amount_totals: [{ currency: 'CNY', amount: '10.00' }], dates: ['2026-03-04'] },
+      '另有时刻未知 1 笔 · CNY 10.00（2026-03-04），未计入，不作为路径中的一跳']]) {
     const h = fixture(); await playAt(h, point, projection());
     await h.api.execute('findGraphPaths');
     h.element('pathSource').value = 'A'; h.element('pathTarget').value = 'B';

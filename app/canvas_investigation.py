@@ -282,15 +282,17 @@ def _time_of_day_unknown(body, settled, unsettled):
     """Facts a frame may hold only through records with no proved time of day.
 
     Those are records of the point's own day, which the day's end proves, and
-    records of the day a bare window starts inside, which no point proves. They
-    are listed apart from the frame's counted facts. A fact also proved by another
-    record is counted, not listed here. ``date`` stays the point's own day. A
-    path's currency limits them as it limits steps.
+    records of a day a bare window starts or ends inside, which no point proves.
+    They are listed apart from the frame's counted facts. A fact also proved by
+    another record is counted, not listed here. ``date`` stays the point's own
+    day; ``dates`` are the days of the listed records. A path's currency limits
+    them as it limits steps.
     """
     from . import funds_projection
     day = transaction_time.open_day(body.until)
     currency = getattr(body, "currency", None)
     facts, records = [], {}
+    days = {row["id"]: row["trade_time"].date().isoformat() for row in unsettled if row["trade_time"] is not None}
     if unsettled:
         reached = settled + unsettled
         candidates, _ = funds_projection.from_rows(body.case_id, reached)
@@ -300,7 +302,8 @@ def _time_of_day_unknown(body, settled, unsettled):
                  and (currency is None or row["currency"] == currency)]
     fields = funds_projection.transaction_fields(facts)
     ids = sorted(flow_id for row in facts for flow_id in [row["id"], *records.get(row["id"], [])])
-    return {"date": day.date().isoformat() if day is not None else None, "cnt": fields["cnt"],
+    return {"date": day.date().isoformat() if day is not None else None,
+            "dates": sorted({days[flow_id] for flow_id in ids if flow_id in days}), "cnt": fields["cnt"],
             "amount_totals": fields["amount_totals"], "ids": [str(flow_id) for flow_id in ids],
             "possible_same_count": _possible_same(body.case_id, ids, [row["id"] for row in settled]),
             "source_ledger_count": 0}

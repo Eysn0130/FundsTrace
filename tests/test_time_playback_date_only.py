@@ -25,7 +25,7 @@ ROWS = [["2026-03-04", "SYN-DAY-1", "SYN-A", "SYN-B", "10.00", "CNY"],
         ["2026-03-04 00:00:00", "SYN-DAY-2", "SYN-A", "SYN-C", "20.00", "CNY"],
         ["2026-03-04 09:00:00", "SYN-DAY-3", "SYN-A", "SYN-D", "30.00", "CNY"]]
 DAY_END = "2026-03-04 23:59:59.999999"
-SENTENCE = "确定 1 笔 · ¥30.00；另有当日时刻未知 2 笔 · ¥30.00，未计入"
+SENTENCE = "确定 1 笔 · ¥30.00；另有时刻未知 2 笔 · ¥30.00（2026-03-04），未计入"
 
 
 def cny(amount):
@@ -90,7 +90,7 @@ def test_a_point_inside_the_day_counts_neither_the_date_nor_the_written_midnight
     frame = projection(client, cid, until=point)
     assert counted(frame) == shown
     assert frame["summary"]["time_of_day_unknown"] == {
-        "date": "2026-03-04", "cnt": 2, "amount_totals": cny("30.00"),
+        "date": "2026-03-04", "dates": ["2026-03-04"], "cnt": 2, "amount_totals": cny("30.00"),
         "ids": sorted([ids["SYN-DAY-1"], ids["SYN-DAY-2"]], key=int), "possible_same_count": 0, "source_ledger_count": 0}
     # The current view of the frame and its paths read the same records.
     assert view_edges(client, cid, until=point) == [(source, target, totals) for source, target in shown[2]
@@ -150,11 +150,11 @@ def test_both_ledgers_of_one_transfer_before_and_after_it_is_judged_the_same(cli
     before = projection(client, cid, **point)["summary"]["time_of_day_unknown"]
     # B's 15:00 entry is counted; A's two date-only entries are not, one of them possibly the same transfer.
     assert (before["cnt"], before["amount_totals"], before["possible_same_count"]) == (2, cny("102.00"), 1)
-    assert ("另有当日时刻未知 2 笔 · ¥102.00，未计入，其中 1 条可能与已计入记录为同一笔（待认定）"
+    assert ("另有时刻未知 2 笔 · ¥102.00（2026-01-05），未计入，其中 1 条可能与已计入记录为同一笔（待认定）"
             in html_title(client, {"until": point["until"], "include_undated": False, "preview": True,
                                    "settled_transactions": {"cnt": 4, "amount_totals": cny("108.00")},
                                    "time_of_day_unknown": {key: before[key] for key in (
-                                       "date", "cnt", "amount_totals", "possible_same_count", "source_ledger_count")}}))
+                                       "date", "dates", "cnt", "amount_totals", "possible_same_count", "source_ledger_count")}}))
     [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
     assert decide(client, cid, group, "same").status_code == 200
     # Judged the same, B's counted entry proves the transfer; only A's 2.00 stays unknown.
@@ -221,7 +221,7 @@ def test_a_date_only_source_posting_is_named_by_the_frame_that_leaves_it_out(cli
              "settled_transactions": {"cnt": 1, "amount_totals": cny("10.00")},
              "time_of_day_unknown": {"date": "2037-02-03", "cnt": 0, "amount_totals": [], "source_ledger_count": 1}}
     # Only a narrower view draws source postings (/api/graph/view); the whole-canvas frame draws none at any point.
-    assert ("全画布本帧：确定 1 笔 · ¥10.00；另有当日时刻未知的来源记账 1 条，未计入（可能大于当前可见子图）"
+    assert ("全画布本帧：确定 1 笔 · ¥10.00；另有时刻未知的来源记账 1 条，未计入（可能大于当前可见子图）"
             in html_title(client, {**frame, "narrower_view": True}))
     whole = html_title(client, frame)
     assert "窗口内累计至 2037-02-03 09:00:00</" in whole and "来源记账 1 条" not in whole
@@ -296,7 +296,7 @@ def test_two_currencies_read_the_same_in_the_play_bar_and_the_exports(client, ma
     shown, _ = played_in_controller(client, cid, tmp_path, start="", end="")
     assert shown["errors"] == []
     # The first point is 09:00; both date-only records are unknown in it, each in its currency.
-    sentence = "确定 1 笔 · ¥30.00；另有当日时刻未知 2 笔 · ¥10.00 / USD 5.50，未计入"
+    sentence = "确定 1 笔 · ¥30.00；另有时刻未知 2 笔 · ¥10.00 / USD 5.50（2026-03-04），未计入"
     frame, description, html = frame_sentences(client, shown)
     assert "累计至 2026-03-04 09:00:00 · 1/2 · " + sentence in frame, frame
     assert "窗口内累计至 2026-03-04 09:00:00：" + sentence in description
