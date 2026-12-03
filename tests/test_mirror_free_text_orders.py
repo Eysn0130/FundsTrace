@@ -1,11 +1,14 @@
-"""Order numbers written only in free summaries (core trace review 15, v6).
+"""Order numbers named in free summaries (core trace review 15, v6).
 
-Two rows whose summaries carry order numbers of one shape (same non-digit
-prefix with a letter, same length, with digits) and different values are two
-orders by the issuer's own numbering: neither the 120-second rule nor the
-same-day rule folds them. They count as recorded, carry the yellow dot and
-are offered for judgment with the reason. Numbers of different shapes (each
-bank's own local serial) never block a fold. All rows are synthetic.
+Only a number right after an order label (订单, 订单号, 支付订单, 商户订单,
+交易订单, 平台订单, ORDER, ORDER NO, ORDERID, ORDER_ID ...) is an order
+number: one with a letter before its first digit, or at least 8 bare digits.
+When both summaries name one in the same shape (same non-digit prefix, same
+length) and the values differ, neither the 120-second rule nor the same-day
+rule folds the pair: it counts as recorded with a yellow dot, a score of at
+most 15 and the reason, and the user may still answer "same". A bank's own
+serial, voucher, teller, log or slip numbers never block. All rows are
+synthetic.
 """
 from test_cross_source_support import register
 from test_ledger_mirror_pairs import listing
@@ -17,12 +20,15 @@ import pytest
 
 _names = itertools.count()
 A, B = "SYN-A-0001", "SYN-B-0002"
-HEAD = "交易时间,本方账号,对方账号,借贷标志,交易金额,余额,摘要"
+HEAD = "交易时间,本方账号,对方账号,借贷标志,交易金额,余额,摘要,交易流水号"
 
 
 def book(name, own, counter, flag, rows):
-    """One own ledger: rows of (time, amount, balance, summary)."""
-    lines = [f"{stamp},{own},{counter},{flag},{amount},{balance},{summary}" for stamp, amount, balance, summary in rows]
+    """One own ledger: rows of (time, amount, balance, summary[, serial])."""
+    lines = []
+    for number, (stamp, amount, balance, summary, *serial) in enumerate(rows, 1):
+        lines.append(f"{stamp},{own},{counter},{flag},{amount},{balance},{summary},"
+                     f"{serial[0] if serial else f'{own}-LOCAL-{number:04d}'}")
     return name, (HEAD + "\n" + "\n".join(lines) + "\n").encode()
 
 
@@ -35,7 +41,107 @@ def case(client, make_case, payer_rows, payee_rows, *, payer=A, payee=B):
     return cid
 
 
-def test_the_same_day_rule_does_not_fold_different_orders_of_one_shape(client, make_case):
+def one_pair(client, make_case, payer_summary, payee_summary, *, payer_serial=None, payee_serial=None):
+    """One transfer seen from both own ledgers, 30 seconds apart: the 120-second rule applies."""
+    cid = case(client, make_case, [("2026-01-02 10:00:00", "100.00", "900.00", payer_summary, *filter(None, [payer_serial]))],
+               [("2026-01-02 10:00:30", "100.00", "600.00", payee_summary, *filter(None, [payee_serial]))])
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    edge, = graph["edges"]
+    return cid, graph, edge
+
+
+# Each pair of summaries is one transfer as both banks wrote it: the rule folds it.
+STILL_ONE = [
+    ("转账 FT2601021000567", "转账 FT2601021000568"),
+    ("网银转账 HX202601020001", "网银转账 HX202601020002"),
+    ("跨行 TX0000123401", "跨行 TX0000123402"),
+    ("IBPS20260102000001", "IBPS20260102000002"),
+    ("凭证No.00012345", "凭证No.00012346"),
+    ("柜员A0012", "柜员A0345"),
+    ("B20260101", "B20260102"),
+    ("流水号 FT2601021000567", "流水号:FT2601021000568"),
+    ("交易单号 4200001234567890", "交易单号 4200001234567891"),
+    ("凭证号 PZ00000001 日志号 RZ00000001 传票号 CP00000001", "凭证号 PZ00000002 日志号 RZ00000002 传票号 CP00000002"),
+    ("货款 支付订单 PAY-0001", "货款 支付订单 PAY-0001"),  # the same note, different own serials
+    ("订单 PAY-0001", "流水号 PAY-0002"),  # an order label on one side only
+    ("订单 PAY-0001", "订单 PAY-00002"),  # different lengths: the rule cannot tell (documented limit)
+    ("订单 京东0001", "订单 京东0002"),  # a Chinese prefix: the rule cannot tell (documented limit)
+    ("订单 1234567", "订单 1234568"),  # bare numbers under 8 digits are no order numbers
+    ("订单 PAY-0001", "转账"),  # only one side names an order (documented limit)
+]
+
+# Each pair names two different orders of one shape: the rule leaves it to the user.
+TWO_ORDERS = [
+    ("合成清算系统全局支付订单 PAY-0001", "合成清算系统全局支付订单 PAY-0002"),
+    ("订单号 PAY0001", "订单号：PAY0002"),
+    ("商户订单号:2026010222001400001234", "平台订单 2026010222001400001235"),
+    ("ORDER NO.PAY-0001", "order_id pay-0002"),
+    ("订单 ＰＡＹ－０００１", "订单 pay-0002"),
+]
+
+
+@pytest.mark.parametrize("payer_summary,payee_summary", STILL_ONE)
+def test_one_transfer_still_folds(client, make_case, payer_summary, payee_summary):
+    _, graph, edge = one_pair(client, make_case, payer_summary, payee_summary)
+    assert (edge["cnt"], edge["total"]) == (1, "100.00") and graph["mirror_pending"] == []
+
+
+@pytest.mark.parametrize("payer_summary,payee_summary", TWO_ORDERS)
+def test_two_orders_count_as_recorded_with_the_reason(client, make_case, payer_summary, payee_summary):
+    _, graph, edge = one_pair(client, make_case, payer_summary, payee_summary)
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")
+    group, = graph["mirror_pending"]
+    assert group["facts"]["order_conflict"] is True and group["score_same"] <= 15
+    assert sorted(group["member_ids"], key=int) == sorted(map(str, edge["ids"]), key=int)
+
+
+def test_a_number_equal_to_the_rows_own_serial_is_no_order_number(client, make_case):
+    _, graph, edge = one_pair(client, make_case, "订单 TN00000001", "订单 TN00000002",
+                              payer_serial="TN00000001", payee_serial="TN00000002")
+    assert (edge["cnt"], edge["total"]) == (1, "100.00") and graph["mirror_pending"] == []
+
+
+def test_endpoint_account_numbers_are_no_order_numbers_even_when_resolved(client, database, make_case):
+    # Each side names the other's account after an order label. The typed
+    # import resolves both endpoints to entity IDs; the raw account numbers
+    # as written are still recognised as accounts, not as two orders.
+    from app import event_resolution
+    from test_event_import import csv_rows, transaction
+    from test_folder_evidence import accepted
+    payer, payee = "ACCT10000001", "ACCT20000002"
+    rows = [transaction(own, **{"付款账号": payer, "收款账号": payee, "交易流水号": f"SYN-LOCAL-{own}",
+                                "本笔交易后账面余额": balance, "摘要": f"订单 {other}"})
+            for own, other, balance in ((payer, payee, "900.00"), (payee, payer, "100.00"))]
+    rows = [{key: value for key, value in row.items() if key not in event_resolution.HEADERS.values()} for row in rows]
+    cid = make_case("Synthetic free-text orders typed endpoints")
+    accepted(client, cid, [("synthetic-typed.csv", csv_rows(rows))], scope_bank=None)
+    resolved = database.q_raw("select payer_account,raw_payer_account,resolution_policy from effective_flows where case_id=?", [cid])
+    assert {row["resolution_policy"] for row in resolved} == {"typed-account-evidence-v1"}
+    assert all(row["payer_account"] != row["raw_payer_account"] for row in resolved)
+    flows = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in flows]}).status_code == 200
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    edge, = graph["edges"]
+    assert (edge["cnt"], edge["total"]) == (1, "100.00") and graph["mirror_pending"] == []
+
+
+def test_serials_accounts_and_cards_of_the_pair_are_excluded_from_order_numbers():
+    # Card numbers need a full bank feedback layout to appear; the exclusion
+    # itself is checked on two synthetic candidate rows of one pair key.
+    from app.mirror_pairs import _order_numbers
+    base = {"payer_account": "fte_payer", "payee_account": "fte_payee", "raw_self_account": None, "self_card": None,
+            "self_source_card": None, "payer_display_account": None, "payee_display_account": None,
+            "self_display_account": None, "raw_payer_account": "ACCT10000001", "raw_payee_account": "ACCT20000002"}
+    rows = [{**base, "id": 1, "trade_no": "TN00000001", "payer_card": "CARD00000001", "payee_card": None,
+             "summary": "订单 TN00000001 订单 CARD00000009 订单 ACCT20000002 订单 PAY-0001"},
+            {**base, "id": 2, "trade_no": "TN00000002", "payer_card": None, "payee_card": "CARD00000009",
+             "summary": "订单 TN00000002 订单 CARD00000001 订单 ACCT10000001 订单 PAY-0002"}]
+    found = _order_numbers(rows)
+    assert {flow_id: dict(shapes) for flow_id, shapes in found.items()} == {
+        1: {("PAY-", 8): {"PAY-0001"}}, 2: {("PAY-", 8): {"PAY-0002"}}}
+
+
+def test_the_same_day_rule_does_not_fold_two_orders(client, make_case):
     # Both ledgers span 01-01..01-05; the payer's row on the middle day has a
     # date only, which the same-day rule would fold with the payee's row.
     cid = case(client, make_case,
@@ -63,40 +169,8 @@ def test_the_same_day_rule_still_folds_one_order_written_on_both_sides(client, m
     assert sorted(item["mirror_role"] for item in rows) == ["folded", "kept"]
 
 
-def test_endpoint_account_numbers_in_the_summaries_are_not_order_numbers(client, make_case):
-    # Each side names the other's account, ACCT-1001 and ACCT-2002: one shape,
-    # different values, but they are the two endpoints, not two orders.
-    cid = case(client, make_case, [("2026-01-02 10:00:00", "100.00", "900.00", "转出至 ACCT-2002")],
-               [("2026-01-02 10:00:30", "100.00", "600.00", "来自 acct-1001")], payer="ACCT-1001", payee="ACCT-2002")
-    graph = client.get("/api/graph", params={"case_id": cid}).json()
-    edge, = graph["edges"]
-    assert (edge["cnt"], edge["total"]) == (1, "100.00") and graph["mirror_pending"] == []
-
-
-def test_order_numbers_are_compared_after_width_and_case_folding(client, make_case):
-    cid = case(client, make_case, [("2026-01-02 10:00:00", "100.00", "900.00", "订单 ＰＡＹ－０００１")],
-               [("2026-01-02 10:00:30", "100.00", "600.00", "订单 pay-0001")])
-    edge, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
-    assert (edge["cnt"], edge["total"]) == (1, "100.00")
-    cid = case(client, make_case, [("2026-01-02 10:00:00", "100.00", "900.00", "订单 ＰＡＹ－０００１")],
-               [("2026-01-02 10:00:30", "100.00", "600.00", "订单 pay-0002")])
-    graph = client.get("/api/graph", params={"case_id": cid}).json()
-    edge, = graph["edges"]
-    assert (edge["cnt"], edge["total"]) == (2, "200.00") and graph["mirror_pending"][0]["facts"]["order_conflict"] is True
-
-
-def test_bare_digits_dates_and_amounts_never_form_an_order_shape(client, make_case):
-    cid = case(client, make_case, [("2026-01-02 10:00:00", "100.00", "900.00", "流水 6222000011112222 2026-01-02 100.00")],
-               [("2026-01-02 10:00:30", "100.00", "600.00", "流水 9555000033334444 2026-01-02 100.00")])
-    edge, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
-    assert (edge["cnt"], edge["total"]) == (1, "100.00")
-
-
-def test_the_user_may_still_judge_different_orders_as_one_transfer(client, make_case):
-    cid = case(client, make_case, [("2026-01-02 10:00:00", "100.00", "900.00", "支付订单 PAY-0001")],
-               [("2026-01-02 10:00:30", "100.00", "600.00", "支付订单 PAY-0002")])
-    graph = client.get("/api/graph", params={"case_id": cid}).json()
-    edge, = graph["edges"]
+def test_the_user_may_still_judge_two_orders_as_one_transfer(client, make_case):
+    cid, graph, edge = one_pair(client, make_case, "支付订单 PAY-0001", "支付订单 PAY-0002")
     assert (edge["cnt"], edge["total"]) == (2, "200.00")
     group, = graph["mirror_pending"]
     assert len(group["facts"]["pairs"]) == 1  # one payer, one payee: the pair is shown, the answer is the user's
@@ -105,7 +179,44 @@ def test_the_user_may_still_judge_different_orders_as_one_transfer(client, make_
     assert (edge["cnt"], edge["total"]) == (1, "100.00")
 
 
-def test_a_batch_matching_skips_pairs_whose_summary_orders_differ(client, make_case):
+def test_unlabelled_bank_serials_of_one_bank_fold_pair_by_pair(client, make_case):
+    # The review's counterexample to a shape-only rule: one bank, two
+    # accounts, two transfers a day, each side writing its own FT serial.
+    cid = case(client, make_case,
+               [("2026-01-02 10:00:00", "100.00", "900.00", "转账 FT2601021000001"),
+                ("2026-01-02 15:00:00", "100.00", "800.00", "转账 FT2601021000003")],
+               [("2026-01-02 10:00:30", "100.00", "600.00", "转账 FT2601021000002"),
+                ("2026-01-02 15:00:20", "100.00", "700.00", "转账 FT2601021000004")])
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    edge, = graph["edges"]
+    assert (edge["cnt"], edge["total"]) == (2, "200.00") and graph["mirror_pending"] == []
+
+
+def test_a_batch_naming_different_orders_stays_the_users_to_answer(client, make_case):
+    # The same two transfers with every pair naming different orders: the rule
+    # cannot fold them, so 4 笔 400.00 with a yellow dot. A summary is no
+    # scoped reference: "same batch" stays available and states the time
+    # matching, 2 笔 200.00.
+    cid = case(client, make_case,
+               [("2026-01-02 10:00:00", "100.00", "900.00", "订单 FT2601021000001"),
+                ("2026-01-02 15:00:00", "100.00", "800.00", "订单 FT2601021000003")],
+               [("2026-01-02 10:00:30", "100.00", "600.00", "订单 FT2601021000002"),
+                ("2026-01-02 15:00:20", "100.00", "700.00", "订单 FT2601021000004")])
+    by_id = {item["id"]: item["trade_time"][-8:] for item in listing(client, cid)["items"]}
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    edge, = graph["edges"]
+    assert (edge["cnt"], edge["total"]) == (4, "400.00")
+    group, = graph["mirror_pending"]
+    assert group["facts"]["order_conflict"] is True and group["score_same"] <= 15 and group["facts"]["pair_count"] == 2
+    shown = sorted(sorted(by_id[pair[side]] for side in ("kept", "folded")) for pair in group["facts"]["pairs"])
+    assert shown == [["10:00:00", "10:00:30"], ["15:00:00", "15:00:20"]]
+    assert decide(client, cid, group, "same").status_code == 200
+    judged = client.get("/api/graph", params={"case_id": cid}).json()
+    edge, = judged["edges"]
+    assert (edge["cnt"], edge["total"]) == (2, "200.00") and judged["mirror_pending"] == []
+
+
+def test_a_batch_prefers_pairs_without_different_orders_when_that_costs_no_pair(client, make_case):
     # Outgoing P1 (PAY-1001, 10:00) and P2 (no order, 10:30); incoming Q1
     # (PAY-1002, 10:10) and Q2 (no order, 10:40). By time alone the batch
     # would state P1 with Q1; the complete matching without that pair is P1
@@ -126,18 +237,16 @@ def test_a_batch_matching_skips_pairs_whose_summary_orders_differ(client, make_c
     assert (edge["cnt"], edge["total"]) == (2, "200.00")
 
 
-def test_a_batch_without_an_uncontradicted_pair_explains_why(client, make_case):
+def test_a_batch_where_every_pair_names_different_orders_keeps_its_matching(client, make_case):
+    # P1 (PAY-1001) and P2 (PAY-1003) against Q1 (PAY-1002): no pair is free
+    # of different orders, so the batch keeps its maximum matching and "same
+    # batch" still answers.
     cid = case(client, make_case,
                [("2026-01-02 10:00:00", "100.00", "900.00", "订单 PAY-1001"), ("2026-01-02 10:30:00", "100.00", "800.00", "订单 PAY-1003")],
                [("2026-01-02 10:10:00", "100.00", "600.00", "订单 PAY-1002")])
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     group, = graph["mirror_pending"]
-    assert group["facts"]["pairs"] == [] and group["facts"]["order_conflict"] is True and group["score_same"] <= 15
-    assert decide(client, cid, group, "same", graph["analysis_revision"]).status_code == 409
-    from fastapi import HTTPException
-    from app import mirror_pairs
-    with pytest.raises(HTTPException) as raised:
-        mirror_pairs.decide(cid, group["group_key"], group["member_ids"], "same", graph["analysis_revision"])
-    assert raised.value.status_code == 409 and "摘要单号不同" in raised.value.detail
+    assert group["facts"]["pair_count"] == 1 and group["facts"]["order_conflict"] is True and group["score_same"] <= 15
+    assert decide(client, cid, group, "same", graph["analysis_revision"]).status_code == 200
     edge, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
-    assert (edge["cnt"], edge["total"]) == (3, "300.00")
+    assert (edge["cnt"], edge["total"]) == (2, "200.00")

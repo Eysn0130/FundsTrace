@@ -303,21 +303,26 @@ test('a batch whose every pair contradicts by reference does not offer "same bat
   assert.deepEqual(markup([single]).map(item => [item.label, item.disabled]), [['同一笔', false], ['两笔', false]]);
 });
 
-test('different order numbers of one shape in the summaries are named in the basis', () => {
-  // One payer, one payee (PAY-0001 / PAY-0002 in the free summaries): the pair is shown, the user answers.
+test('different summary order numbers lower the score and name the reason, but never disable "same"', () => {
+  // v1 rewrites a 409 into a generic message, so the modal itself must show
+  // the reason: the basis names the differing summary order numbers.
   const single = { group_key: 's', payer_ids: ['1'], payee_ids: ['3'], member_ids: ['1', '3'], score_same: 15, verdict: null,
     facts: { payer_count: 1, payee_count: 1, amount: '100.00', currency: 'CNY', pair_count: 1, order_conflict: true,
-      pairs: [{ kept: '1', folded: '3', gap_seconds: 1, dates: ['2026-01-01'] }] } };
+      pairs: [{ kept: '1', folded: '3', gap_seconds: 30, dates: ['2026-01-02'] }] } };
   const [same, separate] = markup([single]);
   assert.deepEqual([same.label, same.disabled, same.score, separate.score], ['同一笔', false, '15/100', '85/100']);
-  assert.equal(same.basis, '两侧相差 0 分钟 · CNY 100.00 · 两侧摘要单号不同');
-  // A batch with no uncontradicted pair says why "same batch" is unavailable.
-  const blocked = { group_key: 'g', payer_ids: ['1', '2'], payee_ids: ['3'], member_ids: ['1', '2', '3'], score_same: 15, verdict: null,
-    facts: { payer_count: 2, payee_count: 1, amount: '100.00', currency: 'CNY', pairs: [], pair_count: 0, order_conflict: true } };
-  const [batch, apart] = markup([blocked]);
-  assert.deepEqual([batch.label, batch.disabled], ['同一批', true]);
-  assert.equal(batch.basis, '两侧摘要单号不同，无法配成同一批；可答各自独立');
-  assert.match(apart.basis, /付款方 2 条 · 收款方 1 条 · 每条 CNY 100.00 · 含摘要单号不同的记录/);
+  assert.equal(same.basis, '两侧相差 1 分钟 · CNY 100.00 · 两侧摘要单号不同');
+  // Two against two, every pair naming different orders: the batch keeps its
+  // complete matching and "same batch" stays the user's to answer.
+  const batch = { group_key: 'b', payer_ids: ['1', '2'], payee_ids: ['3', '4'], member_ids: ['1', '2', '3', '4'], score_same: 15, verdict: null,
+    facts: { payer_count: 2, payee_count: 2, amount: '100.00', currency: 'CNY', pair_count: 2, order_conflict: true,
+      pairs: [{ kept: '1', folded: '3', gap_seconds: 30, dates: ['2026-01-02'] }, { kept: '2', folded: '4', gap_seconds: 20, dates: ['2026-01-02'] }] } };
+  const [together, apart] = markup([batch]);
+  assert.deepEqual([together.label, together.disabled, apart.label, apart.disabled], ['同一批', false, '各自独立', false]);
+  assert.equal(together.basis, '付款方 2 条 · 收款方 2 条 · 每条 CNY 100.00 · 含摘要单号不同的记录');
+  // Only the user's own earlier answers can leave such a group without a pair; the reason says so.
+  const answered = { ...batch, facts: { ...batch.facts, pairs: [], pair_count: 0 } };
+  assert.equal(markup([answered])[0].basis, '各对此前均已认定不是同一笔，无可合并的配对');
 });
 
 test('the modal keeps an unavailable "same" disabled when it re-syncs its controls', () => {

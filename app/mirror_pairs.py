@@ -12,11 +12,12 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
    Two records that both declare a scoped event reference of the same scope
    (issuer, channel, business scope) with different numbers are two orders
    of one numbering authority and never pair by rule. Nor do two records
-   whose free summaries carry order numbers of one shape (same non-digit
-   prefix with a letter, same length) with different values, such as
-   PAY-0001 and PAY-0002 (v6): the canvas never folds by guess, so the pair
-   is left for judgment. Each bank's own local serials differ in shape and
-   do not block.
+   whose free summaries each name an order number right after an order label
+   (订单号, 支付订单, ORDER NO ...) in one shape (same non-digit prefix, same
+   length) with different values, such as PAY-0001 and PAY-0002 (v6): the
+   canvas never folds by guess, so the pair is left for judgment, where the
+   difference lowers the score but the user still decides. Unlabelled
+   numbers and a bank's own serial, voucher or teller numbers never block.
 3. Remaining records pair on the same source date when at least one side has
    date precision only, in record order, unless that date is the first or last
    day of either ledger's coverage. The timed record (else the lower ID) is kept.
@@ -52,7 +53,9 @@ def _candidates(case_id):
     """Only keys with records from at least two different own ledgers."""
     return db.q_raw(f"""with base as (
             select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
-                f.trade_time,f.trade_time_utc,f.summary,
+                f.trade_time,f.trade_time_utc,f.summary,f.trade_no,
+                f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
+                f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
                 case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
             from effective_flows f
             where f.case_id=? and f.amount>0 and f.currency in {_CURRENCIES_SQL}
@@ -142,7 +145,15 @@ def _numbers_contradict(numbers, left, right):
     return bool(ours and theirs) and any(scope in theirs and not values & theirs[scope] for scope, values in ours.items())
 
 
-_ORDER_TOKEN = re.compile(r"[0-9A-Z]+(?:[-_.][0-9A-Z]+)*")
+# A closed set of order labels (after width and case folding). A bank's own
+# numbering (流水号, 凭证号, 交易单号, 柜员, 日志号, 传票号 ...) is not in it.
+_ORDER_LABEL = ("支付订单号|支付订单|商户订单号|商户订单|商家订单号|商家订单|交易订单号|交易订单|平台订单号|平台订单"
+                "|订单编号|订单号|订单|(?<![0-9A-Z])ORDER(?:[ _-]?(?:NO|ID|NUMBER))?(?![A-Z])")
+# The number follows its label directly, with only spaces or colons between.
+_ORDER_NUMBER = re.compile(rf"(?:{_ORDER_LABEL})\.?[\s:]*([0-9A-Z]+(?:[-_.][0-9A-Z]+)*)")
+_ENDPOINT_COLUMNS = ("raw_payer_account", "raw_payee_account", "raw_self_account", "payer_card", "payee_card",
+                     "self_card", "self_source_card", "payer_display_account", "payee_display_account",
+                     "self_display_account", "payer_account", "payee_account")
 
 
 def _fold_text(value):
@@ -150,23 +161,30 @@ def _fold_text(value):
 
 
 def _order_numbers(rows):
-    """Order numbers written in each record's free summary, by shape.
+    """Order numbers each record's free summary names, by shape.
 
-    A shape is (non-digit prefix, length): PAY-0001 and PAY-0002 share one,
-    so two records showing only these are two orders. Only a token with a
-    letter before its first digit counts, compared after width and case
-    folding; bare digits (amounts, dates, card or bank serials) and the
-    pair's own account numbers are no order numbers. Two banks' local serials
-    normally differ in prefix or length and do not meet."""
+    Only a token right after an order label counts: one with a letter before
+    its first digit, or a bare number of at least 8 digits (platform orders).
+    A shape is (non-digit prefix, length), so PAY-0001 and PAY-0002 share one
+    and two records showing only these name two orders. Compared after width
+    and case folding. A token equal to the record's own serial (trade_no), or
+    to an account or card number of either endpoint as any record of the same
+    pair key writes it, is no order number."""
+    endpoints = defaultdict(set)
+    for row in rows:
+        endpoints[(row["payer_account"], row["payee_account"])].update(
+            _fold_text(row.get(column)) for column in _ENDPOINT_COLUMNS if row.get(column))
     found = {}
     for row in rows:
-        accounts = {_fold_text(row["payer_account"]), _fold_text(row["payee_account"])}
+        excluded = endpoints[(row["payer_account"], row["payee_account"])] | {_fold_text(row.get("trade_no"))}
         shapes = defaultdict(set)
-        for token in _ORDER_TOKEN.findall(_fold_text(row.get("summary"))):
+        for token in _ORDER_NUMBER.findall(_fold_text(row.get("summary"))):
             digit = next((index for index, char in enumerate(token) if char.isdigit()), None)
-            if digit is None or not any(char.isalpha() for char in token[:digit]) or token in accounts:
+            if digit is None or token in excluded:
                 continue
-            shapes[(token[:digit], len(token))].add(token)
+            prefix = token[:digit]
+            if any(char.isalpha() for char in prefix) or token.isdigit() and len(token) >= 8:
+                shapes[(prefix, len(token))].add(token)
         if shapes:
             found[row["id"]] = shapes
     return found
@@ -245,7 +263,9 @@ def _pending_candidates(case_id, used):
     """Opposite own-ledger records of one key left unfolded by the rules."""
     rows = db.q_raw(f"""with base as (
             select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
-                f.trade_time,f.trade_time_utc,f.summary,
+                f.trade_time,f.trade_time_utc,f.summary,f.trade_no,
+                f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
+                f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
                 case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
             from effective_flows f
             where f.case_id=? and f.amount>0 and f.currency in {_CURRENCIES_SQL}
@@ -552,20 +572,28 @@ def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, ord
     rows_by_id = {row["id"]: row for row in (*left_rows, *right_rows)}
     # Among several members the algorithm chooses the pairs, so it also skips
     # a pair whose two records declare different numbers of one reference
-    # scope, or show different order numbers of one shape in their free
-    # summaries. One payer and one payee leave no choice: that pair is shown
-    # (with its low score) and only the user's own "same" can state it.
-    conflicts, flags = frozenset(), {}
+    # scope. It prefers pairs whose free summaries do not name different
+    # orders, but only while that costs no pair: a summary is no scoped
+    # reference, so it lowers the score and never takes the answer from the
+    # user. One payer and one payee leave no choice: that pair is shown (with
+    # its low score) and only the user's own "same" can state it.
+    found = {}
     for flag, numbers in (("reference_conflict", references), ("order_conflict", orders)):
         if numbers and 2 < len(members) <= GROUP_LIMIT and any(flow_id in numbers for flow_id in members):
-            found = frozenset(frozenset((left["id"], right["id"])) for left in left_rows for right in right_rows
-                              if _numbers_contradict(numbers, left["id"], right["id"]))
-            if found:
-                conflicts, flags[flag] = conflicts | found, True
-    apart = frozenset(apart) | conflicts
-    told_apart = len(members) <= GROUP_LIMIT and bool(apart)
-    matching = (_matching_apart(left_rows, right_rows, dated, apart) if told_apart
+            found[flag] = frozenset(frozenset((left["id"], right["id"])) for left in left_rows for right in right_rows
+                                    if _numbers_contradict(numbers, left["id"], right["id"]))
+    flags = {flag: True for flag, contradicting in found.items() if contradicting}
+    apart = frozenset(apart) | found.get("reference_conflict", frozenset())
+
+    def maximum(excluded):
+        return (_matching_apart(left_rows, right_rows, dated, excluded) if len(members) <= GROUP_LIMIT and excluded
                 else _matching(left_rows, right_rows, dated))
+
+    matching = maximum(apart)
+    if found.get("order_conflict"):
+        preferred = maximum(apart | found["order_conflict"])
+        if len(preferred) == len(matching):
+            matching = preferred
     matched = []
     for left_id, right_id in sorted(matching.items(), key=lambda item: order(rows_by_id[item[0]])):
         left, right = rows_by_id[left_id], rows_by_id[right_id]
@@ -845,9 +873,7 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         stated = ([sorted(members)] if verdict == "separate" else
                   [[int(pair["kept"]), int(pair["folded"])] for pair in facts.get("pairs", ())])
         if not stated:
-            reason = ("两侧参考号同域不同号" if facts.get("reference_conflict")
-                      else "两侧摘要单号不同" if facts.get("order_conflict") else None)
-            raise HTTPException(409, f"{reason}，没有可按同一批合并的配对；可认定各自独立" if reason
+            raise HTTPException(409, "两侧参考号同域不同号，没有可按同一批合并的配对；可认定各自独立" if facts.get("reference_conflict")
                                 else "这些记录此前已逐对认定为不是同一笔，没有可按同一笔合并的配对")
         if any(flow_id not in members for pair in stated for flow_id in pair):
             raise HTTPException(409, "同笔分组已变化，请重新打开追踪核对")

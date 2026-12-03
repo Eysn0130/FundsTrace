@@ -5047,8 +5047,8 @@ function mirrorGroupBasis(group) {
 }
 
 /* No pair of the group can be stated as one transfer (every candidate pair
- * carries contradicting references or summary order numbers, or was told
- * apart): "same" is not offered. */
+ * carries contradicting scoped references, or was told apart): "same" is not
+ * offered. Different order numbers in free summaries only lower the score. */
 function mirrorSameUnavailable(group) { return Number(group?.facts?.pair_count) === 0; }
 
 function mirrorGroupMarkup(selection, visible) {
@@ -5059,9 +5059,8 @@ function mirrorGroupMarkup(selection, visible) {
     const multi = group.payer_ids.length > 1 || group.payee_ids.length > 1;
     const score = Number(group.score_same) || 0;
     const unpairable = mirrorSameUnavailable(group);
-    const reason = group.facts?.reference_conflict ? '两侧参考号同域不同号' : group.facts?.order_conflict ? '两侧摘要单号不同' : '';
-    const blocked = !unpairable ? '' : reason
-      ? `${reason}，无法配成${multi ? '同一批' : '同一笔'}；可答${multi ? '各自独立' : '两笔'}`
+    const blocked = !unpairable ? '' : group.facts?.reference_conflict
+      ? `两侧参考号同域不同号，无法配成${multi ? '同一批' : '同一笔'}；可答${multi ? '各自独立' : '两笔'}`
       : `各对此前均已认定不是同一笔，无可合并的配对`;
     const option = (verdict, label, value) => `<button class="sg-item sg-mirror" type="button" data-mirror-verdict="${verdict}"
         data-group="${esc(group.group_key)}" aria-pressed="${String(group.verdict === verdict)}"${complete && !(verdict === 'same' && unpairable) ? '' : ' disabled'}>

@@ -4,8 +4,9 @@ The maintainer restored the 120-second two-ledger fold as a rule. The canvas
 never folds by guess: the rules judge first, and what they cannot judge is
 counted as recorded with a yellow dot for the user. The rule therefore does
 not fold two rows carrying different unique numbers of one authoritative
-scope, nor two rows whose free summaries carry order numbers of one shape
-(same non-digit prefix, same length, with digits) with different values.
+scope, nor two rows whose free summaries name, right after an order label,
+order numbers of one shape (same non-digit prefix, same length) with
+different values; the user may still judge the latter as one transfer.
 
 Each group imports one row from SYN-A's own ledger (payer) and one from
 SYN-B's own ledger (payee), CNY 100.00, both tracked, with no user judgment.
@@ -237,7 +238,10 @@ def test_a_batch_with_no_uncontradicted_partner_leaves_those_members_unstated(cl
         "analysis_revision": graph["analysis_revision"]})
     assert refused.status_code == 409
     assert group["score_same"] <= 15
-    # The reason is the references, not an earlier answer of the user.
+    # The reason is the references, not an earlier answer of the user. It is
+    # read from the function: v1 rewrites every 409 into its generic message
+    # (请求失败，请检查输入后重试), so the modal shows the reason itself
+    # (asserted in tests/mirror_judgment_harness.mjs).
     from fastapi import HTTPException
     from app import mirror_pairs
     with pytest.raises(HTTPException) as raised:
