@@ -45,6 +45,40 @@ def html_snapshot(cid, revision, ids, *, kind=None):
                      "visible_edges": 1, "label_mode": "auto", "analysis_revision": revision}}
 
 
+def raw_graph_snapshot(cid, current, edges=None):
+    """What a script gets by posting /api/graph as is: IDs on the edge itself."""
+    edges = current["edges"] if edges is None else edges
+    return {"case_name": "Synthetic", "case_id": cid, "canvas_id": 0, "nodes": current["nodes"], "edges": edges,
+            "view": {"scope": "all", "mode": "overview", "total_nodes": len(current["nodes"]),
+                     "total_edges": len(edges), "visible_nodes": len(current["nodes"]), "visible_edges": len(edges),
+                     "label_mode": "auto", "analysis_revision": current["analysis_revision"]}}
+
+
+def test_html_reads_record_ids_from_raw_graph_edges_as_well(client, make_case):
+    cid = pending_case(client, make_case, "Synthetic raw graph HTML export")
+    current = graph(client, cid)
+    [edge] = current["edges"]
+    assert (edge["cnt"], edge["total"]) == (2, "200.00") and "data" not in edge
+    post = lambda edges: client.post("/api/export/graph.html", json=raw_graph_snapshot(cid, current, edges))
+    # The 2 笔 200.00 edge exactly as /api/graph returned it (IDs at the top level, canvas 0).
+    response = post([edge])
+    assert response.status_code == 200, response.text
+    assert NOTE in response.text
+    # The same scope narrowing as the nested form: one side only, or a source-ledger relation.
+    assert NOTE not in post([{**edge, "ids": edge["ids"][1:]}]).text
+    assert NOTE not in post([{**edge, "kind": "source_ledger"}]).text
+    # Both forms in one snapshot (a G6 model keeps both): either location names the records.
+    assert NOTE in post([{**edge, "ids": edge["ids"][:1], "data": {"ids": edge["ids"][1:]}}]).text
+    # Another window decides "same": the old 2 笔 200.00 snapshot is refused, never paired with the new basis.
+    [group] = current["mirror_pending"]
+    assert decide(client, cid, group, "same").status_code == 200
+    assert post([edge]).status_code == 409
+    fresh = graph(client, cid)
+    assert (fresh["edges"][0]["cnt"], fresh["edges"][0]["total"]) == (1, "100.00")
+    response = client.post("/api/export/graph.html", json=raw_graph_snapshot(cid, fresh))
+    assert response.status_code == 200 and NOTE not in response.text
+
+
 def test_html_states_the_basis_of_the_records_in_its_snapshot(client, make_case):
     cid = pending_case(client, make_case, "Synthetic HTML export note scope")
     current = graph(client, cid)
@@ -103,7 +137,7 @@ def test_an_image_export_without_a_description_still_states_the_basis(client, ma
     assert read_pdf_info(client.post("/api/export/graph.pdf", json=body).content)["Subject"] == NOTE
 
 
-@pytest.mark.parametrize("endpoint", ["html", "png", "pdf"])
+@pytest.mark.parametrize("endpoint", ["html", "raw-html", "png", "pdf"])
 def test_a_verdict_arriving_during_an_export_never_yields_a_mixed_file(client, make_case, monkeypatch, endpoint):
     cid = pending_case(client, make_case, "Synthetic export race")
     current = graph(client, cid)
@@ -126,6 +160,10 @@ def test_a_verdict_arriving_during_an_export_never_yields_a_mixed_file(client, m
     monkeypatch.setattr(mirror_pairs, "undecided_count", count_after_a_concurrent_verdict)
     if endpoint == "html":
         response = client.post("/api/export/graph.html", json=html_snapshot(cid, revision, current["edges"][0]["ids"]))
+        delivered = response.text
+    elif endpoint == "raw-html":
+        # The original script's form: /api/graph edges posted as is, canvas 0.
+        response = client.post("/api/export/graph.html", json=raw_graph_snapshot(cid, current))
         delivered = response.text
     else:
         response = client.post(f"/api/export/graph.{endpoint}", json={

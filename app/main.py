@@ -2011,16 +2011,23 @@ class GraphPdfIn(BaseModel):
 
 
 def _snapshot_flow_ids(edges):
-    """Record IDs behind an HTML snapshot's money relations (its note scope)."""
+    """Record IDs behind an HTML snapshot's money relations (its note scope).
+
+    The canvas posts G6 models (IDs under ``data``); a script may post the
+    /api/graph edges as they are (IDs on the edge). Both name the records, so
+    both are read: a different edge shape must never drop the note."""
     found = set()
     for edge in edges:
-        data = edge.get("data") if isinstance(edge, dict) else None
-        if not isinstance(data, dict) or data.get("kind") == "source_ledger" or not isinstance(data.get("ids"), list):
+        if not isinstance(edge, dict):
             continue
-        for value in data["ids"]:
-            if type(value) is int or isinstance(value, str) and value.isascii() and value.isdigit():
-                if 1 <= int(value) <= 2**63 - 1:
-                    found.add(int(value))
+        data = edge.get("data") if isinstance(edge.get("data"), dict) else {}
+        if "source_ledger" in (edge.get("kind"), data.get("kind")):
+            continue
+        for ids in (edge.get("ids"), data.get("ids")):
+            for value in ids if isinstance(ids, list) else ():
+                if type(value) is int or isinstance(value, str) and value.isascii() and value.isdigit():
+                    if 1 <= int(value) <= 2**63 - 1:
+                        found.add(int(value))
     return sorted(found)
 
 
