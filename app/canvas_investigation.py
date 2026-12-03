@@ -434,8 +434,7 @@ def time_projection(body, *, ledger_display=False):
     if body.until is not None:
         # The canvas's source postings the frame leaves out for the same reason.
         from . import source_ledger
-        summary["time_of_day_unknown"]["source_ledger_count"] = len(
-            source_ledger.frame_rows(body.case_id, body.canvas_id, body)[1])
+        summary["time_of_day_unknown"]["source_ledger_count"] = source_ledger.open_count(body.case_id, body.canvas_id, body)
     original_ids = {flow_id for row in selected for flow_id in [row["id"], *mirrors.get(row["id"], [])]}
     references = _provenance(body.case_id, original_ids)
     by_id = {row["id"]: row for row in rows}

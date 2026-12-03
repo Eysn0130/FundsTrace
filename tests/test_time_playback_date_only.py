@@ -180,12 +180,17 @@ def test_unknown_amounts_stay_apart_by_currency_and_follow_a_path_s_currency(cli
     assert path_unknown("CNY") == (1, cny("10.00"))
 
 
-def source_postings(client, make_case):
-    """000A's own statement: pays 000B 10.00 at 2037-02-03 09:00:00 and books -5.00 with only the date."""
+def source_postings(client, make_case, timed=0):
+    """000A's own statement: pays 000B 10.00 at 2037-02-03 09:00:00 and books -5.00 with only the date.
+
+    ``timed`` more refunds of -1.00 from 000B follow, each a source posting with its own time.
+    """
     cid = make_case("SYN date-only source posting")
     rows = []
     for number, stamp, value, balance, label in [("SYN-WITNESS", "2037-02-03 09:00:00", "10.00", "100.00", "转账"),
-                                                ("SYN-NEGATIVE", "2037-02-03", "-5.00", "105.00", "退费")]:
+                                                ("SYN-NEGATIVE", "2037-02-03", "-5.00", "105.00", "退费"),
+                                                *((f"SYN-REFUND-{n}", f"2037-02-03 10:00:{n:02d}", "-1.00", f"{105 + n}.00", "退费")
+                                                  for n in range(1, timed + 1))]:
         values = {"交易账号": "000A", "交易方户名": "SYN owner", "交易时间": stamp, "交易金额": value, "交易余额": balance,
                   "收付标志": "出", "交易对手账卡号": "000B", "交易流水号": number, "凭证号": "SYN voucher",
                   "交易币种": "CNY", "交易是否成功": "成功", "交易类型": label, "摘要说明": "SYN " + label}
@@ -210,10 +215,40 @@ def test_a_date_only_source_posting_is_named_by_the_frame_that_leaves_it_out(cli
         assert graph.json()["source_ledger"]["count"] == shown
         summary = projection(client, cid, until=point)["summary"]["time_of_day_unknown"]
         assert (summary["cnt"], summary["source_ledger_count"]) == (0, left_out)
-    assert ("确定 1 笔 · ¥10.00；另有当日时刻未知的来源记账 1 条，未计入" in html_title(client, {
-        "until": "2037-02-03 09:00:00", "include_undated": False, "preview": True,
-        "settled_transactions": {"cnt": 1, "amount_totals": cny("10.00")},
-        "time_of_day_unknown": {"date": "2037-02-03", "cnt": 0, "amount_totals": [], "source_ledger_count": 1}}))
+    frame = {"until": "2037-02-03 09:00:00", "include_undated": False, "preview": True,
+             "settled_transactions": {"cnt": 1, "amount_totals": cny("10.00")},
+             "time_of_day_unknown": {"date": "2037-02-03", "cnt": 0, "amount_totals": [], "source_ledger_count": 1}}
+    # Only a narrower view draws source postings (/api/graph/view); the whole-canvas frame draws none at any point.
+    assert ("全画布本帧：确定 1 笔 · ¥10.00；另有当日时刻未知的来源记账 1 条，未计入（可能大于当前可见子图）"
+            in html_title(client, {**frame, "narrower_view": True}))
+    whole = html_title(client, frame)
+    assert "窗口内累计至 2037-02-03 09:00:00</" in whole and "来源记账 1 条" not in whole
+
+
+def test_a_frame_reads_only_the_source_postings_its_point_leaves_open(client, make_case, monkeypatch):
+    from app import source_ledger
+    cid = source_postings(client, make_case, timed=6)
+    flows = {row["trade_no"]: int(row["id"]) for row in client.get(f"/api/v1/cases/{cid}/flows").json()["items"]}
+    # Precondition: seven source postings on the canvas, one of them with only its date.
+    assert len(source_ledger.selected_rows(cid, canvas_id=0)) == 7
+    reads = {"canvas": 0, "information": []}
+    selected_rows, information = source_ledger.selected_rows, source_ledger.information
+
+    def counted_rows(*args, **kwargs):
+        reads["canvas"] += 1
+        return selected_rows(*args, **kwargs)
+
+    def counted_information(case_id, ids):
+        reads["information"].append(sorted(int(value) for value in ids))
+        return information(case_id, ids)
+    monkeypatch.setattr(source_ledger, "selected_rows", counted_rows)
+    monkeypatch.setattr(source_ledger, "information", counted_information)
+    # The day's end leaves nothing open: no source posting is read.
+    assert projection(client, cid, until="2037-02-03 23:59:59.999999")["summary"]["time_of_day_unknown"]["source_ledger_count"] == 0
+    assert reads == {"canvas": 0, "information": []}
+    # Inside the day only the midnight record whose time is unproved is read, however many postings the canvas holds.
+    assert projection(client, cid, until="2037-02-03 09:00:00")["summary"]["time_of_day_unknown"]["source_ledger_count"] == 1
+    assert reads == {"canvas": 0, "information": [[flows["SYN-NEGATIVE"]]]}
 
 
 def test_an_exported_day_end_frame_names_the_day(client):

@@ -831,16 +831,46 @@ def frame_rows(case_id, canvas_id, view, rows=None):
             "select f.id from effective_visible_flows f where f.case_id=? and ((" + clause + ")" +
             (" or f.trade_time is null)" if view.include_undated else ")"), [case_id, *params])} - left_out
         rows = [row for row in rows if str(row["id"]) in permitted]
-    if view.scope == "visible":
-        accounts = set(view.visible_accounts)
-        pairs = {(edge.source, edge.target) for edge in view.visible_edges}
+    shown = _shown(view)
+    return [row for row in rows if shown(row)], [row for row in unsettled if shown(row)]
 
-        def shown(row):
-            return ((row["source_ledger"]["direction"] != "unknown" or row["self_account"] in accounts)
-                    and all(not row[side] or row[side] in accounts for side in ("payer_account", "payee_account"))
-                    and (not row["payer_account"] or not row["payee_account"] or (row["payer_account"], row["payee_account"]) in pairs))
-        rows, unsettled = [row for row in rows if shown(row)], [row for row in unsettled if shown(row)]
-    return rows, unsettled
+
+def _shown(view):
+    """Whether a visible-scope view draws a source posting; every posting for the full canvas."""
+    if view.scope != "visible":
+        return lambda row: True
+    accounts = set(view.visible_accounts)
+    pairs = {(edge.source, edge.target) for edge in view.visible_edges}
+
+    def shown(row):
+        return ((row["source_ledger"]["direction"] != "unknown" or row["self_account"] in accounts)
+                and all(not row[side] or row[side] in accounts for side in ("payer_account", "payee_account"))
+                and (not row["payer_account"] or not row["payee_account"] or (row["payer_account"], row["payee_account"]) in pairs))
+    return shown
+
+
+def open_count(case_id, canvas_id, view):
+    """How many of the canvas's source postings a frame's point reaches without proving (frame_rows' second list).
+
+    Only the candidates are read: unqualified records stored at the midnight of
+    the point's own day, inside the window, whose source proves no time of day.
+    A point that is an instant or a day's end leaves none open and reads none.
+    """
+    from . import transaction_time, time_precision
+    midnight = transaction_time.open_day(view.until)
+    if midnight is None:
+        return 0
+    clause, params, _ = transaction_time.window(view.start, view.end, "f")
+    candidates = db.q_raw("""select f.* from source_ledger_index l
+        join effective_visible_flows f on f.case_id=l.case_id and f.id=l.flow_id
+        where l.case_id=? and exists(select 1 from tracked_flows t where t.case_id=l.case_id and t.canvas_id=? and t.flow_id=l.flow_id)
+            and f.trade_time_utc is null and f.trade_time=?""" + (f" and ({clause})" if clause else ""),
+        [case_id, canvas_id, midnight, *params])
+    dated = time_precision.day_only(case_id, {row["id"]: row["trade_time"] for row in candidates})
+    rows = [row for row in candidates if row["id"] in dated]
+    entries = information(case_id, [row["id"] for row in rows]) if rows else {}
+    rows = [{**row, "source_ledger": entries[str(row["id"])]} for row in rows if str(row["id"]) in entries]
+    return sum(map(_shown(view), rows))
 
 
 def attach_graph(case_id, canvas_id, result, view=None):

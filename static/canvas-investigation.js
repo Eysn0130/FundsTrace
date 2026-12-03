@@ -68,13 +68,14 @@
   const narrower = () => !!activeScopeKey;
   // What a frame's point proves and, inside a day, what it reaches without proving.
   // The HTML title (app/main.py _frame_sentence) and the PNG/PDF description repeat this sentence.
+  // Source postings are drawn only in a narrower view (/api/graph/view), so only it names those left out.
   function openSentence(frame) {
-    const open = openDay(frame), transactions = frame?.summary?.transactions;
-    if (!open || !transactions || transactions.cnt === null) return '';
+    const open = openDay(frame), transactions = frame?.summary?.transactions, postings = narrower() && open?.source_ledger_count;
+    if (!open || !transactions || transactions.cnt === null || !open.cnt && !postings) return '';
     const parts = [`确定 ${transactions.cnt} 笔 · ${amounts(transactions.amount_totals)}`];
     if (open.cnt) parts.push(`另有当日时刻未知 ${open.cnt} 笔 · ${amounts(open.amount_totals)}，未计入`
       + (open.possible_same_count ? `，其中 ${open.possible_same_count} 条可能与已计入记录为同一笔（待认定）` : ''));
-    if (open.source_ledger_count) parts.push(`另有当日时刻未知的来源记账 ${open.source_ledger_count} 条，未计入`);
+    if (postings) parts.push(`另有当日时刻未知的来源记账 ${open.source_ledger_count} 条，未计入`);
     return narrower() ? `全画布本帧：${parts.join('；')}（可能大于当前可见子图）` : parts.join('；');
   }
   function frameFacts(frame) {

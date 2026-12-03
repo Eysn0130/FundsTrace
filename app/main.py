@@ -1869,14 +1869,16 @@ def _frame_totals(totals):
 def _frame_sentence(window):
     """What a frame's point counts and what it reaches without proving: static/canvas-investigation.js frameFacts."""
     unknown, settled = window.time_of_day_unknown, window.settled_transactions
-    if unknown is None or settled is None or not (unknown.cnt or unknown.source_ledger_count):
+    # Source postings are drawn only in a narrower view, so only it names those left out.
+    postings = unknown is not None and window.narrower_view and unknown.source_ledger_count
+    if unknown is None or settled is None or not (unknown.cnt or postings):
         return ""
     parts = [f"确定 {settled.cnt} 笔 · {_frame_totals(settled.amount_totals)}"]
     if unknown.cnt:
         parts.append(f"另有当日时刻未知 {unknown.cnt} 笔 · {_frame_totals(unknown.amount_totals)}，未计入"
                      + (f"，其中 {unknown.possible_same_count} 条可能与已计入记录为同一笔（待认定）"
                         if unknown.possible_same_count else ""))
-    if unknown.source_ledger_count:
+    if postings:
         parts.append(f"另有当日时刻未知的来源记账 {unknown.source_ledger_count} 条，未计入")
     sentence = "；".join(parts)
     return f"，全画布本帧：{sentence}（可能大于当前可见子图）" if window.narrower_view else f"：{sentence}"

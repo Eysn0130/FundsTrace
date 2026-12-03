@@ -564,16 +564,24 @@ async function playAt(h, point, frame = projection()) {
 test('a frame names the records its point reaches without proving, and cannot become a window', async () => {
   const h = fixture();
   await playAt(h, '2026-03-04 06:00:00', openFrame({ possible_same_count: 1, source_ledger_count: 2 }));
-  const sentence = '确定 1 笔 · CNY 20.00；另有当日时刻未知 1 笔 · CNY 10.00，未计入，其中 1 条可能与已计入记录为同一笔（待认定）；另有当日时刻未知的来源记账 2 条，未计入';
-  assert.ok(h.element('investigationFrame').textContent.includes(sentence), h.element('investigationFrame').textContent);
-  assert.ok(h.api.description().includes('窗口内累计至 2026-03-04 06:00:00：' + sentence));
+  const sentence = '确定 1 笔 · CNY 20.00；另有当日时刻未知 1 笔 · CNY 10.00，未计入，其中 1 条可能与已计入记录为同一笔（待认定）';
+  // The whole-canvas frame draws no source postings at any point, so it does not name them.
+  assert.ok(h.element('investigationFrame').textContent.includes(sentence + ' · 临时预览'), h.element('investigationFrame').textContent);
+  assert.ok(h.api.description().includes('窗口内累计至 2026-03-04 06:00:00：' + sentence + ' · '));
   assert.equal(h.api.exportWindow().time_of_day_unknown.source_ledger_count, 2);
   assert.equal(h.element('investigationKeep').disabled, true);
   assert.match(h.element('investigationFrame').textContent, /当日时刻未知的记录存为时间窗口会按日期计入，不能应用此帧/);
-  // A source posting alone also keeps the frame from becoming a window.
+  // A narrower view draws source postings (/api/graph/view) and names those the point leaves out.
+  h.api.scopeGraph({ nodes: [{ account: 'A' }], edges: [] }, h.currentVisible());
+  h.respond(h.calls.length - 1, { nodes: [{ account: 'A' }], edges: [] }); await flush(); h.api.sync();
+  assert.ok(h.element('investigationFrame').textContent.includes(
+    '全画布本帧：' + sentence + '；另有当日时刻未知的来源记账 2 条，未计入（可能大于当前可见子图）'), h.element('investigationFrame').textContent);
+  assert.equal(h.api.exportWindow().narrower_view, true);
+  // A source posting alone keeps the whole-canvas frame plain but still from becoming a window.
   const g = fixture();
   await playAt(g, '2026-03-04 06:00:00', openFrame({ cnt: 0, amount_totals: [], ids: [], source_ledger_count: 1 }));
-  assert.ok(g.element('investigationFrame').textContent.includes('确定 1 笔 · CNY 20.00；另有当日时刻未知的来源记账 1 条，未计入'));
+  assert.ok(g.element('investigationFrame').textContent.includes('1/1 · 1 笔 · CNY 20.00 · 临时预览'), g.element('investigationFrame').textContent);
+  assert.equal(g.api.exportWindow().time_of_day_unknown, undefined);
   assert.equal(g.element('investigationKeep').disabled, true);
 });
 
