@@ -201,7 +201,10 @@ def test_large_components_fold_what_the_exact_comparison_folds(family, monkeypat
         monkeypatch.undo()
         # The same exact comparison as for 64 records or fewer, its limits lifted.
         monkeypatch.setattr(mirror_pairs, "GROUP_LIMIT", 10 ** 9)
-        monkeypatch.setattr(mirror_pairs, "SEARCH_LIMIT", 10 ** 6)
+        # Ten times the production limit: on these seeds 10 ** 6 steps gives
+        # up on the same component and returns the same tally, but its memo
+        # grows to about 8 GB, which a test runner must not hold.
+        monkeypatch.setattr(mirror_pairs, "SEARCH_LIMIT", 50_000)
         # It can still give up on many alike records: no reference answer then.
         gave_up, search = set(), mirror_pairs._pairings
 

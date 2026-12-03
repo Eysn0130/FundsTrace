@@ -60,7 +60,7 @@ def preview(client, cid, members, *, zipped=False, legacy=False, scope_bank="Syn
     return response.json()
 
 
-def complete(client, cid, view, *, legacy=False, ready=False):
+def complete(client, cid, view, *, legacy=False, ready=False, timeout=15):
     base = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
     body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}
     if ready:
@@ -71,7 +71,7 @@ def complete(client, cid, view, *, legacy=False, ready=False):
     else:
         response = client.post(base + "/commit", json=body)
     assert response.status_code == 200, response.text
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         response = client.get("/api/import/progress", params={"case_id": cid, "import_id": view["import_id"]}) if legacy else client.get(base)
         assert response.status_code == 200, response.text
