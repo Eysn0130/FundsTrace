@@ -118,3 +118,57 @@ def test_a_folded_same_side_record_is_no_two_ledger_candidate(client, make_case)
     from app import db
     assert db.q_raw("select flow_id from mirror_pairs where case_id=? and flow_id=?", [cid, int(later)]) == []
     assert _paid(client, cid) == (2, [{"currency": "CNY", "amount": "200.00"}])
+
+
+# Review of the implementation: the payer's ledger states one payment twice,
+# once with its date only (K, SYN123) and once at 00:00:00 (F, SYN-1-23);
+# the two numbers may be one. The payee receives 100 at 00:00:30. K arrives
+# first. A midnight is read as possibly a date (the time-precision branch),
+# so the expected values hold whether F counts as a time or as a date.
+K_BOOK = ("K.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,支付唯一编号\n"
+                    "2026-01-02,SYN-A-0001,SYN-B-0002,借,100.00,SYN123\n").encode())
+F_BOOK = ("F.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,支付唯一编号\n"
+                    "2026-01-02 00:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-1-23\n").encode())
+PAYEE_EARLY = ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,余额\n"
+                             "2026-01-02 00:00:30,SYN-B-0002,SYN-A-0001,贷,100.00,600.00\n").encode())
+WAITS_FOR_TIME_HOOK = pytest.mark.xfail(
+    strict=True, reason="needs the same-side hook in app/canvas_investigation.py (time-precision branch)")
+
+
+def _midnight_case(client, make_case, name):
+    cid = make_case(name)
+    for book in (K_BOOK, F_BOOK, PAYEE_EARLY):
+        register(client, cid, book)
+    return cid
+
+
+def test_a_date_only_record_and_a_midnight_record_that_may_share_a_number_are_pending(client, make_case):
+    """Control for the two tests below: K and F form one same-side pending pair the user can judge."""
+    cid = _midnight_case(client, make_case, "Synthetic K F control")
+    pending = client.get("/api/graph", params={"case_id": cid}).json()
+    k, f = (_flow_of(client, cid, (name, 2)) for name in ("K.csv", "F.csv"))
+    from app import db
+    groups = db.q_raw("select group_key,flow_id from same_side_group_members where case_id=? order by flow_id", [cid])
+    assert sorted(str(row["flow_id"]) for row in groups) == sorted([k, f]) and pending["analysis_revision"]
+    assert _decide(client, cid, [("K.csv", 2), ("F.csv", 2)], "same").status_code == 200
+
+
+@WAITS_FOR_MIRROR_HOOK
+def test_a_date_only_payment_judged_one_with_its_midnight_record_meets_the_payees_receipt_once(client, make_case):
+    """After K≡F the payer's one payment and the payee's receipt are one transfer: 1 and 100, not 2 and 200."""
+    cid = _midnight_case(client, make_case, "Synthetic K F payee")
+    assert _decide(client, cid, [("K.csv", 2), ("F.csv", 2)], "same").status_code == 200
+    assert _paid(client, cid) == (1, [{"currency": "CNY", "amount": "100.00"}])
+
+
+@WAITS_FOR_TIME_HOOK
+def test_a_frame_inside_the_day_states_a_payment_judged_one_once(client, make_case):
+    """A 06:00 frame after K≡F: the one payment is either counted or listed as of unknown time, never both."""
+    from test_time_playback_date_only import projection
+    cid = _midnight_case(client, make_case, "Synthetic K F frame")
+    flows = [row["id"] for row in client.get(f"/api/v1/cases/{cid}/flows").json()["items"]]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": flows}).status_code == 200
+    assert _decide(client, cid, [("K.csv", 2), ("F.csv", 2)], "same").status_code == 200
+    frame = projection(client, cid, until="2026-01-02 06:00:00")
+    unknown = frame["summary"].get("time_of_day_unknown") or {"cnt": 0}
+    assert frame["transaction_count"] + unknown["cnt"] == 1, (frame["transaction_count"], unknown)
