@@ -58,7 +58,7 @@ def workbook_carrier(rows, name="parallel.xlsx", *, padded=False):
     return name, stream.getvalue()
 
 
-def register(client, cid, carrier):
+def register(client, cid, carrier, timeout=30):
     name, blob = carrier
     base = f"/api/v1/cases/{cid}"
     view = client.post(base + "/imports/preview", files={"file": (name, blob)})
@@ -70,7 +70,7 @@ def register(client, cid, carrier):
         body["ready_revision"] = ready["revision"]
     response = client.post(url + "/commit", json=body)
     assert response.status_code == 200, response.text
-    deadline = time.monotonic() + 30
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         job = client.get(url).json()
         if job["stage"] in {"done", "error"}:

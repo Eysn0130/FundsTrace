@@ -3627,7 +3627,9 @@ def test_label_pool_reduces_independent_retained_objects_without_changing_inputs
 
 def test_label_pool_retention_on_synthetic_native_rows(client, database, make_case, record_property):
     cid = make_case('SYN native label residency')
-    add_source(client, cid, encoded(native_entries() * 256))
+    # 1,024 rows of 4 KiB text take about 12 s on a fast machine; the 15 s
+    # default synthetic wait is too short for a slow runner.
+    add_source(client, cid, encoded(native_entries() * 256), timeout=120)
     expected, actual = before_label_pool_inputs(cid), pairs._inputs(cid)
     assert exact_value(actual) == exact_value(expected)
     before, after = retained_label_stats(expected), retained_label_stats(actual)
