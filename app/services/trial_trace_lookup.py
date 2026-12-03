@@ -75,9 +75,7 @@ def _account_catalog(case_id):
     accounts = {}
     for row in db.q_raw("select entity_id,details_json from resolution_entities where case_id=?", [case_id]):
         data = json.loads(row["details_json"])
-        # An endpoint separated or marked by stated institutions is not a resolved account.
-        if (data["kind"] == "account" and data.get("bank") and data.get("account_number")
-                and data.get("status") not in ("institution_separated", "institution_pending")):
+        if data["kind"] == "account" and data.get("bank") and data.get("account_number"):
             accounts.setdefault((_text(data["bank"]), data["account_number"]), []).append(row["entity_id"])
     return accounts
 

@@ -752,17 +752,9 @@ def con():
                         min(crop_cy) crop_cy,min(crop_r) crop_r,max(updated_at) updated_at,min(account) raw_account
                       from projected group by case_id,projected_account
                       having count(distinct (fname,crop_cx,crop_cy,crop_r))=1""")
-                # A main-account mark made on an entity endpoint that no longer
-                # exists (its sources were withdrawn) stays stored under its key
-                # and is not shown: no list names an internal key without a
-                # node. It shows again when the entity returns. Identities and
-                # photos stay readable by their stored key, as before.
                 candidate.execute("""create or replace view effective_main_account_declarations as
-                    with projected as (
-                      select m.case_id,coalesce(s.account,m.account) projected_account,m.name,m.source,m.marked_at,m.account raw_account
-                      from main_accounts m left join effective_account_subjects s on s.case_id=m.case_id and s.raw_account=m.account
-                    ) select case_id,projected_account account,name,source,marked_at,raw_account
-                      from projected where not (starts_with(projected_account,'fte_') and not exists(select 1 from resolution_entities e where e.case_id=projected.case_id and e.entity_id=projected_account))""")
+                    select m.case_id,coalesce(s.account,m.account) account,m.name,m.source,m.marked_at,m.account raw_account
+                    from main_accounts m left join effective_account_subjects s on s.case_id=m.case_id and s.raw_account=m.account""")
                 candidate.execute("""create or replace view effective_main_accounts as
                     with ranked as (
                       select *,row_number() over(partition by case_id,account order by
@@ -787,7 +779,6 @@ def con():
                 # immutable earlier revisions and source facts stay untouched.
                 from . import evidence_resolution, event_resolution
                 evidence_resolution.ensure_card_projection()
-                evidence_resolution.ensure_institution_projection()
                 event_resolution.ensure_bank_projection()
                 from . import mirror_pairs
                 mirror_pairs.ensure()
