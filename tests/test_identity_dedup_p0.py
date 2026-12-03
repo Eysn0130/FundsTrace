@@ -1282,3 +1282,54 @@ def test_one_number_written_in_parts_and_in_one_piece_beside_another_number_is_o
     items = _flows(client, case_id)
     [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
     assert (edge["cnt"], edge["total"]) == (2, "200.00")
+
+
+def _listed(ordinals):
+    return _table([LISTED_HEAD, *([*PAYMENT_ROW, "PAY-A0001", ordinal] for ordinal in ordinals)], "csv")
+
+
+@pytest.mark.parametrize("first_ordinals,second_ordinals", [
+    (("1", "2"), ("5", "6")),            # another export of the list, numbered anew
+    (("1", "2"), ("5", "6", "7")),       # ... holding one row more
+    (("1", "2", "3"), ("5", "6")),       # ... holding one row fewer
+    (("1", "2"), ("1", "2", "3")),       # the same list with a row appended
+], ids=["renumbered", "renumbered-longer", "renumbered-shorter", "appended"])
+@pytest.mark.parametrize("withdrawn", ["first", "second"])
+def test_files_of_one_number_count_the_rows_of_the_longest_list(client, make_case, first_ordinals, second_ordinals, withdrawn):
+    """Row ordinals are not comparable across files: a number's payments are the most rows one file states.
+
+    The second file's rows take the registered flows of their number one
+    each, first under the same ordinal, then in order; only rows left over
+    add a payment. No flow holds two rows of one file.
+    """
+    case_id = make_case()
+    files = {"first": _listed(first_ordinals), "second": _listed(second_ordinals)}
+    first_view = _send(client, case_id, "issued.csv", files["first"])
+    first = _commit(client, case_id, first_view)
+    second_view = _send(client, case_id, "issued.csv", files["second"])
+    second = _commit(client, case_id, second_view)
+    most = max(len(first_ordinals), len(second_ordinals))
+    reused = min(len(first_ordinals), len(second_ordinals))
+
+    def paid():
+        items = _flows(client, case_id)
+        for item in items:
+            sources = _sources(client, case_id, item["id"])
+            assert len({source["source_id"] for source in sources}) == len(sources)
+        [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+        return edge["cnt"], edge["total"]
+
+    assert (first["ok"], first["rows_dup"]) == (len(first_ordinals), 0)
+    assert (second["ok"], second["rows_dup"]) == (len(second_ordinals) - reused, reused)
+    assert paid() == (most, f"{most}00.00")
+
+    view, receipt = (first_view, first) if withdrawn == "first" else (second_view, second)
+    response = client.delete(f"/api/v1/cases/{case_id}/sources/{view['import_id']}/operation",
+                             params={"expected_batch_id": str(receipt["batch_id"])})
+    assert response.status_code == 200, response.text
+    kept = len(second_ordinals if withdrawn == "first" else first_ordinals)
+    assert paid() == (kept, f"{kept}00.00")
+    count = len(first_ordinals if withdrawn == "first" else second_ordinals)
+    again = _import(client, case_id, "issued.csv", files[withdrawn])
+    assert (again["ok"], again["rows_dup"]) == (count - min(count, kept), min(count, kept))
+    assert paid() == (most, f"{most}00.00")

@@ -1006,8 +1006,9 @@ def held_rows(case, plan, rows, session, snapshot):
         # fact-equal row: {position: its issued numbers}, and the registered
         # flow each set of numbers already holds. ``listed``: rows a row
         # ordinal alone separates from a row of this table with the same
-        # issued numbers.
-        separate, claimed, links, numbered_flows, listed = {}, {}, {}, {}, set()
+        # issued numbers; ``renumbered``: the flows of their number that
+        # registered rows hold under another ordinal.
+        separate, claimed, links, numbered_flows, listed, renumbered = {}, {}, {}, {}, set(), {}
 
         def separated(pos, numbers, cited, where):
             separate[pos] = numbers
@@ -1168,11 +1169,11 @@ def held_rows(case, plan, rows, session, snapshot):
                         separate[pos][0], _issued_numbers(registered_cells) if registered_cells is not None else {})
                     if same is not None:
                         # A row only its ordinal tells apart from a row of the
-                        # same number is a registered row of that number only
-                        # under the same ordinal: one flow, one table row.
-                        if same and (pos not in listed or _same_issued_numbers(
-                                separate[pos][1], _row_ordinals(registered_cells)) is not False):
-                            numbered_flows.setdefault(pos, []).append(fid)
+                        # same number first looks for the flow of its ordinal.
+                        if same:
+                            ordinal = pos not in listed or _same_issued_numbers(
+                                separate[pos][1], _row_ordinals(registered_cells)) is not False
+                            (numbered_flows if ordinal else renumbered).setdefault(pos, []).append(fid)
                         continue
                     plan.setdefault("_card_conflict_notes", {})[pos] = (
                         f"本案已登记的可比原行未载明同一编号，无法核对是否同一笔，本行待核（{SOURCE_REFERENCE_POLICY}）。")
@@ -1219,6 +1220,27 @@ def held_rows(case, plan, rows, session, snapshot):
             for fid in () if pos in held else numbered_flows.get(pos, ()):
                 if claimed.setdefault(fid, token) == token:
                     links.setdefault(pos, fid)
+                    # A listed row takes one flow; the others of its number
+                    # remain for the other rows of that number.
+                    if pos in listed:
+                        break
+        # Row ordinals of two files are not comparable. A listed row left
+        # without a flow of its ordinal takes, in row order, one flow of its
+        # number that no row of this table took; only rows left over add a
+        # payment, so the number counts the rows of the file that states it
+        # most often.
+        replayed = set(replays.values())
+        for pos in sorted(separate):
+            if pos not in listed or pos in held or pos in links or pos in replays:
+                continue
+            token = tokens[pos]
+            fid = next((fid for fid, owner in claimed.items() if owner == token), None)
+            if fid is None:
+                fid = next((fid for fid in sorted({*numbered_flows.get(pos, ()), *renumbered.get(pos, ())})
+                            if fid not in claimed and fid not in replayed), None)
+            if fid is not None:
+                claimed.setdefault(fid, token)
+                links[pos] = fid
         for pos in sorted(separate):
             if pos in held:
                 continue
