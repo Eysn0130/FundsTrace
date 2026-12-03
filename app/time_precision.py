@@ -63,7 +63,7 @@ def day_only(case_id, stamps):
 
 
 def unsettled(case_id, point, source_sql, params):
-    """IDs, among the records ``source_sql`` selects, that write only the date a bare point lies inside.
+    """IDs, among the records ``source_sql`` selects, of the bare point's own day with no proved time of day (day_only).
 
     The point has reached such a record's stored midnight but does not prove it
     happened yet (transaction_time.open_day)."""

@@ -133,17 +133,18 @@ def _first_stamp(row, mirrors, by_id, date_only, end):
 
     A frame counts a fact once any of its records is proved by the point, so a
     playback point is that record's time, whichever record the fact displays and
-    whichever was imported first. A record in ``date_only`` writes only its date and
-    is proved at that day's end, or never within a source wall-clock window that
-    ends earlier. Records keep the form _load gives them.
+    whichever was imported first. A record in ``date_only`` has no proved time of
+    day and is proved at that day's end. A source wall-clock window ending earlier
+    that day still gives it a point, the window's end, where it is listed as of
+    unknown time rather than dropped. Records keep the form _load gives them.
     """
     stamps = []
     for flow_id in [row["id"], *mirrors.get(row["id"], [])]:
         stamp = by_id[flow_id]["trade_time"]
         if stamp is not None and flow_id in date_only:
             stamp = transaction_time.day_end(stamp)
-            if end is not None and end.tzinfo is None and stamp > end:
-                continue
+            if end is not None and end.tzinfo is None:
+                stamp = min(stamp, end)
         if stamp is not None:
             stamps.append(stamp)
     return min(stamps, default=None)
@@ -166,7 +167,7 @@ def _step_times(values, observed, mirrors):
     return result
 
 
-def _load(body):
+def _load(body, *, timeline=False):
     # A bounded full canvas is necessary before mirror matching: filtering first
     # could turn a later ledger mirror into a second transaction.
     rows = db.q_raw("""
@@ -200,9 +201,11 @@ def _load(body):
                 selected.append(row)
         elif transaction_time.matches(row, body.start, body.end):
             selected.append(row)
-    # Unqualified midnights whose source writes no time of day: the date alone is known.
-    date_only = time_precision.day_only(body.case_id, {row["id"]: row["trade_time"] for row in selected
-                                                       if row["trade_time"] is not None and row.get("trade_time_utc") is None})
+    # Unqualified midnights whose source proves no time of day: the date alone is known.
+    # Only a frame's point and the timeline's points read it.
+    date_only = time_precision.day_only(body.case_id, {
+        row["id"]: row["trade_time"] for row in selected if row["trade_time"] is not None and row.get("trade_time_utc") is None
+    }) if body.until is not None or timeline else set()
     unsettled = []
     if body.until is not None:
         # The window decides which records are observed; the point only cumulates them.
@@ -210,7 +213,7 @@ def _load(body):
             raise HTTPException(422, {"code": "time_basis_incomparable",
                                       "message": "播放时刻须与窗口内记录同为UTC或同为来源壁钟；含有区与未标时区记录的范围不能播放"})
         selected = [row for row in selected if row["trade_time"] is None or transaction_time.not_after(row, body.until)]
-        # A point inside a day has reached, but does not prove, the records that write only that date.
+        # A point inside a day has reached, but does not prove, its records with no proved time of day.
         day = transaction_time.open_day(body.until)
         unsettled = [row for row in selected if row["id"] in date_only and row["trade_time"] == day]
         selected = [row for row in selected if not (row["id"] in date_only and row["trade_time"] == day)]
@@ -267,24 +270,40 @@ def _fact_records(case_id, raw, facts):
 
 
 def _time_of_day_unknown(body, settled, unsettled):
-    """Facts a frame's point reaches only through records that write just its own date.
+    """Facts a frame's point reaches only through records of its own day with no proved time of day.
 
     They are listed apart from the frame's counted facts: the point does not
     prove them, and the day's end does. A fact also proved by another record is
-    counted, not listed here."""
+    counted, not listed here. A path's currency limits them as it limits steps.
+    """
     from . import funds_projection
     day = transaction_time.open_day(body.until)
+    currency = getattr(body, "currency", None)
     facts, records = [], {}
     if unsettled:
         reached = settled + unsettled
         candidates, _ = funds_projection.from_rows(body.case_id, reached)
         records = _fact_records(body.case_id, reached, candidates)
         proved = {row["id"] for row in settled}
-        facts = [row for row in candidates if proved.isdisjoint([row["id"], *records.get(row["id"], [])])]
+        facts = [row for row in candidates if proved.isdisjoint([row["id"], *records.get(row["id"], [])])
+                 and (currency is None or row["currency"] == currency)]
     fields = funds_projection.transaction_fields(facts)
+    ids = sorted(flow_id for row in facts for flow_id in [row["id"], *records.get(row["id"], [])])
     return {"date": day.date().isoformat() if day is not None else None, "cnt": fields["cnt"],
-            "amount_totals": fields["amount_totals"],
-            "ids": [str(flow_id) for flow_id in sorted(flow_id for row in facts for flow_id in [row["id"], *records.get(row["id"], [])])]}
+            "amount_totals": fields["amount_totals"], "ids": [str(flow_id) for flow_id in ids],
+            "possible_same_count": _possible_same(body.case_id, ids, [row["id"] for row in settled]),
+            "source_ledger_count": 0}
+
+
+def _possible_same(case_id, unknown, counted):
+    """Unknown records in an undecided same-pair group with a counted record: possibly that same transfer."""
+    if not unknown or not counted:
+        return 0
+    return db.q_raw("""select count(distinct u.flow_id) n from mirror_group_members u
+        join mirror_groups g on g.case_id=u.case_id and g.group_key=u.group_key and g.verdict is null
+        join mirror_group_members c on c.case_id=u.case_id and c.group_key=u.group_key
+        where u.case_id=? and u.flow_id in (select unnest(?::bigint[])) and c.flow_id in (select unnest(?::bigint[]))""",
+        [case_id, sorted(unknown), sorted(counted)])[0]["n"]
 
 
 def _provenance(case_id, ids):
@@ -411,7 +430,12 @@ def _graph(rows, mirrors, by_id):
 
 
 def time_projection(body, *, ledger_display=False):
-    rows, selected, mirrors, summary, date_only = _load(body)
+    rows, selected, mirrors, summary, date_only = _load(body, timeline=True)
+    if body.until is not None:
+        # The canvas's source postings the frame leaves out for the same reason.
+        from . import source_ledger
+        summary["time_of_day_unknown"]["source_ledger_count"] = len(
+            source_ledger.frame_rows(body.case_id, body.canvas_id, body)[1])
     original_ids = {flow_id for row in selected for flow_id in [row["id"], *mirrors.get(row["id"], [])]}
     references = _provenance(body.case_id, original_ids)
     by_id = {row["id"]: row for row in rows}

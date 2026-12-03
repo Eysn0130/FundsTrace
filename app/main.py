@@ -701,7 +701,7 @@ def _graph(case_id: int, canvas_id: int, view=None):
             point_clause, point_params = transaction_time.sql_not_after(view.until, "f")
             clauses.append(point_clause)
             clause_params += point_params
-            # A point inside a day has reached, but does not prove, the records that write only that date.
+            # A point inside a day has reached, but does not prove, its records with no proved time of day.
             from . import time_precision
             unsettled = time_precision.unsettled(case_id, view.until, windowed, params + list(time_params))
             if unsettled:
@@ -1851,8 +1851,11 @@ class GraphFrameFacts(BaseModel):
 
 
 class GraphOpenDay(GraphFrameFacts):
-    """Transfers the frame's point reaches only through records that write just its own date."""
+    """What the frame's point reaches without proving: records of its own day with no proved time of day."""
     date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    # Of those records, how many may be the same transfer as a counted record (undecided).
+    possible_same_count: int = Field(default=0, ge=0, le=2_147_483_647, strict=True)
+    source_ledger_count: int = Field(default=0, ge=0, le=2_147_483_647, strict=True)
 
 
 def _frame_totals(totals):
@@ -1861,6 +1864,22 @@ def _frame_totals(totals):
         amount = money_display(row.amount) if row.amount is not None else "—"
         return ("¥" if row.currency == "CNY" else f"{row.currency} " if row.currency else "未标注币种 ") + amount
     return " / ".join(one(row) for row in totals) or "—"
+
+
+def _frame_sentence(window):
+    """What a frame's point counts and what it reaches without proving: static/canvas-investigation.js frameFacts."""
+    unknown, settled = window.time_of_day_unknown, window.settled_transactions
+    if unknown is None or settled is None or not (unknown.cnt or unknown.source_ledger_count):
+        return ""
+    parts = [f"确定 {settled.cnt} 笔 · {_frame_totals(settled.amount_totals)}"]
+    if unknown.cnt:
+        parts.append(f"另有当日时刻未知 {unknown.cnt} 笔 · {_frame_totals(unknown.amount_totals)}，未计入"
+                     + (f"，其中 {unknown.possible_same_count} 条可能与已计入记录为同一笔（待认定）"
+                        if unknown.possible_same_count else ""))
+    if unknown.source_ledger_count:
+        parts.append(f"另有当日时刻未知的来源记账 {unknown.source_ledger_count} 条，未计入")
+    sentence = "；".join(parts)
+    return f"，全画布本帧：{sentence}（可能大于当前可见子图）" if window.narrower_view else f"：{sentence}"
 
 
 class GraphTimeWindow(BaseModel):
@@ -1873,6 +1892,8 @@ class GraphTimeWindow(BaseModel):
     # With a point inside a day: what the point proves, and what it reaches only by date.
     settled_transactions: Optional[GraphFrameFacts] = None
     time_of_day_unknown: Optional[GraphOpenDay] = None
+    # The drawn view is narrower than the frame those figures count (a neighborhood or filter).
+    narrower_view: Optional[bool] = None
 
     @model_validator(mode="after")
     def validate_window(self):
@@ -1965,7 +1986,7 @@ def export_graph_html(body: GraphHtmlIn):
             if getattr(body.view, key) is None:
                 data["view"].pop(key, None)
         if body.view.time_window is not None:
-            for key in ("until", "settled_transactions", "time_of_day_unknown"):
+            for key in ("until", "settled_transactions", "time_of_day_unknown", "narrower_view"):
                 if getattr(body.view.time_window, key) is None:
                     data["view"]["time_window"].pop(key, None)
     payload = json.dumps(data, ensure_ascii=False)
@@ -2024,11 +2045,7 @@ def export_graph_html(body: GraphHtmlIn):
             if window.preview:
                 scope_text += "；时间回放预览帧"
             if window.until:
-                scope_text += f"，窗口内累计至 {transaction_time.point_text(window.until)}"
-                unknown, settled = window.time_of_day_unknown, window.settled_transactions
-                if unknown is not None and unknown.cnt and settled is not None:
-                    scope_text += (f"：确定 {settled.cnt} 笔 · {_frame_totals(settled.amount_totals)}；另有当日时刻未知"
-                                   f" {unknown.cnt} 笔 · {_frame_totals(unknown.amount_totals)}，只写日期，未计入")
+                scope_text += f"，窗口内累计至 {transaction_time.point_text(window.until)}" + _frame_sentence(window)
     amount_legend = ""
     if body.view is not None and body.view.amount_width is not None:
         width = body.view.amount_width

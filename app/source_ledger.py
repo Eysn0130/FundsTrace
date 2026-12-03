@@ -804,36 +804,51 @@ def summary(case_id, *, account=None, include_rows=False):
         return result
 
 
+def frame_rows(case_id, canvas_id, view, rows=None):
+    """The canvas's source postings a time view holds, and those its point reaches without proving.
+
+    The second list holds postings of the point's own day whose source proves no
+    time of day (time_precision.unsettled): a playback point inside that day
+    leaves them out, as it leaves out money records of the kind.
+    """
+    rows = selected_rows(case_id, canvas_id=canvas_id) if rows is None else rows
+    unsettled = []
+    if view is None or not rows:
+        return rows, unsettled
+    from . import transaction_time, time_precision
+    clause, params, _ = transaction_time.window(view.start, view.end, "f")
+    if getattr(view, "until", None) is not None:
+        # A playback frame holds the window's postings up to its point, as for money edges.
+        scope = "select f.* from effective_visible_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))"
+        unsettled = time_precision.unsettled(case_id, view.until, scope + (f" and ({clause})" if clause else ""),
+                                             [case_id, [int(row["id"]) for row in rows], *params])
+        point, point_params = transaction_time.sql_not_after(view.until, "f")
+        clause, params = (f"({clause}) and {point}" if clause else point), [*params, *point_params]
+    left_out = {str(flow_id) for flow_id in unsettled}
+    unsettled = [row for row in rows if str(row["id"]) in left_out]
+    if clause:
+        permitted = {str(row["id"]) for row in db.q_raw(
+            "select f.id from effective_visible_flows f where f.case_id=? and ((" + clause + ")" +
+            (" or f.trade_time is null)" if view.include_undated else ")"), [case_id, *params])} - left_out
+        rows = [row for row in rows if str(row["id"]) in permitted]
+    if view.scope == "visible":
+        accounts = set(view.visible_accounts)
+        pairs = {(edge.source, edge.target) for edge in view.visible_edges}
+
+        def shown(row):
+            return ((row["source_ledger"]["direction"] != "unknown" or row["self_account"] in accounts)
+                    and all(not row[side] or row[side] in accounts for side in ("payer_account", "payee_account"))
+                    and (not row["payer_account"] or not row["payee_account"] or (row["payer_account"], row["payee_account"]) in pairs))
+        rows, unsettled = [row for row in rows if shown(row)], [row for row in unsettled if shown(row)]
+    return rows, unsettled
+
+
 def attach_graph(case_id, canvas_id, result, view=None):
     """Attach source relationships without modifying existing money edges."""
     rows = selected_rows(case_id, canvas_id=canvas_id)
     if not rows:
         return result
-    if view is not None:
-        from . import transaction_time
-        clause, params, _ = transaction_time.window(view.start, view.end, "f")
-        if getattr(view, "until", None) is not None:
-            # A playback frame holds the window's postings up to its point, as for money edges;
-            # a posting that writes only the point's own date is not proved yet.
-            from . import time_precision
-            unsettled = time_precision.unsettled(
-                case_id, view.until, "select f.* from effective_visible_flows f where f.case_id=?" + (f" and ({clause})" if clause else ""),
-                [case_id, *params])
-            point, point_params = transaction_time.sql_not_after(view.until, "f")
-            clause, params = (f"({clause}) and {point}" if clause else point), [*params, *point_params]
-            if unsettled:
-                clause, params = f"{clause} and f.id not in (select unnest(?::bigint[]))", [*params, unsettled]
-        if clause:
-            permitted = {str(row["id"]) for row in db.q_raw(
-                "select f.id from effective_visible_flows f where f.case_id=? and ((" + clause + ")" +
-                (" or f.trade_time is null)" if view.include_undated else ")"), [case_id, *params])}
-            rows = [row for row in rows if str(row["id"]) in permitted]
-        if view.scope == "visible":
-            accounts = set(view.visible_accounts)
-            pairs = {(edge.source, edge.target) for edge in view.visible_edges}
-            rows = [row for row in rows if (row["source_ledger"]["direction"] != "unknown" or row["self_account"] in accounts)
-                    and all(not row[side] or row[side] in accounts for side in ("payer_account", "payee_account"))
-                    and (not row["payer_account"] or not row["payee_account"] or (row["payer_account"], row["payee_account"]) in pairs)]
+    rows, _ = frame_rows(case_id, canvas_id, view, rows)
     by_node = {node["account"]: node for node in result["nodes"]}
     by_edge = {(edge["source"], edge["target"]): edge for edge in result["edges"]}
     declarations = db.q_raw("select account,name from effective_main_accounts where case_id=?", [case_id])

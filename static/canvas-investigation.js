@@ -15,11 +15,14 @@
     ? { start: w.start, end: w.until, includeUndated: w.includeUndated } : null;
   // Offset bounds select zoned records only, so their points are instants too: only this case remains.
   const UNSAVED_FRAME = '本次播放的帧不能存为时间窗口：边界未带时区偏移，记录带时区；需要保存时请改用带偏移的边界';
-  // A record that writes only its date is proved at that day's end, never at a point inside it.
-  // A window still selects it by that date, so such a frame cannot become a window.
-  const OPEN_DAY_FRAME = '只写日期的记录存为时间窗口会按日期计入，不能应用此帧';
+  // A record whose source proves no time of day is proved at that day's end, never at a point inside
+  // it. A window still selects it by that date, so such a frame cannot become a window.
+  const OPEN_DAY_FRAME = '当日时刻未知的记录存为时间窗口会按日期计入，不能应用此帧';
+  const UNREAD_FRAME = '此帧读数未就绪，暂不能应用此帧';
   const pointLabel = value => /^\d{4}-\d{2}-\d{2}[ T]23:59:59\.999999$/.test(value || '') ? `${value.slice(0, 10)} 当日结束` : value;
-  const openDay = frame => frame?.summary?.time_of_day_unknown?.cnt ? frame.summary.time_of_day_unknown : null;
+  const openDay = frame => { const open = frame?.summary?.time_of_day_unknown; return open?.cnt || open?.source_ledger_count ? open : null; };
+  // One line per frame: currencies are listed apart, as app/main.py writes them in the HTML title.
+  const amounts = totals => totalLabel(totals || []).split('\n').join(' / ');
   const windowKey = input => JSON.stringify(normalizeWindow(input));
   const selected = () => [...(state.graphSelection?.ids || [])];
   const ready = () => !!state.caseId && !!state.graph && !state.graphLoading && !layoutJob
@@ -61,12 +64,23 @@
   function effectiveWindow() { return normalizeWindow(preview || state.presentation.timeWindow); }
   function active() { return hasWindow(effectiveWindow()); }
   function projectionReady() { return (!active() || cache.has(windowKey(effectiveWindow()))) && (!activeScopeKey || cache.has(activeScopeKey)); }
-  // What a frame counts; with a point inside a day, also what it reaches only by their date.
+  // The drawn view is narrower than the frame (a neighborhood or filter): frame figures are the whole canvas's.
+  const narrower = () => !!activeScopeKey;
+  // What a frame's point proves and, inside a day, what it reaches without proving.
+  // The HTML title (app/main.py _frame_sentence) and the PNG/PDF description repeat this sentence.
+  function openSentence(frame) {
+    const open = openDay(frame), transactions = frame?.summary?.transactions;
+    if (!open || !transactions || transactions.cnt === null) return '';
+    const parts = [`确定 ${transactions.cnt} 笔 · ${amounts(transactions.amount_totals)}`];
+    if (open.cnt) parts.push(`另有当日时刻未知 ${open.cnt} 笔 · ${amounts(open.amount_totals)}，未计入`
+      + (open.possible_same_count ? `，其中 ${open.possible_same_count} 条可能与已计入记录为同一笔（待认定）` : ''));
+    if (open.source_ledger_count) parts.push(`另有当日时刻未知的来源记账 ${open.source_ledger_count} 条，未计入`);
+    return narrower() ? `全画布本帧：${parts.join('；')}（可能大于当前可见子图）` : parts.join('；');
+  }
   function frameFacts(frame) {
-    const transactions = frame?.summary?.transactions, funds = frame?.funds || frame?.summary?.funds, open = openDay(frame);
-    const counted = transactions && transactions.cnt !== null ? `${transactions.cnt} 笔 · ${totalLabel(transactions.amount_totals || [])}`
-      : funds && root.FundsFacts ? `${root.FundsFacts.count(funds)} · ${root.FundsFacts.totals(funds)}` : '';
-    return open && counted ? `确定 ${counted}；另有当日时刻未知 ${open.cnt} 笔 · ${totalLabel(open.amount_totals || [])}，只写日期，未计入` : counted;
+    const transactions = frame?.summary?.transactions, funds = frame?.funds || frame?.summary?.funds;
+    return openSentence(frame) || (transactions && transactions.cnt !== null ? `${transactions.cnt} 笔 · ${totalLabel(transactions.amount_totals || [])}`
+      : funds && root.FundsFacts ? `${root.FundsFacts.count(funds)} · ${root.FundsFacts.totals(funds)}` : '');
   }
   function exportWindow() {
     const value = effectiveWindow();
@@ -74,14 +88,16 @@
     const frame = value.until ? cache.get(windowKey(value)) : null, open = openDay(frame), transactions = frame?.summary?.transactions;
     return { start: value.start || null, end: value.end || null,
       include_undated: value.includeUndated, preview: !!preview, ...(value.until ? { until: value.until } : {}),
-      ...(open && transactions && transactions.cnt !== null ? {
+      ...(openSentence(frame) ? {
         settled_transactions: { cnt: transactions.cnt, amount_totals: transactions.amount_totals || [] },
-        time_of_day_unknown: { date: open.date, cnt: open.cnt, amount_totals: open.amount_totals || [] } } : {}) };
+        time_of_day_unknown: { date: open.date, cnt: open.cnt, amount_totals: open.amount_totals || [],
+          possible_same_count: open.possible_same_count || 0, source_ledger_count: open.source_ledger_count || 0 },
+        ...(narrower() ? { narrower_view: true } : {}) } : {}) };
   }
   function description() {
     if (!active()) return '';
-    const w = effectiveWindow(), frame = w.until ? cache.get(windowKey(w)) : null;
-    const point = w.until ? ` · 窗口内累计至 ${pointLabel(w.until)}${openDay(frame) ? `：${frameFacts(frame).replace(/\n/g, ' / ')}` : ''}` : '';
+    const w = effectiveWindow(), sentence = w.until ? openSentence(cache.get(windowKey(w))) : '';
+    const point = w.until ? ` · 窗口内累计至 ${pointLabel(w.until)}${sentence ? (narrower() ? '，' : '：') + sentence : ''}` : '';
     return `${preview ? '时间播放预览' : '时间窗口'}：${w.start || '不限起点'} — ${w.end || '不限终点'}（含边界）${point} · ${w.includeUndated ? '含无时间记录' : '排除无时间记录'} · 按窗口内流水重算金额`;
   }
   function requestBody(w, scope = 'all') {
@@ -345,7 +361,7 @@
     const times = (result.timeline || []).map(item => item.time).filter(Boolean);
     node.textContent = result.summary?.time_basis === 'mixed'
       ? '含有区与未标时区记录，绝对先后未知，不能共同播放；每笔来源时间仍保留，可按来源壁钟筛选。'
-      : times.length ? `当前所选交易时间：${pointLabel(times[0])} — ${pointLabel(times.at(-1))} · ${times.length} 个时间点；播放按时间累计，排除无时间记录；只写日期的记录到当日结束才计入，当日内各帧单列为时刻未知。`
+      : times.length ? `当前所选交易时间：${pointLabel(times[0])} — ${pointLabel(times.at(-1))} · ${times.length} 个时间点；播放按时间累计，排除无时间记录；当日时刻未知的记录到当日结束才计入，当日内各帧单独列出。`
       : '当前窗口没有命中的带时间交易记录。';
   }
   async function timeDialog(play = false) {
@@ -402,15 +418,16 @@
     const strip = el('investigationTransport'); if (!strip) return;
     strip.hidden = !playback;
     if (!playback) return;
-    const frame = cache.get(windowKey(effectiveWindow())), facts = frameFacts(frame), open = !playback.loading && !!openDay(frame);
+    const frame = cache.get(windowKey(effectiveWindow())), facts = frameFacts(frame);
+    const open = !playback.loading && !!openDay(frame), unread = !playback.loading && !!preview && !frame;
     // The frame status is the visible reason "应用此帧" is unavailable; the button names it as its description.
     const keepable = !!savedFrame({ ...playback.base, until: playback.times[0] });
     el('investigationFrame').textContent = (playback.loading ? '正在读取当前时刻…' : `累计至 ${pointLabel(playback.times[Math.max(0,playback.index)])} · ${playback.index + 1}/${playback.times.length}${facts ? ` · ${facts}` : ''} · 临时预览`)
-      + (keepable ? '' : ` · ${UNSAVED_FRAME}`) + (open ? ` · ${OPEN_DAY_FRAME}` : '');
+      + (keepable ? '' : ` · ${UNSAVED_FRAME}`) + (open ? ` · ${OPEN_DAY_FRAME}` : '') + (unread ? ` · ${UNREAD_FRAME}` : '');
     el('investigationSeek').max = String(playback.times.length - 1); el('investigationSeek').value = String(Math.max(0,playback.index));
     el('investigationPlay').textContent = playback.playing || playback.loading ? '暂停' : '播放';
     for (const id of ['investigationSeek','investigationPrevious','investigationNext','investigationKeep']) el(id).disabled = !!playback.loading;
-    el('investigationKeep').disabled ||= !keepable || open;
+    el('investigationKeep').disabled ||= !keepable || open || unread;
     el('investigationPrevious').disabled ||= playback.index <= 0;
     el('investigationNext').disabled ||= playback.index >= playback.times.length - 1;
     strip.parentElement?.style.setProperty('--investigation-transport-height', `${strip.offsetHeight}px`);
@@ -475,7 +492,7 @@
       const ids = hop.flow_ids || hop.ids || [], rows = ids.slice(0,50).map(id => flowById.get(String(id))).filter(Boolean);
       return `<details class="investigation-evidence"><summary>核查 ${ids.length} 笔依据${ids.length>50?'（屏幕前 50 笔）':''}</summary>${rows.map(f => `<p><b>流水 ${esc(f.id)}</b> · ${esc(f.amount ?? '金额待定')} ${esc(f.currency || '未标注币种')} · ${esc(stamp(f.trade_time, f.trade_time_precision) || '无时间')}${f.trade_time_entry_id && ((f.original_ids || []).length > 1 || String(f.trade_time_entry_id) !== String(f.id)) ? `（时间取自原记录 ${esc(f.trade_time_entry_id)}）` : ''}<br>${esc(f.summary || '无摘要')}<br>原始记录：${esc((f.original_ids || [f.id]).join('、'))}</p><ul>${(f.provenance || []).flatMap(record => (record.sources || []).map(source => `<li>${esc(source.filename || '来源未登记')} · ${esc(source.member_path || source.sheet || '')} · 行 ${esc(source.member_path ? source.member_row ?? '未登记' : source.source_row ?? '未登记')}${source.member_path ? ` · 包内记录 ${esc(source.source_row ?? '未登记')}` : ''} · 原记录 ${esc(record.flow_id)}<br><small>解析器 ${esc(source.parser_version || '未登记')} · SHA-256 ${esc(source.sha256 || '未登记')}</small></li>`)).join('') || '<li>未登记原始文件来源</li>'}</ul>`).join('')}</details>`;
     };
-    el('pathResults').innerHTML = `<p class="muted">${esc(accountLabel(parameters.start_account))} → ${esc(accountLabel(parameters.end_account))} · 最多 ${parameters.max_hops} 跳 · ${parameters.mode === 'chronological' ? '严格时间递增：每一跳按中转账户自身账簿的入账、出账时刻比较；排除无时间、未知币种、非正金额及先后未能确定的交易' : '有向关系可达'} · ${parameters.scope === 'visible' ? '当前显示范围' : '完整追踪图'} · ${esc(parameters.start || '不限起点')} — ${esc(parameters.end || '不限终点')}${parameters.until ? ` · 窗口内累计至 ${esc(parameters.until)}` : ''}</p>${button('pathDownload','保存本次结果与完整依据 JSON')}` + paths.map((path,index) => {
+    el('pathResults').innerHTML = `<p class="muted">${esc(accountLabel(parameters.start_account))} → ${esc(accountLabel(parameters.end_account))} · 最多 ${parameters.max_hops} 跳 · ${parameters.mode === 'chronological' ? '严格时间递增：每一跳按中转账户自身账簿的入账、出账时刻比较；排除无时间、未知币种、非正金额及先后未能确定的交易' : '有向关系可达'} · ${parameters.scope === 'visible' ? '当前显示范围' : '完整追踪图'} · ${esc(parameters.start || '不限起点')} — ${esc(parameters.end || '不限终点')}${parameters.until ? ` · 窗口内累计至 ${esc(pointLabel(parameters.until))}` : ''}${result.summary?.time_of_day_unknown?.cnt ? ` · 另有当日时刻未知 ${result.summary.time_of_day_unknown.cnt} 笔 · ${esc(amounts(result.summary.time_of_day_unknown.amount_totals))}，未计入，不作为路径中的一跳` : ''}</p>${button('pathDownload','保存本次结果与完整依据 JSON')}` + paths.map((path,index) => {
       const hops = path.steps || path.edges || [], accounts = path.accounts || path.nodes || [hops[0]?.source, ...hops.map(h=>h.target)].filter(Boolean);
       return `<section class="investigation-path"><h3>路径 ${index+1} · ${esc(path.currency || '未标注币种')} · ${hops.length} 跳</h3>
         <p class="investigation-chain">${(path.display_accounts || accounts.map(accountLabel)).map(esc).join(' → ')}</p>${hopChecks(path)}
@@ -538,6 +555,7 @@
       pause();
       try {
         if (!w) throw new Error(UNSAVED_FRAME);
+        if (!cache.has(windowKey(preview))) throw new Error(UNREAD_FRAME);
         if (openDay(cache.get(windowKey(preview)))) throw new Error(OPEN_DAY_FRAME);
         if (state.graphSelection?.status?.().dragging) throw new Error('请结束拖动后再应用当前帧');
         await edit('应用播放时间窗口', p => { p.timeWindow = w; }, context, source);

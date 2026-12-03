@@ -547,3 +547,66 @@ test('UTC preview displays selected transaction facts and replaces the initial m
   assert.doesNotMatch(h.element('investigationTimeRange').textContent, /不能共同播放/);
   assert.match(h.element('investigationTimeRange').textContent, /16:02:03.456789\+00:00/);
 });
+
+// A frame of the date-only rule: its point lies inside 2026-03-04, which some records give no time of.
+const openFrame = (unknown = {}) => ({ ...projection('20.00'), summary: { amount_totals: [{ currency: 'CNY', amount: '20.00' }],
+  transactions: { cnt: 1, amount_totals: [{ currency: 'CNY', amount: '20.00' }] },
+  time_of_day_unknown: { date: '2026-03-04', cnt: 1, amount_totals: [{ currency: 'CNY', amount: '10.00' }],
+    ids: ['9007199254740994'], possible_same_count: 0, source_ledger_count: 0, ...unknown } } });
+async function playAt(h, point, frame = projection()) {
+  const timeline = projection(); timeline.timeline = [{ time: point }];
+  const opening = h.api.execute('timePlayback'); h.respond(h.calls.length - 1, timeline); await opening;
+  const playing = h.element('investigationStartPlayback').click(); await flush();
+  h.respond(h.calls.length - 1, timeline); await flush();
+  assert.equal(h.calls.at(-1).body.until, point); h.respond(h.calls.length - 1, frame); await playing; await flush();
+}
+
+test('a frame names the records its point reaches without proving, and cannot become a window', async () => {
+  const h = fixture();
+  await playAt(h, '2026-03-04 06:00:00', openFrame({ possible_same_count: 1, source_ledger_count: 2 }));
+  const sentence = '确定 1 笔 · CNY 20.00；另有当日时刻未知 1 笔 · CNY 10.00，未计入，其中 1 条可能与已计入记录为同一笔（待认定）；另有当日时刻未知的来源记账 2 条，未计入';
+  assert.ok(h.element('investigationFrame').textContent.includes(sentence), h.element('investigationFrame').textContent);
+  assert.ok(h.api.description().includes('窗口内累计至 2026-03-04 06:00:00：' + sentence));
+  assert.equal(h.api.exportWindow().time_of_day_unknown.source_ledger_count, 2);
+  assert.equal(h.element('investigationKeep').disabled, true);
+  assert.match(h.element('investigationFrame').textContent, /当日时刻未知的记录存为时间窗口会按日期计入，不能应用此帧/);
+  // A source posting alone also keeps the frame from becoming a window.
+  const g = fixture();
+  await playAt(g, '2026-03-04 06:00:00', openFrame({ cnt: 0, amount_totals: [], ids: [], source_ledger_count: 1 }));
+  assert.ok(g.element('investigationFrame').textContent.includes('确定 1 笔 · CNY 20.00；另有当日时刻未知的来源记账 1 条，未计入'));
+  assert.equal(g.element('investigationKeep').disabled, true);
+});
+
+test('a frame whose reading has left the cache cannot be applied until it is read again', async () => {
+  const h = fixture();
+  await playAt(h, '2026-03-04 06:00:00', projection());
+  assert.equal(h.element('investigationKeep').disabled, false);
+  // Twelve narrower views of the paused frame push its reading out of the bounded cache.
+  for (let i = 0; i < 12; i++) {
+    h.api.scopeGraph({ nodes: [{ account: `X${i}` }], edges: [] }, h.currentVisible());
+    h.respond(h.calls.length - 1, { nodes: [], edges: [] }); await flush();
+  }
+  assert.equal(h.calls.at(-1).body.until, '2026-03-04 06:00:00', 'the frame is read again');
+  assert.equal(h.element('investigationKeep').disabled, true);
+  await h.element('investigationKeep').click(); assert.equal(h.commands.length, 0);
+  h.respond(h.calls.length - 1, projection()); await flush(); h.api.sync();
+  assert.equal(h.element('investigationKeep').disabled, false);
+});
+
+test('a path searched in a frame names its point and the records it leaves unknown', async () => {
+  for (const [point, label, unknown, text] of [
+    ['2026-03-04 23:59:59.999999', '2026-03-04 当日结束', null, null],
+    ['2026-03-04 06:00:00', '2026-03-04 06:00:00', { cnt: 1, amount_totals: [{ currency: 'CNY', amount: '10.00' }] },
+      '另有当日时刻未知 1 笔 · CNY 10.00，未计入，不作为路径中的一跳']]) {
+    const h = fixture(); await playAt(h, point, projection());
+    await h.api.execute('findGraphPaths');
+    h.element('pathSource').value = 'A'; h.element('pathTarget').value = 'B';
+    const search = h.element('pathSearch').click(); await flush();
+    assert.equal(h.calls.at(-1).body.until, point);
+    h.respond(h.calls.length - 1, { complete: true, paths: [], flows: [], summary: unknown ? { time_of_day_unknown: unknown } : {} });
+    await search;
+    const header = h.element('pathResults').innerHTML;
+    assert.ok(header.includes(`窗口内累计至 ${label}`), header);
+    if (text) assert.ok(header.includes(text), header); else assert.doesNotMatch(header, /23:59:59\.999999|时刻未知/);
+  }
+});

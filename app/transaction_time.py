@@ -158,9 +158,10 @@ def sql_not_after(point, alias=""):
     return f"({p}trade_time_utc is null and {p}trade_time<=?)", [point]
 
 
-# A record that writes only its date happened that day at a time its source does
-# not give. A bare point inside the day, its midnight included, does not prove it;
-# the day's last instant does. The window still selects it by that date.
+# A record whose source proves no time of day (time_precision.day_only: only its
+# date, or a midnight without time evidence) happened that day at an unknown time.
+# A bare point inside the day, its midnight included, does not prove it; the day's
+# last instant does. The window still selects it by that date.
 def day_end(stamp):
     return datetime.combine(stamp.date(), time.max)
 
