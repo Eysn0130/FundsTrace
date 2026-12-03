@@ -78,8 +78,8 @@ def test_confirmed_delayed_credit_gives_no_strict_path_in_either_import_order(cl
     ("2026-01-02", ("1", "2"), False,
      [[("SYN-B", "2026-01-02", "own_ledger", "2026-01-02 00:05:00", "own_ledger", "credit_first")]], (0, 0)),
     ("2026-01-02", ("2", "1"), False, [], (0, 1)),
-    ("2026-01-02 00:00:00", None, False,
-     [[("SYN-B", "2026-01-02 00:00:00", "own_ledger", "2026-01-02 00:05:00", "own_ledger", "credit_first")]], (0, 0)),
+    # A written midnight may be a dropped time of day: it orders only as its date.
+    ("2026-01-02 00:00:00", None, False, [], (1, 0)),
     ("2026-01-02 00:10:00", None, False, [], (0, 1)),
     ("2026-01-01", None, False,
      [[("SYN-B", "2026-01-01", "own_ledger", "2026-01-02 00:05:00", "own_ledger", "credit_first")]], (0, 0)),
@@ -96,12 +96,12 @@ def test_date_only_credit_is_a_strict_step_only_when_its_order_is_proved(client,
     relation = strict(client, case, "SYN-X", "SYN-Z", "topological")
     [path] = relation["paths"]
     assert [step["funds"]["totals"][0]["upper"] for step in path["steps"]] == ["100.00", "100.00"]
-    # A date-only record shows its date, not a stored midnight, wherever the dialog lists it.
-    dated = len(credit_time) == 10
-    credit = (credit_time, "date") if dated else (credit_time, "time")
+    # A record of no known time of day shows its date, not a stored midnight, wherever the dialog lists it.
+    dated = credit_time[11:] in ("", "00:00:00")
+    credit = (credit_time[:10], "date") if dated else (credit_time, "time")
     assert step_times(path) == [(*credit, *credit), ("2026-01-02 00:05:00", "time", "2026-01-02 00:05:00", "time")]
     assert sorted((flow["trade_time"], flow["trade_time_precision"]) for flow in relation["flows"]) == sorted([
-        (credit_time + (" 00:00:00" if dated else ""), credit[1]), ("2026-01-02 00:05:00", "time")])
+        (credit_time[:10] + " 00:00:00" if dated else credit_time, credit[1]), ("2026-01-02 00:05:00", "time")])
     if found:
         assert step_times(result["paths"][0]) == step_times(path)
     # The whole-case analysis reaches the same order from the same records.

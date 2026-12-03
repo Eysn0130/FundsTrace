@@ -71,22 +71,33 @@ def test_completed_competitor_times_give_the_zero_share_the_date_only_rows_allow
 
 
 @pytest.mark.parametrize("network", [False, True])
-def test_explicit_midnight_entries_stay_outside_a_later_window(client, make_case, network):
-    cid = make_case("Synthetic exact midnight")
-    imported = ledger(client, cid, "2026-01-01 00:00:00", "2026-01-01 00:00:00")
+@pytest.mark.parametrize(("stamp", "status", "share"), [
+    ("2026-01-01 00:00:01", "ok", [("100.00", "100.00", "100.00")]),
+    # A written 00:00:00 may be a dropped time of day, so it competes as a date does.
+    ("2026-01-01 00:00:00", "unknown", []),
+])
+def test_timed_entries_before_a_later_window_stay_outside_it_and_a_written_midnight_does_not(
+        client, make_case, network, stamp, status, share):
+    cid = make_case("Synthetic early competitors")
+    imported = ledger(client, cid, stamp, stamp)
     value, snapshot, table_rows = analyse(client, body(cid, imported, network), network)
-    assert value["status"] == "ok", value
-    assert value["ledger_count"] == 2
-    assert [(t["min"], t["max"], t["fifo"]) for t in value["targets"]] == [("100.00", "100.00", "100.00")]
-    assert snapshot["targets"] == value["targets"] and table_rows == 1
+    assert value["status"] == status, value
+    assert [(t["min"], t["max"], t["fifo"]) for t in value["targets"]] == share
+    assert snapshot["targets"] == value["targets"] and table_rows == len(share)
+    if status == "ok":
+        assert value["ledger_count"] == 2
+    else:
+        assert value["reasons"] == ["boundary_date_precision_unknown"]
 
 
 @pytest.mark.parametrize("network", [False, True])
 @pytest.mark.parametrize(("credit_time", "status", "share"), [
-    ("2026-01-01 00:00:00", "ok", [("100.00", "100.00", "100.00")]),
+    ("2026-01-01 00:00:01", "ok", [("100.00", "100.00", "100.00")]),
+    # A written 00:00:00 may be a dropped time of day: only its date is known.
+    ("2026-01-01 00:00:00", "unknown", []),
     ("2026-01-01", "unknown", []),
 ])
-def test_explicit_midnight_source_is_exact_and_a_date_is_not(client, make_case, network, credit_time, status, share):
+def test_a_timed_source_is_exact_and_a_date_or_written_midnight_is_not(client, make_case, network, credit_time, status, share):
     cid = make_case("Synthetic midnight source")
     imported = import_books(client, cid, [
         entry("X", "B", "100.00", credit_time, "SOURCE"),
@@ -144,17 +155,23 @@ BOUNDARY_DAYS = {
                             ("LATE-IN", "W", "B", "50.00", "50.00", "2026-01-02 12:00:00"),
                             ("LATE-OUT", "B", "Y", "50.00", "0.00", "2026-01-02")],
                            "2026-01-01T09:00:00", "2026-01-02T08:00:00", UNKNOWN),
-    # The explicit midnight before the start is exact and belongs to the start day; the end day's
-    # date-only debit is alone on its day. The target takes 100 of 150: at least 50 from the source.
-    "end_day_alone_after_explicit_midnight": ([("EARLY", "W", "B", "50.00", "50.00", "2026-01-01 00:00:00"),
+    # The timed entry before the start belongs to the start day; the end day's date-only debit is
+    # alone on its day. The target takes 100 of 150: at least 50 from the source.
+    "end_day_alone_after_early_time": ([("EARLY", "W", "B", "50.00", "50.00", "2026-01-01 00:00:01"),
                                                ("SOURCE", "X", "B", "100.00", "150.00", "2026-01-01 09:05:00"),
                                                ("TARGET", "B", "Z", "100.00", "50.00", "2026-01-01 09:15:00"),
                                                ("LATE-OUT", "B", "Y", "50.00", "0.00", "2026-01-02")],
                                               "2026-01-01T09:00:00", "2026-01-02T08:00:00",
                                               ("ok", [], [("50.00", "100.00", "50.00")])),
-    # The explicit midnight before the start is a timed entry of the start day, where the date-only
-    # source may fall before or after it; no other timed entry is on that day.
-    "start_day_after_explicit_midnight": ([("EARLY", "W", "B", "50.00", "50.00", "2026-01-01 00:00:00"),
+    # Written at 00:00:00, the early credit may be a dropped time of day inside the interval.
+    "end_day_after_written_midnight": ([("EARLY", "W", "B", "50.00", "50.00", "2026-01-01 00:00:00"),
+                                        ("SOURCE", "X", "B", "100.00", "150.00", "2026-01-01 09:05:00"),
+                                        ("TARGET", "B", "Z", "100.00", "50.00", "2026-01-01 09:15:00"),
+                                        ("LATE-OUT", "B", "Y", "50.00", "0.00", "2026-01-02")],
+                                       "2026-01-01T09:00:00", "2026-01-02T08:00:00", UNKNOWN),
+    # The entry before the start is a timed entry of the start day, where the date-only source
+    # may fall before or after it; no other timed entry is on that day.
+    "start_day_after_early_time": ([("EARLY", "W", "B", "50.00", "50.00", "2026-01-01 00:00:01"),
                                            ("SOURCE", "X", "B", "100.00", "150.00", "2026-01-01"),
                                            ("TARGET", "B", "Z", "100.00", "50.00", "2026-01-02 07:00:00")],
                                           "2026-01-01T09:00:00", "2026-01-02T08:00:00", UNKNOWN),

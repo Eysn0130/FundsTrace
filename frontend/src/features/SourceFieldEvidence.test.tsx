@@ -71,8 +71,8 @@ describe('source role evidence', () => {
     const { container } = render(<SourceFieldEvidence details={{ current_bank_posting_pair_proof: value }} />);
     expect(container.textContent).toBe('');
   });
-  it('keeps generic source time roles explicitly unspecified', () => {
-    render(<SourceFieldEvidence details={{ source_time_evidence: JSON.stringify({ policy: 'source-time-roles-v1', values: [
+  it.each(['source-time-roles-v1', 'source-time-roles-v2'])('keeps generic source time roles explicitly unspecified: %s', policy => {
+    render(<SourceFieldEvidence details={{ source_time_evidence: JSON.stringify({ policy, values: [
       { role: 'unspecified', column: 'date', column_index: 1, raw: '2026-02-03', wall_clock: '2026-02-03', offset: null, utc: null },
     ] }) }} />);
     expect(screen.getByText(/来源时间（角色未明确）/)).toBeTruthy();
@@ -96,7 +96,7 @@ describe('source role evidence', () => {
     expect(container.querySelector('syn-time')).toBeNull();
   });
 
-  it.each(['null', '[]', '{"policy":"other","values":[]}', '{"policy":"source-time-roles-v1","values":[null]}'])('ignores damaged time evidence: %s', value => {
+  it.each(['null', '[]', '{"policy":"other","values":[]}', '{"policy":"source-time-roles-v1","values":[null]}', '{"policy":"source-time-roles-v3","values":[{"role":"transaction","column":"T","column_index":1,"raw":"2026-02-03","wall_clock":"2026-02-03","offset":null,"utc":null}]}'])('ignores damaged time evidence: %s', value => {
     const { container } = render(<SourceFieldEvidence details={{ source_time_evidence: value }} />);
     expect(container.textContent).toBe('');
   });

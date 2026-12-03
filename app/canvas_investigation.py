@@ -213,10 +213,19 @@ def _load(body, *, timeline=False):
             raise HTTPException(422, {"code": "time_basis_incomparable",
                                       "message": "播放时刻须与窗口内记录同为UTC或同为来源壁钟；含有区与未标时区记录的范围不能播放"})
         selected = [row for row in selected if row["trade_time"] is None or transaction_time.not_after(row, body.until)]
-        # A point inside a day has reached, but does not prove, its records with no proved time of day.
-        day = transaction_time.open_day(body.until)
-        unsettled = [row for row in selected if row["id"] in date_only and row["trade_time"] == day]
-        selected = [row for row in selected if not (row["id"] in date_only and row["trade_time"] == day)]
+        # A point inside a day has reached, but does not prove, its records with no proved time of day;
+        # nor does any point those of the day a window ends inside.
+        days = transaction_time.open_days(body.end, body.until)
+        unsettled = [row for row in selected if row["id"] in date_only and row["trade_time"] in days]
+        selected = [row for row in selected if not (row["id"] in date_only and row["trade_time"] in days)]
+        # A window starting inside a day may hold that day's records with no proved time of day, or
+        # not: the window leaves them out by their midnight, and every frame lists them apart.
+        edge = transaction_time.open_start(body.start, body.until)
+        if edge is not None:
+            possible = time_precision.day_only(body.case_id, {
+                row["id"]: row["trade_time"] for row in graphable
+                if row.get("trade_time_utc") is None and row["trade_time"] == edge})
+            unsettled += [row for row in graphable if row["id"] in possible]
     selected_raw = selected
     selected, selected_funds = funds_projection.from_rows(body.case_id, selected_raw)
     mirrors.update(_fact_records(body.case_id, selected_raw, selected))
@@ -270,16 +279,20 @@ def _fact_records(case_id, raw, facts):
 
 
 def _time_of_day_unknown(body, settled, unsettled):
-    """Facts a frame's point reaches only through records of its own day with no proved time of day.
+    """Facts a frame may hold only through records with no proved time of day.
 
-    They are listed apart from the frame's counted facts: the point does not
-    prove them, and the day's end does. A fact also proved by another record is
-    counted, not listed here. A path's currency limits them as it limits steps.
+    Those are records of the point's own day, which the day's end proves, and
+    records of a day a bare window starts or ends inside, which no point proves.
+    They are listed apart from the frame's counted facts. A fact also proved by
+    another record is counted, not listed here. ``date`` stays the point's own
+    day; ``dates`` are the days of the listed records. A path's currency limits
+    them as it limits steps.
     """
     from . import funds_projection
     day = transaction_time.open_day(body.until)
     currency = getattr(body, "currency", None)
     facts, records = [], {}
+    days = {row["id"]: row["trade_time"].date().isoformat() for row in unsettled if row["trade_time"] is not None}
     if unsettled:
         reached = settled + unsettled
         candidates, _ = funds_projection.from_rows(body.case_id, reached)
@@ -289,7 +302,8 @@ def _time_of_day_unknown(body, settled, unsettled):
                  and (currency is None or row["currency"] == currency)]
     fields = funds_projection.transaction_fields(facts)
     ids = sorted(flow_id for row in facts for flow_id in [row["id"], *records.get(row["id"], [])])
-    return {"date": day.date().isoformat() if day is not None else None, "cnt": fields["cnt"],
+    return {"date": day.date().isoformat() if day is not None else None,
+            "dates": sorted({days[flow_id] for flow_id in ids if flow_id in days}), "cnt": fields["cnt"],
             "amount_totals": fields["amount_totals"], "ids": [str(flow_id) for flow_id in ids],
             "possible_same_count": _possible_same(body.case_id, ids, [row["id"] for row in settled]),
             "source_ledger_count": 0}

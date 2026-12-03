@@ -13,7 +13,15 @@ CHUNK = 4096
 
 
 def of(trade_time, locator):
-    """Return (precision, source_day): 'date', 'date_or_midnight', 'time' or None."""
+    """Return (precision, source_day): 'date', 'date_or_midnight', 'time' or None.
+
+    The retained source cells decide, whatever the table format: cells that write
+    only a date give 'date'. Any other midnight without an explicit offset is
+    'date_or_midnight', whether its cell is text or a workbook date-time: a written
+    00:00:00 is mostly a time of day a system dropped and cannot be restored, and
+    a transfer at exactly midnight is rare. Read so, a frame only waits for the
+    day's end to count it, never counts it wrongly. An explicit offset is an instant.
+    """
     stamp = transaction_time.parsed(trade_time)
     if stamp is None:
         return None, None
@@ -23,14 +31,12 @@ def of(trade_time, locator):
     if locator.get("time_evidence_limited"):
         return unproved_clock
     evidence = json.loads(locator.get("time_evidence") or "{}")
-    inputs = [entry["raw"] for entry in evidence.get("values", ()) if entry["role"] in {"transaction", "unspecified"}]
-    if not inputs:
+    entries = [entry for entry in evidence.get("values", ()) if entry["role"] in {"transaction", "unspecified"}]
+    if not entries:
         return unproved_clock
-    if all(table_import._date_only(raw) for raw in inputs):
+    if all(table_import._date_only(entry["raw"]) for entry in entries):
         return ("date", source_day) if midnight else (None, None)
-    # Workbook cells with a date format can also be recorded as midnight text.
-    if (locator.get("sheet") and midnight
-            and all(table_import._date_only(raw) or raw == transaction_time.text(stamp) for raw in inputs)):
+    if midnight and not any(entry.get("basis") == "explicit_offset" for entry in entries):
         return unproved_clock
     return "time", None
 
@@ -62,14 +68,15 @@ def day_only(case_id, stamps):
     return {key for key, stamp in midnight.items() if of(stamp, evidence.get(int(key)) or {})[0] != "time"}
 
 
-def unsettled(case_id, point, source_sql, params):
-    """IDs, among the records ``source_sql`` selects, of the bare point's own day with no proved time of day (day_only).
+def unsettled(case_id, point, source_sql, params, end=None):
+    """IDs, among the records ``source_sql`` selects, with no proved time of day (day_only) that a frame lists apart.
 
-    The point has reached such a record's stored midnight but does not prove it
-    happened yet (transaction_time.open_day)."""
-    midnight = transaction_time.open_day(point)
-    if midnight is None:
+    They lie on the bare point's own day, whose stored midnight the point has
+    reached without proving them (transaction_time.open_day), or on the day a bare
+    window ``end`` lies inside, which no point proves (transaction_time.open_end)."""
+    days = sorted(transaction_time.open_days(end, point))
+    if not days:
         return []
-    rows = db.q_raw("select id,trade_time from (" + source_sql + ") s where trade_time_utc is null and trade_time=?",
-                    [*params, midnight])
+    rows = db.q_raw("select id,trade_time from (" + source_sql + ") s where trade_time_utc is null"
+                    " and trade_time in (select unnest(?::timestamp[]))", [*params, days])
     return sorted(day_only(case_id, {row["id"]: row["trade_time"] for row in rows}))
