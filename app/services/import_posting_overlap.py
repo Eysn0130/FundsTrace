@@ -1325,9 +1325,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             if (src, old_member, old_number) not in listed_registered:
                 own, found = registered_numbers(entry), False
                 if own is not None and pending_kind(previous[src][2]) == "record":
-                    # An archive keeps each record of a member: two records of
-                    # one member under one number (or none) name no single
-                    # payment. Other members are other files (6f70b3c, item 2).
+                    # A record source holds two flows of one member under one
+                    # number (or none) only for rows its member lists apart
+                    # (by their ordinal, or occurrences of an evidence table):
+                    # the number names no single payment there. Other members
+                    # are other files.
                     for other in history.get(key, ()):
                         if (other[0] == fid or (other[2], other[3]) != (src, old_member)
                                 or not _same_facts(prior, other[1])):
@@ -1348,6 +1350,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 listed_registered[src, old_member, old_number] = found
             return listed_registered[src, old_member, old_number]
 
+        def by_original(entry):
+            """Whether a registered row's source decides its duplicates by comparing originals."""
+            return previous[entry[2]][2] in table.CSV_DIRECT_ORIGINAL_PROFILES | table.BANK_FEEDBACK39_WORKBOOK_PROFILES
+
         def archive_target(item, member, number, original, numbers, scope):
             """The first registered flow a record of this upload joins (B1), or None.
 
@@ -1363,7 +1369,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             for entry in history.get(key, ()):
                 by_flow[entry[0]].append(entry)
             for fid, entries in sorted(by_flow.items()):
-                if (fid in vouchered
+                if (fid in vouchered or any(by_original(entry) for entry in entries)
                         or any(facts(item) != (importer._posting_key(entry[1]), entry[1].get("self_account") or "",
                                                entry[1].get("self_name") or "") for entry in entries)
                         or any(entry[4] == members.get(member) and entry[5] != number for entry in entries)
@@ -1381,12 +1387,71 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                     return fid
             return None
 
-        # Records of this archive under equal facts and numbers (or none):
-        # two of one member name no single payment there, so none of them
-        # joins another's flow (R1 for an archive member); the others meet as
-        # rows of separate files would: one payment, joining a registered flow
-        # they read as (6f70b3c, item 2). ``archive_alias``: record -> the
-        # record it is written with; ``archive_join``: record -> flow.
+        # A member of an archive is a file (review of 4720ea7, item 3): inside
+        # one table region its rows meet as a standalone table's do. Rows that
+        # read alike cell for cell are one payment (``member_twin``: row ->
+        # the first such row); rows told apart by their ordinal alone are
+        # listed (R1); rows whose other cells differ unexplained are held.
+        # A member of event-ledger rows keeps each occurrence, as its
+        # standalone evidence table does.
+        member_twin, member_listed = {}, set()
+        item_of = {item["_source_row"]: item for item, _, _, _ in present}
+
+        from app import event_resolution
+
+        def occurrence_row(pos):
+            return not container or event_resolution.DETAIL_FIELD in plan["records"][pos - 1]["details"]
+
+        if record_b1 and container:
+            regions = defaultdict(list)
+            for item, member, number, original in present:
+                pos = item["_source_row"]
+                if pos in held or pos in bound or not original or original[2] is None or occurrence_row(pos):
+                    continue
+                regions[member, original[0], facts(item)].append((pos, item, member, number, original))
+            for rows_here in regions.values():
+                rows_here.sort(key=lambda row: row[0])
+                relations = {}
+                for index, (pos, item, member, number, original) in enumerate(rows_here):
+                    for peer_pos, _, _, _, other in rows_here:
+                        if peer_pos != pos:
+                            relations[pos, peer_pos] = _unmapped_relation(item, original, other, region_mapped(member, original))
+                for pos, item, member, number, original in rows_here:
+                    found = [(peer_pos, relations[pos, peer_pos]) for peer_pos, *_ in rows_here if peer_pos != pos]
+                    unknown = next((relation for _, relation in found if relation is not None and relation[0] == "unknown"), None)
+                    if unknown is not None:
+                        cells = "、".join(f"R{number}C{column}「{name}」" for name, column in unknown[1][:8])
+                        plan.setdefault("_card_conflict_notes", {})[pos] = (
+                            f"同表另有规范字段相同的原行，未映射的原格{cells}原值不同，"
+                            f"其区分作用未明，本行待核（{SOURCE_REFERENCE_POLICY}）。")
+                        plan.setdefault(_REFERENCE_HOLDS, {})[pos] = True
+                        held.add(pos)
+                        continue
+                    told = next((relation for _, relation in found if relation is not None), None)
+                    if any(relation is not None and relation[0] == "ordinal" for _, relation in found):
+                        member_listed.add(pos)
+                    if told is not None:
+                        cited = "、".join(f"R{number}C{column}「{name}」" for name, column in told[2][:8])
+                        note = (f"同表另有规范字段相同的原行，未映射的原格{cited}所载"
+                                + ("编号可能相同、无从证明，按各自原行分别登记并待核" if told[0] == "possible" else
+                                   "编号相同、只差逐行编号，按各自原行分别登记并待核" if told[0] == "ordinal" else
+                                   "编号不同，按各自原行分别登记") + f"（{SOURCE_REFERENCE_POLICY}）。")
+                        details = plan["records"][pos - 1]["details"]
+                        if note not in details.get("reason", ""):
+                            details["reason"] = (details.get("reason", "") + " " + note).strip()
+                for pos, item, member, number, original in rows_here:
+                    if pos in held:
+                        continue
+                    twin = next((peer_pos for peer_pos, *_ in rows_here
+                                 if peer_pos < pos and peer_pos not in held and relations[pos, peer_pos] is None), None)
+                    if twin is not None:
+                        member_twin[pos] = member_twin.get(twin, twin)
+
+        # Records of this upload under equal facts and numbers (or none) meet
+        # as rows of separate files would: one payment, joining a registered
+        # flow they read as, unless listed (R1: rows of one region apart by
+        # their ordinal, or occurrences of one evidence member). ``archive_alias``:
+        # record -> the record it is written with; ``archive_join``: record -> flow.
         archive_listed, archive_alias, archive_join = set(), {}, {}
         if record_b1:
             alike = defaultdict(list)
@@ -1408,15 +1473,16 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             for item, member, number, original in present:
                 pos = item["_source_row"]
                 cells = _unmapped_cells(original, region_mapped(member, original)) if original else None
-                if (cells is None or pos in held or pos in bound
+                if (cells is None or pos in held or pos in bound or pos in member_twin
                         or table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][pos - 1]["details"]):
                     continue
                 scope = item.get("_occurrence_scope")
                 alike[facts(item), tuple(sorted(_issued_numbers(cells).items())), scope if _declared(scope) else None].append(
                     (pos, item, member, number, original, _issued_numbers(cells), scope))
             for records in alike.values():
-                per_member = Counter(record[2] for record in records)
-                archive_listed.update(record[0] for record in records if per_member[record[2]] > 1)
+                per_member = Counter(record[2] for record in records if occurrence_row(record[0]))
+                archive_listed.update(record[0] for record in records
+                                      if record[0] in member_listed or occurrence_row(record[0]) and per_member[record[2]] > 1)
                 # A record uploaded again keeps the flow the writer replays it
                 # onto. With another record of its class in this upload it is
                 # named here: the writer reuses a flow once per upload, and two
@@ -1438,6 +1504,20 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 target = min(again.values())[1] if again else archive_target(*leader[1:])
                 if target is not None:
                     archive_join.update((record[0], target) for record in free)
+            # A row one with an earlier row of its member goes where that row
+            # goes. A row registered before keeps the flow it is registered on
+            # (history is not rewritten): both rows are then named.
+            place = {item["_source_row"]: (item, member, number) for item, member, number, _ in present}
+            for pos, twin in member_twin.items():
+                mine = written_again(*place[pos])
+                if mine is not None:
+                    archive_join[pos] = mine[1]
+                    if (theirs := written_again(*place[twin])) is not None:
+                        archive_join[twin] = theirs[1]
+                    continue
+                archive_alias[pos] = archive_alias.get(twin, item_of[twin])
+                if twin in archive_join:
+                    archive_join[pos] = archive_join[twin]
 
         for item, member, number, original in present:
             pos=item["_source_row"]
@@ -1519,6 +1599,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                     if own == (importer._posting_key(entry[1]), entry[1].get("self_account") or "",
                                entry[1].get("self_name") or ""):
                         flows[entry[0]].append(entry)
+                # A flow a source read through its originals holds is decided
+                # by comparing originals below, as that source decides it when
+                # it comes second (review of 4720ea7, item 2).
+                for fid in [fid for fid, entries in flows.items() if any(by_original(entry) for entry in entries)]:
+                    del flows[fid]
                 own_bytes = (members.get(member), number)
 
                 def state(entries):

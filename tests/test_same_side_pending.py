@@ -397,17 +397,16 @@ def test_rows_compared_after_a_package_round_trip_read_as_before(client, make_ca
     assert (count, total, flows, pending) == (2, "200.00", [copied, C2], [[(copied, C2)]])
 
 
-def test_records_one_archive_member_keeps_apart_carry_no_dot(client, make_case):
-    """M4 within one member (narrowed by the review of 6f70b3c, item 2): a member keeps each record,
-    whatever its number; two records of it are no pending pair. Two members are two files
-    (``test_two_members_of_one_archive_that_may_share_a_number_are_pending_and_can_be_judged``)."""
+def test_rows_of_one_archive_member_that_may_share_a_number_are_pending_as_in_a_table(client, make_case):
+    """A member of an archive is a file (review of 4720ea7, item 3): two of its rows whose numbers may be
+    one are two payments with a dot, as in a standalone table."""
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w") as archive:
         archive.writestr("first/payments.csv", _numbered(("SYN-1-23", "SYN123")))
     case_id = make_case()
     _import(client, case_id, "payments.zip", out.getvalue())
     count, _, flows, pending = _state(client, case_id)
-    assert (count, len(flows), pending) == (2, 2, [])
+    assert (count, len(flows), len(pending)) == (2, 2, 1)
 
 
 @pytest.mark.parametrize("card_stale", [False, True])
@@ -461,6 +460,46 @@ def _random_files(rng):
     return files
 
 
+def _swapped_carriers(files):
+    """The rows of ``files`` in the other carrier: each CSV table as the one member of an archive, each
+    archive's members as tables of their own. A workbook stays as it is: an archive holding a workbook
+    at its top level is no table archive the importer takes."""
+    swapped = {}
+    for name, blob in files.items():
+        stem = name.split(".")[0]
+        if name.endswith(".xlsx"):
+            swapped[name] = blob
+        elif name.endswith(".zip"):
+            with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+                for member in archive.namelist():
+                    swapped[f"{stem}-{member.split('/')[0]}.csv"] = archive.read(member)
+        else:
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, "w") as archive:
+                archive.writestr(name, blob)
+            swapped[f"{stem}.zip"] = out.getvalue()
+    return swapped
+
+
+def _canonical(name):
+    """One name for a file's rows in either carrier: ``f0`` for a table, ``f1/m0`` for an archive member."""
+    if "-" in name.split("/")[0] and name.endswith(".csv") and "/" not in name:
+        stem, member = name[:-4].split("-", 1)
+        return f"{stem}/{member}"
+    head, _, rest = name.partition("/")
+    stem = head.split(".")[0]
+    if not rest or rest.startswith(stem + "."):
+        return stem
+    return f"{stem}/{rest.split('/')[0]}"
+
+
+def _canonical_state(state):
+    count, total, flows, pending = state
+    rename = lambda rows: tuple(sorted((_canonical(name), row) for name, row in rows))
+    return (count, total, sorted(rename(rows) for rows in flows),
+            sorted(sorted(tuple(sorted((rename(left), rename(right)))) for left, right in group) for group in pending))
+
+
 def _uploaded_state(client, case_id):
     return _state(client, case_id) if _flows(client, case_id) else (0, None, [], [])
 
@@ -486,6 +525,14 @@ def test_random_files_read_the_same_in_any_order_after_withdrawals_and_a_package
         states.append(_uploaded_state(client, case_id))
     assert states[1:] == states[:1] * 2, (files, orders)
     expected = states[0]
+    # The same rows in the other carrier (a table as an archive member, an
+    # archive's members as tables) read alike (review of 4720ea7, item 3).
+    swapped = _swapped_carriers(files)
+    other = make_case(f"Synthetic invariant {seed} other carrier")
+    stems = [original.split(".")[0] for original in orders[-1]]
+    for name in sorted(swapped, key=lambda name: (stems.index(_canonical(name).split("/")[0]), name)):
+        _upload(client, other, name, swapped[name])
+    assert _canonical_state(_uploaded_state(client, other)) == _canonical_state(expected), (files, sorted(swapped))
 
     def churn(case_id, state):
         name = rng.choice(sorted(files))
@@ -838,31 +885,95 @@ def test_an_archive_record_and_a_table_row_of_one_number_are_one_payment_in_eith
         assert _state(client, case_id) == one
 
 
-@pytest.mark.parametrize("table_first", [True, False], ids=["table-first", "archive-first"])
-def test_two_records_of_one_archive_member_are_never_one_payment_through_a_table_row(client, make_case, table_first):
-    """Review of e40a2ed item 2, narrowed by the review of 6f70b3c (item 2) to one member.
+T_ROWS = {"identical": [("SYN-P1", "1"), ("SYN-P1", "1")], "spelled": [("SYN_P1", "1"), ("SYN P1", "1")],
+          "ordinal": [("SYN-P1", "1"), ("SYN-P1", "2")], "possible": [("SYN-1-23", "1"), ("SYN123", "1")]}
 
-    One member of an archive lists SYN-P1 on two records and C.csv states it
-    too. The member keeps both records and names no single payment by SYN-P1,
-    so C joins neither: three payments, C pending with each record, the two
-    records never a pair. Judged C≡R2, the pair C–R3 can no longer be one
-    payment, and joining R3 to them is refused.
+
+def _carrier_run(client, make_case, rows, carrier, table_first):
+    """Import T (as a table or the one member of an archive) and C.csv (SYN-P1), judge C the same payment
+    as T's R2, then as T's R3, withdraw and upload each file again: every state, T's rows named alike."""
+    t_blob = _table([LISTED_HEAD, *([*PAYMENT_ROW, number, ordinal] for number, ordinal in rows)], "csv")
+    if carrier == "zip":
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as archive:
+            archive.writestr("T.csv", t_blob)
+        files, t_name = {"T.zip": out.getvalue()}, "T.zip/T.csv"
+    else:
+        files, t_name = {"T.csv": t_blob}, "T.csv"
+    files["C.csv"] = _numbered(("SYN-P1",))
+    order = [name for name in files if name != "C.csv"] + ["C.csv"]
+    if not table_first:
+        order.reverse()
+    case_id = make_case(f"Synthetic carrier {carrier} {table_first}")
+    uploads = {name: _upload(client, case_id, name, files[name]) for name in order}
+    rename = lambda state: _canonical_state(state) if state[2] else state
+    states = [rename(_uploaded_state(client, case_id))]
+    for row in (2, 3):
+        flows = {rows_: flow for rows_, flow in ((tuple(sorted(_named(source) for source in _sources(client, case_id, item["id"]))),
+                                                   str(item["id"])) for item in _flows(client, case_id))}
+        names = {name for rows_ in flows for name in rows_}
+        if (t_name, row) in names and ("C.csv", 2) in names:
+            from app import db
+            pair = {int(_flow_of(client, case_id, (t_name, row))), int(_flow_of(client, case_id, ("C.csv", 2)))}
+            keys = {item["group_key"] for item in db.q_raw(
+                "select group_key from same_side_group_members where case_id=? and flow_id in (select unnest(?::bigint[]))",
+                [case_id, sorted(pair)])}
+            together = len(pair) == 2 and len(keys) == 1 and len(db.q_raw(
+                "select flow_id from same_side_group_members where case_id=? and flow_id in (select unnest(?::bigint[]))",
+                [case_id, sorted(pair)])) == 2
+            answered = _decide(client, case_id, [("C.csv", 2), (t_name, row)], "same") if together else None
+            states.append(("judge", row, None if answered is None else answered.status_code))
+        states.append(rename(_uploaded_state(client, case_id)))
+    for name in order:
+        _withdraw(client, case_id, uploads[name])
+        states.append(rename(_uploaded_state(client, case_id)))
+        uploads[name] = _upload(client, case_id, name, files[name])
+        states.append(rename(_uploaded_state(client, case_id)))
+    _, restored = export_import(client, case_id)
+    states.append(rename(_uploaded_state(client, restored)))
+    return states
+
+
+def _canonical_t(state):
+    if isinstance(state[0], str):
+        return state
+    count, total, flows, pending = state
+    fix = lambda name: "T" if name in ("T", "T.csv") else name
+    rename = lambda rows: tuple(sorted((fix(name), row) for name, row in rows))
+    return count, total, sorted(rename(rows) for rows in flows), sorted(
+        sorted(tuple(sorted((rename(left), rename(right)))) for left, right in group) for group in pending)
+
+
+@pytest.mark.parametrize("table_first", [True, False], ids=["table-first", "c-first"])
+@pytest.mark.parametrize("rows", list(T_ROWS), ids=list(T_ROWS))
+def test_a_table_wrapped_as_an_archive_member_reads_as_the_table_itself(client, make_case, rows, table_first):
+    """Review of 4720ea7, item 3: a member of an archive is a file.
+
+    T lists SYN-P1 twice (cell for cell, in two spellings, or apart by its
+    row ordinal) or two numbers that may be one; C.csv states SYN-P1. T
+    imported alone and T as the one member of an archive give the same
+    states in either order: after import, after judging C the same payment
+    as each of T's rows in turn, after withdrawing and uploading each file
+    again, and after a package round trip.
     """
+    plain = _carrier_run(client, make_case, T_ROWS[rows], "csv", table_first)
+    zipped = _carrier_run(client, make_case, T_ROWS[rows], "zip", table_first)
+    assert [_canonical_t(state) for state in zipped] == [_canonical_t(state) for state in plain]
+
+
+def test_a_list_apart_only_by_its_ordinal_in_an_archive_member_is_pending_and_can_be_judged(client, make_case):
+    """Review of 4720ea7, item 3: two rows of one member apart only by their ordinal are two payments
+    with a dot, as in a standalone table, and the user may judge them one."""
     case_id = make_case()
-    # Spellings of one reading, so no two files share their bytes.
-    files = {"C.csv": _numbered(("SYN-P1",)), "Z.zip": _archive({"a/payments.csv": ("SYN_P1", "SYN P1")})}
-    for name in (("C.csv", "Z.zip") if table_first else ("Z.zip", "C.csv")):
-        _import(client, case_id, name, files[name])
-    a, b = (("Z.zip/a/payments.csv", 2),), (("Z.zip/a/payments.csv", 3),)
-    assert _state(client, case_id) == (3, "300.00", [C2, a, b], [[(C2, a), (C2, b)]])
-    assert _decide(client, case_id, [C2[0], a[0]], "same").status_code == 200
-    _, _, pairs = _pages(client, case_id, C2[0])
-    assert sorted((*sorted((left, right)), judged) for left, right, judged, _ in pairs) == [
-        (C2[0], a[0], "same"), (C2[0], b[0], "excluded")]
-    assert _state(client, case_id)[:2] == (2, "200.00") and _state(client, case_id)[3] == []
-    refused = _decide(client, case_id, [C2[0], b[0]], "same")
-    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "same_side_conflict")
-    assert "同一压缩包" in refused.json()["error"]["message"]
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("T.csv", _listed([("SYN-P1", "1"), ("SYN-P1", "2")]))
+    _import(client, case_id, "T.zip", out.getvalue())
+    first, second = (("T.zip/T.csv", 2),), (("T.zip/T.csv", 3),)
+    assert _state(client, case_id) == (2, "200.00", [first, second], [[(first, second)]])
+    answered = _decide(client, case_id, [first[0], second[0]], "same")
+    assert answered.status_code == 200, answered.text
+    assert _state(client, case_id)[:2] == (1, "100.00")
 
 
 MONTHS = {"jan.csv": [("100.00", "SYN-P1"), ("200.00", "SYN-J1")], "feb.csv": [("100.00", "SYN_P1"), ("300.00", "SYN-F1")]}
@@ -1025,3 +1136,95 @@ def test_a_verified_voucher_or_institutions_declared_apart_carry_no_dot(client, 
     with database.transaction():
         same_side_pairs.rebuild(case_id)
     assert _state(client, case_id)[3] == ([[(L2, L3)]] if exclusion == "one_institution" else [])
+
+
+# Sources that decide duplicates by comparing their originals (review of
+# 4720ea7, item 2): a direct-read CSV (v179: the original headings only, one
+# short row) and a bank 39-column workbook (v181). Accounts are digits, as
+# both require.
+DIRECT_ROW = "2026-03-04 09:10:11,0000100000001,0000200000002,100.00"
+BANK39_VALUES = {"交易卡号": "0000500000005", "交易账号": "0000300000003", "主户名": "合成户名", "交易日期": "2026-03-04",
+                 "交易时间": "2026-03-04 09:10:11", "交易金额": "100.00", "交易余额": "500.00", "收付标志": "出",
+                 "交易对手账卡号": "0000400000004", "对手户名": "合成对手", "摘要说明": "本行ATM取款 1A2 3", "交易币种": "CNY",
+                 "交易是否成功": "01", "交易流水号": "SYN-T1", "日志号": "SYN-L1"}
+
+
+def _by_original(kind, variant):
+    """``(its file, a table's file)``: the same posting, the table stating a number the source lacks
+    (``possible``) or the same numbers (``same``)."""
+    from openpyxl import Workbook
+    from app import table_import
+
+    def workbook(headers, rows):
+        book = Workbook()
+        sheet = book.active
+        sheet.append(headers)
+        for row in rows:
+            sheet.append(row)
+        for line in sheet.iter_rows():
+            for cell in line:
+                cell.number_format = "@"
+        out = io.BytesIO()
+        book.save(out)
+        return out.getvalue()
+
+    if kind == "direct":
+        source = ("direct.csv", ("交易时间,付款方账号,收款方账号,原币金额,货币名称\n" + DIRECT_ROW
+                                 + ",人民币\n2026-03-05 09:10:11,0000100000001\n").encode())
+        table = ("table.csv", ("交易时间,付款方账号,收款方账号,交易金额,交易币种,支付唯一编号\n" + DIRECT_ROW + ",CNY,"
+                               + ("" if variant == "same" else "SYN-1") + "\n").encode())
+        return source, table
+    columns = sorted(table_import.BANK_FEEDBACK_39_COLUMNS)
+    values = dict(BANK39_VALUES, **({"日志号": ""} if variant == "possible" else {}))
+    return (("bank39.xlsx", workbook(columns, [[BANK39_VALUES.get(name, "") for name in columns]])),
+            ("table.xlsx", workbook([*columns, "附注"], [[*(values.get(name, "") for name in columns), "合成附注"]])))
+
+
+@pytest.mark.parametrize("variant", ["same", "possible"])
+@pytest.mark.parametrize("source_first", [True, False], ids=["source-first", "table-first"])
+@pytest.mark.parametrize("kind", ["direct", "bank39"])
+def test_a_source_read_through_its_originals_meets_a_table_row_alike_in_either_order(
+        client, database, make_case, kind, source_first, variant):
+    """Review of 4720ea7, item 2: whichever comes second, its row is held for review beside the first
+    (the source's own rule compares originals cell by cell; numbers alone prove nothing): one payment
+    counted, one row pending review, no dot, in either order."""
+    case_id = make_case()
+    files = list(_by_original(kind, variant))
+    for name, blob in (files if source_first else files[::-1]):
+        _import(client, case_id, name, blob)
+    profiles = {row["parser_version"] for row in database.q_raw("select parser_version from import_sources where case_id=?", [case_id])}
+    assert profiles == {"funds-trace-table-v179" if kind == "direct" else "funds-trace-table-v181", "funds-trace-table-v69"}
+    from app import same_side_pairs
+    count = database.q_raw("""select count(*) n from flows where case_id=?
+        and id in (select id from source_effective_flows where case_id=?)""", [case_id, case_id])[0]["n"]
+    second = files[1 if source_first else 0][0]
+    held = database.q_raw("""select count(*) n from import_records r join import_sources s
+        on s.case_id=r.case_id and s.source_id=r.source_id
+        where r.case_id=? and s.filename=? and r.disposition not in ('imported','duplicate') and r.source_row=2""",
+                          [case_id, second])[0]["n"]
+    assert (count, same_side_pairs.undecided_count(case_id), held) == (1, 0, 1)
+
+
+@pytest.mark.parametrize("variant", ["same", "possible"])
+@pytest.mark.parametrize("trial_first", [True, False], ids=["trial-first", "table-first"])
+def test_a_trial_table_row_meets_a_table_row_alike_in_either_order(client, database, make_case, monkeypatch, trial_first, variant):
+    """Review of 4720ea7, item 1: a trial table (v95) keeps its own rule; whichever comes second is held
+    for review beside the first, in either order."""
+    from test_automatic_table_import import complete, preview
+    case_id = make_case()
+    source, table = _by_original("bank39", variant)
+
+    def trial():
+        with monkeypatch.context() as patch:
+            patch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+            view = preview(client, case_id, source[1], "trial.xlsx")
+            assert view["table_summary"]["profile"] == "funds-trace-table-v95"
+            assert complete(client, case_id, view)["stage"] == "done"
+
+    for step in ((trial, lambda: _import(client, case_id, *table)) if trial_first else
+                 (lambda: _import(client, case_id, *table), trial)):
+        step()
+    from app import same_side_pairs
+    count = database.q_raw("""select count(*) n from flows where case_id=?
+        and id in (select id from source_effective_flows where case_id=?)""", [case_id, case_id])[0]["n"]
+    assert (count, same_side_pairs.undecided_count(case_id)) == (1, 0)
