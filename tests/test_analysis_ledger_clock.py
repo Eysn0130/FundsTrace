@@ -64,6 +64,14 @@ def confirmed_delayed_case(client, make_case, monkeypatch, payee_first):
     return case, rows
 
 
+def compared_cell(client, case, entry_id):
+    """The file, line, own account and written time of one original record, read back publicly."""
+    items = client.get(f"/api/v1/cases/{case}/flows/{entry_id}/sources", params={"page_size": 200}).json()["items"]
+    [cell] = [item for item in items if item["observation_flow_id"] == entry_id]
+    [written] = json.loads(cell["record_details"]["source_time_evidence"])["values"]
+    return cell["member_path"], cell["member_row"], cell["observation_account"], written["raw"]
+
+
 @pytest.mark.parametrize("payee_first", [False, True])
 def test_confirmed_delayed_credit_is_timed_on_the_transit_ledger(client, make_case, monkeypatch, payee_first):
     case, rows = confirmed_delayed_case(client, make_case, monkeypatch, payee_first)
@@ -84,6 +92,10 @@ def test_confirmed_delayed_credit_is_timed_on_the_transit_ledger(client, make_ca
     assert (check["credit_entry_id"], check["debit_entry_id"]) == (rows["SYN-B1"]["id"], rows["SYN-B0"]["id"])
     # The historical fact IDs stay integers; the original record IDs are strings.
     assert isinstance(check["credit_id"], int) and isinstance(check["debit_id"], int)
+    # credit_id/debit_id name the facts of the two steps; *_entry_id reads back to the compared cells.
+    assert [str(check["credit_id"]), str(check["debit_id"])] == [str(step["id"]) for step in path["path"]]
+    assert compared_cell(client, case, check["credit_entry_id"]) == ("payee.csv", 3, "SYN-B", "2026-06-02 10:03:00")
+    assert compared_cell(client, case, check["debit_entry_id"]) == ("payee.csv", 2, "SYN-B", "2026-06-02 10:01:00")
     assert "SYN-B：入账 2026-06-02 10:03:00 → 出账 2026-06-02 10:01:00（先出后入）" in html
     assert result["fast_flows"]["pairs"] == [] and result["fast_flows"]["unassessed_observations"] == 0
     assert "（时序不连续）" in html and "（时序连续）" not in html

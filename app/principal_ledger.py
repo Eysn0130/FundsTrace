@@ -5,7 +5,7 @@ assertions or matching balances. Only own observations carry the account balance
 Matched cancellation journals cannot reconstruct historical availability: fail
 closed until that history is supplied, rather than reading effective_flows.
 """
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timezone
 from decimal import Decimal, localcontext
 from itertools import groupby
 import json
@@ -44,13 +44,25 @@ def _metadata(case_id, ids):
     return event_resolution.ledger_metadata(case_id, ids)
 
 
+def _utc_bound(value):
+    """A zoned interval bound as naive UTC.
+
+    A bound on the calendar's first or last day can convert past it; no record
+    lies beyond, so the bound becomes the calendar's own edge.
+    """
+    try:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    except OverflowError:
+        return datetime.min if value.year == datetime.min.year else datetime.max
+
+
 def source_currency_gaps(case_id, account, ids=(), *, start=None, end=None):
     """Read currency gaps from active source links, including historical tables."""
     from .table_import import BLANK_CURRENCY_CNY_BASIS, DEFAULT_CNY_BASIS
     has_window = start is not None
     zoned = has_window and start.tzinfo is not None
     if zoned:
-        start, end = (value.astimezone(timezone.utc).replace(tzinfo=None) for value in (start, end))
+        start, end = (_utc_bound(value) for value in (start, end))
     # Historical ordinary tables may retain a CNY default without registering
     # identity evidence. The operation and journal determine live support.
     # An unqualified midnight can represent a date-only posting after start.
@@ -97,7 +109,7 @@ def read(case_id, account, currency, start, end):
         return {"status": "unknown", "reasons": ["unqualified_ledger_time"], "rows": []}
     source_start, source_end = start, end
     if kinds["zoned"]:
-        start, end = (value.astimezone(timezone.utc).replace(tzinfo=None) for value in (start, end))
+        start, end = (_utc_bound(value) for value in (start, end))
     window = [start, end, start, start]
     # Filter the narrow original ledger before identity joins. No graph or
     # effective/net cancellation predicate is allowed to remove competitors.
@@ -129,15 +141,17 @@ def read(case_id, account, currency, start, end):
     # can fall on either side of the boundary, among that day's timed entries
     # the interval leaves out. Their order is not readable from this interval.
     days = {row["trade_time"].date() for row in rows if row["day_only"]}
-    outside = [(low, high) for day, low, high in (
-        (start.date(), datetime.combine(start.date(), time.min), start),
-        (end.date(), end, datetime.combine(end.date(), time.min) + timedelta(days=1))) if day in days]
+    # The end day closes at its last microsecond, which exists on the calendar's
+    # last day too; the next midnight would not.
+    outside = [(low, high, closed) for day, low, high, closed in (
+        (start.date(), datetime.combine(start.date(), time.min), start, "<"),
+        (end.date(), end, datetime.combine(end.date(), time.max), "<=")) if day in days]
     # An explicit midnight left before the start is a timed entry of the start day only.
     if outside and (explicit_before_start and start.date() in days or db.q_raw(f"""select 1 from flows f
         left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
         where f.case_id=? and f.currency=? and f.trade_time_utc is null and (f.self_account=? or s.entity_id=?)
-          and ({" or ".join("(f.trade_time>? and f.trade_time<?)" for _ in outside)}) limit 1""",
-        [case_id, currency, account, account, *(bound for pair in outside for bound in pair)])):
+          and ({" or ".join(f"(f.trade_time>? and f.trade_time{closed}?)" for _, _, closed in outside)}) limit 1""",
+        [case_id, currency, account, account, *(bound for low, high, _ in outside for bound in (low, high))])):
         reasons.append("boundary_date_precision_unknown")
     # An unclassified currency on this own ledger might be the requested one;
     # filtering it away cannot establish that all competing entries were read.

@@ -125,6 +125,13 @@ def _display_record(row, mirrors):
         transaction_time.clock(entry) or datetime.min, int(entry["id"])))
 
 
+def _display_stamp(record):
+    """The displayed record's time keyed as _load keys the selection: aware UTC when zoned."""
+    if record.get("trade_time_utc") is not None:
+        return transaction_time.clock(record).replace(tzinfo=timezone.utc)
+    return record.get("trade_time")
+
+
 def _step_times(values, observed, mirrors):
     """First and last displayed time of a path step, each at the precision it was recorded.
 
@@ -204,7 +211,8 @@ def _load(body):
     summary = {
         "tracked_effective_count": len(rows), "scope_raw_count": len(graphable),
         "scope_count": len(scope_rows), "selected_count": len(selected),
-        "time_incomparable_count": sum(row.get("trade_time_utc") is None and row["trade_time"] is not None for row in scope_rows) if absolute else 0,
+        # Each original observation without a zone, not each folded fact, stays out of a UTC window.
+        "time_incomparable_count": sum(row.get("trade_time_utc") is None and row["trade_time"] is not None for row in graphable) if absolute else 0,
         "mirror_duplicate_count": len(graphable) - len(scope_rows),
         "missing_time_count": sum(row["trade_time"] is None for row in scope_rows),
         "excluded_undated_count": sum(row["trade_time"] is None for row in scope_rows) if not body.include_undated else 0,
@@ -324,7 +332,8 @@ def _graph(rows, mirrors, by_id):
     for (source, target), values in sorted(grouped.items()):
         dated = [row["trade_time"] for row in values if row["trade_time"] is not None]
         funds = funds_projection.summarize_rows(values)
-        clocks = _clock_summary(values, [by_id[flow_id] for row in values for flow_id in [row["id"], *mirrors.get(row["id"], [])]])
+        clocks = _clock_summary([_display_record(row, mirrors) for row in values],
+                                [by_id[flow_id] for row in values for flow_id in [row["id"], *mirrors.get(row["id"], [])]])
         source_name, source_names = evidence_resolution.reported_names(row["payer_name"] for row in values)
         target_name, target_names = evidence_resolution.reported_names(row["payee_name"] for row in values)
         edges.append({"source": source, "target": target, "source_name": source_name, "target_name": target_name,
@@ -344,8 +353,10 @@ def time_projection(body, *, ledger_display=False):
     original_ids = {flow_id for row in selected for flow_id in [row["id"], *mirrors.get(row["id"], [])]}
     references = _provenance(body.case_id, original_ids)
     by_id = {row["id"]: row for row in rows}
-    from . import event_resolution, funds_projection
+    from . import analytics, event_resolution, funds_projection
     eligible = selected
+    # Displayed times come from the records this selection holds, as in path research.
+    analytics.ledger_clocks(body.case_id, selected, orders=False)
     transactions = funds_projection.transaction_fields(eligible)
     summary = {**summary, 'selected_count': len(eligible), 'transactions': transactions,
                'amount_totals': transactions['amount_totals']}
@@ -361,15 +372,17 @@ def time_projection(body, *, ledger_display=False):
     policy = _resolution_metadata(body.case_id)
     timeline = defaultdict(list)
     for row in eligible:
-        if row["trade_time"] is not None and summary["time_basis"] != "mixed":
-            timeline[row["trade_time"]].append(row)
+        stamp = _display_stamp(_display_record(row, mirrors))
+        if stamp is not None and summary["time_basis"] != "mixed":
+            timeline[stamp].append(row)
     ledger = (funds_projection.canvas_ledger_summary(
         body.case_id, original_ids, transactions, summary["funds"]["observation_count"]) if ledger_display else None)
     return {
         "case_id": str(body.case_id), "canvas_id": str(body.canvas_id), "scope": body.scope,
         "window": {"start": _stamp(body.start), "end": _stamp(body.end), "include_undated": body.include_undated},
         "summary": summary, "funds": summary["funds"], "time_min": summary["time_min"], "time_max": summary["time_max"],
-        "nodes": nodes, "edges": edges, "flows": [_flow(row, mirrors, references, by_id) for row in selected],
+        "nodes": nodes, "edges": edges,
+        "flows": [_flow(row, mirrors, references, by_id, _display_record(row, mirrors)) for row in selected],
         "timeline": [{"time": _stamp(stamp), "funds": funds_projection.summarize_rows(values),
                       **funds_projection.public_fields(funds_projection.summarize_rows(values))}
                      for stamp, values in sorted(timeline.items())],

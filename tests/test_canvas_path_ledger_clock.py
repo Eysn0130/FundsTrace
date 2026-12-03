@@ -2,8 +2,11 @@
 import pytest
 
 from test_analysis_ledger_clock import confirmed_delayed_case, day_sources, plain, run
+from test_cross_source_support import register
 from test_event_import import csv_rows
 from test_folder_evidence import accepted
+from test_ledger_mirror_pairs import ledger, listing
+from test_mirror_pending_groups import decide
 
 
 def tracked(client, case):
@@ -42,6 +45,10 @@ def test_confirmed_delayed_credit_gives_no_strict_path_in_either_import_order(cl
     # B was credited at 10:03, after it paid C at 10:01: the relation exists, the strict order does not.
     result = strict(client, case, "SYN-A", "SYN-C")
     assert result["paths"] == [] and left_out(result) == (0, 1)
+    # The whole-case analysis reaches the same conclusion from the same records.
+    analysed, _, _ = run(client, case, "SYN-A", "SYN-C", minimum="37.41", window=5)
+    [timed] = analysed["paths"]["paths"]
+    assert (timed["temporal_status"], timed["hop_checks"][0]["order"]) == ("reversed", "debit_first")
     relation = strict(client, case, "SYN-A", "SYN-C", "topological")
     [path] = relation["paths"]
     assert path["display_accounts"] == ["SYN-A", "SYN-B", "SYN-C"] and "hop_checks" not in path
@@ -331,3 +338,70 @@ def test_strict_paths_do_not_need_the_analysis_routes(client, make_case, monkeyp
     monkeypatch.setattr(analytics, "db_q", None)
     assert checks(strict(client, case, "SYN-X", "SYN-Z")) == [
         [("SYN-B", "2026-01-02", "own_ledger", "2026-01-02 00:05:00", "own_ledger", "credit_first")]]
+
+
+ZA, ZB, ZC = "SYN-A-0001", "SYN-B-0002", "SYN-C-0003"
+
+
+@pytest.mark.parametrize(("credit", "excluded", "status"), [
+    ("2026-01-02 11:10:00", (1, 0), "unknown"),     # B's credit names no zone: no common clock
+    ("2026-01-02T11:10:00Z", (0, 1), "reversed"),   # B paid C at 09:05Z, 125 minutes before it was credited
+])
+def test_a_judged_pair_with_a_zoned_payment_is_ordered_on_the_payee_clock(client, make_case, credit, excluded, status):
+    cid = make_case("Synthetic zoned judged pair")
+    register(client, cid, ledger("payer.csv", [f"2026-01-02T09:00:00Z,{ZA},{ZB},借,100.00,900.00"]))
+    register(client, cid, ledger("payee.csv", [f"2026-01-02T09:05:00Z,{ZB},{ZC},借,60.00,500.00",
+                                               f"{credit},{ZB},{ZA},贷,100.00,600.00"]))
+    ids = [int(item["id"]) for item in listing(client, cid)["items"]]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert decide(client, cid, group, "same").status_code == 200
+    result = strict(client, cid, ZA, ZC)
+    assert result["paths"] == [] and left_out(result) == excluded
+    [path] = strict(client, cid, ZA, ZC, "topological")["paths"]
+    assert path["display_accounts"] == [ZA, ZB, ZC]
+    analysed, _, _ = run(client, cid, ZA, ZC, minimum="60.00", window=5)
+    [timed] = analysed["paths"]["paths"]
+    assert timed["temporal_status"] == status
+
+
+@pytest.mark.parametrize("payee_first", [False, True])
+def test_the_time_projection_shows_records_the_window_holds(client, make_case, monkeypatch, payee_first):
+    case, rows = confirmed_delayed_case(client, make_case, monkeypatch, payee_first)
+    tracked(client, case)
+    a1, b1 = rows["SYN-A1"]["id"], rows["SYN-B1"]["id"]
+
+    def projection(**window):
+        response = client.post("/api/canvas/investigation/time", json={"case_id": case, **window})
+        assert response.status_code == 200, response.text
+        value = response.json()
+        transfer = next(flow for flow in value["flows"] if b1 in flow["original_ids"])
+        edge = next(edge for edge in value["edges"] if edge["source"] == transfer["source"] and edge["target"] == transfer["target"])
+        return (transfer["trade_time"], transfer["trade_time_entry_id"], edge["tmin"], edge["tmax"],
+                [item["time"] for item in value["timeline"]])
+    # Both records held: the transfer shows A's payment, whichever record was imported first.
+    assert projection() == ("2026-06-02 10:00:00", a1, "2026-06-02 10:00:00", "2026-06-02 10:00:00",
+                            ["2026-06-02 10:00:00", "2026-06-02 10:01:00"])
+    # A window from 10:01 holds only B's credit of the transfer: it shows that record.
+    window = {"start": "2026-06-02 10:01:00", "end": "2026-06-02 10:05:00"}
+    assert projection(**window) == ("2026-06-02 10:03:00", b1, "2026-06-02 10:03:00", "2026-06-02 10:03:00",
+                                    ["2026-06-02 10:01:00", "2026-06-02 10:03:00"])
+
+
+def test_a_utc_window_counts_each_unzoned_observation_it_cannot_compare(client, make_case):
+    cid = make_case("Synthetic utc window count")
+    register(client, cid, ledger("payer.csv", [f"2026-01-02T09:00:00Z,{ZA},{ZB},借,100.00,900.00"]))
+    register(client, cid, ledger("payee.csv", [f"2026-01-02 11:10:00,{ZB},{ZA},贷,100.00,600.00"]))
+    ids = [int(item["id"]) for item in listing(client, cid)["items"]]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert decide(client, cid, group, "same").status_code == 200
+    response = client.post("/api/canvas/investigation/time", json={
+        "case_id": cid, "start": "2026-01-02T08:00:00Z", "end": "2026-01-02T12:00:00Z"})
+    assert response.status_code == 200, response.text
+    value = response.json()
+    # One transfer; of its two observations the payee's names no zone and stays out of the UTC window.
+    assert value["summary"]["time_incomparable_count"] == 1
+    [flow] = value["flows"]
+    assert (flow["trade_time_utc"], flow["original_ids"]) == ("2026-01-02T09:00:00Z", [flow["trade_time_entry_id"]])
+    assert [item["time"] for item in value["timeline"]] == ["2026-01-02 09:00:00+00:00"]
