@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 import json
 import re
 
-from .desktop_model_trial import _RECHECK, _json
+from .desktop_model_trial import _RECHECK, _SEED, _json
 
 
 CHAT = "openai-completions"
@@ -15,6 +15,14 @@ MCP_SERVER = "fundstrace"
 MCP_TOOL = f"mcp__{MCP_SERVER}__{TOOL}"
 # The bare name is accepted only while a profile still loads the plugin tool.
 TOOL_NAMES = (MCP_TOOL, TOOL)
+# Appended to every request the gate sends the model, as on the direct path.
+# Temperature, seed and prompt caching rest on these fields, not on how the
+# model server was started. Thinking, the chat template and the penalty
+# samplers still follow the server's start-up values.
+FIXED_FIELDS = {"temperature": 0, "seed": _SEED, "cache_prompt": False}
+# How a review without tools constrains its answer: the direct path's field, or nothing.
+ANSWER_FORMATS = ("json_schema", "none")
+SERIALIZATION = "fundstrace-compact-v1"
 _DESCRIPTION = "Read one registered column page of the active source when more evidence is needed."
 _ID = re.compile(r"[A-Za-z0-9_-]{1,96}")
 _FENCE = re.compile(r"\x60\x60\x60(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n\x60\x60\x60", re.I)
@@ -91,29 +99,29 @@ def _tool(protocol, pages, *, name):
     return {"type": "function", "function": function} if protocol == CHAT else {"type": "function", **function}
 
 
-def allowed_request(payload, protocol, prompt, pages, call=None, witness=None, *, tool, earlier=()):
-    """Compare one native request with the only body this review may send.
+def approved_request(payload, protocol, prompt, pages, call=None, witness=None, *, tool, earlier=()):
+    """The only body this review may send, or None unless the native request equals it.
 
     `earlier` holds the (call, result) pairs of tool rounds already sent back;
     `call` and `witness` are the round this request delivers.
     """
     if type(payload) is not dict or payload.get("stream") is not True or payload.get("store") is not False:
-        return False
+        return None
     is_chat = protocol == CHAT
     slot = "messages" if is_chat else "input"
     budget = "max_tokens" if is_chat else "max_output_tokens"
     if type(payload.get(budget)) is not int or payload[budget] != 256:
-        return False
+        return None
     if is_chat:
         options = payload.get("stream_options")
         if type(options) is not dict or options.keys() != {"include_usage"} or options["include_usage"] is not True:
-            return False
+            return None
     turns = payload.get(slot)
     if not isinstance(turns, list) or not turns:
-        return False
+        return None
     content = [{"type": "text" if is_chat else "input_text", "text": prompt}]
     if turns[0] != {"role": "user", "content": content} and (not is_chat or turns[0] != {"role": "user", "content": prompt}):
-        return False
+        return None
     expected = {"model": _RECHECK, "stream": True, "store": False, budget: 256, slot: [turns[0]]}
     if is_chat:
         expected["stream_options"] = {"include_usage": True}
@@ -122,7 +130,7 @@ def allowed_request(payload, protocol, prompt, pages, call=None, witness=None, *
     rounds = [] if call is None else [*earlier, (call, witness)]
     for done, result in rounds:
         if result is None:
-            return False
+            return None
         arguments = _json({"page": done.page})
         if is_chat:
             expected[slot].extend([
@@ -135,7 +143,27 @@ def allowed_request(payload, protocol, prompt, pages, call=None, witness=None, *
                 {"type": "function_call", "id": done.item_id, "call_id": done.call_id, "name": tool, "arguments": arguments},
                 {"type": "function_call_output", "call_id": done.call_id, "output": result},
             ])
-    return payload == expected
+    return expected if payload == expected else None
+
+
+def forwarded_request(approved, protocol, prompt, schema=None):
+    """Serialize an approved body for the model and name what the gate appended.
+
+    Nothing here is copied from the host's bytes: key order follows the approved
+    structure, whitespace is fixed and the opening turn takes one spelling.
+    """
+    is_chat = protocol == CHAT
+    slot = "messages" if is_chat else "input"
+    opening = {"role": "user", "content": prompt if is_chat else [{"type": "input_text", "text": prompt}]}
+    body = {**approved, slot: [opening, *approved[slot][1:]]}
+    if body.keys() & FIXED_FIELDS.keys() or "json_schema" in body:
+        raise ValueError("Approved review body already carries a gate field")
+    body.update(FIXED_FIELDS)
+    added = list(FIXED_FIELDS)
+    if schema is not None:
+        body["json_schema"] = schema
+        added.append("json_schema")
+    return _json(body).encode(), added
 
 
 def _chat_terminal(raw):
