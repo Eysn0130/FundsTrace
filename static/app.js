@@ -4898,24 +4898,34 @@ function revokeContext(context, token) {
  */
 const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current: null, round: [], decided: new Set(), waiting: false, anchors: new Map() };
 
-/* Edges of this display that hold both rows of an undecided pair (counted
- * as recorded until judged), each with the groups that put the dot there and
- * a row of that pair on the edge. A window showing one side has no dot. */
+/* Edges of this display that show an undecided group (counted as recorded
+ * until judged): at least one payer-side and one payee-side member of the
+ * group on the edge, whether or not the group has a suggested pair (a group
+ * whose every pair contradicts has none, open PR review 6). Each hit names
+ * the group and the row the modal opens at: a suggested pair whole on the
+ * edge, else the first payer-side member shown. A window showing one side
+ * only has no dot. */
 function mirrorDotEdgeHits(edges, pending) {
-  const partners = new Map(), hits = new Map();
-  for (const group of pending || []) for (const pair of group?.facts?.pairs || []) {
-    if (pair?.kept == null || pair?.folded == null) continue;
-    const kept = String(pair.kept);
-    partners.set(kept, [...(partners.get(kept) || []), { folded: String(pair.folded), group_key: group.group_key }]);
+  const groups = [], hits = new Map();
+  for (const group of pending || []) {
+    if (group?.group_key == null) continue;
+    const payers = new Set((group.payer_ids || []).map(String)), payees = new Set((group.payee_ids || []).map(String));
+    if (!payers.size || !payees.size) continue;
+    const pairs = (group.facts?.pairs || []).filter(pair => pair?.kept != null && pair?.folded != null)
+      .map(pair => [String(pair.kept), String(pair.folded)]);
+    groups.push({ group_key: group.group_key, payers, payees, pairs });
   }
-  if (!partners.size) return hits;
+  if (!groups.length) return hits;
   for (const edge of edges || []) {
     if (!edge || edge.kind === 'source_ledger') continue;
-    const ids = new Set((edge.ids || []).map(String)), found = new Map();
-    for (const id of ids) for (const partner of partners.get(id) || []) {
-      if (ids.has(partner.folded) && !found.has(partner.group_key)) found.set(partner.group_key, id);
+    const ids = (edge.ids || []).map(String), shown = new Set(ids), found = [];
+    for (const group of groups) {
+      const payer = ids.find(id => group.payers.has(id));
+      if (payer == null || !ids.some(id => group.payees.has(id))) continue;
+      const pair = group.pairs.find(([kept, folded]) => shown.has(kept) && shown.has(folded));
+      found.push({ group_key: group.group_key, anchor: pair ? pair[0] : payer });
     }
-    if (found.size) hits.set(edgeKey(edge), Array.from(found, ([group_key, anchor]) => ({ group_key, anchor })));
+    if (found.length) hits.set(edgeKey(edge), found);
   }
   return hits;
 }
@@ -5034,43 +5044,120 @@ function mirrorJudgmentClosed() {
 
 function mirrorGroupBasis(group) {
   const facts = group.facts || {}, money = moneyHtml(facts.amount, facts.currency);
-  if ((facts.payer_count || 0) > 1 || (facts.payee_count || 0) > 1) {
-    return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${facts.reference_conflict ? ' · 含同域不同号的参考号' : ''}`;
-  }
+  const multi = (facts.payer_count || 0) > 1 || (facts.payee_count || 0) > 1;
+  const conflicts = [facts.reference_conflict && (multi ? '含同域不同号的参考号' : '两侧参考号同域不同号'),
+    facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同')].filter(Boolean).map(text => ` · ${text}`).join('');
+  if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
   const pair = facts.pairs?.[0];
-  if (pair?.gap_seconds != null) {
-    const gap = pair.gap_seconds < 3600 ? `${Math.round(pair.gap_seconds / 60)} 分钟` : `${(pair.gap_seconds / 3600).toFixed(1)} 小时`;
-    return `两侧相差 ${esc(gap)} · ${money}${facts.reference_conflict ? ' · 两侧参考号同域不同号' : ''}`;
-  }
-  return `两侧日期 ${esc((pair?.dates || []).join('／'))} · ${money}${facts.reference_conflict ? ' · 两侧参考号同域不同号' : ''}`;
+  if (pair?.gap_seconds != null) return `两侧相差 ${esc(mirrorGapText(pair.gap_seconds))} · ${money}${conflicts}`;
+  return `两侧日期 ${esc((pair?.dates || []).join('／'))} · ${money}${conflicts}`;
 }
 
-/* No pair of the group can be stated as one transfer (every candidate pair
- * carries contradicting references, or was told apart): "same" is not offered. */
-function mirrorSameUnavailable(group) { return Number(group?.facts?.pair_count) === 0; }
+function mirrorGapText(seconds) {
+  return seconds < 3600 ? `${Math.round(seconds / 60)} 分钟` : `${(seconds / 3600).toFixed(1)} 小时`;
+}
+
+/* "Same" for the whole group states its suggested pairs. It is offered only
+ * when those pairs pair every member: when no pair can be stated (every
+ * candidate pair carries contradicting scoped references, or was told apart),
+ * when the sides differ in size or a member is left unpaired (which record is
+ * the counterpart is then the user's to name, open PR review 7), and for a
+ * group too large to answer at once. Different order numbers in free
+ * summaries only lower the score. */
+function mirrorSameUnavailable(group) {
+  const facts = group?.facts || {}, count = Number(facts.pair_count);
+  return !!group?.oversize || !(count > 0) || (group?.payer_ids?.length ?? facts.payer_count) !== count
+    || (group?.payee_ids?.length ?? facts.payee_count) !== count;
+}
+
+function mirrorSameBlocked(group, multi) {
+  if (group.oversize) return `记录过多（${fmtCount(group.member_ids.length)} 条），请在下方逐对认定`;
+  if (Number(group.facts?.pair_count) > 0) return '两侧条数不同或有记录配不上，请在下方逐对指定哪一对是同一笔';
+  return group.facts?.reference_conflict
+    ? `两侧参考号同域不同号，无法配成${multi ? '同一批' : '同一笔'}；可答${multi ? '各自独立' : '两笔'}${multi ? '或逐对认定' : ''}`
+    : '各对此前均已认定不是同一笔，无可合并的配对';
+}
+
+/* The candidate pairs of a group, a page at a time, each with its two
+ * original records (time, amount, summary) and its own answer, so the user
+ * names the pair a voucher supports (open PR review 7). */
+function mirrorPairsMarkup(group) {
+  const page = group.pair_page;
+  if (!page || group.verdict) return '';
+  const key = esc(group.group_key);
+  const record = (label, row) => `<span class="sg-pair-row"><b>${label}</b> <time>${esc(row.trade_time || '—')}</time>
+    · ${moneyHtml(row.amount, row.currency)}${row.summary ? ` · ${esc(row.summary)}` : ''}</span>`;
+  const items = (page.items || []).map(item => {
+    const tags = [item.suggested && '建议配对', item.gap_seconds != null && `相差 ${mirrorGapText(item.gap_seconds)}`,
+      item.reference_conflict && '参考号同域不同号', item.order_conflict && '摘要单号不同',
+      item.judged === 'separate' && '已认定两笔'].filter(Boolean);
+    const answer = (verdict, label) => `<button type="button" class="btn small" data-mirror-pair="${verdict}" data-group="${key}"
+      data-payer="${esc(item.payer.id)}" data-payee="${esc(item.payee.id)}"${verdict === 'separate' && item.judged === 'separate'
+        ? ' data-locked="true" disabled' : ''}>${label}</button>`;
+    return `<li class="sg-pair${item.suggested ? ' suggested' : ''}">${record('付', item.payer)}${record('收', item.payee)}
+      ${tags.length ? `<span class="sg-pair-tags">${esc(tags.join(' · '))}</span>` : ''}
+      <span class="sg-pair-actions">${answer('same', '同一笔')}${answer('separate', '两笔')}</span></li>`;
+  }).join('');
+  const shown = (page.items || []).length, last = page.offset + shown;
+  const step = (offset, label, open) => `<button type="button" class="btn small" data-mirror-page="${offset}" data-group="${key}"
+    ${open ? '' : ' data-locked="true" disabled'}>${label}</button>`;
+  const pager = page.total > shown ? `<span class="sg-pair-pager">${step(Math.max(0, page.offset - page.limit), '上一页', page.offset > 0)}
+    <span>第 ${fmtCount(page.offset + 1)}–${fmtCount(last)} 对</span>${step(page.offset + page.limit, '下一页', last < page.total)}</span>` : '';
+  return `<div class="sg-pairs" role="group" aria-label="逐对认定"><p class="sg-pairs-head">逐对认定 · 候选 ${fmtCount(page.total)} 对</p>
+    <ol class="sg-pair-list">${items}</ol>${pager}</div>`;
+}
 
 function mirrorGroupMarkup(selection, visible) {
   const groups = selection.data.mirror_groups || [];
   if (!groups.length) return '';
   const items = groups.map(group => {
-    const complete = group.member_ids.every(id => visible.has(String(id)));
-    const multi = group.payer_ids.length > 1 || group.payee_ids.length > 1;
+    const complete = !group.oversize && group.member_ids.every(id => visible.has(String(id)));
+    const multi = group.oversize || group.payer_ids.length > 1 || group.payee_ids.length > 1;
     const score = Number(group.score_same) || 0;
     const unpairable = mirrorSameUnavailable(group);
-    const blocked = !unpairable ? '' : group.facts?.reference_conflict
-      ? `两侧参考号同域不同号，无法配成${multi ? '同一批' : '同一笔'}；可答${multi ? '各自独立' : '两笔'}`
-      : `各对此前均已认定不是同一笔，无可合并的配对`;
+    const blocked = unpairable ? mirrorSameBlocked(group, multi) : '';
+    const together = !unpairable && multi ? ` · 按下列建议配对 ${fmtCount(group.facts?.pair_count)} 对` : '';
     const option = (verdict, label, value) => `<button class="sg-item sg-mirror" type="button" data-mirror-verdict="${verdict}"
         data-group="${esc(group.group_key)}" aria-pressed="${String(group.verdict === verdict)}"${complete && !(verdict === 'same' && unpairable) ? '' : ' disabled'}>
         <span class="sg-main"><b>${label}</b></span>
         <span class="sg-score"><span class="sr-only">评分 </span><b>${esc(`${value}/100`)}</b></span>
-        <span class="sg-basis">${verdict === 'same' && blocked ? esc(blocked) : mirrorGroupBasis(group)}</span></button>`;
+        <span class="sg-basis">${verdict === 'same' && blocked ? esc(blocked)
+          : verdict === 'separate' && group.oversize ? esc('记录过多，请在下方逐对认定') : mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
     return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
       ${option('same', multi ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
-      <p class="sg-judgment" role="status">${complete ? '' : '筛选后只显示部分相关流水。'}</p></div>`;
+      <p class="sg-judgment" role="status">${complete || group.oversize ? '' : '筛选后只显示部分相关流水。'}</p>${mirrorPairsMarkup(group)}</div>`;
   }).join('');
   return `<section class="sgroup"><h3 class="sg-title">同笔</h3>
     <div class="sg-items" tabindex="0" role="region" aria-label="同笔列表">${items}</div></section>`;
+}
+
+/* Another page of a group's candidate pairs, bound to this modal's case and
+ * analysis revision; a page from a newer revision is not shown. */
+async function loadMirrorPairPage(selection, key, offset) {
+  const context = selection.context, group = (selection.data?.mirror_groups || []).find(item => item.group_key === key);
+  if (!group?.pair_page || selection.mirrorSubmitting || selection.mirrorPaging) return;
+  selection.mirrorPaging = true; syncContextSelection();
+  try {
+    const params = new URLSearchParams({ offset: String(Math.max(0, offset)), limit: String(group.pair_page.limit || 20) });
+    if (group.pair_page.anchor) params.set('anchor', group.pair_page.anchor);
+    const page = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-groups/${encodeURIComponent(key)}/pairs?${params}`);
+    if (!contextIsCurrent(selection, context) || state.ctx !== selection) return;
+    if (page?.group_key !== key || page.analysis_revision !== selection.data.analysis_revision) {
+      toast('分析已更新，请重新打开追踪核对', 'err'); return;
+    }
+    group.pair_page = page;
+    renderSuggestions(visibleContextRows(selection));
+    // Keep the new page in view inside the 同笔 column.
+    const list = [...document.querySelectorAll('#ctxSuggest [data-mirror-group]')]
+      .find(node => node.dataset.mirrorGroup === key)?.querySelector('.sg-pairs');
+    const box = list?.closest('.sg-items');
+    if (list?.getBoundingClientRect && box) box.scrollTop += list.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  } catch (error) {
+    if (contextIsCurrent(state.ctx, context)) toast(error.message || '候选配对未读取', 'err');
+  } finally {
+    selection.mirrorPaging = false;
+    if (state.ctx && !state.ctx.closed) syncContextSelection();
+  }
 }
 
 // A judgment changes which transaction-table rows render light and select
@@ -5079,14 +5166,17 @@ async function refreshMirrorRows(context) {
   if (isCurrentCase(context) && !state.graphLoading) await doSearch(state.search.page || 1, { refresh: true });
 }
 
-async function submitMirrorDecision(selection, key, verdict) {
+/* With ``pair`` ([payer id, payee id]) the answer is about that pair only. */
+async function submitMirrorDecision(selection, key, verdict, pair = null) {
   const context = selection.context, group = (selection.data?.mirror_groups || []).find(item => item.group_key === key);
-  if (!group || selection.mirrorSubmitting) return;
+  if (!group || selection.mirrorSubmitting || selection.mirrorPaging) return;
   selection.mirrorSubmitting = true; syncContextSelection();
   try {
+    const body = pair ? { group_key: key, member_ids: pair.map(String), verdict, scope: 'pair',
+      analysis_revision: selection.data.analysis_revision }
+      : { group_key: key, member_ids: group.member_ids.map(String), verdict, analysis_revision: selection.data.analysis_revision };
     const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/mirror-decisions`, {
-      method: 'POST', ...jsonOpts({ group_key: key, member_ids: group.member_ids.map(String), verdict,
-        analysis_revision: selection.data.analysis_revision }) });
+      method: 'POST', ...jsonOpts(body) });
     if (result?.group_key !== key) return;
     mirrorJudgment.decided.add(key);
     if (!contextIsCurrent(selection, context)) {
@@ -5192,8 +5282,12 @@ function syncContextSelection() {
   $$('#ctxSuggest .sg-item').filter(button => button.dataset.mirrorVerdict).forEach(button => {
     const group = selection?.data?.mirror_groups?.find(item => item.group_key === button.dataset.group);
     const visible = new Set(visibleContextRows(selection).map(row => String(row.id)));
-    button.disabled = !ready || !!selection?.mirrorSubmitting || !group?.member_ids.every(id => visible.has(String(id)))
+    button.disabled = !ready || !!selection?.mirrorSubmitting || !!selection?.mirrorPaging || !!group?.oversize
+      || !group?.member_ids.every(id => visible.has(String(id)))
       || button.dataset.mirrorVerdict === 'same' && mirrorSameUnavailable(group);
+  });
+  $$('#ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page]').forEach(button => {
+    button.disabled = !ready || !!selection?.mirrorSubmitting || !!selection?.mirrorPaging || button.dataset.locked === 'true';
   });
   $$('#ctxSuggest .sg-item').filter(button => !button.dataset.mirrorVerdict).forEach(button => {
     const selected = active?.key === button.dataset.key;
@@ -5541,6 +5635,18 @@ function renderSuggestions(rows) {
     button.onclick = () => {
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
       void submitMirrorDecision(selection, button.dataset.group, button.dataset.mirrorVerdict);
+    };
+  });
+  wrap.querySelectorAll('[data-mirror-pair]').forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      void submitMirrorDecision(selection, button.dataset.group, button.dataset.mirrorPair, [button.dataset.payer, button.dataset.payee]);
+    };
+  });
+  wrap.querySelectorAll('[data-mirror-page]').forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      void loadMirrorPairPage(selection, button.dataset.group, Number(button.dataset.mirrorPage));
     };
   });
   wrap.querySelectorAll('[data-destination-original]').forEach(button => {

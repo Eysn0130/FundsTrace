@@ -7,7 +7,7 @@ import pytest
 from app import db, mirror_pairs
 from test_cross_source_support import register, withdraw
 from test_ledger_mirror_pairs import ledger, listing, stats
-from test_mirror_pending_groups import decide
+from test_mirror_pending_groups import decide, name_pairs, refused_whole_same
 
 A, B = "SYN-A-0001", "SYN-B-0002"
 
@@ -263,7 +263,9 @@ def test_a_same_batch_answer_does_not_pair_records_already_told_apart(client, ma
     # it is the 4 January record.
     [shown] = group["facts"]["pairs"]
     assert sorted(hundred[key] for key in (shown["kept"], shown["folded"])) == ["2026-01-03 00:00:00", "2026-01-04 11:00:00"]
-    assert decide(client, cid, group, "same").status_code == 200
+    # One against two leaves an incoming record unpaired: the user names the pair.
+    refused_whole_same(decide(client, cid, group, "same"))
+    name_pairs(client, cid, [shown])
     roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"] if item["amount"] == "100.00"}
     assert roles["2026-01-03 15:00:00"] is None
     assert {roles["2026-01-03 00:00:00"], roles["2026-01-04 11:00:00"]} == {"kept", "folded"}
@@ -291,10 +293,12 @@ def test_withdrawing_a_neighbour_after_a_same_batch_answer_keeps_the_stated_pair
     ids = [int(item["id"]) for item in listing(client, cid)["items"]]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     assert canvas(client, cid) == (3, "300.00", 1)
-    group = answer(client, cid, "same")
-    # One outgoing against two incoming: the batch is two transfers, and the
-    # pair shown to the user (the earlier incoming record) is the stated one.
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    # One outgoing against two incoming: "same batch" would choose the
+    # counterpart, so the user names the pair (the earlier incoming record).
     assert [pair["gap_seconds"] for pair in group["facts"]["pairs"]] == [600]
+    refused_whole_same(decide(client, cid, group, "same"))
+    name_pairs(client, cid, group["facts"]["pairs"])
     assert canvas(client, cid) == (2, "200.00", 0)
     roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"]}
     assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-02 10:10:00": "folded", "2026-01-02 10:20:00": None}
@@ -349,7 +353,8 @@ def test_the_rest_of_an_independent_batch_can_still_be_answered_same(client, mak
     # apart, so the group shows as answered and offers its full matching.
     [group] = shown_groups(client, cid)
     assert (group["verdict"], len(group["member_ids"]), len(group["facts"]["pairs"])) == ("separate", 3, 1)
-    assert decide(client, cid, group, "same").status_code == 200
+    refused_whole_same(decide(client, cid, group, "same"))
+    name_pairs(client, cid, group["facts"]["pairs"])
     roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"]}
     assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-02 10:10:00": "folded", "2026-01-02 10:30:00": None}
     assert canvas(client, cid) == (2, "200.00", 0)
@@ -367,19 +372,21 @@ def test_pairs_told_apart_one_by_one_are_merged_exactly_as_shown(client, make_ca
     # Three records, 10:00 and 10:10 told apart: the batch shown pairs 10:00 with 10:20.
     [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
     assert shown(group) == [["10:00", "10:20"]]
-    assert decide(client, cid, group, "same").status_code == 200
+    refused_whole_same(decide(client, cid, group, "same"))
+    name_pairs(client, cid, group["facts"]["pairs"])
     assert merged() == [["10:00", "10:20"]] and canvas(client, cid) == (2, "200.00", 0)
     # The user turns that pair back into two transfers.
     [pair] = [item for item in shown_groups(client, cid) if item["verdict"] == "same"]
     assert decide(client, cid, pair, "separate").status_code == 200
     assert merged() == [] and canvas(client, cid) == (3, "300.00", 0)
     # Both adjacent pairs now carry a "separate" fact from different answers.
-    # The three form one group shown as answered; choosing "same batch" merges
-    # exactly the pair the modal shows, and the third record counts on its own.
+    # The three form one group shown as answered; naming the pair the modal
+    # shows merges exactly it, and the third record counts on its own.
     [trio] = shown_groups(client, cid)
     assert (trio["verdict"], len(trio["member_ids"])) == ("separate", 3)
     assert shown(trio) == [["10:00", "10:10"]]
-    assert decide(client, cid, trio, "same").status_code == 200
+    refused_whole_same(decide(client, cid, trio, "same"))
+    name_pairs(client, cid, trio["facts"]["pairs"])
     assert merged() == [["10:00", "10:10"]]
     assert canvas(client, cid) == (2, "200.00", 0)
     assert case_counted(client, cid) == (2, "200.00", 1)

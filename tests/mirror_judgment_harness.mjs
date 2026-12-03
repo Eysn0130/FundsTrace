@@ -173,7 +173,7 @@ test('re-tracking a member of a group waiting in the open round keeps it asked a
   assert.deepEqual(h.opened, ['10', '11']);
 });
 
-test('the canvas dot marks only edges holding both rows of an undecided pair (P0-3)', () => {
+test('the canvas dot marks edges showing both sides of an undecided group (P0-3, open PR review 6)', () => {
   const h = harness([]);
   const pair = group('g1', '10', '13');
   const three = { group_key: 'g3', payer_ids: ['20', '21'], payee_ids: ['23'], member_ids: ['20', '21', '23'],
@@ -181,12 +181,32 @@ test('the canvas dot marks only edges holding both rows of an undecided pair (P0
   const edges = [
     { source: 'A', target: 'B', ids: [10, 13, 99] },        // both rows of the pair (numeric IDs compare as strings)
     { source: 'A', target: 'C', ids: ['10'] },              // a window showing one side only
-    { source: 'D', target: 'E', ids: ['21', '23'] },        // two members that are not a matched pair
+    { source: 'D', target: 'E', ids: ['21', '23'] },        // a payer and a payee of the group, not its suggested pair
+    { source: 'H', target: 'I', ids: ['20', '21'] },        // two payers, no payee
     { source: 'F', target: 'G', ids: ['10', '13'], kind: 'source_ledger' },
   ];
-  assert.deepEqual(h.dots(edges, [pair, three]), ['A=>B']);
+  assert.deepEqual(h.dots(edges, [pair, three]), ['A=>B', 'D=>E']);
   assert.deepEqual(h.dots(edges, []), [], 'a decided group is no longer pending');
   assert.deepEqual(h.dots(edges, undefined), []);
+});
+
+// The /api/graph response of tests/test_mirror_pair_naming.py (three rows,
+// every pair carrying different references of one scope: no suggested pair).
+const REVIEW6 = { edges: [{ source: 'fte_payer', target: 'fte_payee', ids: [1, 2, 3], cnt: 3, total: '300.00' }],
+  mirror_pending: [{ group_key: '8a6ae15122001229edb8866f56e342af', score_same: 15, oversize: false,
+    facts: { payer_count: 2, payee_count: 1, amount: '100.00', currency: 'CNY', pairs: [], pair_count: 0, least_count: 3,
+      separate_count: 3, reference_conflict: true },
+    payer_ids: ['2', '3'], payee_ids: ['1'], member_ids: ['1', '2', '3'] }] };
+
+test('open PR review 6: a pending group without a suggested pair still draws its dot and opens', async () => {
+  const graph = process.env.FT_REVIEW6_GRAPH ? JSON.parse(process.env.FT_REVIEW6_GRAPH) : REVIEW6;
+  const [edge] = graph.edges, [pending] = graph.mirror_pending;
+  assert.equal(pending.facts.pairs.length, 0);
+  const h = harness(graph.mirror_pending);
+  assert.deepEqual(h.dots(graph.edges, graph.mirror_pending), [`${edge.source}=>${edge.target}`]);
+  clickDot(h, edge); await wait();
+  assert.deepEqual(h.opened, [pending.payer_ids.find(id => edge.ids.map(String).includes(id))],
+    'the modal opens at a payer-side row shown on the edge');
 });
 
 test("clicking an edge dot asks about that edge's undecided group (P0-3)", async () => {
@@ -289,18 +309,47 @@ test('a batch whose every pair contradicts by reference does not offer "same bat
     facts: { payer_count: 2, payee_count: 1, amount: '100.00', currency: 'CNY', pairs: [], pair_count: 0, reference_conflict: true } };
   const [same, separate] = markup([blocked]);
   assert.deepEqual([same.verdict, same.label, same.disabled, same.score], ['same', '同一批', true, '15/100']);
-  assert.equal(same.basis, '两侧参考号同域不同号，无法配成同一批；可答各自独立');
+  assert.equal(same.basis, '两侧参考号同域不同号，无法配成同一批；可答各自独立或逐对认定');
   assert.deepEqual([separate.verdict, separate.label, separate.disabled, separate.score], ['separate', '各自独立', false, '85/100']);
   assert.match(separate.basis, /付款方 2 条 · 收款方 1 条/);
-  // A batch with a pair to state stays offered, and says it holds such references.
+  // Two payers against one payee leave a payer unpaired: which one is the
+  // counterpart is the user's to name pair by pair (open PR review 7).
   const open = { ...blocked, facts: { ...blocked.facts, pairs: [{ kept: '2', folded: '3', gap_seconds: 600, dates: ['2026-01-01'] }], pair_count: 1 } };
-  const [offered] = markup([open]);
-  assert.equal(offered.disabled, false); assert.match(offered.basis, /含同域不同号的参考号/);
+  const [unequal] = markup([open]);
+  assert.equal(unequal.disabled, true); assert.equal(unequal.basis, '两侧条数不同或有记录配不上，请在下方逐对指定哪一对是同一笔');
+  // A batch whose pairs pair every member stays offered and says what it states.
+  const even = { ...open, payer_ids: ['1', '2'], payee_ids: ['3', '4'], member_ids: ['1', '2', '3', '4'],
+    facts: { ...open.facts, payee_count: 2, pair_count: 2, pairs: [{ kept: '1', folded: '3', gap_seconds: 600, dates: ['2026-01-01'] },
+      { kept: '2', folded: '4', gap_seconds: 600, dates: ['2026-01-01'] }] } };
+  const [offered] = markup([even]);
+  assert.equal(offered.disabled, false); assert.match(offered.basis, /含同域不同号的参考号 · 按下列建议配对 2 对$/);
   // One payer against one payee keeps its pair and is always the user's to answer.
   const single = { group_key: 's', payer_ids: ['1'], payee_ids: ['3'], member_ids: ['1', '3'], score_same: 15, verdict: null,
     facts: { payer_count: 1, payee_count: 1, amount: '100.00', currency: 'CNY', pair_count: 1, reference_conflict: true,
       pairs: [{ kept: '1', folded: '3', gap_seconds: 1, dates: ['2026-01-01'] }] } };
   assert.deepEqual(markup([single]).map(item => [item.label, item.disabled]), [['同一笔', false], ['两笔', false]]);
+});
+
+test('different summary order numbers lower the score and name the reason, but never disable "same"', () => {
+  // v1 rewrites a 409 into a generic message, so the modal itself must show
+  // the reason: the basis names the differing summary order numbers.
+  const single = { group_key: 's', payer_ids: ['1'], payee_ids: ['3'], member_ids: ['1', '3'], score_same: 15, verdict: null,
+    facts: { payer_count: 1, payee_count: 1, amount: '100.00', currency: 'CNY', pair_count: 1, order_conflict: true,
+      pairs: [{ kept: '1', folded: '3', gap_seconds: 30, dates: ['2026-01-02'] }] } };
+  const [same, separate] = markup([single]);
+  assert.deepEqual([same.label, same.disabled, same.score, separate.score], ['同一笔', false, '15/100', '85/100']);
+  assert.equal(same.basis, '两侧相差 1 分钟 · CNY 100.00 · 两侧摘要单号不同');
+  // Two against two, every pair naming different orders: the batch keeps its
+  // complete matching and "same batch" stays the user's to answer.
+  const batch = { group_key: 'b', payer_ids: ['1', '2'], payee_ids: ['3', '4'], member_ids: ['1', '2', '3', '4'], score_same: 15, verdict: null,
+    facts: { payer_count: 2, payee_count: 2, amount: '100.00', currency: 'CNY', pair_count: 2, order_conflict: true,
+      pairs: [{ kept: '1', folded: '3', gap_seconds: 30, dates: ['2026-01-02'] }, { kept: '2', folded: '4', gap_seconds: 20, dates: ['2026-01-02'] }] } };
+  const [together, apart] = markup([batch]);
+  assert.deepEqual([together.label, together.disabled, apart.label, apart.disabled], ['同一批', false, '各自独立', false]);
+  assert.equal(together.basis, '付款方 2 条 · 收款方 2 条 · 每条 CNY 100.00 · 含摘要单号不同的记录 · 按下列建议配对 2 对');
+  // Only the user's own earlier answers can leave such a group without a pair; the reason says so.
+  const answered = { ...batch, facts: { ...batch.facts, pairs: [], pair_count: 0 } };
+  assert.equal(markup([answered])[0].basis, '各对此前均已认定不是同一笔，无可合并的配对');
 });
 
 test('the modal keeps an unavailable "same" disabled when it re-syncs its controls', () => {
@@ -317,6 +366,83 @@ test('a refused request shows its message, never the raw error body', async () =
     vm.runInContext(app.slice(from, to), context); return context.api('/synthetic').then(() => 'resolved', error => error.message); };
   assert.equal(await failing('{"error":{"code":"http_409","message":"请求失败，请检查输入后重试"}}'), '请求失败，请检查输入后重试');
   assert.equal(await failing('{"detail":"同笔分组已变化，请重新打开追踪核对"}'), '同笔分组已变化，请重新打开追踪核对');
+  // A coded v1 refusal keeps its reason for the modal's notice.
+  assert.equal(await failing('{"error":{"code":"mirror_group_changed","message":"同笔分组已变化，请重新打开追踪核对"}}'),
+    '同笔分组已变化，请重新打开追踪核对');
   assert.equal(await failing('{"unexpected":true}'), '请求失败，请稍后重试');
   assert.equal(await failing('纯文本提示'), '纯文本提示');
+});
+
+// Open PR review 7: the 同笔 column lists each candidate pair with its two
+// original records, and a pair can be answered on its own.
+function markupHtml(groups) {
+  const from = app.indexOf('function mirrorGroupBasis('), to = app.indexOf('// A judgment changes which transaction-table rows', from);
+  const context = vm.createContext({ esc: value => String(value).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])),
+    moneyHtml: (amount, currency) => `${currency} ${amount}`, fmtCount: String });
+  vm.runInContext(app.slice(from, to), context);
+  const visible = new Set(groups.flatMap(item => item.member_ids.map(String)));
+  return context.mirrorGroupMarkup({ data: { mirror_groups: groups } }, visible);
+}
+const record = (id, time, summary) => ({ id, trade_time: `2026-01-02 ${time}`, amount: '100.00', currency: 'CNY', summary });
+const voucherGroup = { group_key: 'v', payer_ids: ['1', '2'], payee_ids: ['3'], member_ids: ['1', '2', '3'], score_same: 30, verdict: null,
+  oversize: false, facts: { payer_count: 2, payee_count: 1, amount: '100.00', currency: 'CNY', pair_count: 1,
+    pairs: [{ kept: '1', folded: '3', gap_seconds: 3600, dates: ['2026-01-02'] }] },
+  pair_page: { group_key: 'v', anchor: null, total: 2, offset: 0, limit: 20, analysis_revision: 'r1', items: [
+    { payer: record('1', '09:00:00', '采购物料'), payee: record('3', '10:00:00', '设备检修'), suggested: true, gap_seconds: 3600,
+      reference_conflict: false, order_conflict: false, judged: null },
+    { payer: record('2', '09:30:00', '设备检修'), payee: record('3', '10:00:00', '设备检修'), suggested: false, gap_seconds: 1800,
+      reference_conflict: false, order_conflict: false, judged: 'separate' }] } };
+
+test('open PR review 7: each candidate pair shows its two records and its own answer', () => {
+  const html = markupHtml([voucherGroup]);
+  const pairs = [...html.matchAll(/<li class="sg-pair( suggested)?">([\s\S]*?)<\/li>/g)];
+  assert.equal(pairs.length, 2);
+  const text = item => item[2].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+  assert.equal(text(pairs[0]), '付 2026-01-02 09:00:00 · CNY 100.00 · 采购物料收 2026-01-02 10:00:00 · CNY 100.00 · 设备检修 建议配对 · 相差 1.0 小时 同一笔两笔');
+  assert.equal(pairs[0][1], ' suggested');
+  assert.match(text(pairs[1]), /付 2026-01-02 09:30:00 · CNY 100\.00 · 设备检修收 2026-01-02 10:00:00 .* 相差 30 分钟 · 已认定两笔/);
+  const buttons = [...pairs[1][2].matchAll(/<button[^>]*data-mirror-pair="(\w+)"[^>]*data-payer="(\d+)" data-payee="(\d+)"([^>]*)>/g)]
+    .map(([, verdict, payer, payee, rest]) => [verdict, payer, payee, / disabled/.test(rest)]);
+  assert.deepEqual(buttons, [['same', '2', '3', false], ['separate', '2', '3', true]], 'a pair told apart can still be named the same');
+  // Two payers for one payee: "same batch" would pick the counterpart, so it is not offered.
+  const [same] = markup([voucherGroup]);
+  assert.equal(same.disabled, true);
+  assert.doesNotMatch(html, /data-mirror-page/, 'one page needs no pager');
+});
+
+test('open PR review 7: a group over the limit is answered pair by pair, a page at a time', () => {
+  const members = Array.from({ length: 65 }, (_, n) => String(n + 1));
+  const big = { group_key: 'big', payer_ids: members.slice(0, 33), payee_ids: members.slice(33), member_ids: members, score_same: 60,
+    verdict: null, oversize: true, facts: { payer_count: 33, payee_count: 32, amount: '100.00', currency: 'CNY', pair_count: 32, pairs: [] },
+    pair_page: { group_key: 'big', anchor: '1', total: 1056, offset: 20, limit: 20, analysis_revision: 'r1',
+      items: Array.from({ length: 20 }, (_, n) => ({ payer: record('1', '10:00:00', '转账'), payee: record(String(34 + n), '10:10:00', '转账'),
+        suggested: false, gap_seconds: 600, reference_conflict: false, order_conflict: false, judged: null })) } };
+  const [same, separate] = markup([big]);
+  assert.deepEqual([same.label, same.disabled, same.basis], ['同一批', true, '记录过多（65 条），请在下方逐对认定']);
+  assert.deepEqual([separate.label, separate.disabled, separate.basis], ['各自独立', true, '记录过多，请在下方逐对认定']);
+  const html = markupHtml([big]);
+  assert.equal([...html.matchAll(/data-mirror-pair="same"/g)].length, 20);
+  assert.match(html, /逐对认定 · 候选 1056 对/);
+  assert.doesNotMatch(html, /筛选后只显示部分相关流水/);
+  const pager = [...html.matchAll(/data-mirror-page="(\d+)"[^>]*?( data-locked="true" disabled)?>([^<]+)</g)].map(([, offset, locked, label]) => [label, offset, !!locked]);
+  assert.deepEqual(pager, [['上一页', '0', false], ['下一页', '40', false]]);
+  assert.match(html, /第 21–40 对/);
+});
+
+test('open PR review 7: naming a pair posts that pair only, within the request limit', async () => {
+  const sent = [];
+  const from = app.indexOf('async function refreshMirrorRows('), to = app.indexOf('function closeContext(', from);
+  const state = { caseId: 1, search: { page: 1 }, graphLoading: false, graphView: {}, lastGraph: {}, ctx: null };
+  const selection = { context: { caseId: 1 }, flowId: '2', data: { analysis_revision: 'r1', mirror_groups: [voucherGroup] } };
+  state.ctx = selection;
+  const context = vm.createContext({ state, console, mirrorJudgment: { decided: new Set() },
+    $: () => ({ scrollTop: 0 }), $$: () => [], syncContextSelection() {}, jsonOpts: body => ({ body }), toast() {},
+    api: async (url, options) => { sent.push(JSON.parse(JSON.stringify([url, options.body]))); return { group_key: 'v' }; },
+    contextIsCurrent: () => true, isCurrentCase: () => true, loadGraph: async () => {}, doSearch: async () => {}, loadContext: async () => {} });
+  vm.runInContext(app.slice(from, to), context);
+  await context.submitMirrorDecision(selection, 'v', 'same', ['2', '3']);
+  assert.deepEqual(sent, [['/api/v1/cases/1/mirror-decisions',
+    { group_key: 'v', member_ids: ['2', '3'], verdict: 'same', scope: 'pair', analysis_revision: 'r1' }]]);
+  await context.submitMirrorDecision(selection, 'v', 'separate');
+  assert.deepEqual(sent[1][1], { group_key: 'v', member_ids: ['1', '2', '3'], verdict: 'separate', analysis_revision: 'r1' });
 });

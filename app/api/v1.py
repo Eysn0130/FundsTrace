@@ -18,7 +18,7 @@ from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequ
                      CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
-from .models import MirrorDecisionRequest, MirrorDecisionResult
+from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage
 from .models import ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview
 from .models import (ImportRecordedClock, ImportRecordedClockRequest, ImportReadyEvidence, ImportReadyProposal, ImportReadyProposalRequest, ImportReadyReadRequest,
                      ImportReadyVerdict, ImportReadyVerifyRequest)
@@ -149,7 +149,21 @@ def mirror_decision(case_id: CaseId, body: MirrorDecisionRequest):
     """Decide whether a pending group of two-ledger records is one transfer."""
     from app import mirror_pairs
     cases.require_case(case_id)
-    return mirror_pairs.decide(int(case_id), body.group_key, body.member_ids, body.verdict, body.analysis_revision)
+    return mirror_pairs.decide(int(case_id), body.group_key, body.member_ids, body.verdict, body.analysis_revision,
+                               scope=body.scope)
+
+
+@router.get("/cases/{case_id}/mirror-groups/{group_key}/pairs", response_model=MirrorPairPage,
+            operation_id="v1_mirror_group_pairs")
+def mirror_group_pairs(case_id: CaseId, group_key: str = Path(pattern=r"^[0-9a-f]{32}$"),
+                       offset: int = Query(0, ge=0, le=1_000_000), limit: int = Query(20, ge=1, le=64),
+                       anchor: str | None = Query(None, pattern=r"^[1-9][0-9]{0,18}$")):
+    """Candidate pairs of one pending same-pair group, a page at a time."""
+    from app import analysis_snapshot, db, mirror_pairs
+    cases.require_case(case_id)
+    with db._lock:
+        page = mirror_pairs.pair_page(int(case_id), group_key, offset, limit, anchor)
+        return {**page, "analysis_revision": analysis_snapshot.revision(int(case_id))}
 
 
 @router.get("/cases/{case_id}/imports", response_model=ImportSessionList, operation_id="v1_import_sessions")
