@@ -1068,7 +1068,7 @@ def held_rows(case, plan, rows, session, snapshot):
 
         # The numbers of each table region's fact-equal rows, every row read
         # against all the others (``_region_numbers``), and their texts.
-        regions, region_texts, widened = {}, {}, {}
+        regions, region_texts, pools = {}, {}, {}
         located = {item["_source_row"]: (item, member, original) for item, member, _, original in present}
 
         def region_mapped(member, original):
@@ -1087,21 +1087,32 @@ def held_rows(case, plan, rows, session, snapshot):
                 region_texts[where] = texts
             return regions[where]
 
-        def reads_alike(item, member, original, registered_cells):
-            """Whether each issued number a registered row shares with this row
-            reads as one number among the numbers of this row's region."""
-            region_numbers(item, member, original)
+        def registered_same(item, member, original):
+            """Compare this row's numbers with registered rows of its facts.
+
+            The numbers of the row's region are read together with those of
+            every registered row of the same facts and own account: beside a
+            registered PAY-1-23 and PAY-12-3, PAY123 is neither.
+            """
             where = (member, original[0], facts(item))
-            for name, (_, text) in (_unmapped_cells(original, region_mapped(member, original)) or {}).items():
-                if not (_issued(name) and text and name in registered_cells and registered_cells[name][1]):
-                    continue
-                stated = registered_cells[name][1]
-                if (where, name, stated) not in widened:
-                    widened[where, name, stated] = _region_numbers({*region_texts[where].get(name, ()), stated})
-                reading = widened[where, name, stated]
-                if reading[text] != reading[stated]:
-                    return False
-            return True
+            if where not in pools:
+                region_numbers(item, member, original)
+                texts = defaultdict(set, {name: set(found) for name, found in region_texts[where].items()})
+                for _, prior, src, old_member, _, old_number, _ in history.get(key, ()):
+                    if (importer._posting_key(prior), prior.get("self_account") or "", prior.get("self_name") or "") != where[2]:
+                        continue
+                    for name, (_, text) in (_unmapped_cells(old.get(src, {}).get((old_member, old_number)), frozenset()) or {}).items():
+                        if _issued(name) and text:
+                            texts[name].add(text)
+                pools[where] = _same_in({name: _region_numbers(found) for name, found in texts.items()})
+            return pools[where]
+
+        def reads_alike(item, member, original, registered_cells):
+            """Whether each issued number a registered row shares with this row reads as one number."""
+            same = registered_same(item, member, original)
+            return all(same(name, text, registered_cells[name][1])
+                       for name, (_, text) in (_unmapped_cells(original, region_mapped(member, original)) or {}).items()
+                       if _issued(name) and text and name in registered_cells and registered_cells[name][1])
 
         for item, member, number, original in present:
             pos=item["_source_row"]
@@ -1180,7 +1191,8 @@ def held_rows(case, plan, rows, session, snapshot):
                     if own != (importer._posting_key(prior), prior.get("self_account") or "", prior.get("self_name") or ""):
                         continue
                     registered_row = old.get(src, {}).get((old_member, old_number))
-                    relation = _unmapped_relation(item, original, registered_row, mapped, registered=True)
+                    relation = _unmapped_relation(item, original, registered_row, mapped, registered=True,
+                                                  same=registered_same(item, member, original))
                     if relation is not None and relation[0] == "distinct":
                         separated(pos, relation[1], relation[2], "本案已登记来源")
                         break

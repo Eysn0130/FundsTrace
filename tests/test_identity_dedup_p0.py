@@ -1463,3 +1463,89 @@ def test_another_copy_of_a_table_with_an_ambiguous_number_adds_nothing(client, m
     assert paid() == (payments, f"{payments}00.00")
     assert (_import(client, case_id, f"copy.{kind}", blob)["ok"]) == 0
     assert paid() == (payments, f"{payments}00.00")
+
+
+NUMBERED_HEAD = [*PAYMENT_HEAD, "支付唯一编号"]
+
+
+def _numbered(numbers, kind="csv"):
+    return _table([NUMBERED_HEAD, *([*PAYMENT_ROW, number] for number in numbers)], kind)
+
+
+def _payments_on_one_number_each(client, case_id):
+    """Payments on the canvas, after checking no flow holds two numbers the rule tells apart.
+
+    Two numbers written in parts that differ part by part, or two numbers in
+    one piece that differ without separators, are never one payment.
+    """
+    from app.services.import_posting_overlap import _number_reading
+    for found in _payment_numbers(client, case_id):
+        readings = {_number_reading(value) for _, value in found}
+        assert len({parts for _, parts in readings if parts is not None}) <= 1, found
+        assert len({key for key, parts in readings if parts is None}) <= 1, found
+    items = _flows(client, case_id)
+    if not items:
+        return 0
+    [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
+    return edge["cnt"]
+
+
+@pytest.mark.parametrize("order", ["ABC", "ACB", "BAC", "BCA", "CAB", "CBA"])
+def test_a_number_that_reads_as_numbers_of_two_other_files_never_joins_them(client, make_case, order):
+    """Review control: A states PAY-1-23, B PAY-12-3, C PAY123 and PAY999, in any order.
+
+    PAY123 reads as both earlier numbers, which are two: it never puts them
+    on one flow. A later ambiguous spelling may be counted on its own, so
+    the count is 3 or 4.
+    """
+    case_id = make_case()
+    files = {"A": ("PAY-1-23",), "B": ("PAY-12-3",), "C": ("PAY123", "PAY999")}
+    for name in order:
+        _import(client, case_id, f"{name}.csv", _numbered(files[name]))
+    assert _payments_on_one_number_each(client, case_id) >= 3
+
+
+@pytest.mark.parametrize("pair_first", [True, False])
+@pytest.mark.parametrize("withdrawn", ["pair", "single"])
+def test_a_number_in_one_piece_beside_two_registered_numbers_it_reads_as_is_its_own(client, make_case, pair_first, withdrawn):
+    """Review control: [PAY-1-23, PAY-12-3] and a table of PAY123 alone, in either order: three payments.
+
+    Withdrawing either table and uploading it again returns to three.
+    """
+    case_id = make_case()
+    files = {"pair": _numbered(("PAY-1-23", "PAY-12-3")), "single": _numbered(("PAY123",))}
+    receipts = {}
+    for name in (("pair", "single") if pair_first else ("single", "pair")):
+        view = _send(client, case_id, f"{name}.csv", files[name])
+        receipts[name] = (view, _commit(client, case_id, view))
+    assert _payments_on_one_number_each(client, case_id) == 3
+    view, receipt = receipts[withdrawn]
+    response = client.delete(f"/api/v1/cases/{case_id}/sources/{view['import_id']}/operation",
+                             params={"expected_batch_id": str(receipt["batch_id"])})
+    assert response.status_code == 200, response.text
+    assert _payments_on_one_number_each(client, case_id) == (1 if withdrawn == "pair" else 2)
+    _import(client, case_id, f"{withdrawn}.csv", files[withdrawn])
+    assert _payments_on_one_number_each(client, case_id) == 3
+
+
+def test_files_of_numbers_in_parts_and_in_one_piece_never_join_two_numbers(client, make_case):
+    """Random files of a few spellings, csv or xlsx, one withdrawn and uploaded again, under a fixed seed."""
+    import random
+    rng = random.Random(20261203)
+    spellings = ["PAY-1-23", "PAY-12-3", "PAY123", "PAY-01-23", "PAY999", "PAY_12_3"]
+    for round_number in range(6):
+        case_id = make_case(f"Synthetic spellings {round_number}")
+        imports = []
+        for file_number in range(3):
+            kind = rng.choice(["csv", "xlsx"])
+            blob = _numbered(rng.sample(spellings, rng.randint(1, 3)), kind)
+            view = _send(client, case_id, f"f{file_number}.{kind}", blob)
+            imports.append((view, _commit(client, case_id, view), kind, blob))
+            _payments_on_one_number_each(client, case_id)
+        view, receipt, kind, blob = rng.choice(imports)
+        response = client.delete(f"/api/v1/cases/{case_id}/sources/{view['import_id']}/operation",
+                                 params={"expected_batch_id": str(receipt["batch_id"])})
+        assert response.status_code == 200, response.text
+        _payments_on_one_number_each(client, case_id)
+        _import(client, case_id, f"again.{kind}", blob)
+        _payments_on_one_number_each(client, case_id)
