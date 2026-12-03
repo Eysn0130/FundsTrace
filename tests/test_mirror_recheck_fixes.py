@@ -536,3 +536,44 @@ def test_the_canvas_reads_its_undecided_groups_in_a_fixed_number_of_queries(clie
     found = mirror_pairs.pending_on_canvas(cid, 0)
     assert len(found) == 6
     assert calls[0] <= 5
+
+
+# Incremental review of 04a5b2b: the preferred pairings are found exactly ---
+
+def ordered_case(client, make_case, payments, receipts, receipts_first):
+    cid = make_case(f"Synthetic exact pairing {next(_names)}")
+    files = [book("payer.csv", A, B, "借", payments), book("payee.csv", B, A, "贷", receipts)]
+    for carrier in (files[::-1] if receipts_first else files):
+        register(client, cid, carrier)
+    return cid, track_all(client, cid)
+
+
+@pytest.mark.parametrize("receipts_first", [False, True], ids=["payments-first", "receipts-first"])
+def test_two_uncrossed_pairings_leaving_different_payments_are_left_to_the_user(client, make_case, receipts_first):
+    # Two receipts in one second whose balances chain (600 then 700). Both
+    # P(10:00:10)-600 with P(10:00:20)-700 and P(10:00:20)-600 with
+    # P(10:00:30)-700 cross nothing and tie on seconds, yet leave a different
+    # payment out: nothing is folded.
+    cid, value = ordered_case(client, make_case,
+                              [(f"2026-01-02 10:00:{second}", "100.00", f"{900 - n * 100}.00", "转账")
+                               for n, second in enumerate(("10", "20", "30"))],
+                              [("2026-01-02 10:00:20", "100.00", "600.00", "转账"),
+                               ("2026-01-02 10:00:20", "100.00", "700.00", "转账")], receipts_first)
+    assert edges(value) == [(5, "500.00")]
+    [group] = value["mirror_pending"]
+    assert (len(group["payer_ids"]), len(group["payee_ids"])) == (3, 2)
+
+
+@pytest.mark.parametrize("receipts_first", [False, True], ids=["payments-first", "receipts-first"])
+def test_the_one_uncrossed_optimal_pairing_is_folded(client, make_case, receipts_first):
+    # P1 names an order Q1 contradicts. P1-Q2 with P2-Q1 and P1-Q2 with P2-Q3
+    # tie on seconds; only the second crosses no posting order: 3 笔 300.00.
+    payments = [("2026-01-02 10:00:00", "100.00", "900.00", "订单号 PAY0001"), ("2026-01-02 10:00:20", "100.00", "800.00", "转账")]
+    receipts = [("2026-01-02 10:00:10", "100.00", "600.00", "订单号 PAY0009"), ("2026-01-02 10:00:20", "100.00", "700.00", "转账"),
+                ("2026-01-02 10:00:30", "100.00", "800.00", "转账")]
+    cid, value = ordered_case(client, make_case, payments, receipts, receipts_first)
+    assert edges(value) == [(3, "300.00")] and value["mirror_pending"] == []
+    clock = lambda item: (item["self_account"] == item["payer_account"], item["trade_time"][-8:])
+    items = {item["id"]: item for item in listing(client, cid)["items"]}
+    folded = {frozenset((clock(item), clock(items[item["mirror_peer_id"]]))) for item in items.values() if item["mirror_role"] == "kept"}
+    assert folded == {frozenset(((True, "10:00:00"), (False, "10:00:20"))), frozenset(((True, "10:00:20"), (False, "10:00:30")))}

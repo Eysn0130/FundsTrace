@@ -42,7 +42,6 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
 from datetime import date, timedelta
-from itertools import combinations
 import hashlib
 import json
 import re
@@ -331,14 +330,152 @@ def _kuhn(lefts, adjacent):
     return {left: right for right, left in taken.items()}
 
 
-_SHARED, _CLOCK, _ORDER, _CLASS = 1 << 48, 1 << 20, 1 << 24, 1 << 18
+_SHARED, _CLOCK = 1 << 48, 1 << 20
+SEARCH_LIMIT = 5000
 
 
-def _crossing(matching, ranks):
-    """Whether two pairs cross: one ledger books them in one order and the
-    other ledger in the opposite order."""
-    return any(ranks[a] < ranks[c] and ranks[b] > ranks[d] or ranks[a] > ranks[c] and ranks[b] < ranks[d]
-               for (a, b), (c, d) in combinations(matching, 2))
+class _Undecided(Exception):
+    """The search for the optimal pairings ran past SEARCH_LIMIT."""
+
+
+def _slack(left, right, cost):
+    """A minimum-cost maximum matching and what every optimal one may change.
+
+    The matching is a minimum-cost flow of maximum value; potentials of its
+    residual graph (shortest distances from a root reaching every node) give
+    each arc a nonnegative reduced cost. Every optimal flow of that value
+    differs from it only on arcs of zero reduced cost (complementary
+    slackness), so a maximum matching is optimal exactly when each pair it
+    adds or drops, and each record it matches or leaves that the first one
+    did not, has zero reduced cost. Returns (matching, state of each allowed
+    pair: "fixed" in every optimal matching, "tight" usable, None never,
+    records whose matched or unmatched state may change)."""
+    best = _assign(cost)
+    taken = set(best.values())
+    arcs = [(("p", payer), "S", 0) if payer in best else ("S", ("p", payer), 0) for payer in left]
+    arcs += [("T", ("q", payee), 0) if payee in taken else (("q", payee), "T", 0) for payee in right]
+    arcs += [(("q", payee), ("p", payer), -value) if best.get(payer) == payee else (("p", payer), ("q", payee), value)
+             for (payer, payee), value in cost.items()]
+    distance = dict.fromkeys({node for arc in arcs for node in arc[:2]}, 0)
+    for _ in range(len(distance)):
+        changed = False
+        for tail, head, value in arcs:
+            if distance[tail] + value < distance[head]:
+                distance[head], changed = distance[tail] + value, True
+        if not changed:
+            break
+    state = {}
+    for (payer, payee), value in cost.items():
+        reduced = value + distance[("p", payer)] - distance[("q", payee)]
+        state[(payer, payee)] = "fixed" if reduced < 0 else "tight" if reduced == 0 else None
+    flexible = {payer for payer in left if distance["S"] == distance[("p", payer)]}
+    flexible |= {payee for payee in right if distance[("q", payee)] == distance["T"]}
+    return best, state, flexible
+
+
+def _pairings(left, right, best, state, flexible, ranks, kind, uncrossed):
+    """Optimal maximum matchings (see _slack), up to records alike in every
+    respect: (compositions found, at most two, and the first matching found).
+
+    Payers are placed in posting rank order; with ``uncrossed`` a payer of a
+    higher rank never takes a payee ranked below one taken by a payer of a
+    lower rank. Payees alike in kind and freedom are tried once, and alike
+    payers take them in a fixed order. Raises _Undecided past SEARCH_LIMIT
+    steps."""
+    size, taken = len(best), set(best.values())
+    payees = sorted(right, key=lambda payee: (ranks[payee], payee))
+    fixed = {payer: payee for (payer, payee), value in state.items() if value == "fixed"}
+    reserved = set(fixed.values())
+    may_stay = {payer: payer not in best or payer in flexible for payer in left}
+    may_take = {payee: payee not in reserved and (payee in taken or payee in flexible) for payee in right}
+    must_keep = {payee for payee in taken if payee not in flexible}
+    payers = sorted(left)
+    # Records alike in kind, freedom and every pair state are interchangeable.
+    payee_key = {payee: (repr(kind[payee]), payee in taken, payee in flexible,
+                         tuple(state.get((payer, payee)) for payer in payers)) for payee in right}
+    profile = {payer: (repr(kind[payer]), may_stay[payer], tuple(state.get((payer, payee)) for payee in payees))
+               for payer in left}
+    order = sorted(left, key=lambda payer: (ranks[payer], profile[payer], payer))
+    menus = {payer: sorted({payee_key[payee] for payee in payees if state.get((payer, payee)) == "tight" and may_take[payee]})
+             for payer in left}
+    found, first, chosen, used, steps, seen = set(), [], [], set(), [0], {}
+
+    def completes(index, below):
+        """Whether the payers left can still take enough payees, each payer
+        that must be matched among them (a matching of the pairs left)."""
+        rest = order[index:]
+        reach = lambda payer: ([fixed[payer]] if payer in fixed and fixed[payer] not in used else [] if payer in fixed else
+                               [payee for payee in payees if payee not in used and may_take[payee]
+                                and state.get((payer, payee)) == "tight" and (not uncrossed or ranks[payee] >= below)])
+        must = [payer for payer in rest if payer in fixed or not may_stay[payer]]
+        matched = _kuhn([*must, *(payer for payer in rest if payer not in must)], {payer: reach(payer) for payer in rest})
+        return all(payer in matched for payer in must) and len(matched) >= size - len(chosen)
+
+    def place(payer, payee, index, below, current, rank, choice):
+        chosen.append((payer, payee))
+        used.add(payee)
+        reached = visit(index + 1, below, max(current, ranks[payee]), rank, choice)
+        chosen.pop()
+        used.discard(payee)
+        return reached
+
+    def visit(index, below, current, rank, choice):
+        """Whether some optimal matching completes this prefix; records the
+        compositions met. A state met again after a prefix of another
+        composition that completes gives two compositions at once."""
+        steps[0] += 1
+        if steps[0] > SEARCH_LIMIT:
+            raise _Undecided
+        if len(found) > 1:
+            return True
+        if len(chosen) + len(order) - index < size:
+            return False
+        if index == len(order):
+            if len(chosen) != size or not must_keep <= used:
+                return False
+            found.add(frozenset(Counter((kind[payer], kind[payee]) for payer, payee in chosen).items()))
+            if not first:
+                first.extend(chosen)
+            return True
+        payer = order[index]
+        if ranks[payer] != rank:
+            below, current, rank = max(below, current), -1, ranks[payer]
+        if uncrossed and any(payee not in used and ranks[payee] < below for payee in must_keep):
+            return False  # a payee every optimal matching keeps is out of reach
+        # Payees below the bound are out of reach: only the reachable ones
+        # taken so far, counted by kind, tell states apart.
+        state_key = (index, len(chosen), below, current, rank, choice, frozenset(Counter(
+            payee_key[payee] for payee in used if not uncrossed or ranks[payee] >= below).items()))
+        prefix = frozenset(Counter((kind[left], kind[right]) for left, right in chosen).items())
+        if state_key in seen:
+            earlier, completed = seen[state_key]
+            if completed and earlier != prefix:
+                found.add(prefix)  # same completions after another prefix: a second composition
+                found.add(state_key)
+            return completed
+        seen[state_key] = (prefix, False)
+        if not completes(index, below):
+            return False  # too few payees left within reach
+        reached = False
+        if payer in fixed:
+            payee = fixed[payer]
+            if payee not in used and (not uncrossed or ranks[payee] >= below):
+                reached = place(payer, payee, index, below, current, rank, 0)
+        else:
+            menu = menus[payer]
+            start = choice if index and profile[order[index - 1]] == profile[payer] else 0
+            for position in range(start, len(menu)):
+                payee = next((payee for payee in payees if payee not in used and payee_key[payee] == menu[position]
+                              and state.get((payer, payee)) == "tight" and (not uncrossed or ranks[payee] >= below)), None)
+                if payee is not None:
+                    reached = place(payer, payee, index, below, current, rank, position) or reached
+            if may_stay[payer]:
+                reached = visit(index + 1, below, current, rank, len(menu)) or reached
+        seen[state_key] = (prefix, reached)
+        return reached
+
+    visit(0, -1, -1, None, 0)
+    return found, first
 
 
 def settle(payers, payees, allowed, *, positions, numbers, apart_members, dated, timed=True):
@@ -346,16 +483,18 @@ def settle(payers, payees, allowed, *, positions, numbers, apart_members, dated,
 
     ``allowed`` holds the (payer, payee) ids the rule may pair, among at most
     GROUP_LIMIT records. Records the allowed pairs connect are settled
-    together. In each such component the pairs form a maximum matching; among
-    maximum matchings pairs naming one number count first, then the nearest
-    clocks (squared seconds, none for a date-only side), then pairs that do
-    not cross each ledger's posting order (see _posting_positions). When
-    another such matching does equally well and pairs records that differ (by
-    clock, posting place, a number of a shape both sides of the component
-    write, precision, or a pair told apart), the evidence does not decide:
-    the rule folds nothing in that component and its records are left for
-    judgment. Records alike in all of these are interchangeable and never
-    make a choice; a number only one side writes tells nothing apart."""
+    together. In each such component the optimal pairings are the maximum
+    matchings with the most pairs naming one number, then the least squared
+    seconds (none for a date-only side); among them those crossing neither
+    ledger's posting order (see _posting_positions) are preferred, all of
+    them when none is. They are found exactly (_slack, _pairings). When the
+    preferred ones pair records that differ in different ways (by side,
+    posting rank, precision, a number of a shape both sides of the component
+    write, or a pair told apart), the evidence does not decide: the rule folds
+    nothing in that component and its records are left for judgment, as it
+    does when the search grows past SEARCH_LIMIT. Records alike in all of
+    these are interchangeable and never make a choice; a number only one side
+    writes tells nothing apart."""
     union = _Union([row["id"] for row in (*payers, *payees)])
     for payer, payee in allowed:
         union.union(payer, payee)
@@ -384,13 +523,6 @@ def settle(payers, payees, allowed, *, positions, numbers, apart_members, dated,
                 payer in dated or payee in dated) else 0
             return -any(_shares(table, payer, payee) for table in numbers) * _SHARED + seconds * seconds * _CLOCK
 
-        base = {pair: tiers(*pair) for pair in found}
-        # The squared rank difference only uncrosses a matching: among the
-        # same records it is least when no two pairs cross.
-        order = {pair: (ranks[pair[0]] - ranks[pair[1]]) ** 2 for pair in found}
-        best = _assign({pair: base[pair] * _ORDER + order[pair] for pair in found})
-        total = sum(base[pair] for pair in best.items())
-        crossed = _crossing(best.items(), ranks)
         both = [{scope for row in left for scope in (table.get(row["id"]) or {})}
                 & {scope for row in right for scope in (table.get(row["id"]) or {})} for table in numbers]
         kind = {row["id"]: (side, ranks[row["id"]], row["id"] in dated,
@@ -398,26 +530,16 @@ def settle(payers, payees, allowed, *, positions, numbers, apart_members, dated,
                                         if scope in shapes) for table, shapes in zip(numbers, both)),
                             row["id"] if row["id"] in apart_members else None)
                 for side, rows in (("payer", left), ("payee", right)) for row in rows}
-        classes = lambda matching: Counter((kind[payer], kind[payee]) for payer, payee in matching)
-        mine = classes(best.items())
-        for pair_class, count in mine.items():
-            # The matching doing equally well with fewest pairs of this kind.
-            other = _assign({pair: (base[pair] * _CLASS + ((kind[pair[0]], kind[pair[1]]) == pair_class)) * _ORDER + order[pair]
-                             for pair in found})
-            if (sum(base[pair] for pair in other.items()) != total
-                    or sum((kind[payer], kind[payee]) == pair_class for payer, payee in other.items()) >= count):
-                continue
-            if not crossed and _crossing(other.items(), ranks):
-                # Uncrossed on its own records, it may be this matching again.
-                keep = set(other) | set(other.values())
-                other = _assign({pair: base[pair] * _ORDER + order[pair] for pair in found
-                                 if pair[0] in keep and pair[1] in keep})
-                if _crossing(other.items(), ranks):
-                    continue
-            if classes(other.items()) != mine:
-                break  # an equally good matching pairs other records: left to the user
-        else:
-            result.extend(best.items())
+        left_ids, right_ids = [row["id"] for row in left], [row["id"] for row in right]
+        best, state, flexible = _slack(left_ids, right_ids, {pair: tiers(*pair) for pair in found})
+        try:
+            compositions, first = _pairings(left_ids, right_ids, best, state, flexible, ranks, kind, True)
+            if not compositions:
+                compositions, first = _pairings(left_ids, right_ids, best, state, flexible, ranks, kind, False)
+        except _Undecided:
+            continue  # too many ways to weigh: left to the user
+        if len(compositions) == 1:
+            result.extend(first)
     return result
 
 
