@@ -144,15 +144,70 @@ def test_balances_that_chain_give_each_ledger_its_posting_order(client, make_cas
 
 
 @pytest.mark.parametrize("swapped", [False, True], ids=["receipts-in-order", "receipts-swapped"])
-def test_pairs_no_evidence_can_tell_apart_are_left_to_the_user(client, make_case, swapped):
-    # Same second, balances that do not chain: either pairing fits the records.
+def test_numbers_only_one_side_writes_never_tell_records_apart(client, make_case, swapped):
+    # Same second, balances that do not chain. Each record names an order
+    # number of a shape the other side never writes: like a number on one
+    # side only (v6), it says nothing about which receipt books which
+    # payment, so the four records fold as two interchangeable pairs (review
+    # of 143a228, item 4; 143a228 left them to the user).
     payments, receipts = distinct_orders(["900.00", "500.00", "1100.00", "1600.00"])
     cid, label = plain_ledgers(client, make_case, "10:00:00", swapped, payments, receipts)
     value = track_all(client, cid)
-    assert edges(value) == [(4, "400.00")]
+    assert edges(value) == [(2, "200.00")] and value["mirror_pending"] == []
+    assert len(pairing(client, cid, label)) == 2
+
+
+# Review of 143a228, item 3: when the sides differ in size and clocks and
+# numbers tie, the posting order only rules out crossing pairs. Several
+# non-crossing ways to pair records that differ leave the group to the user.
+
+def two_payments_one_receipt(client, make_case, payments, receipts):
+    cid = make_case(f"Synthetic uneven tie {next(_names)}")
+    register(client, cid, book("payer.csv", A, B, "借", payments))
+    register(client, cid, book("payee.csv", B, A, "贷", receipts))
+    return cid, track_all(client, cid)
+
+
+def test_a_receipt_halfway_between_two_payments_is_left_to_the_user(client, make_case):
+    cid, value = two_payments_one_receipt(client, make_case,
+                                          [("2026-01-02 10:00:00", "100.00", "900.00", "转账"),
+                                           ("2026-01-02 10:00:10", "100.00", "800.00", "转账")],
+                                          [("2026-01-02 10:00:05", "100.00", "600.00", "转账")])
+    assert edges(value) == [(3, "300.00")]
     [group] = value["mirror_pending"]
-    assert (len(group["payer_ids"]), len(group["payee_ids"])) == (2, 2)
-    assert pairing(client, cid, label) == set()
+    assert (len(group["payer_ids"]), len(group["payee_ids"])) == (2, 1)
+
+
+@pytest.mark.parametrize("balances, expected", [
+    # Balances that chain give the two receipts a posting order: they differ,
+    # and either could be the payment's: left to the user.
+    (("600.00", "700.00"), [(3, "300.00")]),
+    # Balances that do not chain leave the two receipts alike in every
+    # respect the rules read: whichever one is folded, the facts are the same.
+    (("600.00", "900.00"), [(2, "200.00")]),
+], ids=["posting-order-known", "interchangeable"])
+def test_two_receipts_in_one_second_for_one_payment(client, make_case, balances, expected):
+    cid, value = two_payments_one_receipt(client, make_case, [("2026-01-02 10:00:00", "100.00", "900.00", "转账")],
+                                          [("2026-01-02 10:00:30", "100.00", balance, "转账") for balance in balances])
+    assert edges(value) == expected
+    assert len(value["mirror_pending"]) == (expected == [(3, "300.00")])
+
+
+def test_a_date_only_payment_against_two_receipts_that_day_is_left_to_the_user(client, make_case):
+    # 3 January is inside both ledgers' coverage; the payment has no clock.
+    cid = make_case("Synthetic date only against two receipts")
+    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-01 09:00:00", "1.00", "999.00", "转账"),
+                                                          ("2026-01-03", "100.00", "899.00", "转账"),
+                                                          ("2026-01-04 10:00:00", "3.00", "896.00", "转账")]))
+    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-01 09:30:00", "2.00", "502.00", "转账"),
+                                                          ("2026-01-03 09:00:00", "100.00", "602.00", "转账"),
+                                                          ("2026-01-03 15:00:00", "100.00", "702.00", "转账"),
+                                                          ("2026-01-04 11:00:00", "4.00", "706.00", "转账")]))
+    value = track_all(client, cid)
+    # 1 + 100 + 3 + 2 + 100 + 100 + 4, every record as recorded, the edge marked.
+    assert edges(value) == [(7, "310.00")]
+    [group] = value["mirror_pending"]
+    assert (len(group["payer_ids"]), len(group["payee_ids"])) == (1, 2)
 
 
 def test_interchangeable_records_still_fold_without_a_posting_order(client, make_case):
@@ -387,3 +442,97 @@ def test_a_previous_policy_database_is_recounted_and_keeps_its_verdicts(client, 
     assert edges(graph(client, judged)) == [(1, "100.00")]
     assert {row["policy"] for row in database.q_raw("select policy from mirror_state where case_id in (?,?)", [cid, judged])} == {
         "ledger-mirror-pairs-v8"}
+
+
+# Review of 143a228, item 5: a verdict the rules worked around stays listed --
+
+def test_a_two_transfers_verdict_the_rule_works_around_can_still_be_seen_and_changed(client, make_case):
+    from test_mirror_pending_groups import decide
+    cid = make_case("Synthetic verdict beside a new rule pair")
+    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "转账")]))
+    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", "600.00", "转账"),
+                                                          ("2026-01-02 10:01:00", "100.00", "700.00", "转账")]))
+    track_all(client, cid)
+    times = {item["trade_time"][-8:]: item["id"] for item in listing(client, cid)["items"]}
+    p, q1, q2 = times["10:00:00"], times["10:00:30"], times["10:01:00"]
+    [rule] = modal_groups(client, cid, p)
+    assert set(rule["member_ids"]) == {p, q1} and rule["facts"]["rule"] == "120s"
+    assert decide(client, cid, rule, "separate").status_code == 200
+    # The rule now folds P with Q2; the user's answer about P and Q1 is still listed.
+    listed = {frozenset(group["member_ids"]): group for group in modal_groups(client, cid, p)}
+    assert set(listed) == {frozenset((p, q1)), frozenset((p, q2))}
+    assert listed[frozenset((p, q2))]["verdict"] == "same" and listed[frozenset((p, q2))]["facts"]["rule"] == "120s"
+    told = listed[frozenset((p, q1))]
+    assert told["verdict"] == "separate" and "rule" not in told["facts"]
+    # Changed back from that listing: P and Q1 are one transfer again.
+    assert decide(client, cid, told, "same").status_code == 200
+    roles = {item["id"]: item["mirror_role"] for item in listing(client, cid)["items"]}
+    assert roles == {p: "kept", q1: "folded", q2: None}
+    assert edges(graph(client, cid)) == [(2, "200.00")]
+
+
+# Review of 143a228, performance: work grows with records, not their pairs --
+
+def counting(monkeypatch, module, name):
+    calls = [0]
+    original = getattr(module, name)
+
+    def counted(*args, **kwargs):
+        calls[0] += 1
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, counted)
+    return calls
+
+
+def test_an_oversized_group_naming_orders_is_not_compared_pair_by_pair(client, make_case, database, monkeypatch):
+    from datetime import datetime, timedelta
+    from app import mirror_pairs
+    cid = make_case("Synthetic oversized group with order numbers")
+    start = datetime(2026, 1, 2, 8)
+    stamp = lambda minutes: (start + timedelta(minutes=minutes)).strftime("%Y-%m-%d %H:%M:%S")
+    register(client, cid, book("payer.csv", A, B, "借", [(stamp(n), "100.00", f"{90000 - 100 * n}.00", f"订单号 PAY{n:07d}")
+                                                          for n in range(100)]))
+    register(client, cid, book("payee.csv", B, A, "贷", [(stamp(180 + n), "100.00", f"{100 + 100 * n}.00",
+                                                           f"订单号 PAY{5000000 + n:07d}") for n in range(100)]))
+    calls = counting(monkeypatch, mirror_pairs, "_numbers_contradict")
+    with database.transaction():
+        mirror_pairs.rebuild(cid)
+    # 100 x 100 adjacent pairs, all naming different orders of one shape: far
+    # fewer comparisons than pairs.
+    assert calls[0] < 1000
+    [group] = mirror_pairs.groups_for_rows(cid, [int(item["id"]) for item in listing(client, cid)["items"][:1]])
+    assert group["oversize"] and group["facts"]["order_conflict"] is True and group["score_same"] <= 15
+
+
+def test_a_large_burst_is_matched_without_comparing_every_pair(client, make_case, database, monkeypatch):
+    from app import mirror_pairs
+    cid = make_case("Synthetic uneven burst")
+    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", f"{90000 - 100 * n}.00", "转账")
+                                                          for n in range(150)]))
+    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", f"{100 + 100 * n}.00", "转账")
+                                                          for n in range(50)]))
+    calls = counting(monkeypatch, mirror_pairs, "_numbers_contradict")
+    with database.transaction():
+        mirror_pairs.rebuild(cid)
+    assert calls[0] < 1000
+    from test_ledger_mirror_pairs import stats
+    count, totals, folded = stats(client, cid)
+    assert (count["upper"], totals, folded) == (150, [{"currency": "CNY", "amount": "15000.00"}], 50)
+
+
+def test_the_canvas_reads_its_undecided_groups_in_a_fixed_number_of_queries(client, make_case, monkeypatch):
+    from app import db, mirror_pairs
+    cid = make_case("Synthetic many pending groups")
+    amounts = [f"{100 + n}.00" for n in range(6)]
+    # Each amount: a date-only payment on 3 January and a receipt that day at
+    # 15:00; 3 January is the last covered day, so each pair waits for the user.
+    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-01 09:00:00", "1.00", "9999.00", "转账")]
+                                + [("2026-01-03", amount, f"{9000 - n}.00", "转账") for n, amount in enumerate(amounts)]))
+    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-01 09:30:00", "2.00", "502.00", "转账")]
+                                + [("2026-01-03 15:00:00", amount, f"{600 + n}.00", "转账") for n, amount in enumerate(amounts)]))
+    track_all(client, cid)
+    calls = counting(monkeypatch, db, "q_raw")
+    found = mirror_pairs.pending_on_canvas(cid, 0)
+    assert len(found) == 6
+    assert calls[0] <= 5

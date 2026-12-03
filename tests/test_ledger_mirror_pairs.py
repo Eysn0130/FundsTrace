@@ -89,8 +89,13 @@ def test_three_against_two_shows_three(client, make_case):
 
 def test_records_within_one_ledger_never_fold(client, make_case):
     cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00", "2026-01-02 10:00:00"], ["2026-01-02 10:00:01"])
-    # Two payer postings with different balances are two transfers; one payee posting folds into the first.
-    assert counted(client, cid) == (2, [{"currency": "CNY", "amount": "200.00"}], 1)
+    # Two payer postings with different balances are two transfers and never
+    # fold with each other. Their balances chain, so the ledger booked them in
+    # a known order, yet nothing tells which of the two the one payee posting
+    # books: either pair crosses no posting order, so the three records wait
+    # for the user, each counted as recorded (review of 143a228, item 3).
+    assert counted(client, cid) == (3, [{"currency": "CNY", "amount": "300.00"}], 0)
+    assert [role for *_, role in roles(client, cid)] == [None, None, None]
 
 
 def test_beyond_the_tolerance_the_pair_waits_for_judgment_counting_as_recorded(client, make_case):

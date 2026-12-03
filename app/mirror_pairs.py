@@ -24,11 +24,12 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
 4. Within each rule the pairs are a maximum matching of the records the rule
    allows to pair (v8): a contradicting pair never takes a record that another
    pair needs. Among maximum matchings, pairs naming one number come first,
-   then the nearest clocks, then each ledger's own posting order (a declared
-   记账顺序号, else balances that chain). Physical row order and record IDs
-   never choose. Where this evidence still leaves a choice between records
-   that differ (their clocks, posting places or numbers), the rule folds none
-   of them: they are left for judgment (see settle).
+   then the nearest clocks, then pairs that do not cross either ledger's own
+   posting order (a declared 记账顺序号, else balances that chain). Physical
+   row order and record IDs never choose. Where this evidence still leaves a
+   choice between records that differ (their clocks, posting places, or
+   numbers of a shape both sides write), the rule folds none of them: they
+   are left for judgment (see settle).
 
 Confirmed and conflicting event members never enter: reference proof wins.
 User verdicts are facts about pairs of records and apply before these rules
@@ -41,6 +42,7 @@ from __future__ import annotations
 from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict, deque
 from datetime import date, timedelta
+from itertools import combinations
 import hashlib
 import json
 import re
@@ -126,9 +128,9 @@ def _precision(case_id, rows):
         qualify row_number() over (partition by fs.flow_id order by
             (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1""",
         [case_id, midnight])}
-    dated = set()
+    dated, candidates = set(), set(midnight)
     for row in rows:
-        if row["id"] in midnight:
+        if row["id"] in candidates:
             kind, _ = time_precision.of(row["trade_time"], evidence.get(row["id"]) or {})
             if kind in {"date", "date_or_midnight"}:
                 dated.add(row["id"])
@@ -216,10 +218,6 @@ def _shares(numbers, left, right):
     """Both records name one number of one scope (or shape): positive evidence."""
     ours, theirs = numbers.get(left), numbers.get(right)
     return bool(ours and theirs) and any(scope in theirs and values & theirs[scope] for scope, values in ours.items())
-
-
-def _numbers_of(numbers, flow_id):
-    return frozenset((scope, frozenset(values)) for scope, values in (numbers.get(flow_id) or {}).items())
 
 
 def _stamp(row):
@@ -333,24 +331,31 @@ def _kuhn(lefts, adjacent):
     return {left: right for right, left in taken.items()}
 
 
-_SHARED, _CLOCK, _PENALTY = 1 << 48, 1 << 20, 64
+_SHARED, _CLOCK, _ORDER, _CLASS = 1 << 48, 1 << 20, 1 << 24, 1 << 18
+
+
+def _crossing(matching, ranks):
+    """Whether two pairs cross: one ledger books them in one order and the
+    other ledger in the opposite order."""
+    return any(ranks[a] < ranks[c] and ranks[b] > ranks[d] or ranks[a] > ranks[c] and ranks[b] < ranks[d]
+               for (a, b), (c, d) in combinations(matching, 2))
 
 
 def settle(payers, payees, allowed, *, positions, numbers, apart_members, dated, timed=True):
     """The pairs one rule folds among these records, as [(payer, payee)].
 
-    ``allowed`` holds the (payer, payee) ids the rule may pair. Records the
-    allowed pairs connect are settled together. In each such component the
-    pairs form a maximum matching; among maximum matchings pairs naming one
-    number count first, then the nearest clocks (squared seconds, none for a
-    date-only side), then each ledger's posting order (squared rank
-    differences, see _posting_positions). When another matching does equally
-    well and pairs records that differ (by clock, posting place, numbers,
-    precision or a pair told apart), the evidence does not decide: the rule
-    folds nothing in that component and its records are left for judgment.
-    Records alike in all of these are interchangeable and never make a choice.
-    A component over GROUP_LIMIT members takes a maximum matching in time and
-    posting order without that comparison."""
+    ``allowed`` holds the (payer, payee) ids the rule may pair, among at most
+    GROUP_LIMIT records. Records the allowed pairs connect are settled
+    together. In each such component the pairs form a maximum matching; among
+    maximum matchings pairs naming one number count first, then the nearest
+    clocks (squared seconds, none for a date-only side), then pairs that do
+    not cross each ledger's posting order (see _posting_positions). When
+    another such matching does equally well and pairs records that differ (by
+    clock, posting place, a number of a shape both sides of the component
+    write, precision, or a pair told apart), the evidence does not decide:
+    the rule folds nothing in that component and its records are left for
+    judgment. Records alike in all of these are interchangeable and never
+    make a choice; a number only one side writes tells nothing apart."""
     union = _Union([row["id"] for row in (*payers, *payees)])
     for payer, payee in allowed:
         union.union(payer, payee)
@@ -373,37 +378,65 @@ def settle(payers, payees, allowed, *, positions, numbers, apart_members, dated,
             continue
         ranks = {**_ranks(left, positions), **_ranks(right, positions)}
 
-        def weight(payer, payee):
+        def tiers(payer, payee):
+            """Shared numbers first, then squared seconds."""
             seconds = int(abs((_stamp(by_id[payer]) - _stamp(by_id[payee])).total_seconds())) if timed and not (
                 payer in dated or payee in dated) else 0
-            shared = any(_shares(table, payer, payee) for table in numbers)
-            return -shared * _SHARED + seconds * seconds * _CLOCK + (ranks[payer] - ranks[payee]) ** 2
+            return -any(_shares(table, payer, payee) for table in numbers) * _SHARED + seconds * seconds * _CLOCK
 
-        if len(left) + len(right) > GROUP_LIMIT:
-            order = lambda flow_id: (_stamp(by_id[flow_id]), positions.get(flow_id, 0), flow_id)
-            adjacent = defaultdict(list)
-            for payer, payee in found:
-                adjacent[payer].append(payee)
-            for payer, options in adjacent.items():
-                options.sort(key=lambda payee: (weight(payer, payee), payee))
-            result.extend(_kuhn(sorted(adjacent, key=order), adjacent).items())
-            continue
-        cost = {(payer, payee): weight(payer, payee) for payer, payee in found}
-        best = _assign(cost)
-        total = sum(cost[pair] for pair in best.items())
-        kind = {flow_id: (side, ranks[flow_id], flow_id in dated, *(_numbers_of(table, flow_id) for table in numbers),
-                          flow_id if flow_id in apart_members else None)
-                for side, rows in (("payer", left), ("payee", right)) for flow_id in (row["id"] for row in rows)}
-        used = Counter((kind[payer], kind[payee]) for payer, payee in best.items())
-        for classes, count in used.items():
-            penalized = {pair: value * _PENALTY + ((kind[pair[0]], kind[pair[1]]) == classes)
-                         for pair, value in cost.items()}
-            other = _assign(penalized)
-            if sum(penalized[pair] for pair in other.items()) < total * _PENALTY + count:
+        base = {pair: tiers(*pair) for pair in found}
+        # The squared rank difference only uncrosses a matching: among the
+        # same records it is least when no two pairs cross.
+        order = {pair: (ranks[pair[0]] - ranks[pair[1]]) ** 2 for pair in found}
+        best = _assign({pair: base[pair] * _ORDER + order[pair] for pair in found})
+        total = sum(base[pair] for pair in best.items())
+        crossed = _crossing(best.items(), ranks)
+        both = [{scope for row in left for scope in (table.get(row["id"]) or {})}
+                & {scope for row in right for scope in (table.get(row["id"]) or {})} for table in numbers]
+        kind = {row["id"]: (side, ranks[row["id"]], row["id"] in dated,
+                            *(frozenset((scope, frozenset(values)) for scope, values in (table.get(row["id"]) or {}).items()
+                                        if scope in shapes) for table, shapes in zip(numbers, both)),
+                            row["id"] if row["id"] in apart_members else None)
+                for side, rows in (("payer", left), ("payee", right)) for row in rows}
+        classes = lambda matching: Counter((kind[payer], kind[payee]) for payer, payee in matching)
+        mine = classes(best.items())
+        for pair_class, count in mine.items():
+            # The matching doing equally well with fewest pairs of this kind.
+            other = _assign({pair: (base[pair] * _CLASS + ((kind[pair[0]], kind[pair[1]]) == pair_class)) * _ORDER + order[pair]
+                             for pair in found})
+            if (sum(base[pair] for pair in other.items()) != total
+                    or sum((kind[payer], kind[payee]) == pair_class for payer, payee in other.items()) >= count):
+                continue
+            if not crossed and _crossing(other.items(), ranks):
+                # Uncrossed on its own records, it may be this matching again.
+                keep = set(other) | set(other.values())
+                other = _assign({pair: base[pair] * _ORDER + order[pair] for pair in found
+                                 if pair[0] in keep and pair[1] in keep})
+                if _crossing(other.items(), ranks):
+                    continue
+            if classes(other.items()) != mine:
                 break  # an equally good matching pairs other records: left to the user
         else:
             result.extend(best.items())
     return result
+
+
+def _window(nodes):
+    """The 120-second relation of one key as runs, for _Pool."""
+    run = _Run(nodes, _stamp)
+    return (lambda payer: iter([(run, *run.range(_shift(_stamp(payer), -TOLERANCE), _shift(_stamp(payer), TOLERANCE)))]),
+            [run])
+
+
+def _same_day(dated):
+    """The same-day relation of one key and day as runs, for _Pool: a
+    date-only record meets every record of the other side, a timed one only
+    the date-only ones."""
+    def index(nodes):
+        every, date_only = _Run(nodes, _stamp), _Run([node for node in nodes if node["id"] in dated], _stamp)
+        return (lambda payer: iter([(every, 0, len(every.items)) if payer["id"] in dated
+                                    else (date_only, 0, len(date_only.items))]), [every, date_only])
+    return index
 
 
 def pairs(case_id, held=frozenset(), apart=frozenset()):
@@ -411,7 +444,10 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
 
     Records in ``held`` are locked by a user's "same" verdict and take no part.
     ``apart`` holds frozenset({id, id}) pairs a user judged separate: the rules
-    never pair those two with each other, but each may pair with other records."""
+    never pair those two with each other, but each may pair with other records.
+    Records the rule relates are settled in connected components; one over
+    GROUP_LIMIT members takes a maximum matching in time order (see _augment)
+    without weighing the evidence, so work grows with the records."""
     rows = [row for row in _candidates(case_id) if row["id"] not in held]
     if not rows:
         return []
@@ -420,12 +456,8 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
     references = event_resolution.declared_references(case_id, [row["id"] for row in rows])
     orders = _order_numbers(rows)
     positions = _posting_positions(case_id, rows)
-    apart_members = {flow_id for pair in apart for flow_id in pair}
-    evidence = {"positions": positions, "numbers": (references, orders), "apart_members": apart_members, "dated": dated}
-
-    def allows(payer, payee):
-        return (frozenset((payer, payee)) not in apart and not _numbers_contradict(references, payer, payee)
-                and not _numbers_contradict(orders, payer, payee))
+    rules = _Rules((references, orders), apart)
+    evidence = {"positions": positions, "numbers": (references, orders), "apart_members": rules.members, "dated": dated}
 
     def sides(members):
         payers = [row for row in members if row["self_account"] == row["payer_account"]]
@@ -440,17 +472,36 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
         payers, payees = sides(members)
         if not payers or not payees:
             continue
-        payees.sort(key=_stamp)
-        stamps = [_stamp(row) for row in payees]
-        allowed = [(payer["id"], payees[index]["id"]) for payer in payers
-                   for index in range(bisect_left(stamps, _shift(_stamp(payer), -TOLERANCE)),
-                                      bisect_right(stamps, _shift(_stamp(payer), TOLERANCE)))
-                   if allows(payer["id"], payees[index]["id"])]
+        # Components of the 120-second relation, linked as in _components.
+        union, run = _Union([row["id"] for row in members]), _Run(payees, _stamp)
+        for payer in payers:
+            low, high = run.range(_shift(_stamp(payer), -TOLERANCE), _shift(_stamp(payer), TOLERANCE))
+            if low < high:
+                union.union(payer["id"], run.items[low]["id"])
+                run.link(union, low, high)
+        components = defaultdict(lambda: ([], []))
+        for side, rows_ in ((0, payers), (1, payees)):
+            for row in rows_:
+                components[union.find(row["id"])][side].append(row)
         by_id = {row["id"]: row for row in members}
-        for payer, payee in settle(payers, payees, allowed, **evidence):
-            kept, folded = sorted((by_id[payer], by_id[payee]), key=lambda row: (_clock(row), row["id"]))
-            result.append((kept["id"], folded["id"], "120s"))
-            used.update((payer, payee))
+        for left, right in components.values():
+            if not left or not right:
+                continue
+            if len(left) + len(right) > GROUP_LIMIT:
+                found = _augment(left, right, lambda nodes: _Pool(
+                    nodes, _window, lambda payer, payee: abs(_stamp(payer) - _stamp(payee)) <= TOLERANCE, rules)).items()
+            else:
+                right = sorted(right, key=_stamp)
+                stamps = [_stamp(row) for row in right]
+                allowed = [(payer["id"], right[index]["id"]) for payer in left
+                           for index in range(bisect_left(stamps, _shift(_stamp(payer), -TOLERANCE)),
+                                              bisect_right(stamps, _shift(_stamp(payer), TOLERANCE)))
+                           if rules.allows(payer["id"], right[index]["id"])]
+                found = settle(left, right, allowed, **evidence)
+            for payer, payee in found:
+                kept, folded = sorted((by_id[payer], by_id[payee]), key=lambda row: (_clock(row), row["id"]))
+                result.append((kept["id"], folded["id"], "120s"))
+                used.update((payer, payee))
     if dated:
         rest = [row for row in rows if row["id"] not in used]
         coverage = _coverage(case_id, {row["self_account"] for row in rest})
@@ -465,10 +516,15 @@ def pairs(case_id, held=frozenset(), apart=frozenset()):
                     # Boundary day of either ledger: left for user judgment (P0-2).
                     or any(day in coverage.get(account, ()) for account in (payer_account, payee_account))):
                 continue
-            allowed = [(payer["id"], payee["id"]) for payer in payers for payee in payees
-                       if (payer["id"] in dated or payee["id"] in dated) and allows(payer["id"], payee["id"])]
+            if len(members) > GROUP_LIMIT:
+                found = _augment(payers, payees, lambda nodes: _Pool(
+                    nodes, _same_day(dated), lambda payer, payee: payer["id"] in dated or payee["id"] in dated, rules)).items()
+            else:
+                allowed = [(payer["id"], payee["id"]) for payer in payers for payee in payees
+                           if (payer["id"] in dated or payee["id"] in dated) and rules.allows(payer["id"], payee["id"])]
+                found = settle(payers, payees, allowed, timed=False, **evidence)
             by_id = {row["id"]: row for row in members}
-            for payer, payee in settle(payers, payees, allowed, timed=False, **evidence):
+            for payer, payee in found:
                 timed = [by_id[flow_id] for flow_id in (payer, payee) if flow_id not in dated]
                 kept = timed[0]["id"] if timed else min(payer, payee)
                 result.append((kept, payee if kept == payer else payer, "same_day"))
@@ -556,6 +612,13 @@ class _Run:
         index = self._next(low)
         return index if index < high else None
 
+    def walk(self, low, high):
+        """Each member of [low, high) not yet removed, in order."""
+        index = self._next(low)
+        while index < high:
+            yield index
+            index = self._next(index + 1)
+
     def remove(self, key):
         index = self.position.get(key)
         if index is not None:
@@ -596,19 +659,6 @@ def _index(payees, dated):
     return ranges, [*clock.values(), *by_day.values(), every_day, dated_day]
 
 
-def _take(index, payer):
-    """Remove and return the first payee still adjacent to this payer."""
-    ranges, runs = index
-    for run, low, high in ranges(payer):
-        found = run.first(low, high)
-        if found is not None:
-            key = run.items[found]["id"]
-            for each in runs:
-                each.remove(key)
-            return key
-    return None
-
-
 def _components(payers, payees, dated):
     """Connected components of the pending relation, as ([payers], [payees])."""
     union = _Union([node["id"] for node in (*payers, *payees)])
@@ -633,36 +683,106 @@ def _components(payers, payees, dated):
     return [value for value in groups.values() if value[0] and value[1]]
 
 
-def _matching(payers, payees, dated):
-    """Maximum matching (payer id -> payee id).
+def _adjacent(payer, payee, dated):
+    """The pending relation of _index for one pair."""
+    if payer["id"] in dated or payee["id"] in dated or payer["basis"] != payee["basis"]:
+        return abs((_day(payer) - _day(payee)).days) <= 1
+    return abs(_clock(payer) - _clock(payee)) <= PENDING_WINDOW
 
-    Glover's greedy seeds each basis's equal clock windows; Hopcroft-Karp then
-    completes it over the implicit neighbour ranges. Payees leave the ranges
-    as a phase reaches them, so each phase is near-linear in the group size
-    and at most about 2*sqrt(V) phases run."""
-    match_payer, match_payee = {}, {}
-    by_basis = defaultdict(lambda: ([], []))
-    for node in payers:
-        if node["id"] not in dated:
-            by_basis[node["basis"]][0].append(node)
-    for node in payees:
-        if node["id"] not in dated:
-            by_basis[node["basis"]][1].append(node)
-    for left, right in by_basis.values():
-        left.sort(key=lambda node: (_clock(node), node["id"]))
-        right.sort(key=lambda node: (_clock(node), node["id"]))
-        start, queue = 0, deque()
-        for payee in right:
-            clock = _clock(payee)
-            while start < len(left) and _clock(left[start]) <= _shift(clock, PENDING_WINDOW):
-                queue.append(left[start])
-                start += 1
-            while queue and _clock(queue[0]) < _shift(clock, -PENDING_WINDOW):
-                queue.popleft()
-            if queue:
-                payer = queue.popleft()
-                match_payer[payer["id"]] = payee["id"]
-                match_payee[payee["id"]] = payer["id"]
+
+class _Rules:
+    """Pairs a large matching skips without listing them: pairs the user told
+    apart, and pairs whose numbers in ``tables`` (declared references or
+    summary order numbers, see _numbers_contradict) contradict."""
+
+    def __init__(self, tables, apart=frozenset()):
+        self.tables, self.apart = tuple(table for table in tables if table), frozenset(apart)
+        self.members = {flow_id for pair in self.apart for flow_id in pair}
+
+    def __bool__(self):
+        return bool(self.tables or self.apart)
+
+    def scopes(self, flow_id):
+        return frozenset((place, scope) for place, table in enumerate(self.tables) for scope in (table.get(flow_id) or {}))
+
+    def numbers(self, flow_id):
+        return [(place, scope, value) for place, table in enumerate(self.tables)
+                for scope, values in (table.get(flow_id) or {}).items() for value in values]
+
+    def allows(self, payer, payee):
+        return (frozenset((payer, payee)) not in self.apart
+                and not any(_numbers_contradict(table, payer, payee) for table in self.tables))
+
+    def plain(self, flow_id):
+        return flow_id not in self.members and not self.scopes(flow_id)
+
+
+class _Pool:
+    """The payees one search phase may still take, over implicit neighbour
+    ranges (``index(nodes)`` returns ranges and runs as _index does), skipping
+    the pairs ``rules`` forbids without listing every pair.
+
+    Payees are split by the number scopes they carry. A payer takes by range
+    from a part sharing none of its scopes. From a part sharing one, it may
+    take only a payee naming one of its own numbers, checked pair by pair, as
+    are the records of pairs told apart; so a large group whose records name
+    different numbers costs work in its records, not in its pairs."""
+
+    def __init__(self, payees, index, adjacent, rules=None):
+        self.adjacent, self.rules = adjacent, rules or None
+        self.by_id = {node["id"]: node for node in payees}
+        self.taken, self.special, self.sharing, parts = set(), [], defaultdict(list), defaultdict(list)
+        for node in payees:
+            if self.rules is not None and node["id"] in self.rules.members:
+                self.special.append(node["id"])
+            else:
+                parts[self.rules.scopes(node["id"]) if self.rules is not None else frozenset()].append(node)
+            if self.rules is not None:
+                for number in self.rules.numbers(node["id"]):
+                    self.sharing[number].append(node["id"])
+        self.parts = {key: index(nodes) for key, nodes in parts.items()}
+        self.part_of = {node["id"]: key for key, nodes in parts.items() for node in nodes}
+
+    def _remove(self, key):
+        self.taken.add(key)
+        part = self.part_of.get(key)
+        if part is not None:
+            for run in self.parts[part][1]:
+                run.remove(key)
+
+    def take(self, payer):
+        """Remove and return a payee this payer may still take, or None."""
+        rules, own, mine = self.rules, payer["id"], frozenset()
+        if rules is not None:
+            mine = rules.scopes(own)
+            named = [key for number in rules.numbers(own) for key in self.sharing.get(number, ())]
+            for key in (*named, *self.special):
+                if key not in self.taken and self.adjacent(payer, self.by_id[key]) and rules.allows(own, key):
+                    self._remove(key)
+                    return key
+        for part, (ranges, _) in self.parts.items():
+            if part & mine:
+                continue  # only payees naming one of the payer's numbers, above
+            for run, low, high in ranges(payer):
+                if rules is not None and own in rules.members:
+                    found = next((index for index in run.walk(low, high) if rules.allows(own, run.items[index]["id"])), None)
+                else:
+                    found = run.first(low, high)
+                if found is not None:
+                    key = run.items[found]["id"]
+                    self._remove(key)
+                    return key
+        return None
+
+
+def _augment(payers, payees, pool, match=None):
+    """Complete ``match`` (payer id -> payee id) to a maximum matching.
+
+    Hopcroft-Karp over the implicit neighbour ranges ``pool(nodes)`` gives (a
+    _Pool): payees leave a phase's pool as it reaches them, so each phase is
+    near-linear in the group size and at most about 2*sqrt(V) phases run."""
+    match_payer = dict(match or {})
+    match_payee = {payee: payer for payer, payee in match_payer.items()}
     by_id = {node["id"]: node for node in payers}
     while True:
         free = [node["id"] for node in payers if node["id"] not in match_payer]
@@ -670,11 +790,11 @@ def _matching(payers, payees, dated):
             break
         # Breadth-first layers from every free payer; each payee is reached once.
         reached, depth, frontier, level, found = {}, dict.fromkeys(free, 0), free, 0, False
-        index = _index(payees, dated)
+        index = pool(payees)
         while frontier and not found:
             following = []
             for payer in frontier:
-                while (payee := _take(index, by_id[payer])) is not None:
+                while (payee := index.take(by_id[payer])) is not None:
                     reached[payee] = level
                     partner = match_payee.get(payee)
                     if partner is None:
@@ -693,13 +813,13 @@ def _matching(payers, payees, dated):
             layer = reached.get(node["id"])
             if layer is not None and (layer < last or node["id"] not in match_payee):
                 layers[layer].append(node)
-        indexes = {layer: _index(nodes, dated) for layer, nodes in layers.items()}
+        indexes = {layer: pool(nodes) for layer, nodes in layers.items()}
         augmented = False
         for start in free:
             path, payer = [], start
             while True:
                 layer = depth[payer]
-                payee = _take(indexes[layer], by_id[payer]) if layer in indexes else None
+                payee = indexes[layer].take(by_id[payer]) if layer in indexes else None
                 if payee is None:
                     if not path:
                         break
@@ -715,6 +835,39 @@ def _matching(payers, payees, dated):
         if not augmented:
             break
     return match_payer
+
+
+def _matching(payers, payees, dated, rules=None):
+    """Maximum matching (payer id -> payee id) of the pending relation,
+    skipping the pairs ``rules`` forbids.
+
+    Glover's greedy seeds each basis's equal clock windows with records no
+    rule concerns; Hopcroft-Karp then completes it (see _augment)."""
+    match_payer = {}
+    by_basis = defaultdict(lambda: ([], []))
+    plain = (lambda flow_id: True) if not rules else rules.plain
+    for node in payers:
+        if node["id"] not in dated and plain(node["id"]):
+            by_basis[node["basis"]][0].append(node)
+    for node in payees:
+        if node["id"] not in dated and plain(node["id"]):
+            by_basis[node["basis"]][1].append(node)
+    for left, right in by_basis.values():
+        left.sort(key=lambda node: (_clock(node), node["id"]))
+        right.sort(key=lambda node: (_clock(node), node["id"]))
+        start, queue = 0, deque()
+        for payee in right:
+            clock = _clock(payee)
+            while start < len(left) and _clock(left[start]) <= _shift(clock, PENDING_WINDOW):
+                queue.append(left[start])
+                start += 1
+            while queue and _clock(queue[0]) < _shift(clock, -PENDING_WINDOW):
+                queue.popleft()
+            if queue:
+                match_payer[queue.popleft()["id"]] = payee["id"]
+    return _augment(payers, payees, lambda nodes: _Pool(nodes, lambda part: _index(part, dated),
+                                                        lambda payer, payee: _adjacent(payer, payee, dated), rules),
+                    match_payer)
 
 
 def _sources(case_id, flow_ids):
@@ -763,6 +916,29 @@ def _matching_apart(left_rows, right_rows, dated, apart):
     return _kuhn([row["id"] for row in left_rows], adjacent)
 
 
+def _adjacent_contradiction(left_rows, right_rows, dated, numbers):
+    """Whether an adjacent payer/payee pair names contradicting numbers.
+
+    Only scopes both sides name, whose records share no one number, can hold
+    a contradiction; the adjacent pairs of their records are read until one
+    contradicts."""
+    sides = [[row for row in rows if row["id"] in numbers] for rows in (left_rows, right_rows)]
+    both = set.intersection(*({scope for row in rows for scope in numbers[row["id"]]} for rows in sides))
+    common = {}
+    for rows in sides:
+        for row in rows:
+            for scope, values in numbers[row["id"]].items():
+                if scope in both:
+                    common[scope] = set(values) if scope not in common else common[scope] & values
+    open_scopes = {scope for scope, values in common.items() if not values}
+    if not open_scopes:
+        return False
+    payers, payees = ([row for row in rows if open_scopes & numbers[row["id"]].keys()] for rows in sides)
+    ranges, _ = _index(payees, dated)
+    return any(_numbers_contradict(numbers, payer["id"], run.items[position]["id"])
+               for payer in payers for run, low, high in ranges(payer) for position in range(low, high))
+
+
 def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, orders=None):
     """One judgment group (payer rows, payee rows) with its maximum matching.
 
@@ -782,24 +958,34 @@ def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, ord
     # user. One payer and one payee leave no choice: that pair is shown (with
     # its low score) and only the user's own "same" can state it.
     # A group over GROUP_LIMIT members is never answered as a whole, but its
-    # suggested pairs (shown in its pair list) skip the same pairs.
-    found = {}
-    for flag, numbers in (("reference_conflict", references), ("order_conflict", orders)):
-        if numbers and len(members) > 2:
-            named = [row for row in right_rows if row["id"] in numbers]
-            found[flag] = frozenset(frozenset((left["id"], right["id"])) for left in left_rows if left["id"] in numbers
-                                    for right in named if _numbers_contradict(numbers, left["id"], right["id"]))
-    flags = {flag: True for flag, contradicting in found.items() if contradicting}
-    apart = frozenset(apart) | found.get("reference_conflict", frozenset())
+    # suggested pairs (shown in its pair list) skip the same pairs. Its pairs
+    # are never listed for this: its flags read adjacent pairs only, and its
+    # matchings skip contradicting pairs through _Rules (review of 143a228).
+    if len(members) > GROUP_LIMIT:
+        flags = {flag: True for flag, numbers in (("reference_conflict", references), ("order_conflict", orders))
+                 if numbers and _adjacent_contradiction(left_rows, right_rows, dated, numbers)}
+        matching = _matching(left_rows, right_rows, dated, _Rules((references or {},), apart))
+        if flags.get("order_conflict"):
+            preferred = _matching(left_rows, right_rows, dated, _Rules((references or {}, orders), apart))
+            if len(preferred) == len(matching):
+                matching = preferred
+    else:
+        found = {}
+        for flag, numbers in (("reference_conflict", references), ("order_conflict", orders)):
+            if numbers and len(members) > 2 and any(flow_id in numbers for flow_id in members):
+                found[flag] = frozenset(frozenset((left["id"], right["id"])) for left in left_rows for right in right_rows
+                                        if _numbers_contradict(numbers, left["id"], right["id"]))
+        flags = {flag: True for flag, contradicting in found.items() if contradicting}
+        apart = frozenset(apart) | found.get("reference_conflict", frozenset())
 
-    def maximum(excluded):
-        return _matching_apart(left_rows, right_rows, dated, excluded) if excluded else _matching(left_rows, right_rows, dated)
+        def maximum(excluded):
+            return _matching_apart(left_rows, right_rows, dated, excluded) if excluded else _matching(left_rows, right_rows, dated)
 
-    matching = maximum(apart)
-    if found.get("order_conflict"):
-        preferred = maximum(apart | found["order_conflict"])
-        if len(preferred) == len(matching):
-            matching = preferred
+        matching = maximum(apart)
+        if found.get("order_conflict"):
+            preferred = maximum(apart | found["order_conflict"])
+            if len(preferred) == len(matching):
+                matching = preferred
     matched = []
     for left_id, right_id in sorted(matching.items(), key=lambda item: order(rows_by_id[item[0]])):
         left, right = rows_by_id[left_id], rows_by_id[right_id]
@@ -1263,7 +1449,9 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
         if not rows:
             # A pair the rules folded is answered like a group of these two
             # records (second recheck, item 2), whichever scope names it.
-            rule = next((item for item in rule_groups(case_id, named) if item["group_key"] == group), None)
+            # So is a pair the user answered before that no stored group holds.
+            rule = next((item for item in (*rule_groups(case_id, named), *fact_groups(case_id, named))
+                         if item["group_key"] == group), None)
             if rule is None or set(map(int, rule["member_ids"])) != named:
                 raise changed
             rows = [{"oversize": False, "score_same": rule["score_same"], "facts_json": json.dumps(rule["facts"])}]
@@ -1343,10 +1531,13 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
 OPEN_PAIR_LIMIT = 4096
 
 
-def _open_pairs(case_id, payers, payees, apart):
+def _open_pairs(payers, payees, apart, dated):
     """Adjacent payer/payee pairs among these rows that no standing fact
     answers, as sorted (payer, payee) ids, at most OPEN_PAIR_LIMIT + 1."""
-    dated = _precision(case_id, [*payers, *payees])
+    if len(payers) * len(payees) <= GROUP_LIMIT:
+        # Few shown records (the usual one and one): read each pair directly.
+        return sorted((payer["id"], payee["id"]) for payer in payers for payee in payees
+                      if not (apart and frozenset((payer["id"], payee["id"])) in apart) and _adjacent(payer, payee, dated))
     ranges, _ = _index(payees, dated)
     found = set()
     for payer in sorted(payers, key=lambda row: row["id"]):
@@ -1375,36 +1566,42 @@ def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
     records an export shows) both records of an open pair must also be
     among those records."""
     shown = None if flow_ids is None else sorted({int(value) for value in flow_ids})
+    # One read of the groups with their shown members' clocks, one of the
+    # date-only records and one of the standing facts, however many groups
+    # the canvas holds (review of 143a228).
     rows = db.q_raw("""select g.group_key,g.score_same,g.facts_json,g.oversize,m.flow_id,m.side,
-            exists(select 1 from tracked_flows t where t.case_id=m.case_id and t.canvas_id=? and t.flow_id=m.flow_id)
-                and (?::bigint[] is null or list_contains(?::bigint[],m.flow_id)) tracked
+            t.flow_id is not null and f.id is not null and (?::bigint[] is null or list_contains(?::bigint[],m.flow_id)) shown,
+            f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,f.trade_time,f.trade_time_utc,
+            case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
         from mirror_groups g join mirror_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
+        left join tracked_flows t on t.case_id=m.case_id and t.canvas_id=? and t.flow_id=m.flow_id
+        left join effective_flows f on f.case_id=m.case_id and f.id=m.flow_id
         where g.case_id=? and g.verdict is null
           and g.group_key in (select m2.group_key from mirror_group_members m2 join tracked_flows t
               on t.case_id=m2.case_id and t.flow_id=m2.flow_id and t.canvas_id=? where m2.case_id=?)
-        order by g.group_key,m.flow_id""", [canvas_id, shown, shown, case_id, canvas_id, case_id])
+        order by g.group_key,m.flow_id""", [shown, shown, canvas_id, case_id, canvas_id, case_id])
     groups = {}
     for row in rows:
-        item = groups.setdefault(row["group_key"], {"group_key": row["group_key"], "score_same": row["score_same"],
-                                                    "facts": json.loads(row["facts_json"]), "oversize": bool(row["oversize"]),
-                                                    "payer_ids": [], "payee_ids": [], "tracked": {"payer": [], "payee": []}})
+        item = groups.get(row["group_key"])
+        if item is None:
+            item = groups[row["group_key"]] = {"row": row, "payer_ids": [], "payee_ids": [], "payer": [], "payee": []}
         item[row["side"] + "_ids"].append(str(row["flow_id"]))
-        if row["tracked"]:
-            item["tracked"][row["side"]].append(int(row["flow_id"]))
-    groups = [item for item in groups.values() if all(item["tracked"].values())]
+        if row["shown"]:
+            item[row["side"]].append(row)
+    groups = [item for item in groups.values() if item["payer"] and item["payee"]]
     if not groups:
         return []
-    shown_rows = {row["id"]: row for row in db.q_raw(_ROW_SQL, [case_id, sorted(
-        {flow_id for item in groups for side in item["tracked"].values() for flow_id in side})])}
     standing, _ = _standing_facts(case_id)
     apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate")
+    dated = _precision(case_id, [row for item in groups for side in ("payer", "payee") for row in item[side]])
     result = []
     for item in groups:
-        payers, payees = ([shown_rows[flow_id] for flow_id in item["tracked"][side] if flow_id in shown_rows]
-                          for side in ("payer", "payee"))
-        found = _open_pairs(case_id, payers, payees, apart) if payers and payees else []
+        found = _open_pairs(item["payer"], item["payee"], apart, dated)
         if found:
-            result.append({**{key: value for key, value in item.items() if key != "tracked"},
+            first = item["row"]
+            result.append({"group_key": first["group_key"], "score_same": first["score_same"],
+                           "facts": json.loads(first["facts_json"]), "oversize": bool(first["oversize"]),
+                           "payer_ids": item["payer_ids"], "payee_ids": item["payee_ids"],
                            "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int),
                            "open_pairs": None if len(found) > OPEN_PAIR_LIMIT else [[str(payer), str(payee)] for payer, payee in found]})
     return result
@@ -1451,14 +1648,40 @@ def rule_groups(case_id, flow_ids):
     result = []
     for pair in found:
         members = [rows[flow_id] for flow_id in (pair["kept_id"], pair["peer_id"]) if flow_id in rows]
-        payers = [row for row in members if row["self_account"] == row["payer_account"]]
-        payees = [row for row in members if row["self_account"] != row["payer_account"]]
-        if len(payers) != 1 or len(payees) != 1:
-            continue
-        group = _group(payers, payees, _precision(case_id, members))
-        result.append({"group_key": group["key"], "score_same": group["score"], "facts": {**group["facts"], "rule": pair["rule"]},
-                       "verdict": "same", "oversize": False, "payer_ids": [str(payers[0]["id"])],
-                       "payee_ids": [str(payees[0]["id"])], "member_ids": sorted(map(str, group["members"]), key=int)})
+        if len(members) == 2 and (group := _pair_group(case_id, members, "same", {"rule": pair["rule"]})) is not None:
+            result.append(group)
+    return result
+
+
+def _pair_group(case_id, members, verdict, facts):
+    """Two records as an answered group of their own, or None when they are
+    not now one payer-side and one payee-side record of the two-ledger shape."""
+    payers = [row for row in members if row["self_account"] == row["payer_account"]]
+    payees = [row for row in members if row["self_account"] != row["payer_account"]]
+    if len(payers) != 1 or len(payees) != 1:
+        return None
+    group = _group(payers, payees, _precision(case_id, members))
+    # Several such pairs can share the anchor: the clocks of both records tell them apart.
+    times = [row["trade_time"].isoformat(sep=" ") for row in (payers[0], payees[0])]
+    return {"group_key": group["key"], "score_same": group["score"], "facts": {**group["facts"], **facts, "times": times},
+            "verdict": verdict, "oversize": False, "payer_ids": [str(payers[0]["id"])],
+            "payee_ids": [str(payees[0]["id"])], "member_ids": sorted(map(str, group["members"]), key=int)}
+
+
+def fact_groups(case_id, flow_ids):
+    """The user's standing answers about pairs holding these records, each as
+    an answered group of its two records the user may answer again (review of
+    143a228, item 5): a "two transfers" answer the rules then worked around,
+    by pairing one of its records with another, is no stored group, yet it
+    still stands and must stay in sight."""
+    named = {int(value) for value in flow_ids}
+    facts, rows, _ = _standing(case_id)
+    result = []
+    for pair, (relation, _) in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
+        members = [rows[flow_id] for flow_id in sorted(pair)]
+        if pair & named and all(row["shaped"] for row in members):
+            if (group := _pair_group(case_id, members, relation, {"decided": True})) is not None:
+                result.append(group)
     return result
 
 

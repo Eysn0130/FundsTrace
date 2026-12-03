@@ -486,3 +486,18 @@ test('a pair the rule folded says so and can be answered two transfers', () => {
   assert.equal(separate.basis, '两侧相差 1 分钟 · CNY 100.00');
   assert.match(markupHtml([rule]), /data-mirror-verdict="same"[^>]*aria-pressed="true"/);
 });
+
+// Review of 143a228, item 5: the rule's new pair and the user's earlier
+// "two transfers" answer hold the same anchor; their clocks tell them apart.
+test('pairs listed for one anchor name the clocks of their two records', () => {
+  const pair = (key, payee, clock, gap, verdict, extra) => ({ group_key: key, payer_ids: ['1'], payee_ids: [payee], member_ids: ['1', payee],
+    score_same: 85, verdict, oversize: false, facts: { payer_count: 1, payee_count: 1, amount: '100.00', currency: 'CNY', pair_count: 1,
+      pairs: [{ kept: '1', folded: payee, gap_seconds: gap, dates: ['2026-01-02'] }], times: ['2026-01-02 10:00:00', clock], ...extra } });
+  const [ruleSame, , toldSame, toldApart] = markup([pair('r', '3', '2026-01-02 10:01:00', 60, 'same', { rule: '120s' }),
+    pair('d', '2', '2026-01-02 10:00:30', 30, 'separate', { decided: true })]);
+  assert.equal(ruleSame.basis, '规则已判同一笔 · 付 10:00:00 · 收 10:01:00 · 两侧相差 1 分钟 · CNY 100.00');
+  assert.equal(toldSame.basis, '付 10:00:00 · 收 10:00:30 · 两侧相差 1 分钟 · CNY 100.00');
+  assert.equal(toldApart.disabled, false);
+  const [other] = markup([pair('n', '4', '2026-01-03 09:00:00', null, 'separate', { decided: true })]);
+  assert.equal(other.basis, '付 2026-01-02 10:00:00 · 收 2026-01-03 09:00:00 · CNY 100.00');
+});

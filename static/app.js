@@ -5055,7 +5055,13 @@ function mirrorGroupBasis(group) {
   const conflicts = [facts.reference_conflict && (multi ? '含同域不同号的参考号' : '两侧参考号同域不同号'),
     facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同')].filter(Boolean).map(text => ` · ${text}`).join('');
   if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
+  // A pair a rule folded, or one the user answered, names its two records'
+  // clocks: several of them can hold the same anchor.
+  const [paid, received] = Array.isArray(facts.times) ? facts.times.map(String) : [];
+  const sameDay = paid && received && paid.slice(0, 10) === received.slice(0, 10);
+  const clocks = paid && received ? `付 ${esc(sameDay ? paid.slice(11) : paid)} · 收 ${esc(sameDay ? received.slice(11) : received)} · ` : '';
   const pair = facts.pairs?.[0];
+  if (clocks) return clocks + (pair?.gap_seconds != null ? `两侧相差 ${esc(mirrorGapText(pair.gap_seconds))} · ` : '') + money + conflicts;
   if (pair?.gap_seconds != null) return `两侧相差 ${esc(mirrorGapText(pair.gap_seconds))} · ${money}${conflicts}`;
   return `两侧日期 ${esc((pair?.dates || []).join('／'))} · ${money}${conflicts}`;
 }
