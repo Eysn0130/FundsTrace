@@ -92,7 +92,13 @@ def test_b2_a_same_second_pair_across_a_break_stays_unordered(client, make_case)
     assert relation[int(flows[(OWN, "SYN-Z")]["id"])] == "same_time"
 
 
-@pytest.mark.parametrize("heading", ["可动用余额", "Available Balance", "账户可用余额"])
+# Mid 1: only the ordinary vocabulary feeds the chain; anything else, mapped by
+# hand, still shows its values but proves nothing.
+NOT_ORDINARY = ["可动用余额", "Available Balance", "账户可用余额", "可支取余额", "可使用余额", "可提现余额", "Avl Bal",
+                "Usable Balance", "日终余额"]
+
+
+@pytest.mark.parametrize("heading", NOT_ORDINARY)
 def test_b3_a_hand_mapped_available_balance_is_never_chained(client, make_case, heading):
     cid = make_case("Synthetic hand-mapped available balance")
     header = f"交易时间,本方账号,对方账号,对方户名,收付标志,交易金额,{heading},币种\n"
@@ -110,14 +116,15 @@ def test_b3_a_hand_mapped_available_balance_is_never_chained(client, make_case, 
     assert value["status"] == "unknown" and value["conditions"]["balance_kind"] == "unknown"
 
 
-def test_b3_an_available_balance_never_settles_an_unwritten_direction(client, make_case):
+@pytest.mark.parametrize("heading", NOT_ORDINARY)
+def test_b3_an_available_balance_never_settles_an_unwritten_direction(client, make_case, heading):
     cid = make_case("Synthetic available balance at import")
     rows = [(stamp, other, amount, balance) for stamp, other, _, amount, balance in LEDGER]
-    content = unflagged(rows, UNFLAGGED.replace("余额", "可动用余额"))
+    content = unflagged(rows, UNFLAGGED.replace("余额", heading))
     response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("synthetic-available.csv", content)})
     view = response.json()
     recheck = client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/preview",
-                          json={"mode": "B", "mapping": {**view["mapping"], "balance": "可动用余额"}})
+                          json={"mode": "B", "mapping": {**view["mapping"], "balance": heading}})
     assert recheck.status_code == 200, recheck.text
     summary = recheck.json()["table_summary"]
     assert (summary["accepted"], summary["reason_counts"]) == (0, {"missing_direction": 5})
@@ -224,3 +231,64 @@ def test_a_two_row_link_that_is_not_one_way_decides_nothing(client, make_case, s
                                                ("2026-07-10", "SYN-B", amount, second)]))
     assert view["table_summary"]["accepted"] == 0 and observations(client, cid) == []
     assert {row["reason_code"] for row in records(client, cid, view).values()} == {"missing_direction"}
+
+
+def test_n2_a_row_without_a_clock_is_never_where_a_proof_starts(client, make_case):
+    """Newest first. Readable: 1000 → 900 can only be read backwards (09:30 is
+    later than 09:20), so the run is reversed: 09:30 in 100, 09:20 out 100, the
+    first-posted 09:20 row unproved. With the 09:30 date unreadable that row is
+    pending: compared as ±100 with no clock, its link closes both ways, the
+    other link does too, and nothing is proved (not the opposite order)."""
+    rows = [("2026-07-03 09:30:00", "SYN-A", "100.00", "1000.00"), ("2026-07-03 09:20:00", "SYN-B", "100.00", "900.00"),
+            ("2026-07-03 09:20:00", "SYN-C", "100.00", "1000.00")]
+    cid = make_case("Synthetic readable clocks")
+    imported(client, cid, unflagged(rows))
+    assert sorted((row["payer_account"], row["payee_account"], row["amount"]) for row in observations(client, cid)) == [
+        (OWN, "SYN-B", "100.00"), ("SYN-A", OWN, "100.00")]
+    cid = make_case("Synthetic unreadable clock")
+    view, _ = imported(client, cid, unflagged([("not-a-date", *rows[0][1:]), *rows[1:]]))
+    assert observations(client, cid) == []
+    found = records(client, cid, view)
+    assert [found[row]["reason_code"] for row in (3, 4)] == ["missing_direction"] * 2
+
+
+def test_n2_a_pending_row_of_another_account_proves_nothing_here(client, make_case):
+    """FICT-A 1000 → 900 is out 100 (in 100 would need 09:20 before 09:00).
+    FICT-B's row (unreadable date, so pending before it is interpreted) holds
+    800: it belongs to FICT-B's own stream; read in FICT-A's it would make the
+    900 an inflow of 100."""
+    header = "交易时间,本方账号,对方账号,对方户名,交易金额,余额,币种\n"
+    content = (header + "2026-07-03 09:00:00,FICT-A,SYN-X,李四,100.00,1000.00,CNY\n"
+               "not-a-date,FICT-B,SYN-Y,李四,30.00,800.00,CNY\n"
+               "2026-07-03 09:20:00,FICT-A,SYN-Z,李四,100.00,900.00,CNY\n").encode()
+    cid = make_case("Synthetic cross-account pending row")
+    view, _ = imported(client, cid, content)
+    assert [(row["payer_account"], row["payee_account"], row["amount"]) for row in observations(client, cid)] == [
+        ("FICT-A", "SYN-Z", "100.00")]
+    found = records(client, cid, view)
+    assert found[2]["reason_code"] == "missing_direction" and found[3]["disposition"] != "imported"
+    # The pending rows' stored facts travel in a package; analysis there reads the same.
+    from app import case_packages, event_resolution
+    restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
+    [flow] = observations(client, restored)
+    assert (flow["payer_account"], flow["payee_account"], flow["amount"]) == ("FICT-A", "SYN-Z", "100.00")
+    assert event_resolution.ledger_metadata(restored, [int(flow["id"])])[flow["id"]]["chain_break"] is False
+
+
+def test_mid2_the_chain_cache_keeps_the_current_revision_only(client, make_case):
+    from app import balance_chain, db
+    cid = make_case("Synthetic cache revisions")
+    _, flows = imported(client, cid, statement(LEDGER))
+    ids = [int(row["id"]) for row in flows.values()]
+
+    def revisions():
+        return {key[1] for key in balance_chain._CACHE if key[0] == cid}
+
+    balance_chain.ledger_evidence(cid, ids)
+    first = db.q_raw("select revision from analysis_state where case_id=?", [cid])[0]["revision"]
+    assert revisions() == {first}
+    imported(client, cid, statement([("2026-03-02 09:00:00", "SYN-EXT9", "收", "1.00", "1.00")]),
+             filename="synthetic-later.csv")
+    balance_chain.ledger_evidence(cid, ids)
+    second = db.q_raw("select revision from analysis_state where case_id=?", [cid])[0]["revision"]
+    assert second != first and revisions() == {second}

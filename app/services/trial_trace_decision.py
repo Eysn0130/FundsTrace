@@ -7,7 +7,6 @@ from io import StringIO
 from itertools import groupby
 from pathlib import PurePosixPath
 import re
-import threading
 import unicodedata
 from urllib.parse import urlencode
 from zipfile import BadZipFile
@@ -63,6 +62,45 @@ def _note(payload):
 def intake_description(payload):
     """Recognize the document envelope independently of its balance conclusion."""
     return _note(payload) is not None
+
+
+_NEGATED = re.compile(r"(?:也?不是|并非|而非|非)[^，。；、]*")
+_HEDGED = re.compile(r"可能|或者|或是|或|未说明|不确定|不清楚|不明")
+_OTHER_KINDS = re.compile(r"可用|可支取|可使用|可提现|可动用|可取|授信|额度|透支|冻结|available", re.I)
+_BOOK_KINDS = re.compile(r"账面余额|记账余额|入账后|记账后|交易后|过账后|book|ledger", re.I)
+
+
+def balance_meaning(note):
+    """What a description says its “余额” column means: post_book, other or unspecified.
+
+    Only an explicit statement counts. An affirmation of the post-booking
+    balance, however phrased (negated alternatives such as 不是可用余额 aside),
+    is post_book; naming another balance outright is other; hedged, open or
+    silent text is unspecified. Only other withdraws a balance chain.
+    """
+    found = set()
+    for line in (note["lines"][number - 1] for number in _balance_lines(note)):
+        if _POST_BOOK.fullmatch(line):
+            found.add("post_book")
+            continue
+        text = _NEGATED.sub("", line)
+        if _HEDGED.search(text):
+            continue
+        if _OTHER_KINDS.search(text):
+            found.add("other")
+        elif _BOOK_KINDS.search(text):
+            found.add("post_book")
+    return "post_book" if "post_book" in found else "other" if found else "unspecified"
+
+
+def balance_statement(payload):
+    """The veto facts a registered description carries, extracted once at import."""
+    from .. import balance_chain
+    note = _note(payload)
+    if note is None:
+        return None
+    return balance_chain.statement(note["account"], note["issuer"], note["currency"], note["start"], note["end"],
+                                   balance_meaning(note))
 
 
 def _issuer_key(value):
@@ -172,78 +210,6 @@ def _read_leaf(original, item, limit):
     if len(raw) != item["size_bytes"] or sha256(raw).hexdigest() != item["member_sha256"]:
         raise ValueError("registered evidence member changed")
     return raw
-
-
-_STATEMENTS, _STATEMENTS_LOCK = {}, threading.Lock()
-
-
-def _contrary_statements(case_id):
-    """Registered descriptions naming the balance as something other than book.
-
-    A description silent about the balance's meaning is not one. Returns
-    (statements, complete); cached per case analysis revision outside writes.
-    """
-    state = db.q_raw("select revision from analysis_state where case_id=?", [case_id])
-    key = (case_id, state[0]["revision"]) if state and not getattr(db._transaction_state, "depth", 0) else None
-    with _STATEMENTS_LOCK:
-        if key in _STATEMENTS:
-            return _STATEMENTS[key]
-    notes, complete = _scan_notes(case_id)
-    value = ([note for _, note in notes if any(_balance_lines(note)) and _post_book_row(note) is None], complete)
-    if key is not None:
-        with _STATEMENTS_LOCK:
-            if len(_STATEMENTS) > 64:
-                _STATEMENTS.clear()
-            _STATEMENTS[key] = value
-    return value
-
-
-def withhold_contradicted_chain(case_id, evidence):
-    """Let a balance chain give way to a description that names another balance.
-
-    A registered description (any upload) covering a record's account, currency
-    and time that calls the balance something other than the post-transaction
-    book balance (an available balance, or leaving it open) speaks about the
-    very column the chain read: an available balance can close while including
-    a credit line. An incomplete scan cannot exclude such a description. The
-    chain's balance kind and order are then withdrawn from every chained record
-    of ``evidence`` in place, as a contrary statement blocks the whole range.
-    """
-    from .. import balance_chain
-
-    chained = [int(key) for key, entry in evidence.items()
-               if balance_chain.BASIS in (entry.get("basis"), entry.get("order_basis"))]
-    if not chained:
-        return
-    statements, complete = _contrary_statements(case_id)
-    if complete and not statements:
-        return
-    scopes = {str(row["id"]): row for row in db.q_raw("""select f.id,f.self_account,f.currency,
-              coalesce(f.trade_time_utc,f.trade_time) stamp,
-              json_extract_string(e.details_json,'$.bank') issuer,
-              json_extract_string(e.details_json,'$.account_number') account
-        from flows f left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
-        left join resolution_entities e on e.case_id=s.case_id and e.entity_id=s.entity_id and e.kind='account'
-        where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, chained])}
-
-    def contradicted(key):
-        row = scopes.get(key)
-        if not complete or row is None or row["stamp"] is None:
-            return True
-        moment = row["stamp"].replace(tzinfo=None)
-        accounts = {row["account"], row["self_account"]} - {None, ""}
-        return any(note["account"] in accounts and note["currency"] == row["currency"]
-                   and (not row["issuer"] or _issuer_key(note["issuer"]) == _issuer_key(row["issuer"]))
-                   and note["start"] <= moment <= note["end"] for note in statements)
-
-    if not any(contradicted(key) for key in map(str, chained)):
-        return
-    for key in map(str, chained):
-        entry = evidence[key]
-        if entry.pop("basis", None) == balance_chain.BASIS:
-            entry["balance_kind"] = "unknown"
-        if entry.pop("order_basis", None) == balance_chain.BASIS:
-            entry.update(posting_order="", order_scopes=[])
 
 
 def _balance_lines(note):

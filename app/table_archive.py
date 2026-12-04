@@ -446,12 +446,19 @@ def _declared_intake_table(payload, path, header, encoding, delimiter):
 
 
 def _original_description(payload, path, lines):
+    from . import balance_chain
+    from .services import trial_trace_decision
+
     part = import_attachments.plan(payload, path)
     record = part["records"][0]
     record.update(disposition="auxiliary", reason_code="auxiliary_table")
     record["details"] = {"source_role": "description", "source_row": "1", "sheet": "",
                          "financial_effect": "not_a_flow", "reason": "原文声明作用域的说明资料",
                          INTAKE_ROLE_DETAIL: "description"}
+    # The balance meaning it states travels with the record (and the package),
+    # so readers never reopen the original (balance chain veto).
+    if statement := trial_trace_decision.balance_statement(payload):
+        record["details"][balance_chain.STATEMENT_FIELD] = statement
     part["members"][0].update(role="auxiliary", encoding="utf-8-sig")
     part["documents"][0].update(role="description", sheet="", source_rows=len(lines), intake_role="description")
     return part

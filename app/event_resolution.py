@@ -746,13 +746,12 @@ def ledger_metadata(case_id, flow_ids):
     Every chained flow carries ``chain_break`` for its link to its predecessor.
     """
     from . import balance_chain
-    from .services import trial_trace_decision
 
     if not flow_ids:
         return {}
     result = _explicit_metadata(case_id, flow_ids)
     evidence = balance_chain.ledger_evidence(case_id, flow_ids)
-    trial_trace_decision.withhold_contradicted_chain(case_id, evidence)
+    balance_chain.withhold_by_statements(case_id, evidence)
     for flow_id, chain in evidence.items():
         declared = result.get(flow_id)
         if declared is None or declared.get("undeclared"):

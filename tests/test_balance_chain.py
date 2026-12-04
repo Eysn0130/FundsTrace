@@ -190,11 +190,17 @@ def test_each_segment_needs_its_own_one_way_link():
 
 
 def test_a_pending_row_breaks_the_chain_in_its_place():
-    """B1: the next row compares against its physical predecessor, never across it."""
-    chain = balance_chain.analyse(entries(("1000.00", ("500", "-500")), ("800.00", ()),
-                                          ("900.00", ("100", "-100")), ("950.00", ("50", "-50"))))
-    assert chain.breaks == (1,) and chain.segment == (None, 0, 0, 0)
-    assert chain.movement == (None, None, Decimal("100"), Decimal("50"))
+    """B1 and N2: a pending row keeps its place; only a readable one is compared."""
+    # Its account and amount read (±200): it is compared, so 800 → 900 closes
+    # forward only and proves the third row (+100), though it is never adopted.
+    readable = balance_chain.analyse(entries(("1000.00", ("500", "-500")), ("800.00", ("200", "-200")),
+                                             ("900.00", ("100", "-100")), ("950.00", ("50", "-50"))))
+    assert readable.movement[2:] == (Decimal("100"), Decimal("50")) and readable.breaks == ()
+    # Unreadable: it only breaks both its links and is never a starting point.
+    unreadable = balance_chain.analyse(entries(("1000.00", ("500", "-500")), ("800.00", ()),
+                                               ("900.00", ("100", "-100")), ("950.00", ("50", "-50"))))
+    assert unreadable.breaks == (1, 2) and unreadable.segment == (None, None, 0, 0)
+    assert unreadable.movement == (None, None, None, Decimal("50"))
 
 
 def test_shared_chain_needs_one_orientation_and_respects_clocks():

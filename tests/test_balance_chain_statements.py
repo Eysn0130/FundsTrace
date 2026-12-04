@@ -1,0 +1,103 @@
+"""A description's balance meaning, stored at import, and the balance chain (review N1).
+
+Synthetic ledgers and scoped descriptions only. A description withdraws the
+chain only where it explicitly names another balance, only for its own
+account, currency and period, from facts stored with its record: never from
+reopened originals, the order of imports, a package round trip or the other
+accounts of one call.
+"""
+from decimal import Decimal
+
+import pytest
+
+from app import case_packages, event_resolution
+from test_cross_source_support import register
+from test_trial_trace_decision import (AVAILABLE, BALANCE, DAY, LEDGER_PATH, NOTE_PATH, declaration, intake,
+                                       intake_note, ledger)
+
+AFFIRMED = ("表中“余额”为交易入账后的账面余额（非可用余额）。",
+            "在上述范围内，表中“余额”指每笔交易记账后的账面余额。")
+HEAD = "交易时间,本方账号,对方账号,借贷标志,交易金额,余额\n"
+# A pays B 100 three times in one second, a 50 to C after each of the first
+# two; B books two receipts half a minute later. Only A's chain (900 → 850 →
+# 750 → 700 → 600) orders A's three payments, so the one left over is a choice
+# between records that differ and nothing folds: 7 records, 600.00. Without
+# that chain the three are alike and two receipts fold: 5 records, 400.00.
+PAYER = ("payer.csv", (HEAD + "".join(f"2026-07-09 10:00:00,SYN-A,{other},借,{amount},{balance}\n" for other, amount, balance in (
+    ("SYN-B", "100.00", "900.00"), ("SYN-C", "50.00", "850.00"), ("SYN-B", "100.00", "750.00"),
+    ("SYN-C", "50.00", "700.00"), ("SYN-B", "100.00", "600.00")))).encode())
+PAYEE = ("payee.csv", (HEAD + "2026-07-09 10:00:30,SYN-B,SYN-A,贷,100.00,600.00\n"
+                       "2026-07-09 10:00:31,SYN-B,SYN-A,贷,100.00,700.00\n").encode())
+CHAINED = (7, [{"currency": "CNY", "amount": "600.00"}], 0)
+WITHHELD = (5, [{"currency": "CNY", "amount": "400.00"}], 2)
+
+
+@pytest.fixture
+def trial(client, monkeypatch):
+    # Scoped descriptions are registered as such by the intake trial.
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+
+
+def kind(client, case):
+    flows = {row["trade_no"]: row for row in
+             client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]}
+    value = client.post("/api/analysis/principal", json={
+        "case_id": str(case), "account": flows["SOURCE"]["self_account"], "currency": "CNY",
+        "start": f"{DAY}T00:00:00", "end": f"{DAY}T23:59:59", "source_flow_id": flows["SOURCE"]["id"],
+        "target_flow_ids": [flows["TARGET1"]["id"]]})
+    assert value.status_code == 200, value.text
+    return value.json()["conditions"]["balance_kind"]
+
+
+def totals(client, case):
+    value = client.get(f"/api/v1/cases/{case}/stats").json()
+    return (value["funds"]["count"]["upper"], value["amount_totals"],
+            value["funds"].get("folded_observation_count", 0))
+
+
+@pytest.mark.parametrize("balance", AFFIRMED)
+def test_an_affirming_description_in_any_words_vetoes_nothing(client, make_case, trial, balance):
+    case = make_case()
+    intake(client, case, {LEDGER_PATH: ledger(), NOTE_PATH: declaration(balance=balance)})
+    assert kind(client, case) == "post_book"
+
+
+@pytest.mark.parametrize(("balance", "expected"), [(BALANCE, "post_book"), (AVAILABLE, "unknown")])
+def test_a_description_reading_survives_the_package_round_trip(client, make_case, trial, balance, expected):
+    case = make_case()
+    intake(client, case, {LEDGER_PATH: ledger(), NOTE_PATH: declaration(balance=balance)})
+    assert kind(client, case) == expected
+    restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
+    assert kind(client, restored) == expected
+
+
+@pytest.mark.parametrize("order", ["note-first", "note-between", "note-last"])
+@pytest.mark.parametrize(("balance", "expected"), [(BALANCE, CHAINED), (AVAILABLE, WITHHELD)], ids=["book", "available"])
+def test_import_order_with_a_description_leaves_the_totals_alone(client, make_case, trial, order, balance, expected):
+    case = make_case(f"Synthetic description order {order}")
+    note = declaration(account="SYN-A", day="2026-07-09", balance=balance)
+    steps = {"note-first": ("note", PAYER, PAYEE), "note-between": (PAYER, "note", PAYEE),
+             "note-last": (PAYER, PAYEE, "note")}[order]
+    for step in steps:
+        if step == "note":
+            intake_note(client, case, note)
+        else:
+            register(client, case, step)
+    assert totals(client, case) == expected
+    # An unrelated later import changes nothing either.
+    register(client, case, ("other.csv", (HEAD + "2026-07-09 11:00:00,SYN-D,SYN-E,借,1.00,9.00\n").encode()))
+    assert totals(client, case) == (expected[0] + 1, [{"currency": "CNY", "amount": format(
+        Decimal(expected[1][0]["amount"]) + 1, ".2f")}], expected[2])
+
+
+def test_a_description_of_one_account_withholds_only_that_account(client, make_case, trial):
+    case = make_case("Synthetic description of the payee only")
+    register(client, case, PAYER)
+    register(client, case, PAYEE)
+    intake_note(client, case, declaration(account="SYN-B", day="2026-07-09", balance=AVAILABLE))
+    flows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
+    metadata = event_resolution.ledger_metadata(case, [int(row["id"]) for row in flows])
+    found = sorted((row["self_account"], metadata[row["id"]]["balance_kind"]) for row in flows)
+    # One call over both ledgers: A keeps its chain, only B's gives way.
+    assert found == [("SYN-A", "post_book")] * 5 + [("SYN-B", "unknown")] * 2
+    assert totals(client, case) == CHAINED

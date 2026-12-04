@@ -237,13 +237,15 @@ def test_time_exclusion_preserves_amount_range_with_a_live_balance_declaration(c
 # touch this ledger, whose own balances close; a single balance cell that does
 # not close (17.21) splits the chain but leaves both sides standing with every
 # amount counted. The rule then admits the range itself. A description of this
-# range that names an available or undecided balance still withholds the chain.
+# range that names an available balance still withholds the chain. One that
+# leaves the meaning open names no other balance, so it withholds nothing
+# (review N1: only an explicit other meaning vetoes).
 @pytest.mark.parametrize(("note", "intermediate", "chain_decides"), [
     (declaration(account="SYN-DIFFERENT-BOOK"), "17.20", True),
     (declaration(issuer="SYN DIFFERENT BANK"), "17.20", True),
     (declaration(day="2032-02-11"), "17.20", True),
     (declaration(balance=AVAILABLE), "17.20", False),
-    (declaration(balance="表中“余额”可能指账面余额或可用余额，本资料未说明采用哪一种。"), "17.20", False),
+    (declaration(balance="表中“余额”可能指账面余额或可用余额，本资料未说明采用哪一种。"), "17.20", True),
     (declaration(), "17.21", True),
 ])
 def test_model_agreement_cannot_admit_a_wrong_scope_or_unreconciled_balance(client, make_case, monkeypatch, note, intermediate,
@@ -277,13 +279,22 @@ def test_conflicting_balance_basis_in_another_active_original_stays_pending(clie
     assert answer["packet"]["facts"]["conditional_group_share"] is None
 
 
-def test_conflicting_balance_basis_in_a_different_directory_of_the_same_original_stays_pending(client, make_case, monkeypatch):
+# Review N1: a statement withholds the chain only over its own period. Over
+# 09:04-09:05 it covers TARGET1 alone; the range's opening (SOURCE) and
+# closing (TARGET2) balances stay proved and the rule admits the range. Over
+# 09:06 it covers the closing row, and the conflict stays pending.
+@pytest.mark.parametrize(("since", "until", "status"), [("09:04", "09:05", "accepted"), ("09:06", "09:06", "pending")])
+def test_conflicting_balance_basis_in_a_different_directory_of_the_same_original_stays_pending(
+        client, make_case, monkeypatch, since, until, status):
     provider(client, monkeypatch)
     case = make_case()
     intake(client, case, {LEDGER_PATH: ledger(), NOTE_PATH: declaration(),
-                          "supplement/other.txt": declaration(since="09:04", until="09:05", balance=AVAILABLE)})
+                          "supplement/other.txt": declaration(since=since, until=until, balance=AVAILABLE)})
     answer = post_review(client, case, selection(client, case))
-    assert answer["receipt"]["status"] == "pending"
+    assert answer["receipt"]["status"] == status
+    if status == "accepted":
+        assert (answer["state"], answer["receipt"]["lower"], answer["receipt"]["upper"]) == ("rule", "7.85", "11.15")
+        return
     assert answer["packet"]["facts"]["conditional_group_share"] is None
 
 
@@ -324,16 +335,23 @@ def test_separate_description_for_a_different_ledger_scope_does_not_block_accept
     assert (answer["status"], answer["lower"], answer["upper"]) == ("accepted", "7.85", "11.15")
 
 
-def test_incomplete_case_description_scan_cannot_admit_a_positive_citation(client, make_case, monkeypatch):
+# The citation path is read where the chain leaves the ledger open (two-way
+# links). Review N1: an incomplete scan never withholds a closed chain.
+@pytest.mark.parametrize("closed", [False, True], ids=["two-way-ledger", "closed-chain"])
+def test_incomplete_case_description_scan_cannot_admit_a_positive_citation(client, make_case, monkeypatch, closed):
     requests = provider(client, monkeypatch)
     monkeypatch.setattr(trial_trace_decision, "_MAX_CASE_NOTES", 1)
     case = make_case()
-    intake(client, case, {LEDGER_PATH: ledger(), NOTE_PATH: declaration()})
+    intake(client, case, {LEDGER_PATH: ledger() if closed else two_way_ledger(), NOTE_PATH: declaration()})
     intake_note(client, case, declaration(account="OTHER", balance=AVAILABLE))
-    answer = post_review(client, case, selection(client, case))
+    answer = post_review(client, case, selection(client, case) if closed else two_way_selection(client, case))
+    assert requests == []
+    if closed:
+        assert (answer["state"], answer["receipt"]["status"], answer["receipt"]["lower"], answer["receipt"]["upper"]) == (
+            "rule", "accepted", "7.85", "11.15")
+        return
     assert answer["packet"]["facts"]["trace_balance_scan_complete"] is False
     assert answer["receipt"]["status"] == "pending"
-    assert requests == []
 
 
 def test_unbound_positive_statement_is_not_needed_where_the_chain_closes(client, make_case, monkeypatch):

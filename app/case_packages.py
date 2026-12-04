@@ -17,7 +17,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers
+from . import db, balance_chain, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -1336,6 +1336,11 @@ def _table_journals(check, paths):
                 *table_archive.EVIDENCE_PROFILES, table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE,
             ):
                 detail_fields |= {table_archive.INTAKE_ROLE_DETAIL}
+            if isinstance(details, dict) and balance_chain.STATEMENT_FIELD in details:
+                if (details.get(table_archive.INTAKE_ROLE_DETAIL) != "description"
+                        or balance_chain.read_statement(details[balance_chain.STATEMENT_FIELD]) is None):
+                    _invalid("说明的余额含义记录无效")
+                detail_fields |= {balance_chain.STATEMENT_FIELD}
             if reason == table_archive.UNREADABLE_REASON:
                 detail_fields |= {table_archive.RETENTION_DETAIL}
             if source_profiles[source_id] in table_import.CONFIRMED_LAYOUT_PROFILES:
