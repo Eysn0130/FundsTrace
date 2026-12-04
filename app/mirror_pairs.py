@@ -53,7 +53,7 @@ import unicodedata
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v12"
+POLICY = "ledger-mirror-pairs-v13"
 TOLERANCE = timedelta(seconds=120)
 PENDING_WINDOW = timedelta(hours=24)
 GROUP_LIMIT = 64
@@ -513,7 +513,7 @@ def _compose(left, right, best, state, flexible, ranks, kind, fits=None):
     return first if len(compositions) == 1 else None
 
 
-def settle(payers, payees, allowed, *, positions, numbers, apart_members, dated, timed=True):
+def settle(payers, payees, allowed, *, positions, numbers, apart_members, dated, timed=True, tags=None):
     """The pairs one rule folds among these records, as [(payer, payee)].
 
     ``allowed`` holds the (payer, payee) ids the rule may pair. Records the
@@ -530,7 +530,8 @@ def settle(payers, payees, allowed, *, positions, numbers, apart_members, dated,
     that component and its records are left for judgment, as it does when the
     search grows past SEARCH_LIMIT. Records alike in all of these are
     interchangeable and never make a choice; a number only one side writes
-    tells nothing apart."""
+    tells nothing apart. ``tags`` ({id: value}) tells records apart beyond
+    these: the relations of a same-side payment's counterparts (_joint)."""
     union = _Union([row["id"] for row in (*payers, *payees)])
     for payer, payee in allowed:
         union.union(payer, payee)
@@ -564,7 +565,7 @@ def settle(payers, payees, allowed, *, positions, numbers, apart_members, dated,
         kind = {row["id"]: (side, ranks[row["id"]], row["id"] in dated,
                             *(frozenset((scope, frozenset(values)) for scope, values in (table.get(row["id"]) or {}).items()
                                         if scope in shapes) for table, shapes in zip(numbers, both)),
-                            row["id"] if row["id"] in apart_members else None)
+                            row["id"] if row["id"] in apart_members else None, (tags or {}).get(row["id"]))
                 for side, rows in (("payer", left), ("payee", right)) for row in rows}
         if len(left) + len(right) > GROUP_LIMIT:
             result.extend(_large(left, right, found, ranks=ranks, kind=kind, tiers=tiers, numbers=numbers, timed=timed))
@@ -880,6 +881,60 @@ def _key_order(item):
     return tuple(str(value) for value in item[0])
 
 
+def _spanning(buckets):
+    """The relations' buckets in groups linked by a same-side payment with records on several of them.
+
+    ``buckets``: [(key, rows)] in a fixed order; each group keeps that order."""
+    union = _Union(list(range(len(buckets))))
+    first = {}
+    for index, (_, members) in enumerate(buckets):
+        for row in members:
+            union.union(first.setdefault(row["cls"], index), index)
+    groups = {}
+    for index, bucket in enumerate(buckets):
+        groups.setdefault(union.find(index), []).append(bucket)
+    # Insertion follows each group's first bucket, so the fixed order holds.
+    return list(groups.values())
+
+
+def _joint(buckets, allowed_of, classes, evidence, timed=True):
+    """Settle the relations a same-side payment spans as one component (ruling on 479c9dd, Q2).
+
+    The payment is one record of the component, whichever of its relations
+    its counterpart sits on; counterparts on different relations are told
+    apart (``tags``), so the rule folds only the unique optimum by its usual
+    ranking and leaves a tie, or a component over GROUP_LIMIT, for the user.
+    ``allowed_of(rows)`` gives the pairs the rule allows among one relation's
+    records. Returns ([(payer, payee)] by payment, {payment: its row})."""
+    rows = [row for _, members in buckets for row in members]
+    if len(rows) > GROUP_LIMIT:
+        return [], {}
+    spans = defaultdict(set)
+    for key, members in buckets:
+        for row in members:
+            spans[row["cls"]].add(key)
+    nodes, of = {}, defaultdict(list)
+    for row in rows:
+        of[row["cls"]].append(row["id"])
+        if row["cls"] not in nodes or classes.rank(row["id"]) < classes.rank(nodes[row["cls"]]["_record"]):
+            nodes[row["cls"]] = {**row, "id": row["cls"], "_record": row["id"]}
+    tags = {node: "payment" if len(keys) > 1 else _key_order((next(iter(keys)),)) for node, keys in spans.items()}
+    by_record = {row["id"]: row["cls"] for row in rows}
+    allowed = sorted({(by_record[payer], by_record[payee]) for _, members in buckets for payer, payee in allowed_of(members)})
+    numbers = tuple({node: {scope: set().union(*(table.get(record, {}).get(scope, set()) for record in records))
+                            for scope in {scope for record in records for scope in (table.get(record) or {})}}
+                     for node, records in of.items() if any(table.get(record) for record in records)}
+                    for table in evidence["numbers"])
+    positions = {node: evidence["positions"][row["_record"]] for node, row in nodes.items() if row["_record"] in evidence["positions"]}
+    dated = {node for node, records in of.items() if any(record in evidence["dated"] for record in records)}
+    apart = {node for node, records in of.items() if any(record in evidence["apart_members"] for record in records)}
+    payers = [row for row in nodes.values() if row["self_account"] == row["payer_account"]]
+    payees = [row for row in nodes.values() if row["self_account"] != row["payer_account"]]
+    found = settle(payers, payees, allowed, positions=positions, numbers=numbers, apart_members=apart,
+                   dated=dated, timed=timed, tags=tags)
+    return found, nodes
+
+
 def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
     """Return [(kept_id, folded_id, rule)] for the current effective case.
 
@@ -914,12 +969,30 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
         payers = [row for row in members if row["self_account"] == row["payer_account"]]
         return payers, [row for row in members if row["self_account"] != row["payer_account"]]
 
+    def window_allowed(members):
+        payers, payees = sides(members)
+        payees = sorted(payees, key=_stamp)
+        stamps = [_stamp(row) for row in payees]
+        return [(payer["id"], payees[index]["id"]) for payer in payers
+                for index in range(bisect_left(stamps, _shift(_stamp(payer), -TOLERANCE)),
+                                   bisect_right(stamps, _shift(_stamp(payer), TOLERANCE)))
+                if rules.allows(payer["id"], payees[index]["id"])]
+
     result, taken = [], set()
     by_key = defaultdict(list)
     for row in rows:
         if row["id"] not in dated:
             by_key[_rule_key(row)].append(row)
-    for _, members in sorted(by_key.items(), key=_key_order):
+    for group in _spanning(sorted(by_key.items(), key=_key_order)):
+        if len(group) > 1:
+            # A same-side payment judged one, with records on several relations.
+            found, nodes = _joint(group, window_allowed, classes, evidence)
+            for payer, payee in found:
+                kept, folded = sorted((nodes[payer], nodes[payee]), key=lambda row: (_clock(row), row["id"]))
+                result.append((kept["id"], folded["id"], "120s"))
+                taken.update((kept["id"], folded["id"]))
+            continue
+        [(_, members)] = group
         members = [row for row in members if row["cls"] not in taken]
         payers, payees = sides(members)
         if not payers or not payees:
@@ -965,13 +1038,33 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
             if row["trade_time"] is not None:
                 days[(row["payer_account"], row["payee_account"], row["amount"], row["currency"],
                       row["basis"], row["trade_time"].date())].append(row)
-        for (payer_account, payee_account, *_, day), members in sorted(days.items(), key=_key_order):
-            members = [row for row in members if row["cls"] not in taken]
+        def day_allowed(members):
+            payers, payees = sides(members)
+            return [(payer["id"], payee["id"]) for payer in payers for payee in payees
+                    if (payer["id"] in dated or payee["id"] in dated) and rules.allows(payer["id"], payee["id"])]
+
+        eligible = []
+        for key, members in sorted(days.items(), key=_key_order):
+            payer_account, payee_account, *_, day = key
             payers, payees = sides(members)
             if (not payers or not payees or not any(row["id"] in dated for row in members)
                     # Boundary day of either ledger: left for user judgment (P0-2).
                     or any(day in coverage.get(account, ()) for account in (payer_account, payee_account))):
                 continue
+            eligible.append((key, members))
+        for group in _spanning(eligible):
+            if len(group) > 1:
+                found, nodes = _joint(group, day_allowed, classes, evidence, timed=False)
+                undated = {row["cls"] for _, members in group for row in members if row["id"] not in dated}
+                for payer, payee in found:
+                    timed = [node for node in (payer, payee) if node in undated]
+                    kept = timed[0] if timed else min(payer, payee)
+                    result.append((kept, payee if kept == payer else payer, "same_day"))
+                    taken.update((payer, payee))
+                continue
+            [(_, members)] = group
+            members = [row for row in members if row["cls"] not in taken]
+            payers, payees = sides(members)
             if len(members) > GROUP_LIMIT:
                 allowed = _listed(payers, payees, _same_day(dated),
                                   lambda payer, payee: payer["id"] in dated or payee["id"] in dated, rules)
@@ -2355,16 +2448,20 @@ def fact_groups(case_id, flow_ids):
             if (group := _pair_group(case_id, members, relation, {"decided": True})) is not None:
                 # An answer about a same-side payment judged one is read on its
                 # kept record; one that cannot apply there says so, never silently.
+                # Reachable when the payment was answered "same" with two
+                # records of the other ledger that may themselves be one (an
+                # open same-side pair): only the later answer holds until they
+                # are judged one; then both say the same and neither is dormant.
                 target = frozenset(classes.rep(flow_id) for flow_id in pair)
                 if any(len(classes.of(flow_id)) > 1 for flow_id in pair) and (
-                        len(target) < 2 or mapped.get(target, (None, None))[1] != decision_id
+                        len(target) < 2 or mapped.get(target, (None,))[0] != relation
                         or _applies(target, mapped[target], mapped_rows, mapped_decisions, classes) is None):
                     group["facts"]["dormant"] = SAME_SIDE_DORMANT
                 result.append(group)
     return result
 
 
-SAME_SIDE_DORMANT = "这项认定暂不生效：所涉付款已与同侧另一条记录认定为同一笔，按保留的那条读不到这一对（须重新认定）"
+SAME_SIDE_DORMANT = "这项认定暂不生效：所涉付款已与同侧另一条记录认定为同一笔，并已按后来的认定与对侧另一条记录是同一笔；对侧两条认定为同一笔后自动生效"
 
 
 def undecided_count(case_id, canvas_id=None, flow_ids=None):

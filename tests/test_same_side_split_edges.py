@@ -178,3 +178,174 @@ def test_withdrawing_the_same_side_answer_and_a_package_round_trip_keep_each_sta
         assert _view(client, cid) == before, order
         _, restored = export_import(client, cid)
         assert _view(client, restored) == before, order
+
+
+# Ruling on 479c9dd, Q2: the payment may meet the payee's ledger on both of its
+# relations. R2 is the payee's record in the same evidence member as E (one
+# source: the same typed entities, so R2 meets E); Q1 is the payee's plain
+# ledger row (it meets P). The pairing must be the unique optimum by the rule's
+# ranking (most pairs, shared numbers, least squared seconds, uncrossed) or be
+# left for the user; never the first relation in some fixed order.
+LEDGER = "交易时间,本方账号,对方账号,借贷标志,交易金额,支付唯一编号\n"
+
+
+def _two_payees(r2, q1):
+    """The folder holding E and R2, and the payee's plain row Q1; each payee record as (time, number)."""
+    folder = ("ledger.csv", (LEDGER + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-1-23\n"
+                             f"2026-01-02 {r2[0]},SYN-B-0002,SYN-A-0001,贷,100.00,{r2[1]}\n").encode())
+    return {"F": folder, "Q": ("payee.csv", (LEDGER + f"2026-01-02 {q1[0]},SYN-B-0002,SYN-A-0001,贷,100.00,{q1[1]}\n").encode()),
+            "P": ("payer.csv", (LEDGER + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN123\n").encode())}
+
+
+TWO_ORDERS = ["FPQ", "QPF"]
+
+
+def _build_two(client, make_case, files, order, kept):
+    cid = make_case(f"Synthetic two payees {order} {kept}")
+    for name in order:
+        if name == "F":
+            accepted(client, cid, [files["F"]], scope_bank=None)
+        else:
+            register(client, cid, (files[name][0], files[name][1] + (KEPT[kept] if name == "P" else b"")))
+    track_all(client, cid)
+    return cid
+
+
+def _rows(client, cid):
+    """{flow id: "file#row"}; the folder's two rows share one file."""
+    def name(source):
+        base = source["member_path"] if source["filename"].endswith(".zip") else source["filename"]
+        return f"{base}#{source['member_row']}"
+    return {str(item["id"]): "+".join(sorted(name(source) for source in _sources(client, cid, item["id"])))
+            for item in _flows(client, cid)}
+
+
+PAYER = {"ledger.csv#2", "payer.csv#2"}
+
+
+def _two_state(client, database, cid):
+    """Money, the payee records paired with the payer's payment, the open same-pair and same-side groups."""
+    named = _rows(client, cid)
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    paired = sorted(named[str(row["peer_id"] if named[str(row["kept_id"])] in PAYER else row["kept_id"])]
+                    for row in database.q_raw("select kept_id,peer_id from mirror_pairs where case_id=? and flow_id=kept_id",
+                                              [cid]))
+    return {"count": stats["funds"]["count"]["upper"], "totals": stats["amount_totals"], "paired": paired,
+            "mirror_dots": sorted(sorted(named[str(value)] for value in group["member_ids"]) for group in graph["mirror_pending"]),
+            "same_side_dots": sorted(sorted(sorted(named[str(value)] for value in pair) for pair in group["open_pairs"])
+                                     for group in graph["same_side_pending"])}
+
+
+def _pending_pair(client, cid, names):
+    """Answer "same" for the open same-pair group holding these two records."""
+    named = {name: flow for flow, name in _rows(client, cid).items()}
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    [group] = [group for group in graph["mirror_pending"] if set(map(str, group["member_ids"])) == {named[name] for name in names}]
+    response = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+        "group_key": group["group_key"], "member_ids": [named[name] for name in names], "verdict": "same",
+        "analysis_revision": graph["analysis_revision"], "scope": "pair"})
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.parametrize("kept", sorted(KEPT))
+def test_a_payment_meeting_payee_records_on_two_relations_pairs_the_one_the_ranking_prefers(client, database, make_case, kept):
+    """R2 10 seconds after the payment, Q1 40: the least squared seconds pair it with R2 (Q1 alone), 200.
+
+    On 479c9dd the raw relation came first in a fixed order and took Q1."""
+    files = _two_payees(("10:00:10", "SYN-Q-2"), ("10:00:40", "SYN-Q-1"))
+    for order in TWO_ORDERS:
+        cid = _build_two(client, make_case, files, order, kept)
+        _judge(client, cid)
+        assert _two_state(client, database, cid) == {
+            "count": 2, "totals": TOTAL(2), "paired": ["ledger.csv#3"], "mirror_dots": [], "same_side_dots": []}, (order, kept)
+
+
+@pytest.mark.parametrize("kept", sorted(KEPT))
+def test_a_payment_meeting_payee_records_on_two_relations_alike_is_left_for_the_user(client, database, make_case, kept):
+    """R2 and Q1 both 20 seconds after it, numbers unlike: no unique optimum, so no fold; both pairs pending, 300."""
+    files = _two_payees(("10:00:20", "SYN-Q-2"), ("10:00:20", "SYN-Q-1"))
+    for order in TWO_ORDERS:
+        cid = _build_two(client, make_case, files, order, kept)
+        _judge(client, cid)
+        assert _two_state(client, database, cid) == {
+            "count": 3, "totals": TOTAL(3), "paired": [],
+            "mirror_dots": [["ledger.csv#2", "ledger.csv#3"], ["payee.csv#2", "payer.csv#2"]], "same_side_dots": []}, (order, kept)
+
+
+@pytest.mark.parametrize("kept", sorted(KEPT))
+@pytest.mark.parametrize("answer,payee", [(("ledger.csv#2", "ledger.csv#3"), "ledger.csv#3"),
+                                          (("payer.csv#2", "payee.csv#2"), "payee.csv#2")])
+def test_the_users_answer_on_one_pending_pair_decides_which_payee_record_it_is(client, database, make_case, kept, answer, payee):
+    """In the tie the user answers one specific pair "same": that pair holds, the other payee record stands alone, 200."""
+    files = _two_payees(("10:00:20", "SYN-Q-2"), ("10:00:20", "SYN-Q-1"))
+    for order in TWO_ORDERS:
+        cid = _build_two(client, make_case, files, order, kept)
+        _judge(client, cid)
+        _pending_pair(client, cid, answer)
+        assert _two_state(client, database, cid) == {
+            "count": 2, "totals": TOTAL(2), "paired": [payee], "mirror_dots": [], "same_side_dots": []}, (order, kept)
+
+
+def _payee_pair_files():
+    """R2 and Q1 may be one receipt (SYN-9-87 and SYN987): the payee's own same-side pair."""
+    return _two_payees(("10:00:20", "SYN-9-87"), ("10:00:20", "SYN987"))
+
+
+@pytest.mark.parametrize("kept", sorted(KEPT))
+def test_the_payees_two_records_judged_one_as_well_end_at_one_payment_paired(client, database, make_case, kept):
+    """E≡P, then R2≡Q1: one transfer of 100, paired, nothing open."""
+    for order in TWO_ORDERS:
+        cid = _build_two(client, make_case, _payee_pair_files(), order, kept)
+        _judge_rows(client, cid, PAYER)
+        assert _two_state(client, database, cid)["count"] == 3, (order, kept)
+        _judge_rows(client, cid, {"ledger.csv#3", "payee.csv#2"})
+        state = _two_state(client, database, cid)
+        assert (state["count"], state["totals"], state["mirror_dots"], state["same_side_dots"]) == (1, TOTAL(1), [], []), state
+        assert len(state["paired"]) == 1 and state["paired"][0] in {"ledger.csv#3", "payee.csv#2"}, state
+
+
+def _judge_rows(client, cid, names):
+    """Judge "same" the open same-side group of exactly these records."""
+    named = {name: flow for flow, name in _rows(client, cid).items()}
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    [group] = [group for group in graph["same_side_pending"]
+               if set(map(str, group["member_ids"])) == {named[name] for name in names}]
+    _judge(client, cid, members=group["member_ids"])
+
+
+def _review_mirror(client, cid, flow):
+    """The 同笔 groups the trace review lists for this record."""
+    response = client.get(f"/api/context/{flow}", params={"case_id": cid, "review": True})
+    assert response.status_code == 200, response.text
+    return response.json()["mirror_groups"]
+
+
+def test_an_answer_the_payment_cannot_hold_with_another_is_marked_dormant_until_the_payees_pair_is_judged(
+        client, database, make_case):
+    """Ruling on 479c9dd, Q4, reached through the API.
+
+    The rule pairs P–Q1 and E–R2; the user confirms both ("same"), then judges E≡P. Q1 and R2 are
+    an open same-side pair (they may be one receipt), so B2 lets it through; until they are judged
+    one, the payment can be the same transfer as one of them only: the later answer (E–R2) holds and
+    the earlier one says it does not apply now. Judging Q1≡R2 makes both answers say the same."""
+    from app import mirror_pairs
+    cid = _build_two(client, make_case, _payee_pair_files(), "FPQ", "plain")
+    named = {name: flow for flow, name in _rows(client, cid).items()}
+    for payer, payee in (("payer.csv#2", "payee.csv#2"), ("ledger.csv#2", "ledger.csv#3")):
+        [group] = mirror_pairs.rule_groups(cid, [int(named[payee])])
+        revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
+        response = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+            "group_key": group["group_key"], "member_ids": [named[payer], named[payee]], "verdict": "same",
+            "analysis_revision": revision, "scope": "pair"})
+        assert response.status_code == 200, response.text
+    _judge_rows(client, cid, PAYER)
+    assert _two_state(client, database, cid)["count"] == 2
+    earlier = [group for group in _review_mirror(client, cid, named["payee.csv#2"]) if group["facts"].get("decided")]
+    assert [group["facts"].get("dormant") for group in earlier] == [mirror_pairs.SAME_SIDE_DORMANT]
+    later = [group for group in _review_mirror(client, cid, named["ledger.csv#3"]) if group["facts"].get("decided")]
+    assert all(not group["facts"].get("dormant") for group in later)
+    _judge_rows(client, cid, {"ledger.csv#3", "payee.csv#2"})
+    assert _two_state(client, database, cid)["count"] == 1
+    for flow in (named["payee.csv#2"], named["ledger.csv#3"]):
+        assert all(not group["facts"].get("dormant") for group in _review_mirror(client, cid, flow))
