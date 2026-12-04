@@ -59,6 +59,9 @@ def calculate(body):
     with db._lock:
         revision = analysis_snapshot.revision(int(body.case_id), body.expected_revision)
         value = principal_ledger.calculate(int(body.case_id), body)
+        if "conditions" in body.model_fields_set:
+            # F33: conditions a user changes are recomputed beside the evidence default.
+            value["user_declared"] = principal_ledger.calculate_declared(int(body.case_id), body)
         return {"case_id": body.case_id, "revision": revision, "allocation_policy": "exact-source-share-v1", **value}
 
 

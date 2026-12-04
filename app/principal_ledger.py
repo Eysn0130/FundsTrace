@@ -293,7 +293,7 @@ def prepare(case_id, request):
 
 
 def calculate(case_id, request, *, prepared=None):
-    from . import principal, principal_evidence
+    from . import principal_evidence
     loaded, rows, metadata, conditions, assessment = prepared if prepared is not None else prepare(case_id, request)
     output = {"policy": POLICY, "currency": request.currency, "account": request.account,
               "interval": {"start": request.start, "end": request.end}, "conditions": conditions,
@@ -315,13 +315,46 @@ def calculate(case_id, request, *, prepared=None):
     ids = {row["id"] for row in rows}
     if request.source_flow_id not in ids or not set(request.target_flow_ids) <= ids:
         return {**output, "status": "unknown", "reasons": ["source_or_target_not_in_own_interval"]}
-    entries, reason = ordered(rows, units(conditions["opening_balance"]), metadata, conditions["balance_kind"],
-                              allow_inference=False)
+    return _allocate(output, request, rows, units(conditions["opening_balance"]), metadata,
+                     conditions["balance_kind"], allow_inference=False)
+
+
+def calculate_declared(case_id, request):
+    """Recompute under the conditions a user changed (F33), beside the default.
+
+    The default conditions come from source evidence (the balance chain and
+    posting order). A user may fill one the evidence leaves open, or change one;
+    the result is labelled as declared, not certified, and a declared opening
+    still meets every book balance the sources prove.
+    """
+    conditions = request.conditions.model_dump()
+    output = {"policy": POLICY, "currency": request.currency, "account": request.account,
+              "interval": {"start": request.start, "end": request.end}, "conditions": conditions,
+              "condition_basis": "user_declared_not_independently_certified", "targets": [], "reasons": []}
+    if (conditions["coverage"] != "complete_declared" or not conditions["no_overdraft"]
+            or not conditions["funds_available"] or conditions["opening_balance"] is None):
+        return {**output, "status": "unknown", "reasons": ["complete_own_ledgers_and_opening_balances_required"]}
+    start, end = datetime.fromisoformat(request.start), datetime.fromisoformat(request.end)
+    loaded = read(case_id, request.account, request.currency, start, end)
+    rows = loaded.pop("rows")
+    if loaded["status"] != "ready":
+        return {**output, **loaded}
+    if len(rows) * (2 * len(request.target_flow_ids) + 1) > MAX_WITNESS_CELLS:
+        return {**output, "status": "limited", "reasons": ["witness_resource_limit"]}
+    ids = {row["id"] for row in rows}
+    if request.source_flow_id not in ids or not set(request.target_flow_ids) <= ids:
+        return {**output, "status": "unknown", "reasons": ["source_or_target_not_in_own_interval"]}
+    return _allocate({**output, "ledger_count": len(rows)}, request, rows, units(conditions["opening_balance"]),
+                     _metadata(case_id, [row["id"] for row in rows]), conditions["balance_kind"], allow_inference=True)
+
+
+def _allocate(output, request, rows, opening, metadata, balance_kind, *, allow_inference):
+    from . import principal
+    entries, reason = ordered(rows, opening, metadata, balance_kind, allow_inference=allow_inference)
     if reason:
         return {**output, "status": "inconsistency" if reason in {"inconsistent_order_constraints", "negative_book_balance"} else "unknown", "reasons": [reason]}
     try:
-        result = principal.allocate_ledger(units(conditions["opening_balance"]), entries,
-                                          {request.source_flow_id}, request.target_flow_ids)
+        result = principal.allocate_ledger(opening, entries, {request.source_flow_id}, request.target_flow_ids)
     except ValueError:
         return {**output, "status": "unknown", "reasons": ["source_must_be_credit_and_target_debit"]}
     # Only explicitly designated monetary fields are formatted; IDs stay strings.

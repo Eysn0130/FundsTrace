@@ -211,9 +211,14 @@ def test_request_opening_and_availability_do_not_change_source_derived_model(cli
     after = client.post("/api/analysis/principal", json={**body, "conditions": {
         "opening_balance": "999.00", "balance_kind": "unknown", "coverage": "complete_declared",
         "no_overdraft": True, "funds_available": True}}).json()
+    # F33: the user's conditions are recomputed beside the source-derived model,
+    # never into it. A declared 999.00 opening contradicts the proved balances.
+    declared = after.pop("user_declared")
     assert before == after
     assert after["status"] == "ok" and after["conditions"]["opening_balance"] == "0.00"
     assert after["conditions"]["coverage"] == "unknown" and not after["conditions"]["funds_available"]
+    assert declared["condition_basis"] == "user_declared_not_independently_certified"
+    assert (declared["status"], declared["targets"]) == ("inconsistency", [])
 
 
 def test_cancellation_journal_does_not_disappear_from_public_book_model(client, make_case):
