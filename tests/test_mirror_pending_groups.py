@@ -240,7 +240,7 @@ def test_a_case_without_decisions_keeps_its_ordinary_format(client, make_case):
     cid, _ = setup(client, make_case, "Synthetic undecided package", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
-    assert layered(meta) in range(2, 8) and "readings_layer" not in meta
+    assert layered(meta) in range(2, 8) and "mirror" not in meta.get("layers", ())
     assert not any(name.startswith("mirror_") for name in names)
     assert upper(client, restored) == (2, "200.00", 0)
 

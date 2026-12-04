@@ -1,9 +1,10 @@
 """Case package format expectations shared by the package tests.
 
 A case whose sources record a session-level reading (import_sources.
-readings_json) exports format 10. It records the format the package would
-otherwise have: its base format, or 8 or 9 as readings_layer. The package's
-other rules read that format, so the older tests state it through layered().
+readings_json) exports format 10 and declares its layers in meta.json:
+"readings", with "mirror" (format 8's same-pair tables) and "same_side"
+(format 9's data) when it carries them, over its base format. The older
+tests state the format such a package would have had through layered().
 """
 import io
 import json
@@ -14,17 +15,18 @@ READINGS_FORMAT = 10
 
 
 def layered(meta):
-    """The format a package's rules read: under format 10, its readings layer or base format."""
-    if meta["format"] == READINGS_FORMAT:
-        return meta.get("readings_layer", meta["base_format"])
-    return meta["format"]
+    """The format a package would have without its readings layer: 9, 8 or its base format."""
+    if "layers" not in meta:
+        return meta["format"]
+    layers = meta["layers"]
+    return 9 if "same_side" in layers else 8 if "mirror" in layers else meta["base_format"]
 
 
 def without_readings(members):
-    """``members`` (name: bytes) as written before format 10: no readings column and no readings layer."""
+    """``members`` (name: bytes) as written before format 10: no readings column and no declared layers."""
     import duckdb
     meta = json.loads(members["meta.json"])
-    if meta.get("format") != READINGS_FORMAT:
+    if "layers" not in meta:
         return members
     with tempfile.TemporaryDirectory() as directory:
         source, target = Path(directory) / "in.parquet", Path(directory) / "out.parquet"
@@ -32,7 +34,8 @@ def without_readings(members):
         with duckdb.connect() as con:
             con.execute(f"copy (select * exclude (readings_json) from read_parquet('{source}')) to '{target}' (format parquet)")
         members["import_sources.parquet"] = target.read_bytes()
-    meta["format"] = meta.pop("readings_layer", None) or meta["base_format"]
+    meta["format"] = layered(meta)
+    meta.pop("layers")
     if meta["format"] not in (8, 9):
         meta.pop("base_format")
     members["meta.json"] = json.dumps(meta).encode()
