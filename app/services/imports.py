@@ -65,6 +65,9 @@ _extensions = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".zip", ".rar", ".7z"}
 _workbook_names = {".xlsm", ".et"}
 _max_upload = 300 * 1024 * 1024
 _preview_lock = threading.Lock()
+# First previews waiting for the one admitted slot, in arrival order.
+_preview_queue = []
+_preview_queue_lock = threading.Lock()
 JOURNAL_CHUNK_RECORDS = 5_000
 JOURNAL_CHUNK_BYTES = 8 * 1024 * 1024
 _active_stages = ("parsing", "importing")
@@ -1451,11 +1454,49 @@ class _PreviewCancelled(Exception):
     pass
 
 
-async def _execute_preview(operation, *args, receive=None):
-    # One admitted preview, with no queue of large parser plans or ZIP copies.
-    # This also covers directory construction; it must not re-enter admission.
-    if not _preview_lock.acquire(blocking=False):
-        raise ServiceError(409, "preview_busy", "另一个文件正在预览，请等待完成后重试")
+async def _admit_preview(waiting):
+    """Wait, in arrival order, for the one preview slot.
+
+    Waiting holds no parser plan, archive copy or upload bytes beyond the
+    request's own spool. A request whose client disconnects, or whose task is
+    cancelled, leaves the queue without running.
+    """
+    ticket = object()
+    with _preview_queue_lock:
+        _preview_queue.append(ticket)
+    disconnected = asyncio.Event()
+
+    async def watch():
+        # Multipart parsing has already consumed the request body.
+        while (await waiting())["type"] != "http.disconnect":
+            pass
+        disconnected.set()
+
+    watcher = asyncio.create_task(watch()) if waiting is not None else None
+    try:
+        while True:
+            with _preview_queue_lock:
+                if _preview_queue[0] is ticket and _preview_lock.acquire(blocking=False):
+                    _preview_queue.pop(0)
+                    return
+            if disconnected.is_set():
+                raise ServiceError(499, "preview_cancelled", "预览已取消")
+            await asyncio.sleep(0.05)
+    finally:
+        with _preview_queue_lock:
+            if ticket in _preview_queue:
+                _preview_queue.remove(ticket)
+        if watcher is not None:
+            watcher.cancel()
+            with anyio.CancelScope(shield=True):
+                await asyncio.gather(watcher, return_exceptions=True)
+
+
+async def _execute_preview(operation, *args, receive=None, waiting=None):
+    # One admitted preview at a time; later ones wait their turn (cancellable)
+    # rather than holding more parser plans or ZIP copies at once. This also
+    # covers directory construction; it must not re-enter admission.
+    await _admit_preview(waiting)
     cancelled = threading.Event()
     monitor = None
 
@@ -1813,7 +1854,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
 async def _upload(case_id, file, surface, *, resolve_evidence=False, intake_trial=False, receive=None):
     pdf = intake_trial and Path(file.filename or "").suffix.lower() == ".pdf"
     return await _execute_preview(_upload_sync, case_id, file.file, file.filename, surface, resolve_evidence,
-                                  intake_trial, receive=receive if pdf else None)
+                                  intake_trial, receive=receive if pdf else None, waiting=receive)
 
 
 async def upload(case_id, file, *, intake_trial=False, receive=None):
@@ -1875,8 +1916,8 @@ def _directory_preview_sync(cancelled, case_id, files, surface, intake_trial=Fal
         return _upload_sync(cancelled, case_id, source, "目录原件.zip", surface, True, intake_trial, trial_members=intake_trial)
 
 
-async def upload_directory(case_id, files, *, surface="v1", intake_trial=False):
-    return await _execute_preview(_directory_preview_sync, case_id, files, surface, intake_trial)
+async def upload_directory(case_id, files, *, surface="v1", intake_trial=False, receive=None):
+    return await _execute_preview(_directory_preview_sync, case_id, files, surface, intake_trial, waiting=receive)
 
 
 def _reference_non_number_facts(rows):

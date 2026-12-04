@@ -326,8 +326,8 @@ def resolution(case_id: CaseId):
 @router.post("/cases/{case_id}/imports/directory/preview", response_model=ImportPreview, operation_id="v1_directory_preview")
 async def directory_upload(case_id: CaseId, request: Request, files: list[UploadFile] = File(...)):
     if getattr(request.app.state, "desktop_model_trial", None) is not None:
-        return _mark_trial_preview(await imports.upload_directory(case_id, files, intake_trial=True), request)
-    return await imports.upload_directory(case_id, files)
+        return _mark_trial_preview(await imports.upload_directory(case_id, files, intake_trial=True, receive=request.receive), request)
+    return await imports.upload_directory(case_id, files, receive=request.receive)
 
 
 def _mark_trial_preview(value, request):
@@ -376,7 +376,7 @@ def _mark_trial_preview(value, request):
 @router.post("/cases/{case_id}/imports/preview", response_model=ImportPreview, operation_id="v1_upload_preview")
 async def upload(case_id: CaseId, request: Request, file: UploadFile = File(...)):
     if getattr(request.app.state, "desktop_model_trial", None) is None:
-        value = await imports.upload(case_id, file)
+        value = await imports.upload(case_id, file, receive=request.receive)
         from app.services import ordinary_posting_review
         if ordinary_posting_review.active and ordinary_posting_review.active.file.exists():
             value=await run_in_threadpool(ordinary_posting_review.active.observe,case_id,value)
