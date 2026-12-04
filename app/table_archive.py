@@ -2204,7 +2204,9 @@ def _unreadable_member(payload, path, *, reason="该成员无法安全读入，�
 
 
 UNADAPTED_MEMBER_REASON = "格式尚未适配，原件已保留"
-_PLAIN_MEMBER_REASONS = frozenset((EMPTY_MEMBER_REASON, DAMAGED_CONTAINER_REASON, ENCRYPTED_MEMBER_REASON, UNADAPTED_MEMBER_REASON))
+UNSTRUCTURED_MEMBER_REASON = "未识别为表格，原件已保留"  # a name without a suffix and no delimited structure
+_PLAIN_MEMBER_REASONS = frozenset((EMPTY_MEMBER_REASON, DAMAGED_CONTAINER_REASON, ENCRYPTED_MEMBER_REASON, UNADAPTED_MEMBER_REASON,
+                                   UNSTRUCTURED_MEMBER_REASON))
 
 
 def headerless_sheet_reason(workbook, number, sheet):
@@ -2481,6 +2483,11 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                             plan.setdefault("_member_readings", {})[path] = reading
                         # Read by its first 4 KiB, as a single file is; the member's length says if that is all.
                         suffix = table_xls.detected_suffix(payload[:4096], suffix, whole=len(payload) <= 4096)
+                        if (payload and not PurePosixPath(name).suffix and suffix == ".csv"
+                                and not table_xls.delimited_text(payload[:4096])):
+                            # No suffix and no delimited structure (README, .localized): not a
+                            # table. Kept as an original, as a single upload of it is refused.
+                            suffix = ""
                     if metadata:
                         # Never read as a table: retained without a flow or a failure.
                         retained[path] = SYSTEM_METADATA_REASON

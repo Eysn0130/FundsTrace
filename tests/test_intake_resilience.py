@@ -238,20 +238,34 @@ FIXED_WIDTH = ("S22 99999991    99999992    000001 0115100100 999999000000000000
                "S30 99999991    99999992    000002 0115100200 9999990000000000000 000000000234 5999 08\r\n").encode("ascii")
 
 
-def test_zip_member_without_suffix_is_read_as_the_same_file_alone(client, make_case):
-    # Review L-b (supersedes "listed as not imported"): a member without a suffix
-    # is read as CSV, as the same file uploaded alone is; its rows stay visible
-    # and are not counted.
+@pytest.mark.parametrize("name, raw, table", [
+    ("INN32011588ZM_999999999999901", FIXED_WIDTH, False),
+    ("README", b"Synthetic notes about this folder.\nNothing tabular here.\n", False),
+    (".localized", b"", None),
+    ("99999991_999999999999901_out", b"203201151001000099991,01,99999991,999999999999901,SYNUP0001,0115100100,20320115 10:01:00,+000000001234\r\n", True),
+], ids=["fixed-width", "readme", "localized-empty", "comma-delimited"])
+def test_a_member_without_suffix_reads_as_the_same_file_alone(client, make_case, name, raw, table):
+    # Review L-b and ft-u1b L1: with a delimited structure it is read as CSV,
+    # as alone; without one it is kept as an original in a container and
+    # refused alone as not a readable table.
     cid = make_case("SYN suffixless member")
-    members, accepted = [("a.csv", csv_bytes()), ("INN32011588ZM_999999999999901", FIXED_WIDTH)], 3
-    response = upload(client, cid, "settlement.zip", zipped(members))
+    response = upload(client, cid, "settlement.zip", zipped([("a.csv", csv_bytes()), (name, raw)]))
     assert response.status_code == 200, response.text
     view = response.json()
-    assert view["table_summary"]["accepted"] == accepted and failures(view) == {}
-    alone = upload(client, make_case("SYN suffixless alone"), "INN32011588ZM_999999999999901", FIXED_WIDTH).json()
-    assert view["table_summary"]["unresolved"] == alone["table_summary"]["unresolved"] > 0
+    assert view["table_summary"]["accepted"] == 3
+    alone = upload(client, make_case("SYN suffixless alone"), name, raw)
+    if table is None:
+        assert failures(view) == {name: "空文件"} and alone.status_code == 400
+    elif table:
+        assert failures(view) == {} and alone.status_code == 200
+        assert view["table_summary"]["unresolved"] == alone.json()["table_summary"]["unresolved"]
+    else:
+        assert failures(view) == {name: "未识别为表格，原件已保留"}
+        assert view["table_summary"]["unresolved"] == 1  # the kept original only, no rows read from it
+        assert alone.status_code == 400 and "不是可读取的表格" in alone.json()["error"]["message"]
+        assert alone.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
     job = complete(client, cid, view)
-    assert job["stage"] == "done" and job["result"]["ok"] == accepted, job
+    assert job["stage"] == "done" and job["result"]["ok"] == 3, job
 
 
 def test_zip_whose_only_member_is_broken_is_a_file_failure_naming_it(client, make_case):

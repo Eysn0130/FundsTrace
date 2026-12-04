@@ -345,6 +345,11 @@ def detected_suffix(head, suffix, *, whole=False):
 _DELIMITERS = ("\t", ",", ";", "|")
 
 
+def delimited_text(head):
+    """Whether the head is text with one column separator (see _delimited_text)."""
+    return _delimited_text(head)
+
+
 def _delimited_text(head):
     """Plain text whose first delimited line uses exactly one column separator.
 

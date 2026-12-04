@@ -1225,6 +1225,7 @@ def _table_summary(plan, filename=None):
                     else plan["records"]) if attachments else ()):
         if record["member_path"] in attachments and record["reason_code"] in {table_archive.UNREADABLE_REASON, "unsupported_attachment"}:
             detail = (record["details"]["reason"] if record["reason_code"] == table_archive.UNREADABLE_REASON
+                      else table_archive.UNSTRUCTURED_MEMBER_REASON if record["details"].get("attachment_kind") == "unknown"
                       else table_archive.UNADAPTED_MEMBER_REASON)
             reason = table_archive.plain_member_reason(detail)
             failures.append({"member_path": record["member_path"], "reason": reason, "rows": 1,
@@ -1797,6 +1798,11 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     source.seek(0)
     if suffix == ".xml":
         raise ServiceError(400, "unsupported_file_type", "XML 文件不是可读取的电子对账单或 Excel 2003 工作簿，格式尚未适配")
+    if not extension and suffix == ".csv" and not table_xls.delimited_text(head[:4096]):
+        # A name without a suffix is read as CSV only when it has a delimited structure.
+        failure = ServiceError(400, "invalid_table_file", "不是可读取的表格：文件没有扩展名，也没有可识别的分隔结构")
+        failure.failure_kind = "file"
+        raise failure
     if is_pdf and cid is None:
         raise ServiceError(422, "pdf_case_required", "请先选择案件，再上传 PDF")
     # Decide the parser before shortening the display name, and never remove
