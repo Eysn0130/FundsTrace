@@ -2455,8 +2455,11 @@ def _run(import_id):
                 # linked, from an earlier import of the same original, to the
                 # flow the former rule folded it into.
                 from .import_posting_overlap import correct_former_folds
-                corrections = correct_former_folds(session["case_id"], import_id, [
-                    position for position, key in overlap_keys.items() if key[0] == importer.DISTINCT_REFERENCE])
+                # The rows the duplicate reading kept apart or booked apart
+                # again (ruling D3), not every row it named a posting for; a
+                # held row wrote no link and moves nothing.
+                corrections = correct_former_folds(session["case_id"], import_id,
+                                                   sorted(set((table_plan or {}).get("_former_fold_rows", ()))))
                 if corrections:
                     receipt.update(rows_corrected=len(corrections), source_corrections=corrections)
                     from app import analysis_snapshot

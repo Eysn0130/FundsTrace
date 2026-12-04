@@ -1056,9 +1056,9 @@ class SameSideRecord(ContractModel):
 class SameSidePairCandidate(ContractModel):
     left: SameSideRecord
     right: SameSideRecord
-    # "historical": two rows a former import kept apart that differ in no
-    # number cell, their row ordinal included.
-    relation: Literal["possible", "same_number", "ordinal", "historical"]
+    # same-side-pending-v6 (ruling D3): numbers that may be one, or a row
+    # beside one whose cells can no longer be read.
+    relation: Literal["possible"]
     # "excluded": one record is already judged the same payment as a record
     # whose number differs from the other's part by part.
     judged: Literal["same", "separate", "excluded"] | None

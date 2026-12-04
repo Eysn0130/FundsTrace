@@ -5199,12 +5199,13 @@ function mirrorPairsMarkup(group) {
     <ol class="sg-pair-list">${items}</ol>${pager}</div>`;
 }
 
-const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', same_number: '同一编号分列于两份清单', ordinal: '同号只差逐行编号',
-  historical: '旧版导入时各自成笔、编号原格相同' };
+/* same-side-pending-v6 (ruling D3): one relation is left; rows of one number
+ * are one payment or align as multisets by rule and never reach the user. */
+const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同' };
 
 /* 同侧: rows of one ledger side with equal facts that no rule proves one
- * payment or two (one number listed twice, or two spellings that may be one
- * number). Each pair names both original rows and their number cells; the
+ * payment or two (two spellings that may be one number, or a row beside one
+ * whose cells can no longer be read). Each pair names both original rows and their number cells; the
  * user answers 同一笔 (counted once), 不是同一笔, or withdraws an answer the
  * pair itself carries (an answer reached through other answers, or through
  * the whole group's, is withdrawn there). The pairs come a page at a time;

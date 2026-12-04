@@ -1,16 +1,14 @@
 """Same-side pending relations: rows of one ledger side no rule proves one payment or two.
 
-The import folds two rows only on what proves them one posting: the same
-physical row, or equal canonical spellings of every issued number both state
-(``import_posting_overlap.number_relation`` "same"). Some rows keep flows of
-their own without proof that they are two payments:
-
-* rows of one list told apart by their row ordinal alone, under one issued
-  number or none (review item 8, ruling 2026-12-02 counts each);
-* rows of another file under a number such a list repeats (ruling
-  2026-12-03, R1: no cross-file one-to-one reuse);
-* numbers that may be one: ``PAY123`` beside ``PAY-1-23`` or ``PAY-12-3``,
-  ``PAY-01-23`` beside ``PAY-1-23`` (``number_relation`` "possible").
+The import decides what the rules prove (ruling D3, 2026-12-04): two rows
+of one file are two payments unless one issued number or a balance proves
+them one, and files of one account align as multisets of equal rows (equal
+facts and equal canonical spellings of every issued number,
+``import_posting_overlap.number_relation`` "same"). Only one kind of row
+keeps a flow of its own without proof that it is another payment: numbers
+that may be one, ``PAY123`` beside ``PAY-1-23`` or ``PAY-12-3``,
+``PAY-01-23`` beside ``PAY-1-23`` (``number_relation`` "possible"), and a
+row beside one whose cells can no longer be read.
 
 This module reads every active source row of the case with the number cells
 registered for it, never the order the rows came in nor why an import kept
@@ -44,15 +42,16 @@ from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
-POLICY = "same-side-pending-v5"
+POLICY = "same-side-pending-v6"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "2"
 GROUP_LIMIT = 64
 OPEN_PAIR_LIMIT = 4096
 VERDICTS = ("same", "separate", "open")
-RELATIONS = {"possible": "编号写法可能相同", "same_number": "同一编号只差逐行编号或分列于两份清单",
-             "ordinal": "只差逐行编号", "historical": "旧版导入时各自成笔、编号原格相同"}
+# v6 (ruling D3): "ordinal", "same_number" and "historical" are gone; rows
+# of one number are one payment or align as multisets, never a dot.
+RELATIONS = {"possible": "编号写法可能相同"}
 
 _FACT_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account",
                 "payee_bank", "amount", "balance", "currency", "summary", "channel", "trade_time_utc",
@@ -140,17 +139,18 @@ def _rows(case_id, flow_ids):
 
 
 def _row_relation(left, right):
-    """``"distinct"``, a pending relation, or ``None`` when nothing links the two rows.
+    """``"distinct"``, ``"possible"``, or ``None`` when nothing links the two rows.
 
-    Read from the two rows' registered cells and table regions only, so the
-    answer does not depend on which arrived first: numbers that differ part
-    by part are ``"distinct"``; numbers that may be one are ``"possible"``;
-    one number on two rows of one table region (a list told apart by its row
-    ordinal) is ``"ordinal"``, on rows of two regions or files
-    ``"same_number"``. A member of an archive is a file: its rows relate as
-    a standalone table's (review of 4720ea7, item 3). Rows a rule keeps
-    apart on other grounds link nothing (M4): a source ``pending_kind``
-    leaves out, a verified voucher, institutions declared apart.
+    Read from the two rows' registered cells only, so the answer does not
+    depend on which arrived first: numbers that differ part by part are
+    ``"distinct"``; numbers that may be one, or a row beside one whose cells
+    can no longer be read, are ``"possible"``. One number on two rows (or
+    none) links nothing (ruling D3): in one file such rows are one payment or
+    two by rule, across files the multiset alignment decides. A member of an
+    archive is a file: its rows relate as a standalone table's (review of
+    4720ea7, item 3). Rows a rule keeps apart on other grounds link nothing
+    (M4): a source ``pending_kind`` leaves out, a verified voucher,
+    institutions declared apart.
     """
     if left["issued"] is None and right["issued"] is None:
         return None
@@ -167,12 +167,10 @@ def _row_relation(left, right):
     if (not left["kind"] or not right["kind"] or left["verified"] or right["verified"]
             or left["scope"] and right["scope"] and left["scope"] != right["scope"]):
         return None
-    if relation == "possible":
-        return "possible"
-    return "ordinal" if left["region"] is not None and left["region"] == right["region"] else "same_number"
+    return "possible" if relation == "possible" else None
 
 
-_RANK = {"possible": 3, "same_number": 2, "ordinal": 1}
+_RANK = {"possible": 1}
 
 
 def _flow_relation(left_rows, right_rows):
@@ -326,20 +324,8 @@ def _groups(case_id):
 
 
 def _pair_relation(group, left, right, rows=None):
-    """The pending relation of two members, or None.
-
-    With ``rows``, two rows of one region that differ in no number cell,
-    their row ordinal included, read ``historical``: the import of today
-    would fold them, so a former import kept them apart (final review of
-    d95b76e, low 3).
-    """
-    found = group["relation"].get((group["signature"][left], group["signature"][right]))
-    if found == "ordinal" and rows is not None and any(
-            first["region"] is not None and first["region"] == second["region"]
-            and first["issued"] == second["issued"] and first["ordinals"] == second["ordinals"]
-            for first in rows[left] for second in rows[right]):
-        return "historical"
-    return found
+    """The pending relation of two members, or None. ``rows`` is no longer read (v6 has no ``historical``)."""
+    return group["relation"].get((group["signature"][left], group["signature"][right]))
 
 
 def _decisions(case_id):
@@ -826,7 +812,7 @@ def note(count, outside=0):
     """The export sentence for same-side groups still open, or ""."""
     parts = []
     if count:
-        parts.append(f"另有同侧可能重复的记录 {count} 组（同一编号重列、编号写法可能相同或旧版导入时各自成笔），暂按原始记录分别计，待认定")
+        parts.append(f"另有同侧可能重复的记录 {count} 组（编号写法可能相同），暂按原始记录分别计，待认定")
     if outside:
         parts.append(f"另有 {outside} 组同侧可能重复的记录只有一条在本图中，与之可能重复的记录不在本图，暂按原始记录分别计，待认定")
     return "；".join(parts)

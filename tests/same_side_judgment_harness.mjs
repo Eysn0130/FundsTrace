@@ -87,12 +87,15 @@ test('an edge whose records count on another edge names that edge in the side pa
     '本连线有 2 条记录计入另一连线「SYN-PAY-A → SYN-PAY-B，证据解析的账户」，此处不重复计。');
 });
 
-test('a pair a former import kept apart reads as such', () => {
+test('a pair whose numbers may be one reads as such, and no other relation is named', () => {
+  // same-side-pending-v6 (ruling D3): the former "historical", "ordinal" and "same_number" pairs are
+  // decided by rule (one payment, or multisets aligned) and never reach this column.
   const h = harness();
   const row = id => ({ id, trade_time: '2026-03-04 09:10:11', amount: '100.00', currency: 'CNY', number_cells: [] });
   const html = h.sameSideGroupMarkup({ data: { same_side_groups: [{ group_key: 'g', member_ids: ['1', '2'], open: true,
-    pair_page: { total: 1, offset: 0, limit: 20, items: [{ left: row('1'), right: row('2'), relation: 'historical', judged: null }] } }] } });
-  assert.match(html, /旧版导入时各自成笔、编号原格相同/);
+    pair_page: { total: 1, offset: 0, limit: 20, items: [{ left: row('1'), right: row('2'), relation: 'possible', judged: null }] } }] } });
+  assert.match(html, /编号写法可能相同/);
+  assert.doesNotMatch(html, /旧版导入时各自成笔|只差逐行编号|分列于两份清单/);
   assert.deepEqual([...html.matchAll(/data-same-side="(\w+)"/g)].map(match => match[1]), ['same', 'separate']);
 });
 
@@ -120,7 +123,7 @@ test('the 同侧 column names both original rows, their numbers and the answers 
     pair_page: { total: 3, items: [
       { left: row('3', 'A.csv', 'SYN-1-23'), right: row('8', 'C.csv', 'SYN123'), relation: 'possible', judged: null },
       { left: row('5', 'B.csv', 'SYN-12-3'), right: row('8', 'C.csv', 'SYN123'), relation: 'possible', judged: 'excluded' },
-      { left: row('3', 'A.csv', 'SYN-1-23'), right: row('5', 'B.csv', 'SYN-12-3'), relation: 'same_number', judged: 'same',
+      { left: row('3', 'A.csv', 'SYN-1-23'), right: row('5', 'B.csv', 'SYN-12-3'), relation: 'possible', judged: 'same',
         withdrawable: true }] } }] } };
   const html = h.sameSideGroupMarkup(selection);
   assert.match(html, /<h3 class="sg-title">同侧<\/h3>/);
@@ -143,8 +146,8 @@ test('a pair judged through other answers or a group answer offers no withdrawal
   const html = h.sameSideGroupMarkup({ data: { same_side_groups: [{ group_key: 'g', member_ids: ['1', '2', '3'], open: false,
     group_verdicts: [{ decision_id: 'd', seq: 4, created_at: '2026-12-03 10:00' }],
     pair_page: { total: 2, offset: 0, limit: 20, items: [
-      { left: row('1'), right: row('3'), relation: 'ordinal', judged: 'same', withdrawable: false },
-      { left: row('2'), right: row('3'), relation: 'ordinal', judged: 'separate', withdrawable: false }] } }] } });
+      { left: row('1'), right: row('3'), relation: 'possible', judged: 'same', withdrawable: false },
+      { left: row('2'), right: row('3'), relation: 'possible', judged: 'separate', withdrawable: false }] } }] } });
   const pairs = html.split('<li class="sg-pair">').slice(1);
   const answers = item => [...item.matchAll(/data-same-side="(\w+)"/g)].map(match => match[1]);
   assert.deepEqual(answers(pairs[0]), ['separate']);
@@ -159,7 +162,7 @@ test('a pair judged through other answers or a group answer offers no withdrawal
 test('a group of 28 pairs pages twenty at a time and offers every open pair one answer', () => {
   const h = harness();
   const row = id => ({ id, trade_time: '2026-03-04 09:10:11', amount: '100.00', currency: 'CNY', number_cells: [] });
-  const items = Array.from({ length: 20 }, (_, index) => ({ left: row('1'), right: row(String(index + 2)), relation: 'ordinal', judged: null }));
+  const items = Array.from({ length: 20 }, (_, index) => ({ left: row('1'), right: row(String(index + 2)), relation: 'possible', judged: null }));
   const group = { group_key: 'g8', member_ids: ['1', '2', '3', '4', '5', '6', '7', '8'], open: true, group_verdicts: [],
     pair_page: { total: 28, offset: 0, limit: 20, items } };
   let html = h.sameSideGroupMarkup({ data: { same_side_groups: [group] } });

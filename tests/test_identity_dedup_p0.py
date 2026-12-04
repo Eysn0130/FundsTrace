@@ -91,24 +91,48 @@ def test_two_payment_instructions_with_distinct_numbers_remain_two_flows(client,
 
 
 def test_rows_differing_only_in_an_unmapped_remark_stay_one_flow(client, make_case):
-    """A free remark beside the mapped summary is no evidence of a second settlement."""
+    """A free remark beside the mapped summary is no evidence of a second settlement, nor of one.
+
+    Ruling D3 (2026-12-04): the remark aside, the rows are equal and state no issuer number and no
+    balance, so they are two payments as two equal rows are (formerly one). Under one issuer number
+    they are one payment."""
     case_id = make_case()
     blob = _table([[*PAYMENT_HEAD, "摘要", "客户备注"], [*PAYMENT_ROW, "synthetic", "first note"],
                    [*PAYMENT_ROW, "synthetic", "second note"]], "csv")
     result = _import(client, case_id, "remarks.csv", blob)
+    assert (result["ok"], result["rows_dup"]) == (2, 0)
+    numbered = _table([[*PAYMENT_HEAD, "摘要", "客户备注", "支付唯一编号"], [*PAYMENT_ROW, "synthetic", "first note", "PAY0001"],
+                       [*PAYMENT_ROW, "synthetic", "second note", "PAY0001"]], "csv")
+    result = _import(client, make_case("Synthetic numbered remarks"), "remarks.csv", numbered)
     assert (result["ok"], result["rows_dup"]) == (1, 1)
 
 
 def test_rows_differing_in_a_column_of_unknown_role_stay_pending(client, make_case):
-    """Nothing says whether a teller code separates two postings: neither row adds money."""
+    """A teller code differs on two rows of one file, which state no issuer number and no balance.
+
+    Ruling D3 (2026-12-04): two physical rows of one file are two payments unless one issuer number or a
+    balance proves them one: two payments, no dot (formerly both held, adding nothing). Under one issuer
+    number the differing code leaves both rows pending (``TELLER_NUMBERED``, below)."""
     case_id = make_case()
     blob = _table([[*PAYMENT_HEAD, "柜员代码"], [*PAYMENT_ROW, "T01"], [*PAYMENT_ROW, "T02"]], "csv")
     view = _send(client, case_id, "tellers.csv", blob)
     result = _commit(client, case_id, view)
-    assert result["ok"] == 0
-    assert _flows(client, case_id) == []
-    records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
+    assert (result["ok"], result["rows_dup"]) == (2, 0)
+    items = _flows(client, case_id)
+    assert [item["amount"] for item in items] == ["100.00", "100.00"]
+    assert _graph(client, case_id, [item["id"] for item in items])["same_side_pending"] == []
+    numbered = make_case("Synthetic numbered tellers")
+    view = _send(client, numbered, "tellers.csv", TELLER_NUMBERED)
+    assert _commit(client, numbered, view)["ok"] == 0
+    assert _flows(client, numbered) == []
+    records = client.get(f"/api/v1/cases/{numbered}/imports/{view['import_id']}/records").json()["items"]
     assert [record["disposition"] for record in records] == ["unresolved", "unresolved"]
+
+
+# Two rows under one issuer number whose teller code differs: neither proved one nor shown two, held
+# (ruling D3 leaves this hold; without the number the rows are two payments).
+TELLER_NUMBERED = _table([[*PAYMENT_HEAD, "支付唯一编号", "柜员代码"], [*PAYMENT_ROW, "PAY0001", "T01"],
+                          [*PAYMENT_ROW, "PAY0001", "T02"]], "csv")
 
 
 LEDGER_HEAD = ["交易时间", "交易流水号", "付款方账号", "收款方账号", "交易金额", "交易币种", "余额", "摘要"]
@@ -211,26 +235,35 @@ def test_a_separator_variant_duplicate_survives_a_case_package_round_trip(client
 
 
 def test_a_task_number_is_not_an_issued_posting_number(client, make_case):
-    """A query task's number differs between two exports, not between two postings."""
+    """A query task's number differs between two exports, not between two postings.
+
+    Ruling D3 (2026-12-04): read as a remark, it neither tells the rows apart nor proves them one; two
+    rows without an issuer number or a balance are two payments (formerly one). The task number does
+    not count as an issuer number: beside one, the rows are one payment."""
     case_id = make_case()
     blob = _table([[*PAYMENT_HEAD, "任务流水号"], [*PAYMENT_ROW, "TASK0001"], [*PAYMENT_ROW, "TASK0002"]], "csv")
     result = _import(client, case_id, "tasks.csv", blob)
+    assert (result["ok"], result["rows_dup"]) == (2, 0)
+    numbered = _table([[*PAYMENT_HEAD, "任务流水号", "支付唯一编号"], [*PAYMENT_ROW, "TASK0001", "PAY0001"],
+                       [*PAYMENT_ROW, "TASK0002", "PAY0001"]], "csv")
+    result = _import(client, make_case("Synthetic numbered tasks"), "tasks.csv", numbered)
     assert (result["ok"], result["rows_dup"]) == (1, 1)
 
 
 def test_a_row_without_an_ordinal_beside_a_list_numbered_apart_is_counted_and_pending(client, make_case):
-    """Ruling 2026-12-03 (R1, D3): the list's rows differ only by their ordinal; no row of another file takes one.
+    """The list's two rows state no number and differ only by their ordinal; a plain file states the row once.
 
-    Formerly held (0 new). The plain row is a row of its own, pending with both.
+    Ruling D3 (2026-12-04): the list's rows are two payments, no dot, and the plain row is the same kind
+    of row (no number either side): the files align as multisets, so it takes the first of the two
+    payments and adds nothing (formerly R1 counted it as a third payment pending with both).
     """
     case_id = make_case()
     _import(client, case_id, "numbered.csv", _table([["序号", *PAYMENT_HEAD], ["1", *PAYMENT_ROW], ["2", *PAYMENT_ROW]], "csv"))
     later = _import(client, case_id, "plain.csv", _table([PAYMENT_HEAD, PAYMENT_ROW], "csv"))
-    assert (later["ok"], later["rows_dup"]) == (1, 0)
+    assert (later["ok"], later["rows_dup"]) == (0, 1)
     items = _flows(client, case_id)
-    assert sorted(len(_sources(client, case_id, item["id"])) for item in items) == [1, 1, 1]
-    [group] = _graph(client, case_id, [item["id"] for item in items])["same_side_pending"]
-    assert len(group["open_pairs"]) == 3
+    assert sorted(len(_sources(client, case_id, item["id"])) for item in items) == [1, 2]
+    assert _graph(client, case_id, [item["id"] for item in items])["same_side_pending"] == []
 
 
 @pytest.mark.parametrize("heading", ["序号", "行号", "顺序号", "笔号", "记录号", "流水序号"])
@@ -632,7 +665,7 @@ def _former_ready(client, case_id, monkeypatch, blob, versioned=False):
         view = _send(client, case_id, "former.csv", blob)
     [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
     request = json.loads(stored["request_json"])
-    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 3
+    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 4
     if not versioned:
         del request[import_posting_overlap.POSTING_IDENTITY_KEY]
         db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
@@ -640,9 +673,10 @@ def _former_ready(client, case_id, monkeypatch, blob, versioned=False):
 
 
 def test_a_ready_saved_under_the_former_duplicate_reading_asks_for_a_new_preview(client, make_case, monkeypatch):
-    """Its preview accepted two rows that the unmapped teller code now keeps pending."""
+    """Its preview accepted two rows that the unmapped teller code now keeps pending (under one issuer
+    number: ruling D3 counts two rows without a number as two payments, so they would not be held)."""
     case_id = make_case()
-    blob = _table([[*PAYMENT_HEAD, "柜员代码"], [*PAYMENT_ROW, "T01"], [*PAYMENT_ROW, "T02"]], "csv")
+    blob = TELLER_NUMBERED
     view = _former_ready(client, case_id, monkeypatch, blob)
     assert view["stats"]["accepted"] == 2
     base = f"/api/v1/cases/{case_id}/imports/{view['import_id']}"
@@ -664,7 +698,8 @@ def test_the_history_binding_and_the_duplicate_reading_each_ask_for_a_new_previe
     from app.services import imports
     case_id = make_case()
     _import(client, case_id, "ledger.csv", _ledger("2026-01-02T10:00:00+08:00"))
-    blob = _table([[*PAYMENT_HEAD, "柜员代码"], [*PAYMENT_ROW, "T01"], [*PAYMENT_ROW, "T02"]], "csv")
+    # Ruling D3: held only under one issuer number.
+    blob = TELLER_NUMBERED
     view = _former_ready(client, case_id, monkeypatch, blob)
     if not history_bound:
         [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
@@ -698,7 +733,8 @@ def test_a_former_ready_whose_held_rows_are_held_again_commits_without_a_new_pre
     from app import db
     from app.services import import_posting_overlap
     case_id = make_case()
-    blob = _table([[*PAYMENT_HEAD, "柜员代码"], [*PAYMENT_ROW, "T01"], [*PAYMENT_ROW, "T02"]], "csv")
+    # Ruling D3: held only under one issuer number.
+    blob = TELLER_NUMBERED
     view = _send(client, case_id, "held.csv", blob)
     assert view["stats"]["accepted"] == 0
     [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
@@ -826,17 +862,19 @@ def _ordinal_row(number, counter, direction, balance):
 def test_rows_of_one_table_numbered_apart_under_one_balance_stay_pending(client, make_case):
     """Only the ordinal differs and the running balance is equal, as where two pages of one export overlap.
 
-    Neither two postings nor proved one: both rows stay pending and add nothing.
+    Ruling D3 (2026-12-04): the same balance after a movement proves a repeated print
+    (``_balance_proves_one_posting``, the stand-in for the balance chain): one payment, the later row
+    its duplicate (formerly both rows held, adding nothing).
     """
     case_id = make_case()
     view = _send(client, case_id, "pages.csv", _table([ORDINAL_BOOK_HEAD, _ordinal_row("1", "SYN-P-B", "借", "900.00"),
                                                        _ordinal_row("2", "SYN-P-C", "贷", "1000.00"),
                                                        _ordinal_row("3", "SYN-P-B", "借", "900.00")], "csv"))
     result = _commit(client, case_id, view)
-    assert (result["ok"], result["rows_dup"]) == (1, 0)
+    assert (result["ok"], result["rows_dup"]) == (2, 1)
     records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
-    assert [record["disposition"] for record in records] == ["unresolved", "imported", "unresolved"]
-    assert [item["payee_account"] for item in _flows(client, case_id)] == ["SYN-P-A"]
+    assert [record["disposition"] for record in records] == ["imported", "imported", "duplicate"]
+    assert sorted(item["payee_account"] for item in _flows(client, case_id)) == ["SYN-P-A", "SYN-P-B"]
 
 
 def test_rows_of_one_table_numbered_apart_under_different_balances_are_two(client, make_case):
@@ -868,12 +906,14 @@ def test_one_payment_number_written_two_ways_is_one_payment(client, make_case, f
 
 
 def test_rows_of_one_table_numbered_apart_under_one_transaction_number_stay_pending(client, make_case):
+    """Ruling D3 (2026-12-04): one mapped transaction number on two rows of equal facts that differ only by
+    their ordinal is one payment (formerly both rows held, adding nothing)."""
     row = lambda number, counter, direction, balance, serial: [number, "SYN-P-A", "SYN A", counter, f"SYN {counter[-1]}", direction,
                                                                "100.00", balance, MOMENT, serial, "CNY"]
     first, _, paid, _ = _paid_case(client, make_case, [row("1", "SYN-P-B", "借", "900.00", "BANK20261201001234"),
                                                        row("2", "SYN-P-C", "贷", "1000.00", "BANK20261201001235"),
                                                        row("3", "SYN-P-B", "借", "900.00", "BANK20261201001234")], [], ORDINAL_HEAD)
-    assert (first["ok"], first["rows_dup"], paid) == (1, 0, [])
+    assert (first["ok"], first["rows_dup"], paid) == (2, 1, [(1, "100.00")])
 
 
 def test_a_row_of_another_file_differing_only_by_its_ordinal_and_time_spelling_is_pending(client, make_case):
@@ -1253,9 +1293,9 @@ def test_a_failed_reimport_leaves_the_former_fold_as_it_was(client, make_case, m
 
 @pytest.mark.parametrize("heading", ["支付唯一编号", "本笔支付唯一编号"])
 @pytest.mark.parametrize("numbers,ordinals,receipt,paid", [
-    # One issuer number on two rows the table numbers apart: two rows of the original, each counted.
-    # An equal number is no basis for folding them, and holding both would count a payment that happened as 0.
-    (("PAY-A0001", "PAY-A0001"), ("1", "2"), (2, 0), (2, "200.00")),
+    # One issuer number on two rows the table numbers apart: ruling D3 (2026-12-04) makes them one
+    # payment (formerly each counted, 200, under a dot).
+    (("PAY-A0001", "PAY-A0001"), ("1", "2"), (1, 1), (1, "100.00")),
     # Different issuer numbers: two payments, whatever the ordinals.
     (("PAY-A0001", "PAY-A0002"), ("1", "2"), (2, 0), (2, "200.00")),
     # Every cell equal: one row repeated, folded into one payment as before.
@@ -1372,43 +1412,42 @@ def test_a_list_of_one_number_imported_again_in_another_row_order_counts_each_ro
         client, make_case, withdrawn):
     """Review control: one issuer number on two rows the table numbers 1 and 2, then the same rows swapped.
 
-    Ruling 2026-12-03 (R1): the list repeats its number, so no row of another
-    file takes one of its flows. Formerly the swapped file added nothing;
-    now its two rows count too and all four are one pending group. The
-    same bytes uploaded again replay their own rows and add nothing.
+    Ruling D3 (2026-12-04): one issuer number on rows of one file that differ only by their ordinal is one
+    payment, and the swapped file is the same kind of row: it adds nothing, in either withdrawal (formerly,
+    under R1, four payments in one pending group). The same bytes uploaded again replay their own rows.
     """
     case_id = make_case()
     first_view = _send(client, case_id, "issued.csv", _table([LISTED_HEAD, *LISTED_ROWS], "csv"))
     first = _commit(client, case_id, first_view)
-    assert (first["ok"], first["rows_dup"]) == (2, 0)
+    assert (first["ok"], first["rows_dup"]) == (1, 1)
 
     def state():
         items = _flows(client, case_id)
         graph = _graph(client, case_id, [item["id"] for item in items])
         [edge] = graph["edges"]
         ordinals = _row_ordinals_by_flow(client, case_id)
-        # One flow never holds rows of different table ordinals.
-        assert all(len(found) == 1 for found in ordinals.values())
+        # The one payment holds the rows of both ordinals (D3; formerly one flow per ordinal).
+        assert list(ordinals.values()) == [{"1", "2"}]
         return edge["cnt"], edge["total"], sum(len(group["open_pairs"]) for group in graph["same_side_pending"])
 
     reordered_blob = _table([LISTED_HEAD, *LISTED_ROWS[::-1]], "csv")
     reordered_view = _send(client, case_id, "issued.csv", reordered_blob)
     reordered = _commit(client, case_id, reordered_view)
-    assert (reordered["ok"], reordered["rows_dup"]) == (2, 0)
-    assert state() == (4, "400.00", 6)
+    assert (reordered["ok"], reordered["rows_dup"]) == (0, 2)
+    assert state() == (1, "100.00", 0)
 
     view, receipt, blob = ((first_view, first, _table([LISTED_HEAD, *LISTED_ROWS], "csv")) if withdrawn == "first"
                            else (reordered_view, reordered, reordered_blob))
     response = client.delete(f"/api/v1/cases/{case_id}/sources/{view['import_id']}/operation",
                              params={"expected_batch_id": str(receipt["batch_id"])})
     assert response.status_code == 200, response.text
-    assert state() == (2, "200.00", 1)
-    again = _import(client, case_id, "issued.csv", blob)
-    assert (again["ok"], again["rows_dup"]) == (2, 0)
-    assert state() == (4, "400.00", 6)
+    assert state() == (1, "100.00", 0)
     again = _import(client, case_id, "issued.csv", blob)
     assert (again["ok"], again["rows_dup"]) == (0, 2)
-    assert state() == (4, "400.00", 6)
+    assert state() == (1, "100.00", 0)
+    again = _import(client, case_id, "issued.csv", blob)
+    assert (again["ok"], again["rows_dup"]) == (0, 2)
+    assert state() == (1, "100.00", 0)
 
 
 @pytest.mark.parametrize("numbers,receipt,paid", [
@@ -1452,13 +1491,12 @@ def _listed(ordinals):
 ], ids=["renumbered", "renumbered-longer", "renumbered-shorter", "appended"])
 @pytest.mark.parametrize("withdrawn", ["first", "second"])
 def test_files_of_one_number_count_every_row_and_leave_them_pending(client, make_case, first_ordinals, second_ordinals, withdrawn):
-    """Row ordinals are not comparable across files, and a list repeating one number names no single payment.
+    """Row ordinals are not comparable across files.
 
-    Ruling 2026-12-03 (R1): formerly a number's payments were the most rows
-    one file stated (the second file's rows took the registered flows one to
-    one). A ledger paged 1, 2 / 3, 4 is four payments, which that rule
-    counted as two. Now every row counts and all are one pending group, for
-    the user to judge with the receipts. No flow holds two rows of one file.
+    Ruling D3 (2026-12-04): one issuer number on rows of one file that differ only by their ordinal is one
+    payment, and files align as multisets (R1 yields): every file here is one payment of PAY-A0001, so
+    the case holds one payment, no dot, whichever file is withdrawn and uploaded again (formerly, under
+    R1, every row counted in one pending group).
     """
     case_id = make_case()
     files = {"first": _listed(first_ordinals), "second": _listed(second_ordinals)}
@@ -1466,49 +1504,43 @@ def test_files_of_one_number_count_every_row_and_leave_them_pending(client, make
     first = _commit(client, case_id, first_view)
     second_view = _send(client, case_id, "issued.csv", files["second"])
     second = _commit(client, case_id, second_view)
-    most = len(first_ordinals) + len(second_ordinals)
-    reused = 0
+    most = 1
 
     def paid():
         items = _flows(client, case_id)
-        for item in items:
-            sources = _sources(client, case_id, item["id"])
-            assert len({source["source_id"] for source in sources}) == len(sources)
         [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
         return edge["cnt"], edge["total"]
 
-    assert (first["ok"], first["rows_dup"]) == (len(first_ordinals), 0)
-    assert (second["ok"], second["rows_dup"]) == (len(second_ordinals) - reused, reused)
+    assert (first["ok"], first["rows_dup"]) == (1, len(first_ordinals) - 1)
+    assert (second["ok"], second["rows_dup"]) == (0, len(second_ordinals))
     assert paid() == (most, f"{most}00.00")
 
     view, receipt = (first_view, first) if withdrawn == "first" else (second_view, second)
     response = client.delete(f"/api/v1/cases/{case_id}/sources/{view['import_id']}/operation",
                              params={"expected_batch_id": str(receipt["batch_id"])})
     assert response.status_code == 200, response.text
-    kept = len(second_ordinals if withdrawn == "first" else first_ordinals)
-    assert paid() == (kept, f"{kept}00.00")
+    assert paid() == (1, "100.00")
     count = len(first_ordinals if withdrawn == "first" else second_ordinals)
     again = _import(client, case_id, "issued.csv", files[withdrawn])
-    assert (again["ok"], again["rows_dup"]) == (count, 0)
+    assert (again["ok"], again["rows_dup"]) == (0, count)
     assert paid() == (most, f"{most}00.00")
     items = _flows(client, case_id)
-    [group] = _graph(client, case_id, [item["id"] for item in items])["same_side_pending"]
-    assert len(group["member_ids"]) == most
+    assert _graph(client, case_id, [item["id"] for item in items])["same_side_pending"] == []
 
 
 def test_a_list_uploaded_again_as_it_was_keeps_its_rows_on_their_flows(client, make_case):
     """Review control: X states ordinals 1, 2; Y states 8, 7; V states 2, 7. Y is then uploaded again unchanged.
 
-    Ruling 2026-12-03 (R1): each list repeats its number, so the three lists
-    count six rows (formerly two). Y's rows replay their own flows: nothing
-    is added or moved, and withdrawing that upload keeps six payments.
+    Ruling D3 (2026-12-04): each list's two rows of one number are one payment and the lists align as
+    multisets: one payment (formerly, under R1, six). Y's rows replay their own flow: nothing is added
+    or moved, and withdrawing that upload keeps the payment.
     """
     case_id = make_case()
     x = _import(client, case_id, "issued.csv", _listed(("1", "2")))
     y_blob = _listed(("8", "7"))
     y = _import(client, case_id, "issued.csv", y_blob)
     v = _import(client, case_id, "issued.csv", _listed(("2", "7")))
-    assert [(receipt["ok"], receipt["rows_dup"]) for receipt in (x, y, v)] == [(2, 0), (2, 0), (2, 0)]
+    assert [(receipt["ok"], receipt["rows_dup"]) for receipt in (x, y, v)] == [(1, 1), (0, 2), (0, 2)]
     view = _send(client, case_id, "issued.csv", y_blob)
     again = _commit(client, case_id, view)
     assert (again["ok"], again["rows_dup"], again.get("rows_corrected", 0)) == (0, 2, 0)
@@ -1518,11 +1550,11 @@ def test_a_list_uploaded_again_as_it_was_keeps_its_rows_on_their_flows(client, m
         [edge] = _graph(client, case_id, [item["id"] for item in items])["edges"]
         return edge["cnt"], edge["total"]
 
-    assert paid() == (6, "600.00")
+    assert paid() == (1, "100.00")
     response = client.delete(f"/api/v1/cases/{case_id}/sources/{view['import_id']}/operation",
                              params={"expected_batch_id": str(again["batch_id"])})
     assert response.status_code == 200, response.text
-    assert paid() == (6, "600.00")
+    assert paid() == (1, "100.00")
 
 
 @pytest.mark.parametrize("numbers,payments", [
@@ -1557,11 +1589,10 @@ def test_a_number_that_reads_as_two_numbers_of_its_table_is_counted_on_its_own(c
 def test_two_lists_folded_by_the_former_rule_uploaded_again_count_every_row(client, make_case, monkeypatch, order, withdrawn):
     """Review control: before the rule, B (ordinals 1, 2) and then A (5, 6) of one number folded into one flow.
 
-    Ruling 2026-12-03 (R1): each list repeats its number, so no row of the
-    other list takes its flow. Formerly the re-uploads restored two payments
-    (the longest list); now uploading both again unchanged, in either order,
-    restores all four rows, each former link following its row, and
-    withdrawing either re-upload keeps four payments.
+    Ruling D3 (2026-12-04): each list's two rows of one number are one payment and the lists align as
+    multisets, so that former fold is what the rule decides: uploading both again unchanged, in either
+    order, replays every row onto it, moves nothing and keeps one payment through a withdrawal (formerly,
+    under R1, the re-uploads restored all four rows as four payments).
     """
     from app.services import import_posting_overlap
     case_id = make_case()
@@ -1583,14 +1614,13 @@ def test_two_lists_folded_by_the_former_rule_uploaded_again_count_every_row(clie
     for name in (("b", "a") if order == "b-then-a" else ("a", "b")):
         view = _send(client, case_id, "issued.csv", blobs[name])
         uploads.append((view, _commit(client, case_id, view)))
-    assert [(receipt["ok"], receipt["rows_dup"], receipt.get("rows_corrected", 0)) for _, receipt in uploads] == (
-        [(1, 1, 1), (2, 0, 2)] if order == "b-then-a" else [(2, 0, 2), (1, 1, 1)])
-    assert paid() == (4, "400.00")
+    assert [(receipt["ok"], receipt["rows_dup"], receipt.get("rows_corrected", 0)) for _, receipt in uploads] == [(0, 2, 0)] * 2
+    assert paid() == (1, "100.00")
     view, receipt = uploads[0 if withdrawn == "earlier" else 1]
     response = client.delete(f"/api/v1/cases/{case_id}/sources/{view['import_id']}/operation",
                              params={"expected_batch_id": str(receipt["batch_id"])})
     assert response.status_code == 200, response.text
-    assert paid() == (4, "400.00")
+    assert paid() == (1, "100.00")
 
 
 @pytest.mark.parametrize("numbers,payments", [
