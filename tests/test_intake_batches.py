@@ -260,3 +260,93 @@ def test_over_the_batching_member_bound_both_formats_say_so(client, database, ma
     assert "成员数超过 3 个" in response.json()["error"]["message"]
     assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
     assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
+
+
+def interrupted_batch(client, database, make_case, monkeypatch):
+    """Batch 1 of a noted upload, its commit frozen and left by a stopped process."""
+    from types import SimpleNamespace
+    from app.services import imports
+    for name in ("MAX_MEMBERS", "EVIDENCE_MAX_MEMBERS"):
+        monkeypatch.setattr(table_archive, name, 2)
+    cid = make_case("SYN interrupted batch")
+    first = batches(upload(client, cid, "noted.zip", zipped(NOTED)).json())[0]
+    assert summaries([first]) == [(0, 6)]
+    with monkeypatch.context() as patch:
+        patch.setattr(imports.threading, "Thread", lambda **kwargs: type("Idle", (), {"start": lambda self: None})())
+        submitted = SimpleNamespace(mode=first["mode"], mapping=first["mapping"], self_accounts=[], mark_accounts=None)
+        assert imports.commit(str(cid), first["import_id"], submitted)["started"]
+    database.x("update import_sessions set owner_token='previous-process' where import_id=?", [first["import_id"]])
+    return cid, first["import_id"]
+
+
+def test_after_an_update_a_batch_is_never_redone_as_a_plain_upload(client, database, make_case, monkeypatch):
+    # Review H1: a batch read alone would lose the whole upload's currency note
+    # and book a and b as CNY; it waits for the user instead, nothing written.
+    from app.services import imports
+    from test_import_auto_resume import frozen, tamper_identity
+    from test_import_tasks import poll
+    cid, iid = interrupted_batch(client, database, make_case, monkeypatch)
+    tamper_identity(database, iid)
+    imports.recover_interrupted()
+    job = poll(cid, iid)
+    assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", "import_interrupted", True), job
+    assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 0
+    assert frozen(database, iid)[imports._BATCH]["currency_notes"] == ["c.csv"]
+
+
+def test_a_batch_redone_by_the_same_version_keeps_the_whole_uploads_reading(client, database, make_case, monkeypatch):
+    from app.services import imports
+    from test_import_auto_resume import frozen
+    from test_import_tasks import poll
+    cid, iid = interrupted_batch(client, database, make_case, monkeypatch)
+    assert imports.recover_interrupted()["resumed"] == 1
+    job = poll(cid, iid)
+    # As without the interruption: a and b stay uncounted.
+    assert job["stage"] == "done" and job["result"]["ok"] == 0, job
+    assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 0
+    assert frozen(database, iid)[imports._BATCH]["currency_notes"] == ["c.csv"]
+
+
+def test_a_preview_queued_behind_a_redo_says_so_in_its_progress(client, make_case):
+    # Review L1: the queue replaced the busy refusal; the wait is named instead.
+    import threading
+    import uuid
+    from app.services import imports
+    cid = make_case("SYN waits behind redo")
+    preview_id, results = uuid.uuid4().hex, []
+
+    def send():
+        results.append(client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("a.csv", csv_bytes())},
+                                   headers={"X-FundsTrace-Preview-Id": preview_id}))
+
+    with imports._redo_preview():
+        waiting = threading.Thread(target=send, daemon=True)
+        waiting.start()
+        for _ in range(100):
+            progress = client.get(f"/api/v1/cases/{cid}/imports/{preview_id}")
+            if progress.status_code == 200:
+                break
+            __import__("time").sleep(0.05)
+        assert progress.json()["message"] == imports.REDO_WAIT_MESSAGE
+    waiting.join(30)
+    assert results and results[0].status_code == 200
+
+
+def test_discarded_batches_are_queued_for_registered_deletion(client, database, make_case, monkeypatch):
+    # Review L2: a stop between removing the sessions and their files leaves the
+    # files registered (import_file_gc), so a later purge removes them.
+    from app.services import imports
+    for name in ("MAX_RECORDS", "EVIDENCE_MAX_RECORDS"):
+        monkeypatch.setattr(table_archive, name, 5)
+    cid = make_case("SYN failing batch")
+    # a and b are previewed as batches; the last member alone is over the record limit.
+    members = [("a.csv", csv_bytes("A")), ("b.csv", csv_bytes("B")), ("big.csv", csv_bytes("Z", tuple("1.00" for _ in range(10))))]
+    with monkeypatch.context() as patch:
+        patch.setattr(imports, "purge_deleted_case_uploads", lambda *args, **kwargs: None)  # the stop
+        response = upload(client, cid, "fails.zip", zipped(members))
+    assert response.status_code == 400, response.text[:200]
+    assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
+    queued = database.q_raw("select import_id,suffix from import_file_gc")
+    assert len(queued) == 2 and all(imports._path(row["import_id"], row["suffix"]).exists() for row in queued)
+    imports.purge_deleted_case_uploads()
+    assert not any(imports._path(row["import_id"], row["suffix"]).exists() for row in queued)

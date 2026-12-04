@@ -340,3 +340,20 @@ test('a running first preview shows the rows its progress channel has read', asy
   assert.equal(rows, settled, 'the channel is no longer read once the preview has returned');
   assert.equal(h.queue.snapshot().items[0].phase, 'done');
 });
+
+test('a preview waiting behind a startup redo says why it has not started', async () => {
+  const gate = deferred(), seen = new Set();
+  let previewId;
+  const waiting = '正在自动完成上次中断的导入，完成后开始预览';
+  const h = harness({ reportsPreviewProgress: true,
+    preview: async (file, signal, id) => { previewId = id; await gate.promise; return preview(file.name); },
+    job: async id => id === previewId
+      ? { case_id: '1', import_id: id, stage: 'previewing', done: 0, total: 0, message: waiting, result: null }
+      : complete(id) });
+  h.queue.subscribe(() => { const note = h.queue.snapshot().items[0]?.previewNote; if (note) seen.add(note); });
+  const pending = h.queue.upload(() => files().slice(0, 1));
+  await new Promise(resolve => setTimeout(resolve, 700));
+  assert.deepEqual([...seen], [waiting]);
+  gate.resolve(); await pending;
+  assert.equal(h.queue.snapshot().items[0].phase, 'done');
+});

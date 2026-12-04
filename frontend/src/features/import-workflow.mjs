@@ -99,8 +99,12 @@ export function createImportWorkflow(options) {
         try {
           const job = await options.client.job(previewId, controller.signal);
           if (!controller.signal.aborted && current(item, token) && job.stage === 'previewing'
-            && job.import_id === previewId && job.case_id === options.target.caseId && job.done > (item.rowsRead ?? 0)) {
-            item.rowsRead = job.done; publish();
+            && job.import_id === previewId && job.case_id === options.target.caseId) {
+            // Before any row is read the server may say why the preview waits (a startup redo).
+            const note = !job.done && job.message && job.message !== '正在识别文件…' ? job.message : undefined;
+            if (job.done > (item.rowsRead ?? 0) || note !== item.previewNote) {
+              item.rowsRead = Math.max(job.done, item.rowsRead ?? 0) || undefined; item.previewNote = note; publish();
+            }
           }
         } catch { /* Not reading yet, or already finished: the preview itself reports. */ }
       }
@@ -189,7 +193,7 @@ export function createImportWorkflow(options) {
         const item = items.find(row => row.phase === 'queued');
         if (!item) break;
         const token = ++item.request, selected = item.files, prepared = item.prepared; item.files = []; item.prepared = undefined;
-        update(item, { phase: 'uploading', rowsRead: undefined });
+        update(item, { phase: 'uploading', rowsRead: undefined, previewNote: undefined });
         const previewId = !prepared && options.client.reportsPreviewProgress ? crypto.randomUUID().replaceAll('-', '') : undefined;
         const unwatch = previewId ? watchPreview(item, token, previewId) : () => {};
         try {

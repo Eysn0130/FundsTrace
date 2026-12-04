@@ -15,6 +15,8 @@ export interface ImportItem {
   batch?: { index: number; count?: number | null };
   /** Rows the running first preview has read so far, from its progress channel. */
   rowsRead?: number;
+  /** Why a first preview has not started reading yet (for example a startup redo holds the slot). */
+  previewNote?: string;
 }
 export interface ImportState { items: ImportItem[]; selectedId: string | null; reading: boolean; running: boolean; stopped: boolean; error: string; withdrawing: boolean; dataVersion: number }
 export function hasFixedPdfLayout(preview: ImportPreview | null | undefined): boolean;

@@ -101,6 +101,7 @@ _preview_queue = []
 _preview_queue_lock = threading.Lock()
 # Rows read by running first previews, by the client's preview id and case.
 _preview_progress = {}
+REDO_WAIT_MESSAGE = "正在自动完成上次中断的导入，完成后开始预览"
 _preview_progress_lock = threading.Lock()
 JOURNAL_CHUNK_RECORDS = 5_000
 JOURNAL_CHUNK_BYTES = 8 * 1024 * 1024
@@ -1569,7 +1570,7 @@ def _register_preview(progress):
     with _preview_progress_lock:
         if preview_id in _preview_progress:
             return None
-        _preview_progress[preview_id] = {"case_id": str(case_id), "rows": import_progress.Rows()}
+        _preview_progress[preview_id] = {"case_id": str(case_id), "rows": import_progress.Rows(), "admitted": [False]}
     return preview_id
 
 
@@ -1586,19 +1587,21 @@ def _reporting(operation, preview_id):
 async def _execute_preview(operation, *args, receive=None, waiting=None, progress=None):
     preview_id = _register_preview(progress)
     try:
-        return await _execute_admitted(_reporting(operation, preview_id), *args, receive=receive, waiting=waiting)
+        admitted = _preview_progress[preview_id]["admitted"] if preview_id is not None else None
+        return await _execute_admitted(_reporting(operation, preview_id), *args, receive=receive, waiting=waiting,
+                                       admitted=admitted)
     finally:
         if preview_id is not None:
             with _preview_progress_lock:
                 _preview_progress.pop(preview_id, None)
 
 
-async def _execute_admitted(operation, *args, receive=None, waiting=None):
+async def _execute_admitted(operation, *args, receive=None, waiting=None, admitted=None):
     # One admitted preview at a time; later ones wait their turn (cancellable)
     # rather than holding more parser plans or ZIP copies at once. This also
     # covers directory construction; it must not re-enter admission.
     cancelled = threading.Event()
-    monitor, admitted = None, [False]
+    monitor, admitted = None, admitted if admitted is not None else [False]
 
     async def watch_disconnect():
         # Multipart parsing has already consumed the request body.
@@ -1658,16 +1661,20 @@ def _upload_size(source):
 
 
 def _discard_ready(import_ids):
-    """Remove ready sessions this operation created; nothing was committed from them."""
-    removed = []
+    """Remove ready sessions this operation created; nothing was committed from them.
+
+    Each original is queued for deletion in the same transaction (import_file_gc)
+    and then removed by the registered purge, so a stop in between leaves no
+    unregistered file.
+    """
     with db.transaction():
         for import_id in import_ids:
-            for row in db.q_raw("select suffix from import_sessions where import_id=? and stage='ready'", [import_id]):
+            import_preview_cache.discard(import_id)
+            for row in db.q_raw("select suffix,sha256 from import_sessions where import_id=? and stage='ready'", [import_id]):
+                db.x("insert or ignore into import_file_gc(import_id,suffix,sha256,delete_after) values (?,?,?,?)",
+                     [import_id, row["suffix"], row["sha256"], _now()])
                 db.x("delete from import_sessions where import_id=? and stage='ready'", [import_id])
-                removed.append((import_id, row["suffix"]))
-    for import_id, suffix in removed:
-        import_preview_cache.discard(import_id)
-        _path(import_id, suffix).unlink(missing_ok=True)
+    purge_deleted_case_uploads()
 
 
 def _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence, intake_trial, trial_members, limit,
@@ -3549,10 +3556,12 @@ def progress(case_id, import_id):
             with _preview_progress_lock:
                 entry = _preview_progress.get(import_id)
                 rows = entry["rows"].total if entry is not None and entry["case_id"] == cid else None
+                waiting = entry is not None and not entry["admitted"][0] and _redo_previewing.is_set()
             if error.code != "import_not_found" or rows is None:
                 raise
+            # Queued behind a startup redo of an interrupted import, the preview says so.
             return {"case_id": cid, "import_id": import_id, "stage": "previewing", "done": rows, "total": 0,
-                    "message": "正在识别文件…", "result": None, "error": None}
+                    "message": REDO_WAIT_MESSAGE if waiting else "正在识别文件…", "result": None, "error": None}
 
 
 def legacy_progress(import_id, case_id=None):
@@ -4437,13 +4446,15 @@ def _fresh_upload_reproduces(session, frozen):
     """Whether a plain upload of the retained original is how this import was previewed.
 
     Trial, PDF, folder and book-scoped previews take other inputs; after an
-    update they wait for the user.
+    update they wait for the user. So does one batch of a larger upload: its
+    reading depends on the whole upload (its currency notes), which a plain
+    upload of the batch alone cannot reproduce.
     """
     from . import book_scope
     return (session["surface"] in ("v1", "legacy") and session["filename"] != _DIRECTORY_ORIGINAL
             and book_scope.active is None and frozen.get("_table_profile") not in _PDF_PROFILES
             and not frozen.keys() & {_NARRATIVE_DECISIONS, _PDF_MEMBER_OBSERVATIONS, _TRANSACTION_STATUS_POLICY,
-                                     _ACCOUNT_USE_CODE_TRIAL, "reference_policy_basis"})
+                                     _ACCOUNT_USE_CODE_TRIAL, "reference_policy_basis", _BATCH})
 
 
 def _commit_after_update(case_id, import_id, surface, frozen):
