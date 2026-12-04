@@ -53,8 +53,8 @@ def export_restore(client, cid):
     assert response.status_code == 200, response.text
     with zipfile.ZipFile(io.BytesIO(response.content)) as packed:
         meta = json.loads(packed.read('meta.json'))
-        # Format 6, or format 10 over base 6 when its table sources record their cell reading.
-        assert (meta['format'], meta.get('base_format')) in ((6, None), (10, 6))
+        # Every caller imports table sources, which record their cell reading: format 10 over base 6.
+        assert (meta['format'], meta['base_format']) == (10, 6)
     restored = client.post('/api/cases/import', files={'file': ('synthetic.fundcase', response.content)})
     assert restored.status_code == 200, restored.text
     return restored.json()['case_id']

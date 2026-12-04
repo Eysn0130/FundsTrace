@@ -268,7 +268,9 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
   const imported = counts.imported ?? (!selected?.memberPaths.length ? result?.ok : undefined), duplicates = counts.duplicate ?? (!selected?.memberPaths.length ? result?.rows_dup : undefined);
   const needsReview = (counts.unresolved ?? 0) + (counts.review ?? 0), others = Object.entries(counts).filter(([key]) => !['imported','duplicate','unresolved','review','removed'].includes(key)).reduce((sum, [, value]) => sum + value, 0);
   const attachmentStatus = attachment && countsKnown ? importState(item, selected) : undefined;
-  const attachmentReason = attachment && countsKnown && (needsReview ? 'unsupported_attachment' : counts.auxiliary ? 'non_business_attachment' : undefined);
+  // A bank feedback package names why each member was not imported (bank-feedback-v10).
+  const notImported = attachment ? feedback?.not_imported?.find(entry => selected?.memberPaths.includes(entry.member_path)) : undefined;
+  const attachmentReason = attachment && countsKnown && (notImported?.reason ?? (needsReview ? 'unsupported_attachment' : counts.auxiliary ? 'non_business_attachment' : undefined));
   const unacceptedUnit = selected?.containsAttachments ? '项' : '行';
   const directOriginal = !!item && !item.directory && /\.(csv|tsv|txt|xls|xlsx|pdf)$/i.test(item.filename);
   const close = () => { fileActionLifetime.current.abort(); flow?.stop('已关闭进度；未启动文件未上传，已提交任务继续处理'); onClose(); };
