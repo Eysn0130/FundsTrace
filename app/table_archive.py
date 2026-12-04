@@ -345,8 +345,10 @@ def member_batches(source):
                 if not 0 <= info.file_size <= MAX_MEMBER_BYTES:
                     raise table_import.TableImportError("反馈包单成员超出安全处理大小")
                 count, total = count + 1, total + info.file_size
-                if count > MAX_BATCHED_MEMBERS or total > MAX_BATCHED_EXPANDED_BYTES:
-                    raise table_import.TableImportError("压缩包分批后仍超出安全处理范围，请拆分后上传")
+                if count > MAX_BATCHED_MEMBERS:
+                    raise table_import.TableImportError(_batched_limit_message("members"))
+                if total > MAX_BATCHED_EXPANDED_BYTES:
+                    raise table_import.TableImportError(_batched_limit_message("expanded"))
                 if current and (len(current) >= MAX_MEMBERS or size + info.file_size > MAX_EXPANDED_BYTES):
                     batches.append(current)
                     current, size = [], 0
@@ -355,6 +357,9 @@ def member_batches(source):
             return batches + [current] if current else batches
     except rar_archive.EncryptedArchive:
         raise table_import.TableImportError(ENCRYPTED_ARCHIVE_MESSAGE) from None
+    except rar_archive.ArchiveLimitError as error:
+        # The same limits, in the same words, whatever the archive format.
+        raise table_import.TableImportError(_batched_limit_message(error.kind)) from None
     except (zipfile.BadZipFile, RuntimeError, OSError, ValueError) as error:
         if isinstance(error, table_import.TableImportError):
             raise
@@ -389,6 +394,12 @@ def write_batch(source, names, target):
     finally:
         source.seek(0)
     target.seek(0)
+
+
+def _batched_limit_message(kind):
+    if kind == "expanded":
+        return f"压缩包声明展开量超过 {MAX_BATCHED_EXPANDED_BYTES // 1024 ** 3} GiB 的安全处理上限，请拆分后上传"
+    return f"压缩包成员数超过 {MAX_BATCHED_MEMBERS} 个的安全处理上限，请拆分后上传"
 
 
 _LIMIT_MESSAGES = {"members": "反馈包成员数超出安全处理范围", "member": "反馈包单成员超出安全处理大小",

@@ -13,7 +13,8 @@ import threading
 import zipfile
 
 
-MAX_MEMBERS = 2048
+# The listing bound of a RAR or 7z: the same as the largest upload split into batches.
+MAX_MEMBERS = 8192
 MAX_SOURCE_BYTES = 300 * 1024 * 1024
 DECODE_SECONDS = 30
 # A 7z is decoded once into operation-private spools; this matches the largest

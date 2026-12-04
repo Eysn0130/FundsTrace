@@ -220,3 +220,43 @@ def test_an_upload_with_nothing_to_keep_in_any_batch_is_refused(client, database
     assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
     assert "e0.csv（空文件）" in response.json()["error"]["message"]
     assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
+
+
+def test_a_seven_zip_lists_as_many_members_as_batching_takes():
+    # Review L1: the 7z listing stopped at 2048 members, below the batching bound.
+    from app import rar_archive
+    assert rar_archive.MAX_MEMBERS == table_archive.MAX_BATCHED_MEMBERS
+
+
+@pytest.mark.skipif(__import__("sys").platform not in {"darwin", "win32"}, reason="The vendored 7-Zip decoder targets macOS and Windows x64")
+def test_a_seven_zip_over_one_readings_member_budget_is_batched(client, make_case, monkeypatch, tmp_path):
+    from test_intake_formats import seven_zip
+    for name in ("MAX_MEMBERS", "EVIDENCE_MAX_MEMBERS"):
+        monkeypatch.setattr(table_archive, name, 2)
+    raw = seven_zip(tmp_path, [(f"m{n}.csv", csv_bytes(f"M{n}", ("1.00",))) for n in range(5)])
+    cid = make_case("SYN batched 7z")
+    response = upload(client, cid, "many.7z", raw)
+    assert response.status_code == 200, response.text[:300]
+    views = batches(response.json())
+    assert len(views) == 3 and sum(view["table_summary"]["accepted"] for view in views) == 5
+    commit_all(client, cid, views)
+    assert len(all_flows(client, cid)) == 5
+
+
+@pytest.mark.skipif(__import__("sys").platform not in {"darwin", "win32"}, reason="The vendored 7-Zip decoder targets macOS and Windows x64")
+@pytest.mark.parametrize("carrier", ["zip", "7z"])
+def test_over_the_batching_member_bound_both_formats_say_so(client, database, make_case, monkeypatch, tmp_path, carrier):
+    from app import rar_archive
+    from test_intake_formats import seven_zip
+    for name in ("MAX_MEMBERS", "EVIDENCE_MAX_MEMBERS"):
+        monkeypatch.setattr(table_archive, name, 2)
+    monkeypatch.setattr(table_archive, "MAX_BATCHED_MEMBERS", 3)
+    monkeypatch.setattr(rar_archive, "MAX_MEMBERS", 3)
+    members = [(f"m{n}.csv", csv_bytes(f"M{n}", ("1.00",))) for n in range(4)]
+    raw = zipped(members) if carrier == "zip" else seven_zip(tmp_path, members)
+    cid = make_case("SYN over batching bound")
+    response = upload(client, cid, f"many.{carrier}", raw)
+    assert response.status_code == 400, response.text[:300]
+    assert "成员数超过 3 个" in response.json()["error"]["message"]
+    assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
+    assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
