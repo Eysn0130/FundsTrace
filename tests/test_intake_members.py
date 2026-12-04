@@ -1,0 +1,121 @@
+"""Members are read by their leading bytes, and every kind survives a case package round trip."""
+import io
+import json
+import zipfile
+from decimal import Decimal
+
+import pytest
+
+from test_folder_evidence import complete
+from test_intake_documents import dat_text, docx_table
+from test_intake_formats import biff_bytes, html_table, spreadsheetml, xlsm_bytes
+from test_intake_resilience import committed_total, csv_bytes, directory, encrypted, failures, upload, xlsx_bytes, zipped
+
+
+def round_trip(client, cid, total):
+    package = client.get(f"/api/cases/{cid}/export")
+    assert package.status_code == 200, package.text
+    restored = client.post("/api/cases/import", files={"file": ("members.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    assert committed_total(client, restored.json()["case_id"]) == total
+
+
+def damaged_crc(raw):
+    data = bytearray(raw)
+    start = data.index(b"PK\x03\x04")
+    name_length, extra_length = (int.from_bytes(data[start + 26:start + 28], "little"),
+                                 int.from_bytes(data[start + 28:start + 30], "little"))
+    data[start + 30 + name_length + extra_length + 2] ^= 0xFF
+    return bytes(data)
+
+
+def stored(members):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_STORED) as target:
+        for name, content in members:
+            target.writestr(name, content)
+    return stream.getvalue()
+
+
+READABLE = [("a.csv", lambda: csv_bytes("C", ("1.00",))), ("wps.et", lambda: biff_bytes("E")), ("宏.xlsm", lambda: xlsm_bytes("M")),
+            ("网银.html", lambda: html_table(prefix="H")), ("网银.htm", lambda: html_table(prefix="G")),
+            ("协查.docx", lambda: docx_table("D")), ("协查.dat", lambda: dat_text("T")),
+            ("网页.xls", lambda: html_table(prefix="P")), ("x2003.xls", lambda: spreadsheetml(False, prefix="X")),
+            ("旧表改名.xlsx", lambda: biff_bytes("B")), ("网页改名.xlsx", lambda: html_table(prefix="Q"))]
+
+
+@pytest.mark.parametrize("route", ["directory", "zip"])
+def test_every_readable_member_kind_is_read_by_its_bytes_and_survives_a_package(client, database, make_case, route):
+    cid = make_case("SYN readable member kinds")
+    members = [(name, make()) for name, make in READABLE]
+    response = directory(client, cid, members) if route == "directory" else upload(client, cid, "kinds.zip", zipped(members))
+    assert response.status_code == 200, response.text
+    view = response.json()
+    assert failures(view) == {}
+    # One CSV row of 1.00 and ten three-row tables of 60.00.
+    assert view["table_summary"]["accepted"] == 31
+    assert view["table_summary"]["currency_totals"] == {"CNY": "601.00"}
+    request = json.loads(database.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])[0]["request_json"])
+    readings = {path.rsplit("/", 1)[-1]: kind for path, kind in request["_member_readings"].items()}
+    assert readings["旧表改名.xlsx"] == "biff" and readings["网页改名.xlsx"] == "html" and readings["协查.docx"] == "docx"
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == 31, job
+    assert committed_total(client, cid) == (31, Decimal("601.00"))
+    round_trip(client, cid, (31, Decimal("601.00")))
+
+
+UNREADABLE = ["b.csv", "c.xls", "d.xlsx", "wps.et", "宏.xlsm", "网银.html", "网银.htm", "协查.docx", "协查.dat", "inner.zip"]
+
+
+def test_every_unreadable_member_kind_survives_a_package(client, make_case):
+    cid = make_case("SYN unreadable member kinds")
+    damaged = b"\x00\x01\x02synthetic damaged bytes\xfe\xff"
+    members = [("a.csv", csv_bytes()), *[(name, damaged) for name in UNREADABLE]]
+    view = directory(client, cid, members).json()
+    assert sorted(failures(view)) == sorted(UNREADABLE)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == 3, job
+    round_trip(client, cid, (3, Decimal("60.00")))
+
+
+@pytest.mark.parametrize("broken, reason", [
+    (b"PK\x03\x04synthetic truncated archive", "压缩包损坏或不完整"),
+    (damaged_crc(stored([("x.csv", csv_bytes("X"))])), "压缩包损坏或不完整"),
+    (encrypted(zipped([("x.csv", csv_bytes("X"))])), "需要密码"),
+], ids=["truncated", "bad-crc", "encrypted"])
+@pytest.mark.parametrize("route", ["zip", "directory"])
+def test_a_damaged_or_locked_nested_archive_is_listed_and_the_rest_imports(client, make_case, broken, reason, route):
+    cid = make_case("SYN nested archive")
+    members = [("a.csv", csv_bytes()), ("inner.zip", broken), ("b.xlsx", xlsx_bytes())]
+    response = upload(client, cid, "outer.zip", zipped(members)) if route == "zip" else directory(client, cid, members)
+    assert response.status_code == 200, response.text
+    view = response.json()
+    assert list(failures(view)) == ["inner.zip"] and reason in failures(view)["inner.zip"]
+    assert view["table_summary"]["accepted"] == 6 and view["table_summary"]["currency_totals"] == {"CNY": "67.50"}
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == 6, job
+    round_trip(client, cid, (6, Decimal("67.50")))
+
+
+@pytest.mark.parametrize("nested", ["too-deep", "traversal"])
+def test_nested_safety_rules_still_refuse_the_whole_upload(client, database, make_case, nested):
+    cid = make_case("SYN unsafe nested archive")
+    inner = (zipped([("two.zip", zipped([("three.zip", zipped([("x.csv", csv_bytes("X"))]))]))]) if nested == "too-deep"
+             else zipped([("../x.csv", csv_bytes("X"))]))
+    response = upload(client, cid, "outer.zip", zipped([("a.csv", csv_bytes()), ("inner.zip", inner)]))
+    assert response.status_code == 400, response.text
+    assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
+
+
+@pytest.mark.parametrize("members", [
+    [("INN32011588ZM_999999999999901", b"S22 99999991 000000001234\r\n")],
+    [("c.csv", b""), (".DS_Store", b"\x00\x00\x00\x01Bud1")],
+    [("statement.pdf", b"%PDF-1.4\nsynthetic page\n%%EOF\n")],
+], ids=["only-unsupported", "only-empty-and-metadata", "only-pdf-without-review"])
+def test_an_upload_without_any_readable_member_is_a_file_failure(client, database, make_case, members):
+    cid = make_case("SYN nothing readable")
+    response = upload(client, cid, "nothing.zip", zipped(members))
+    assert response.status_code == 400, response.text
+    assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
+    assert members[0][0] in response.json()["error"]["message"]
+    assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0

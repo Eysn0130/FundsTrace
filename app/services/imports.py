@@ -1718,11 +1718,15 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             elif suffix in {".zip", ".rar", ".7z"}:
                 resolve_evidence = (resolve_evidence or intake_trial or evidence_resolution.complete_family(source)
                                     or evidence_resolution.declared_auxiliary_family(source))
+                readings = table_archive.leaf_readings(source)
                 archive_profile = table_archive.evidence_profile(source)
+                if archive_profile == table_archive.BANK_SOURCE_EVIDENCE_PROFILE and readings and ".xls" in readings:
+                    # A member read as BIFF by its bytes, whatever its name, needs the XLS-capable reading.
+                    archive_profile = table_archive.BANK_SOURCE_XLS_PROFILE
             # A table archive with members beyond the CSV-only reading (XLS,
             # XLSX, text, attachments) is read like a directory.
             table_profile = (((archive_profile if resolve_evidence or archive_profile in table_archive.XLS_EVIDENCE_PROFILES
-                               or table_archive.needs_directory_rules(source) else table_archive.PROFILE)
+                               or table_archive.needs_directory_rules(source, readings) else table_archive.PROFILE)
                               if books or suffix in {".rar", ".7z"} or table_archive.should_parse(source, native_observations=True, retain_opaque=intake_trial) else None)
                              if suffix in {".zip", ".rar", ".7z"} else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
             if suffix in {".zip", ".rar", ".7z"} and table_profile in table_archive.SUPPORTED_PROFILES and not books:

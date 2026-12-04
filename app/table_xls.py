@@ -20,6 +20,7 @@ ZIP_MAGIC = b"PK\x03\x04"
 # not decide. HTML and DOCX tables are read behind the BIFF name; DAT is text.
 _NAMED_READERS = {".xls": ".xls", ".et": ".xls", ".xlsx": ".xlsx", ".xlsm": ".xlsx",
                   ".html": ".xls", ".htm": ".xls", ".docx": ".xls", ".dat": ".txt"}
+READING_NAMES = frozenset(_NAMED_READERS)
 
 _BOF = 0x0809
 _EOF = 0x000A
