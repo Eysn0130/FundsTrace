@@ -749,3 +749,72 @@ def test_case_packages_restore_auxiliary_material_read_by_this_reading(client, d
     ordered = lambda rows: sorted(rows, key=lambda row: tuple(map(str, row.values())))
     assert ordered(database.q(query, [restored])) == ordered(database.q(query, [case]))
     assert {row["disposition"] for row in database.q(query, [restored])} == {"imported", "auxiliary"}
+
+
+# F51 --------------------------------------------------------------------
+
+GROUP_HEAD = ["客户账号", "交易时间", "交易金额", "收付标志", "余额", "对方户名", "对方账号", "备注", "交易流水号", "交易币种"]
+
+
+def grouped_workbook(*, merged=False, keyless=False):
+    """The reviewer's I03/I16/I14 shapes: each transaction written over three rows."""
+    book = Workbook()
+    sheet = book.active
+    sheet.append(GROUP_HEAD)
+    for number, (time, amount, direction, balance, name, counter) in enumerate((
+            ("2025-01-03 10:12:13", "100.10", "入", "1100.10", "合成甲户", "SYN-CREDIT"),
+            ("2025-01-03 11:23:24", "25.45", "出", "1074.65", "合成乙户", "SYN-DEBIT")), 1):
+        key = f"SYN-CLR-{number:06d}"
+        second, third = ("" if merged or keyless else key), ("" if merged else key)
+        sheet.append(["SYN-SELF", time, "", "", "", "", "", "", key, "CNY"])
+        sheet.append(["", "", amount, "", balance, "", "", "", second, ""])
+        sheet.append(["", "", "", direction, "", name, counter, "合成测试", third, ""])
+        if merged:
+            first = sheet.max_row - 2
+            sheet.merge_cells(f"I{first}:I{first + 2}")
+    stream = io.BytesIO()
+    book.save(stream)
+    return stream.getvalue()
+
+
+def test_one_transaction_written_over_three_rows_with_one_key_is_read_as_one(client, make_case):
+    for merged in (False, True):
+        case = make_case(f"merged {merged}")
+        view = preview(client, case, grouped_workbook(merged=merged), "grouped.xlsx")
+        summary = view["table_summary"]
+        assert (summary["accepted"], summary["unresolved"]) == (2, 0), (merged, summary["reason_counts"])
+        assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.ROW_GROUP_REASON: 4}
+        _job, flows, _stats = committed(client, case, view)
+        edges = sorted((row["payer_account"], row["payee_account"], row["amount"], row["balance"], row["trade_no"])
+                       for row in flows)
+        assert edges == [("SYN-CREDIT", "SYN-SELF", "100.10", "1100.10", "SYN-CLR-000001"),
+                         ("SYN-SELF", "SYN-DEBIT", "25.45", "1074.65", "SYN-CLR-000002")]
+        first = records(client, case, view)[0]
+        group = basis(first)["row_group"]
+        assert group["rows"] == [2, 3, 4] and group["fields"]["amount"] == [3, 3]
+        assert group["fields"]["trade_time"] == [2, 2] and group["fields"]["direction"] == [4, 4]
+
+
+def test_a_group_missing_its_key_in_a_row_is_not_joined(client, make_case):
+    case = make_case()
+    summary = preview(client, case, grouped_workbook(keyless=True), "grouped.xlsx")["table_summary"]
+    assert summary["accepted"] == 0 and summary["currency_totals"] == {}
+
+
+def test_two_complete_rows_with_one_number_are_not_joined(client, make_case):
+    case = make_case()
+    rows = [["SYN-SELF", "2025-01-03 10:12:13", "100.10", "入", "1100.10", "合成甲户", "SYN-CREDIT", "合成", "SYN-CLR-1", "CNY"],
+            ["SYN-SELF", "2025-01-03 10:12:14", "25.45", "出", "1074.65", "合成乙户", "SYN-DEBIT", "合成", "SYN-CLR-1", "CNY"]]
+    summary = preview(client, case, lines(GROUP_HEAD, *rows))["table_summary"]
+    assert summary["accepted"] == 2 and summary["currency_totals"] == {"CNY": "125.55"}
+    assert table_structure_reading.ROW_GROUP_REASON not in summary["reason_counts"]
+
+
+def test_case_packages_restore_grouped_rows(client, database, make_case):
+    case = make_case()
+    job = complete(client, case, preview(client, case, grouped_workbook(merged=True), "grouped.xlsx"))
+    assert job["stage"] == "done" and job["result"]["ok"] == 2, job
+    restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
+    query = "select source_row,disposition,reason_code,details_json from import_records where case_id=?"
+    ordered = lambda rows: sorted(rows, key=lambda row: tuple(map(str, row.values())))
+    assert ordered(database.q(query, [restored])) == ordered(database.q(query, [case]))

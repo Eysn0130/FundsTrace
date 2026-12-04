@@ -27,6 +27,10 @@ decision and is never shown as a pending layout.
 - F27: a sheet or file that only records a freeze (冻结回执), a query notice
   (协助查询通知要素, 查询说明) or, in a workbook, a summary sheet (named
   汇总/统计/合计) with no transaction time column is auxiliary material.
+- F51: two or three adjacent rows sharing one explicit group key (the same
+  number, or a vertically merged number cell) whose cells complement each
+  other into one transaction are read as that transaction; the other rows
+  are recorded as its parts. Complete rows are never joined.
 - F19: a footer line (合计, 本页合计, 以下空白, 打印时间 ...) is a note when no
   transaction time is written in its time columns. A stated total is compared
   with the rows it closes; a difference is only recorded.
@@ -215,6 +219,8 @@ def cited(cell):
 # F5 split income / expense headings -------------------------------------
 
 SPLIT_BASIS = "paired_split_heading"
+ROW_GROUP_REASON = "row_group_part"
+ROW_GROUP_TEXT = "与同组首行合读为一笔交易，各字段原位可查，不另计入资金统计"
 UPPER_HEADER_REASON = "header_upper_row"
 UPPER_HEADER_TEXT = "两行表头的上层，已与下层合读为字段名，不计入资金统计"
 # A two-row header's upper row is looked for among the first rows only.

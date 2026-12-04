@@ -546,6 +546,7 @@ REASONS = {
     "repeated_header": "重复表头不计入资金统计",
     table_structure_reading.FOOTER_REASON: table_structure_reading.FOOTER_TEXT,
     table_structure_reading.UPPER_HEADER_REASON: table_structure_reading.UPPER_HEADER_TEXT,
+    table_structure_reading.ROW_GROUP_REASON: table_structure_reading.ROW_GROUP_TEXT,
     "unknown_status": "交易状态尚未适配，未计入资金统计",
     "failed_transaction": "来源明确标记交易未成功，不计入资金统计",
     "feedback_only": "查询反馈说明不属于交易记录",
@@ -2266,6 +2267,82 @@ def _own_account_named(sheet_name, rows, header_no, candidates, profile):
                 "source_component": numbers[0], "identity_kind": "account"}]},
                 "source": source, "cell": cell}, None
     return None, None
+
+
+_GROUP_FIELDS = ("trade_time", "time_part", "amount", "income_amt", "expense_amt", "direction", "self_account",
+                 "self_card", "counter_account", "counter_name", "balance", "currency", "summary", "trade_no")
+
+
+def _row_groups(raw, position, rows, header_no, candidates, suffix, accepted):
+    """({first row: {"row", "note"}}, {part row: first row}) of rows that are one transaction (F51).
+
+    Two or three adjacent rows, none complete alone (a time and an amount),
+    share one group key: the same written number, or a number cell merged
+    down over them in a workbook. Their written cells must not disagree, and
+    together they must be accepted as exactly one transaction.
+    """
+    keys = candidates.get("trade_no", ())
+    if len(keys) != 1:
+        return {}, {}
+    key = keys[0]
+    times = candidates.get("trade_time", ())
+    money = [item for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ())]
+
+    def partial(row):
+        return (any(_cell_present(cell) for cell in row or ()) and not (
+            any(_time(_value(row, item)) is not None for item in times)
+            and any(_money_cell(_value(row, item)) for item in money)))
+
+    numbers = [number for number in range(header_no + 2, len(rows) + 1) if partial(rows[number - 1])]
+    if not numbers:
+        return {}, {}
+    spans = {}
+    if suffix == ".xlsx":
+        try:
+            merges = table_tiered_headers.xlsx_merge_ranges(raw, {position: set(numbers)})[position]
+        except ValueError:
+            merges = {}
+        for ranges in merges.values():
+            for left, first, right, last in ranges:
+                if left == right == key["index"] + 1 and first < last:
+                    spans.update((row, first) for row in range(first, last + 1))
+    eligible, groups, parts, number = set(numbers), {}, {}, header_no + 2
+    while number <= len(rows):
+        label = _text(_value(rows[number - 1], key)) if number in eligible else ""
+        members = [number]
+        while label and len(members) < 3 and members[-1] + 1 in eligible:
+            following = members[-1] + 1
+            value = _text(_value(rows[following - 1], key))
+            if value == label or not value and spans.get(following) == number:
+                members.append(following)
+            else:
+                break
+        if len(members) > 1 and (joined := _joined_row(rows, members, candidates)) is not None:
+            merged, fields = joined
+            if accepted(merged) is not None:
+                groups[number] = {"row": merged, "note": {"rows": members, "key": label, "fields": fields}}
+                parts.update((member, number) for member in members[1:])
+                number = members[-1] + 1
+                continue
+        number += 1
+    return groups, parts
+
+
+def _joined_row(rows, members, candidates):
+    """(row, field coordinates) of grouped rows whose written cells never disagree, else None."""
+    width = max(len(rows[member - 1]) for member in members)
+    merged, origin = [None] * width, {}
+    for member in members:
+        for column, cell in enumerate(rows[member - 1]):
+            if not _cell_present(cell):
+                continue
+            if merged[column] is not None and _text(merged[column]) != _text(cell):
+                return None
+            if merged[column] is None:
+                merged[column], origin[column] = cell, member
+    fields = {field: [origin[item["index"]], item["index"] + 1] for field in _GROUP_FIELDS
+              for item in candidates.get(field, ()) if item["index"] in origin}
+    return ["" if cell is None else cell for cell in merged], fields
 
 
 def _query_owner_values(rows, header_no, candidates):
@@ -7489,6 +7566,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         if source_contract:
             document.update(source_contract=table_contracts.VERSION, contract_sha256=source_contract.digest,
                             amount_model=source_contract.amount_model, candidate_scope="all_region_candidates")
+        row_groups, group_parts = (_row_groups(raw, sheets.index(sheet) + 1, raw_rows, header_no, candidates, suffix,
+                                               lambda row: _interpret_table_row(
+                                                   row, candidates, actual_mode, profile, active_reference_policy,
+                                                   source_contract, sign_contracts.get(sheet["path"]))[0][0])
+                                   if structure and header_no is not None and not sections else ({}, {}))
         if own_pending:
             document[table_structure_reading.PENDING_FIELD] = [own_pending]
         if upper_row:
@@ -7528,6 +7610,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             structure_notes = {}
             if index in trimmed_cells:
                 structure_notes["trailing_blank_cells"] = trimmed_cells[index]
+            if index in row_groups:
+                # F51: this row and the next one or two are one transaction.
+                row = row_groups[index]["row"]
+                structure_notes["row_group"] = row_groups[index]["note"]
             if index in misaligned_rows and header_no is not None and index > header_no + 1:
                 # F23: a record of another width between full ones is this row's
                 # matter alone; extra cells go back into one text column only
@@ -7589,6 +7675,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 recorded_tier = True
             elif not any(_cell_present(value) for value in row):
                 disposition, reason = "non_transaction", "blank_record"
+            elif index in group_parts:
+                disposition, reason = "non_transaction", table_structure_reading.ROW_GROUP_REASON
+                structure_notes["row_group"] = {"first_row": group_parts[index]}
             elif upper_row and index == upper_row:
                 disposition, reason = "non_transaction", table_structure_reading.UPPER_HEADER_REASON
                 structure_notes["upper_header"] = {"row": index, "labels": [label for label in headers if "·" in label]}
@@ -7933,7 +8022,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                          region_mapping, profile, index, row, result, details)
             if source_contract and reason in {"ambiguous_region_header", CSV_TAIL_INCOMPLETE_REASON,
                                               table_structure_reading.FOOTER_REASON,
-                                              table_structure_reading.UPPER_HEADER_REASON}:
+                                              table_structure_reading.UPPER_HEADER_REASON,
+                                              table_structure_reading.ROW_GROUP_REASON}:
                 details.update(source_contract.details())
             if structure_notes:
                 details[table_structure_reading.DETAIL_FIELD] = table_structure_reading.detail(structure_notes)
