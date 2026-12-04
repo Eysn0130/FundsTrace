@@ -822,6 +822,52 @@ def _bind_archive_header_history(case_id, plan, rows, stats, source):
     _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
 
 
+def _bind_occurrence_history(case_id, plan, rows, stats):
+    """The same physical occurrence read again with other facts is not a second payment.
+
+    Review of 9874ead (high): a directory or evidence import keys its rows by
+    their physical occurrence and their facts, so a row a newer reading reads
+    differently (a summary formula's stored result for its text, say) would
+    be booked again. A row whose occurrence already has an active flow with
+    other facts is held as conflicting_field, as the single-file route holds
+    a new interpretation of its row (_bind_table_history).
+    """
+    if not rows or plan["profile"] not in evidence_resolution.OCCURRENCE_PROFILES:
+        return
+    digests = sorted({member["sha256"] for member in plan["members"]})
+    if not digests:
+        return
+    fields = (*table_import.STORED_FLOW_FIELDS, "self_account", "self_name")
+    profiles = sorted(evidence_resolution.OCCURRENCE_PROFILES)
+    cursor = db.con().execute(f"""
+        select m.sha256,r.source_row,json_extract_string(r.details_json,'$.occurrence_scope'),
+               {','.join('v.' + field for field in fields)}
+        from import_records r
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        join import_sources i on i.case_id=r.case_id and i.source_id=r.source_id
+        join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id and op.active
+        join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+        join flows v on v.case_id=f.case_id and v.id=f.flow_id
+        where r.case_id=? and r.disposition in ('imported','duplicate')
+          and m.sha256 in (select unnest(?::varchar[])) and i.parser_version in (select unnest(?::varchar[]))
+        """, [case_id, digests, profiles])
+    registered = {}
+    while batch := cursor.fetchmany(1024):
+        for digest, position, scope, *values in batch:
+            stored = dict(zip(fields, values))
+            registered.setdefault((evidence_resolution.occurrence_key(digest, position), scope or ""), set()).add(
+                (importer._row_key(stored), stored["self_account"] or "", stored["self_name"] or ""))
+    if not registered:
+        return
+    conflicting = set()
+    for row in rows:
+        facts = registered.get((row.get("_occurrence_key"), row.get("_occurrence_scope") or ""))
+        if facts is not None and (importer._row_key(row, default_currency="CNY"), row.get("self_account") or "",
+                                  row.get("self_name") or "") not in facts:
+            conflicting.add(row["_source_row"])
+    _table_history_conflicts(plan, rows, stats, conflicting)
+
+
 def _bind_table_history(case_id, plan, rows, stats):
     """A new interpretation of the same physical row is not a second payment.
 
@@ -1042,6 +1088,7 @@ def _bind_table_plan_history(case_id, parsed, *, source=None):
     if case_id is not None and plan is not None:
         _bind_archive_header_history(case_id, plan, rows, stats, source)
         _bind_stored_cancellation_history(case_id, plan, rows, stats, source)
+        _bind_occurrence_history(case_id, plan, rows, stats)
     if case_id is not None and plan is not None and plan["profile"] in table_import.SUPPORTED_PROFILES:
         _bind_table_history(case_id, plan, rows, stats)
         return

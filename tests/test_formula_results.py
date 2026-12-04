@@ -501,6 +501,57 @@ def test_the_closed_feedback_adapter_reads_a_text_formula_by_its_stored_result(c
     assert outcomes == [([("imported", "transaction_valid")], ["合成文字"]), ([("unresolved", "formula_value")], [])]
 
 
+def _directory_import(client, cid, name, blob):
+    from test_folder_evidence import complete, preview
+    view = preview(client, cid, [(name, blob)], scope_bank=None)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done", job
+    return view, job
+
+
+def _summary_formula_workbook(variant):
+    if variant == "feedback28":
+        return _fixed_layout("xlsx", "摘要说明", '"合成"&"摘要"', "合成摘要")
+    head = ["交易流水号", "交易时间", "付款账号", "收款账号", "交易金额", "摘要"]
+    row = ["SYN-F1", "2024-01-05 09:00:00", "SYN-A", "SYN-B", "12.30", '="合成"&"摘要"']
+    if variant == "no_trade_no":
+        head, row = head[1:], row[1:]
+    letter = "ABCDEF"[head.index("摘要")]
+    return "summary.xlsx", _workbook([head, row], {f"{letter}2": ("str", "合成摘要")})
+
+
+@pytest.mark.parametrize("variant", ["trade_no", "no_trade_no", "feedback28"])
+def test_a_row_read_differently_after_an_upgrade_is_held_not_booked_twice(client, variant):
+    """Review of 9874ead (high): the former reading stored a summary formula's
+    text, this one its stored result; importing the same workbook again through
+    a directory booked the row a second time. The same physical row with an
+    active flow and other facts is held as conflicting_field instead."""
+    name, blob = _summary_formula_workbook(variant)
+    cid = _case(client, f"Synthetic former summary reading {variant}")
+    _, first = _directory_import(client, cid, name, blob)
+    [flow] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert flow["summary"] == "合成摘要"
+    # As the former reading stored it: the formula text.
+    db.x("update flows set summary=? where case_id=?", ['="合成"&"摘要"', int(cid)])
+    view, job = _directory_import(client, cid, name, blob)
+    flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert len(flows) == 1 and flows[0]["amount"] in ("12.30", "10.25")
+    records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
+    held = [record for record in records if record["reason_code"] == "conflicting_field"]
+    assert [(record["disposition"], record["details"]["validation_issues"]) for record in held] == [("unresolved", "conflicting_field")]
+    assert job["result"]["ok"] == 0
+
+
+@pytest.mark.parametrize("variant", ["trade_no", "no_trade_no", "feedback28"])
+def test_the_same_reading_imported_again_is_still_a_duplicate(client, variant):
+    name, blob = _summary_formula_workbook(variant)
+    cid = _case(client, f"Synthetic repeated summary reading {variant}")
+    _directory_import(client, cid, name, blob)
+    _, job = _directory_import(client, cid, name, blob)
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 1)
+    assert len(client.get(f"/api/v1/cases/{cid}/flows").json()["items"]) == 1
+
+
 @pytest.mark.parametrize("kind", ["xlsx", "xls"])
 def test_the_record_cites_only_formula_columns_it_adopted_in_plain_words(client, kind):
     """Review of 9874ead (lows 1 and 2): an error result is "no usable
