@@ -808,7 +808,7 @@ def _find_cycles(flows, max_len, max_cycles, min_total, window_days, budget, sta
     cycles = sorted(best.values(), key=closeness)
     maybe = sorted(possible.values(), key=closeness)
     for c in cycles + maybe:
-        c["accounts_names"] = [names.get(a, a) for a in c["accounts"]]
+        c["accounts_names"] = [names.get(a) or a for a in c["accounts"]]
         # 闭环展示：末尾重复起点，读起来才是"出去又回来"。
         c["loop_names"] = c["accounts_names"] + c["accounts_names"][:1]
     search["complete"] = not (search["budget_exhausted"] or search["start_pruned"])

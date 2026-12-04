@@ -241,3 +241,19 @@ def test_bounded_cycle_lists_match_a_brute_force_under_small_display_limits():
                 assert len(apart) == min(limit, len(possible)), context
             if limit == 100:
                 assert (set(shown), set(apart)) == (definite, possible), context
+
+
+def test_a_cycle_without_holder_names_lists_the_account_numbers():
+    from decimal import Decimal
+
+    from app import analytics
+
+    flows = [{"id": number + 1, "payer_account": payer, "payee_account": payee, "payer_name": "",
+              "payee_name": "", "amount": Decimal("100.00"), "currency": "CNY",
+              "trade_time": f"2033-04-01 {hour:02d}:00:00", "trade_time_utc": None, "_day_only": False}
+             for number, (payer, payee, hour) in enumerate((("SYN-A", "SYN-B", 9), ("SYN-B", "SYN-C", 10),
+                                                            ("SYN-C", "SYN-A", 11)))]
+    result = analytics._find_cycles(flows, 4, 30, Decimal(0), 1, 10 ** 6, 300, None)
+    assert result["count"] == 1
+    cycle = result["cycles"][0]
+    assert cycle["accounts_names"] == cycle["accounts"]
