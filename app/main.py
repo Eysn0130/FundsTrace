@@ -2255,8 +2255,7 @@ def _html_counted_on_text(facts, nodes):
         return None
     named = [f"「{_html_relation_text(place.get('source'), place.get('target'), nodes)}」"
              for place in places if isinstance(place, dict)]
-    return (f"本连线有 {moved} 条记录与另一连线上的记录认定为同一笔，金额计入"
-            f"{'、'.join(named) if named else '另一'}连线，此处不重复计。")
+    return f"本连线有 {moved} 条记录计入另一连线{'、'.join(named)}，此处不重复计。"
 
 
 def _html_snapshot_models(nodes, edges, width, height):

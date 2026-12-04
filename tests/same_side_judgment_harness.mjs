@@ -84,7 +84,7 @@ test('an edge whose records count on another edge names that edge in the side pa
   vm.runInContext(`var state = { lastGraph: { nodes: [{ account: 'fte_a', name: '', display_account: 'SYN-PAY-A' },
     { account: 'fte_b', name: '', display_account: 'SYN-PAY-B' }], edges: [] } };`, h);
   assert.equal(h.countedElsewhereText({ counted_elsewhere: 2, counted_on: [{ source: 'fte_a', target: 'fte_b' }] }),
-    '本连线有 2 条记录与另一连线上的记录认定为同一笔，金额计入「SYN-PAY-A → SYN-PAY-B，证据解析的账户」连线，此处不重复计。');
+    '本连线有 2 条记录计入另一连线「SYN-PAY-A → SYN-PAY-B，证据解析的账户」，此处不重复计。');
 });
 
 test('a pair a former import kept apart reads as such', () => {

@@ -1338,7 +1338,7 @@ def test_a_pair_split_across_two_edges_judged_one_counts_once_and_the_other_edge
     exported = client.post("/api/export/graph.html", json=raw_graph_snapshot(case_id, graph))
     assert exported.status_code == 200, exported.text
     assert "已计入另一连线" in exported.text and "1笔·¥100.00" in exported.text and "0笔" not in exported.text
-    assert f"金额计入「SYN-PAY-A → SYN-PAY-B，{kind}」连线" in exported.text
+    assert f"本连线有 1 条记录计入另一连线「SYN-PAY-A → SYN-PAY-B，{kind}」，此处不重复计。" in exported.text
     # An edge with a payment of its own beside one counted elsewhere keeps its normal label.
     mixed = [{**edge, "counted_elsewhere": 1} if edge["cnt"] else edge for edge in graph["edges"]]
     exported = client.post("/api/export/graph.html", json=raw_graph_snapshot(case_id, graph, mixed))

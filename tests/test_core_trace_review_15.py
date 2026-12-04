@@ -155,7 +155,7 @@ def test_a_database_folded_under_the_previous_policy_is_recounted_at_startup(cli
     fresh, = client.get("/api/graph", params={"case_id": cid}).json()["edges"]
     assert_counted(fresh, 2, "200.00")
     assert analysis_snapshot.revision(cid) != before
-    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == mirror_pairs.POLICY == "ledger-mirror-pairs-v13"
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == mirror_pairs.POLICY == "ledger-mirror-pairs-v14"
 
 
 def test_contradicting_orders_are_offered_for_judgment_with_a_low_score_and_the_reason(client, make_case, database):

@@ -4794,8 +4794,9 @@ async function showEdgeDrawer(model, item) {
  * label stays short, the side panel names the edge (4e3a1a2, low 3). */
 function countedElsewhereText(data) {
   const places = (data.counted_on || []).map(edge => `${graphRelationText(edge.source, edge.target)}`);
-  return `本连线有 ${fmtCount(data.counted_elsewhere)} 条记录与另一连线上的记录认定为同一笔，金额计入${
-    places.length ? places.map(place => `「${place}」`).join('、') : '另一'}连线，此处不重复计。`;
+  // The rule may have folded some of them (the payee's record, say): no "认定" here.
+  return `本连线有 ${fmtCount(data.counted_elsewhere)} 条记录计入另一连线${
+    places.map(place => `「${place}」`).join('、')}，此处不重复计。`;
 }
 
 function openEdgeMenu(trigger) {

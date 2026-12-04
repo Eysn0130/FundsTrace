@@ -53,7 +53,7 @@ import unicodedata
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v13"
+POLICY = "ledger-mirror-pairs-v14"
 TOLERANCE = timedelta(seconds=120)
 PENDING_WINDOW = timedelta(hours=24)
 GROUP_LIMIT = 64
@@ -897,17 +897,22 @@ def _spanning(buckets):
     return list(groups.values())
 
 
-def _joint(buckets, allowed_of, classes, evidence, timed=True):
-    """Settle the relations a same-side payment spans as one component (ruling on 479c9dd, Q2).
+def _joint(buckets, allowed_of, classes, evidence, timed=True, estimate=None):
+    """Settle the component of a same-side payment that spans relations (rulings on 479c9dd, Q2,
+    and the review of 4ef2fc7).
 
-    The payment is one record of the component, whichever of its relations
-    its counterpart sits on; counterparts on different relations are told
-    apart (``tags``), so the rule folds only the unique optimum by its usual
-    ranking and leaves a tie, or a component over GROUP_LIMIT, for the user.
-    ``allowed_of(rows)`` gives the pairs the rule allows among one relation's
-    records. Returns ([(payer, payee)] by payment, {payment: its row})."""
+    ``buckets`` are that component's records by relation: the records the
+    payment's 120-second window links (or its day, for date-only records),
+    never a relation's other components. The payment is one record of it,
+    whichever relation its counterpart sits on; counterparts on different
+    relations are told apart (``tags``), so the rule folds only its unique
+    optimum by the usual ranking (exactly up to GROUP_LIMIT records, through
+    _large past it) and leaves a tie for the user. ``allowed_of(rows)`` gives
+    the pairs the rule allows among one relation's records; past LISTED_PAIRS
+    of them (``estimate``) nothing is listed and the records wait, as _listed
+    does. Returns ([(payer, payee)] by payment, {payment: its row})."""
     rows = [row for _, members in buckets for row in members]
-    if len(rows) > GROUP_LIMIT:
+    if estimate is not None and sum(estimate(members) for _, members in buckets) > LISTED_PAIRS:
         return [], {}
     spans = defaultdict(set)
     for key, members in buckets:
@@ -925,7 +930,10 @@ def _joint(buckets, allowed_of, classes, evidence, timed=True):
                             for scope in {scope for record in records for scope in (table.get(record) or {})}}
                      for node, records in of.items() if any(table.get(record) for record in records)}
                     for table in evidence["numbers"])
-    positions = {node: evidence["positions"][row["_record"]] for node, row in nodes.items() if row["_record"] in evidence["positions"]}
+    # A payment's posting place on whichever of its relations states one.
+    positions = {node: next(evidence["positions"][record] for record in sorted(records, key=classes.rank)
+                            if record in evidence["positions"])
+                 for node, records in of.items() if any(record in evidence["positions"] for record in records)}
     dated = {node for node, records in of.items() if any(record in evidence["dated"] for record in records)}
     apart = {node for node, records in of.items() if any(record in evidence["apart_members"] for record in records)}
     payers = [row for row in nodes.values() if row["self_account"] == row["payer_account"]]
@@ -984,34 +992,41 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
         if row["id"] not in dated:
             by_key[_rule_key(row)].append(row)
     for group in _spanning(sorted(by_key.items(), key=_key_order)):
-        if len(group) > 1:
-            # A same-side payment judged one, with records on several relations.
-            found, nodes = _joint(group, window_allowed, classes, evidence)
-            for payer, payee in found:
-                kept, folded = sorted((nodes[payer], nodes[payee]), key=lambda row: (_clock(row), row["id"]))
-                result.append((kept["id"], folded["id"], "120s"))
-                taken.update((kept["id"], folded["id"]))
-            continue
-        [(_, members)] = group
-        members = [row for row in members if row["cls"] not in taken]
-        payers, payees = sides(members)
-        if not payers or not payees:
-            continue
-        # Components of the 120-second relation, linked as in _components.
-        union, run = _Union([row["id"] for row in members]), _Run(payees, _stamp)
-        for payer in payers:
-            low, high = run.range(_shift(_stamp(payer), -TOLERANCE), _shift(_stamp(payer), TOLERANCE))
-            if low < high:
-                union.union(payer["id"], run.items[low]["id"])
-                run.link(union, low, high)
-        components = defaultdict(lambda: ([], []))
-        for side, rows_ in ((0, payers), (1, payees)):
-            for row in rows_:
-                components[union.find(row["id"])][side].append(row)
-        by_id = {row["id"]: row for row in members}
-        for left, right in components.values():
+        # Components of the 120-second relation, linked as in _components, and
+        # across relations only through a same-side payment's records: one
+        # verdict touches its own component, never a relation's other ones.
+        union = _Union([row["id"] for _, members in group for row in members])
+        for _, members in group:
+            payers, payees = sides(members)
+            run = _Run(payees, _stamp)
+            for payer in payers:
+                low, high = run.range(_shift(_stamp(payer), -TOLERANCE), _shift(_stamp(payer), TOLERANCE))
+                if low < high:
+                    union.union(payer["id"], run.items[low]["id"])
+                    run.link(union, low, high)
+        first = {}
+        for _, members in group:
+            for row in members:
+                union.union(first.setdefault(row["cls"], row["id"]), row["id"])
+        parts = defaultdict(lambda: defaultdict(list))
+        for key, members in group:
+            for row in members:
+                parts[union.find(row["id"])][key].append(row)
+        for part in parts.values():
+            if len(part) > 1:
+                # A same-side payment judged one, with records on several relations.
+                found, nodes = _joint(list(part.items()), window_allowed, classes, evidence,
+                                      estimate=lambda members: _window_pairs(*sides(members)))
+                for payer, payee in found:
+                    kept, folded = sorted((nodes[payer], nodes[payee]), key=lambda row: (_clock(row), row["id"]))
+                    result.append((kept["id"], folded["id"], "120s"))
+                    taken.update((kept["id"], folded["id"]))
+                continue
+            [members] = part.values()
+            left, right = sides(members)
             if not left or not right:
                 continue
+            by_id = {row["id"]: row for row in members}
             if len(left) + len(right) > GROUP_LIMIT and _unnumbered(left, right, rules):
                 found = _sequence(left, right, positions)
             elif len(left) + len(right) > GROUP_LIMIT:
@@ -1054,7 +1069,9 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
             eligible.append((key, members))
         for group in _spanning(eligible):
             if len(group) > 1:
-                found, nodes = _joint(group, day_allowed, classes, evidence, timed=False)
+                # The payment's day is its component under the same-day rule.
+                found, nodes = _joint(group, day_allowed, classes, evidence, timed=False,
+                                      estimate=lambda members: len(sides(members)[0]) * len(sides(members)[1]))
                 undated = {row["cls"] for _, members in group for row in members if row["id"] not in dated}
                 for payer, payee in found:
                     timed = [node for node in (payer, payee) if node in undated]

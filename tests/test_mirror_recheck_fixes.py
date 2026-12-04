@@ -441,7 +441,7 @@ def test_a_previous_policy_database_is_recounted_and_keeps_its_verdicts(client, 
     assert analysis_snapshot.revision(cid) != before
     assert edges(graph(client, judged)) == [(1, "100.00")]
     assert {row["policy"] for row in database.q_raw("select policy from mirror_state where case_id in (?,?)", [cid, judged])} == {
-        "ledger-mirror-pairs-v13"}
+        "ledger-mirror-pairs-v14"}
 
 
 # Review of 143a228, item 5: a verdict the rules worked around stays listed --
