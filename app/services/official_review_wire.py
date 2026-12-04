@@ -170,7 +170,9 @@ def forwarded_request(approved, protocol, prompt, schema=None):
 def _chat_terminal(raw):
     parts, names, arguments = [], [], []
     response_id = call_id = finish = None
-    done = False
+    # As on the Responses route: every frame that names a model must name the
+    # recheck model, and at least one frame must name it.
+    done = named = False
     for line in raw.splitlines():
         if not line.strip():
             continue
@@ -181,8 +183,10 @@ def _chat_terminal(raw):
             done = True
             continue
         frame = decode(data)
-        if frame.get("model", _RECHECK) != _RECHECK:
-            raise ValueError("Unexpected chat stream model")
+        if "model" in frame:
+            if frame["model"] != _RECHECK:
+                raise ValueError("Unexpected chat stream model")
+            named = True
         if "id" in frame:
             if type(frame["id"]) is not str or response_id is not None and frame["id"] != response_id:
                 raise ValueError("Conflicting chat response IDs")
@@ -226,6 +230,8 @@ def _chat_terminal(raw):
             raise ValueError("Unexpected chat finish reason")
     if not done or finish is None:
         raise TerminalFailure("native_stream_incomplete")
+    if not named:
+        raise ValueError("Chat stream never named the model")
     if finish == "stop" and not names:
         return proposal("".join(parts))
     if finish == "tool_calls" and not "".join(parts).strip():

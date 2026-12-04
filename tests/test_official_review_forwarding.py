@@ -300,6 +300,46 @@ def test_responses_answer_without_proof_of_the_recheck_model_is_refused(names):
     assert len(done.raw) == 1
 
 
+def _chat_answer(*names, usage=True):
+    """A chat stream that answers directly: a content chunk, the finishing chunk and, with
+    `usage`, the usage frame. Each name is the model that frame names, or ABSENT."""
+    def named(frame, model):
+        return frame if model is ABSENT else {**frame, "model": model}
+
+    frames = [{"id": "chatcmpl-synthetic", "choices": [
+                  {"index": 0, "delta": {"role": "assistant", "content": json.dumps(ANSWER)}, "finish_reason": None}]},
+              {"id": "chatcmpl-synthetic", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
+    if usage:
+        frames.append({"id": "chatcmpl-synthetic", "choices": [],
+                       "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+    assert len(names) == len(frames)
+    return gate._stream(*(named(frame, model) for frame, model in zip(frames, names)), "[DONE]")
+
+
+@pytest.mark.parametrize("stream", [
+    _chat_answer(ABSENT, ABSENT, MODEL), _chat_answer(ABSENT, MODEL, usage=False),
+    _chat_answer(MODEL, ABSENT, ABSENT), _chat_answer(MODEL, MODEL, MODEL),
+], ids=["only_on_usage_frame", "only_on_finishing_chunk", "only_on_first_chunk", "on_every_frame"])
+def test_chat_answer_is_accepted_once_a_frame_names_the_recheck_model(stream):
+    done = _run([stream], _direct(), offers={})
+
+    assert (done.answer, done.stage) == (ANSWER, "terminal_matched")
+
+
+@pytest.mark.parametrize("stream", [
+    _chat_answer(ABSENT, ABSENT, ABSENT), _chat_answer(ABSENT, ABSENT, usage=False),
+    _chat_answer("other-model", MODEL, MODEL), _chat_answer(MODEL, "other-model", MODEL),
+    _chat_answer(MODEL, MODEL, "other-model"), _chat_answer(ABSENT, ABSENT, None),
+    _chat_answer(MODEL.upper(), ABSENT, ABSENT),
+], ids=["no_frame", "no_frame_without_usage", "mismatch_on_first_chunk", "mismatch_on_finishing_chunk",
+        "mismatch_on_usage_frame", "null_on_usage_frame", "case_variant_on_first_chunk"])
+def test_chat_answer_without_proof_of_the_recheck_model_is_refused(stream):
+    done = _run([stream], _direct(), offers={})
+
+    assert (done.answer, done.receipt, done.stage) == (None, None, "native_stream_rejected")
+    assert len(done.raw) == 1
+
+
 def test_receipt_names_the_appended_fields_and_both_request_hashes():
     done = _run(*_one_read(wire.CHAT, TOOL, WRITINGS["indented"]))
 
