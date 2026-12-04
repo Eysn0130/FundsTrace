@@ -95,14 +95,16 @@ def _observation(record, source, *, fractional_feedback=False):
     direction = "in" if direction in table_import._IN else "out" if direction in table_import._OUT else ""
     currency_raw = source["交易币种"]
     currency = table_import._CURRENCY.get(currency_raw, currency_raw.upper()) if currency_raw else ""
-    if currency not in table_import._ISO_CURRENCIES and currency_raw and cny_spelling(currency_raw):
-        # CNH, 156, 本币 ... are CNY for the import, so for its reversal pairing too (F9).
+    column = "交易账号" if source["交易账号"] else "交易卡号"
+    account = source[column]
+    # CNH, 156, 本币 ... and a blank cell are CNY for the import, so for its
+    # reversal pairing too (F9; review of 6a27b30, medium 3). A blank cell
+    # changes the pairing only on a row naming its account.
+    if currency not in table_import._ISO_CURRENCIES and (cny_spelling(currency_raw) if currency_raw else account):
         currency = "CNY"
         table_import._read_spelling(2)
     if currency not in table_import._ISO_CURRENCIES:
         currency = ""
-    column = "交易账号" if source["交易账号"] else "交易卡号"
-    account = source[column]
     account_hash = hash_value(account)
     scope = scope_digest(column, account_hash, currency) if account and currency else ""
     quality = ("accepted" if record["disposition"] == "accepted" else

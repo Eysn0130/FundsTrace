@@ -592,10 +592,16 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
 
 def _cancellation_observation(source, record, profile=PROFILE):
     column = "交易账号" if source["交易账号"] else "交易卡号"
-    # Keep the physical source token as the cancellation scope, even when v5
-    # maps RMB to CNY for totals. Normalization never creates a cross-token pair.
-    scope = ((record["member_path"], column, source[column], source["交易币种"])
-             if source[column] and source["交易币种"] else None)
+    # Up to v8 the physical source token is the cancellation scope, even when
+    # v5 maps RMB to CNY for totals, so normalization never creates a
+    # cross-token pair. From v9 every CNY spelling and a blank cell are CNY
+    # for the import, so for its reversal pairing too (review of the F9
+    # change, medium 3); another currency keeps its own token.
+    currency = source["交易币种"]
+    if profile in SPELLING_PROFILES and (normalized := currency_details(currency, cny_spellings=True)):
+        currency = normalized["canonical_currency"]
+    scope = ((record["member_path"], column, source[column], currency)
+             if source[column] and currency else None)
     amount, amount_issue = _money(source["交易金额"], "amount")
     balance, balance_issue = _money(source["交易余额"], "balance")
     issues = record["details"].get("validation_issues", "").split(",")

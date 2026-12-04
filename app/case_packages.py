@@ -613,9 +613,13 @@ def _feedback_journals(check, paths):
                 or paired[1].get("source_account_column") != details.get("source_account_column")):
             _invalid("冲正排除配对须双向完整、同来源且等额异号")
         if archives[source_id] in feedback_import.CURRENCY_PROFILES:
-            scope_currency = record_currencies[source_id, number]
-            if (record_currencies.get((source_id, paired_no)) != scope_currency
-                    or record_currencies.get((source_id, witness_no)) != scope_currency):
+            # v9/v10 pair by the canonical currency: CNY spellings and a blank
+            # cell are one scope. Earlier versions also keep the written token.
+            spelling = archives[source_id] in feedback_import.SPELLING_PROFILES
+            scope_of = (lambda value: value and value[1]) if spelling else (lambda value: value)
+            scope_currency = scope_of(record_currencies[source_id, number])
+            if (scope_of(record_currencies.get((source_id, paired_no))) != scope_currency
+                    or scope_of(record_currencies.get((source_id, witness_no))) != scope_currency):
                 _invalid("冲正排除配对及见证记录须保留相同原始及规范币种")
         if details["cancellation_role"] == "original":
             # A package may retain older facts hidden by a v3/v4/v5 assessment.

@@ -118,7 +118,9 @@ def test_pair_retains_records_and_only_excludes_effective_funds(profile):
     {"备注": "未完成"}, {"备注": "不成功"}, {"交易是否成功": "成功"},
     {"交易余额": ""}, {"收付标志": "入"}, {"交易户名": "OTHER"},
     {"交易证件号码": "OTHER"}, {"交易对手账卡号": "OTHER"}, {"商户代码": "OTHER"},
-    {"交易币种": ""}, {"交易流水号": "", "凭证号": "SYN-PAIR"},
+    # A blank currency is CNY and pairs with a CNY leg (review of 6a27b30, medium 3;
+    # see test_cancellation_currency_spellings); a foreign one still keeps them apart.
+    {"交易币种": "USD"}, {"交易流水号": "", "凭证号": "SYN-PAIR"},
     {"交易时间": ""}, {"交易金额": "-10.001"},
 ])
 def test_ambiguous_or_conflicting_negative_stays_unresolved(changes):
