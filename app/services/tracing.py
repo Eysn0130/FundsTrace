@@ -418,14 +418,95 @@ def affirmed(case_id, canvas_id, flow_ids):
                  [json.dumps(sorted(drawn - added)), case_id, canvas_id, row["anchor_id"], row["direction"]])
 
 
-def rederive(case_id, accounts, gone=()):
+# Re-decide only the traced steps a ledger change can reach (L5 of the re-review).
+# The full pass stays for comparison in the regressions.
+NARROW = True
+
+
+def changed_records(case_id, where, params):
+    """The accounts and times of records an import added or a withdrawal is about to remove."""
+    from app import transaction_time
+    rows = db.q(f"""select payer_account,payee_account,trade_time_utc,cast(trade_time as varchar) trade_time
+        from effective_flows where case_id=? and {where}""", [case_id, *params])
+    return [{"accounts": {row["payer_account"], row["payee_account"]} - {None, ""}, "clock": transaction_time.clock(row),
+             "zoned": row["trade_time_utc"] is not None} for row in rows]
+
+
+def _reachable(case_id, requests, changed, gone):
+    """The traced steps a change can reach (L5).
+
+    A step's decision reads its account's own ledger in the anchor's
+    currency: the window and the reverse-uniqueness range (from the last
+    outflow before the anchor's day to the first inflow after it), and the
+    nearest records the ledger lists for it (PROOF_WINDOW + 1 of the other
+    kind, whose times and number decide ties and the reading bound), all in
+    whole days for records that state only a date. Only a changed record of
+    the account inside that range, a drawn or judged record that is gone, a
+    record with no time, or a ledger that mixes zoned and bare times can
+    change it."""
+    from bisect import bisect_left, bisect_right
+    from datetime import datetime, time, timedelta
+    from app import transaction_time
+    judged = {(row["anchor_id"], row["direction"]) for row in db.q(
+        "select anchor_id,direction from trace_judgments where case_id=? and chosen_id in (select unnest(?::bigint[]))",
+        [case_id, sorted(gone)])} if gone else set()
+    listed = ledger_navigation.PROOF_WINDOW + 2      # neighbors() reads count + 1 time groups, count = PROOF_WINDOW + 1
+    ledgers, found = {}, []
+
+    def start(clock):
+        return datetime.combine(clock.date(), time.min)
+
+    for request, anchor, account in requests:
+        if gone & set(json.loads(request["drawn_ids"])) or (request["anchor_id"], request["direction"]) in judged:
+            found.append((request, anchor, account))
+            continue
+        relevant = [item for item in changed if account in item["accounts"]]
+        if not relevant:
+            continue
+        at = transaction_time.clock(anchor)
+        key = (account, anchor.get("currency") or "")
+        if key not in ledgers:
+            # The ledger's time basis is read over every record naming the account (_mixed_context).
+            zoned = bool(db.q("""select 1 from effective_visible_flows where case_id=? and (payer_account=? or payee_account=?)
+                and trade_time_utc is not null limit 1""", [case_id, account, account]))
+            same = [row for row in db.q("""select payer_account,trade_time_utc,cast(trade_time as varchar) trade_time
+                from effective_flows where case_id=? and (self_account=? or coalesce(self_account,'')='')
+                  and (payer_account=? or payee_account=?) and payer_account is distinct from payee_account
+                  and currency=? and trade_time is not null""", [case_id, account, account, account, key[1]])]
+            outs = sorted(transaction_time.clock(row) for row in same if row["payer_account"] == account)
+            ins = sorted(transaction_time.clock(row) for row in same if row["payer_account"] != account)
+            ledgers[key] = (outs, ins, zoned)
+        outs, ins, zoned = ledgers[key]
+        if at is None or zoned or any(item["clock"] is None or item["zoned"] for item in relevant):
+            found.append((request, anchor, account))
+            continue
+        day = start(at)
+        before = bisect_left(outs, day)
+        after = bisect_left(ins, day + timedelta(days=1))
+        low = start(outs[before - 1]) if before else None
+        high = start(ins[after]) + timedelta(days=1) if after < len(ins) else None
+        # The nearest records the ledger lists for the step reach as far as their last time group.
+        if request["direction"] == "target":
+            times = sorted(set(outs[bisect_left(outs, at):]))
+            high = None if high is None or len(times) < listed else max(high, start(times[listed - 1]) + timedelta(days=1))
+        else:
+            times = sorted(set(ins[:bisect_right(ins, at)]), reverse=True)
+            low = None if low is None or len(times) < listed else min(low, start(times[listed - 1]))
+        if any((low is None or item["clock"] >= low) and (high is None or item["clock"] < high) for item in relevant):
+            found.append((request, anchor, account))
+    return found
+
+
+def rederive(case_id, accounts, gone=(), changed=None):
     """Decide again the steps the user traced whose own ledger changed (M1).
 
     For each traced step on its canvas whose anchor's account is among
-    ``accounts``: a proven (or judged) step draws its records again, except
-    those the user removed; an undecided one shows its dot; one whose drawn
-    records were withdrawn (``gone``) and has nothing now shows a dot saying so
-    (``destination_withdrawn``)."""
+    ``accounts`` (and, with ``changed`` and NARROW, that a changed record can
+    reach): a proven (or judged) step draws its records again, except those
+    the user removed; an undecided one shows its dot; one whose drawn records
+    were withdrawn (``gone``) and has nothing now shows a dot saying so
+    (``destination_withdrawn``). The steps' proven records are checked
+    against their originals in one pass."""
     accounts, gone = sorted(set(filter(None, accounts))), set(map(int, gone))
     if not accounts:
         return
@@ -433,6 +514,7 @@ def rederive(case_id, accounts, gone=()):
         join effective_flows a on a.case_id=r.case_id and a.id=r.anchor_id
         where r.case_id=? and case when r.direction='target' then a.payee_account else a.payer_account end
               in (select unnest(?::varchar[])) order by r.canvas_id,r.anchor_id,r.direction""", [case_id, accounts])
+    steps = []
     for request in requests:
         canvas_id, anchor_id, direction = request["canvas_id"], request["anchor_id"], request["direction"]
         rows = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows f
@@ -440,11 +522,15 @@ def rederive(case_id, accounts, gone=()):
             [case_id, canvas_id, anchor_id])]
         if not rows:
             continue
-        anchor = rows[0]
-        account = anchor["payer_account" if direction == "source" else "payee_account"]
-        if not db.q("select 1 from effective_main_accounts where case_id=? and account=?", [case_id, account]):
-            continue
-        [decision] = adopt(case_id, [decide(case_id, account, anchor, direction)], [anchor_id])
+        account = rows[0]["payer_account" if direction == "source" else "payee_account"]
+        if db.q("select 1 from effective_main_accounts where case_id=? and account=?", [case_id, account]):
+            steps.append((request, rows[0], account))
+    if NARROW and changed is not None:
+        steps = _reachable(case_id, steps, changed, gone)
+    decisions = adopt(case_id, [decide(case_id, account, anchor, request["direction"]) for request, anchor, account in steps],
+                      [request["anchor_id"] for request, _, _ in steps])
+    for (request, anchor, account), decision in zip(steps, decisions):
+        canvas_id, anchor_id, direction = request["canvas_id"], request["anchor_id"], request["direction"]
         if decision["status"] == "none" and gone & set(json.loads(request["drawn_ids"])):
             decision = {"status": "pending", "rule": "destination_withdrawn", "rows": [], "candidates": []}
         # What it no longer draws leaves the canvas first (Mid 2); then what it draws is drawn.
@@ -461,16 +547,16 @@ def rederive(case_id, accounts, gone=()):
 
 def after_import(case_id, batch_id):
     """An import changed these accounts' ledgers: the steps the user traced on them are decided again (M1)."""
-    accounts = {value for row in db.q("select payer_account,payee_account from effective_flows where case_id=? and batch_id=?",
-                                      [case_id, batch_id]) for value in row.values()}
-    rederive(case_id, accounts)
+    changed = changed_records(case_id, "batch_id=?", [batch_id])
+    rederive(case_id, {account for item in changed for account in item["accounts"]}, changed=changed)
 
 
-def forget_flows(case_id, flow_ids, accounts=()):
+def forget_flows(case_id, flow_ids, accounts=(), changed=None):
     """A withdrawal removed these records: drop the dots and receipts that name them, then re-decide.
 
     Called inside the withdrawal's transaction, after the records are gone;
-    ``accounts`` are those whose ledgers the withdrawn records were in. A
+    ``accounts`` are those whose ledgers the withdrawn records were in and
+    ``changed`` the records themselves (``changed_records``, read before). A
     receipt goes only with its own record: one whose anchor went stays (L3)."""
     gone = set(map(int, flow_ids))
     if not gone:
@@ -491,7 +577,7 @@ def forget_flows(case_id, flow_ids, accounts=()):
          [case_id, sorted(gone)])
     db.x("delete from trace_requests where case_id=? and anchor_id in (select unnest(?::bigint[]))", [case_id, sorted(gone)])
     rejudge(case_id, affected)
-    rederive(case_id, accounts, gone)
+    rederive(case_id, accounts, gone, changed)
 
 
 # ---------------- tracing state in a case package (format 10) ----------------

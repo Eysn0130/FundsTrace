@@ -3194,8 +3194,9 @@ def _withdraw_batch(case_id, batch_id):
     # Unlinked legacy imports keep their existing deletion behavior; never
     # infer another operation from filenames or resurrect removed facts.
     removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
-    touched = {value for row in db.q("select payer_account,payee_account from effective_flows where batch_id=? and case_id=?",
-                                     [batch_id, case_id]) for value in row.values()}
+    from . import tracing
+    changed = tracing.changed_records(case_id, "batch_id=?", [batch_id])
+    touched = {account for item in changed for account in item["accounts"]}
     db.x("delete from tracked_flows where case_id=? and flow_id in "
          "(select id from flows where batch_id=? and case_id=?)", [case_id, batch_id, case_id])
     from app import source_ledger
@@ -3222,7 +3223,7 @@ def _withdraw_batch(case_id, batch_id):
     # The dots and receipts that name a withdrawn record go with it; the
     # anchors they left are decided again on the remaining ledger (F31, F32).
     from . import tracing
-    tracing.forget_flows(case_id, removed, touched)
+    tracing.forget_flows(case_id, removed, touched, changed)
 
 
 def get_source_file(case_id, source_id):
