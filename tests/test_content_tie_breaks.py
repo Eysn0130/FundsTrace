@@ -114,3 +114,23 @@ def test_the_suggested_pairs_of_a_pending_group_follow_the_rows_not_the_import_o
         _track(client, cid)
         found.append(_suggested(client, cid))
     assert found[0] == found[1] == found[2] and len(found[0]) == 2, found
+
+
+def test_the_pair_list_of_a_pending_group_follows_the_rows_not_the_import_order(client, make_case):
+    """The same four records: the modal's candidate list (suggested pairs first, then the rest by time) lists
+    them in one order whatever the import order. On 61ccd01 records of one time were listed by record ID."""
+    from test_identity_dedup_p0 import _sources
+    found = []
+    for order in (("p1", "q2", "p2", "q1"), ("p1", "p2", "q1", "q2"), ("q2", "q1", "p2", "p1")):
+        cid = make_case(f"Synthetic pair list order {'-'.join(order)}")
+        for name in order:
+            register(client, cid, SINGLE[name])
+        _track(client, cid)
+        name = {str(item["id"]): _sources(client, cid, item["id"])[0]["filename"] for item in _observations(client, cid)}
+        [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+        response = client.get(f"/api/v1/cases/{cid}/mirror-groups/{group['group_key']}/pairs", params={"limit": 20})
+        assert response.status_code == 200, response.text
+        page = response.json()
+        assert page["total"] == 4, page
+        found.append([(name[item["payer"]["id"]], name[item["payee"]["id"]], item["suggested"]) for item in page["items"]])
+    assert found[0] == found[1] == found[2], found

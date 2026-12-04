@@ -2083,7 +2083,7 @@ SUGGEST_LIMIT = 4096
 
 
 def _by_time(row):
-    return row["trade_time"], row["id"]
+    return row["trade_time"], row.get("_order", ()), row["id"]
 
 
 class _GroupPairs:
@@ -2097,6 +2097,13 @@ class _GroupPairs:
 
     def __init__(self, case_id, sides):
         self.rows = rows = {row["id"]: row for row in db.q_raw(_ROW_SQL, [case_id, sorted(sides)])}
+        # Records of one time ordered as the stored group orders them (_pending),
+        # so a page lists the same candidates first whatever the import order.
+        times = Counter(row["trade_time"] for row in rows.values())
+        from . import same_side_pairs
+        self.keys = same_side_pairs.stable_keys(case_id, [key for key, row in rows.items() if times[row["trade_time"]] > 1])
+        for row in rows.values():
+            row["_order"] = self.keys.get(row["id"], ())
         self.payers = sorted((rows[key] for key, side in sides.items() if side == "payer" and key in rows), key=_by_time)
         self.payees = sorted((rows[key] for key, side in sides.items() if side == "payee" and key in rows), key=_by_time)
         self.payer_ids, self.payee_ids = {row["id"] for row in self.payers}, {row["id"] for row in self.payees}
@@ -2107,10 +2114,6 @@ class _GroupPairs:
         self.orders = _order_numbers(list(rows.values()))
         standing, _ = _standing_facts(case_id)
         self.apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate" and pair <= set(rows))
-        # Records of one time ordered as the stored group orders them (_pending).
-        times = Counter(row["trade_time"] for row in rows.values())
-        from . import same_side_pairs
-        self.keys = same_side_pairs.stable_keys(case_id, [key for key, row in rows.items() if times[row["trade_time"]] > 1])
         self._suggested = None
 
     def suggested(self):
