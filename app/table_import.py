@@ -2064,16 +2064,84 @@ def _locate_header(raw, profile=IDENTITY_PROFILE):
 
 
 def _closing_note(row):
-    """The footer kind of a line that closes a statement (F2), else None.
+    """(kind, worded) of a footer line, else None.
 
-    One or two written text cells, none of them a time or an amount: a
-    printed time or a page note, never a damaged transaction.
+    A line whose first written cell opens with a footer word (合计, 本页合计,
+    以下空白, 打印时间 ...) is worded (F19): "total" for a stated total, else
+    "note". Otherwise one or two written text cells, none of them a time or an
+    amount, are a "note" only where they close the table (F2): a printed time
+    or a page note, never a damaged transaction.
     """
     cells = [cell for cell in row or () if _cell_present(cell)]
-    if (not cells or len(cells) > 2
-            or any(_time(cell) is not None or _money_cell(cell) for cell in cells)):
+    if not cells:
         return None
-    return "note"
+    if word := table_structure_reading.footer_word(_text(cells[0])):
+        return ("total" if table_structure_reading.total_word(word) else "note"), True
+    if len(cells) > 2 or any(_time(cell) is not None or _money_cell(cell) for cell in cells):
+        return None
+    return "note", False
+
+
+_FOOTER_MONEY_FIELDS = ("amount", "income_amt", "expense_amt")
+
+
+def _footer_line(row, index, candidates, rows, header_no, bound, sums):
+    """The footer kind of a line below a header, else None.
+
+    A worded total carries no transaction time in its region's time columns;
+    a worded note (打印日期 2025-01-04) carries no amount. An unworded note
+    follows the last transaction (``bound`` caches its row). A line written
+    like a transaction whose summary is only a total word (本页合计), with no
+    counterparty or number, is a total when its amount is the sum of the rows
+    it closes (``sums``); a real transfer is never read so.
+    """
+    found = _closing_note(row)
+    if found is None:
+        return _summary_total(row, candidates, sums)
+    kind, worded = found
+    if worded and kind == "total":
+        return None if any(_time(_value(row, item)) is not None for item in candidates.get("trade_time", ())) else kind
+    if worded:
+        return None if any(_money_cell(_value(row, item)) for field in _FOOTER_MONEY_FIELDS
+                           for item in candidates.get(field, ())) else kind
+    if bound.get("row") is None:
+        bound["row"] = _last_entry_row(rows, header_no)
+    return kind if index > bound["row"] else None
+
+
+def _summary_total(row, candidates, sums):
+    if not any(table_structure_reading.total_cell(_text(_value(row, item))) for item in candidates.get("summary", ())):
+        return None
+    if any(_text(_value(row, item)) for field in ("counter_account", "counter_card", "counter_name", "trade_no")
+           for item in candidates.get(field, ())):
+        return None
+    stated = [(item["index"], _money(_value(row, item), item)[0]) for field in _FOOTER_MONEY_FIELDS
+              for item in candidates.get(field, ())]
+    stated = [(column, value) for column, value in stated if value is not None]
+    if not stated or any(value != sums.get(column, (None,))[0] for column, value in stated):
+        return None
+    return "total"
+
+
+def _footer_total_check(row, candidates, sums):
+    """The money columns whose stated total differs from the rows it closes.
+
+    A total is compared with the rows since the previous total, and with the
+    whole region; either agreeing is a match. ``sums`` restarts for the page.
+    """
+    differences = []
+    for field in ("amount", "income_amt", "expense_amt"):
+        for item in candidates.get(field, ()):
+            stated = _money(_value(row, item), item)[0]
+            if stated is None:
+                continue
+            page, region = sums.get(item["index"], (Decimal(0), Decimal(0)))
+            if stated not in (page, region):
+                differences.append({"column": item["index"] + 1, "stated": format(stated, ".2f"),
+                                    "computed": format(page, ".2f")})
+    for column, (_page, region) in sums.items():
+        sums[column] = (Decimal(0), region)
+    return differences
 
 
 def _two_row_header(raw, position, rows, profile, located):
@@ -7106,7 +7174,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             continue
         tiers, orphans = tiers_by_sheet.get(sheet["path"], ({}, {}))
         trimmed_cells = sheet.get("trimmed_blank_cells", {})
-        last_entry = None
+        last_entry, page_sums = {}, {}
         if profile in SOURCE_ROLE_PROFILES and _append_auxiliary_sheet(plan, sheet, details_pool=details_pool, tiers=tiers):
             # An auxiliary sheet (account list, notes) is read whole for currency notes.
             kept_notes.update((number, kept) for number, row in enumerate(raw_rows, 1)
@@ -7313,10 +7381,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 details["financial_effect"] = "undetermined"
                 if ambiguous_layouts:
                     details["validation_issues"] = reason
-            elif (structure and index > header_no + 1 and (footer := _closing_note(row))
-                  and index > (last_entry := _last_entry_row(raw_rows, header_no) if last_entry is None else last_entry)):
+            elif (structure and index > header_no + 1
+                  and (footer := _footer_line(row, index, candidates, raw_rows, header_no, last_entry, page_sums))):
                 disposition, reason = "non_transaction", table_structure_reading.FOOTER_REASON
                 structure_notes["footer"] = footer
+                if footer == "total" and (differences := _footer_total_check(row, candidates, page_sums)):
+                    # Only recorded: a stated total never changes a row.
+                    structure_notes["total_check"] = differences
             elif index not in sections and _overlapping_header(row, candidates, profile):
                 _remember_layout(ambiguous_layouts, candidates)
                 _remember_layout(ambiguous_layouts, _candidates(row, profile))
@@ -7355,6 +7426,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 declarations = _direction_declarations(headers, index, direction_error_cells, recheck_enabled)
                 tier_binding = None
                 own_account = None
+                page_sums = {}
                 document["header_rows"].append(index)
                 plan["mapping_evidence"].extend(_region_evidence(headers, candidates, labels, sheet["path"], index))
                 disposition, reason = "non_transaction", "repeated_header"
@@ -7401,6 +7473,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if sheet["path"] in workbook_money_issues:
                     money_problem, unit_origin = "unknown_unit", workbook_money_issues[sheet["path"]]
                 interpreted = True
+                if structure:
+                    for field in ("amount", "income_amt", "expense_amt"):
+                        for item in candidates.get(field, ()):
+                            if (value := _money(_value(row, item), item)[0]) is not None:
+                                page, region = page_sums.get(item["index"], (Decimal(0), Decimal(0)))
+                                page_sums[item["index"]] = (page + value, region + value)
                 if own_account:
                     # The own account stated above the header (F3), cited per row.
                     row_money_candidates = {**row_money_candidates, **own_account["candidates"]}

@@ -3,7 +3,7 @@
 F2: a trailing blank cell beyond the header, or a closing note line, does not
 turn a whole CSV into a source-only file. F3: one own account written above
 the header is every row's own account. F5: split income/expense headings,
-including a two-row header.
+including a two-row header. F19: footer lines are notes, not pending rows.
 All data is synthetic; expected values are computed by hand from the rows.
 """
 import io
@@ -266,8 +266,102 @@ def test_case_packages_restore_the_rows_this_reading_wrote(client, database, mak
         job = complete(client, case, preview(client, case, payload, filename))
         assert job["stage"] == "done" and job["result"]["ok"] == 2, job
     restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
-    query = "select source_row,disposition,reason_code,details_json from import_records where case_id=? order by source_id,record_no"
-    before, after = database.q(query, [case]), database.q(query, [restored])
+    query = "select source_row,disposition,reason_code,details_json from import_records where case_id=?"
+    ordered = lambda rows: sorted(rows, key=lambda row: tuple(map(str, row.values())))
+    before, after = ordered(database.q(query, [case])), ordered(database.q(query, [restored]))
     assert after == before
     assert {row["reason_code"] for row in after} >= {table_structure_reading.FOOTER_REASON,
                                                      table_structure_reading.UPPER_HEADER_REASON}
+
+
+# F19 --------------------------------------------------------------------
+
+def footer_rows(total="120.00"):
+    return [["本页合计", "", "", "", "", "", total, "", "", ""], ["以下空白"], ["打印时间：2024-02-01 10:00:00", "", "", "", ""]]
+
+
+def test_footer_lines_are_notes_and_a_matching_total_records_nothing(client, make_case):
+    case = make_case()
+    view = preview(client, case, lines(HEAD, *ROWS, *footer_rows()))
+    summary = view["table_summary"]
+    assert (summary["accepted"], summary["unresolved"], summary["non_transaction"]) == (2, 0, 3)
+    assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.FOOTER_REASON: 3}
+    _job, flows, stats = committed(client, case, view)
+    assert_two_flows(flows, stats)
+    found = records(client, case, view)
+    footers = [record for record in found if record["disposition"] == "non_transaction"]
+    assert [record["source_row"] for record in footers] == [4, 5, 6]
+    assert [basis(record)["footer"] for record in footers] == ["total", "note", "note"]
+    assert all("total_check" not in basis(record) for record in footers)
+
+
+def test_a_total_that_differs_from_the_rows_is_only_recorded(client, make_case):
+    case = make_case()
+    view = preview(client, case, lines(HEAD, *ROWS, *footer_rows("130.00")))
+    summary = view["table_summary"]
+    assert (summary["accepted"], summary["unresolved"]) == (2, 0)
+    _job, flows, stats = committed(client, case, view)
+    assert_two_flows(flows, stats)
+    total = records(client, case, view)[2]
+    assert (total["source_row"], total["disposition"]) == (4, "non_transaction")
+    assert basis(total)["total_check"] == [{"column": 7, "stated": "130.00", "computed": "120.00"}]
+
+
+def test_workbook_footer_lines_are_notes(client, make_case):
+    book = Workbook()
+    sheet = book.active
+    for row in (HEAD, *ROWS, ["合计", None, None, None, None, None, "120.00"], ["以下空白"]):
+        sheet.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+    case = make_case()
+    summary = preview(client, case, stream.getvalue(), "statement.xlsx")["table_summary"]
+    assert (summary["accepted"], summary["unresolved"]) == (2, 0)
+    assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.FOOTER_REASON: 2}
+
+
+def test_a_transaction_whose_summary_mentions_a_total_is_still_a_transaction(client, make_case):
+    case = make_case()
+    rows = [ROWS[0][:9] + ["合计转入"], ROWS[1]]
+    summary = preview(client, case, lines(HEAD, *rows))["table_summary"]
+    assert summary["accepted"] == 2 and summary["reason_counts"] == {"transaction_valid": 2}
+
+
+def test_a_total_line_written_like_a_transaction_is_not_a_payment(client, make_case):
+    # The reviewer's X23 shape: the closing 本页合计 line repeats a time, the own
+    # account and a direction, with no counterparty or number.
+    case = make_case()
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易币种", "交易流水号", "摘要"]
+    rows = [["2026-01-05 10:00:00", "SYN-SRC", "000123", "出", "24.50", "CNY", "SYN-01", "合成消费甲"],
+            ["2026-01-05 10:01:00", "SYN-SRC", "SYN-DST", "出", "15.50", "CNY", "SYN-02", "合成消费乙"],
+            ["2026-01-05 10:02:00", "SYN-SRC", "", "出", "40.00", "CNY", "", "本页合计"]]
+    summary = preview(client, case, lines(head, *rows))["table_summary"]
+    assert (summary["accepted"], summary["unresolved"]) == (2, 0)
+    assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.FOOTER_REASON: 1}
+    assert summary["currency_totals"] == {"CNY": "40.00"}
+
+
+def test_a_real_transfer_whose_summary_is_a_total_word_is_kept(client, make_case):
+    case = make_case()
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易币种", "交易流水号", "摘要"]
+    rows = [["2026-01-05 10:00:00", "SYN-SRC", "000123", "出", "24.50", "CNY", "SYN-01", "合成消费甲"],
+            ["2026-01-05 10:02:00", "SYN-SRC", "SYN-DST", "出", "24.50", "CNY", "SYN-02", "合计"],
+            ["2026-01-05 10:03:00", "SYN-SRC", "", "出", "10.00", "CNY", "", "合计"]]
+    summary = preview(client, case, lines(head, *rows))["table_summary"]
+    assert summary["accepted"] == 3 and summary["currency_totals"] == {"CNY": "59.00"}
+
+
+def test_a_print_date_line_with_its_date_in_the_time_column_is_a_note(client, make_case):
+    # The reviewer's I04 shape: 合计 and 打印日期 lines below a workbook statement.
+    case = make_case()
+    head = list(HEAD)
+    head[0], head[1] = head[1], head[0]
+    book = Workbook()
+    for row in ([*head], *([r[1], r[0], *r[2:]] for r in ROWS), ["合计", None, None, None, None, None, "120.00"],
+                ["打印日期", "2025-01-04"]):
+        book.active.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+    summary = preview(client, case, stream.getvalue(), "statement.xlsx")["table_summary"]
+    assert (summary["accepted"], summary["unresolved"]) == (2, 0)
+    assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.FOOTER_REASON: 2}

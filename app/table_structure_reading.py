@@ -13,6 +13,9 @@ decision and is never shown as a pending layout.
 - F5: split income/expense headings are read as a pair only. A two-row
   workbook header reads a movement parent (发生额, 金额) over its 收入/支出 or
   贷方/借方 children.
+- F19: a footer line (合计, 本页合计, 以下空白, 打印时间 ...) is a note when no
+  transaction time is written in its time columns. A stated total is compared
+  with the rows it closes; a difference is only recorded.
 
 The reading is versioned on the prepared session (``SESSION_KEY``). Parser
 profiles are unchanged: a ready session prepared before this reading is asked
@@ -33,7 +36,7 @@ REPREVIEW_MESSAGE = "表头、表尾和本方账号的读法已更新，旧预�
 AFFECTED = "_table_structure_affected"
 DETAIL_FIELD = "table_structure_basis"
 FOOTER_REASON = "footer_note"
-FOOTER_TEXT = "表尾说明（打印时间、页码等）不计入资金统计"
+FOOTER_TEXT = "表尾说明（合计、打印时间、以下空白等）不计入资金统计"
 
 _ACTIVE = ContextVar("table_structure_reading", default=False)
 
@@ -207,3 +210,29 @@ def combined_header(upper, lower, upper_row, merges, text):
         sides.add(side)
         labels.append(f"{above[anchor - 1]}·{child}")
     return labels if sides == {"in", "out"} else None
+
+
+# F19 footer lines -------------------------------------------------------
+
+_TOTAL_WORDS = ("本页合计", "本页小计", "合计", "小计", "总计", "累计")
+_NOTE_WORDS = ("以下空白", "以下无数据", "以下无内容", "以下为空", "打印时间", "打印日期", "打印人", "打印机构", "打印网点")
+_FOOTER_WORD = re.compile("(" + "|".join(sorted(_TOTAL_WORDS + _NOTE_WORDS, key=len, reverse=True))
+                          + r")(?:金额|笔数)?(?=$|[:(\[【,;/]|\d)")
+
+
+def footer_word(text):
+    """The footer word (合计, 以下空白, 打印时间 ...) that opens a cell's text, or None."""
+    match = _FOOTER_WORD.match(plain(text))
+    return match[1] if match else None
+
+
+def total_word(word):
+    return word in _TOTAL_WORDS
+
+
+_TOTAL_CELL = re.compile("(?:" + "|".join(sorted(_TOTAL_WORDS, key=len, reverse=True)) + r")(?:金额)?:?")
+
+
+def total_cell(text):
+    """Whether a cell (a summary) says nothing but a total word: 本页合计, 合计：."""
+    return bool(_TOTAL_CELL.fullmatch(plain(text)))
