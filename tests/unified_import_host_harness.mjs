@@ -83,3 +83,26 @@ test('an import redone after an update is announced with the line the service gi
   await h.api.restore(); await settle();
   assert.deepEqual(h.warnings.filter(text => text.startsWith('该导入曾因')), [updated + '：合成 更新后.csv']);
 });
+
+test('a case an upgrade re-read is announced once per revision, after the re-read finishes', async () => {
+  const message = '本次升级改了 1 笔：新增 1，移除 0，金额变化 0。';
+  const done = { case_id: '1', generation: 1, state: 'current', progress: null, message, revert_available: true, revert_blocked: null,
+    needs_review: [], summary: { completed_at_utc: '2026-12-04T00:00:00Z', total: 1 } };
+  let reads = 0;
+  const store = new Map(), storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+  const ports = { localStorage: storage, fetch: path => ({ ok: true, json: async () => path.endsWith('/reread')
+    ? (++reads < 2 ? { ...done, state: 'running', message: null, summary: null, progress: { done: 0, total: 1 } } : done)
+    : { case_id: '1', items: [] } }) };
+  const settle = async () => { for (let turn = 0; turn < 30; turn++) await new Promise(next => setImmediate(next)); };
+  const h = harness(undefined, undefined, ports);
+  await h.api.restore(); await settle();
+  assert.deepEqual(h.warnings, [message + ' 可在“案件与导入 → 导入记录”中查看明细或退回。']);
+  assert(h.requests.includes('/api/v1/cases/1/reread'));
+  const again = harness(undefined, undefined, ports);
+  await again.api.restore(); await settle();
+  assert.equal(again.warnings.length, 0);
+  const other = harness(undefined, undefined, { localStorage: storage, fetch: path => ({ ok: true, json: async () => path.endsWith('/reread')
+    ? { ...done, case_id: '2' } : { case_id: '1', items: [] } }) });
+  await other.api.restore(); await settle();
+  assert.equal(other.warnings.length, 0); // a status for another case is never shown
+});

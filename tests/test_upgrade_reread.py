@@ -399,3 +399,77 @@ def test_on_the_desktop_the_reread_begins_after_the_workbench_first_screen(clien
         imports.note_response(path)
     upgrade_reread.wait_idle()
     assert status(client, cid)["state"] == "current"
+
+
+# A process that imports with the old reading, one stopped inside its re-read's
+# write, and a further start: the case is as before and nothing is left behind.
+STOPPED = r"""
+import asyncio,io,json,os,sys
+from fastapi import UploadFile
+from app import db,table_import
+from app.api.models import CommitRequest
+from app.services import imports,upgrade_reread
+db._start_ckpt=lambda:None
+step=os.environ['STEP']
+if step=='import':
+    cid=db.q("insert into cases(name) values ('Synthetic re-read stop') returning id")[0]['id']
+    preview=asyncio.run(imports.upload(str(cid),UploadFile(file=io.BytesIO(os.environ['ROWS'].encode()),filename='statement.csv')))
+    imports.commit(str(cid),preview['import_id'],CommitRequest(mode=preview['mode'],mapping=preview['mapping'],mark_accounts=[]))
+    imports.wait_resumed()
+    import time
+    for _ in range(2000):
+        if imports.progress(str(cid),preview['import_id'])['stage'] in ('done','error'): break
+        time.sleep(.005)
+elif step=='reread':
+    real=table_import._amount_field
+    def absolute(row,candidates,name,issues):
+        value=real(row,candidates,name,issues)
+        return -value if name=='amount' and value is not None and value<0 else value
+    table_import._amount_field=absolute
+    upgrade_reread.REREAD_GENERATION=1
+    real_withdraw=imports._withdraw_batch
+    def withdraw(*args,**kwargs):
+        real_withdraw(*args,**kwargs)
+        os._exit(77)
+    imports._withdraw_batch=withdraw
+    upgrade_reread.run_pending()
+else:
+    upgrade_reread.start_background()
+facts={'flows':db.q_raw("select cast(amount as varchar) a from flows order by all"),
+       'sessions':[row['import_id'] for row in db.q_raw("select import_id from import_sessions order by created_at")],
+       'files':sorted(path.name for path in imports._directory().iterdir()),
+       'queued':db.q_raw('select count(*) n from import_file_gc')[0]['n'],
+       'revisions':sorted(str(path.relative_to(upgrade_reread.revision_root())) for path in upgrade_reread.revision_root().rglob('*'))
+                   if upgrade_reread.revision_root().exists() else [],
+       'state':[row['state'] for row in db.q_raw('select state from case_rereads')]}
+print(json.dumps(facts))
+db._con.close()
+db._con=None
+"""
+
+
+def test_a_stop_inside_the_reread_write_leaves_the_case_as_it_was(tmp_path):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    def run(step):
+        env = {**os.environ, "FUND_DATA_DIR": str(tmp_path / "数据"), "MPLCONFIGDIR": str(tmp_path / "mpl"),
+               "FUNDS_TRACE_LICENSE_SECRET": "synthetic-reread-key-not-for-use", "PYTHONDONTWRITEBYTECODE": "1",
+               "PYTHONUTF8": "1", "ROWS": HEADER + ROWS, "STEP": step}
+        return subprocess.run([sys.executable, "-c", STOPPED], cwd=Path(__file__).resolve().parents[1], env=env,
+                              capture_output=True, text=True, encoding="utf-8", timeout=120)
+
+    imported = run("import")
+    assert imported.returncode == 0, imported.stdout + imported.stderr
+    before = json.loads(imported.stdout)
+    assert len(before["sessions"]) == 1 and before["files"] == [before["sessions"][0] + ".csv"]
+    stopped = run("reread")
+    assert stopped.returncode == 77, stopped.stdout + stopped.stderr
+    started = run("start")
+    assert started.returncode == 0, started.stdout + started.stderr
+    after = json.loads(started.stdout)
+    assert {key: after[key] for key in ("flows", "sessions", "files", "queued", "revisions")} == {
+        **{key: before[key] for key in ("flows", "sessions", "files")}, "queued": 0, "revisions": []}
+    assert after["state"] == ["pending"]  # read again at the next start with the new reading

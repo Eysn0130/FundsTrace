@@ -299,8 +299,13 @@ def _prepare(case_id, old):
 
 
 def _remove(path):
+    """A registered snapshot or staging folder, and its case folder once that is empty."""
     if path:
         shutil.rmtree(path, ignore_errors=True)
+        try:
+            Path(path).parent.rmdir()
+        except OSError:
+            pass  # another revision of the case is still there
 
 
 def _retire(import_id):
