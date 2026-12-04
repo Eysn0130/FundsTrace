@@ -88,18 +88,22 @@ def test_a_closing_print_time_line_is_a_footer_note(client, make_case):
         assert basis(footer)["footer"] == "note"
 
 
-def test_a_nonblank_extra_cell_keeps_the_existing_width_rule(client, make_case):
+def test_a_nonblank_extra_cell_is_never_dropped(client, make_case):
+    # In a middle row only that row is undecided (F23); on the last row the
+    # whole file keeps the existing width rule.
     case = make_case()
-    rows = [ROWS[0] + ["SYN-extra"], ROWS[1]]
-    summary = preview(client, case, lines(HEAD, *rows))["table_summary"]
+    summary = preview(client, case, lines(HEAD, ROWS[0] + ["SYN-extra"], ROWS[1]))["table_summary"]
+    assert (summary["accepted"], summary["unresolved"]) == (1, 1)
+    assert summary["reason_counts"] == {"transaction_valid": 1, "row_width": 1}
+    summary = preview(client, make_case("last row"), lines(HEAD, ROWS[0], ROWS[1] + ["SYN-extra"]))["table_summary"]
     assert summary["accepted"] == 0 and summary["reason_counts"] == {table_import.CSV_PHYSICAL_SOURCE_REASON: 2}
 
 
-def test_a_short_line_between_transactions_keeps_the_existing_width_rule(client, make_case):
+def test_a_blank_below_line_between_transactions_is_a_note(client, make_case):
     case = make_case()
     summary = preview(client, case, lines(HEAD, ROWS[0], ["以下空白"], ROWS[1]))["table_summary"]
-    assert summary["accepted"] == 0
-    assert set(summary["reason_counts"]) == {table_import.CSV_PHYSICAL_SOURCE_REASON}
+    assert (summary["accepted"], summary["unresolved"]) == (2, 0)
+    assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.FOOTER_REASON: 1}
 
 
 def test_a_ready_session_from_before_the_structure_reading_needs_a_new_preview(client, database, make_case):
@@ -552,3 +556,66 @@ def test_a_query_card_column_is_the_own_card_only_with_one_value(client, make_ca
     [pending] = summary["documents"][0][table_structure_reading.PENDING_FIELD]
     assert [(cell["row"], cell["value"]) for cell in pending["cells"]] == [(2, "SYN-CARD-1"), (3, "SYN-CARD-2")]
 
+
+
+# F23 --------------------------------------------------------------------
+
+LEDGER = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易前账面余额", "交易后账面余额", "摘要"]
+
+
+def ledger_rows(count=6):
+    rows, balance = [], 1000
+    for number in range(1, count + 1):
+        amount = 10 * number
+        direction = "收" if number % 2 else "付"
+        after = balance + amount if direction == "收" else balance - amount
+        rows.append([f"2024-01-{number:02d} 09:00:00", "SYN-0001", f"SYN-{number:04d}", direction, f"{amount}.00",
+                     f"{balance}.00", f"{after}.00", f"摘要{number}"])
+        balance = after
+    return rows
+
+
+def raw_lines(*rows):
+    return ("\n".join(row if isinstance(row, str) else ",".join(row) for row in rows) + "\n").encode()
+
+
+def test_a_bare_comma_in_a_middle_summary_is_read_back_when_the_balances_close(client, make_case):
+    case = make_case()
+    rows = ledger_rows()
+    rows[2] = ",".join(rows[2][:7]) + ",货款,首付"
+    view = preview(client, case, raw_lines(LEDGER, *rows))
+    summary = view["table_summary"]
+    assert summary["profile"] == table_import.VOUCHER_REFERENCE_PROFILE
+    assert (summary["accepted"], summary["unresolved"]) == (6, 0)
+    _job, flows, _stats = committed(client, case, view)
+    assert {row["amount"]: row["summary"] for row in flows}["30.00"] == "货款,首付"
+    third = records(client, case, view)[2]
+    assert basis(third)["misaligned_row"] == {"line": 4, "merged_column": 8}
+
+
+def test_a_misaligned_middle_row_without_closing_balances_is_only_that_rows_matter(client, make_case):
+    case = make_case()
+    head = [name for name in LEDGER if "账面余额" not in name]
+    rows = [[cell for index, cell in enumerate(row) if index not in (5, 6)] for row in ledger_rows()]
+    rows[2] = ",".join(rows[2][:5]) + ",货款,首付"
+    view = preview(client, case, raw_lines(head, *rows))
+    summary = view["table_summary"]
+    assert (summary["accepted"], summary["unresolved"]) == (5, 1)
+    assert summary["reason_counts"] == {"transaction_valid": 5, "row_width": 1}
+    [held] = summary["unresolved_examples"]
+    assert held["source_row"] == 4
+    _job, flows, _stats = committed(client, case, view)
+    assert len(flows) == 5 and "30.00" not in {row["amount"] for row in flows}
+    third = records(client, case, view)[2]
+    assert third["disposition"] == "unresolved" and "文件第 4 行" in third["details"]["reason"]
+    assert basis(third)["misaligned_row"] == {"line": 4, "text": "2024-01-03 09:00:00,SYN-0001,SYN-0003,收,30.00,货款,首付"}
+
+
+def test_an_extra_cell_beside_the_amount_is_not_guessed(client, make_case):
+    case = make_case()
+    rows = ledger_rows()
+    third = rows[2]
+    rows[2] = ",".join([*third[:4], "1", "000.00", *third[5:]])
+    summary = preview(client, case, raw_lines(LEDGER, *rows))["table_summary"]
+    assert (summary["accepted"], summary["unresolved"]) == (5, 1)
+    assert summary["reason_counts"] == {"transaction_valid": 5, "row_width": 1}

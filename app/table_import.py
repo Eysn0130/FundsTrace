@@ -2216,6 +2216,36 @@ def _two_row_header(raw, position, rows, profile, located):
     return None, None
 
 
+def _merged_misaligned_row(row, headers, candidates, mode, profile, reference_policy, source_contract, sign_contract,
+                           delimiter):
+    """(column, row) with a CSV record's extra cells joined back into one text column, else (None, None).
+
+    Only a summary or channel column takes them, exactly one choice may give
+    a valid row, and that row's balances must close (F23).
+    """
+    extra = len(row) - len(headers)
+    if extra <= 0:
+        return None, None
+    found = []
+    for column in sorted({item["index"] for field in ("summary", "channel") for item in candidates.get(field, ())}):
+        merged = [*row[:column], delimiter.join(row[column:column + extra + 1]), *row[column + extra + 1:]]
+        outcome, *_ = _interpret_table_row(merged, candidates, mode, profile, reference_policy, source_contract, sign_contract)
+        if outcome[0] is not None and _merged_row_balance_closes(merged, candidates):
+            found.append((column, merged))
+    return found[0] if len(found) == 1 else (None, None)
+
+
+def _merged_row_balance_closes(row, candidates):
+    """Whether the merged row states both its own before and after balances.
+
+    The interpreter has checked them against the amount and direction. This
+    single call site takes the shared balance chain once it is available.
+    """
+    before = [item for item in candidates.get("balance_before", ()) if item.get("same_entry_before")]
+    after = [item for item in candidates.get("balance", ()) if item.get("same_entry_after")]
+    return bool(before and after) and all(_money(_value(row, item), item)[0] is not None for item in (*before, *after))
+
+
 def _query_owner_values(rows, header_no, candidates):
     """The cells of a query-condition own column that holds several values, else []."""
     items = [item for field in ("self_account", "self_card") for item in candidates.get(field, ())
@@ -2314,11 +2344,14 @@ def _bytes(source):
     return raw
 
 
-def _strict_source_csv(text, profile, trimmed_cells=None):
+def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None):
     """Use complete quoted records and recognized column structure as evidence.
 
     ``trimmed_cells`` receives, per 1-based row, the blank cells beyond the
-    header width that an ordinary profile ignored.
+    header width that an ordinary profile ignored. Under the structure reading
+    a record of another width between full-width records no longer rejects
+    the file (F23): ``misaligned_rows`` receives each one's physical line and
+    original text, and only that record is undecided.
     """
     from . import feedback_import, table_archive
     auxiliary = set(table_archive._AUXILIARY) | set(table_archive._SOURCE_AUXILIARY)
@@ -2332,6 +2365,8 @@ def _strict_source_csv(text, profile, trimmed_cells=None):
     # Such files were rejected by this reader before, so no session of these
     # profiles read them otherwise; the notes' disposition is the session's.
     structure = profile in STRUCTURE_PROFILES
+    middle = structure and table_structure_reading.active()
+    chosen_misaligned = []
     for delimiter in (",", "\t", ";", "|"):
         # Absent separators produce identical quoted records and structure.
         # Keep the first one, including its format choice and safety errors.
@@ -2358,9 +2393,13 @@ def _strict_source_csv(text, profile, trimmed_cells=None):
         # member has already passed quote, field and record safety validation.
         valid = not (auxiliary_rows and header is not None)
         # A width difference anywhere else keeps the existing rule.
-        trimmed, closing = {}, ()
+        trimmed, closing, misaligned, last_full = {}, (), [], 0
         if structure and header is not None and not known_auxiliary:
             closing = _closing_notes(rows, start)
+            if middle:
+                last_full = max((number for number, row in enumerate(rows[start + 1:], start + 2)
+                                 if len(row) >= width and not any(cell.strip() for cell in row[width:])
+                                 and any(cell.strip() for cell in row)), default=0)
         for number, row in enumerate(rows[start + 1:], start + 2):
             if not row or not any(cell.strip() for cell in row):
                 continue
@@ -2375,6 +2414,9 @@ def _strict_source_csv(text, profile, trimmed_cells=None):
                 regional, _, _ = _locate_header([row], profile)
                 if regional is not None:
                     width = len(row)
+            if len(row) != width and not auxiliary_rows and number < last_full:
+                misaligned.append(number)
+                continue
             if len(row) != width and not auxiliary_rows:
                 valid = False
                 break
@@ -2386,7 +2428,7 @@ def _strict_source_csv(text, profile, trimmed_cells=None):
             candidate_priority = 2 if recognized else int(max(map(len, rows)) > 1)
             if candidate_priority > priority:
                 choice, priority, ambiguous = (rows, delimiter), candidate_priority, False
-                chosen_trimmed = trimmed
+                chosen_trimmed, chosen_misaligned = trimmed, misaligned
             elif candidate_priority == priority and not ambiguous and rows != choice[0]:
                 ambiguous = True
         # Keep one exact representative, rather than every delimiter matrix
@@ -2402,7 +2444,25 @@ def _strict_source_csv(text, profile, trimmed_cells=None):
         raise error("CSV引号或记录结构损坏，文件未接纳")
     if trimmed_cells is not None:
         trimmed_cells.update(chosen_trimmed)
+    if misaligned_rows is not None and chosen_misaligned:
+        misaligned_rows.update(_physical_lines(text, choice[1], chosen_misaligned))
     return choice
+
+
+def _physical_lines(text, delimiter, numbers):
+    """{record: {"line", "text"}}: the first physical line and original text of each CSV record."""
+    wanted, found = set(numbers), {}
+    lines = text.splitlines()
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+    start = 1
+    for number, _record in enumerate(reader, 1):
+        end = reader.line_num
+        if number in wanted:
+            found[number] = {"line": start, "text": "\n".join(lines[start - 1:end])[:512]}
+            if len(found) == len(wanted):
+                break
+        start = end + 1
+    return found
 
 
 def _csv_text(raw):
@@ -2425,11 +2485,13 @@ def _csv_text(raw):
 def _csv(raw, suffix, profile=IDENTITY_PROFILE):
     text, encoding = _csv_text(raw)
     if profile in SOURCE_CONTRACT_PROFILES:
-        trimmed = {}
-        rows, delimiter = _strict_source_csv(text, profile, trimmed)
+        trimmed, misaligned = {}, {}
+        rows, delimiter = _strict_source_csv(text, profile, trimmed, misaligned)
         sheet = {"path": "table.csv", "name": "", "rows": rows, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw), "encoding": encoding, "delimiter": delimiter}
         if trimmed:
             sheet["trimmed_blank_cells"] = trimmed
+        if misaligned:
+            sheet["misaligned_rows"] = misaligned
         return [sheet]
     choices = []
     for delimiter in ("\t", ",", ";", "|"):
@@ -7276,6 +7338,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             continue
         tiers, orphans = tiers_by_sheet.get(sheet["path"], ({}, {}))
         trimmed_cells = sheet.get("trimmed_blank_cells", {})
+        misaligned_rows = sheet.get("misaligned_rows", {}) if structure else {}
         last_entry, page_sums = {}, {}
         if profile in SOURCE_ROLE_PROFILES and _append_auxiliary_sheet(plan, sheet, details_pool=details_pool, tiers=tiers):
             # An auxiliary sheet (account list, notes) is read whole for currency notes.
@@ -7431,6 +7494,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             structure_notes = {}
             if index in trimmed_cells:
                 structure_notes["trailing_blank_cells"] = trimmed_cells[index]
+            if index in misaligned_rows and header_no is not None and index > header_no + 1:
+                # F23: a record of another width between full ones is this row's
+                # matter alone; extra cells go back into one text column only
+                # when the merged row is valid and its own balances close.
+                column, merged = _merged_misaligned_row(row, headers, candidates, actual_mode, profile,
+                                                        active_reference_policy, source_contract,
+                                                        sign_contracts.get(sheet["path"]), sheet["delimiter"])
+                structure_notes["misaligned_row"] = {"line": misaligned_rows[index]["line"], **(
+                    {"merged_column": column + 1} if merged else {"text": misaligned_rows[index]["text"]})}
+                if merged:
+                    row = merged
             if verified_reference is not None:
                 details[VERIFIED_REFERENCE_DETAIL] = VERIFIED_REFERENCE_POLICY
             tier_boundary = (_tier_boundary(raw_rows, index, tiers, candidates)
@@ -7558,6 +7632,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     profile in CSV_TAIL_FINANCIAL_PROFILES and len(row) == sheet["present_tail_width"]):
                 disposition, reason = "unresolved", "row_width"
                 details["financial_effect"] = "undetermined"
+                if "misaligned_row" in structure_notes:
+                    details["reason"] = (f"本行（文件第 {structure_notes['misaligned_row']['line']} 行）有 {len(row)} 格，"
+                                         f"表头有 {len(headers)} 格，不能唯一并回，原文可查，待核后办理。")
                 if profile in CSV_DIRECT_ORIGINAL_PROFILES:
                     details["reason"] = f"本行有 {len(row)} 个实有原格，原表头有 {len(headers)} 格。缺哪列待核，按原位置保存。"
             elif region_error:
