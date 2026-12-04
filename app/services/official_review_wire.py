@@ -235,7 +235,10 @@ def _chat_terminal(raw):
 
 def _responses_terminal(raw):
     event = response_id = item_id = output = completed = None
-    done = False
+    # Every frame that names a model must name the recheck model, and at least
+    # one frame up to the completed response must name it. The local server
+    # leaves the model off its opening frames.
+    done = named = False
     for line in raw.splitlines():
         if not line.strip():
             continue
@@ -253,10 +256,15 @@ def _responses_terminal(raw):
         if completed is not None or event is not None and event != kind:
             raise ValueError("Unexpected responses event")
         event = None
+        for holder in (frame, frame.get("response")):
+            if type(holder) is dict and "model" in holder:
+                if holder["model"] != _RECHECK:
+                    raise ValueError("Unexpected responses stream model")
+                named = True
         if kind in ("response.created", "response.in_progress"):
             started = frame["response"]
             current_id = started["id"]
-            if (type(current_id) is not str or started.get("model") != _RECHECK or output is not None
+            if (type(current_id) is not str or output is not None
                     or response_id is not None and (kind == "response.created" or current_id != response_id)):
                 raise ValueError("Conflicting responses stream start")
             response_id = current_id
@@ -277,8 +285,8 @@ def _responses_terminal(raw):
             raise ValueError("Failed or repeated responses event")
     if completed is None or output is None:
         raise TerminalFailure("native_stream_incomplete")
-    if (event is not None or output.get("status") != "completed"
-            or completed.get("status") != "completed" or completed.get("model") != _RECHECK
+    if (event is not None or not named or output.get("status") != "completed"
+            or completed.get("status") != "completed"
             or response_id is not None and completed.get("id") != response_id
             or completed.get("error") or completed.get("incomplete_details") or completed.get("output") != [output]):
         raise ValueError("Responses stream did not complete with one output")

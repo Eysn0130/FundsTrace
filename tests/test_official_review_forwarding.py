@@ -240,6 +240,66 @@ def test_responses_review_without_tools_carries_the_registered_schema_last():
     assert plain.raw == [(RESPONSES_HEAD + FIXED + "}").encode()]
 
 
+ABSENT = object()
+
+
+def _responses_answer(created=MODEL, in_progress=MODEL, completed=MODEL, progress=ABSENT):
+    """A Responses stream that answers directly. Each argument is the model a frame names, or ABSENT."""
+    def named(frame, model):
+        return frame if model is ABSENT else {**frame, "model": model}
+
+    item = {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+            "content": [{"type": "output_text", "text": json.dumps(ANSWER)}]}
+    start = {"id": "resp_synthetic", "object": "response", "status": "in_progress"}
+    frames = [{"type": "response.created", "response": named(start, created)},
+              {"type": "response.in_progress", "response": named(start, in_progress)},
+              named({"type": "response.output_item.added", "output_index": 0, "item": {"id": "msg_1"}}, progress),
+              {"type": "response.output_item.done", "output_index": 0, "item": item},
+              {"type": "response.completed", "response": named(
+                  {"id": "resp_synthetic", "object": "response", "status": "completed", "output": [item]}, completed)}]
+    return "".join(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n" for frame in frames).encode()
+
+
+def _responses_direct(session, post):
+    request = {"model": MODEL, "stream": True, "store": False, "max_output_tokens": 256,
+               "input": [gate.RESPONSES_USER]}
+    status, body = post(session, "/v1/responses", WRITINGS["compact"](request))
+    if status != 200:
+        return ""
+    frames = [json.loads(line[6:]) for line in body.decode().splitlines() if line.startswith("data: ")]
+    return frames[-1]["response"]["output"][0]["content"][0]["text"]
+
+
+@pytest.mark.parametrize("names", [
+    # The local model server leaves the model off the opening frames.
+    {"created": ABSENT, "in_progress": ABSENT},
+    {"created": ABSENT},
+    {"created": ABSENT, "completed": ABSENT},
+    {},
+], ids=["only_on_completed", "in_progress_and_completed", "only_on_in_progress", "on_every_response"])
+def test_responses_answer_is_accepted_once_a_frame_names_the_recheck_model(names):
+    done = _run([_responses_answer(**names)], _responses_direct, protocol=wire.RESPONSES, offers={})
+
+    assert (done.answer, done.stage) == (ANSWER, "terminal_matched")
+
+
+@pytest.mark.parametrize("names", [
+    {"created": ABSENT, "in_progress": ABSENT, "completed": ABSENT},
+    {"created": "other-model"},
+    {"created": ABSENT, "in_progress": "other-model"},
+    {"completed": "other-model"},
+    {"created": ABSENT, "in_progress": ABSENT, "completed": None},
+    {"progress": "other-model"},
+    {"created": ABSENT, "in_progress": ABSENT, "progress": MODEL.upper()},
+], ids=["no_frame", "mismatch_on_created", "mismatch_on_in_progress", "mismatch_on_completed",
+        "null_on_completed", "mismatch_on_progress_frame", "case_variant_on_progress_frame"])
+def test_responses_answer_without_proof_of_the_recheck_model_is_refused(names):
+    done = _run([_responses_answer(**names)], _responses_direct, protocol=wire.RESPONSES, offers={})
+
+    assert (done.answer, done.receipt, done.stage) == (None, None, "native_stream_rejected")
+    assert len(done.raw) == 1
+
+
 def test_receipt_names_the_appended_fields_and_both_request_hashes():
     done = _run(*_one_read(wire.CHAT, TOOL, WRITINGS["indented"]))
 
