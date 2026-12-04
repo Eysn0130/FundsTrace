@@ -9450,6 +9450,11 @@
             "title": "Generation",
             "type": "integer"
           },
+          "large": {
+            "default": false,
+            "title": "Large",
+            "type": "boolean"
+          },
           "message": {
             "anyOf": [
               {

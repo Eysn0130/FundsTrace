@@ -266,21 +266,32 @@ def test_nothing_runs_while_every_source_is_read_as_this_version_reads_it(client
     assert facts(database, old_case) == before
 
 
-def test_a_source_recording_another_reading_is_read_again_whatever_its_generation(client, database, make_case):
-    """Ruled with T1: the readings a source records (readings_json) decide, as well as the generation."""
+def test_a_source_whose_reading_label_alone_differs_is_relabelled_in_place(client, database, make_case):
+    """Review 中1: imported before the readings were recorded, read alike now: no rewrite, no revision."""
     cid = make_case("Synthetic case read before the table structure reading")
     load(client, cid, HEADER + ROWS)
     [source] = database.q_raw("select source_id,parser_version,readings_json from import_sources where case_id=?", [cid])
     assert json.loads(source["readings_json"]) == upgrade_reread.current_readings(source["parser_version"]) != {}
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
-    # Imported by a build before the reading was recorded, under the current generation.
+    # As an import from before the reading label and before re-reading.
+    [session] = database.q_raw("select request_json from import_sessions where import_id=?", [source["source_id"]])
+    request = json.loads(session["request_json"])
+    request.pop(imports.GENERATION_KEY)
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), source["source_id"]])
     database.x("update import_sources set readings_json=null where source_id=?", [source["source_id"]])
+    before = facts(database, cid)
+    records = database.q("select count(*) n from import_records where case_id=?", [cid])[0]["n"]
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     current = status(client, cid)
-    assert current["state"] == "current" and current["summary"]["sources"] == 1  # 1 份原件的读法信息变化
-    [active] = database.q_raw("""select i.readings_json from import_sources i join import_source_operations o
-        on o.case_id=i.case_id and o.source_id=i.source_id and o.active where i.case_id=?""", [cid])
-    assert json.loads(active["readings_json"]) == upgrade_reread.current_readings(source["parser_version"])
+    assert (current["state"], current["summary"], current["revert_available"]) == ("none", None, False)
+    assert database.q("select count(*) n from import_records where case_id=?", [cid])[0]["n"] == records
+    assert facts(database, cid) == before  # the same registration, records and flows
+    [after] = database.q_raw("select readings_json from import_sources where source_id=?", [source["source_id"]])
+    assert json.loads(after["readings_json"]) == upgrade_reread.current_readings(source["parser_version"])
+    [session] = database.q_raw("select request_json from import_sessions where import_id=?", [source["source_id"]])
+    assert json.loads(session["request_json"])[imports.GENERATION_KEY] == upgrade_reread.REREAD_GENERATION
+    assert not upgrade_reread.revision_root().exists() or not any(upgrade_reread.revision_root().rglob("*.parquet"))
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
 
 
 def test_every_recorded_reading_is_one_a_profile_records_now():
@@ -477,6 +488,8 @@ elif step in ('reread','restart'):
         imports._withdraw_batch=withdraw
     upgrade_reread.run_pending()
 else:
+    upgrade_reread.REREAD_GENERATION+=1  # the version that stopped inside its re-read starts again
+    upgrade_reread._start=lambda *args: False  # what the start marks, before its worker reads anything
     upgrade_reread.start_background()
 facts={'flows':db.q_raw("select cast(amount as varchar) a from flows order by all"),
        'sessions':[row['import_id'] for row in db.q_raw("select import_id from import_sessions order by created_at")],
@@ -763,6 +776,7 @@ def test_apply_starts_only_where_a_reread_may_start_and_says_when_it_is_queued(c
     finally:
         busy.set()
         blocker.join()
+        upgrade_reread._running = None  # the stand-in worker ended without its own check
 
 
 def test_tracking_changed_after_the_reread_blocks_the_revert(client, database, old_case, monkeypatch):
@@ -1287,3 +1301,127 @@ def test_only_a_revision_folder_of_the_layout_is_ever_deleted(database, make_cas
     upgrade_reread.cleanup()
     assert target.exists()
     assert database.q("select count(*) n from reread_folder_gc")[0]["n"] == 0
+
+
+# Review of eb9511f..2d43ee8 (third round).
+def other_carrier(text):
+    """The same transactions in another original: the columns in another order."""
+    lines = [line.split(",") for line in text.strip().split("\n")]
+    return "\n".join(",".join([row[1], row[0], *row[2:]]) for row in lines) + "\n"
+
+
+def attribution(database, cid):
+    """Per flow, the active registrations that import it (by file and row) and how many link it."""
+    return database.q_raw("""select fs.flow_id, list(s.filename || ':' || r.source_row order by s.filename)
+               filter (where fs.disposition='imported') importing, count(*) links
+        from flow_sources fs
+        join import_source_operations o on o.case_id=fs.case_id and o.source_id=fs.source_id and o.active
+        join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        where fs.case_id=? group by fs.flow_id order by fs.flow_id""", [cid])
+
+
+def test_a_second_carrier_left_out_keeps_the_flows_as_a_fresh_upload_would_own_them(
+        client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic case with one statement in two carriers")
+    load(client, cid, HEADER + ROWS)
+    load(client, cid, other_carrier(HEADER + ROWS), "statement-carrier.csv")
+    owned = attribution(database, cid)  # the two counted rows shared; each negative row an uncounted flow of its own
+    assert all(len(row["importing"]) == 1 for row in owned) and sorted(row["links"] for row in owned) == [1, 1, 2, 2]
+    left_for_review(database, cid, "statement-carrier.csv")  # not read again, as a PDF would not be
+    before = facts(database, cid)
+    # A generation that reads nothing differently: the withdrawn statement's flows stay with the
+    # carrier, and that alone is no revision.
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", NEXT)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert status(client, cid)["state"] == "none" and facts(database, cid) == before
+    # A generation that reads the statement's negative row anew: a revision, in which the flows the
+    # carrier still holds are imported by the carrier, as a fresh upload after it would leave them.
+    upgrade(monkeypatch, generation=NEXT + 1)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    current = status(client, cid)
+    assert current["state"] == "current" and (current["summary"]["added"], current["summary"]["other"]) == (1, 0)
+    owned = attribution(database, cid)
+    assert all(len(row["importing"]) == 1 for row in owned)
+    shared = [row["importing"][0] for row in owned if row["links"] == 2]
+    assert shared == ["statement-carrier.csv:2", "statement-carrier.csv:4"]
+    assert sorted(row["importing"][0] for row in owned if row["links"] == 1) == ["statement-carrier.csv:3", "statement.csv:3"]
+
+
+def test_apply_with_nothing_left_to_read_settles_at_once(client, database, old_case, monkeypatch):
+    """Review 中3: no readable original left, the case is never left pending."""
+    cid = old_case
+    upgrade(monkeypatch)
+    upgrade_reread.run_pending()
+    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    [session] = database.q_raw("""select s.import_id,s.suffix from import_sessions s join import_source_operations o
+        on o.case_id=s.case_id and o.source_id=s.import_id and o.active where s.case_id=?""", [cid])
+    imports._path(session["import_id"], session["suffix"]).unlink()  # the retained original is gone
+    applied = client.post(f"/api/v1/cases/{cid}/reread/apply").json()
+    assert (applied["state"], applied["queued"]) == ("none", False)
+    row = database.q_raw("select generation,state from case_rereads where case_id=?", [cid])[0]
+    assert (row["generation"], row["state"]) == (upgrade_reread.REREAD_GENERATION, "none")
+    upgrade_reread.wait_idle()
+
+
+def test_a_case_queued_whose_originals_went_meanwhile_is_settled_by_the_worker(client, database, old_case, monkeypatch):
+    cid = old_case
+    upgrade(monkeypatch)
+    with database.transaction():
+        upgrade_reread._set(cid, state="failed", generation=upgrade_reread.REREAD_GENERATION)
+    real, gone = upgrade_reread._due, []
+
+    def due():
+        if not gone:  # the original goes after "apply" queued the case, before the worker reads it
+            [session] = database.q_raw("select import_id,suffix from import_sessions where case_id=?", [cid])
+            imports._path(session["import_id"], session["suffix"]).unlink()
+            gone.append(True)
+        return real()
+
+    monkeypatch.setattr(upgrade_reread, "_due", due)
+    assert client.post(f"/api/v1/cases/{cid}/reread/apply").json()["state"] == "pending"
+    upgrade_reread.wait_idle()
+    assert gone and status(client, cid)["state"] == "none"
+
+
+def test_a_review_whose_originals_were_all_handled_says_so_and_finishes(client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic case held at the write, then reviewed")
+    load(client, cid, HEADER + ROWS)
+    with database.transaction():
+        [source] = database.q_raw("select import_id,filename from import_sessions where case_id=?", [cid])
+        upgrade_reread._set(cid, state="review", generation=NEXT, review_json=json.dumps(
+            [{"source_id": source["import_id"], "filename": source["filename"], "reason": "reread_held_at_write", "rows": 1}]))
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", NEXT)
+    view, submission = review(client, cid, source["import_id"])
+    assert client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/commit", json=submission).status_code == 200
+    assert poll(client, cid, view["import_id"])["stage"] == "done"
+    finished = status(client, cid)
+    assert (finished["state"], finished["message"], finished["needs_review"]) == ("review", "待核原件已处理完", [])
+    done = client.post(f"/api/v1/cases/{cid}/reread/apply").json()  # 完成重读
+    assert (done["state"], done["queued"]) == ("none", False)
+
+
+def test_a_parse_whose_operation_context_fails_releases_its_staging(client, database, old_case, monkeypatch):
+    import inspect
+    from app import evidence_resolution
+    cid = old_case
+    upgrade(monkeypatch)
+    real_context, real_close, closed = evidence_resolution.operation_context, imports._close_staging, []
+
+    def context(parsed, digest):
+        if any(frame.function == "_parse_committed" for frame in inspect.stack()):
+            raise RuntimeError("synthetic failure binding the operation context")
+        return real_context(parsed, digest)
+
+    def close(parsed):
+        if parsed is not None and any(frame.function == "_parse_committed" for frame in inspect.stack()):
+            closed.append(parsed)
+        return real_close(parsed)
+
+    monkeypatch.setattr(evidence_resolution, "operation_context", context)
+    monkeypatch.setattr(imports, "_close_staging", close)
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 1}
+    [parsed] = closed
+    plan = parsed[0].attrs.get("table_plan") or {}
+    assert "_plan_store" not in plan and "_details_pool" not in plan  # released, not left to a later collection
+    assert status(client, cid)["state"] == "failed"

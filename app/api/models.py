@@ -1000,6 +1000,7 @@ class RereadStatus(ContractModel):
     revert_blocked: str | None
     needs_review: list[RereadSkippedSource]
     queued: bool | None = None
+    large: bool = False
 
 
 class ImportSessionList(ContractModel):

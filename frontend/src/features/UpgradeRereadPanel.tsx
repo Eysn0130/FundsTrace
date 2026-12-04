@@ -86,6 +86,13 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
   if (!status || status.case_id !== caseId) return alert;
   const { state, summary, progress, needs_review: review } = status;
   if (state === 'none' && !review.length) return alert;
+  // A case too large for one package member is re-read only when the user says so, knowing
+  // its package cannot be exported until case packages split large tables.
+  const large = state === 'deferred' || status.large === true;
+  const applyButton = (label: string) => <div className="upgrade-reread-confirm">
+    <button className="button secondary" disabled={busy || !client.applyReread} onClick={() => void act(client.applyReread
+      && (large ? (signal?: AbortSignal) => client.applyReread!(signal, { forceLarge: true }) : client.applyReread))}>{label}</button>
+    {large && <span className="source-note">重读后暂时无法导出案件包。</span>}</div>;
   return <section className="upgrade-reread" aria-label="升级后重读">
     <h3>升级后按新版本重读</h3>
     {(state === 'running' || state === 'pending') && <p role="status">{state === 'running' && progress && progress.total
@@ -108,13 +115,10 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
         : <button className="button secondary" disabled={busy || !client.revertReread} onClick={() => setConfirming(true)}>退回上一修订</button>)
       : status.revert_blocked && <p className="source-note">{status.revert_blocked}</p>)}
     {state === 'reverted' && <><p>已退回升级前的修订；之后启动不再自动重读这一版本。</p>
-      <button className="button secondary" disabled={busy || !client.applyReread} onClick={() => void act(client.applyReread)}>重新应用升级</button></>}
-    {(state === 'failed' || state === 'review') && <button className="button secondary" disabled={busy || !client.applyReread}
-      onClick={() => void act(client.applyReread)}>重新尝试</button>}
-    {state === 'deferred' && <div className="upgrade-reread-confirm">
-      <button className="button secondary" disabled={busy || !client.applyReread}
-        onClick={() => void act(client.applyReread && (signal => client.applyReread!(signal, { forceLarge: true })))}>立即重读</button>
-      <span className="source-note">重读后暂时无法导出案件包。</span></div>}
+      {applyButton(large ? '立即重读' : '重新应用升级')}</>}
+    {state === 'failed' && applyButton(large ? '立即重读' : '重新尝试')}
+    {state === 'review' && applyButton(!review.length ? '完成重读' : large ? '立即重读' : '重新尝试')}
+    {state === 'deferred' && applyButton('立即重读')}
     {review.length > 0 && <div className="source-note"><p>以下原件按新版本读法需要核对，没有自动重读：</p>
       <ul>{review.map((item, index) => <li key={`${item.source_id}:${item.reason}:${index}`}>
         {`${item.filename} · ${reasons[item.reason] ?? item.reason}${item.rows ? `（${item.rows} 行）` : ''}`}

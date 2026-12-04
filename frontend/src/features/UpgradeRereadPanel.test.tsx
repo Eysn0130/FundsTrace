@@ -98,6 +98,28 @@ describe('a re-read that waits for the user', () => {
     expect(screen.getByRole('button', { name: '重新尝试' })).toBeTruthy();
   });
 
+  it.each([['failed', '重新尝试'], ['review', '重新尝试'], ['reverted', '重新应用升级']] as const)(
+    'offers a large %s case an immediate re-read that says the package limit', async (state, ordinary) => {
+      const applyReread = vi.fn(async () => status({ state: 'pending', summary: null, message: null }));
+      render(<UpgradeRereadPanel client={client({ reread: async () => status({ state, summary: null, message: null, large: true,
+        needs_review: state === 'review' ? [{ source_id: 'a'.repeat(32), filename: '合成 账单.csv', reason: 'reread_held_at_write', rows: 1 }] : [] }),
+        applyReread })} caseId="7" scopeSignal={new AbortController().signal} />);
+      fireEvent.click(await screen.findByRole('button', { name: '立即重读' }));
+      expect(screen.queryByRole('button', { name: ordinary })).toBeNull();
+      expect(screen.getByText('重读后暂时无法导出案件包。')).toBeTruthy();
+      await waitFor(() => expect(applyReread).toHaveBeenCalledWith(expect.any(AbortSignal), { forceLarge: true }));
+    });
+
+  it('finishes a review whose originals were all handled, without an empty list', async () => {
+    const applyReread = vi.fn(async () => status({ state: 'none', summary: null, message: null }));
+    const { container } = render(<UpgradeRereadPanel client={client({ reread: async () => status({ state: 'review', summary: null,
+      message: '待核原件已处理完', needs_review: [] }), applyReread })} caseId="7" scopeSignal={new AbortController().signal} />);
+    expect(await screen.findByText('待核原件已处理完')).toBeTruthy();
+    expect(container.querySelector('ul')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '完成重读' }));
+    await waitFor(() => expect(applyReread).toHaveBeenCalledOnce());
+  });
+
   it('retries without overriding the large-case wait', async () => {
     const applyReread = vi.fn(async () => status({ state: 'pending', summary: null, message: null }));
     render(<UpgradeRereadPanel client={client({ reread: async () => status({ state: 'failed', summary: null,

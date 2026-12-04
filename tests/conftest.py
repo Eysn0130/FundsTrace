@@ -55,7 +55,10 @@ def database(tmp_path, monkeypatch):
         db.con()
     yield db
     from app.services import upgrade_reread
-    upgrade_reread.wait_idle()  # a re-read a test started ends with its database
+    upgrade_reread.wait_idle(30)  # a re-read a test started ends with its database
+    worker = upgrade_reread._worker
+    assert upgrade_reread._running is None and (worker is None or not worker.is_alive()), (
+        "a background re-read outlived its test")
     with db._lock:
         if db._con is not None:
             db._con.close()
@@ -75,7 +78,8 @@ def client(database):
         # The start's background re-read (P5) has nothing to read in a new
         # database; it ends before the test begins, never during it.
         from app.services import upgrade_reread
-        upgrade_reread.wait_idle()
+        upgrade_reread.wait_idle(30)
+        assert upgrade_reread._running is None, "the start's background re-read did not end"
         yield test_client
 
 

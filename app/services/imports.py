@@ -2442,7 +2442,11 @@ def _parse_committed(session, request):
                 except BaseException:
                     _close_staging(parsed)
                     raise
-        evidence_resolution.operation_context(parsed, session["sha256"])
+        try:
+            evidence_resolution.operation_context(parsed, session["sha256"])
+        except BaseException:
+            _close_staging(parsed)  # the caller never receives it: its staging is released here
+            raise
     return parsed
 
 
@@ -2529,6 +2533,7 @@ def _run(import_id, prepared=None):
                 carrying = True
                 upgrade_reread.hold_replacement(session["case_id"], replaced, import_id)
                 _withdraw_batch(session["case_id"], active[0]["batch_id"])
+                upgrade_reread.own_retained_flows(session["case_id"])
             # A new reading of a registered original meets the case without that registration,
             # as its preview did.
             replaced_sources = frozenset(filter(None, (request.get(REREAD_REPLACES_KEY), request.get(UPGRADE_REREAD_KEY))))
