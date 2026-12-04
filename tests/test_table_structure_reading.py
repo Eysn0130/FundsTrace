@@ -221,6 +221,26 @@ def test_one_split_heading_without_its_other_side_is_not_guessed(client, make_ca
     assert summary["accepted"] == 0 and summary["reason_counts"] == {"unknown_table": 2}
 
 
+def test_a_posted_amount_beside_the_transaction_amount_is_not_a_second_payment(client, make_case):
+    # The reviewer's X06 shape: 入账金额 is the same event in the posting currency.
+    case = make_case()
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易币种", "交易流水号", "入账金额", "入账币种"]
+    rows = [["2026-01-05 10:00:00", "SYN-SRC", "000123", "出", "10.00", "USD", "SYN-X", "71.20", "CNY"]]
+    view = preview(client, case, lines(head, *rows))
+    assert view["table_summary"]["accepted"] == 1 and view["table_summary"]["currency_totals"] == {"USD": "10.00"}
+    assert "income_amt" not in view["mapping"]
+
+
+def test_a_posted_amount_pairs_only_with_its_own_outgoing_heading(client, make_case):
+    case = make_case()
+    head = ["交易时间", "本方账号", "对方账号", "入账金额", "支出"]
+    rows = [["2024-01-05 09:00:00", "SYN-0001", "SYN-0002", "100.00", ""],
+            ["2024-01-06 09:00:00", "SYN-0001", "SYN-0003", "", "20.00"]]
+    view = preview(client, case, lines(head, *rows))
+    assert "income_amt" not in view["mapping"] and view["mapping"]["expense_amt"] == "支出"
+    assert view["table_summary"]["currency_totals"] == {"CNY": "20.00"}
+
+
 def tiered_workbook(parent, income, expense, *, merged=True):
     book = Workbook()
     sheet = book.active

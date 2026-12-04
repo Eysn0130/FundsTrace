@@ -2005,12 +2005,10 @@ def _paired_split_columns(headers, found, profile):
     A table that also has a separate amount column keeps its reading. A side
     written as a parenthesis (记账金额（收入）) is the side, not a unit.
     """
-    sides, parts = {}, {}
-    for index, header in enumerate(headers):
-        parts[index] = _header_parts(header, profile)
-        side = table_structure_reading.split_side(_text(header)) or table_structure_reading.split_side(parts[index][0])
-        if side:
-            sides[index] = side
+    parts = {index: _header_parts(header, profile) for index, header in enumerate(headers)}
+    sides = table_structure_reading.paired_sides({
+        index: _text(header) if table_structure_reading.split_side(_text(header)) else parts[index][0]
+        for index, header in enumerate(headers)})
     if set(sides.values()) != {"in", "out"} or any(item["index"] not in sides for item in found.get("amount", ())):
         return
     for index, side in sides.items():

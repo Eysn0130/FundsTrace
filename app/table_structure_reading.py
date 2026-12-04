@@ -145,10 +145,22 @@ _IN_SIDES = frozenset(("收入", "贷方", "存入", "入账", "进账", "收", 
 _OUT_SIDES = frozenset(("支出", "借方", "支取", "出账", "支", "借"))
 _MOVEMENT_PARENTS = frozenset(("发生额", "发生金额", "金额", "交易金额", "交易发生额", "本笔发生额", "记账金额",
                                "收支金额", "借贷发生额", "收支发生额"))
-_FLAT_IN = frozenset(("收入", "收入额", "收入金额", "贷方", "贷方金额", "贷方发生额", "存入", "存入金额", "入账金额",
-                      "进账", "进账金额", "存款金额"))
-_FLAT_OUT = frozenset(("支出", "支出额", "支出金额", "借方", "借方金额", "借方发生额", "支取", "支取金额", "出账金额",
-                       "出账", "取款金额"))
+# Each flat heading's side and the families it pairs within: 入账金额 is an
+# income column only beside 出账金额; on its own it is a second amount of the
+# same event (a credit card's posted amount), never a separate payment.
+_FLAT = {
+    **dict.fromkeys(("收入", "收入额", "收入金额", "收入发生额"), ("in", ("收支",))),
+    **dict.fromkeys(("支出", "支出额", "支出发生额"), ("out", ("收支",))),
+    "支出金额": ("out", ("收支", "存取金额")),
+    **dict.fromkeys(("贷方", "贷方金额", "贷方发生额"), ("in", ("借贷",))),
+    **dict.fromkeys(("借方", "借方金额", "借方发生额"), ("out", ("借贷",))),
+    "存入": ("in", ("存取",)), "支取": ("out", ("存取",)),
+    "存入金额": ("in", ("存取金额",)), "支取金额": ("out", ("存取金额",)),
+    "存款金额": ("in", ("存款",)), "取款金额": ("out", ("存款",)),
+    "入账金额": ("in", ("入出账",)), "进账金额": ("in", ("进出账金额",)),
+    "出账金额": ("out", ("入出账", "进出账金额")),
+    "进账": ("in", ("进出账",)), "出账": ("out", ("进出账",)),
+}
 _QUALIFIED = re.compile(r"(.+?)(?:\((.+)\)|·(.+))")
 
 
@@ -157,20 +169,27 @@ def _child_side(child):
 
 
 def split_side(heading):
-    """"in" or "out" for a heading naming one side of split amount columns, else None.
+    """(side, families) of a heading naming one side of split amount columns, else None.
 
     The flat headings (存入金额, 贷方 ...) and a movement parent qualified by a
-    side (记账金额（收入）, or 发生额·收入 read from a two-row header).
+    side (记账金额（收入）, or 发生额·收入 read from a two-row header), which
+    pairs only with its own parent's other side.
     """
     heading = plain(heading)
-    if heading in _FLAT_IN:
-        return "in"
-    if heading in _FLAT_OUT:
-        return "out"
+    if heading in _FLAT:
+        return _FLAT[heading]
     match = _QUALIFIED.fullmatch(heading)
-    if match and match[1] in _MOVEMENT_PARENTS:
-        return _child_side(match[2] or match[3])
+    if match and match[1] in _MOVEMENT_PARENTS and (side := _child_side(match[2] or match[3])):
+        return side, ("parent:" + match[1],)
     return None
+
+
+def paired_sides(headings):
+    """{column: side} of the split headings that have an opposite side in a shared family."""
+    found = {column: reading for column, heading in headings.items() if (reading := split_side(heading))}
+    return {column: side for column, (side, families) in found.items()
+            if any(other_side != side and set(families) & set(other_families)
+                   for other, (other_side, other_families) in found.items() if other != column)}
 
 
 def upper_row_candidates(rows, text):
