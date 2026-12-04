@@ -1468,8 +1468,11 @@ class _WorkbookValue:
     formula: bool = False
     date_only: bool = False
     invalid_type: bool = False
-    # A formula cell read by the result Excel stored keeps its formula text (F24).
+    # The formula text a stored result cites ("=" when the format keeps none).
     formula_text: str = ""
+    # A formula cell's stored result, as the plain cell the transaction fields
+    # read (F24); a header, an identity record or a closed adapter does not.
+    stored: object = None
 
 
 class _XlsxError(str):
@@ -3038,24 +3041,21 @@ def _excel(raw, suffix, *, mark_errors=False):
                             value = cell.value
                             cell_type = getattr(cell, "data_type", "")
                             formula = cell_type == "f"
-                            citation = ""
-                            if formula and (result := stored.result(row_no, column_index)) is not None:
-                                # A formula is read by the result Excel stored; its text stays the citation (F24).
-                                citation = value if isinstance(value, str) and value else "="
-                                value, formula = result, False
-                                _read_spelling(4)
+                            result = stored.result(row_no, column_index) if formula else None
                             if cell_type == "e" and table_direction_recheck.could_be_literal(value):
                                 # Preserve historical cell values while withholding
                                 # declaration authority from typed Excel errors.
                                 direction_error_cells.add((row_no, column_index))
                             if mark_errors and cell_type == "e" and isinstance(value, str):
                                 value = _XlsxError(value)
-                            if formula or citation or isinstance(value, (int, float, dt.date, dt.time)):
+                            if formula or isinstance(value, (int, float, dt.date, dt.time)):
                                 fmt = getattr(cell, "number_format", "General")
-                                # Excel format codes ignore letter case (YYYY-MM-DD, DD/MM/YYYY), as the XLS reader reads them.
-                                date_only = (isinstance(value, dt.date) and not isinstance(value, dt.datetime)) or (
-                                    isinstance(value, dt.datetime) and value.time() == dt.time() and is_datetime((fmt or "").lower()) == "date")
-                                value = _WorkbookValue(value, fmt, formula, date_only, formula_text=citation)
+                                # A formula keeps its text as the cell value; the result
+                                # Excel stored is offered to the transaction fields (F24).
+                                kept = None if result is None else _WorkbookValue(
+                                    result, fmt, False, _shown_date_only(result, fmt, is_datetime),
+                                    formula_text=value if isinstance(value, str) and value else "=")
+                                value = _WorkbookValue(value, fmt, formula, _shown_date_only(value, fmt, is_datetime), stored=kept)
                             row.append(value)
                         yield row
 
@@ -3079,6 +3079,13 @@ def _excel(raw, suffix, *, mark_errors=False):
         raise
     except Exception:
         raise TableImportError("Excel工作簿损坏、加密或格式不受支持") from None
+
+
+def _shown_date_only(value, fmt, is_datetime):
+    """Whether a workbook value shows only a date: a date, or a midnight under a
+    date format (Excel format codes ignore letter case, as the XLS reader reads them)."""
+    return (isinstance(value, dt.date) and not isinstance(value, dt.datetime)) or (
+        isinstance(value, dt.datetime) and value.time() == dt.time() and is_datetime((fmt or "").lower()) == "date")
 
 
 class _StoredResults:
@@ -3118,11 +3125,11 @@ class _StoredResults:
 # how one of its cells reads; a ready saved under an earlier version is asked
 # for a new preview instead of booking such rows unseen. Parser versions are
 # unchanged; stored receipts are not reinterpreted.
-# Versions: 1 amounts (F8), 2 currencies (F9), 3 times (F10), 4 the stored
-# results of workbook formulas (F24), 6 the summary columns joined as a
-# commit without the layout revision joins them (F54). 5 named a broader
-# summary reading of this branch's interim builds; a ready saved under it is
-# asked again.
+# Versions: 1 amounts (F8), 2 currencies (F9), 3 times (F10), 6 workbook
+# formula results read in transaction fields only (F24) and the summary
+# columns joined as a commit without the layout revision joins them (F54).
+# 4 and 5 named broader readings of this branch's interim builds; a ready
+# saved under them is asked again.
 CELL_READING_KEY = "_cell_reading_interpretation"
 CELL_READING_VERSION = 6
 CELL_READING_USED = "_cell_reading_used"
@@ -3747,13 +3754,16 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         candidates, financial_issues = _financial_candidates(row, candidates)
         issues.extend(financial_issues)
     critical_fields = set(candidates) - {"summary", "channel", "feedback_reason"}
-    if any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula and not value.formula_text
+    if any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula and value.stored is None
            for field in critical_fields for item in candidates[field]):
         return None, "unresolved", "formula_value", {"financial_effect": "undetermined", "validation_issues": "formula_value"}
-    formula_columns = sorted({item["index"] + 1 for field in critical_fields for item in candidates[field]
-                              if "index" in item and isinstance(value := _value(row, item), _WorkbookValue) and value.formula_text})
-    if formula_columns:
-        _read_spelling(4)
+    # A formula in a transaction field is read by the result Excel stored (F24).
+    stored_columns = {item["index"] for field in critical_fields for item in candidates[field]
+                      if "index" in item and isinstance(value := _value(row, item), _WorkbookValue) and value.stored is not None}
+    if stored_columns:
+        row = [cell.stored if index in stored_columns else cell for index, cell in enumerate(row)]
+        _read_spelling(6)
+    formula_columns = sorted(index + 1 for index in stored_columns)
     if any((isinstance(value := _value(row, item), _WorkbookValue) and value.invalid_type)
            or (isinstance(value, _XlsxError) and any("region_parent_row" in claim
                for items in candidates.values() for claim in items))
@@ -5160,11 +5170,13 @@ def _append_auxiliary_sheet(plan, sheet, *, details_pool=None, tiers=(), confirm
         wrong_scope = wrong_field_notes.get(index) if wrong_field_notes else None
         if wrong_scope is not None:
             valid, reason = False, WRONG_FIELD_NOTE_ROW
-        if valid and plan["profile"] in XLS_EVIDENCE_ARCHIVE_PROFILES:
-            if any(isinstance(value, _WorkbookValue) and value.formula for value in row[:meaningful_width]):
-                valid, reason = False, "formula_value"
-            elif any(isinstance(value, _WorkbookValue) and value.invalid_type for value in row[:meaningful_width]):
-                valid, reason = False, "invalid_cell_type"
+        if valid and any(isinstance(value, _WorkbookValue) and value.formula for value in row[:meaningful_width]):
+            # Account identity data never trusts a formula, whether XLS or XLSX
+            # (maintainer list F24: stored results serve transaction fields only).
+            valid, reason = False, "formula_value"
+        elif (valid and plan["profile"] in XLS_EVIDENCE_ARCHIVE_PROFILES
+              and any(isinstance(value, _WorkbookValue) and value.invalid_type for value in row[:meaningful_width])):
+            valid, reason = False, "invalid_cell_type"
         details = {"sheet": sheet["name"], "source_row": str(index), "source_role": role,
                    "financial_effect": "not_a_flow" if valid else "undetermined",
                    "reason": REASONS[reason], **contract.details()}
@@ -7579,8 +7591,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if len(primary_values) == len(voucher_values) == 1 and primary_values != voucher_values:
                         plan["_reference_choice_conflict"] = True
                 if profile in EVIDENCE_ARCHIVE_PROFILES:
-                    if (profile not in NATIVE_OBSERVATION_PROFILES
-                            and feedback_header_names is not None and "time_role_declaration" not in row_candidates
+                    closed_member = (profile not in NATIVE_OBSERVATION_PROFILES and feedback_header_names is not None
+                                     and "time_role_declaration" not in row_candidates)
+                    if closed_member and any(
+                            isinstance(cell := _value(row, item), _WorkbookValue) and cell.formula
+                            for field, items in row_candidates.items() if field not in {"summary", "channel", "feedback_reason"}
+                            for item in items):
+                        # The closed feedback adapter does not read a formula's stored result (F24).
+                        result, disposition, reason = None, "unresolved", "formula_value"
+                        parsed_details = {"financial_effect": "undetermined", "validation_issues": reason}
+                    elif (closed_member
                             and not (profile in XLS_EVIDENCE_ARCHIVE_PROFILES and reason in {"formula_value", "invalid_cell_type"})):
                         result, disposition, reason, parsed_details = _feedback_member_outcome(
                             headers, row, (result, disposition, reason, parsed_details), profile,

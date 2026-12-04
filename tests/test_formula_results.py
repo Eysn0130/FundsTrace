@@ -181,3 +181,60 @@ def test_an_xls_formula_without_a_legal_stored_result_stays_pending(client, cach
                            files={"file": ("formulas.xls", formula_workbook(raw, cache_kind=cache_kind, cached=cached))})
     assert response.status_code == 200, response.text
     assert response.json()["stats"]["reason_counts"] == {"formula_value": 1}
+
+
+def _carrier(kind, rows, formula, cached):
+    """The same rows as an XLSX or an XLS workbook; ``formula`` marks the one formula cell and its stored result."""
+    row_no, column, text = formula
+    if kind == "xlsx":
+        letter = "ABCDEFGHIJ"[column]
+        cells = [list(row) for row in rows]
+        cells[row_no][column] = "=" + text
+        stored = ("", cached) if isinstance(cached, (int, float)) else ("str", cached)
+        return "carrier.xlsx", _workbook(cells, {f"{letter}{row_no + 1}": stored})
+    import xlwt
+    from test_table_xls_reader import formula_workbook
+    from xls_fixtures import workbook
+    cells = [list(row) for row in rows]
+    cells[row_no][column] = xlwt.Formula(text)
+    kind_of = "number" if isinstance(cached, (int, float)) else "string"
+    return "carrier.xls", formula_workbook(workbook([("Carrier", cells)]), cache_kind=kind_of, cached=cached)
+
+
+def _directory_outcome(client, name, blob):
+    from app import evidence_resolution
+    from test_folder_evidence import complete, preview
+    cid = _case(client, f"Synthetic carrier {name} {len(blob)}")
+    view = preview(client, cid, [(name, blob)], scope_bank=None)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done", job
+    records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
+    amounts = sorted(item["amount"] for item in client.get(f"/api/v1/cases/{cid}/flows").json()["items"])
+    return ([(record["source_row"], record["disposition"], record["reason_code"],
+              evidence_resolution.DETAIL_FIELD in record["details"]) for record in records], amounts)
+
+
+CARRIER_CASES = {
+    # A transaction field: the stored result is read.
+    "transaction": ([["date", "payer_account", "payee_account", "amount", "currency"],
+                     ["2026-04-03", "SYN-A", "SYN-B", "", "CNY"]], (1, 3, "100+20"), 120),
+    # Account identity data: a formula is not trusted.
+    "identity": ([["交易账号", "交易卡号", "账号开户银行", "账户开户名称"],
+                  ["", "SYN-CARD", "Synthetic bank", "Synthetic owner"]], (1, 0, '"SYN-A"'), "SYN-A"),
+    # A header: a formula is not trusted, so no amount column is declared.
+    "header": ([["date", "payer_account", "payee_account", "", "currency"],
+                ["2026-04-03", "SYN-A", "SYN-B", "1.23", "CNY"]], (0, 3, '"amount"'), "amount"),
+}
+# (source row, disposition, reason, identity evidence recorded), booked amounts.
+CARRIER_EXPECTED = {
+    "transaction": ([(2, "imported", "transaction_valid", True)], ["120.00"]),
+    "identity": ([(2, "unresolved", "formula_value", False)], []),
+    "header": ([(1, "unresolved", "unknown_table", False), (2, "unresolved", "unknown_table", False)], []),
+}
+
+
+@pytest.mark.parametrize("case", CARRIER_CASES)
+def test_xlsx_and_xls_trust_a_stored_formula_result_in_the_same_fields_only(client, case):
+    rows, formula, cached = CARRIER_CASES[case]
+    outcomes = {kind: _directory_outcome(client, *_carrier(kind, rows, formula, cached)) for kind in ("xlsx", "xls")}
+    assert outcomes["xlsx"] == outcomes["xls"] == CARRIER_EXPECTED[case], outcomes
