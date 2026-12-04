@@ -55,6 +55,12 @@ async def application_lifespan(application):
         # The startup failure otherwise reaches only stderr, which the desktop discards.
         diagnostics.record("startup_failed", error=error)
         raise
+    # Tracing decided by another rule, or whose re-decision failed, is decided again.
+    from .services import tracing
+    try:
+        tracing.refresh_all()
+    except Exception as error:
+        diagnostics.record("trace_refresh_failed", error=error)
     yield
 
 
@@ -957,6 +963,8 @@ def _graph(case_id: int, canvas_id: int, view=None):
     from . import same_side_pairs
     result["same_side_pending"] = same_side_pairs.pending_on_canvas(case_id, canvas_id)
     result["trace_pending"] = trace_pending
+    # Traced steps waiting for a re-decision (another rule, or one that failed): the canvas says so.
+    result["trace_stale"] = tracing.needs_refresh(case_id)
     # Tracked records with nothing to draw are counted, never silently lost (B1).
     undrawn = db.q(f"""select f.currency,count(*) n,sum(f.amount) amount from effective_visible_flows f
         join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
@@ -1396,6 +1404,16 @@ def track_bulk(body: BulkTrackIn):
         return {"ok": True, "tracked": len(pick_ids), "anchors": len(anchors),
                 "detail": detail, "skipped_not_main": skipped_main, "tracked_ids": tracked_ids,
                 **({"recorded_destination": destination} if destination else {}), **_undrawable_note(len(undrawable))}
+
+@app.post("/api/track/refresh")
+def track_refresh(body: CaseIdIn):
+    """Decide the case's traced steps and dots again when they wait for it (another rule, or a failed re-decision)."""
+    with _case_transaction(body.case_id):
+        from .services import tracing
+        if tracing.needs_refresh(body.case_id):
+            tracing.refresh(body.case_id)
+        return {"ok": True, "trace_stale": False}
+
 
 @app.get("/api/context/{flow_id}")
 def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", case_id: int = 1,

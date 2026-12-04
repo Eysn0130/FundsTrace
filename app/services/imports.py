@@ -2672,6 +2672,12 @@ def _run(import_id):
                          [_json(receipt), import_id, OWNER_TOKEN])
         except Exception as error:
             diagnostics.record("import_trace_failed", error=error, import_id=import_id)
+            # The import stands; its tracing waits for the next start or opening of the case.
+            try:
+                with db.transaction():
+                    tracing.mark_stale(session["case_id"])
+            except Exception as marking:
+                diagnostics.record("import_trace_mark_failed", error=marking, import_id=import_id)
         # Report completion only after the data commit has returned.
         with db.transaction():
             db.x("""update import_sessions set stage='done',updated_at=? where import_id=? and owner_token=?

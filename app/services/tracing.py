@@ -19,6 +19,10 @@ from app import counterparty, db, ledger_navigation
 
 # A batch whose steps between main accounts exceed this is not drawn at all.
 BATCH_STEP_LIMIT = 200
+# The tracing rule's version: a case decided by another one, or whose
+# re-decision failed, is decided again (Mid 1 ruling A: the decision reads its
+# window only).
+TRACE_POLICY = "trace-window-v2"
 # The reason of a dot whose judgment sleeps: the record the user chose is gone.
 JUDGMENT_GONE = "judgment_record_gone"
 
@@ -403,6 +407,52 @@ def requested(case_id, canvas_id, anchor_id, direction, decision):
              [case_id, canvas_id, retract])
     db.x("""insert or replace into trace_requests(case_id,canvas_id,anchor_id,direction,drawn_ids) values (?,?,?,?,?)""",
          [case_id, canvas_id, int(anchor_id), direction, json.dumps(sorted(drawn))])
+    _current(case_id)
+
+
+def _current(case_id):
+    """A case whose tracing state is being decided by this rule carries its version."""
+    db.x("insert or ignore into trace_status(case_id,policy,stale) values (?,?,false)", [case_id, TRACE_POLICY])
+
+
+def needs_refresh(case_id):
+    """Whether the case's traced steps and dots wait for a re-decision (another rule, or one that failed)."""
+    row = db.q("select policy,stale from trace_status where case_id=?", [case_id])
+    if row:
+        return bool(row[0]["stale"]) or row[0]["policy"] != TRACE_POLICY
+    return bool(db.q("""select 1 from trace_requests where case_id=? union all select 1 from trace_pending where case_id=?
+        limit 1""", [case_id, case_id]))
+
+
+def mark_stale(case_id):
+    """A re-decision failed: keep that, so that it is done on the next start or opening."""
+    db.x("""insert into trace_status(case_id,policy,stale) values (?,'',true)
+            on conflict (case_id) do update set stale=true""", [case_id])
+
+
+def refresh(case_id):
+    """Decide every dot and traced step of the case again under this rule, then mark it current."""
+    rejudge(case_id, [(row["canvas_id"], row["anchor_id"], row["direction"]) for row in db.q(
+        "select canvas_id,anchor_id,direction from trace_pending where case_id=?", [case_id])])
+    accounts = {row["account"] for row in db.q("""select case when r.direction='target' then a.payee_account
+        else a.payer_account end account from trace_requests r join effective_flows a on a.case_id=r.case_id and a.id=r.anchor_id
+        where r.case_id=?""", [case_id])}
+    rederive(case_id, accounts)
+    db.x("insert or replace into trace_status(case_id,policy,stale) values (?,?,false)", [case_id, TRACE_POLICY])
+
+
+def refresh_all():
+    """On start: every case whose tracing state waits is decided again, each in its own transaction."""
+    from app import diagnostics
+    for row in db.q("select id from cases order by id"):
+        try:
+            with db.transaction():
+                if needs_refresh(row["id"]):
+                    refresh(row["id"])
+                else:
+                    _current(row["id"])
+        except Exception as error:
+            diagnostics.record("trace_refresh_failed", error=error, case_id=row["id"])
 
 
 def affirmed(case_id, canvas_id, flow_ids):
@@ -433,28 +483,28 @@ def changed_records(case_id, where, params):
 
 
 def _reachable(case_id, requests, changed, gone):
-    """The traced steps a change can reach (L5).
+    """The traced steps a change can reach (L5, Mid 1 ruling A).
 
-    A step's decision reads its account's own ledger in the anchor's
-    currency: the window and the reverse-uniqueness range (from the last
-    outflow before the anchor's day to the first inflow after it), and the
-    nearest records the ledger lists for it (PROOF_WINDOW + 1 of the other
-    kind, whose times and number decide ties and the reading bound), all in
-    whole days for records that state only a date. Only a changed record of
-    the account inside that range, a drawn or judged record that is gone, a
-    record with no time, or a ledger that mixes zoned and bare times can
-    change it."""
+    A step's decision reads its window (the records of the other kind from
+    the anchor to the next record of its kind, or the nearest PROOF_WINDOW + 1
+    without one) and the reverse-uniqueness range (to the nearest record of
+    the other kind certainly beyond the anchor), on the account's own ledger,
+    in whole days. Only a changed record of the account inside that, a drawn
+    or judged record that is gone, or a record with no time, can change it."""
     from bisect import bisect_left, bisect_right
     from datetime import datetime, time, timedelta
     from app import transaction_time
     judged = {(row["anchor_id"], row["direction"]) for row in db.q(
         "select anchor_id,direction from trace_judgments where case_id=? and chosen_id in (select unnest(?::bigint[]))",
         [case_id, sorted(gone)])} if gone else set()
-    listed = ledger_navigation.PROOF_WINDOW + 2      # neighbors() reads count + 1 time groups, count = PROOF_WINDOW + 1
+    reading = ledger_navigation.PROOF_WINDOW + 1
     ledgers, found = {}, []
 
     def start(clock):
         return datetime.combine(clock.date(), time.min)
+
+    def end(clock):
+        return start(clock) + timedelta(days=1)
 
     for request, anchor, account in requests:
         if gone & set(json.loads(request["drawn_ids"])) or (request["anchor_id"], request["direction"]) in judged:
@@ -464,34 +514,55 @@ def _reachable(case_id, requests, changed, gone):
         if not relevant:
             continue
         at = transaction_time.clock(anchor)
-        key = (account, anchor.get("currency") or "")
-        if key not in ledgers:
-            # The ledger's time basis is read over every record naming the account (_mixed_context).
-            zoned = bool(db.q("""select 1 from effective_visible_flows where case_id=? and (payer_account=? or payee_account=?)
-                and trade_time_utc is not null limit 1""", [case_id, account, account]))
-            same = [row for row in db.q("""select payer_account,trade_time_utc,cast(trade_time as varchar) trade_time
-                from effective_flows where case_id=? and (self_account=? or coalesce(self_account,'')='')
-                  and (payer_account=? or payee_account=?) and payer_account is distinct from payee_account
-                  and currency=? and trade_time is not null""", [case_id, account, account, account, key[1]])]
-            outs = sorted(transaction_time.clock(row) for row in same if row["payer_account"] == account)
-            ins = sorted(transaction_time.clock(row) for row in same if row["payer_account"] != account)
-            ledgers[key] = (outs, ins, zoned)
-        outs, ins, zoned = ledgers[key]
-        if at is None or zoned or any(item["clock"] is None or item["zoned"] for item in relevant):
+        if at is None or any(item["clock"] is None for item in relevant):
             found.append((request, anchor, account))
             continue
-        day = start(at)
-        before = bisect_left(outs, day)
-        after = bisect_left(ins, day + timedelta(days=1))
-        low = start(outs[before - 1]) if before else None
-        high = start(ins[after]) + timedelta(days=1) if after < len(ins) else None
-        # The nearest records the ledger lists for the step reach as far as their last time group.
+        key = (account, anchor.get("currency") or "")
+        if key not in ledgers:
+            rows = db.q("""select id,payer_account,trade_time_utc,cast(trade_time as varchar) trade_time from effective_flows
+                where case_id=? and (self_account=? or coalesce(self_account,'')='') and (payer_account=? or payee_account=?)
+                  and payer_account is distinct from payee_account and currency=? and trade_time is not null""",
+                        [case_id, account, account, account, key[1]])
+            dated = ledger_navigation._dated(case_id, rows)
+            sides = {}
+            for kind in ("out", "in"):
+                chosen = sorted(((transaction_time.clock(row), int(row["id"]) in dated) for row in rows
+                                 if (row["payer_account"] == account) == (kind == "out")), key=lambda item: item[0])
+                sides[kind] = (chosen, [clock for clock, _ in chosen])
+            ledgers[key] = sides
+        sides = ledgers[key]
+        anchor_dated = bool(ledger_navigation._dated(case_id, [anchor]))
+        outs, out_clocks = sides["out"]
+        ins, in_clocks = sides["in"]
+
+        def certain_next(items, clocks):
+            index = bisect_right(clocks, at)
+            if index < len(items) and items[index][0].date() == at.date() and (anchor_dated or items[index][1]):
+                index = bisect_left(clocks, end(at))
+            return items[index][0] if index < len(items) else None
+
+        def certain_previous(items, clocks):
+            index = bisect_left(clocks, at) - 1
+            if index >= 0 and items[index][0].date() == at.date() and (anchor_dated or items[index][1]):
+                index = bisect_left(clocks, start(at)) - 1
+            return items[index][0] if index >= 0 else None
+        nxt, prv = certain_next(ins, in_clocks), certain_previous(outs, out_clocks)
         if request["direction"] == "target":
-            times = sorted(set(outs[bisect_left(outs, at):]))
-            high = None if high is None or len(times) < listed else max(high, start(times[listed - 1]) + timedelta(days=1))
+            low = start(prv) if prv else None
+            if nxt is not None:
+                high = end(nxt)
+            else:
+                index = bisect_left(out_clocks, at) + reading - 1
+                high = end(out_clocks[index]) if index < len(out_clocks) else None
         else:
-            times = sorted(set(ins[:bisect_right(ins, at)]), reverse=True)
-            low = None if low is None or len(times) < listed else min(low, start(times[listed - 1]))
+            high = end(nxt) if nxt else None
+            if prv is not None:
+                low = start(prv)
+            else:
+                index = bisect_right(in_clocks, at) - reading
+                low = start(in_clocks[index]) if index >= 0 else None
+        low = None if low is None else min(low, start(at))
+        high = None if high is None else max(high, end(at))
         if any((low is None or item["clock"] >= low) and (high is None or item["clock"] < high) for item in relevant):
             found.append((request, anchor, account))
     return found
@@ -514,17 +585,20 @@ def rederive(case_id, accounts, gone=(), changed=None):
         join effective_flows a on a.case_id=r.case_id and a.id=r.anchor_id
         where r.case_id=? and case when r.direction='target' then a.payee_account else a.payer_account end
               in (select unnest(?::varchar[])) order by r.canvas_id,r.anchor_id,r.direction""", [case_id, accounts])
+    # The anchors still on their canvases, read at once; only main accounts' steps are decided.
+    anchors = {(row["_canvas"], row["id"]): _anchor(row) for row in db.q("""select f.*,cast(f.trade_time as varchar) _precise_time,
+            t.canvas_id _canvas from effective_flows f join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
+        where f.case_id=? and f.id in (select anchor_id from trace_requests where case_id=?)""", [case_id, case_id])}
+    mains = {row["account"] for row in db.q("select account from effective_main_accounts where case_id=?", [case_id])}
     steps = []
     for request in requests:
-        canvas_id, anchor_id, direction = request["canvas_id"], request["anchor_id"], request["direction"]
-        rows = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows f
-            join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id where f.case_id=? and t.canvas_id=? and f.id=?""",
-            [case_id, canvas_id, anchor_id])]
-        if not rows:
+        anchor = anchors.get((request["canvas_id"], request["anchor_id"]))
+        if anchor is None:
             continue
-        account = rows[0]["payer_account" if direction == "source" else "payee_account"]
-        if db.q("select 1 from effective_main_accounts where case_id=? and account=?", [case_id, account]):
-            steps.append((request, rows[0], account))
+        anchor = {key: value for key, value in anchor.items() if key != "_canvas"}
+        account = anchor["payer_account" if request["direction"] == "source" else "payee_account"]
+        if account in mains:
+            steps.append((request, anchor, account))
     if NARROW and changed is not None:
         steps = _reachable(case_id, steps, changed, gone)
     decisions = adopt(case_id, [decide(case_id, account, anchor, request["direction"]) for request, anchor, account in steps],

@@ -281,6 +281,16 @@ create table if not exists untracked_flows (
     primary key (case_id, canvas_id, flow_id)
 );
 
+-- The tracing rule a case's traced steps and dots were last decided by, and
+-- whether a re-decision failed since: such a case is decided again on the
+-- next start or when it is opened.
+create table if not exists trace_status (
+    case_id integer primary key,
+    policy varchar not null,
+    stale boolean not null default false,
+    updated_at timestamp default (current_timestamp at time zone 'UTC')
+);
+
 -- A step the user traced (anchor and direction on a canvas) and the records
 -- it last drew: a ledger change (a withdrawal, an import) decides it again.
 create table if not exists trace_requests (

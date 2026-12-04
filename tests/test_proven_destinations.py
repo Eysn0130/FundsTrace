@@ -663,3 +663,50 @@ def test_an_inflow_of_another_currency_does_not_end_a_step_between_main_accounts
                                           ("2026-06-01 09:30:00", A, "出", "100.00")), "b.csv", mark_own=True)
     ids = rows_by(client, cid)
     assert {str(key) for key in graph(client, cid)["tracked_ids"]} == {ids[(E, B, "100.00")], ids[(B, A, "100.00")]}
+
+
+# Ruling A of the third review: the decision reads its own window only ----------------
+
+def test_a_boundary_time_group_across_the_window_is_still_order_unknown(client, make_case):
+    """The next inflow and an outflow share 10:00; the whole group belongs to the window's end."""
+    cid = make_case("SYN boundary group")
+    imported(client, cid, statement(A, ("2026-06-02 09:00:00", B, "进", "100.00"),
+                                    ("2026-06-02 10:00:00", D, "出", "100.00")), "a.csv")
+    imported(client, cid, statement(A, ("2026-06-02 10:00:00", E, "进", "50.00")), "b.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    detail = trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])
+    assert (detail["picked_ids"], detail["decision"]) == ([], {"status": "pending", "rule": "order_unknown"})
+
+
+def test_a_record_past_the_window_does_not_change_the_decision(client, database, make_case, flow_row):
+    """A zoned record after the next inflow, or a batch there withdrawn, leaves the step as it was."""
+    from test_cases import insert_flow
+    cid = make_case("SYN past the window")
+    imported(client, cid, statement(A, ("2026-06-03 09:00:00", B, "进", "100.00"),
+                                    ("2026-06-03 10:00:00", D, "出", "100.00"),
+                                    ("2026-06-03 11:00:00", E, "进", "40.00")), "a.csv")
+    later = imported(client, cid, statement(A, ("2026-06-03 12:00:00", C, "出", "100.00")), "c.csv")["result"]["batch_id"]
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    anchor = rows_by(client, cid)[(B, A, "100.00")]
+    proven = {"status": "proven", "rule": "exact_amount"}
+    assert trace(client, cid, anchor)["decision"] == proven
+    insert_flow(database, cid, flow_row, trade_no="SYN-ZONED", trade_time="2026-06-04 09:00:00",
+                trade_time_utc="2026-06-04 01:00:00", payer_account=A, payer_name="甲", payee_account=C,
+                payee_name="丙", self_account=A, self_name="甲", amount=5)
+    assert trace(client, cid, anchor)["decision"] == proven
+    assert client.delete(f"/api/batches/{later}", params={"case_id": cid}).status_code == 200
+    assert trace(client, cid, anchor)["decision"] == proven
+
+
+@pytest.mark.parametrize(("count", "rule"), [(200, "no_exact_amount"), (201, "window_limit")])
+def test_only_the_records_in_the_window_count_toward_its_bound(client, make_case, count, rule):
+    cid = make_case(f"SYN window bound {count}")
+    rows = [("2026-06-05 08:00:00", B, "进", "100000.00")]
+    rows += [(f"2026-06-05 {9 + index // 60:02d}:{index % 60:02d}:00", D, "出", f"{index + 1}.01") for index in range(count)]
+    rows += [("2026-06-05 20:00:00", E, "进", "3.00")]
+    rows += [(f"2026-06-06 {9 + index // 60:02d}:{index % 60:02d}:00", D, "出", f"{index + 1}.03") for index in range(50)]
+    imported(client, cid, statement(A, *rows), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    from app import db
+    anchor = db.q("select id from flows where case_id=? and payee_account=? and amount=100000", [cid, A])[0]["id"]
+    assert trace(client, cid, anchor)["decision"] == {"status": "pending", "rule": rule}

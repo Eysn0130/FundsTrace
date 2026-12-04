@@ -639,7 +639,7 @@ function activateCanvas(id) {
   state.canvasId = id; state.canvasGeneration += 1; bindFeedback(); resetGraphView(); revokePhotoCrop(true);
   updateHeader(); updateGraphViewStatus();
 }
-function updateGraphLedgerSummary(summary, observationNote, undrawn) {
+function updateGraphLedgerSummary(summary, observationNote, undrawn, traceStale) {
   const node = $('#graphLedgerSummary');
   if (!node) return;
   const count = summary?.count;
@@ -647,7 +647,8 @@ function updateGraphLedgerSummary(summary, observationNote, undrawn) {
     : '';
   // Tracked records with no account to draw (placeholders at both ends) are counted, not lost.
   const missing = undrawn?.count ? `未绘制 ${fmtCount(undrawn.count)} 笔 · ${totalLabel(undrawn.amount_totals).replaceAll('\n', ' / ')}（无可显示账号）` : '';
-  const text = [ledger, missing].filter(Boolean).join(' · ');
+  // Traced steps waiting for a re-decision (a new rule, or one that failed) are named until it is done.
+  const text = [ledger, missing, traceStale ? '追踪结果待更新' : ''].filter(Boolean).join(' · ');
   if (node.textContent !== text) node.textContent = text;
 }
 function graphMetric(phase, extra = {}) {
@@ -2977,6 +2978,18 @@ async function loadGraph(retry = true, context = caseContext()) {
   else renderGraph(rebinding);
   updateHeader();
   publishedGraphSequence = read.sequence;
+  refreshStaleTracing(g, context);
+}
+
+/* A case whose traced steps wait for a re-decision (a new rule, or a failed
+ * one) is decided again once when it is opened; the canvas says so meanwhile. */
+function refreshStaleTracing(graph, context) {
+  const key = `${context.caseId}:${context.generation}`;
+  if (!graph?.trace_stale || state.traceRefreshTried === key) return;
+  state.traceRefreshTried = key;
+  void api('/api/track/refresh', { method: 'POST', ...jsonOpts({ case_id: context.caseId }) })
+    .then(() => { if (isCurrentCase(context)) return loadGraph(true, context); })
+    .catch(() => {});
 }
 
 function nodeStyle(n) {
@@ -3236,7 +3249,7 @@ function renderGraph(rebinding = null) {
   view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending),
     sameSideDotEdgeHits(g.edges, full.same_side_pending), traceDotEdgeHits(g.edges, full.trace_pending));
   view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length)).map(n => n.account));
-  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), full.undrawn);
+  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), full.undrawn, full.trace_stale);
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
     : (view.fullIndex || FundsGraphView.createIndex(g));
   view.amountWidths = typeof FundsGraphRelations !== 'undefined' && state.presentation.amountWidth.enabled

@@ -324,48 +324,78 @@ def proven(case_id, account, anchor, direction):
     def pending(rule, candidates=()):
         return {"status": "pending", "rule": rule, "rows": [], "candidates": list(candidates)}
     before = direction == "source"
-    navigation = neighbors(case_id, account, anchor, direction, PROOF_WINDOW + 1)
-    rows = navigation["rows"]
-    if navigation["status"] == "unknown":
+    currency = anchor.get("currency") or ""
+    if currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES or transaction_time.clock(anchor) is None:
         return pending("order_unknown")
-    if navigation["status"] == "limited":
-        return pending("window_limit")
-    if not rows:
-        return {"status": "none", "rule": None, "rows": [], "candidates": []}
-    if "posting_order_unknown" in navigation["reasons"]:
-        return pending("order_unknown", rows)
     anchor = {**anchor, "trade_time": transaction_time.text(transaction_time.clock(anchor))}
     at = transaction_time.clock(anchor)
-    same = "out" if before else "in"
+    same, other = ("out", "in") if before else ("in", "out")
     # A record that states only its date may fall anywhere in that day (H1).
     day = datetime.combine(at.date(), time.min)
-    same_day = _ledger_records(case_id, account, anchor, same, ">=", day, until=day + timedelta(days=1, microseconds=-1))
+    day_end = day + timedelta(days=1, microseconds=-1)
+    same_day = _ledger_records(case_id, account, anchor, same, ">=", day, until=day_end)
     boundary = _ledger_records(case_id, account, anchor, same, "<=" if before else ">=", at,
                                order="desc" if before else "asc", limit=1)
-    dated = _dated(case_id, [anchor, *rows, *boundary, *same_day])
+    dated = _dated(case_id, [anchor, *boundary, *same_day])
     anchor_dated = int(anchor["id"]) in dated
     # A record of the anchor's kind that may come on either side of it leaves the window unplaced.
     if any(anchor_dated or int(row["id"]) in dated for row in same_day):
-        return pending("order_unknown", rows)
-    window = []
+        return pending("order_unknown")
+    edge = edge_dated = None
     if boundary:
         edge = transaction_time.clock(boundary[0])
         edge_dated = int(boundary[0]["id"]) in dated
         # The next record of the anchor's kind closes the window; one at the anchor's own time is unplaced.
         if edge == at:
-            return pending("order_unknown", rows)
+            return pending("order_unknown")
+    # The window (Mid 1 ruling A): the records of the other kind from the anchor
+    # to that boundary, the boundary's own time group whole (its whole day when it
+    # states only a date). Nothing past it bears on the decision.
+    far = None if edge is None else (datetime.combine(edge.date(), time.min) + (
+        timedelta() if before else timedelta(days=1, microseconds=-1)) if edge_dated else edge)
+    if before:
+        today = _ledger_records(case_id, account, anchor, other, ">=", day, until=day_end, order="desc", full=True,
+                                limit=MAX_NEIGHBORS + 1)
+        earlier = _ledger_records(case_id, account, anchor, other, "<", day, until=far, order="desc", full=True,
+                                  limit=PROOF_WINDOW + 1)
+    else:
+        today = _ledger_records(case_id, account, anchor, other, ">=", day, until=min(day_end, far) if far else day_end,
+                                full=True, limit=MAX_NEIGHBORS + 1)
+        earlier = _ledger_records(case_id, account, anchor, other, ">", day_end, until=far, full=True,
+                                  limit=PROOF_WINDOW + 1)
+    if len(today) > MAX_NEIGHBORS:
+        return pending("window_limit")
+    if before and far is not None:
+        today = [row for row in today if transaction_time.clock(row) >= far]
+    dated |= _dated(case_id, [*today, *earlier])
+    # Records of the anchor's day whose order against it no clock proves are placed by the posting order.
+    own = own_anchor(case_id, account, anchor) if today else None
+    metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in today] + ([own["id"]] if own else []))
+    placed = []
+    for row in today:
+        clock = transaction_time.clock(row)
+        if clock == at or anchor_dated or int(row["id"]) in dated:
+            pair = principal_ledger.source_order([{"id": str(own["id"])}, {"id": str(row["id"])}], metadata) if own else None
+            if pair is None:
+                return pending("order_unknown", [*today, *earlier])
+            if (pair[0]["id"] == str(row["id"])) == before:
+                placed.append(row)
+        elif (clock < at) if before else (clock > at):
+            placed.append(row)
+    rows = [*placed, *earlier]
+    # A window mixing zoned and bare times has no common clock.
+    if len({row.get("trade_time_utc") is None for row in [anchor, *rows]}) > 1:
+        return pending("order_unknown", rows)
+    window = []
     for row in rows:
         clock = transaction_time.clock(row)
-        if boundary:
-            if clock == edge or (edge_dated or int(row["id"]) in dated) and clock.date() == edge.date():
-                return pending("order_unknown", rows)
-            if (clock < edge) if before else (clock > edge):
-                break
+        if edge is not None and (clock == edge or (edge_dated or int(row["id"]) in dated) and clock.date() == edge.date()):
+            return pending("order_unknown", rows)
         window.append(row)
-    if len(window) > PROOF_WINDOW or len(window) == len(rows) and "neighbor_boundary_order_unknown" in navigation["reasons"]:
-        return pending("window_limit", rows)
+    if len(window) > PROOF_WINDOW:
+        return pending("window_limit", window)
     if not window:
-        return pending("window_empty", rows)
+        return pending("window_empty") if boundary else {"status": "none", "rule": None, "rows": [], "candidates": []}
     amount = money_decimal(anchor["amount"])
     amounts = [money_decimal(row["amount"]) for row in window]
     exact = [row for row, value in zip(window, amounts) if value == amount]
@@ -587,7 +617,7 @@ _NOT_THE_ANCHOR = """f.id<>? and f.id not in (select m.flow_id from fact_fold_me
 
 
 def _ledger_records(case_id, account, anchor, kind, comparison, at, *, until=None, order="asc", limit=None,
-                    other_currency=False):
+                    other_currency=False, full=False):
     """The account's own-ledger records of one kind on one side of ``at`` (up to ``until``), not the anchor's own.
 
     ``kind`` is ``in`` (the account receives), ``out`` (it pays) or ``any``;
@@ -601,7 +631,7 @@ def _ledger_records(case_id, account, anchor, kind, comparison, at, *, until=Non
     if until is not None:
         clauses.append(f"trade_time {'<=' if comparison.startswith('>') else '>='} cast(? as timestamp)")
         params.append(transaction_time.text(until))
-    rows = _query(f"""select f.id,f.amount,f.currency,f.trade_time_utc,cast(trade_time as varchar) _clock
+    rows = _query(f"""select {'f.*' if full else 'f.id,f.amount,f.currency,f.trade_time_utc'},cast(trade_time as varchar) _clock
         from effective_flows f where case_id=? and (self_account=? or coalesce(self_account,'')='') and {endpoint}
           and {"currency is distinct from ?" if other_currency else "currency=?"}
           and payer_account is distinct from payee_account and trade_time is not null
