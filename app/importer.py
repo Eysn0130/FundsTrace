@@ -60,6 +60,27 @@ FIELD_SYNONYMS = {
     "expense_amt": ["借方发生额", "支出金额", "支出发生额", "转出金额", "付方发生额", "借方金额"],
 }
 
+# 常见表头的另一些写法（table-structure-reading-v1）。只由表格解析在该读法下读取；
+# 旧会话按冻结版本解释，旧读表规则仍只用上表。查询账号、查询卡号是查询条件，不在此列。
+READING_SYNONYMS = {
+    "trade_no": ["交易订单号"],
+    "trade_time": ["入账日期", "入账时间", "会计日期", "交易日", "受理时间", "处理时间",
+                   "txn_date", "trx_date", "txn_time", "trx_time"],
+    "payer_name": ["汇款人名称", "汇款人户名"],
+    "payer_account": ["汇款人账号"],
+    "amount": ["发生额", "人民币金额", "trx_amt", "txn_amt"],
+    # 可用余额 stays out: the balance chain does not read an available balance.
+    "balance": ["联机余额"],
+    "currency": ["货币代号"],
+    "summary": ["交易说明"],
+    "self_account": ["主账号", "账户账号", "支付账号", "支付账户", "支付账户号"],
+    "self_name": ["账户名", "帐户名"],
+    "counter_name": ["收/付方名称", "收付方名称", "收/付方户名", "对方账户名", "对方帐户名", "对方帐户名称", "cpty_name"],
+    "counter_account": ["收/付方账号", "收付方账号", "对方账户账号", "对方帐户账号", "cpty_acct", "cpty_account"],
+    "counter_bank": ["对方开户机构"],
+    "direction": ["资金流向", "进出标志", "dr_cr"],
+}
+
 # 模式 B 中，带收支标志的流水常把收/付款人列当作交易对手
 B_EXTRA = {
     "counter_name": ["收款人名称", "付款人名称", "收款人", "付款人", "收款户名", "付款户名"],
@@ -766,9 +787,28 @@ def _ledger_key(books, r, default_currency=""):
     return "ledger", facts, own
 
 
+# Session-level readings a committed source records with its provenance:
+# {name: the versions it may state}. A reading not named here is never stored.
+SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1"})}
+
+
+def valid_readings(readings):
+    """Whether a source's recorded readings are known names and versions."""
+    return (isinstance(readings, dict) and bool(readings)
+            and all(isinstance(value, str) and value in SOURCE_READINGS.get(name, ()) for name, value in readings.items()))
+
+
+def readings_json(source):
+    """The stored form of a source's readings, or None when it records none."""
+    readings = source.get("readings")
+    return json.dumps(readings, ensure_ascii=False, sort_keys=True, separators=(",", ":")) if readings else None
+
+
 def _provenance_metadata(provenance, filename, mode, rows, *, _row_refs=None):
     """Validate trusted parser metadata before any persistent write."""
     source = dict(provenance)
+    if source.get("readings") is not None and not valid_readings(source["readings"]):
+        raise ImportError("来源读法版本无效")
     from . import pdf_import, pdf_text_import, pdf_text_observations, table_import, table_archive
     table_source = (source.get("row_kind") == table_import.ROW_KIND
                     and source.get("parser_version") in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES))
@@ -1229,9 +1269,10 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
             del position, key, disposition
         del existing, final_ids, seen, books
         if source:
-            con.execute("insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,row_kind,origin,imported_at) values (?,?,?,?,?,?,?,?,?,?,'upload',current_timestamp at time zone 'UTC')",
+            con.execute("insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,row_kind,origin,imported_at,readings_json) values (?,?,?,?,?,?,?,?,?,?,'upload',current_timestamp at time zone 'UTC',?)",
                         [source["source_id"], case_id, filename, source["sha256"], source["size_bytes"], mode,
-                         json.dumps(source["mapping"], ensure_ascii=False, sort_keys=True), source["sheet"], source["parser_version"], source["row_kind"]])
+                         json.dumps(source["mapping"], ensure_ascii=False, sort_keys=True), source["sheet"], source["parser_version"], source["row_kind"],
+                         readings_json(source)])
 
         batch_id = db.q("select nextval('batch_seq') id")[0]["id"]
         db.x("insert into batches(id, case_id, filename, mode, rows_total, rows_imported, rows_skipped, rows_dup) values (?,?,?,?,?,?,?,?)",
@@ -1419,9 +1460,10 @@ def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, s
                     if ambiguous is None:
                         ambiguous = rows.store.mapping()
                     ambiguous.add(key)
-        con.execute("insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,row_kind,origin,imported_at) values (?,?,?,?,?,?,?,?,?,?,'upload',current_timestamp at time zone 'UTC')",
+        con.execute("insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,row_kind,origin,imported_at,readings_json) values (?,?,?,?,?,?,?,?,?,?,'upload',current_timestamp at time zone 'UTC',?)",
                     [source["source_id"], case_id, filename, source["sha256"], source["size_bytes"], mode,
-                     json.dumps(source["mapping"], ensure_ascii=False, sort_keys=True), source["sheet"], source["parser_version"], source["row_kind"]])
+                     json.dumps(source["mapping"], ensure_ascii=False, sort_keys=True), source["sheet"], source["parser_version"], source["row_kind"],
+                     readings_json(source)])
         batch_id = con.execute("select nextval('batch_seq')").fetchone()[0]
         con.execute("insert into batches(id,case_id,filename,mode,rows_total,rows_imported,rows_skipped,rows_dup) values (?,?,?,?,?,0,?,0)",
                     [batch_id, case_id, filename, mode, (stats or {}).get("total", len(rows)), (stats or {}).get("skipped", 0)])

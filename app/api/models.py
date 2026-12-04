@@ -898,6 +898,8 @@ class ImportResult(ContractModel):
     # How the file, or each member, was read, as a versioned label (biff-v1, html-v2, text-v1, ...).
     reading: str | None = Field(default=None, exclude_if=lambda reading: reading is None)
     member_readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings)
+    readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings,
+                                     description="Session-level readings this source was read by, name to version.")
 
 
 class ImportMemberResult(ContractModel):
@@ -1185,6 +1187,8 @@ class ImportRecordPage(ContractModel):
     total: int
     page: int
     page_size: int
+    readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings,
+                                     description="Session-level readings this source was read by, name to version.")
 
 
 class ImportOriginalCell(ContractModel):
