@@ -364,25 +364,35 @@ def _standing(case_id, rows):
     fact is dormant and ``notes`` says why: ``{decision id: (reason, verdict,
     flows it touches)}``.
 
-    A stored row is held by every current row of the same member bytes,
-    whatever container brought them (member digest and physical row; the
-    digest fixes the size, which the stored format does not carry): a verdict
-    given on a table still applies when the same bytes come back as an
-    archive member or a directory entry. Copies of one row on several flows
-    are one original, so the verdict applies to each of them (recheck of
-    99d0198, item 7 follow-up C); a side is ambiguous only when its rows now
-    lie on different flows.
+    A stored row is the row of that full identity while it exists, as before
+    (review of e1ad329): byte-identical members of one archive are other
+    rows, never this one. Only a row whose full identity no longer exists
+    (withdrawn and added again in another container or by the directory
+    entry, or restored from a package) is found through the rows of the same
+    member bytes (member digest and physical row; the digest fixes the size,
+    which the stored format does not carry), each of them then holding it
+    (recheck of 99d0198, item 7 follow-up C). A side is ambiguous when its
+    rows now lie on different flows; two sides sharing a flow are dormant,
+    never expanded over their copies.
     """
-    copies = defaultdict(set)
+    owner, copies = defaultdict(set), defaultdict(set)
     for flow_id, found in rows.items():
         for row in found:
+            owner[row["identity"]].add(flow_id)
             copies[row["identity"][3], row["identity"][4]].add(flow_id)
+    decisions = _decisions(case_id)
+    stored = {identity for decision in decisions for side in ("left", "right", "group") for identity in decision[side]}
+    existing = _existing(case_id, stored - owner.keys())
 
     def holders(identities):
         """The flows holding each of these rows now, one set per row held anywhere."""
-        return {frozenset(found) for identity in identities if (found := copies.get((identity[3], identity[4])))}
+        found = set()
+        for identity in identities:
+            held = owner.get(identity) or (copies.get((identity[3], identity[4])) if identity not in existing else None)
+            if held:
+                found.add(frozenset(held))
+        return found
 
-    decisions = _decisions(case_id)
     replaced = {decision["supersedes"] for decision in decisions if decision["supersedes"]}
     standing, cliques, notes = {}, [], {}
     for decision in decisions:
@@ -412,6 +422,24 @@ def _standing(case_id, rows):
         if touched:
             notes[decision["decision_id"]] = (reason, decision["verdict"], touched)
     return standing, cliques, notes
+
+
+def _existing(case_id, identities):
+    """Those of these stored row identities that an active source of the case still holds."""
+    if not identities:
+        return set()
+    wanted = sorted(identities)
+    return {(row["source_sha256"], int(row["source_size"]), row["member_path"], row["member_sha256"], int(row["source_row"]))
+            for row in db.q_raw("""
+        select s.sha256 source_sha256,s.size_bytes source_size,r.member_path,m.sha256 member_sha256,r.source_row
+        from (select unnest(?::varchar[]) k_sha,unnest(?::bigint[]) k_size,unnest(?::varchar[]) k_path,
+                     unnest(?::varchar[]) k_member,unnest(?::bigint[]) k_row) k
+        join import_sources s on s.case_id=? and s.sha256=k.k_sha and s.size_bytes=k.k_size
+        join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
+        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.member_path=k.k_path
+            and r.source_row=k.k_row
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+            and m.sha256=k.k_member""", [*map(list, zip(*wanted)), case_id])}
 
 
 class _Apart:
@@ -480,6 +508,7 @@ def _resolve(case_id, groups, rows):
     facts = sorted([(seq, "pair", pair, verdict, decision_id) for pair, (verdict, decision_id, seq) in standing.items()]
                    + [(seq, "group", flows, "separate", decision_id) for decision_id, seq, flows in cliques],
                    key=lambda item: item[0])
+    applied = set()
     for _, scope, subject, verdict, decision_id in facts:
         if scope == "group":
             apart.add_clique(decision_id, {flow_id: classes.find(flow_id) for flow_id in subject})
@@ -492,11 +521,13 @@ def _resolve(case_id, groups, rows):
                   "event" if left in confirmed or right in confirmed else
                   "conflict" if _conflicts(rows, classes, left, right, apart) else None)
         if reason:
-            notes[decision_id] = (reason, verdict, [left, right])
+            notes.setdefault(decision_id, (reason, verdict, [left, right]))
         else:
             classes.union(left, right)
             classes.joined.append((decision_id, left, right))
-    return classes, apart, standing, notes
+            applied.add(decision_id)
+    # A verdict read on several copies of its rows that applies to one of them is in effect.
+    return classes, apart, standing, {key: value for key, value in notes.items() if key not in applied}
 
 
 def _judged(rows, classes, left, right, apart):
@@ -1110,6 +1141,10 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
                 select ?,?,unnest(?::varchar[]),unnest(?::varchar[]),unnest(?::bigint[]),unnest(?::varchar[]),
                     unnest(?::varchar[]),unnest(?::bigint[]),unnest(?::bigint[])""",
              [case_id, decision_id, *map(list, zip(*side_rows))])
+        # An answer that cannot take effect now is refused, never accepted dormant (review of e1ad329).
+        dormant = _resolve(case_id, *_groups(case_id))[3].get(decision_id)
+        if dormant is not None:
+            raise ServiceError(409, "same_side_conflict", f"这项认定现在不能生效：{DORMANT[dormant[0]]}")
         rebuild(case_id)
         mirror_pairs.rebuild(case_id)
         analysis_snapshot.invalidate(case_id, refresh_source_index=False)

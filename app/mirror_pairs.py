@@ -1212,7 +1212,7 @@ class _Run:
     Components link consecutive members at most once; matching removes members
     as they are reached. Both walk the chain to the next unmarked index. Equal
     values keep the order of the records' original rows (``_order``, set by
-    _pending and _GroupPairs), else of their IDs."""
+    _group, _pending and _GroupPairs), else of their IDs."""
 
     def __init__(self, items, value):
         self.items = sorted(items, key=lambda node: (value(node), node.get("_order", ()), node["id"]))
@@ -1634,7 +1634,9 @@ def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, ord
     which of a pair is shown kept, by their original rows' content rather
     than their IDs (recheck of 99d0198, item 7 follow-up B)."""
     keys = keys or {}
-    order = lambda row: (row["trade_time"], keys.get(row["id"], ()), row["id"])
+    for row in (*left_rows, *right_rows):
+        row["_order"] = keys.get(row["id"], row.get("_order", ()))
+    order = lambda row: (row["trade_time"], row["_order"], row["id"])
     left_rows, right_rows = sorted(left_rows, key=order), sorted(right_rows, key=order)
     members = [row["id"] for row in (*left_rows, *right_rows)]
     rows_by_id = {row["id"]: row for row in (*left_rows, *right_rows)}
