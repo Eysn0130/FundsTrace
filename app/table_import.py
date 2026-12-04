@@ -3807,6 +3807,14 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         row = [cell.stored if index in stored_columns else cell for index, cell in enumerate(row)]
         _read_spelling(6)
     formula_columns = sorted(index + 1 for index in stored_columns)
+    # Summary and channel cells read a formula by its stored result too
+    # (_text_field_cell); one without a stored result adds no text, said so
+    # on the record (review of fa3ce0e, medium).
+    text_formulas = {item["index"]: cell for field in ("summary", "channel") for item in candidates.get(field, [])
+                     if "index" in item and isinstance(cell := _value(row, item), _WorkbookValue) and cell.formula}
+    text_shown = any(cell.stored.formula_text not in ("", "=") for cell in text_formulas.values() if cell.stored is not None)
+    formula_columns = sorted({*formula_columns, *(index + 1 for index, cell in text_formulas.items() if cell.stored is not None)})
+    unread_text_columns = sorted(index + 1 for index, cell in text_formulas.items() if cell.stored is None)
     if any((isinstance(value := _value(row, item), _WorkbookValue) and value.invalid_type)
            or (isinstance(value, _XlsxError) and any("region_parent_row" in claim
                for items in candidates.values() for claim in items))
@@ -4280,12 +4288,15 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes["_resolved_own_side"] = "payee" if direction == "in" else "payer" if direction == "out" else ""
     if formula_columns:
         # An XLSX cell keeps its formula text for the original view; a BIFF8 one cannot show it ("=").
-        shown = any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula_text not in ("", "=")
-                    for field in critical_fields for item in candidates[field] if "index" in item)
+        shown = text_shown or any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula_text not in ("", "=")
+                                  for field in critical_fields for item in candidates[field] if "index" in item)
         basis = (f"原表第 {'、'.join(map(str, formula_columns))} 列{_FORMULA_BASIS}"
                  + ("；公式原文见原格。" if shown else "。"))
         # Another reason does not drop the formula basis: both are recorded.
         notes["reason"] = f"{notes['reason']} {basis}" if notes.get("reason") else basis
+    if unread_text_columns:
+        unread = f"原表第 {'、'.join(map(str, unread_text_columns))} 列为公式，没有保存的计算结果，未读。"
+        notes["reason"] = f"{notes['reason']} {unread}" if notes.get("reason") else unread
     return result, "accepted", "transaction_valid", {**notes, "financial_effect": "source_reported", "flow_sha256": flow_digest(result)}
 
 
@@ -6658,9 +6669,10 @@ def parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vou
 def _registered_feedback_layout(headers, profile):
     """A fixed feedback layout (28, 31, 32, 35, 37 or 39 columns).
 
-    These layouts never read a formula's stored result, whatever route or
-    format reaches them (review of the F24 change, medium 4): a formula in
-    such a row stays pending as formula_value.
+    These layouts never read a formula's stored result in a transaction
+    field, whatever route or format reaches them (review of the F24 change,
+    medium 4): such a row stays pending as formula_value. Summary and channel
+    cells read as in an ordinary table (review of fa3ce0e, medium).
     """
     from . import feedback_import
     names = [_text(_header_value(header, profile)) for header in headers]
@@ -6671,11 +6683,18 @@ def _registered_feedback_layout(headers, profile):
                           UNIFORM_FEEDBACK_35_COLUMNS, UNIFORM_FEEDBACK_37_COLUMNS, BANK_FEEDBACK_39_COLUMNS})
 
 
-def _without_stored_results(row):
-    if not any(isinstance(cell, _WorkbookValue) and cell.stored is not None for cell in row):
+def _without_stored_results(row, candidates):
+    """A fixed feedback layout's row with no stored formula result in its
+    transaction fields: a formula there stays pending as formula_value. Its
+    summary and channel cells read as in an ordinary table (review of fa3ce0e)."""
+    columns = {item["index"] for field, items in (candidates or {}).items()
+               if field not in {"summary", "channel", "feedback_reason"} for item in items if "index" in item}
+    if not any(isinstance(cell, _WorkbookValue) and cell.stored is not None and index in columns
+               for index, cell in enumerate(row)):
         return row
-    return [dataclasses.replace(cell, stored=None) if isinstance(cell, _WorkbookValue) and cell.stored is not None else cell
-            for cell in row]
+    return [dataclasses.replace(cell, stored=None)
+            if isinstance(cell, _WorkbookValue) and cell.stored is not None and index in columns else cell
+            for index, cell in enumerate(row)]
 
 
 def _region_row_headers(headers, profile):
@@ -7397,7 +7416,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         tier_binding = table_tiered_headers.binding(sheet["sha256"], initial_tier)
                 continue
             if fixed_layout:
-                row = _without_stored_results(row)
+                row = _without_stored_results(row, candidates)
             number = len(plan["records"]) + 1
             key = record_key(sheet["path"], sheet["sha256"], index)
             details = {"sheet": sheet["name"], "source_row": str(index), "financial_effect": "not_a_flow"}
@@ -8033,7 +8052,10 @@ def _feedback_member_outcome(headers, cells, generic, profile, *, header_names=N
     from . import feedback_import
     if header_names is None:
         header_names = (_text(header) for header in headers)
-    source = {header: _text(value) for header, value in zip(header_names, cells)}
+    # Formula cells reaching the adapter are text cells (a formula in a
+    # transaction field is held first): read by the stored result, or no text.
+    source = {header: (_text_field_cell(value) or "") if isinstance(value, _WorkbookValue) and value.formula else _text(value)
+              for header, value in zip(header_names, cells)}
     row, disposition, reason, legacy_details, _context = feedback_import._transaction(
         source, feedback_import.MICROSECOND_EVIDENCE_PROFILE if profile in MICROSECOND_ARCHIVE_PROFILES
         else feedback_import.EVIDENCE_PROFILE, transaction_status_policy=transaction_status_policy)

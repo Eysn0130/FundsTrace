@@ -424,3 +424,78 @@ def test_another_reason_keeps_the_formula_basis_beside_it(client, note):
     unit_reason = "R4C1 的计量声明未能绑定到本行及其原金额列"
     assert records[2]["details"]["reason"] == f"{unit_reason} 原表第 5 列为公式，按工作簿保存的计算结果读；公式原文见原格。"
     assert records[3]["details"]["reason"] == unit_reason
+
+
+def _fixed_layout(kind, column, formula, cached):
+    """The 28 feedback columns as XLSX or XLS, one formula in ``column`` of the transaction row."""
+    from app import feedback_import
+    from test_folder_evidence import transaction
+    source = transaction(**{"摘要说明": "合成摘要"})
+    rows = [list(feedback_import.COLUMNS), [source.get(name, "") for name in feedback_import.COLUMNS]]
+    index = feedback_import.COLUMNS.index(column)
+    if kind == "xlsx":
+        rows[1][index] = "=" + formula
+        letter = chr(ord("A") + index) if index < 26 else "A" + chr(ord("A") + index - 26)
+        stored = {} if cached is None else {f"{letter}2": ("", cached) if isinstance(cached, (int, float)) else ("str", cached)}
+        return "fixed.xlsx", _workbook(rows, stored)
+    import xlwt
+    from test_table_xls_reader import formula_workbook
+    from xls_fixtures import workbook
+    rows[1][index] = xlwt.Formula(formula)
+    raw = workbook([("Fixed", rows)])
+    if cached is None:
+        return "fixed.xls", formula_workbook(raw, cache_kind="empty", cached=None)
+    kind_of = "number" if isinstance(cached, (int, float)) else "string"
+    return "fixed.xls", formula_workbook(raw, cache_kind=kind_of, cached=cached)
+
+
+def _fixed_outcome(client, name, blob):
+    from test_folder_evidence import complete, preview
+    import uuid
+    cid = _case(client, f"Synthetic fixed layout {name} {uuid.uuid4().hex[:8]}")
+    view = preview(client, cid, [(name, blob)], scope_bank=None)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done", job
+    records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
+    flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    return view["table_summary"]["profile"], records, flows
+
+
+@pytest.mark.parametrize("kind", ["xlsx", "xls"])
+def test_a_fixed_feedback_layout_reads_a_text_formula_like_an_ordinary_table(client, kind):
+    """Review of fa3ce0e (medium): a formula in the summary of the fixed 28
+    feedback columns emptied the summary silently. Text columns read as in an
+    ordinary table (the stored result); a transaction field stays pending."""
+    profile, records, flows = _fixed_outcome(client, *_fixed_layout(kind, "摘要说明", '"合成"&"文字"', "合成文字"))
+    assert profile.startswith("funds-trace-table-archive-v")
+    assert [(record["disposition"], record["reason_code"]) for record in records] == [("imported", "transaction_valid")]
+    assert [(flow["summary"], flow["amount"]) for flow in flows] == [("合成文字", "10.25")]
+    # A formula without a stored result is not read, and the record says so.
+    _, records, flows = _fixed_outcome(client, *_fixed_layout(kind, "摘要说明", '"合成"&"文字"', None))
+    assert [(flow["summary"], flow["amount"]) for flow in flows] == [("", "10.25")]
+    column = __import__("app.feedback_import", fromlist=["COLUMNS"]).COLUMNS.index("摘要说明") + 1
+    assert f"原表第 {column} 列为公式，没有保存的计算结果，未读。" in records[0]["details"]["reason"]
+    # The amount is a transaction field of the fixed layout: pending.
+    _, records, flows = _fixed_outcome(client, *_fixed_layout(kind, "交易金额", "10+0.25", 10.25))
+    assert [(record["disposition"], record["reason_code"]) for record in records] == [("unresolved", "formula_value")]
+    assert flows == []
+
+
+def test_the_closed_feedback_adapter_reads_a_text_formula_by_its_stored_result(client, monkeypatch):
+    """The closed 28-column adapter (archive-v7, XLS) reads a summary formula
+    by its stored result as well; a formula amount stays pending."""
+    from app import table_archive
+    from test_folder_evidence import complete, preview
+    outcomes = []
+    for column, formula, cached in (("摘要说明", '"合成"&"文字"', "合成文字"), ("交易金额", "10+0.25", 10.25)):
+        cid = _case(client, f"Synthetic closed adapter {column}")
+        with monkeypatch.context() as selection:
+            selection.setattr(table_archive, "evidence_profile", lambda _: table_archive.XLS_EVIDENCE_PROFILE)
+            view = preview(client, cid, [_fixed_layout("xls", column, formula, cached)], scope_bank=None)
+            assert view["table_summary"]["profile"] == table_archive.XLS_EVIDENCE_PROFILE
+            job = complete(client, cid, view)
+        assert job["stage"] == "done", job
+        records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
+        flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+        outcomes.append(([(r["disposition"], r["reason_code"]) for r in records], [f["summary"] for f in flows]))
+    assert outcomes == [([("imported", "transaction_valid")], ["合成文字"]), ([("unresolved", "formula_value")], [])]
