@@ -1270,3 +1270,49 @@ def test_x23_only_a_stated_total_with_a_direction_is_left_out(client, make_case)
         summary = preview(client, make_case(word + direction), lines(X23_HEAD, *X23_ROWS, total))["table_summary"]
         assert summary["accepted"] == booked, (word, direction, summary["reason_counts"])
         assert table_structure_reading.FOOTER_REASON not in summary["reason_counts"], word
+
+
+def rewritten_meta(archive, **changes):
+    """The package with its meta.json fields changed (None removes a field)."""
+    import zipfile
+    source, target = zipfile.ZipFile(io.BytesIO(archive)), io.BytesIO()
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as out:
+        for item in source.infolist():
+            data = source.read(item.filename)
+            if item.filename == "meta.json":
+                meta = json.loads(data)
+                for key, value in changes.items():
+                    meta.pop(key, None) if value is None else meta.__setitem__(key, value)
+                data = json.dumps(meta).encode()
+            out.writestr(item.filename, data)
+    return target.getvalue()
+
+
+def package_meta(archive):
+    import zipfile
+    return json.loads(zipfile.ZipFile(io.BytesIO(archive)).read("meta.json"))
+
+
+def test_a_package_carrying_source_readings_is_format_10_and_older_ones_restore(client, database, make_case):
+    case = make_case()
+    complete(client, case, preview(client, case, lines(HEAD, *ROWS)))
+    archive = client.get(f"/api/cases/{case}/export").content
+    meta = package_meta(archive)
+    assert (meta["format"], meta["base_format"]) == (case_packages.READINGS_FORMAT, 6), meta
+    # Without the readings column the same case exports its former format and
+    # restores sources that record no reading.
+    former = make_case("former")
+    complete(client, former, preview(client, former, lines(HEAD, *ROWS)))
+    database.x("update import_sources set readings_json=null where case_id=?", [former])
+    old_archive = client.get(f"/api/cases/{former}/export").content
+    assert package_meta(old_archive)["format"] == 6 and "base_format" not in package_meta(old_archive)
+    restored = client.post("/api/cases/import", files={"file": ("old.fundcase", old_archive)})
+    assert restored.status_code == 200, restored.text
+    assert [row["readings_json"] for row in database.q(
+        "select readings_json from import_sources where case_id=?", [restored.json()["case_id"]])] == [None]
+    # The column and the format go together; a newer format is named as such.
+    for payload, message in ((rewritten_meta(archive, format=6, base_format=None), "来源读法列只属于格式 10"),
+                             (rewritten_meta(old_archive, format=10, base_format=6), "来源读法列只属于格式 10"),
+                             (rewritten_meta(archive, format=11), "案件包版本较新")):
+        refused = client.post("/api/cases/import", files={"file": ("tampered.fundcase", payload)})
+        assert refused.status_code == 400 and message in refused.text, refused.text

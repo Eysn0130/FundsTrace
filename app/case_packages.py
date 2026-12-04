@@ -42,9 +42,12 @@ JOURNAL_PKG_COLS = {
     "import_records": "source_id, record_no, member_path, source_row, record_key, disposition, reason_code, details_json",
 }
 # A source's session-level readings (importer.SOURCE_READINGS) travel as one
-# more import_sources column, present only when a source of the case records
-# one; a package without it restores sources that record none.
+# more import_sources column. A package carrying it is format 10, over the
+# base format it records like 8 and 9 (and it may carry their tables); a
+# package without it restores sources that record none.
 SOURCE_READINGS_COL = "readings_json"
+READINGS_FORMAT = 10
+LATEST_FORMAT = READINGS_FORMAT
 EVIDENCE_PKG_COLS = {"evidence_sources": "source_id, batch_id, active"}
 OPERATION_PKG_COLS = {"import_source_operations": "source_id, batch_id, active"}
 # Same-pair decisions are case facts (ticket P0-2). Present only in format 8,
@@ -141,12 +144,15 @@ def export_package(case_id):
             has_cells = any(con.execute(f"select 1 from {table} where case_id=? limit 1", [case_id]).fetchone()
                             for table in ("source_number_cells", "same_side_groups"))
             base_format = 7 if has_zoned else 6 if has_operations else 5 if has_resolution else 4 if has_table_records else 3 if has_cancellation_rules else 2
+            has_readings = bool(con.execute("select 1 from import_sources where case_id=? and readings_json is not null limit 1",
+                                            [case_id]).fetchone())
             metadata={
                 "name": case_name, "exported_at": datetime.datetime.now().isoformat(),
-                "format": 9 if same_side or has_cells else 8 if decisions else base_format,
+                "format": (READINGS_FORMAT if has_readings else 9 if same_side or has_cells else 8 if decisions
+                           else base_format),
                 "source_files": "not_included",
             }
-            if decisions or same_side or has_cells:
+            if has_readings or decisions or same_side or has_cells:
                 metadata["base_format"] = base_format
             from .services import materials
             material_metadata=materials.package_metadata(case_id)
@@ -172,8 +178,6 @@ def export_package(case_id):
             has_journals = any(con.execute(f"select 1 from {table} where case_id=? limit 1", [case_id]).fetchone()
                                for table in JOURNAL_PKG_COLS)
             rows = 0
-            has_readings = bool(con.execute("select 1 from import_sources where case_id=? and readings_json is not null limit 1",
-                                            [case_id]).fetchone())
             for table, cols in _ALL_PKG_COLS.items():
                 if table == "flows" and has_zoned:
                     cols = ZONED_FLOW_COLS
@@ -1975,21 +1979,26 @@ def _validate_package(content, directory):
                 _invalid("缺少 meta.json / flows.parquet")
             with archive.open("meta.json") as member:
                 meta = json.loads(member.read(MAX_PACKAGE_META_BYTES + 1).decode("utf-8"))
-            if not isinstance(meta, dict) or type(meta.get("format")) is not int or meta["format"] not in (1, 2, 3, 4, 5, 6, 7, 8, 9):
+            if isinstance(meta, dict) and type(meta.get("format")) is int and meta["format"] > LATEST_FORMAT:
+                _invalid("案件包版本较新，请先升级程序后再导入")
+            if not isinstance(meta, dict) or type(meta.get("format")) is not int or meta["format"] not in range(1, LATEST_FORMAT + 1):
                 _invalid("不支持的格式版本")
+            readings_format = meta["format"] == READINGS_FORMAT
             mirror_members = {f"{table}.parquet" for table in MIRROR_PKG_COLS} & set(names)
             same_side_members = {f"{table}.parquet" for table in SAME_SIDE_PKG_COLS} & set(names)
-            if meta["format"] in (8, 9):
-                # Same-pair (8) and same-side (9) data over an ordinary base
-                # format; every other rule below reads the base format unchanged.
+            if meta["format"] in (8, 9, READINGS_FORMAT):
+                # Same-pair (8) and same-side (9) data, and source readings
+                # (10, which may also carry 8 and 9's tables), over an ordinary
+                # base format; every other rule below reads the base format.
                 if type(meta.get("base_format")) is not int or meta["base_format"] not in (2, 3, 4, 5, 6, 7):
                     _invalid(f"格式 {meta['format']} 缺少有效的基础格式")
                 if len(mirror_members) not in ((2,) if meta["format"] == 8 else (0, 2)):
                     _invalid("同笔认定表必须成对提供")
                 decided = {f"{table}.parquet" for table in ("same_side_decisions", "same_side_decision_members")} & set(names)
-                if meta["format"] == 8 and same_side_members or meta["format"] == 9 and (
-                        not same_side_members or len(decided) == 1):
+                if meta["format"] == 8 and same_side_members or meta["format"] == 9 and not same_side_members or len(decided) == 1:
                     _invalid("同侧待核数据只属于格式 9，认定表须成对提供")
+                if readings_format and "import_sources.parquet" not in names:
+                    _invalid("格式 10 须带来源追溯表")
                 meta["format"] = meta["base_format"]
             elif mirror_members or same_side_members or "base_format" in meta:
                 _invalid("同笔认定表只属于格式 8，同侧待核数据只属于格式 9")
@@ -2028,7 +2037,9 @@ def _validate_package(content, directory):
             for table, path in paths.items():
                 cols = [c.strip() for c in (ZONED_FLOW_COLS if table == "flows" and meta["format"] == 7 else _ALL_PKG_COLS[table]).split(",")]
                 actual = [r[0] for r in check.execute("describe select * from read_parquet(?)", [str(path)]).fetchall()]
-                if table == "import_sources" and SOURCE_READINGS_COL in actual:
+                if table == "import_sources" and (SOURCE_READINGS_COL in actual) != readings_format:
+                    _invalid("来源读法列只属于格式 10")
+                if table == "import_sources" and readings_format:
                     cols.append(SOURCE_READINGS_COL)
                 if len(actual) != len(cols) or set(actual) != set(cols):
                     _invalid(f"{table} 列不符合格式")
