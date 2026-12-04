@@ -55,6 +55,37 @@ _RESUMED_AFTER_RESTART = "_resumed_after_restart"
 GENERATION_KEY = "_interpretation_generation"
 UPGRADE_REREAD_KEY = "_upgrade_reread"
 UPGRADE_REVERTED_KEY = "_upgrade_reverted"
+# The code that froze a commit request, and when: a redo runs that request only
+# under the same code; after an update the original is previewed again first.
+_CODE_IDENTITY_KEY = "_code_identity"
+_COMMITTED_AT_KEY = "_committed_at"
+_code_identity = None
+
+
+def code_identity():
+    """The program reading frozen requests: its version and the reading versions it carries."""
+    global _code_identity
+    if _code_identity is None:
+        from app import table_contracts, table_sign_declarations, table_time_formats
+        from .import_posting_overlap import POSTING_IDENTITY_VERSION
+        root = Path(__file__).resolve().parents[2]
+        try:
+            version = json.loads((root / "desktop" / "package.json").read_text(encoding="utf-8"))["version"]
+        except (OSError, ValueError, KeyError):
+            version = os.environ.get("FUNDS_TRACE_APP_VERSION", "")
+        sources = hashlib.sha256()
+        for path in sorted((root / "app").rglob("*.py")) if (root / "app").is_dir() else ():
+            sources.update(path.relative_to(root).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
+        identity = {"version": version, "sources": sources.hexdigest(),
+                    "profiles": sorted({*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES,
+                                        *feedback_import.SUPPORTED_PROFILES, *evidence_resolution.PROFILES,
+                                        pdf_import.PROFILE, pdf_text_import.PROFILE, importer.PARSER_VERSION}),
+                    "readings": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
+                                 POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION]}
+        _code_identity = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:32]
+    return _code_identity
+
+
 _ACCOUNT_USE_CODE_TRIAL = "_account_use_code_trial_v1"
 _REFERENCE_COLUMNS_TRIAL = "_verified_reference_columns_v1"
 _TRANSACTION_STATUS_POLICY = "_transaction_status_policy"
@@ -1665,26 +1696,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                         import_preview_cache.key(cache_session, _table_profile(cache_session), _table_overrides(cache_session)),
                         parsed, pure_stamp):
                     parsed = None  # The finite cache now owns this one original plan.
-        deliberate_confirmation = (result.get("table_summary") or {}).get("profile") in {
-            *table_import.RETAINED_CSV_SOURCE_PROFILES, *table_import.CSV_TAIL_ORDINARY_PROFILES,
-            table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE,
-            table_import.DEPOSIT_DIRECTION_TRIAL_PROFILE, table_import.REPORTED_PERSONNEL_FEEDBACK_PROFILE,
-            table_import.REPORTED_SUBACCOUNT_FIELDS_PROFILE, table_import.SCOPED_SHORT_ADDRESS_FEEDBACK_PROFILE,
-            table_import.SCOPED_CLIENT_FEEDBACK_PROFILE}
-        summary = result.get("table_summary") or {}
-        from .import_posting_overlap import HOLD
-        # Same-use text columns only offer an optional choice of summary or
-        # channel wording; they never withhold an otherwise automatic upload.
-        deliberate_confirmation = (deliberate_confirmation or posting_owner.KEY in request
-                                   or HOLD in request
-                                   or _stored_direction_alternatives(request)
-                                   or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
-        if (summary.get("unresolved") and not summary.get("accepted")
-                and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict"}.intersection(
-                    summary.get("reason_counts", {}))):
-            deliberate_confirmation = True
-        result["automatic"] = not deliberate_confirmation and reference_basis is None and not (
-            result.get("reference_policy_available") and reference_choice_conflict)
+        result["automatic"] = not _preview_needs_confirmation(result, request, reference_basis=reference_basis,
+                                                             reference_choice_conflict=reference_choice_conflict)
         return result
     except BaseException:
         if created:
@@ -1693,6 +1706,30 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
         raise
     finally:
         _close_staging(parsed)
+
+
+def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False):
+    """Whether a preview waits for the user rather than committing on its own."""
+    from . import ordinary_posting_review as posting_owner
+    from .import_posting_overlap import HOLD
+    summary = result.get("table_summary") or {}
+    deliberate = summary.get("profile") in {
+        *table_import.RETAINED_CSV_SOURCE_PROFILES, *table_import.CSV_TAIL_ORDINARY_PROFILES,
+        table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE,
+        table_import.DEPOSIT_DIRECTION_TRIAL_PROFILE, table_import.REPORTED_PERSONNEL_FEEDBACK_PROFILE,
+        table_import.REPORTED_SUBACCOUNT_FIELDS_PROFILE, table_import.SCOPED_SHORT_ADDRESS_FEEDBACK_PROFILE,
+        table_import.SCOPED_CLIENT_FEEDBACK_PROFILE}
+    # Same-use text columns only offer an optional choice of summary or
+    # channel wording; they never withhold an otherwise automatic upload.
+    deliberate = (deliberate or posting_owner.KEY in request or HOLD in request
+                  or _stored_direction_alternatives(request)
+                  or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
+    if (summary.get("unresolved") and not summary.get("accepted")
+            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict"}.intersection(
+                summary.get("reason_counts", {}))):
+        deliberate = True
+    return deliberate or reference_basis is not None or bool(
+        result.get("reference_policy_available") and reference_choice_conflict)
 
 
 async def _upload(case_id, file, surface, *, resolve_evidence=False, intake_trial=False, receive=None):
@@ -2337,6 +2374,8 @@ def _run(import_id, prepared=None):
             processed_total = len((plan or table_plan)["records"]) if plan or table_plan else len(rows)
             db.x("update import_sessions set stage='importing',total=?,updated_at=? where import_id=?",
                  [processed_total, _now(), import_id])
+        if request.get(_RESUMED_AFTER_RESTART):
+            _await_first_screen()
         # One shared transaction includes the receipt, provenance and account
         # changes. Restart can never observe durable rows without their receipt.
         # No other write may run between the data commit and the completion
@@ -3016,7 +3055,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                         request[_TRIAL_LAYOUT_DECISION] = stored[_TRIAL_LAYOUT_DECISION]
             from . import upgrade_reread
             request[GENERATION_KEY] = upgrade_reread.REREAD_GENERATION
-            request.update(extra or {})
+            request.update({_CODE_IDENTITY_KEY: code_identity(), _COMMITTED_AT_KEY: _now().isoformat()}, **(extra or {}))
             db.x("""update import_sessions set mode=?,mapping_json=?,request_json=?,stage='parsing',done=0,total=0,
                       result_json=null,error_code=null,attempt=attempt+1,owner_token=?,updated_at=?
                       where import_id=?""", [body.mode, _json(mapping), _json(request), OWNER_TOKEN, _now(), import_id])
@@ -3045,7 +3084,7 @@ def legacy_commit(body):
     return _commit(body.case_id, body.import_id, body, "legacy")
 
 
-_RESUMED_NOTICE = "上次中断的导入已在本次启动后按留存原件自动完成"
+_RESUMED_NOTICE = "该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账"
 
 
 def _resumed(session):
@@ -3069,7 +3108,7 @@ def _progress(case_id, import_id, surface):
     if stage == "done" and feedback:
         result["message"] = f"自动处理完成，全部 {feedback['record_total']} 条来源记录已保存"
     if stage == "done" and result["resumed_after_restart"]:
-        result["message"] = _RESUMED_NOTICE
+        result["message"] = f"{result['message']}；{_RESUMED_NOTICE}"
     if stage == "done" and (result["result"] or {}).get("source_id"):
         # Read only committed journal facts. In-flight writes have no per-file
         # completion receipt and must not be presented as successful imports.
@@ -3811,13 +3850,16 @@ def recover_interrupted():
     """Call once during startup, after the single database owner is established.
 
     An interrupted commit committed nothing: its data, receipt and provenance
-    share one transaction. When its frozen request, its retained original and
-    its case remain, it is redone once from that original (maintainer decision
-    P6), as the same session with its next attempt; a redo interrupted again
-    waits for the user. A committed receipt only has its completion reported.
+    share one transaction, which the stop rolled back. When its frozen request,
+    its retained original and its case remain, it is redone once (maintainer
+    decision P6), one at a time in commit order so duplicates are attributed as
+    they would have been. A request frozen by other code is not run as is: the
+    original is previewed again and committed only when that preview needs no
+    confirmation and maps the same. A redo interrupted again waits for the user.
+    A committed receipt only has its completion reported.
     """
     import_preview_cache.discard()
-    resumed = []
+    queue = []
     with db.transaction():
         now = _now()
         # The receipt and its facts committed together; only the completion
@@ -3832,26 +3874,118 @@ def recover_interrupted():
             if ("mode" not in request or request.get(_RESUMED_AFTER_RESTART) or request.get(UPGRADE_REREAD_KEY)
                     or not row["case_exists"] or not _source_available(row)):
                 continue
+            same_code = request.get(_CODE_IDENTITY_KEY) == code_identity()
+            # Marked once here: a redo stopped again is never redone. A request
+            # frozen by other code counts its attempt when it is committed again.
             db.x("""update import_sessions set request_json=?,stage='parsing',done=0,total=0,result_json=null,
-                      error_code=null,attempt=attempt+1,owner_token=?,updated_at=? where import_id=?""",
-                 [_json({**request, _RESUMED_AFTER_RESTART: True}), OWNER_TOKEN, now, row["import_id"]])
-            resumed.append(row["import_id"])
+                      error_code=null,attempt=attempt+?,owner_token=?,updated_at=? where import_id=?""",
+                 [_json({**request, _RESUMED_AFTER_RESTART: True}), int(same_code), OWNER_TOKEN, now, row["import_id"]])
+            queue.append((request.get(_COMMITTED_AT_KEY) or row["updated_at"].isoformat(), row["import_id"],
+                          same_code, row["case_id"], row["surface"], request))
         rows = db.q_raw("""update import_sessions set stage='error',done=0,result_json=null,error_code='import_interrupted',
                            updated_at=?,expires_at=? where stage in ('parsing','importing')
                            and (owner_token is null or owner_token<>?) returning import_id""",
                         [now, now + dt.timedelta(days=30), OWNER_TOKEN])
+    queued = {item[1] for item in queue}
     for row in interrupted:
-        diagnostics.record("import_interrupted", import_id=row["import_id"], stage=row["stage"])
-    for import_id in resumed:
+        diagnostics.record("import_resumed" if row["import_id"] in queued else "import_interrupted",
+                           import_id=row["import_id"], stage=row["stage"])
+    queue.sort(key=lambda item: (item[0], item[1]))
+    if queue:
         try:
-            threading.Thread(target=_run, args=(import_id,), daemon=True, name=f"import-{import_id[:8]}").start()
+            threading.Thread(target=_redo_interrupted, args=(queue,), daemon=True, name="import-resume").start()
         except Exception:
-            with db.transaction():
-                now = _now()
-                db.x("""update import_sessions set stage='error',error_code='import_interrupted',updated_at=?,expires_at=?
-                          where import_id=? and owner_token=? and stage='parsing'""",
-                     [now, now + dt.timedelta(days=30), import_id, OWNER_TOKEN])
-    return {"recovered": len(rows), "resumed": len(resumed)}
+            for _, import_id, *_ in queue:
+                _leave_interrupted(import_id)
+    return {"recovered": len(rows), "resumed": len(queue)}
+
+
+def _leave_interrupted(import_id):
+    with db.transaction():
+        now = _now()
+        db.x("""update import_sessions set stage='error',error_code='import_interrupted',done=0,result_json=null,
+                  updated_at=?,expires_at=? where import_id=? and result_json is null and stage<>'done'""",
+             [now, now + dt.timedelta(days=30), import_id])
+    return False
+
+
+class _NotRedone(Exception):
+    pass
+
+
+def _commit_after_update(case_id, import_id, surface, frozen):
+    """Preview the retained original under this code; commit only an automatic, equally mapped preview.
+
+    One transaction: the session stays in progress until committed again, or
+    returns to its interrupted request untouched.
+    """
+    from app.api.models import CommitRequest, RepreviewRequest
+    policy = {"reference_policy": frozen["reference_policy"]} if frozen.get("reference_policy") else {}
+    try:
+        with db.transaction():
+            db.x("update import_sessions set stage='ready' where import_id=? and owner_token=? and stage='parsing'",
+                 [import_id, OWNER_TOKEN])
+            result = _repreview(str(case_id), import_id, RepreviewRequest(mode=frozen["mode"], mapping=frozen["mapping"],
+                                                                           **policy), surface)
+            request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
+                                          [import_id])[0]["request_json"] or "{}")
+            if (result.get("automatic") is False or _preview_needs_confirmation(
+                    result, request, reference_basis=request.get("reference_policy_basis"))
+                    or result.get("mode") != frozen["mode"] or result.get("mapping") != frozen["mapping"]):
+                raise _NotRedone()
+            revision = (result.get("layout_review") or {}).get("revision") if surface == "v1" else None
+            body = CommitRequest(mode=frozen["mode"], mapping=frozen["mapping"],
+                                 self_accounts=frozen.get("self_accounts") or [], mark_accounts=frozen.get("mark_accounts"),
+                                 **({"ready_revision": revision} if revision else {}),
+                                 **({"material_group_id": frozen["material_group_id"]} if frozen.get("material_group_id") else {}),
+                                 **policy)
+            _commit(str(case_id), import_id, body, surface, start=False, extra={_RESUMED_AFTER_RESTART: True})
+        return True
+    except (_NotRedone, ServiceError, ValueError):
+        return _leave_interrupted(import_id)
+
+
+def _redo_interrupted(queue):
+    """One worker, in commit order: each redo finishes before the next begins."""
+    for _, import_id, same_code, case_id, surface, frozen in queue:
+        try:
+            if same_code or _commit_after_update(case_id, import_id, surface, frozen):
+                _run(import_id)
+        except Exception as error:
+            diagnostics.record("import_failed", error=error, import_id=import_id, code="import_failed")
+            _leave_interrupted(import_id)
+
+
+# The workbench's first requests after a start must not wait behind a redo's
+# write lock (the desktop gives the first screen 120 s). A redo starts writing
+# once the workbench page has been requested and requests have paused; the
+# desktop host announces that its window will ask, so a redo waits for it.
+_activity = {"page": None, "last": 0.0, "expected": False}
+_FIRST_SCREEN_QUIET = 2.0
+_FIRST_SCREEN_LIMIT = 60.0
+
+
+def expect_first_screen():
+    """Called by the desktop host before serving: its window loads the workbench next."""
+    _activity["expected"] = True
+
+
+def note_request(path):
+    import time
+    now = time.monotonic()
+    _activity["last"] = now
+    if path == "/" and _activity["page"] is None:
+        _activity["page"] = now
+
+
+def _await_first_screen():
+    import time
+    started = time.monotonic()
+    while ((_activity["page"] is not None or _activity["expected"])
+           and time.monotonic() - started < _FIRST_SCREEN_LIMIT):
+        if _activity["page"] is not None and time.monotonic() - _activity["last"] >= _FIRST_SCREEN_QUIET:
+            return
+        time.sleep(0.1)
 
 
 def cleanup_uploads(case_id=None, now=None, dry_run=True):
