@@ -3892,12 +3892,25 @@ def recover_interrupted():
                            import_id=row["import_id"], stage=row["stage"])
     queue.sort(key=lambda item: (item[0], item[1]))
     if queue:
+        global _resume_worker
         try:
-            threading.Thread(target=_redo_interrupted, args=(queue,), daemon=True, name="import-resume").start()
+            _resume_worker = threading.Thread(target=_redo_interrupted, args=(queue,), daemon=True, name="import-resume")
+            _resume_worker.start()
         except Exception:
+            _resume_worker = None
             for _, import_id, *_ in queue:
                 _leave_interrupted(import_id)
     return {"recovered": len(rows), "resumed": len(queue)}
+
+
+_resume_worker = None
+
+
+def wait_resumed(timeout=None):
+    """Until the imports redone at start have finished (the upgrade re-read runs after them)."""
+    worker = _resume_worker
+    if worker is not None:
+        worker.join(timeout)
 
 
 def _leave_interrupted(import_id):

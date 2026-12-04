@@ -977,6 +977,7 @@ class RereadStatus(ContractModel):
     message: str | None
     revert_available: bool
     revert_blocked: str | None
+    needs_review: list[RereadSkippedSource]
 
 
 class ImportSessionList(ContractModel):

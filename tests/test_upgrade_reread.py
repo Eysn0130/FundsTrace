@@ -7,22 +7,33 @@ identity (original digest, member, physical row). The previous revision stays
 inspectable and one click restores it exactly, unless the case was written
 since. Synthetic statements only.
 """
+from decimal import Decimal
+import json
+
 import pytest
 
 from app import table_import
 from app.services import imports, upgrade_reread
 from test_api_v1 import poll
+from test_import_auto_resume import interrupted_commit
+from test_mirror_pending_groups import decide
+from test_mirror_verdict_durability import into, out
 
 HEADER = "交易时间,本方账号,对方账号,交易金额,收付标志,币种\n"
 ROWS = ("2026-03-01 10:00:00,000101,000202,100.00,收,CNY\n"
         "2026-03-01 11:00:00,000101,000303,-20.00,支,CNY\n"
         "2026-03-01 12:00:00,000101,000404,30.00,支,CNY\n")
 BLOCKED = "升级后这个案件又有新的导入或认定，不能一键退回"
+UPDATED_AGAIN = "程序在重读之后又更新过，上一修订不能一键退回"
 
 
-def load(client, cid, text, name="statement.csv"):
+def load(client, cid, text, name="statement.csv", mapping=None):
     base = f"/api/v1/cases/{cid}"
-    ready = client.post(base + "/imports/preview", files={"file": (name, text.encode())}).raise_for_status().json()
+    blob = text.encode() if isinstance(text, str) else text
+    ready = client.post(base + "/imports/preview", files={"file": (name, blob)}).raise_for_status().json()
+    if mapping:  # the user changes the mapping and previews again before confirming
+        ready = client.post(base + f"/imports/{ready['import_id']}/preview", json={
+            "mode": ready["mode"], "mapping": mapping(ready["mapping"])}).raise_for_status().json()
     submission = {"mode": ready["mode"], "mapping": ready["mapping"]}
     if ready.get("layout_review"):
         submission["ready_revision"] = ready["layout_review"]["revision"]
@@ -41,6 +52,25 @@ def upgrade(monkeypatch, generation=1):
 
     monkeypatch.setattr(table_import, "_amount_field", read_negative_as_absolute)
     monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", generation)
+
+
+def upgrade_amounts(monkeypatch, readings):
+    """A synthetic upgrade that reads the given (field, amount) pairs differently, and nothing else."""
+    real = table_import._amount_field
+
+    def read(row, candidates, name, issues):
+        value = real(row, candidates, name, issues)
+        return readings.get((name, value), value)
+
+    monkeypatch.setattr(table_import, "_amount_field", read)
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", 1)
+
+
+def tracked(database, cid):
+    """The canvas references, by the counted fact they point at."""
+    return database.q_raw("""select cast(f.amount as varchar) amount,f.payer_account,f.payee_account,t.canvas_id
+        from tracked_flows t join effective_flows f on f.case_id=t.case_id and f.id=t.flow_id
+        where t.case_id=? order by all""", [cid])
 
 
 def facts(database, cid):
@@ -85,15 +115,16 @@ def test_an_upgrade_rereads_the_case_and_the_previous_revision_is_inspectable_an
         client, database, old_case, monkeypatch):
     cid = old_case
     before = facts(database, cid)
+    references = tracked(database, cid)
+    assert len(references) == 2
     assert status(client, cid)["state"] == "none"
     upgrade(monkeypatch)
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     # The current revision counts the negative row under the new reading.
     assert counted(client, cid) == (3, "150.00")
     after = facts(database, cid)
-    kept = {row["id"] for row in before["flows"]} & {row["id"] for row in after["flows"]}
-    assert len(kept) == 2  # the unchanged rows keep their flows, references and marks
-    assert {row["flow_id"] for row in after["tracked"]} >= kept and after["mains"] == before["mains"]
+    # The unchanged rows keep their canvas references and marks, on the flows that now carry them.
+    assert tracked(database, cid) == references and after["mains"] == before["mains"]
     current = status(client, cid)
     assert current["state"] == "current" and current["revert_available"] is True
     summary = current["summary"]
@@ -219,3 +250,121 @@ def test_nothing_runs_while_the_generation_is_zero(client, database, old_case):
     assert upgrade_reread.REREAD_GENERATION == 0
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
     assert facts(database, old_case) == before
+
+
+def test_a_source_the_new_reading_maps_differently_waits_for_review(client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic case mapped by hand")
+    # The user left the currency column unmapped when confirming the old reading.
+    load(client, cid, HEADER + ROWS, mapping=lambda mapping: {k: v for k, v in mapping.items() if k != "currency"})
+    before = facts(database, cid)
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert facts(database, cid) == before
+    current = status(client, cid)
+    assert current["state"] == "none"
+    [waiting] = current["needs_review"]
+    assert (waiting["filename"], waiting["reason"]) == ("statement.csv", "reread_needs_review")
+
+
+def test_after_a_further_update_the_previous_revision_is_not_restored(client, database, old_case, monkeypatch):
+    cid = old_case
+    upgrade(monkeypatch)
+    upgrade_reread.run_pending()
+    written = facts(database, cid)
+    monkeypatch.setattr(imports, "_code_identity", "synthetic-later-version")
+    current = status(client, cid)
+    assert current["revert_available"] is False and current["revert_blocked"] == UPDATED_AGAIN
+    refused = client.post(f"/api/v1/cases/{cid}/reread/revert")
+    assert refused.status_code == 409
+    assert refused.json()["error"] == {"code": "reread_revert_blocked", "message": UPDATED_AGAIN}
+    assert facts(database, cid) == written
+
+
+def test_the_reread_waits_for_interrupted_imports_redone_at_start(client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic case with an interrupted old-reading import")
+    iid = interrupted_commit(database, monkeypatch, cid, (HEADER + ROWS).encode())
+    upgrade(monkeypatch)
+    # Same code: the redo runs the frozen request, read under the old generation.
+    assert imports.recover_interrupted()["resumed"] == 1
+    upgrade_reread.start_background()
+    upgrade_reread.wait_idle()
+    assert poll(client, cid, iid)["stage"] == "done"
+    # The case was re-read once the redo had finished, not left waiting for the next start.
+    [row] = database.q_raw("select generation,state from case_rereads where case_id=?", [cid])
+    assert (row["generation"], row["state"]) == (1, "none")  # the synthetic redo already read the new way
+    assert counted(client, cid) == (3, "150.00")
+
+
+def mirror_case(client, make_case):
+    cid = make_case("Synthetic two-ledger case with a verdict")
+    load(client, cid, *reversed(out("payer.csv", ("2026-01-01 09:00:00", "1.00", "999.00"),
+                                    ("2026-01-03", "100.00", "899.00"))))
+    load(client, cid, *reversed(into("payee.csv", ("2026-01-01 09:30:00", "2.00", "502.00"),
+                                     ("2026-01-03 15:00:00", "100.00", "602.00"))))
+    flows = [int(item["id"]) for item in client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 100}).json()["items"]]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": flows}).status_code == 200
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert decide(client, cid, group, "separate").status_code == 200
+    return cid
+
+
+def pending(client, cid):
+    return len(client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"])
+
+
+def test_a_verdict_on_unchanged_facts_survives_the_reread(client, database, make_case, monkeypatch):
+    cid = mirror_case(client, make_case)
+    load(client, cid, HEADER + ROWS)
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    current = status(client, cid)
+    assert current["state"] == "current" and current["summary"]["total"] == 1
+    assert current["summary"]["verdicts_to_confirm"] == 0
+    assert pending(client, cid) == 0
+    assert len(tracked(database, cid)) == 4
+
+
+def test_a_verdict_on_a_changed_fact_goes_back_to_the_user(client, database, make_case, monkeypatch):
+    cid = mirror_case(client, make_case)
+    # Both sides now read 100.10, their balances agreeing: still one candidate pair, a changed fact.
+    upgrade_amounts(monkeypatch, {("amount", Decimal("100.00")): Decimal("100.10"),
+                                  ("balance", Decimal("899.00")): Decimal("898.90"),
+                                  ("balance", Decimal("602.00")): Decimal("602.10")})
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    current = status(client, cid)
+    assert current["state"] == "current" and current["summary"]["changed"] == 2
+    assert current["summary"]["verdicts_to_confirm"] == 2
+    assert "其中 2 笔原有认定需重新确认" in current["message"]
+    assert pending(client, cid) == 1
+    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    assert pending(client, cid) == 0
+
+
+def test_a_same_side_verdict_survives_the_reread(client, database, make_case, monkeypatch):
+    from test_same_side_pending import A2, C2, REVIEW_FILES, _decide, _flows, _graph, _import, _named, _numbered, _sources
+
+    def open_pairs():
+        """The pending same-side pairs among the three numbered files, by original row."""
+        rows = {str(item["id"]): tuple(sorted({_named(source) for source in _sources(client, cid, item["id"])}))
+                for item in _flows(client, cid)}
+        rows = {key: value for key, value in rows.items() if value and value[0][0] in REVIEW_FILES}
+        graph = _graph(client, cid, list(rows))
+        return sorted(sorted(tuple(sorted((rows[str(left)], rows[str(right)]))) for left, right in group["open_pairs"])
+                      for group in graph.get("same_side_pending", []))
+
+    cid = make_case("Synthetic case with a same-side verdict")
+    for name in ("A.csv", "B.csv", "C.csv"):
+        _import(client, cid, name, _numbered(REVIEW_FILES[name]))
+    load(client, cid, HEADER + ROWS)
+    unjudged = open_pairs()
+    assert _decide(client, cid, [A2[0], C2[0]], "separate").status_code == 200
+    judged = open_pairs()
+    assert judged != unjudged
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    current = status(client, cid)
+    assert current["state"] == "current" and current["needs_review"] == []
+    assert len(current["summary"]["rows"]) == 1  # only the negative row changed; all four files were read again
+    assert database.q("select count(*) n from import_sessions where case_id=? and request_json like '%_upgrade_reread%'",
+                      [cid])[0]["n"] == 4
+    assert open_pairs() == judged

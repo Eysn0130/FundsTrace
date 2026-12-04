@@ -30,6 +30,7 @@ from .cases import ServiceError
 REREAD_GENERATION = 0
 
 BLOCKED = "升级后这个案件又有新的导入或认定，不能一键退回"
+UPDATED_AGAIN = "程序在重读之后又更新过，上一修订不能一键退回"
 NOTHING_TO_REVERT = "当前没有可以退回的升级重读"
 # User data that is not part of a revision: canvases keep their layout, main
 # marks and identity notes stay as the user left them, receipts are history.
@@ -42,6 +43,10 @@ _worker_lock = threading.Lock()
 
 class _Unchanged(Exception):
     pass
+
+
+class _Moved(Exception):
+    """The case was written while its originals were being read: try again at the next start."""
 
 
 def revision_root():
@@ -60,7 +65,8 @@ def _row(case_id):
 def _set(case_id, **fields):
     current = _row(case_id) or {"case_id": case_id, "generation": 0, "declined_generation": 0, "state": "none",
                                 "snapshot_dir": None, "staging_dir": None, "write_revision": None,
-                                "summary_json": None, "progress_done": 0, "progress_total": 0}
+                                "summary_json": None, "progress_done": 0, "progress_total": 0,
+                                "code_identity": None, "review_json": None}
     current.update(fields, updated_at_utc=_now())
     columns = list(current)
     db.x(f"insert or replace into case_rereads({','.join(columns)}) values ({','.join('?' for _ in columns)})",
@@ -91,9 +97,9 @@ def _eligible(case_id):
     return sources
 
 
-def _busy(case_id):
-    return bool(db.q_raw("select 1 from import_sessions where case_id=? and stage in ('parsing','importing') limit 1",
-                         [case_id]))
+def _busy(case_id, own=()):
+    return bool(db.q_raw("""select 1 from import_sessions where case_id=? and stage in ('parsing','importing')
+        and import_id not in (select unnest(?::varchar[])) limit 1""", [case_id, list(own)]))
 
 
 def _due():
@@ -134,10 +140,11 @@ def _fact(row):
 
 
 def _compare(before, after):
-    """N by original-row identity, and the flow each unchanged counted fact now uses."""
+    """N by original-row identity; the flow each unchanged counted fact now uses, and
+    the flow each changed one now uses (its original row still counted)."""
     from decimal import Decimal
     counts = {"added": 0, "removed": 0, "changed": 0}
-    by_currency, samples, mapping = {}, [], []
+    by_currency, samples, mapping, followed = {}, [], [], []
 
     def money(currency):
         return by_currency.setdefault(currency or "", {"currency": currency or "", "added": 0, "removed": 0, "changed": 0,
@@ -149,11 +156,16 @@ def _compare(before, after):
         news = [row for row in new_rows if row["flow_id"] is not None]
         old_facts, new_facts = [_fact(row) for row in olds], [_fact(row) for row in news]
         unchanged = [fact for fact in old_facts if fact in new_facts]
+        changed_olds = []
         for old in olds:
             match = next((new for new in news if _fact(new) == _fact(old) and new.get("_paired") is None), None)
             if match is not None:
                 match["_paired"] = True
                 mapping.append((old["flow_id"], match, old))
+            else:
+                changed_olds.append(old)
+        followed.extend((old["flow_id"], new, old) for old, new in zip(
+            changed_olds, [new for new in news if new.get("_paired") is None]))
         if sorted(map(json.dumps, old_facts)) == sorted(map(json.dumps, new_facts)):
             continue
         rest_old = [fact for fact in old_facts if fact not in unchanged]
@@ -182,7 +194,7 @@ def _compare(before, after):
                    "removed_amount": format(entry["removed_amount"], ".2f")}
                   for _, entry in sorted(by_currency.items())]
     total = sum(counts.values())
-    return {**counts, "total": total, "by_currency": currencies, "rows": samples}, mapping
+    return {**counts, "total": total, "by_currency": currencies, "rows": samples}, mapping, followed
 
 
 def _quoted(path):
@@ -222,9 +234,15 @@ def _remap_canvases(case_id, mapping):
                                                                            canvas["id"], case_id])
 
 
-def _carry_over(case_id, mapping, tracked, new_versions):
-    """Keep what the user did on rows whose counted fact is unchanged, on the flow it now uses."""
-    moved = {old: new["flow_id"] for old, new, _ in mapping if old != new["flow_id"]}
+def _carry_over(case_id, mapping, followed, tracked, new_versions):
+    """Keep what the user did on the flow each original row now uses.
+
+    Canvas references follow the row, also when its fact changed. A same-pair
+    verdict follows only an unchanged fact: on a changed one it goes back to
+    the user. Same-side verdicts and main marks are kept by original row and
+    account and need nothing here.
+    """
+    moved = {old: new["flow_id"] for old, new, _ in (*mapping, *followed) if old != new["flow_id"]}
     for row in tracked:
         flow = moved.get(row["flow_id"], row["flow_id"])
         db.x("insert or ignore into tracked_flows(case_id,flow_id,canvas_id,tracked_at) select ?,?,?,? "
@@ -250,7 +268,11 @@ def _prepare(case_id, old):
         preview = imports._upload_sync(threading.Event(), case_id, stream, old["filename"], "v1")
     new_id = preview["import_id"]
     try:
-        if not preview.get("automatic"):
+        # As for an import redone after an update (F45): only a preview that needs
+        # no confirmation and maps the original as its import did is committed.
+        frozen = json.loads(old["request_json"] or "{}")
+        if (not preview.get("automatic") or preview.get("mode") != frozen.get("mode")
+                or preview.get("mapping") != frozen.get("mapping")):
             raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
         revision = (preview.get("layout_review") or {}).get("revision")
         body = CommitRequest(mode=preview["mode"], mapping=preview["mapping"], mark_accounts=[],
@@ -298,6 +320,10 @@ def reread_case(case_id):
         with db.import_transaction():
             old_ids = [old["import_id"] for old, _, _ in prepared]
             new_ids = [new_id for _, new_id, _ in prepared]
+            still = db.q_raw("""select count(*) n from import_source_operations where case_id=? and active
+                and source_id in (select unnest(?::varchar[]))""", [case_id, old_ids])[0]["n"]
+            if _busy(case_id, new_ids) or still != len(old_ids):
+                raise _Moved()
             before = _facts(case_id, old_ids)
             flows_before = {row["id"] for row in db.q_raw("select id from flows where case_id=?", [case_id])}
             tracked = db.q_raw("select flow_id,canvas_id,tracked_at from tracked_flows where case_id=?", [case_id])
@@ -310,13 +336,13 @@ def reread_case(case_id):
                 if stage["stage"] != "done":
                     raise RuntimeError(f"re-read import ended {stage['stage']} {stage['error_code']}")
             after = _facts(case_id, new_ids)
-            summary, mapping = _compare(before, after)
+            summary, mapping, followed = _compare(before, after)
             if summary["total"] == 0:
                 raise _Unchanged()
             versions = {row["source_id"]: row["parser_version"] for row in db.q_raw(
                 "select source_id,parser_version from import_sources where case_id=? and source_id in (select unnest(?::varchar[]))",
                 [case_id, new_ids])}
-            moved = _carry_over(case_id, mapping, tracked, versions)
+            moved = _carry_over(case_id, mapping, followed, tracked, versions)
             db.con().execute("create temp table reread_mapping(new_id bigint, old_id bigint)")
             try:
                 if moved:
@@ -332,7 +358,8 @@ def reread_case(case_id):
             analysis_snapshot.invalidate(case_id)
             _set(case_id, generation=REREAD_GENERATION, state="current", snapshot_dir=str(staging), staging_dir=None,
                  summary_json=json.dumps(summary, ensure_ascii=False), write_revision=analysis_snapshot.revision(case_id),
-                 progress_done=len(sources))
+                 progress_done=len(sources), code_identity=imports.code_identity(),
+                 review_json=json.dumps(skipped, ensure_ascii=False))
         if previous.get("snapshot_dir") and previous["snapshot_dir"] != str(staging):
             _remove(previous["snapshot_dir"])
         return "current"
@@ -342,8 +369,13 @@ def reread_case(case_id):
             # Nothing counted changes: the generation is recorded, any earlier revision stays as it was.
             _set(case_id, generation=REREAD_GENERATION, staging_dir=None,
                  state=previous.get("state") if previous.get("state") in ("current", "reverted") else "none",
-                 progress_done=len(sources))
+                 progress_done=len(sources), review_json=json.dumps(skipped, ensure_ascii=False))
         return "unchanged"
+    except _Moved:
+        _discard(prepared, staging)
+        with db.transaction():
+            _set(case_id, staging_dir=None, state="pending")
+        return "waiting"
     except Exception as error:
         diagnostics.record("import_failed", error=error, code="upgrade_reread_failed")
         _discard(prepared, staging)
@@ -380,6 +412,8 @@ def run_pending():
     counts = {"reread": 0, "skipped": 0}
     if REREAD_GENERATION <= 0:
         return counts
+    from . import imports
+    imports.wait_resumed()  # interrupted imports are redone first (F45)
     cleanup()
     for case_id in _due():
         outcome = reread_case(case_id)
@@ -421,14 +455,27 @@ def status(case_id):
         row = _row(case_id) or {}
         state = row.get("state", "none")
         summary = json.loads(row["summary_json"]) if row.get("summary_json") and state in ("current", "reverted") else None
-        blocked = None
-        if state == "current" and analysis_snapshot.revision(case_id) != row.get("write_revision"):
-            blocked = BLOCKED
+        if summary:
+            summary.pop("sessions", None)
+        blocked = _blocked(case_id, row) if state == "current" else None
         return {"case_id": str(case_id), "generation": REREAD_GENERATION, "state": state,
                 "progress": {"done": row.get("progress_done", 0), "total": row.get("progress_total", 0)}
                 if state in ("running", "pending") else None,
                 "summary": summary, "message": _message(summary) if summary else None,
-                "revert_available": state == "current" and blocked is None, "revert_blocked": blocked}
+                "revert_available": state == "current" and blocked is None, "revert_blocked": blocked,
+                "needs_review": json.loads(row["review_json"]) if row.get("review_json") else []}
+
+
+def _blocked(case_id, row):
+    """Why the previous revision cannot be restored as it was, or None."""
+    from . import imports
+    # A snapshot is restored only under the program that wrote it: a later
+    # update may have migrated or re-derived what the snapshot holds.
+    if row.get("code_identity") != imports.code_identity():
+        return UPDATED_AGAIN
+    if analysis_snapshot.revision(case_id) != row.get("write_revision"):
+        return BLOCKED
+    return None
 
 
 def _message(summary):
@@ -447,8 +494,8 @@ def revert(case_id):
         row = _row(case_id)
         if not row or row["state"] != "current" or not row["snapshot_dir"]:
             raise ServiceError(409, "reread_revert_unavailable", NOTHING_TO_REVERT)
-        if analysis_snapshot.revision(case_id) != row["write_revision"]:
-            raise ServiceError(409, "reread_revert_blocked", BLOCKED)
+        if reason := _blocked(case_id, row):
+            raise ServiceError(409, "reread_revert_blocked", reason)
         directory = Path(row["snapshot_dir"])
         manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
         if manifest["case_id"] != case_id:
