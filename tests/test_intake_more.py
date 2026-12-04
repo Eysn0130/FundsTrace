@@ -73,3 +73,43 @@ def test_unreadable_members_of_every_read_kind_survive_a_case_package(client, ma
     restored = client.post("/api/cases/import", files={"file": ("kinds.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
     assert committed_total(client, restored.json()["case_id"]) == (3, Decimal("60.00"))
+
+
+def text_table(delimiter="\t", encoding="utf-8-sig", prefix="A"):
+    return ("\r\n".join(delimiter.join(row) for row in [HEADER, *rows(prefix, ("10.00", "20.00", "30.00"))]) + "\r\n").encode(encoding)
+
+
+@pytest.mark.parametrize("raw", [text_table("\t"), text_table(",", "gb18030"), text_table("\t", "utf-16")],
+                         ids=["utf8-tab", "gb18030-comma", "utf16-tab"])
+def test_a_text_table_named_xls_is_read_as_text(client, make_case, raw):
+    cid = make_case("SYN text named xls")
+    response = upload(client, cid, "网银导出.xls", raw)
+    assert response.status_code == 200, response.text
+    view = response.json()
+    assert view["filename"] == "网银导出.xls"
+    assert view["table_summary"]["accepted"] == 3 and view["table_summary"]["currency_totals"] == {"CNY": "60.00"}
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == 3, job
+    assert client.get(f"/api/v1/cases/{cid}/sources/{job['result']['source_id']}/file").content == raw
+    package = client.get(f"/api/cases/{cid}/export")
+    restored = client.post("/api/cases/import", files={"file": ("text-xls.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+
+
+def test_a_text_table_named_xls_inside_a_folder_is_read_as_text(client, make_case):
+    cid = make_case("SYN text xls member")
+    view = directory(client, cid, [("a.csv", csv_bytes("C", ("1.00",))), ("网银.xls", text_table("\t", prefix="T")),
+                                   ("页面.xls", html_table(prefix="H"))]).json()
+    assert failures(view) == {}
+    assert view["table_summary"]["accepted"] == 7 and view["table_summary"]["currency_totals"] == {"CNY": "121.00"}
+
+
+@pytest.mark.parametrize("raw", [
+    "交易时间,本方账号\t交易对手账卡号,交易金额\t收付标志\r\n2026-01-01 10:00:00,A\tB,1.00\t出\r\n".encode(),
+    b"plain words without any column separator\r\nsecond line\r\n",
+], ids=["two-delimiters", "no-delimiter"])
+def test_text_named_xls_without_a_unique_delimiter_stays_refused(client, make_case, raw):
+    cid = make_case("SYN uncertain text xls")
+    response = upload(client, cid, "uncertain.xls", raw)
+    assert response.status_code == 400, response.text
+    assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"

@@ -780,9 +780,11 @@ def _provenance_metadata(provenance, filename, mode, rows, *, _row_refs=None):
     if table_source and suffix == ".dat":
         suffix = ".txt"  # DAT is read as text when its encoding and delimiter are certain.
     if table_source and suffix in {".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm", ".docx"}:
-        # A workbook is read by its leading bytes and keeps its real name; the
-        # parser version records the reading (BIFF or XLSX) that name stands for.
-        suffix = ".xls" if source["parser_version"] in table_import.XLS_READER_PROFILES else ".xlsx"
+        # A workbook is read by its leading bytes and keeps its real name; a
+        # sheet-less source was read as text, otherwise the parser version
+        # records the reading (BIFF or XLSX) that name stands for.
+        suffix = (".txt" if not source.get("sheet") else
+                  ".xls" if source["parser_version"] in table_import.XLS_READER_PROFILES else ".xlsx")
     archive_suffix = suffix in (".zip", ".rar", ".7z")
     if (not isinstance(source.get("source_id"), str)
             or not re.fullmatch(r"[0-9a-f]{12,32}", source["source_id"])

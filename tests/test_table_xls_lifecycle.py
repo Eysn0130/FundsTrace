@@ -574,6 +574,13 @@ def test_invalid_xls_is_rejected_atomically_without_orphans_or_changed_existing_
            "csv-renamed": b"date,payer_account,payee_account,amount\n2026-01-02,SYN-C,SYN-D,2.03\n",
            "truncated": valid[:256]}[malformation]
     response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("bad.xls", raw)})
+    if malformation == "csv-renamed":
+        # CSV text saved as .xls is now read as a text table (previously HTTP
+        # 400); previewing it still writes nothing to the case.
+        assert response.status_code == 200, response.text
+        assert response.json()["table_summary"]["accepted"] == 1
+        assert persisted(database) == before
+        return
     assert response.status_code == 400
     assert persisted(database) == before
     assert database.q_raw("select * from import_sessions order by import_id") == sessions

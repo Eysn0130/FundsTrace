@@ -79,7 +79,8 @@ def committed_total(client, cid):
     return flows["total"], sum((Decimal(item["amount"]) for item in flows["items"]), Decimal("0"))
 
 
-GARBAGE_XLS = b"this is neither BIFF nor HTML nor XML, only synthetic damaged bytes\n" * 4
+# Neither BIFF, OOXML, HTML, XML nor delimited text: damaged workbook bytes.
+GARBAGE_XLS = b"\x00\x01\x02synthetic damaged workbook bytes\xfe\xff\n" * 4
 
 
 @pytest.mark.parametrize("bad_name, bad_bytes", [("b.xls", GARBAGE_XLS), ("c.csv", b""), ("d.xlsx", b"not a zip")],

@@ -270,7 +270,10 @@ def test_malformed_xls_member_is_listed_and_writes_nothing_before_commit(client,
     assert response.status_code == 200, response.text
     summary = response.json()["table_summary"]
     assert summary["accepted"] == 1
-    assert [failure["member_path"] for failure in summary["member_failures"]] == ["z-broken.xls"]
+    # CSV text saved as .xls is read as a text table; only bytes that are no
+    # readable kind remain listed as not imported.
+    expected = [] if data.startswith(b"\xef\xbb\xbf") else ["z-broken.xls"]
+    assert [failure["member_path"] for failure in summary.get("member_failures", [])] == expected
     assert persisted(database) == before
     only, = database.q_raw("select stage from import_sessions where case_id=?", [cid])
     assert only["stage"] == "ready"

@@ -323,7 +323,42 @@ def detected_suffix(head, suffix):
         return ".xls" if suffix == ".docx" else ".xlsx"
     if table_markup.kind(head):
         return ".xls"
+    if suffix in {".xls", ".et", ".xlsx", ".xlsm"} and _delimited_text(head):
+        return ".txt"
     return _NAMED_READERS[suffix]
+
+
+_DELIMITERS = ("\t", ",", ";", "|")
+
+
+def _delimited_text(head):
+    """Plain text whose first delimited line uses exactly one column separator.
+
+    The text reader still decides the encoding and delimiter strictly; this
+    only tells text saved under a workbook name from damaged or binary bytes.
+    """
+    import codecs
+    for mark, encoding in ((b"\xef\xbb\xbf", "utf-8-sig"), (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")):
+        if head.startswith(mark):
+            candidates = (encoding,)
+            break
+    else:
+        candidates = ("utf-8", "gb18030")
+    for encoding in candidates:
+        try:
+            text = codecs.getincrementaldecoder(encoding)(errors="strict").decode(head[:4096], final=False)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        return False
+    if any(ord(character) < 32 and character not in "\t\r\n" or character == "\x7f" for character in text):
+        return False
+    for line in text.splitlines():
+        used = [delimiter for delimiter in _DELIMITERS if delimiter in line]
+        if used:
+            return len(used) == 1
+    return False
 
 
 def read_workbook(raw):

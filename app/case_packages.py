@@ -2151,8 +2151,9 @@ def _validate_package(content, directory):
                     if suffix == ".dat" and parser_version in table_import.SUPPORTED_PROFILES:
                         suffix = ".txt"  # Read as text.
                     if suffix in {".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm", ".docx"} and parser_version in table_import.SUPPORTED_PROFILES:
-                        # Read by its leading bytes; the parser version records BIFF or XLSX.
-                        suffix = ".xls" if parser_version in table_import.XLS_READER_PROFILES else ".xlsx"
+                        # Read by its leading bytes: text when sheet-less, else the BIFF or XLSX reading.
+                        suffix = (".txt" if not sheet else
+                                  ".xls" if parser_version in table_import.XLS_READER_PROFILES else ".xlsx")
                     pdf_profiles = {pdf_import.PROFILE: pdf_import, pdf_text_import.PROFILE: pdf_text_import,
                                     **dict.fromkeys(pdf_text_observations.PROFILES, pdf_text_observations)}
                     pdf_source = parser_version in pdf_profiles
