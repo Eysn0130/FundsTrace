@@ -8,14 +8,19 @@ nothing behind and the redo books every row exactly once. A second
 interruption is not redone again: it waits for the user as before.
 Synthetic rows only.
 """
+import asyncio
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 
+from fastapi import UploadFile
 import pytest
 
+from app import diagnostics
 from app.services import imports
 from test_import_tasks import body, poll, upload
 
@@ -125,9 +130,21 @@ def test_an_interrupted_redo_is_not_redone_again(tmp_path):
         "counts": {"flows": 0, "batches": 0, "flow_sources": 0, "import_sources": 0}, "amounts": []}
 
 
-def interrupted_commit(database, monkeypatch, cid):
+@pytest.fixture(autouse=True)
+def no_workbench(monkeypatch):
+    """No workbench page has been requested in this process unless a test says so."""
+    monkeypatch.setattr(imports, "_activity", {"page": None, "last": 0.0, "expected": False})
+
+
+RESUMED_LINE = "该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账"
+
+
+def interrupted_commit(database, monkeypatch, cid, content=None):
     """A frozen commit request whose worker never ran, as left by a stopped process."""
-    preview = upload(cid)
+    if content is None:
+        preview = upload(cid)
+    else:
+        preview = asyncio.run(imports.upload(str(cid), UploadFile(filename="synthetic.csv", file=io.BytesIO(content))))
     with monkeypatch.context() as patch:
         patch.setattr(imports.threading, "Thread", lambda **kwargs: type("Idle", (), {"start": lambda self: None})())
         assert imports.commit(str(cid), preview["import_id"], body(preview))["started"]
@@ -141,7 +158,8 @@ def test_startup_redoes_an_interrupted_commit_in_process(database, make_case, mo
     assert imports.recover_interrupted() == {"recovered": 0, "resumed": 1}
     job = poll(cid, iid)
     assert (job["stage"], job["result"]["ok"], job["resumed_after_restart"]) == ("done", 2, True)
-    assert job["message"] == "上次中断的导入已在本次启动后按留存原件自动完成"
+    # The line is added to the normal completion message, never replacing it.
+    assert job["message"].endswith("；" + RESUMED_LINE) and len(job["message"]) > len(RESUMED_LINE) + 1
     [item] = imports.list_sessions(str(cid))["items"]
     assert (item["attempt"], item["resumed_after_restart"], item["result"]["ok"]) == (2, True, 2)
     assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 2
@@ -159,3 +177,106 @@ def test_startup_does_not_redo_without_its_original_or_case(database, make_case,
     session = database.q_raw("select stage,error_code from import_sessions where import_id=?", [iid])[0]
     assert (session["stage"], session["error_code"]) == ("error", "import_interrupted")
     assert database.q("select count(*) n from flows")[0]["n"] == 0
+
+
+def frozen(database, iid):
+    return json.loads(database.q_raw("select request_json from import_sessions where import_id=?", [iid])[0]["request_json"])
+
+
+def tamper_identity(database, iid):
+    """The interrupted commit was frozen by another version of the program."""
+    request = {**frozen(database, iid), "_code_identity": "synthetic-earlier-version"}
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), iid])
+
+
+def test_a_commit_frozen_by_this_version_records_its_code_identity(database, make_case, monkeypatch):
+    iid = interrupted_commit(database, monkeypatch, make_case())
+    request = frozen(database, iid)
+    assert request["_code_identity"] == imports.code_identity() and request["_committed_at"]
+
+
+def test_after_an_update_an_automatic_equivalent_preview_is_committed_like_a_fresh_import(database, make_case, monkeypatch):
+    fresh_case = make_case("Synthetic fresh import")
+    fresh = upload(fresh_case)
+    imports.commit(str(fresh_case), fresh["import_id"], body(fresh))
+    expected = poll(fresh_case, fresh["import_id"])["result"]
+    cid = make_case("Synthetic import interrupted before an update")
+    iid = interrupted_commit(database, monkeypatch, cid)
+    tamper_identity(database, iid)
+    assert imports.recover_interrupted() == {"recovered": 0, "resumed": 1}
+    job = poll(cid, iid)
+    assert job["stage"] == "done" and job["resumed_after_restart"] is True, job
+    assert {key: job["result"][key] for key in ("ok", "rows_dup", "skipped", "total")} == {
+        key: expected[key] for key in ("ok", "rows_dup", "skipped", "total")}
+    flows = "select cast(amount as varchar) a,payer_account,payee_account from flows where case_id=? order by all"
+    assert database.q_raw(flows, [cid]) == database.q_raw(flows, [fresh_case])
+    assert frozen(database, iid)["_code_identity"] == imports.code_identity()
+
+
+def test_after_an_update_a_preview_needing_confirmation_waits_for_the_user(database, make_case, monkeypatch):
+    cid = make_case("Synthetic import the new version must confirm")
+    iid = interrupted_commit(database, monkeypatch, cid)
+    tamper_identity(database, iid)
+    monkeypatch.setattr(imports, "_preview_needs_confirmation", lambda *args, **kwargs: True)
+    imports.recover_interrupted()
+    job = poll(cid, iid)
+    assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", "import_interrupted", True)
+    for table in ("flows", "batches", "flow_sources", "import_sources"):
+        assert database.q(f"select count(*) n from {table} where case_id=?", [cid])[0]["n"] == 0, table
+
+
+def test_interrupted_commits_are_redone_one_after_another_in_commit_order(database, make_case, monkeypatch):
+    first = ("交易时间,付款人账号,收款人账号,交易金额,本方账号\n"
+             "2026-01-01 10:00:00,000SYN-A,000SYN-B,5.00,000SYN-A\n"
+             "2026-01-01 11:00:00,000SYN-A,000SYN-C,0.01,000SYN-A\n").encode()
+    second = ("交易时间,付款人账号,收款人账号,交易金额,本方账号\n"
+              "2026-01-01 11:00:00,000SYN-A,000SYN-C,0.01,000SYN-A\n"
+              "2026-01-01 12:00:00,000SYN-A,000SYN-D,3.00,000SYN-A\n").encode()
+    cid = make_case("Synthetic two interrupted commits")
+    earlier = interrupted_commit(database, monkeypatch, cid, first)
+    later = interrupted_commit(database, monkeypatch, cid, second)
+    started = []
+    real = imports.threading.Thread
+
+    def counted(*args, **kwargs):
+        started.append(kwargs.get("name"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(imports.threading, "Thread", counted)
+    assert imports.recover_interrupted() == {"recovered": 0, "resumed": 2}
+    assert len(started) == 1  # one worker, serial
+    results = [poll(cid, iid)["result"] for iid in (earlier, later)]
+    # As uninterrupted: the shared row belongs to the first commit, the second sees it as a duplicate.
+    assert [(item["ok"], item["rows_dup"]) for item in results] == [(2, 0), (1, 1)]
+
+
+def test_resumed_and_interrupted_imports_have_their_own_diagnostic_codes(database, make_case, monkeypatch):
+    cid = make_case()
+    redone = interrupted_commit(database, monkeypatch, cid)
+    waiting = upload(cid)["import_id"]
+    database.x("update import_sessions set stage='parsing',owner_token='previous-process' where import_id=?", [waiting])
+    imports.recover_interrupted()
+    poll(cid, redone)
+    recorded = [json.loads(line) for line in diagnostics.path().read_text(encoding="utf-8").splitlines()]
+    events = {(entry["event"], entry.get("import_id")) for entry in recorded}
+    assert ("import_resumed", redone) in events and ("import_interrupted", waiting) in events
+    assert ("import_interrupted", redone) not in events
+
+
+def test_on_the_desktop_a_redo_writes_only_after_the_workbench_first_screen(database, make_case, monkeypatch):
+    monkeypatch.setattr(imports, "_FIRST_SCREEN_QUIET", 0.3)
+    cid = make_case()
+    iid = interrupted_commit(database, monkeypatch, cid)
+    imports.expect_first_screen()  # the desktop host loads the workbench after the backend starts
+    imports.recover_interrupted()
+    time.sleep(1.0)
+    # The window has not asked for its first screen yet: nothing takes the write lock.
+    assert imports.progress(str(cid), iid)["stage"] in ("parsing", "importing")
+    assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 0
+    imports.note_request("/")
+    for _ in range(3):
+        time.sleep(0.15)
+        imports.note_request("/api/v1/cases")  # the first screen's requests keep the redo waiting
+    assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 0
+    job = poll(cid, iid)
+    assert (job["stage"], job["result"]["ok"]) == ("done", 2)

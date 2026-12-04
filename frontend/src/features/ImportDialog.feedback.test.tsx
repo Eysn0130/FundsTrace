@@ -141,6 +141,16 @@ describe('bank feedback ZIP import dialog', () => {
     expect(screen.getByText(/普通退款按来源记账方向与金额处理/)).toBeTruthy();
   });
 
+  it('adds one line to the finish view of an import redone after a stop, keeping its normal result', async () => {
+    const source: ImportSession = { case_id: '1', import_id: 'SYN-IMPORT', filename: 'synthetic.zip', surface: 'v1', mode: 'B', mapping: preview.mapping,
+      stage: 'done', source_state: 'retained', source_available: true, recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null,
+      error_code: null, attempt: 2, resumed_after_restart: true, request: null, result: result() };
+    show(clientFor(), { resume: source });
+    await screen.findByRole('status', { name: '导入完成' });
+    expect(screen.getByText('该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账。')).toBeTruthy();
+    expect(screen.getByRole('status', { name: '导入完成' }).textContent).toContain('自动处理完成');
+  });
+
   it('disables missing host download actions and aborts an in-flight report when the case binding is revoked', async () => {
     const source: ImportSession = { case_id: '1', import_id: 'SYN-IMPORT', filename: 'synthetic.zip', surface: 'v1', mode: 'B', mapping: preview.mapping,
       stage: 'done', source_state: 'retained', source_available: true, recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null,
@@ -220,7 +230,7 @@ describe('bank feedback ZIP import dialog', () => {
     const client = clientFor(); client.imports = vi.fn(async () => ({ case_id: '1', items: [record, { ...record, import_id: 'SYN-OTHER', filename: 'other.zip', resumed_after_restart: false }] }));
     render(<ImportHistoryDialog target={{ caseId: '1', name: '合成案件' }} client={client} scopeSignal={new AbortController().signal} onClose={vi.fn()} onOpen={vi.fn()} />);
     const article = (await screen.findByText('synthetic.zip')).closest('article')!;
-    expect(within(article).getByText('上次中断的导入已在本次启动后按留存原件自动完成。')).toBeTruthy();
+    expect(within(article).getByText('该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账。')).toBeTruthy();
     expect(within(article).getByText(/已尝试 2 次/)).toBeTruthy();
     const other = screen.getByText('other.zip').closest('article')!;
     expect(within(other).queryByText(/自动完成/)).toBeNull();
