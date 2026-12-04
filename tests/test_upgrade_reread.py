@@ -46,7 +46,11 @@ def load(client, cid, text, name="statement.csv", mapping=None):
     return ready["import_id"]
 
 
-def upgrade(monkeypatch, generation=1):
+# The generation a synthetic upgrade brings, and the one after it.
+NEXT = upgrade_reread.REREAD_GENERATION + 1
+
+
+def upgrade(monkeypatch, generation=NEXT):
     real = table_import._amount_field
 
     def read_negative_as_absolute(row, candidates, name, issues):
@@ -66,7 +70,7 @@ def upgrade_amounts(monkeypatch, readings):
         return readings.get((name, value), value)
 
     monkeypatch.setattr(table_import, "_amount_field", read)
-    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", 1)
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", NEXT)
 
 
 def tracked(database, cid):
@@ -241,7 +245,7 @@ def test_a_package_carries_the_current_revision_and_its_restored_case_is_not_rer
     assert restored.status_code == 200, restored.text
     copy = int(restored.json()["case_id"])
     assert counted(client, copy) == (3, "150.00")
-    upgrade(monkeypatch, generation=2)
+    upgrade(monkeypatch, generation=NEXT + 1)
     assert upgrade_reread.run_pending()["reread"] == 1  # only the original case has retained originals
     assert status(client, copy)["state"] == "none"
 
@@ -254,11 +258,40 @@ def test_the_background_start_does_not_block_and_completes(client, old_case, mon
     assert status(client, cid)["state"] == "current"
 
 
-def test_nothing_runs_while_the_generation_is_zero(client, database, old_case):
+def test_nothing_runs_while_every_source_is_read_as_this_version_reads_it(client, database, old_case, monkeypatch):
     before = facts(database, old_case)
-    assert upgrade_reread.REREAD_GENERATION == 0
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", 0)
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
     assert facts(database, old_case) == before
+
+
+def test_a_source_recording_another_reading_is_read_again_whatever_its_generation(client, database, make_case):
+    """Ruled with T1: the readings a source records (readings_json) decide, as well as the generation."""
+    cid = make_case("Synthetic case read before the table structure reading")
+    load(client, cid, HEADER + ROWS)
+    [source] = database.q_raw("select source_id,parser_version,readings_json from import_sources where case_id=?", [cid])
+    assert json.loads(source["readings_json"]) == upgrade_reread.current_readings(source["parser_version"]) != {}
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    # Imported by a build before the reading was recorded, under the current generation.
+    database.x("update import_sources set readings_json=null where source_id=?", [source["source_id"]])
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    current = status(client, cid)
+    assert current["state"] == "current" and current["summary"]["sources"] == 1  # 1 份原件的读法信息变化
+    [active] = database.q_raw("""select i.readings_json from import_sources i join import_source_operations o
+        on o.case_id=i.case_id and o.source_id=i.source_id and o.active where i.case_id=?""", [cid])
+    assert json.loads(active["readings_json"]) == upgrade_reread.current_readings(source["parser_version"])
+
+
+def test_every_recorded_reading_is_one_a_profile_records_now():
+    """A reading added to importer.SOURCE_READINGS says which profiles record it (current_readings)."""
+    from app import importer, table_archive, table_import
+    recorded = {}
+    for profile in {*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES}:
+        for name, version in upgrade_reread.current_readings(profile).items():
+            recorded.setdefault(name, set()).add(version)
+    assert recorded.keys() == importer.SOURCE_READINGS.keys()
+    assert all(versions <= importer.SOURCE_READINGS[name] for name, versions in recorded.items())
 
 
 def test_a_source_the_new_reading_maps_differently_waits_for_review(client, database, make_case, monkeypatch):
@@ -300,7 +333,7 @@ def test_the_reread_waits_for_interrupted_imports_redone_at_start(client, databa
     assert poll(client, cid, iid)["stage"] == "done"
     # The case was re-read once the redo had finished, not left waiting for the next start.
     [row] = database.q_raw("select generation,state from case_rereads where case_id=?", [cid])
-    assert (row["generation"], row["state"]) == (1, "none")  # the synthetic redo already read the new way
+    assert (row["generation"], row["state"]) == (NEXT, "none")  # the synthetic redo already read the new way
     assert counted(client, cid) == (3, "150.00")
 
 
@@ -435,7 +468,7 @@ elif step in ('reread','restart'):
         value=real(row,candidates,name,issues)
         return -value if name=='amount' and value is not None and value<0 else value
     table_import._amount_field=absolute
-    upgrade_reread.REREAD_GENERATION=1
+    upgrade_reread.REREAD_GENERATION+=1
     if step=='reread':
         real_withdraw=imports._withdraw_batch
         def withdraw(*args,**kwargs):
@@ -601,7 +634,7 @@ def read_cells(monkeypatch, cells):
         return cells.get((candidate.get("index"), found), found) if isinstance(found, str) else found
 
     monkeypatch.setattr(table_import, "_value", value)
-    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", 1)
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", NEXT)
 
 
 @pytest.mark.parametrize("cells,kind", [({(0, "2026-03-01 12:00:00"): "2026-03-01 12:30:00"}, "changed"),
@@ -637,7 +670,7 @@ def test_a_new_reading_of_an_uncounted_row_is_a_revision(client, database, old_c
         return value
 
     monkeypatch.setattr(table_import, "_amount_field", stated)
-    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", 1)
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", NEXT)
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     summary = status(client, cid)["summary"]
     assert (summary["added"], summary["removed"], summary["changed"], summary["other"]) == (0, 0, 0, 1)
@@ -762,7 +795,7 @@ def test_snapshots_are_deleted_by_registration_only(client, database, old_case, 
     upgrade(monkeypatch)
     upgrade_reread.run_pending()
     first = database.q_raw("select snapshot_dir from case_rereads where case_id=?", [cid])[0]["snapshot_dir"]
-    upgrade(monkeypatch, generation=2)
+    upgrade(monkeypatch, generation=NEXT + 1)
     real = table_import._amount_field
     monkeypatch.setattr(table_import, "_amount_field", lambda row, candidates, name, issues: (
         Decimal("31.00") if name == "amount" and (value := real(row, candidates, name, issues)) == Decimal("30.00")
@@ -1049,7 +1082,7 @@ def test_a_new_reading_of_number_cells_alone_is_a_revision_equal_to_a_fresh_uplo
     # The new reading stores ordinals zero-padded; nothing else is read differently.
     monkeypatch.setattr(import_posting_overlap, "number_cells", lambda found: [
         (column, name, text.zfill(4) if kind == "ordinal" else text, kind) for column, name, text, kind in real(found)])
-    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", 1)
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", NEXT)
     fresh = make_case("Synthetic case read by the new version")
     load(client, fresh, NUMBERED + NUMBERED_ROWS)
     assert upgrade_reread.run_pending()["reread"] == 1
@@ -1139,7 +1172,7 @@ def test_a_snapshot_no_state_can_restore_is_deleted(client, database, old_case, 
     upgrade_reread.run_pending()
     snapshot = Path(database.q_raw("select snapshot_dir from case_rereads where case_id=?", [cid])[0]["snapshot_dir"])
     assert snapshot.exists()
-    upgrade(monkeypatch, generation=2)
+    upgrade(monkeypatch, generation=NEXT + 1)
     withdraw = imports._withdraw_batch
     monkeypatch.setattr(imports, "_withdraw_batch", lambda *args: (_ for _ in ()).throw(RuntimeError("synthetic")))
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 1}
@@ -1201,7 +1234,7 @@ def test_rows_held_at_the_write_are_compared_by_original_row_not_by_number(clien
 
     monkeypatch.setattr(imports, "_run", run)
     monkeypatch.setattr(table_import, "_amount_field", amount)
-    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", 1)
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", NEXT)
     monkeypatch.setattr(upgrade_reread, "_PARSED_RECORDS", 0)  # every original is parsed at its write,
     monkeypatch.setattr(imports.import_preview_cache, "take", lambda key: None)  # read again there
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 1}
@@ -1237,7 +1270,7 @@ def test_a_feedback_package_holding_more_at_the_write_waits_for_review(client, d
 
     monkeypatch.setattr(imports, "_run", run)
     monkeypatch.setattr(imports, "_bind_feedback_plan", bind)
-    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", 1)
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", NEXT)
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 1}
     assert facts(database, cid) == before
     [held] = status(client, cid)["needs_review"]

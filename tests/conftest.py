@@ -54,6 +54,8 @@ def database(tmp_path, monkeypatch):
         monkeypatch.setattr(licensing, "LICENSE_PATH", str(data_dir / "license.dat"))
         db.con()
     yield db
+    from app.services import upgrade_reread
+    upgrade_reread.wait_idle()  # a re-read a test started ends with its database
     with db._lock:
         if db._con is not None:
             db._con.close()
@@ -70,6 +72,10 @@ def database(tmp_path, monkeypatch):
 def client(database):
     # Exercise normal startup without writing a product license.
     with TestClient(app) as test_client:
+        # The start's background re-read (P5) has nothing to read in a new
+        # database; it ends before the test begins, never during it.
+        from app.services import upgrade_reread
+        upgrade_reread.wait_idle()
         yield test_client
 
 

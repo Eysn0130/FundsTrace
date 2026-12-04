@@ -28,11 +28,16 @@ from .cases import ServiceError
 # read (parser, profile or interpretation rule) bumps it by one and adds a line
 # here saying what it changed; old cases are then re-read once at start.
 #   0  re-reading introduced (F44); nothing to re-read yet.
-REREAD_GENERATION = 0
+#   1  table structure reading table-structure-reading-v1 (T1: F2, F3, F5, F19,
+#      F21, F25, F27, F48, F51): headers, footers, own accounts above the
+#      header, split movement columns, joined part rows, auxiliary sheets.
+REREAD_GENERATION = 1
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
-# reading without a new generation fails that test. Until T1's
-# importer.SOURCE_READINGS lands, the reading versions the program carries.
-READINGS_PINNED = {0: "a2901c92c332876a4dd6f7a2c4d91b29"}
+# reading without a new generation fails that test. It pins importer.SOURCE_READINGS
+# (the readings a source records with itself) and the reading versions the program
+# carries besides. It pins versions, not code: a change of parsing behaviour must
+# bump the reading version it belongs to (docs/import-lifecycle.md).
+READINGS_PINNED = {1: "c093fcf3e066ba45c6ac67654647d2e7"}
 
 
 def readings_digest():
@@ -45,8 +50,33 @@ def readings_digest():
                                     *feedback_import.SUPPORTED_PROFILES, *evidence_resolution.PROFILES,
                                     pdf_import.PROFILE, pdf_text_import.PROFILE, importer.PARSER_VERSION}),
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
-                             POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION]}
+                             POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION],
+                "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
+                "current": {profile: current_readings(profile) for profile in sorted({
+                    *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES}) if current_readings(profile)}}
     return hashlib.sha256(json.dumps(readings, sort_keys=True).encode()).hexdigest()[:32]
+
+
+def current_readings(parser_version):
+    """The readings (importer.SOURCE_READINGS) this program records for a source of this parser profile.
+
+    A source whose recorded readings (``import_sources.readings_json``) differ
+    is read again, whatever generation its import used.
+    """
+    from app import table_import, table_structure_reading
+    readings = {}
+    if parser_version in table_import.READING_PROFILES:
+        readings[table_structure_reading.RECEIPT_KEY] = table_structure_reading.POLICY
+    return readings
+
+
+def _recorded_readings(text):
+    try:
+        value = json.loads(text) if text else {}
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
 
 BLOCKED = "升级后这个案件又有新的导入或认定，不能一键退回"
 UPDATED_AGAIN = "程序在重读之后又更新过，上一修订不能一键退回"
@@ -115,16 +145,20 @@ def _case_tables():
 
 
 def _eligible(case_id):
-    """Retained originals of this case whose active import used an older reading."""
+    """Retained originals of this case read otherwise now: their import used an older
+    generation, or the readings their source records differ from this program's."""
     from . import imports
-    rows = db.q_raw("""select s.*,o.batch_id from import_sessions s
+    rows = db.q_raw("""select s.*,o.batch_id,src.parser_version source_parser,src.readings_json source_readings
+        from import_sessions s
         join import_sources src on src.case_id=s.case_id and src.source_id=s.import_id and src.origin='upload'
         join import_source_operations o on o.case_id=s.case_id and o.source_id=s.import_id and o.active
         where s.case_id=? and s.stage='done' order by s.created_at,s.import_id""", [case_id])
     sources = []
     for row in rows:
         request = json.loads(row["request_json"] or "{}")
-        if ("mode" not in request or request.get(imports.GENERATION_KEY, 0) >= REREAD_GENERATION
+        older = request.get(imports.GENERATION_KEY, 0) < REREAD_GENERATION
+        recorded = _recorded_readings(row["source_readings"]) != current_readings(row["source_parser"])
+        if ("mode" not in request or not (older or recorded)
                 or imports._table_profile(row) in imports._PDF_PROFILES or not imports._source_available(row)):
             continue
         sources.append(row)
@@ -211,8 +245,9 @@ def _capture(name, case_id, side):
 
     Per original row: its record (key, disposition, reason, details), its
     number cells, and the business and display facts of its flow. Per source:
-    how it was read (mode, mapping, sheet, parser, row kind), its members, the
-    members whose number cells were read whole, and its material label.
+    how it was read (mode, mapping, sheet, parser, row kind, recorded
+    readings), its members, the members whose number cells were read whole,
+    and its material label.
     """
     fact = ",".join(f"f.{column}" for column in _FACT_COLUMNS)
     display = ",".join(f"f.{column}" for column in _DISPLAY_COLUMNS)
@@ -243,7 +278,7 @@ def _capture(name, case_id, side):
         where r.case_id=? and r.source_id in {sources}""", [case_id, case_id])
     db.x(f"""create temp table {name}_src as
         select i.source_id, hash(i.sha256, i.size_bytes, i.mode, i.mapping_json, i.sheet, i.parser_version, i.row_kind,
-                    i.origin, i.filename,
+                    i.origin, i.filename, i.readings_json,
                     (select list(struct_pack(p := m.member_path, r := m.role, s := m.sha256, b := m.size_bytes,
                                              e := m.encoding, n := m.row_count) order by m.member_path)
                      from import_members m where m.case_id=i.case_id and m.source_id=i.source_id),
