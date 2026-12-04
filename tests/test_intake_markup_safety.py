@@ -186,3 +186,40 @@ def test_a_large_html_table_is_read_or_refused_with_the_limit_it_hits(client, ma
         message = response.json()["error"]["message"]
         assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
         assert "单元格数" in message and "4,000,000" in message, message
+
+
+@pytest.mark.parametrize("opening", ["<!--", "<![CDATA[", "<script>", "<style>", "<td title=\""])
+def test_an_unclosed_construct_cannot_make_the_page_parse_in_square_time(client, make_case, opening):
+    # Review M1: an unclosed comment (or CDATA, script, style, tag) after a
+    # small table made every chunk re-join and re-search the whole buffer.
+    from app import table_markup
+    from app.table_import import TableImportError
+    table = page((True, [HEADER, *rows("A", ("10.00", "20.00", "30.00"))]))
+    raw = table.replace(b"</body>", opening.encode() + b"x" * (16 * 1024 * 1024) + b"</body>")
+    tracemalloc.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(TableImportError, match="未闭合"):
+            table_markup.read_html(raw)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    # The reader alone: the page text and at most the bounded unfinished buffer.
+    assert time.monotonic() - started < 5 and peak < 96 * 1024 * 1024, peak
+    response = upload(client, make_case("SYN unclosed construct"), "unclosed.xls", raw)
+    assert response.status_code == 400 and "未闭合" in response.json()["error"]["message"]
+    assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
+
+
+def test_a_headerless_worksheet_names_its_workbook_and_sheet_inside_an_archive(client, make_case):
+    from test_intake_resilience import xlsx_bytes, zipped
+    import openpyxl
+    book = openpyxl.load_workbook(io.BytesIO(xlsx_bytes("A", ("10.00",))))
+    notes = book.create_sheet("说明")
+    for row in (["合成附注甲", "说明文字一"], ["合成附注乙", "说明文字二"]):
+        notes.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+    view = upload(client, make_case("SYN headerless sheet"), "bundle.zip", zipped([("dir/网银.xlsx", stream.getvalue())])).json()
+    assert [(failure["reason"], failure["rows"]) for failure in view["table_summary"]["member_failures"]] == [
+        ("网银.xlsx 第2张表（说明）：未识别表头", 2)]
