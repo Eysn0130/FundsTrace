@@ -239,6 +239,7 @@ def test_xlsx_and_xls_trust_a_stored_formula_result_in_the_same_fields_only(clie
     outcomes = {kind: _directory_outcome(client, *_carrier(kind, rows, formula, cached)) for kind in ("xlsx", "xls")}
     assert outcomes["xlsx"] == outcomes["xls"] == CARRIER_EXPECTED[case], outcomes
 
+
 ACCOUNT_ROWS = [["date", "payer_account", "payee_account", "amount", "currency", "辅助列"],
                 ["2026-04-03", None, "SYN-PEER", "10", "CNY", "SYN-A"],
                 ["2026-04-04", None, "SYN-PEER", "20", "CNY", "SYN-B"]]
@@ -298,4 +299,34 @@ def test_a_single_workbook_never_registers_formula_text_as_an_account(client):
     assert flows == [("SYN-A", "10.00"), ("SYN-A", "20.00")]
     assert [row["endpoints"]["payer"]["account"] for row in evidence] == ["SYN-A", "SYN-A"]
     assert entities == [("SYN-A", "SYN-A"), ("SYN-PEER", "SYN-PEER")]
+
+
+def test_an_xls_formula_row_shows_its_stored_result_in_the_source_review(client):
+    """Review of 6a27b30 (medium 1): a BIFF8 formula row made the whole page
+    unreadable. The cell shows its stored result, marked as a formula, and no
+    formula text; other rows display as before."""
+    import xlwt
+    from test_table_xls_reader import formula_workbook
+    from xls_fixtures import workbook
+
+    cid = _case(client, "Synthetic XLS formula review")
+    raw = workbook([("Formulas", [XLS_HEADERS,
+                                  ["2026-04-03", "SYN-A", "SYN-B", xlwt.Formula("100+20"), "CNY"],
+                                  ["2026-04-04", "SYN-A", "SYN-C", "7.5", "CNY"]])])
+    response = client.post(f"/api/v1/cases/{cid}/imports/preview",
+                           files={"file": ("formulas.xls", formula_workbook(raw, cache_kind="number", cached=120.0))})
+    assert response.status_code == 200, response.text
+    view = response.json()
+    job = _commit(client, cid, view)
+    assert job["stage"] == "done", job
+    [document] = job["result"]["table_summary"]["documents"]
+    review = client.get(f"/api/v1/cases/{cid}/imports/{job['import_id']}/review",
+                        params={"member_path": document["member_path"]})
+    assert review.status_code == 200, review.text
+    page = review.json()
+    assert not page.get("original_error"), page
+    cells = {item["source_row"]: [(cell["value"], cell["kind"]) for cell in item["original"]] for item in page["items"]}
+    assert cells[2][3] == ("120", "formula")
+    assert cells[3][3] == ("7.5", "text")
+    assert "=" not in json.dumps(cells, ensure_ascii=False)
 

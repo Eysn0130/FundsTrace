@@ -373,12 +373,13 @@ def _xls_rows(source, sheet_index, sheet_name, wanted):
         result, kinds = {}, {}
         for number, row in enumerate(table_xls._rows(book.sheet_by_name(source_sheet.name), book, source_sheet), 1):
             if number in wanted:
-                if any(isinstance(value, table_import._WorkbookValue) and value.formula for value in row):
-                    raise ValueError('XLS公式原文暂无法读取')
+                # BIFF8 keeps no formula text this reader can show: a formula
+                # cell shows the result the workbook stored, marked as a formula.
                 result[number] = [_scalar(table_import._raw(value)) for value in row]
                 for column, value in enumerate(row, 1):
                     raw = table_import._raw(value)
-                    kinds[number, column] = ('boolean' if isinstance(raw, bool) else 'error' if isinstance(value, table_import._WorkbookValue) and value.invalid_type
+                    kinds[number, column] = ('formula' if isinstance(value, table_import._WorkbookValue) and value.formula
+                                             else 'boolean' if isinstance(raw, bool) else 'error' if isinstance(value, table_import._WorkbookValue) and value.invalid_type
                                              else 'date' if isinstance(raw, (dt.date, dt.time)) else 'number' if isinstance(raw, (int, float)) else 'text')
             if number >= max(wanted):
                 break
