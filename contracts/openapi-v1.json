@@ -3282,6 +3282,11 @@
           "reason": {
             "title": "Reason",
             "type": "string"
+          },
+          "rows": {
+            "default": 1,
+            "title": "Rows",
+            "type": "integer"
           }
         },
         "required": [
@@ -5905,9 +5910,27 @@
             "title": "Main Matched",
             "type": "array"
           },
+          "member_readings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Member Readings",
+            "type": "object"
+          },
           "ok": {
             "title": "Ok",
             "type": "integer"
+          },
+          "reading": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reading"
           },
           "resolution": {
             "anyOf": [

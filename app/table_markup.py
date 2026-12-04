@@ -29,6 +29,7 @@ _SPACE = re.compile(r"\s+")
 # budget below are what bound the work.
 MAX_MARKUP_BYTES = 256 * 1024 * 1024
 MAX_CELLS = 4_000_000  # cells of every table read, merged placeholders and rows included
+MAX_PENDING_MARKUP = 8 * 1024 * 1024  # characters an HTML page may leave unfinished between chunks
 _CHUNK = 1024 * 1024
 
 
@@ -262,6 +263,11 @@ def read_html(raw):
     try:
         for offset in range(0, len(text), _CHUNK):
             parser.feed(text[offset:offset + _CHUNK])
+            # The parser keeps what it cannot finish yet (an open comment,
+            # CDATA, script, style or tag) and searches it again on every
+            # chunk; bound it so a page cannot make that work grow squarely.
+            if len(parser.rawdata) > MAX_PENDING_MARKUP:
+                raise _error("网页结构无法识别（存在未闭合的注释、CDATA 或标签），文件未接纳")
         parser.close()
     except AssertionError:
         raise _error("HTML表格结构无法安全识别，文件未接纳") from None

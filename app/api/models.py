@@ -352,6 +352,8 @@ class ImportMemberFailure(ContractModel):
     # Plain wording; detail keeps the reader's own message when it differs.
     reason: str
     detail: str | None = Field(default=None, exclude_if=lambda detail: detail is None)
+    # Source records this failure stands for (1 for a file; a sheet's rows for an unrecognised sheet).
+    rows: int = 1
 
 
 class TableSummary(ContractModel):
@@ -893,6 +895,9 @@ class ImportResult(ContractModel):
     source_corrections: list[ImportSourceCorrection] = Field(default_factory=list, exclude_if=lambda items: not items)
     # One batch of an upload that exceeded a package limit: atomic on its own.
     batch: ImportBatch | None = Field(default=None, exclude_if=lambda batch: batch is None)
+    # How the file, or each member, was read, as a versioned label (biff-v1, html-v2, text-v1, ...).
+    reading: str | None = Field(default=None, exclude_if=lambda reading: reading is None)
+    member_readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings)
 
 
 class ImportMemberResult(ContractModel):

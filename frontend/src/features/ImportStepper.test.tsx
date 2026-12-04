@@ -52,3 +52,11 @@ it('reports members that could not be read as not imported, never as records to 
   view.rerender(<ImportStepper items={[item('done',{...result,skipped:2,table_summary:{...failures,unresolved:2}})]} processing={false} total={1} confirmed={1} />);
   expect(screen.getByText('完成，待核对')).toBeTruthy();
 });
+it('counts an unrecognised sheet by its rows, the same unit as the records awaiting review',()=>{
+  // Review L3: three rows of one listed sheet are not "records to review".
+  const sheet={...tableSummary,unresolved:3,non_monetary:0,member_failures:[{member_path:'worksheets/0002',reason:'网银.xls 第2张表：未识别表头',rows:3}]};
+  const view=render(<ImportStepper items={[item('done',{...result,skipped:3,table_summary:sheet})]} processing={false} total={1} confirmed={1} />);
+  expect(screen.getByText('完成，部分文件未导入')).toBeTruthy();expect(screen.queryByText('完成，待核对')).toBeNull();
+  view.rerender(<ImportStepper items={[item('done',{...result,skipped:4,table_summary:{...sheet,unresolved:4}})]} processing={false} total={1} confirmed={1} />);
+  expect(screen.getByText('完成，待核对')).toBeTruthy();
+});

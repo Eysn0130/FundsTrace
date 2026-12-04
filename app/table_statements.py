@@ -28,7 +28,8 @@ from pathlib import PurePosixPath
 
 from . import table_markup
 
-MT940, XBRL, OFD, UNIONPAY_OUT, UNIONPAY_ZM = "mt940", "xbrl", "ofd", "unionpay-out-v1", "unionpay-zm-v2.2"
+# Reading labels, versioned like the workbook readings.
+MT940, XBRL, OFD, UNIONPAY_OUT, UNIONPAY_ZM = "mt940-v1", "xbrl-v1", "ofd-v1", "unionpay-out-v1", "unionpay-zm-v2.2"
 KINDS = frozenset((MT940, XBRL, OFD, UNIONPAY_OUT, UNIONPAY_ZM))
 _BKRS = "http://xbrl.mof.gov.cn/taxonomy/"
 _XBRL = "http://www.xbrl.org/2003/instance"

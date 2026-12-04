@@ -345,8 +345,10 @@ def member_batches(source):
                 if not 0 <= info.file_size <= MAX_MEMBER_BYTES:
                     raise table_import.TableImportError("反馈包单成员超出安全处理大小")
                 count, total = count + 1, total + info.file_size
-                if count > MAX_BATCHED_MEMBERS or total > MAX_BATCHED_EXPANDED_BYTES:
-                    raise table_import.TableImportError("压缩包分批后仍超出安全处理范围，请拆分后上传")
+                if count > MAX_BATCHED_MEMBERS:
+                    raise table_import.TableImportError(_batched_limit_message("members"))
+                if total > MAX_BATCHED_EXPANDED_BYTES:
+                    raise table_import.TableImportError(_batched_limit_message("expanded"))
                 if current and (len(current) >= MAX_MEMBERS or size + info.file_size > MAX_EXPANDED_BYTES):
                     batches.append(current)
                     current, size = [], 0
@@ -355,6 +357,9 @@ def member_batches(source):
             return batches + [current] if current else batches
     except rar_archive.EncryptedArchive:
         raise table_import.TableImportError(ENCRYPTED_ARCHIVE_MESSAGE) from None
+    except rar_archive.ArchiveLimitError as error:
+        # The same limits, in the same words, whatever the archive format.
+        raise table_import.TableImportError(_batched_limit_message(error.kind)) from None
     except (zipfile.BadZipFile, RuntimeError, OSError, ValueError) as error:
         if isinstance(error, table_import.TableImportError):
             raise
@@ -391,11 +396,17 @@ def write_batch(source, names, target):
     target.seek(0)
 
 
+def _batched_limit_message(kind):
+    if kind == "expanded":
+        return f"压缩包声明展开量超过 {MAX_BATCHED_EXPANDED_BYTES // 1024 ** 3} GiB 的安全处理上限，请拆分后上传"
+    return f"压缩包成员数超过 {MAX_BATCHED_MEMBERS} 个的安全处理上限，请拆分后上传"
+
+
 _LIMIT_MESSAGES = {"members": "反馈包成员数超出安全处理范围", "member": "反馈包单成员超出安全处理大小",
                    "expanded": "反馈包累计展开量超出安全处理范围"}
 
 
-def _open_nested(payload, decoded_limit):
+def _open_nested(payload, decoded_limit, count_limit):
     """A nested archive decoded once and verified: (reason it cannot be read, None) or (None, archive).
 
     Damage and encryption are reasons to list it; a size or member limit, or
@@ -403,7 +414,7 @@ def _open_nested(payload, decoded_limit):
     """
     try:
         return None, rar_archive.SpooledArchive(io.BytesIO(payload), decoded_limit=decoded_limit,
-                                                member_limit=MAX_MEMBER_BYTES)
+                                                member_limit=MAX_MEMBER_BYTES, count_limit=count_limit)
     except rar_archive.EncryptedArchive:
         return ENCRYPTED_MEMBER_REASON, None
     except rar_archive.ArchiveLimitError as error:
@@ -2193,8 +2204,10 @@ UNADAPTED_MEMBER_REASON = "格式尚未适配，原件已保留"
 _PLAIN_MEMBER_REASONS = frozenset((EMPTY_MEMBER_REASON, DAMAGED_CONTAINER_REASON, ENCRYPTED_MEMBER_REASON, UNADAPTED_MEMBER_REASON))
 
 
-def headerless_sheet_reason(sheet):
-    return f"{sheet}：未识别表头"
+def headerless_sheet_reason(workbook, number, sheet):
+    """「网银.xls 第1张表（交易明细）：未识别表头」: the workbook, the sheet's place, and its own name when it has one."""
+    named = f"（{sheet}）" if sheet and not re.fullmatch(r"表格\d+", sheet) else ""
+    return f"{PurePosixPath(workbook).name} 第{number}张表{named}：未识别表头"
 
 
 def plain_member_reason(reason):
@@ -2463,7 +2476,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                             # Decoded once and verified before anything of it is
                             # merged; read from those buffers. A damaged or locked
                             # one is retained and listed, the rest imports.
-                            problem, nested = _open_nested(payload, max(expanded_limit - budget["bytes"], 0))
+                            problem, nested = _open_nested(payload, max(expanded_limit - budget["bytes"], 0),
+                                                           max(member_limit - budget["members"], 0))
                             if problem:
                                 retained[path] = problem
                                 merge(_unreadable_member(payload, path, reason=problem, policy=member_isolation), path, prefix)

@@ -6,8 +6,10 @@ function needsAttention(item: ImportItem) {
   if (item.phase === 'failed' || item.phase === 'done' && item.error) return true;
   if (!result) return false;
   if (result.feedback) return (result.feedback.unresolved ?? 0) + (result.feedback.review ?? 0) > 0;
-  // A member that could not be read is listed as not imported, never as rows awaiting review.
-  if (result.table_summary) return result.table_summary.unresolved - (result.table_summary.member_failures?.length ?? 0) > 0;
+  // A member or sheet that could not be read is listed as not imported, never as rows awaiting
+  // review: subtract the source records each listed failure stands for (rows, not files).
+  if (result.table_summary) return result.table_summary.unresolved
+    - (result.table_summary.member_failures ?? []).reduce((sum, failure) => sum + (failure.rows ?? 1), 0) > 0;
   return result.skipped > 0 || (result.bad_examples?.length ?? 0) > 0;
 }
 

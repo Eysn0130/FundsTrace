@@ -102,9 +102,9 @@ def test_mt940_is_read_by_tags_and_reversals_keep_their_own_direction(client, da
     response = upload(client, cid, name, MT940)
     assert response.status_code == 200, response.text[:300]
     view = response.json()
-    assert view["table_summary"]["accepted"] == 5 and reading_of(database, view)[0] == "mt940"
+    assert view["table_summary"]["accepted"] == 5 and reading_of(database, view)[0] == "mt940-v1"
     job = complete(client, cid, view)
-    assert job["stage"] == "done" and job["result"]["ok"] == 5 and job["result"]["reading"] == "mt940", job
+    assert job["stage"] == "done" and job["result"]["ok"] == 5 and job["result"]["reading"] == "mt940-v1", job
     # C and RD are money in, D and RC money out; nothing is folded by guess.
     assert flows(client, cid) == [("", "SYN-BOOK", "12.34"), ("", "SYN-BOOK", "20.25"), ("", "SYN-BOOK", "5.10"),
                                   ("SYN-BOOK", "", "20.25"), ("SYN-BOOK", "", "5.10")]
@@ -113,7 +113,7 @@ def test_mt940_is_read_by_tags_and_reversals_keep_their_own_direction(client, da
     round_trip(client, cid, (5, Decimal("63.04")))
 
 
-@pytest.mark.parametrize("name, raw, reading", [("statement.xml", XBRL, "xbrl"), ("statement.ofd", ofd(), "ofd")])
+@pytest.mark.parametrize("name, raw, reading", [("statement.xml", XBRL, "xbrl-v1"), ("statement.ofd", ofd(), "ofd-v1")])
 def test_bank_xbrl_and_ofd_statements_read_their_detail_rows(client, database, make_case, name, raw, reading):
     cid = make_case("SYN xbrl")
     response = upload(client, cid, name, raw)
@@ -165,7 +165,7 @@ def test_statements_inside_a_folder_or_zip_are_read_by_their_bytes(client, datab
     view = response.json()
     assert failures(view) == {} and view["table_summary"]["accepted"] == 10
     readings = {path.rsplit("/", 1)[-1]: reading for path, reading in reading_of(database, view)[1].items()}
-    assert readings["mt940.txt"] == "mt940" and readings["statement.xml"] == "xbrl"
+    assert readings["mt940.txt"] == "mt940-v1" and readings["statement.xml"] == "xbrl-v1"
     assert readings["99999991_999999999999901_out"] == "unionpay-out-v1"
     job = complete(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == 10, job

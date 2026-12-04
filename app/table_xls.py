@@ -368,8 +368,24 @@ def _delimited_text(head):
         if used:
             return len(used) == 1
     return False
+# Recorded reading labels carry the version of the reader's behaviour: the
+# markup readers moved from "the first table" to "every table" (v2).
+READING_VERSIONS = {"biff": "biff-v1", "ooxml": "ooxml-v1", "text": "text-v1",
+                    "html": "html-v2", "spreadsheetml": "spreadsheetml-v2", "docx": "docx-v2"}
+
+
 def reading_kind(source, suffix):
-    """How a workbook-named or text file is read: biff, ooxml, html, spreadsheetml, docx or text.
+    """How a workbook-named or text file is read, as a versioned label; None for archives and other names.
+
+    Recorded with the source session and its receipt so a later change to one
+    reader can be told apart.
+    """
+    reading = _reading_kind(source, suffix)
+    return READING_VERSIONS.get(reading, reading)
+
+
+def _reading_kind(source, suffix):
+    """The reader of a workbook-named or text file: biff, ooxml, html, spreadsheetml, docx or text.
 
     Recorded with the source so a later change to one reader can be versioned.
     Archives and other names return None.
