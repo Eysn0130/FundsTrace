@@ -227,3 +227,17 @@ def test_a_headerless_worksheet_names_its_workbook_and_sheet_inside_an_archive(c
     view = upload(client, make_case("SYN headerless sheet"), "bundle.zip", zipped([("dir/网银.xlsx", stream.getvalue())])).json()
     assert [(failure["reason"], failure["rows"]) for failure in view["table_summary"]["member_failures"]] == [
         ("网银.xlsx 第2张表（说明）：未识别表头", 2)]
+
+
+@pytest.mark.parametrize("large", [
+    '<img src="data:image/png;base64,' + "A" * (9 * 1024 * 1024) + '">',
+    "<script>var synthetic = '" + "x" * (9 * 1024 * 1024) + "';</script>",
+], ids=["data-uri-image", "inline-script"])
+def test_a_single_tag_or_script_over_the_bound_is_named_as_such(client, make_case, large):
+    # A closed but very large construct is refused for its size, not reported as unclosed.
+    table = page((True, [HEADER, *rows("A", ("10.00", "20.00", "30.00"))]))
+    raw = table.replace(b"</body>", large.encode() + b"</body>")
+    response = upload(client, make_case("SYN large single tag"), "large-tag.xls", raw)
+    assert response.status_code == 400
+    message = response.json()["error"]["message"]
+    assert "单个标签或脚本超过 8 MiB" in message and "未闭合" not in message, message

@@ -253,6 +253,28 @@ def _sheets(tables, raw, reading, absent):
     return [_sheet(raw, index, name, rows, reading) for index, (name, rows) in enumerate(data, 1)]
 
 
+def _closes_later(pending, text, start, cdata_elem):
+    """Whether the construct the parser is holding ends later in the page (one search, no copy).
+
+    It tells a single very large tag or script (a data URI image, an inline
+    script) from a structure that is never closed; both are refused.
+    """
+    if cdata_elem:
+        return re.compile(rf"</{re.escape(cdata_elem)}", re.IGNORECASE).search(text, start) is not None
+    if pending.startswith("<!--"):
+        return text.find("-->", start) >= 0
+    if pending.startswith("<!["):
+        return text.find("]]>", start) >= 0
+    if pending.startswith("<"):
+        # Inside a tag: an attribute value left open must close before the tag can.
+        open_quote = re.search(r"[\"']", re.sub(r'"[^"]*"|\'[^\']*\'', "", pending))
+        if open_quote:
+            end = text.find(open_quote.group(), start)
+            return end >= 0 and text.find(">", end + 1) >= 0
+        return text.find(">", start) >= 0
+    return False
+
+
 def read_html(raw):
     """Read the tables of an HTML page, each as a sheet; nothing on the page is run."""
     if len(raw) > MAX_MARKUP_BYTES:
@@ -267,6 +289,8 @@ def read_html(raw):
             # CDATA, script, style or tag) and searches it again on every
             # chunk; bound it so a page cannot make that work grow squarely.
             if len(parser.rawdata) > MAX_PENDING_MARKUP:
+                if _closes_later(parser.rawdata, text, offset + _CHUNK, parser.cdata_elem):
+                    raise _error(f"网页中单个标签或脚本超过 {MAX_PENDING_MARKUP // (1024 * 1024)} MiB 的安全处理上限，文件未接纳")
                 raise _error("网页结构无法识别（存在未闭合的注释、CDATA 或标签），文件未接纳")
         parser.close()
     except AssertionError:
