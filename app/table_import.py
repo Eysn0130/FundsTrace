@@ -30,6 +30,7 @@ from .table_mapping import (
 )
 from . import table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
+from . import table_structure_reading
 
 
 IDENTITY_PROFILE = "funds-trace-table-v5"
@@ -414,6 +415,11 @@ EVENT_PROFILES = frozenset((UNIFORM37_WORKBOOK_EVIDENCE_PROFILE, BANK_SOURCE_EVI
 EVIDENCE_ARCHIVE_PROFILES = frozenset((LEGACY_EVIDENCE_ARCHIVE_PROFILE, EVIDENCE_ARCHIVE_PROFILE, XLS_EVIDENCE_ARCHIVE_PROFILE, *MICROSECOND_ARCHIVE_PROFILES))
 EVIDENCE_PROFILES = frozenset((UNIFORM37_WORKBOOK_EVIDENCE_PROFILE, BANK_SOURCE_EVIDENCE_PROFILE, PREVIOUS_BANK_SOURCE_EVIDENCE_PROFILE, CLOSED_BANK_EVIDENCE_PROFILE, VOUCHER_REFERENCE_EVIDENCE_PROFILE, SOURCE_OBSERVATION_EVIDENCE_PROFILE, NATIVE31_EVIDENCE_PROFILE, UNORIENTED_EVIDENCE_PROFILE, NATIVE_OBSERVATION_EVIDENCE_PROFILE, AUXILIARY_SCOPE_EVIDENCE_PROFILE, POSTING_PAIR_EVIDENCE_PROFILE, SOURCE_LEDGER_EVIDENCE_PROFILE, BANK31_VARIANT_EVIDENCE_PROFILE, SOURCE_TEXT_EVIDENCE_PROFILE, SOURCE_CONTRACT_EVIDENCE_PROFILE, ZONED_EVIDENCE_PROFILE, TIME_ROLE_EVIDENCE_PROFILE, OPTIONAL_REFERENCE_EVIDENCE_PROFILE, REFERENCE_ROLE_EVIDENCE_PROFILE, LEGACY_EVIDENCE_PROFILE, *EVIDENCE_ARCHIVE_PROFILES, EVIDENCE_PROFILE, GUARDED_EVIDENCE_PROFILE, PRECISE_EVIDENCE_PROFILE))
 PROFILE = VOUCHER_REFERENCE_PROFILE
+# Ordinary single-file profiles read under table_structure_reading when a new
+# preview asks for it; trial, archive, registered and confirmed layouts keep
+# their own readings.
+STRUCTURE_PROFILES = frozenset({VOUCHER_REFERENCE_PROFILE, VOUCHER_REFERENCE_XLS_PROFILE, COMPACT_DATED_CLOCK_PROFILE,
+                                DEPOSIT_AMOUNT_PROFILE})
 CURRENCY_REGION_PROFILES = frozenset((*CSV_TAIL_FINANCIAL_PROFILES, *CSV_DIRECT_ORIGINAL_PROFILES, *BANK_FEEDBACK39_WORKBOOK_PROFILES, table_tiered_headers.PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES, AUXILIARY_ROWS_ARCHIVE_PROFILE, UNIFORM37_WORKBOOK_PROFILE, BANK_SOURCE_PROFILE, PREVIOUS_BANK_SOURCE_PROFILE, CLOSED_BANK_PROFILE, *CONFIRMED_LAYOUT_PROFILES, *DEPOSIT_CSV_TRIAL_PROFILES, table_direction_recheck.PROFILE, SOURCE_OBSERVATION_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, NATIVE31_PROFILE, NATIVE31_ARCHIVE_PROFILE, UNORIENTED_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE_OBSERVATION_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_SCOPE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, POSTING_PAIR_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, SOURCE_LEDGER_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, BANK31_VARIANT_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_TEXT_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, CURRENCY_REGION_PROFILE, *STANDALONE_XLS_PROFILES, GUARDED_PROFILE, PRECISE_PROFILE, REFERENCE_ROLE_PROFILE, OPTIONAL_REFERENCE_PROFILE, TIME_ROLE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE,
                                      GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, *EVIDENCE_PROFILES))
 CURRENCY_CODE_ALIAS_PROFILES = CURRENCY_REGION_PROFILES | {ARCHIVE_MEMBER_PROFILE}
@@ -538,6 +544,7 @@ REASONS = {
     "blank_record": "空白记录不计入资金统计",
     "preamble": "表头前说明记录不计入资金统计",
     "repeated_header": "重复表头不计入资金统计",
+    table_structure_reading.FOOTER_REASON: table_structure_reading.FOOTER_TEXT,
     "unknown_status": "交易状态尚未适配，未计入资金统计",
     "failed_transaction": "来源明确标记交易未成功，不计入资金统计",
     "feedback_only": "查询反馈说明不属于交易记录",
@@ -1379,7 +1386,7 @@ _AMOUNT_HEADING_TAIL = re.compile(r"(?:金额|额|amount|balance|汇率|rate)\S{
 _CURRENCY_SIGN_HEADING = re.compile(r"(?:原|交易|外|本|记账|结算)?币(?:符号?|名称|代码|简称)")
 _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
-DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD})
+DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -2022,6 +2029,48 @@ def _locate_header(raw, profile=IDENTITY_PROFILE):
     return None, {}, None
 
 
+def _closing_note(row):
+    """The footer kind of a line that closes a statement (F2), else None.
+
+    One or two written text cells, none of them a time or an amount: a
+    printed time or a page note, never a damaged transaction.
+    """
+    cells = [cell for cell in row or () if _cell_present(cell)]
+    if (not cells or len(cells) > 2
+            or any(_time(cell) is not None or _money_cell(cell) for cell in cells)):
+        return None
+    return "note"
+
+
+def _last_entry_row(rows, header_no):
+    """1-based number of the last row below the header written with a time and an amount.
+
+    Without one no row closes the table: the number is past the last row.
+    """
+    for number in range(len(rows), header_no + 1, -1):
+        row = rows[number - 1] or ()
+        if any(_time(cell) is not None for cell in row) and any(_money_cell(cell) for cell in row):
+            return number
+    return len(rows) + 1
+
+
+def _closing_notes(rows, start):
+    """1-based rows of the closing notes after the last other row below the header.
+
+    Notes close a table: with no other written row below the header (a wrong
+    delimiter reads every record as one cell) there are none.
+    """
+    found = set()
+    for number in range(len(rows), start + 1, -1):
+        row = rows[number - 1]
+        if not any(_cell_present(cell) for cell in row or ()):
+            continue
+        if _closing_note(row) is None:
+            return frozenset(found)
+        found.add(number)
+    return frozenset()
+
+
 def _bytes(source):
     try:
         if isinstance(source, (bytes, bytearray)):
@@ -2039,14 +2088,24 @@ def _bytes(source):
     return raw
 
 
-def _strict_source_csv(text, profile):
-    """Use complete quoted records and recognized column structure as evidence."""
+def _strict_source_csv(text, profile, trimmed_cells=None):
+    """Use complete quoted records and recognized column structure as evidence.
+
+    ``trimmed_cells`` receives, per 1-based row, the blank cells beyond the
+    header width that an ordinary profile ignored.
+    """
     from . import feedback_import, table_archive
     auxiliary = set(table_archive._AUXILIARY) | set(table_archive._SOURCE_AUXILIARY)
     auxiliary |= {frozenset(names) for names in feedback_import.SCHEMAS.values()}
     choice, priority, ambiguous = None, -1, False
     damaged_recognized = damaged_physical = False
     absent_seen = False
+    chosen_trimmed = {}
+    # Ordinary profiles read a blank cell beyond the header width, and the
+    # closing notes after the last transaction, as no width difference (F2).
+    # Such files were rejected by this reader before, so no session of these
+    # profiles read them otherwise; the notes' disposition is the session's.
+    structure = profile in STRUCTURE_PROFILES
     for delimiter in (",", "\t", ";", "|"):
         # Absent separators produce identical quoted records and structure.
         # Keep the first one, including its format choice and safety errors.
@@ -2072,9 +2131,18 @@ def _strict_source_csv(text, profile):
         # An auxiliary label cannot hide a later financial region. The whole
         # member has already passed quote, field and record safety validation.
         valid = not (auxiliary_rows and header is not None)
-        for row in rows[start + 1:]:
+        # A width difference anywhere else keeps the existing rule.
+        trimmed, closing = {}, ()
+        if structure and header is not None and not known_auxiliary:
+            closing = _closing_notes(rows, start)
+        for number, row in enumerate(rows[start + 1:], start + 2):
             if not row or not any(cell.strip() for cell in row):
                 continue
+            if number in closing:
+                continue
+            if structure and header is not None and len(row) > width and not any(cell.strip() for cell in row[width:]):
+                trimmed[number] = len(row) - width
+                del row[width:]
             # A same-width header cannot change this structural check. The
             # parser independently interprets every region after CSV selection.
             if len(row) != width and not known_auxiliary:
@@ -2092,6 +2160,7 @@ def _strict_source_csv(text, profile):
             candidate_priority = 2 if recognized else int(max(map(len, rows)) > 1)
             if candidate_priority > priority:
                 choice, priority, ambiguous = (rows, delimiter), candidate_priority, False
+                chosen_trimmed = trimmed
             elif candidate_priority == priority and not ambiguous and rows != choice[0]:
                 ambiguous = True
         # Keep one exact representative, rather than every delimiter matrix
@@ -2105,6 +2174,8 @@ def _strict_source_csv(text, profile):
     if choice is None:
         error = _CSVWidthMismatch if damaged_physical else TableImportError
         raise error("CSV引号或记录结构损坏，文件未接纳")
+    if trimmed_cells is not None:
+        trimmed_cells.update(chosen_trimmed)
     return choice
 
 
@@ -2128,8 +2199,12 @@ def _csv_text(raw):
 def _csv(raw, suffix, profile=IDENTITY_PROFILE):
     text, encoding = _csv_text(raw)
     if profile in SOURCE_CONTRACT_PROFILES:
-        rows, delimiter = _strict_source_csv(text, profile)
-        return [{"path": "table.csv", "name": "", "rows": rows, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw), "encoding": encoding, "delimiter": delimiter}]
+        trimmed = {}
+        rows, delimiter = _strict_source_csv(text, profile, trimmed)
+        sheet = {"path": "table.csv", "name": "", "rows": rows, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw), "encoding": encoding, "delimiter": delimiter}
+        if trimmed:
+            sheet["trimmed_blank_cells"] = trimmed
+        return [sheet]
     choices = []
     for delimiter in ("\t", ",", ";", "|"):
         sample = []
@@ -6279,7 +6354,19 @@ def confirmed_plan_sha256(plan):
 SOURCE_POSTING_HOLDS_KEY = "_source_posting_holds_v1"
 
 
-def parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, voucher_reference=False,
+def parse(source, *, _structure_reading=False, **options):
+    """Interpret a table; ``_structure_reading`` applies table_structure_reading.
+
+    The reading is for a new or re-made ordinary preview and the sessions it
+    prepared. Trial, confirmed-layout and archive parses keep their own rules.
+    """
+    enabled = _structure_reading and not any(options.get(key) for key in (
+        "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout"))
+    with table_structure_reading.reading(enabled):
+        return _parse_entry(source, **options)
+
+
+def _parse_entry(source, *, suffix, mode=None, mapping=None, reference_policy=None, voucher_reference=False,
           profile=None, _details_pool=None,
           _defer_occurrence_binding=False, _retain_csv_format=False, _auto_event_profile=False, _decoded_csv=None,
           _manual_mapping_evidence=False, _confirmed_layout=None, _trial_xlsx=False, _trial_csv=False,
@@ -6905,6 +6992,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         text_columns = TransactionTextColumns(source_column_edits)
     recorded_tier = False
     selected = False
+    # The ordinary structure reading (table_structure_reading) of a new
+    # preview; confirmed physical layouts and archive members keep theirs.
+    structure = (table_structure_reading.active() and profile in STRUCTURE_PROFILES
+                 and confirmed_layout is None and not archive_member)
+    structure_used = set()
     # Currency notes are read after this pass, by the rows it actually turned
     # into transactions; a sheet that kept a CNY default under a foreign note
     # (its own or another sheet's) is parsed once more with that note.
@@ -6923,6 +7015,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                               if (kept := _note_row(row)) is not None)
             continue
         tiers, orphans = tiers_by_sheet.get(sheet["path"], ({}, {}))
+        trimmed_cells = sheet.get("trimmed_blank_cells", {})
+        last_entry = None
         if profile in SOURCE_ROLE_PROFILES and _append_auxiliary_sheet(plan, sheet, details_pool=details_pool, tiers=tiers):
             # An auxiliary sheet (account list, notes) is read whole for currency notes.
             kept_notes.update((number, kept) for number, row in enumerate(raw_rows, 1)
@@ -7046,6 +7140,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             details = {"sheet": sheet["name"], "source_row": str(index), "financial_effect": "not_a_flow"}
             result, own_side = None, ""
             observation = None
+            structure_notes = {}
+            if index in trimmed_cells:
+                structure_notes["trailing_blank_cells"] = trimmed_cells[index]
             if verified_reference is not None:
                 details[VERIFIED_REFERENCE_DETAIL] = VERIFIED_REFERENCE_POLICY
             tier_boundary = (_tier_boundary(raw_rows, index, tiers, candidates)
@@ -7107,6 +7204,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 details["financial_effect"] = "undetermined"
                 if ambiguous_layouts:
                     details["validation_issues"] = reason
+            elif (structure and index > header_no + 1 and (footer := _closing_note(row))
+                  and index > (last_entry := _last_entry_row(raw_rows, header_no) if last_entry is None else last_entry)):
+                disposition, reason = "non_transaction", table_structure_reading.FOOTER_REASON
+                structure_notes["footer"] = footer
             elif index not in sections and _overlapping_header(row, candidates, profile):
                 _remember_layout(ambiguous_layouts, candidates)
                 _remember_layout(ambiguous_layouts, _candidates(row, profile))
@@ -7411,8 +7512,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if text_columns is not None and actual_mode:
                     text_columns.observe(sheet["path"], document["header_rows"][-1], headers, labels, candidates,
                                          region_mapping, profile, index, row, result, details)
-            if source_contract and reason in {"ambiguous_region_header", CSV_TAIL_INCOMPLETE_REASON}:
+            if source_contract and reason in {"ambiguous_region_header", CSV_TAIL_INCOMPLETE_REASON,
+                                              table_structure_reading.FOOTER_REASON}:
                 details.update(source_contract.details())
+            if structure_notes:
+                details[table_structure_reading.DETAIL_FIELD] = table_structure_reading.detail(structure_notes)
+                structure_used.update(structure_notes)
             details.setdefault("reason", REASONS[reason])
             if source_contract and reason == "missing_direction":
                 details["reason"] = ("缺少明确方向及同一笔交易的完整前后账面余额；普通相邻余额未证明连续性，"
@@ -7548,6 +7653,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                        else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
             return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "withhold_sheets": needed,
                              "withhold_yen": yen_needed})
+    if structure_used:
+        # A ready session prepared before this reading needs a new preview.
+        plan[table_structure_reading.AFFECTED] = sorted(structure_used)
     if report_currency_notes:
         plan["_currency_note"] = next((row for row in notes.values() if row), None)
         plan["_default_cny"] = bool(defaulted - set(withhold_sheets or ()))
