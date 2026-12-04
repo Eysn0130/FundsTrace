@@ -29,8 +29,11 @@ VALIDATION_ISSUES = frozenset(("balance_amount_conflict", "balance_direction_con
 DETAILS_FIELDS = frozenset(("source_contract", "contract_sha256", "amount_model",
                            "candidate_scope", "direction_basis", "balance_basis"))
 MODELS = frozenset(("account_signed", "legacy_magnitude", "split_magnitude"))
+# A closed balance chain across rows (balance_chain) states a direction the
+# row leaves unwritten: D4 step 3, recorded on the row it settles.
+CHAIN_DIRECTION_BASIS = "balance_chain"
 DIRECTION_BASES = frozenset(("explicit_direction", "explicit_signed_amount", "split_amount",
-                             "same_entry_book_balances", "explicit_parties", "undetermined"))
+                             "same_entry_book_balances", "explicit_parties", "undetermined", CHAIN_DIRECTION_BASIS))
 BALANCE_BASES = frozenset(("no_same_entry_pair", "incomplete_same_entry_pair",
                            "same_entry_unvalidated", "same_entry_exact", "same_entry_conflict",
                            "same_entry_break", "not_account_ledger_layout"))

@@ -38,9 +38,11 @@ TABLE_PROFILE = table_import.PROFILE
 _CONFIRMED_LAYOUT = "_confirmed_layout_v1"
 SOURCE_CURRENCY_INTERPRETATION_KEY = "_source_currency_interpretation"
 SOURCE_CURRENCY_INTERPRETATION_VERSION = 6
-# Balance reading (F11): an unreadable balance no longer withholds its row, and
-# a written direction stands against its own disagreeing balances. A ready
-# prepared earlier with a balance column is asked for a new preview first.
+# Balance reading (F11, F13, D4 step 3): an unreadable balance no longer
+# withholds its row, a written direction stands against its own disagreeing
+# balances, and a closed balance chain may settle an over-precise amount or an
+# unwritten direction. A ready prepared earlier with a balance column is asked
+# for a new preview first.
 BALANCE_INTERPRETATION_KEY = "_balance_interpretation"
 BALANCE_INTERPRETATION_VERSION = 1
 _REFRESHED_MONEY_READY = "_refreshed_money_ready"

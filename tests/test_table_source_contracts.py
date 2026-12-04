@@ -231,16 +231,27 @@ def test_balance_effect_comparison_is_exact_and_never_uses_one_percent_or_one_ce
     assert_booked_break(plan, "out", "1.24", after)
 
 
+@pytest.mark.parametrize("closed", [True, False])
 @pytest.mark.parametrize("balance_header", ["余额", "running balance", "交易后余额"])
-def test_running_balances_without_declared_same_row_before_balance_do_not_infer_direction(balance_header):
+def test_running_balances_without_declared_same_row_before_balance_do_not_infer_direction(balance_header, closed):
+    # D4 step 3 (balance chain): 100.00 → 98.77 → 100.00 closes only with the
+    # unwritten middle row as a debit of 1.23, so it is booked so with its
+    # basis. A middle balance that closes neither side (98.78) leaves it undecided.
     plan = parse([*OWN_HEADERS, "amount", balance_header, "direction"], [
         ["2026-01-01 10:00:00", "SYN-OWN", "SYN-OTHER", "1.23", "100.00", "out"],
-        ["2026-01-01 10:01:00", "SYN-OWN", "SYN-OTHER", "1.23", "98.77", ""],
+        ["2026-01-01 10:01:00", "SYN-OWN", "SYN-OTHER", "1.23", "98.77" if closed else "98.78", ""],
         ["2026-01-01 10:02:00", "SYN-OWN", "SYN-OTHER", "1.23", "100.00", "in"],
     ])
     assert_partition(plan, 3)
-    assert plan["stats"]["accepted"] == 2
-    assert_unresolved(plan["records"][1], "missing_direction")
+    if not closed:
+        assert plan["stats"]["accepted"] == 2
+        assert_unresolved(plan["records"][1], "missing_direction")
+        return
+    assert plan["stats"]["accepted"] == 3
+    middle = next(row for row in plan["rows"] if row["trade_time"] == dt.datetime(2026, 1, 1, 10, 1))
+    assert (middle["payer_account"], middle["payee_account"], middle["amount"]) == ("SYN-OWN", "SYN-OTHER", Decimal("1.23"))
+    details = plan["records"][1]["details"]
+    assert details["direction_basis"] == "balance_chain" and "出账 1.23" in details["balance_chain_basis"]
 
 
 def test_available_balance_words_do_not_declare_booked_transaction_balance_authority():

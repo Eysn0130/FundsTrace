@@ -187,3 +187,35 @@ def test_shared_chain_needs_one_orientation_and_respects_clocks():
                                           clocks=[wall(10), wall(0, True)]))
     assert dated.order == "forward" and dated.segment == (0, 0)
     assert balance_chain.eligible_heading("余额") and not balance_chain.eligible_heading("交易后可用余额")
+
+
+def test_i02_an_unwritten_direction_follows_the_balance_difference(client, make_case):
+    """Acceptance I02: six supervision fields, no direction column, dates only.
+
+    1100.10 → 1074.65 closes only as a debit of 25.45 on the second row
+    (D4 step 3). Nothing precedes the first row, so its 100.10 stays undecided
+    in its place with its reason; it is not guessed, counted or an error.
+    """
+    cid = make_case("Synthetic six-field supervision ledger")
+    content = ("﻿客户账号,交易日期,交易金额,余额,对方户名,摘要备注\r\n"
+               "FICT-INV-SELF,2025-01-03,100.10,1100.10,合成甲户,合成测试\r\n"
+               "FICT-INV-SELF,2025-01-03,25.45,1074.65,合成乙户,合成测试\r\n").encode()
+    view, flows = imported(client, cid, content, "synthetic-six-fields.csv")
+    summary = view["table_summary"]
+    assert (summary["accepted"], summary["unresolved"]) == (1, 1)
+    assert summary["currency_totals"] == {"CNY": "25.45"}
+    [flow] = flows.values()
+    assert (flow["payer_account"], flow["payee_name"], flow["amount"], flow["balance"]) == (
+        "FICT-INV-SELF", "合成乙户", "25.45", "1074.65")
+    records = {row["source_row"]: row for row in
+               client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]}
+    assert (records[2]["disposition"], records[2]["reason_code"], records[2]["flow_id"]) == (
+        "unresolved", "missing_direction", None)
+    assert records[2]["details"]["reason"]
+    assert records[3]["disposition"] == "imported"
+    assert "出账 25.45" in records[3]["details"]["balance_chain_basis"]
+    # The recorded basis travels with a case package and restores the same fact.
+    from app import case_packages
+    restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
+    again = client.get(f"/api/v1/cases/{restored}/flows", params={"granularity": "observations"}).json()["items"]
+    assert [(row["payer_account"], row["amount"], row["balance"]) for row in again] == [("FICT-INV-SELF", "25.45", "1074.65")]
