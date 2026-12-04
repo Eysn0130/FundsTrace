@@ -272,6 +272,17 @@ create table if not exists trace_pending (
     primary key (case_id, canvas_id, anchor_id, direction)
 );
 
+-- The original-row check of a record's counterparty, written back to the
+-- record (F32), valid for the analysis revision it was made at.
+create table if not exists trace_verifications (
+    case_id integer not null,
+    flow_id bigint not null,
+    analysis_revision varchar not null,
+    receipt_json varchar not null,
+    recorded_at timestamp default (current_timestamp at time zone 'UTC'),
+    primary key (case_id, flow_id)
+);
+
 create sequence if not exists canvas_seq;
 
 create table if not exists canvases (

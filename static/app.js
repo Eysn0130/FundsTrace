@@ -6672,7 +6672,13 @@ async function openContextRecord(id, button) {
       ${comparison.map(row => `<button type="button" class="btn small ctx-peer-record" data-id="${esc(row.id)}">
         ${ledger ? ledger.peer_id === String(row.id) ? '对应原行 · ' : '其他候选原行 · ' : ''}${esc(row.review_fields?.name || row.review_fields?.account || '另一条原记录')} · ${esc(row.trade_time || '时间待核')} · ${moneyHtml(row.amount, row.currency)}</button>`).join('')}</section>` : '';
     const fieldOriginal = (record.originals || []).find(original => original.citation_scope && original.cells?.length);
-    const fieldReview = fieldOriginal ? `<section class="context-compare" aria-label="对手标识原列核证">
+    // A check the product already made against the original is written back to the
+    // record (F32); a verified record shows it, and its original stays above for viewing.
+    const written = record.verification?.flow_id === detail.id && record.verification.business_status === 'verified'
+      ? record.verification : null;
+    const fieldReview = written ? `<section class="context-compare" aria-label="对手标识原列核证">
+      <p id="ctxFieldStatus" role="status">${esc(contextFieldReviewLabel(written))}</p></section>`
+      : fieldOriginal ? `<section class="context-compare" aria-label="对手标识原列核证">
       <label>对手标识来源 <select id="ctxFieldCandidate"><option value="">选择类型</option><option value="account">账号列</option><option value="card">卡号列</option></select></label>
       <label>引文位置 <select id="ctxFieldColumn"><option value="">选择原列</option>
         ${fieldOriginal.cells.map(cell => `<option value="${esc(cell.column)}">第 ${esc(cell.column)} 列 · ${esc(cell.header)}</option>`).join('')}
@@ -6681,7 +6687,7 @@ async function openContextRecord(id, button) {
       <p id="ctxFieldStatus" role="status"></p></section>` : '';
     $('#ctxDetailContent').innerHTML = rowDescription + fieldReview + raw
       + (record.message ? `<p role="status">${esc(record.message)}</p>` : '') + candidates;
-    if (fieldOriginal) bindContextFieldReview(selection, detail, token, current, fieldOriginal.citation_scope);
+    if (fieldOriginal && !written) bindContextFieldReview(selection, detail, token, current, fieldOriginal.citation_scope);
     renderContextModelTrial($('#ctxDetailContent'), selection, detail);
     $$('#ctxDetailContent .ctx-peer-record').forEach(peer => {
       peer.onclick = () => { if (current()) return openContextRecord(peer.dataset.id, detail.button); };
@@ -6695,7 +6701,9 @@ function contextFieldReviewLabel(receipt) {
   const { source_row, column } = receipt.citation;
   if (receipt.evidence_status === 'supported') {
     const kind = receipt.candidate === 'account' ? '账号' : '卡号';
-    return `核证时的修订支持原第 ${source_row} 行第 ${column} 列为对手${kind}来源。业务判断待核。`;
+    return receipt.business_status === 'verified'
+      ? `原第 ${source_row} 行第 ${column} 列的对手${kind}与本笔一致，已核。`
+      : `核证时的修订支持原第 ${source_row} 行第 ${column} 列为对手${kind}来源。业务判断待核。`;
   }
   return receipt.evidence_status === 'refuted' ? '核证时的修订拒绝所引原列。业务判断待核。' : '原列证据不足，业务判断待核。';
 }
@@ -6724,7 +6732,8 @@ function bindContextFieldReview(selection, detail, token, current, scope) {
       });
       if (!current() || !status.isConnected) return;
       if (receipt?.analysis_revision !== revision || receipt?.flow_id !== detail.id || receipt?.candidate !== candidate
-          || receipt?.classification !== 'rule_control' || receipt?.business_status !== 'pending'
+          || receipt?.classification !== 'rule_control'
+          || receipt?.business_status !== (receipt?.evidence_status === 'supported' ? 'verified' : 'pending')
           || !['supported', 'refuted', 'insufficient'].includes(receipt?.evidence_status)
           || !Object.entries(citation).every(([key, value]) => receipt?.citation?.[key] === value)) {
         throw new Error('原列核证回执与当前选择不一致');

@@ -1253,7 +1253,8 @@ def track_bulk(body: BulkTrackIn):
                 navigation = ledger_navigation.neighbors(body.case_id, acct, f, body.direction, x)
                 # Only a destination the rule proves is drawn (F31, P4); an
                 # undecided step draws nothing and marks its anchor for review.
-                decision = ledger_navigation.proven(body.case_id, acct, f, body.direction, navigation)
+                decision = tracing.adopt(body.case_id, ledger_navigation.proven(
+                    body.case_id, acct, f, body.direction, navigation))
                 tracing.record(body.case_id, body.canvas_id, f["id"], body.direction, decision, navigation["rows"])
                 rows = decision["rows"]
                 for r in rows:

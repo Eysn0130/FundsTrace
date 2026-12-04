@@ -10,6 +10,21 @@ import json
 from app import db, ledger_navigation
 
 
+def adopt(case_id, decision):
+    """Check each proven destination against its original before it is drawn (F32).
+
+    The check is written back to the record (verified when the original
+    supports its counterparty column). An original that contradicts a step
+    leaves the step undecided instead of drawing it."""
+    if decision["status"] != "proven":
+        return decision
+    from .trace_review import auto_verify
+    receipts = [auto_verify(case_id, int(row["id"])) for row in decision["rows"]]
+    if any(receipt["evidence_status"] == "refuted" for receipt in receipts):
+        return {"status": "pending", "rule": "original_refuted", "rows": []}
+    return decision
+
+
 def record(case_id, canvas_id, anchor_id, direction, decision, candidates):
     """Keep an undecided step for the canvas; a decided or empty step clears it."""
     db.x("delete from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
@@ -63,7 +78,8 @@ def between_mains(case_id, *, count=5, limit=200):
                 case_id, account, credit, "target", ledger_navigation.neighbors(case_id, account, credit, "target", count))
             steps = decision["rows"]
             if (decision["status"] == "proven" and any(row["id"] == debit["id"] for row in steps)
-                    and all(row["payee_account"] in main_set for row in steps)):
+                    and all(row["payee_account"] in main_set for row in steps)
+                    and adopt(case_id, decision)["status"] == "proven"):
                 added.update([credit["id"], *(row["id"] for row in steps)])
     if added:
         db.x("""insert or ignore into tracked_flows(case_id,flow_id,canvas_id)

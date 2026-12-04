@@ -1650,6 +1650,14 @@ def _reviewed_record(case_id, canvas_id, anchor_id, flow_id, token):
 
 
 def original(case_id, canvas_id, anchor_id, flow_id, token, *, product=False):
+    """The record's original row, with the verification written back to it (F32)."""
+    result = _original(case_id, canvas_id, anchor_id, flow_id, token, product=product)
+    with db._lock:
+        result["verification"] = stored_verification(case_id, flow_id)
+    return result
+
+
+def _original(case_id, canvas_id, anchor_id, flow_id, token, *, product=False):
     with db._lock:
         from . import book_scope
         if books := book_scope.active:
@@ -1828,9 +1836,12 @@ def _counterparty_column_verdict(raw_rows, locator, row, region, candidate, cita
 def verify_counterparty_column(case_id, canvas_id, anchor_id, flow_id, token, revision, candidate, citation):
     """Admit a field-only historical receipt against the current locked binding."""
     def outcome(status, reason):
-        return {"proposition": "counterparty_identifier_column", "classification": "rule_control",
-                "analysis_revision": revision, "business_status": "pending", "evidence_status": status,
-                "reason": reason, "flow_id": str(flow_id), "candidate": candidate, "citation": citation}
+        receipt = _verification_receipt(revision, flow_id, status, reason, candidate, citation)
+        if status == "supported":
+            # A check the original supports verifies the record; one it does
+            # not leaves the record as it was (F32).
+            _store_verification(case_id, receipt)
+        return receipt
 
     with db._lock:
         review, row = _reviewed_record(case_id, canvas_id, anchor_id, flow_id, token)
@@ -1878,3 +1889,75 @@ def verify_counterparty_column(case_id, canvas_id, anchor_id, flow_id, token, re
         if not imports.source_is_available(case_id, source):
             return outcome("insufficient", "original_unavailable")
         return outcome(status, reason)
+
+
+def _verification_receipt(revision, flow_id, status, reason, candidate=None, citation=None, *, automatic=False):
+    """A rule-control receipt; an original that supports the cited column verifies it (F32)."""
+    return {"proposition": "counterparty_identifier_column", "classification": "rule_control",
+            "analysis_revision": revision, "business_status": "verified" if status == "supported" else "pending",
+            "evidence_status": status, "reason": reason, "flow_id": str(flow_id), "candidate": candidate,
+            "citation": citation, **({"verified_by": "automatic"} if automatic else {})}
+
+
+def _store_verification(case_id, receipt):
+    db.x("""insert into trace_verifications(case_id,flow_id,analysis_revision,receipt_json) values (?,?,?,?)
+            on conflict(case_id,flow_id) do update set analysis_revision=excluded.analysis_revision,
+              receipt_json=excluded.receipt_json,recorded_at=excluded.recorded_at""",
+         [case_id, int(receipt["flow_id"]), receipt["analysis_revision"], json.dumps(receipt, ensure_ascii=False)])
+
+
+def stored_verification(case_id, flow_id):
+    """The verification written back for a record at the current revision, else None."""
+    rows = db.q("select receipt_json from trace_verifications where case_id=? and flow_id=? and analysis_revision=?",
+                [case_id, flow_id, analysis_snapshot.revision(case_id)])
+    return json.loads(rows[0]["receipt_json"]) if rows else None
+
+
+def auto_verify(case_id, flow_id):
+    """Check a destination's counterparty against its original row before adoption (F32).
+
+    The cited column is the one the original row fills for the counterparty
+    (its account, else its card), read by the same verdict as the manual
+    check. The receipt is written back to the record; the caller holds the
+    case transaction."""
+    revision = analysis_snapshot.revision(case_id)
+    rows = db.q("select * from effective_visible_flows where case_id=? and id=?", [case_id, flow_id])
+    locators = [item for item in _locators(case_id, [flow_id], include_ledger=True, every_source=True)
+                if _citation_scope(item) and item["disposition"] in {"imported", "duplicate"} and item["suffix"]]
+    if not rows or not locators:
+        receipt = _verification_receipt(revision, flow_id, "insufficient", "original_unavailable", automatic=True)
+    else:
+        receipt = _automatic_verdict(case_id, rows[0], locators[0], revision)
+    _store_verification(case_id, receipt)
+    return receipt
+
+
+def _automatic_verdict(case_id, row, locator, revision):
+    scope = _citation_scope(locator)
+    document, evidence = _original_layout(case_id, locator)
+    region = _counterparty_region(locator, evidence)
+    if not region:
+        return _verification_receipt(revision, row["id"], "insufficient", "counterparty_role_unproven", automatic=True)
+    positions = {locator["source_row"], *(int(entry["parent_row"]) for entry in region if "parent_row" in entry)}
+    if len(positions) > 1:
+        positions.add(scope["header_row"])
+    try:
+        stream = imports._source(imports._source_session(case_id, scope["source_id"]), snapshot=True)
+    except ServiceError as error:
+        if error.status != 409:
+            raise
+        return _verification_receipt(revision, row["id"], "insufficient", "original_unavailable", automatic=True)
+    raw_rows = _original_cells(stream, locator, document, evidence, positions)
+    cells = {cell["column"]: cell for cell in raw_rows.get(locator["source_row"], [])}
+    filled = {}
+    for entry in region:
+        column = int(entry["column_index"])
+        kind = _counterparty_heading_kind(entry)
+        if kind and kind not in filled and column in cells and table_import._text(cells[column]["value"]):
+            filled[kind] = column
+    candidate = next((kind for kind in ("account", "card") if kind in filled), None)
+    if candidate is None:
+        return _verification_receipt(revision, row["id"], "insufficient", "counterparty_role_unproven", automatic=True)
+    citation = {**scope, "column": filled[candidate]}
+    status, reason = _counterparty_column_verdict(raw_rows, locator, row, region, candidate, citation)
+    return _verification_receipt(revision, row["id"], status, reason, candidate, citation, automatic=True)
