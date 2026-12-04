@@ -365,9 +365,12 @@ def test_public_lifecycle_round_trip_keeps_other_source_interpretations(client, 
 @pytest.mark.parametrize("kind,expected_cancelled,expected_unresolved", [
     ("unpaired_negative", 0, 1),
     ("partial_pair", 2, 1),
-    ("original_empty_status", 0, 2),
-    ("positive_witness_empty_status", 0, 2),
-    ("zero_witness_empty_status", 0, 2),
+    # One blank status rule (2026-12-04): the blank cell sits on a complete
+    # row, so the row counts; the strict pair still needs an explicit success
+    # code on the original and the witness, so only the reversal stays held.
+    ("original_empty_status", 0, 1),
+    ("positive_witness_empty_status", 0, 1),
+    ("zero_witness_empty_status", 0, 1),
 ])
 def test_public_unresolved_v3_records_remain_portable_without_claiming_a_pair(
         client, database, make_case, kind, expected_cancelled, expected_unresolved):
@@ -396,8 +399,8 @@ def test_public_unresolved_v3_records_remain_portable_without_claiming_a_pair(
     assert sum(record["disposition"] == "unresolved" for record in records) == expected_unresolved
     if "empty_status" in kind:
         empty_status_number = 2 if kind == "original_empty_status" else 1
-        assert records[empty_status_number - 1]["disposition"] == "unresolved"
-        assert "unknown_status" in records[empty_status_number - 1]["details"]["validation_issues"].split(",")
+        assert records[empty_status_number - 1]["disposition"] != "unresolved"
+        assert records[2]["disposition"] == "unresolved"
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     assert _journal(database, "import_records", restored) == _journal(database, "import_records", cid)
     facts = ",".join((*table_import.FLOW_FIELDS, "self_account", "self_name"))

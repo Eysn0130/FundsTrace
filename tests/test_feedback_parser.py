@@ -266,6 +266,11 @@ def test_ambiguous_or_unrepresentable_values_have_versioned_dispositions(changes
         assert result["rows"][0]["payer_account"] == "000-ACCOUNT"
         assert result["records"][0]["details"]["resolved_direction"] == "out"
         return
+    if profile in feedback.SIGNED_PROFILES and changes == {"交易是否成功": ""}:
+        # One blank status rule (2026-12-04): a 交易是否成功 column blank
+        # throughout the member is not provided; the row counts as usual.
+        assert result["stats"]["ok"] == 1 and result["records"][0]["reason_code"] == "transaction_valid"
+        return
     if profile == feedback.PROFILE and reason == "reversal_text_requires_review":
         assert result["stats"]["ok"] == 1 and result["stats"]["skipped"] == 0
         assert result["rows"][0]["amount"] == Decimal("12.34")

@@ -321,6 +321,11 @@ def chain_direction(fact, group, *, liability=False):
     same-row before/after book balances, then the unique objective
     own-balance difference of the existing rule. A liability (credit card)
     balance is owed money: it rises with a payment out (F53).
+
+    TODO(T3, ft-t3 claude/balance-chain): switch this call site to the
+    shared ``balance_chain.analyse`` once it merges, and read its "balance
+    did not move" result too, so a status-unclear row the chain proves
+    unmoved is decided not counted instead of waiting (D1/F4).
     """
     flip = {"in": "out", "out": "in"} if liability else {"in": "in", "out": "out"}
     if fact.get("witness"):

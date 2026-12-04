@@ -19,7 +19,7 @@ import zipfile
 import zlib
 
 from app.feedback_cancellations import CancellationIndex, Observation, PAIR_FIELDS, POLICY, cancellation_text
-from . import source_transaction_status
+from . import source_transaction_status, table_status
 
 
 # Rule changes must not give unchanged physical occurrences new identities.
@@ -388,7 +388,7 @@ def _remember(details, key, value):
         details[key + "_length"] = str(len(value))
 
 
-def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
+def _transaction(source, profile=PROFILE, *, transaction_status_policy=None, status_filled=True):
     account, card = source["交易账号"], source["交易卡号"]
     own_account = account or card
     account_column = "交易账号" if account else "交易卡号" if card else ""
@@ -415,6 +415,14 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
         if source_transaction_status.explicitly_failed(reported_status):
             details["financial_effect"] = "not_a_flow"
             return None, "non_transaction", "failed_transaction", details, None
+    # v9/v10 read 交易是否成功 as tables do (D1/F4), the trial's literal policy
+    # included: a failure did not happen; 1/01 and success words count; other
+    # codes are unclear; a blank cell follows the one blank rule.
+    status_reading = profile in SIGNED_PROFILES
+    if status_reading and reported_status and table_status.status(
+            [(source_transaction_status.COLUMN, reported_status, "code")]) == "not_happened":
+        details["financial_effect"] = "not_a_flow"
+        return None, "non_transaction", "failed_transaction", details, None
 
     currency = source["交易币种"]
     normalized_currency = currency_details(currency) if profile in CURRENCY_PROFILES else None
@@ -459,7 +467,15 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
         reasons.append("invalid_currency")
     # These codes are reported source codes, not proof of settlement.  No
     # interpretation is assigned to an unknown or absent reported code.
-    if transaction_status_policy is None and reported_status not in {"01", "1"}:
+    if status_reading:
+        # A column blank throughout the member is not provided; a blank cell
+        # in a column with values counts only on a complete row.
+        complete = bool(own_account and source["交易时间"] and source["交易金额"] and source["交易余额"]
+                        and source["交易流水号"] and (source["收付标志"] or details.get("resolved_direction")))
+        if (reported_status or status_filled) and table_status.status(
+                [(source_transaction_status.COLUMN, reported_status, "code")], complete=complete) != "counted":
+            reasons.append("unknown_status")
+    elif transaction_status_policy is None and reported_status not in {"01", "1"}:
         reasons.append("unknown_status")
     if balance_reason:
         reasons.append(balance_reason)
@@ -639,6 +655,14 @@ def parse(source, *, profile=PROFILE, transaction_status_policy=None) -> dict:
                 text, encoding = _decode(payload, profile=profile)
                 table = _table(text, encoding, profile=profile)
                 role, header = next(table)
+                status_filled = True
+                if profile in SIGNED_PROFILES and role == "transaction":
+                    # One blank rule: a 交易是否成功 column blank throughout the
+                    # member is not provided (a second, cell-only pass).
+                    scan = _table(text, encoding, profile=profile)
+                    next(scan)
+                    status_filled = any(raw.get(source_transaction_status.COLUMN) for raw in scan)
+                    del scan
                 member = {"member_path": info.filename, "role": role, "sha256": digest,
                           "size_bytes": len(payload), "encoding": encoding, "row_count": 0}
                 members.append(member)
@@ -651,7 +675,8 @@ def parse(source, *, profile=PROFILE, transaction_status_policy=None) -> dict:
                     if role == "transaction":
                         transaction_total += 1
                         row, disposition, reason, details, context = _transaction(
-                            raw, profile, transaction_status_policy=transaction_status_policy)
+                            raw, profile, transaction_status_policy=transaction_status_policy,
+                            status_filled=status_filled)
                     else:
                         disposition, reason, details = "auxiliary", "auxiliary_table", {"role": role}
                         if role == "account":

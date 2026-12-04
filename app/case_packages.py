@@ -17,7 +17,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers
+from . import db, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -434,17 +434,24 @@ def _feedback_journals(check, paths):
         if not isinstance(details, dict) or not set(details).issubset(detail_fields):
             _invalid("反馈包记录语义元数据无效")
         literal_status_policy = source_transaction_status.DETAIL_FIELD in details
+        # v9/v10 read 交易是否成功 as tables do (D1/F4), the literal policy included.
+        status_reading = archives[source_id] in feedback_import.SIGNED_PROFILES
+        status = details.get("reported_status")
+
+        def failed(value):
+            return (table_status.status([(source_transaction_status.COLUMN, value, "code")]) == "not_happened"
+                    if status_reading else source_transaction_status.explicitly_failed(value))
         if literal_status_policy:
-            status = details.get("reported_status")
             status_digest = {"reported_status_sha256", "reported_status_length"} & details.keys()
             if (details[source_transaction_status.DETAIL_FIELD] != source_transaction_status.POLICY
                     or archives[source_id] not in feedback_import.MICROSECOND_PROFILES
-                    or role != "transaction" or reason in {"feedback_only", "unknown_status"}
+                    or role != "transaction" or reason in ({"feedback_only"} if status_reading else {"feedback_only", "unknown_status"})
                     or (status is None and status_digest != {"reported_status_sha256", "reported_status_length"})
-                    or (status is not None and (status_digest or
-                        source_transaction_status.explicitly_failed(status) != (reason == "failed_transaction")))):
+                    or (status is not None and (status_digest or failed(status) != (reason == "failed_transaction")))):
                 _invalid("反馈包原报状态与处置不一致")
-        if reason == "failed_transaction" and (not literal_status_policy or disposition != "non_transaction"):
+        if reason == "failed_transaction" and (not (literal_status_policy or status_reading)
+                                               or disposition != "non_transaction"
+                                               or status_reading and status is not None and not failed(status)):
             _invalid("反馈包失败交易不能产生财务流水")
         if disposition != "cancelled" and set(details) & cancellation_fields:
             _invalid("非配对排除记录不能声明冲正关联")
@@ -529,7 +536,9 @@ def _feedback_journals(check, paths):
                 _invalid("未解决记录须保留未确定的财务影响与原因")
             if disposition in ("imported", "duplicate", "removed") and (
                     canonical_amount is None or canonical_amount <= 0
-                    or not literal_status_policy and details.get("reported_status") not in ("01", "1")
+                    or not literal_status_policy and not status_reading and details.get("reported_status") not in ("01", "1")
+                    or status_reading and details.get("reported_status") and table_status.status(
+                        [(source_transaction_status.COLUMN, details["reported_status"], "code")]) != "counted"
                     or "validation_issues" in details):
                 _invalid("反馈包交易须保留正金额和明确的来源状态")
             if disposition in ("non_transaction", "auxiliary") and "canonical_amount" in details:
