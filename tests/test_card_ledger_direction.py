@@ -22,8 +22,13 @@ def test_x28_a_signed_card_statement_reads_purchases_out_and_returns_in(client, 
         ["2026-01-05 10:01:00", CARD, SHOP, "-15.00", "CNY", "退货退款", "SYN-RETURN"]]))
     assert job["result"]["ok"] == 2
     assert _money_flows(client, case_id) == [(CARD, SHOP, "75.00"), (SHOP, CARD, "15.00")]
-    assert {item["details"]["direction_basis"] for item in _records(client, case_id, view).values()} == {
-        "source_card_action"}
+    records = _records(client, case_id, view).values()
+    assert {item["details"]["direction_basis"] for item in records} == {"source_card_action"}
+    # The liability book is marked for the balance chain (deposit books only).
+    assert {item["details"].get("source_book_kind") for item in records} == {"liability"}
+    from test_mirror_pending_groups import export_import
+    _, restored = export_import(client, case_id)
+    assert _money_flows(client, restored) == _money_flows(client, case_id)
 
 
 def test_a_marked_card_statement_reads_a_repayment_in_and_is_not_pending(client, make_case):
@@ -36,6 +41,8 @@ def test_a_marked_card_statement_reads_a_repayment_in_and_is_not_pending(client,
     assert job["result"]["ok"] == 2
     assert _money_flows(client, case_id) == [(CARD, SHOP, "75.00"), (DEBIT, CARD, "500.00")]
     assert _stats(client, case_id)["import_coverage"]["unresolved_records"] == 0
+    records = _records(client, case_id, view)
+    assert {records[row]["details"].get("source_book_kind") for row in (3, 4)} == {"liability"}
 
 
 def test_a_debit_ledger_without_card_markers_keeps_the_deposit_reading(client, make_case):
@@ -51,6 +58,8 @@ def test_a_debit_ledger_without_card_markers_keeps_the_deposit_reading(client, m
             ["2026-01-05 10:00:00", DEBIT, SHOP, "+3000.00", "CNY", "工资"],
             ["2026-01-06 09:00:00", DEBIT, CARD, "-500.00", "CNY", "信用卡还款"]]))
         assert _money_flows(client, case_id) == booked
+        assert "source_book_kind" not in {key for item in _records(client, case_id, view).values()
+                                          for key in item["details"]}
 
 
 def test_a_card_action_against_its_sign_follows_the_reversed_chain_or_the_channel(client, make_case):
@@ -79,6 +88,9 @@ def test_x06_a_usd_purchase_booked_in_cny_counts_once_in_cny(client, make_case):
     assert _totals(_stats(client, case_id)) == {"CNY": "71.20"}
     details = _records(client, case_id, view)[2]["details"]
     assert (details["source_transaction_amount"], details["source_transaction_currency"]) == ("10.00", "USD")
+    from test_mirror_pending_groups import export_import
+    _, restored = export_import(client, case_id)
+    assert _totals(_stats(client, restored)) == {"CNY": "71.20"}
 
 
 def test_a_single_amount_and_currency_pair_is_unchanged(client, make_case):

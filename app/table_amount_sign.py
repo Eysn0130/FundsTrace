@@ -70,8 +70,12 @@ RUNNING_CONVENTION = "按同一本方账簿唯一前一笔余额的客观差值�
 COLUMN_CONVENTION = "收入／支出列与多数行反号的一行按该列反向：收入列负数为流出，支出列负数为流入"
 NOTATION_CONVENTION = "收入／支出列整列同号，符号只是写法，按列认定方向"
 # Record details this reading adds (case packages validate them).
+# F53: rows of a credit card or other liability book carry this record detail
+# (value LIABILITY_BOOK); a deposit-type balance chain does not read them.
+BOOK_KIND_FIELD = "source_book_kind"
+LIABILITY_BOOK = "liability"
 DETAILS_FIELDS = frozenset(("source_signed_amount", QUESTION, BREAKPOINT, "reversal_pair_row",
-                            "source_transaction_amount", "source_transaction_currency"))
+                            "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD))
 FACT = "_amount_sign_fact"
 AFFECTED = "_amount_sign_affected"
 
@@ -424,7 +428,7 @@ def decide(facts, unlocated, *, pairing_first=False):
     pairing_first: a registered archive whose strict reversal pairing
     handles held and paired rows itself.
     """
-    final, status_final = {}, {}
+    final, status_final, books = {}, {}, {}
     paired = {} if pairing_first or not PAIRS else _pairs(facts)
     codes = _code_meanings(facts, unlocated)
     majorities = _column_majorities(facts)
@@ -439,6 +443,9 @@ def decide(facts, unlocated, *, pairing_first=False):
                     groups[fact["currency"], fact["own"], fact["card"]].append(fact)
         scope = {fact["row"]: group for group in groups.values() for fact in group}
         card = _card_region(members)
+        if card:
+            books.update({(fact["path"], fact["row"]): LIABILITY_BOOK for fact in members
+                          if not fact.get("card_ledger")})  # Header-marked rows carry it already.
         for fact in members:
             # A registered archive's strict pairing contract requires an
             # explicit success code; the chain does not admit its rows.
@@ -531,6 +538,6 @@ def decide(facts, unlocated, *, pairing_first=False):
         if outcome[0] == "question" and fact["status"] != DECIDED and fact["reason"] == outcome[1]:
             continue
         overrides[key] = outcome
-    if not overrides and not status_final:
+    if not overrides and not status_final and not books:
         return None
-    return {"direction": overrides, "status": status_final}
+    return {"direction": overrides, "status": status_final, "book": books}

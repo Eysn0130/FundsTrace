@@ -4149,6 +4149,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"as_listed", "reversed"}, cells, table_amount_sign.TWO_ENDED_REASON, field="orientation")
         notes["reason"] = table_amount_sign.TWO_ENDED_REASON + "。" + table_amount_sign.MODEL_NOTE
+    if reading is not None and (reading.get("card") or reading.get("book")):
+        # F53: a liability book; a deposit-type balance chain must not read it.
+        notes[table_amount_sign.BOOK_KIND_FIELD] = table_amount_sign.LIABILITY_BOOK
     if reading is not None:
         _amount_sign_fact(row, candidates, notes, sign, issues, amount=amount, fields=fields, currency=currency,
                           times=times, zoned=zoned_fields, balance=balance, before=before, text=sign_text,
@@ -7550,6 +7553,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                   "receipt": sign_receipt, "balances": bool(candidates.get("balance")),
                                   "status_columns": _status_columns(headers), "used": sign_used,
                                   "status_override": (amount_sign_overrides or {}).get("status", {}).get((sheet["path"], index)),
+                                  "book": (amount_sign_overrides or {}).get("book", {}).get((sheet["path"], index)),
                                   "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
                                   "mark": any(table_amount_sign.marked(_text(row[column]))
                                               for column in _reversal_mark_columns(headers) if column < len(row))}
