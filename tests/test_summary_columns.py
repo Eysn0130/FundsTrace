@@ -124,3 +124,41 @@ def test_a_ready_saved_before_the_summary_join_asks_for_a_new_preview(client):
         time.sleep(.01)
     assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
     assert _summaries(client, cid) == {}
+
+
+DEDUP_ROWS = [("SYN-1", "2026-01-02 10:00:00", "12.30", "合成摘要甲", "合成附注甲"),
+              ("SYN-2", "2026-01-02 11:00:00", "4.50", "合成摘要乙", "合成附注乙")]
+
+
+def _commit_text(client, cid, name, text):
+    view = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": (name, text.encode())}).json()
+    base = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": [],
+            "ready_revision": (view.get("ready_evidence") or view.get("layout_review"))["revision"]}
+    assert client.post(base + "/commit", json=body).status_code == 200
+    deadline = time.monotonic() + 30
+    while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert job["stage"] == "done", job
+    return job["result"]
+
+
+@pytest.mark.parametrize("with_trade_no", [True, False])
+def test_an_extra_remark_column_keeps_the_duplicate_outcome_of_the_former_reading(client, with_trade_no):
+    """The same two transactions, then again with an extra 备注 column: the
+    outcome measured on the former reading (99d0198) is kept: the second
+    file's rows are held as conflicting fields, nothing is booked twice."""
+    cid = _case(client, f"Synthetic remark dedup {with_trade_no}")
+    head = ("交易流水号," if with_trade_no else "") + "交易时间,付款账号,收款账号,交易金额,摘要"
+    rows = lambda remark: "".join((f"{number}," if with_trade_no else "") + f"{clock},SYN-A,SYN-B,{amount},{summary}"
+                                  + (f",{note}" if remark else "") + "\n"
+                                  for number, clock, amount, summary, note in DEDUP_ROWS)
+    first = _commit_text(client, cid, "first.csv", f"{head}\n{rows(False)}")
+    second = _commit_text(client, cid, "second.csv", f"{head},备注\n{rows(True)}")
+    assert (first["ok"], first["rows_dup"]) == (2, 0)
+    assert (second["ok"], second["rows_dup"]) == (0, 0)
+    assert second["table_summary"]["reason_counts"] == {"conflicting_field": 2}
+    flows = client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 10}).json()
+    assert flows["total"] == 2
+    assert sorted(item["summary"] for item in flows["items"]) == ["合成摘要乙", "合成摘要甲"]
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": "16.80"}]
