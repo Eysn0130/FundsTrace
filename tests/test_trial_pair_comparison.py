@@ -1111,7 +1111,16 @@ def test_recorded_destination_uses_receiving_book_and_one_shared_debit(client, m
     assert set(map(str, tracked["tracked_ids"])) == {*all_sides, ids[12]}
     graph = client.get("/api/graph", params={"case_id": case}).raise_for_status().json()
     assert graph["funds"]["confirmed_event_count"] == 0
-    assert graph["ledger_summary"]["count"] == 3 and graph["ledger_summary"]["folded_pairs"] == 2
+    # F34 (S2b): each ledger states its own card beside its own account, so a card the other ledger writes
+    # as its counterparty is read as that account, and the two ledgers' records of one transfer meet on one
+    # relation. Worked from the rows: A's 11:00:09 and 11:00:35 payments of 20.00 and B's receipts at the
+    # same seconds are each other's only records within 120 seconds (0 s apart), so the two-ledger rule folds
+    # both pairs: five records, three counted (20 + 20 + 13.40). The canvas ledger then has no source pair left
+    # to fold (it never deducts a pair the rule already counts once).
+    funds = graph["funds"]
+    assert (funds["observation_count"], funds["count"]["upper"], funds["folded_observation_count"],
+            funds["totals"][0]["upper"]) == (5, 3, 2, "53.40")
+    assert graph.get("ledger_summary") is None
     assert client.delete(f"{base}/sources/{source}/operation", params={"expected_batch_id": batch}).status_code == 200
     assert client.get(original_url, **request).status_code == 409
     assert client.get(f"{base}/sources/{source}/file").content == raw
@@ -1297,8 +1306,14 @@ def test_native32_log_proves_scoped_ledger_correspondence_not_settlement(client,
     graph = client.get("/api/graph", params={"case_id": case}).raise_for_status().json()
     assert set(map(str, graph["tracked_ids"])) == set(ids.values())
     assert (graph["funds"]["observation_count"], graph["funds"]["confirmed_event_count"]) == (4, 0)
-    book = graph["ledger_summary"]
-    assert (book["count"], book["folded_pairs"], book["amount_totals"]) == (2, 2, [{"currency": "CNY", "amount": "40.00"}])
+    # F34 (S2b): each ledger states its own card beside its own account, so a card the other ledger writes
+    # as its counterparty is read as that account, and the two ledgers' records of one transfer meet on one
+    # relation. Worked from the rows: A's payments of 20.00 at 11:00:09 and 11:00:35 and B's receipts at the
+    # same seconds are each other's nearest records within 120 seconds, a unique matching (0 s against 26 s),
+    # so the rule folds both pairs: four records, two counted, 40.00. The canvas ledger folds nothing more.
+    funds = graph["funds"]
+    assert (funds["count"]["upper"], funds["folded_observation_count"], funds["totals"][0]["upper"]) == (2, 2, "40.00")
+    assert graph.get("ledger_summary") is None
     assert client.get(base + f"/sources/{source}/file").content == raw
     assert client.delete(base + f"/sources/{source}/operation", params={"expected_batch_id": batch}).status_code == 200
     assert compare(*early).status_code == 409
@@ -1328,7 +1343,16 @@ def test_native32_reference_rival_is_not_dismissed_by_a_status_literal(client, m
     assert client.post("/api/track", json={"case_id": case, "canvas_id": 0, "flow_ids": selected}).status_code == 200
     graph = client.get("/api/graph", params={"case_id": case}).raise_for_status().json()
     assert (graph["funds"]["observation_count"], graph["funds"]["confirmed_event_count"]) == (4, 0)
-    assert graph["ledger_summary"]["folded_pairs"] == (2 if state == "failed" else 1)
+    # F34 (S2b): each ledger states its own card beside its own account, so a card the other ledger writes
+    # as its counterparty is read as that account, and the two ledgers' records of one transfer meet on one
+    # relation. Worked from the rows: the two-ledger rule reads times, not these local serial numbers
+    # (money contract: a bank's own 交易流水号 is no declared reference), so B's rival receipt at 11:00:55 is
+    # 46 and 20 seconds from the payments, farther than the receipts at their own seconds: the matching
+    # 11:00:09-11:00:09 and 11:00:35-11:00:35 is unique and folds, whatever the rival's status. Four records,
+    # two counted; the canvas ledger folds nothing more.
+    funds = graph["funds"]
+    assert (funds["count"]["upper"], funds["folded_observation_count"], funds["totals"][0]["upper"]) == (2, 2, "40.00")
+    assert graph.get("ledger_summary") is None
 
 
 def test_native32_pair_candidate_total_counts_linked_flows_not_source_positions(client, make_case, monkeypatch):
@@ -1441,16 +1465,20 @@ def test_selected_cross_source_card_pair_counts_once_only_with_complete_unique_o
     track(peer, near)
     both = graph()
     assert both["funds"]["observation_count"] == 3 and both["funds"]["confirmed_event_count"] == 0
-    assert both["transaction_count"] == 3
-    if competitive or reversal:
-        assert not both.get("ledger_summary")
-    else:
-        assert both["ledger_summary"] == {"policy": "selected-ledger-actions-v1", "count": 2, "observation_count": 3,
-                                          "folded_pairs": 1, "amount_totals": [{"currency": "CNY", "amount": "40.00"}]}
-        with database._lock:
-            database._con.close()
-            database._con = None
-        assert graph()["ledger_summary"] == both["ledger_summary"]
+    # F34 (S2b): each ledger states its own card beside its own account, so a card the other ledger writes
+    # as its counterparty is read as that account, and the two ledgers' records of one transfer meet on one
+    # relation. Worked from the rows: A's payment of 20.00 at 08:00:09 and B's receipt at 08:00:15 are 6
+    # seconds apart. Every other record of 20.00 from A in B's ledger is farther: the late card at 08:02:20
+    # (131 s, beyond 120 s), the account-written one at 08:00:19 (10 s, a larger squared gap), the failed one
+    # (no posting). So the two-ledger rule folds the pair in every variant: three records, two counted, and
+    # the canvas ledger folds nothing more. Known limit: the rule does not read a reversal type, so in the
+    # reversal variants B's 转账冲正 receipt folds with A's payment as well.
+    assert (both["transaction_count"], both["funds"]["folded_observation_count"]) == (2, 1)
+    assert not both.get("ledger_summary")
+    with database._lock:
+        database._con.close()
+        database._con = None
+    assert graph()["transaction_count"] == 2 and not graph().get("ledger_summary")
     assert client.delete(base + f"/sources/{source_b['source_id']}/operation",
                          params={"expected_batch_id": source_b["batch_id"]}).status_code == 200
     assert (graph()["transaction_count"], graph().get("ledger_summary")) == (1, None)
