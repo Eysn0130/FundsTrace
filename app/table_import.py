@@ -23,13 +23,14 @@ import re
 import unicodedata
 import zipfile
 
-from .importer import FIELD_SYNONYMS, _row_key
+from .importer import FIELD_SYNONYMS, READING_SYNONYMS, _row_key
 from .table_mapping import (
     ACCOUNT_CARD_FIELDS, counter_instrument_role, document_number_header, identity_field,
     payer_bank_identifier, reported_counter_bank_name_header,
 )
 from . import table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
+from . import table_structure_reading
 
 
 IDENTITY_PROFILE = "funds-trace-table-v5"
@@ -414,6 +415,17 @@ EVENT_PROFILES = frozenset((UNIFORM37_WORKBOOK_EVIDENCE_PROFILE, BANK_SOURCE_EVI
 EVIDENCE_ARCHIVE_PROFILES = frozenset((LEGACY_EVIDENCE_ARCHIVE_PROFILE, EVIDENCE_ARCHIVE_PROFILE, XLS_EVIDENCE_ARCHIVE_PROFILE, *MICROSECOND_ARCHIVE_PROFILES))
 EVIDENCE_PROFILES = frozenset((UNIFORM37_WORKBOOK_EVIDENCE_PROFILE, BANK_SOURCE_EVIDENCE_PROFILE, PREVIOUS_BANK_SOURCE_EVIDENCE_PROFILE, CLOSED_BANK_EVIDENCE_PROFILE, VOUCHER_REFERENCE_EVIDENCE_PROFILE, SOURCE_OBSERVATION_EVIDENCE_PROFILE, NATIVE31_EVIDENCE_PROFILE, UNORIENTED_EVIDENCE_PROFILE, NATIVE_OBSERVATION_EVIDENCE_PROFILE, AUXILIARY_SCOPE_EVIDENCE_PROFILE, POSTING_PAIR_EVIDENCE_PROFILE, SOURCE_LEDGER_EVIDENCE_PROFILE, BANK31_VARIANT_EVIDENCE_PROFILE, SOURCE_TEXT_EVIDENCE_PROFILE, SOURCE_CONTRACT_EVIDENCE_PROFILE, ZONED_EVIDENCE_PROFILE, TIME_ROLE_EVIDENCE_PROFILE, OPTIONAL_REFERENCE_EVIDENCE_PROFILE, REFERENCE_ROLE_EVIDENCE_PROFILE, LEGACY_EVIDENCE_PROFILE, *EVIDENCE_ARCHIVE_PROFILES, EVIDENCE_PROFILE, GUARDED_EVIDENCE_PROFILE, PRECISE_EVIDENCE_PROFILE))
 PROFILE = VOUCHER_REFERENCE_PROFILE
+# Ordinary single-file profiles read under table_structure_reading when a new
+# preview asks for it; trial, archive, registered and confirmed layouts keep
+# their own readings.
+STRUCTURE_PROFILES = frozenset({VOUCHER_REFERENCE_PROFILE, VOUCHER_REFERENCE_XLS_PROFILE, COMPACT_DATED_CLOCK_PROFILE,
+                                DEPOSIT_AMOUNT_PROFILE, TYPED_ENDPOINT_PROFILE, SPLIT_AMOUNT_ENDPOINT_PROFILE})
+# A ZIP member or directory file is read like the same table alone: the
+# current archive member profiles take the reading for ordinary members;
+# registered feedback families and frozen archive versions keep theirs.
+ARCHIVE_STRUCTURE_PROFILES = frozenset({BANK_SOURCE_ARCHIVE_PROFILE, BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE,
+                                        BANK_SOURCE_XLS_ARCHIVE_PROFILE})
+READING_PROFILES = STRUCTURE_PROFILES | ARCHIVE_STRUCTURE_PROFILES
 CURRENCY_REGION_PROFILES = frozenset((*CSV_TAIL_FINANCIAL_PROFILES, *CSV_DIRECT_ORIGINAL_PROFILES, *BANK_FEEDBACK39_WORKBOOK_PROFILES, table_tiered_headers.PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES, AUXILIARY_ROWS_ARCHIVE_PROFILE, UNIFORM37_WORKBOOK_PROFILE, BANK_SOURCE_PROFILE, PREVIOUS_BANK_SOURCE_PROFILE, CLOSED_BANK_PROFILE, *CONFIRMED_LAYOUT_PROFILES, *DEPOSIT_CSV_TRIAL_PROFILES, table_direction_recheck.PROFILE, SOURCE_OBSERVATION_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, NATIVE31_PROFILE, NATIVE31_ARCHIVE_PROFILE, UNORIENTED_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE_OBSERVATION_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_SCOPE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, POSTING_PAIR_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, SOURCE_LEDGER_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, BANK31_VARIANT_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_TEXT_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, CURRENCY_REGION_PROFILE, *STANDALONE_XLS_PROFILES, GUARDED_PROFILE, PRECISE_PROFILE, REFERENCE_ROLE_PROFILE, OPTIONAL_REFERENCE_PROFILE, TIME_ROLE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE,
                                      GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, *EVIDENCE_PROFILES))
 CURRENCY_CODE_ALIAS_PROFILES = CURRENCY_REGION_PROFILES | {ARCHIVE_MEMBER_PROFILE}
@@ -538,6 +550,11 @@ REASONS = {
     "blank_record": "空白记录不计入资金统计",
     "preamble": "表头前说明记录不计入资金统计",
     "repeated_header": "重复表头不计入资金统计",
+    table_structure_reading.FOOTER_REASON: table_structure_reading.FOOTER_TEXT,
+    table_structure_reading.TOTAL_REASON: table_structure_reading.TOTAL_TEXT,
+    table_structure_reading.SUMMARY_ROW_REASON: table_structure_reading.SUMMARY_ROW_DEFAULT,
+    table_structure_reading.UPPER_HEADER_REASON: table_structure_reading.UPPER_HEADER_TEXT,
+    table_structure_reading.ROW_GROUP_REASON: table_structure_reading.ROW_GROUP_TEXT,
     "unknown_status": "交易状态尚未适配，未计入资金统计",
     "failed_transaction": "来源明确标记交易未成功，不计入资金统计",
     "feedback_only": "查询反馈说明不属于交易记录",
@@ -1303,6 +1320,14 @@ for _field in set(FIELD_SYNONYMS) | set(_EXTRA):
     _ALIASES[_field] = {_norm(x) for x in [*FIELD_SYNONYMS.get(_field, []), *_EXTRA.get(_field, [])]}
 # Cash/remittance indicators are not currency codes.
 _ALIASES["currency"].discard(_norm("钞汇标志"))
+# Further spellings read only under table_structure_reading (F21).
+_READING_FIELDS = {_norm(word): field for field, words in READING_SYNONYMS.items() for word in words}
+_READING_TIME_HEADINGS = frozenset(name for name, field in _READING_FIELDS.items() if field == "trade_time")
+_PAYMENT_ACCOUNT_HEADINGS = frozenset(_norm(word) for word in ("支付账号", "支付账户", "支付账户号"))
+_QUERY_OWNER_HEADINGS = {_norm("查询卡号"): "self_card", _norm("查询账号"): "self_account", _norm("查询帐号"): "self_account"}
+# A payment institution's fields mark a statement found by a bound card.
+_PAYMENT_LAYOUT_HEADINGS = _PAYMENT_ACCOUNT_HEADINGS | {_norm("商户名称"), _norm("商户号"), _norm("商户订单号"),
+                                                       _norm("商家订单号")}
 _REGION_IDENTITIES = frozenset(("payer_account", "payee_account", "self_account", "self_card",
                                 "counter_account", "counter_card", "payer_name", "payee_name", "self_name", "counter_name"))
 _REGION_IDENTITY_HEADERS = frozenset(value for field in _REGION_IDENTITIES
@@ -1379,7 +1404,7 @@ _AMOUNT_HEADING_TAIL = re.compile(r"(?:金额|额|amount|balance|汇率|rate)\S{
 _CURRENCY_SIGN_HEADING = re.compile(r"(?:原|交易|外|本|记账|结算)?币(?:符号?|名称|代码|简称)")
 _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
-DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD})
+DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -1607,14 +1632,16 @@ def _columns(headers, profile=IDENTITY_PROFILE):
 
 
 def _source_time_role(base):
-    if base in {_norm(value) for value in ("记账时间", "记账日期", "posting date", "posting time")}:
+    if base in {_norm(value) for value in ("记账时间", "记账日期", "posting date", "posting time",
+                                           "入账日期", "入账时间", "会计日期", "处理时间")}:
         return "posting"
     if base in {_norm(value) for value in ("受理时间", "受理日期")}:
         return "receipt"
     if base in {_norm(value) for value in ("结算时间", "结算日期")}:
         return "settlement"
     if base in {_norm(value) for value in ("交易日期时间", "交易时间", "交易日期", "交易发生日期", "交易时分秒", "交易时刻",
-            "转账时间", "转账日期", "transaction date", "transaction time", "transaction datetime", "trade time", "trade_time", "tradedate", "transdate")}:
+            "转账时间", "转账日期", "transaction date", "transaction time", "transaction datetime", "trade time", "trade_time", "tradedate", "transdate",
+            "交易日", "txn_date", "trx_date", "txn_time", "trx_time")}:
         return "transaction"
     return "unspecified"
 
@@ -1886,6 +1913,7 @@ def _declared_deposit_column(headers, candidates):
 def _candidates(headers, profile=IDENTITY_PROFILE):
     headers = [_header_value(value, profile) for value in headers]
     found = {}
+    reading = table_structure_reading.active() and profile in READING_PROFILES
     payer_roles = _payer_role_columns(headers) if profile == PAYMENT_SOURCE_PROFILE else {}
     query_owner = (profile in QUERY_OWNER_PROFILES and table_source_roles.classify(
         [_text(header) for header in headers], query_conditions=True)
@@ -1935,6 +1963,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE):
             fields, basis = ["currency"], "exact_header_alias"
         if declared_time:
             basis = "explicit_time_format"
+        if not fields and reading and (field := _READING_FIELDS.get(base)):
+            fields, basis = [field], table_structure_reading.SYNONYM_BASIS
         if not fields and profile in ROLE_PROFILES and (field := identity_field(base)):
             fields = [field]
             basis = "role_qualified_header"
@@ -1986,7 +2016,76 @@ def _candidates(headers, profile=IDENTITY_PROFILE):
                     **({"required_source_currency": True} if field == "currency" else {}),
                 })
         found = {field: items for field, items in found.items() if field in _DIRECT_POSTING_FIELDS}
+    if reading and profile not in DEPOSIT_AMOUNT_PROFILES:
+        _paired_split_columns(headers, found, profile)
+    if reading:
+        _reading_roles(headers, found)
     return found
+
+
+def _reading_roles(headers, found):
+    """Roles the structure reading settles from the whole header (F21, F48, P1).
+
+    人民币金额 states its currency. A payment account (支付账号) is the own
+    account; a card column beside it is the own account's bound card. With no
+    own column, a single 查询卡号/查询账号 column is the own card or account
+    unless payment fields mark a statement found by a bound card: the value is
+    checked per region. A posting, acceptance or processing time is the
+    transaction day when no transaction time is written (P1).
+    """
+    names = [_norm(_text(header)) for header in headers]
+    for item in found.get("amount", ()):
+        if names[item["index"]] == _norm("人民币金额"):
+            item["unit_currency"] = "CNY"
+    owners = found.get("self_account", [])
+    if any(names[item["index"]] in _PAYMENT_ACCOUNT_HEADINGS for item in owners):
+        cards = [item for item in owners if names[item["index"]] in _CARD_HEADERS]
+        if cards:
+            found["self_account"] = [item for item in owners if item not in cards]
+            found.setdefault("self_card", []).extend({**item, "identity_kind": "card"} for item in cards)
+    queried = [index for index, name in enumerate(names) if name in _QUERY_OWNER_HEADINGS]
+    if (not found.get("self_account") and not found.get("self_card") and len(queried) == 1
+            and not _PAYMENT_LAYOUT_HEADINGS.intersection(names)):
+        [index] = queried
+        field = _QUERY_OWNER_HEADINGS[names[index]]
+        found[field] = [{"index": index, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
+                         "unit_currency": "", "basis": table_structure_reading.QUERY_OWNER_BASIS,
+                         "identity_kind": "card" if field == "self_card" else "account", "query_condition": True}]
+    # P1 reads a column: only when every time column is a posting-role one.
+    # A table with a transaction time column keeps it for every row (M6).
+    times = [item for field in ("trade_time", "time_part") for item in found.get(field, ())]
+    if times and all(item.get("time_role") in {"posting", "receipt", "settlement"} for item in times):
+        for item in times:
+            item["posting_date_only"] = True
+
+
+def _paired_split_columns(headers, found, profile):
+    """Read split income/expense headings as a pair (F5); one side alone is not guessed.
+
+    A table that also has a separate amount column keeps its reading. A side
+    written as a parenthesis (记账金额（收入）) is the side, not a unit.
+    """
+    parts = {index: _header_parts(header, profile) for index, header in enumerate(headers)}
+    sides = table_structure_reading.paired_sides({
+        index: _text(header) if table_structure_reading.split_side(_text(header)) else parts[index][0]
+        for index, header in enumerate(headers)})
+    if set(sides.values()) != {"in", "out"} or any(item["index"] not in sides for item in found.get("amount", ())):
+        return
+    for index, side in sides.items():
+        field = "income_amt" if side == "in" else "expense_amt"
+        if any(item["index"] == index for item in found.get(field, ())):
+            continue
+        base, factor, unit = parts[index]
+        if table_structure_reading.split_side(base) is None:
+            factor, unit = Decimal(1), "元/默认基础单位"
+        for other in list(found):
+            found[other] = [item for item in found[other] if item["index"] != index]
+            if not found[other]:
+                del found[other]
+        found.setdefault(field, []).append({
+            "index": index, "factor": factor, "unit": unit, "signed": False,
+            "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "", "basis": table_structure_reading.SPLIT_BASIS,
+            **({"same_entry_after": False, "same_entry_before": False} if profile in CONTRACT_PROFILES else {})})
 
 
 def _shape(candidates, profile=IDENTITY_PROFILE):
@@ -2002,7 +2101,9 @@ def _shape(candidates, profile=IDENTITY_PROFILE):
 
 def _locate_header(raw, profile=IDENTITY_PROFILE):
     time_names = tuple(_ALIASES["trade_time"] | _FINANCIAL_ALIASES.get("trade_time", set())
-                       | _CONTRACT_ALIASES.get("trade_time", set()) | _CLOCK_HEADERS) if type(profile) is str else ()
+                       | _CONTRACT_ALIASES.get("trade_time", set()) | _CLOCK_HEADERS
+                       | (_READING_TIME_HEADINGS if table_structure_reading.active() and profile in READING_PROFILES
+                          else frozenset())) if type(profile) is str else ()
     for index, row in enumerate(raw):
         # One ordinary cell cannot supply both time and money candidates.
         # Keep historical profiles and unproved/custom types on the old path.
@@ -2022,6 +2123,504 @@ def _locate_header(raw, profile=IDENTITY_PROFILE):
     return None, {}, None
 
 
+def _closing_note(row):
+    """(kind, worded) of a footer line, else None.
+
+    A line whose first written cell opens with a footer word (合计, 本页合计,
+    以下空白, 打印时间 ...) is worded (F19): "total" for a stated total, else
+    "note". Otherwise one or two written text cells, none of them a time or an
+    amount, are a "note" only where they close the table (F2): a printed time
+    or a page note, never a damaged transaction.
+    """
+    cells = [cell for cell in row or () if _cell_present(cell)]
+    if not cells:
+        return None
+    if word := table_structure_reading.footer_word(_text(cells[0])):
+        return ("total" if table_structure_reading.total_word(word) else "note"), True
+    if len(cells) > 2 or any(_time(cell) is not None or _money_cell(cell) for cell in cells):
+        return None
+    return "note", False
+
+
+_FOOTER_MONEY_FIELDS = ("amount", "income_amt", "expense_amt")
+
+
+def _footer_line(row, index, candidates, rows, header_no, bound, sums):
+    """The footer kind of a line below a header, else None.
+
+    A worded total carries no transaction time in its region's time columns;
+    a worded note (打印日期 2025-01-04) carries no amount. An unworded note
+    follows the last transaction (``bound`` caches its row). A line written
+    like a transaction whose summary is only a total word (本页合计), with no
+    counterparty or number, is a total when its amount is the sum of the rows
+    it closes (``sums``); a real transfer is never read so.
+    """
+    found = _closing_note(row)
+    timed = any(_time(_value(row, item)) is not None for item in candidates.get("trade_time", ()))
+    if found is None or found == ("total", True) and timed:
+        # A total word in any text column, the first included, is judged
+        # alike (X23 ruling).
+        return _summary_total(row, candidates, sums, timed)
+    kind, worded = found
+    if worded and kind == "total":
+        return kind
+    if worded:
+        return None if any(_money_cell(_value(row, item)) for field in _FOOTER_MONEY_FIELDS
+                           for item in candidates.get(field, ())) else kind
+    if bound.get("row") is None:
+        bound["row"] = _last_entry_row(rows, header_no)
+    return kind if index > bound["row"] else None
+
+
+def _sum_side(row, candidates):
+    """The written direction a row's amounts are summed under, else "" (L10)."""
+    return next((table_structure_reading.plain(_text(_value(row, item))) for item in candidates.get("direction", ())
+                 if _text(_value(row, item))), "")
+
+
+def _add_to_sums(sums, row, candidates):
+    """Add a row's amounts to the page and region sums of each column, by direction and in all."""
+    side = _sum_side(row, candidates)
+    for field in _FOOTER_MONEY_FIELDS:
+        for item in candidates.get(field, ()):
+            if (value := _money(_value(row, item), item)[0]) is not None:
+                for key in {(item["index"], None), (item["index"], side)}:
+                    page, region = sums.get(key, (Decimal(0), Decimal(0)))
+                    sums[key] = (page + value, region + value)
+
+
+def _total_word_cell(row, candidates):
+    """The text of a cell outside the time and money columns that says only 合计, 小计 or 本页合计, else None."""
+    taken = {item["index"] for field in ("trade_time", "time_part", *_FOOTER_MONEY_FIELDS, "balance")
+             for item in candidates.get(field, ())}
+    return next((_text(cell) for index, cell in enumerate(row or ())
+                 if index not in taken and table_structure_reading.total_cell(_text(cell))), None)
+
+
+def _summary_total(row, candidates, sums, timed=True):
+    """The total kind of a row that states a total in a text column, else None.
+
+    A text cell (摘要, 交易类型 ...) says only 合计, 小计 or 本页合计, and the row
+    names no counterparty or number. Without a time it is a total line,
+    checked against the page and the region like a worded one ("total"). With
+    a time (X23 ruling) it is "total_row" only when it writes a direction and
+    each amount it states equals the page's sum of the rows written with that
+    direction (a 付 total sums the 付 rows; L10); every other row with a time
+    is a transaction.
+    """
+    if _total_word_cell(row, candidates) is None:
+        return None
+    if any(_text(_value(row, item)) for field in ("counter_account", "counter_card", "counter_name", "trade_no")
+           for item in candidates.get(field, ())):
+        return None
+    if not timed:
+        return "total"
+    if not (side := _sum_side(row, candidates)):
+        return None
+    stated = _total_row_amounts(row, candidates, sums, side)
+    if not stated or any(value != page for _column, value, page in stated):
+        return None
+    return "total_row"
+
+
+def _total_row_amounts(row, candidates, sums, side):
+    """(column index, stated amount, page sum of the rows with ``side``) of each amount a total row states."""
+    stated = [(item["index"], _money(_value(row, item), item)[0]) for field in _FOOTER_MONEY_FIELDS
+              for item in candidates.get(field, ())]
+    return [(column, value, sums.get((column, side), (None,))[0]) for column, value in stated if value is not None]
+
+
+def _total_row_note(row, candidates, sums, headers):
+    """The basis and the reason text of a total row that is not counted (X23 ruling).
+
+    The text names the column whose cell states the total word.
+    """
+    side = _sum_side(row, candidates)
+    word = _total_word_cell(row, candidates)
+    index = next(index for index, cell in enumerate(row) if _text(cell) == word)
+    heading = _text(headers[index]) if index < len(headers) else ""
+    columns = [{"column": column + 1, "stated": format(value, ".2f"), "rows_sum": format(page, ".2f")}
+               for column, value, page in _total_row_amounts(row, candidates, sums, side)]
+    text = table_structure_reading.TOTAL_ROW_TEXT.format(
+        heading=heading or f"第 {index + 1} 列", word=word, side=side,
+        amounts="、".join(item["stated"] for item in columns))
+    return {"direction": side, "word_column": index + 1, "columns": columns}, text
+
+
+def _restart_page(sums):
+    for column, (_page, region) in sums.items():
+        sums[column] = (Decimal(0), region)
+
+
+def _footer_total_check(row, candidates, sums):
+    """The money columns whose stated total differs from the rows it closes.
+
+    A total is compared with the rows since the previous total, and with the
+    whole region; either agreeing is a match. ``sums`` restarts for the page.
+    """
+    differences = []
+    for field in ("amount", "income_amt", "expense_amt"):
+        for item in candidates.get(field, ()):
+            stated = _money(_value(row, item), item)[0]
+            if stated is None:
+                continue
+            page, region = sums.get((item["index"], None), (Decimal(0), Decimal(0)))
+            if stated not in (page, region):
+                differences.append({"column": item["index"] + 1, "stated": format(stated, ".2f"),
+                                    "computed": format(page, ".2f")})
+    _restart_page(sums)
+    return differences
+
+
+def _dedicated_member_family(sheets, profile):
+    """Whether a container member's first header is a family that alone takes a dedicated profile.
+
+    Alone, the 31-column and complete 37-column bank feedback and the
+    39-column workbook are read by their own closed profiles, outside the
+    structure reading; the 28-, 32- and 35-column forms are read with it.
+    """
+    families = (BANK_FEEDBACK_31_COLUMNS, BANK_FEEDBACK_39_COLUMNS, UNIFORM_FEEDBACK_37_COLUMNS)
+    for sheet in sheets:
+        header_no = _locate_header(sheet["rows"], profile)[0]
+        if header_no is not None:
+            header = sheet["rows"][header_no]
+            names = frozenset(_text(_header_value(cell, profile)) for cell in header)
+            # The uniform-37 workbook copy: 35 headings then two blank ones (v186 alone).
+            workbook37 = len(header) == 37 and names - {""} == UNIFORM_FEEDBACK_35_COLUMNS
+            return workbook37 or any(names == family for family in families)
+    return False
+
+
+def _two_row_header(raw, position, rows, profile, located):
+    """(upper row, labels) of a workbook's two-row movement header (F5), else (None, None).
+
+    With a header already located (0-based ``located``), only that row can be
+    the upper row: 金额 alone reads as a header above its 贷方/借方 children.
+    """
+    text = lambda cell: _text(_literal_tier_cell(cell))
+    upper_rows = table_structure_reading.upper_row_candidates(rows, text)
+    if located is not None:
+        upper_rows &= {located + 1}
+    if not upper_rows:
+        return None, None
+    try:
+        merges = table_tiered_headers.xlsx_merge_ranges(raw, {position: upper_rows})[position]
+    except ValueError:
+        return None, None
+    for upper in sorted(upper_rows):
+        labels = table_structure_reading.combined_header(rows[upper - 1], rows[upper], upper, merges.get(upper, ()), text)
+        if labels and _locate_header([labels], profile)[0] is not None:
+            return upper, labels
+    return None, None
+
+
+def _merged_misaligned_row(row, headers, candidates, mode, profile, reference_policy, source_contract, sign_contract,
+                           delimiter):
+    """(column, row) with a CSV record's extra cells joined back into one text column, else (None, None).
+
+    Only a summary or channel column takes them, exactly one choice may give
+    a valid row, and that row's balances must close (F23).
+    """
+    extra = len(row) - len(headers)
+    if extra <= 0:
+        return None, None
+    found = []
+    for column in sorted({item["index"] for field in ("summary", "channel") for item in candidates.get(field, ())}):
+        merged = [*row[:column], delimiter.join(row[column:column + extra + 1]), *row[column + extra + 1:]]
+        outcome, *_ = _interpret_table_row(merged, candidates, mode, profile, reference_policy, source_contract, sign_contract)
+        if outcome[0] is not None and _merged_row_balance_closes(merged, candidates):
+            found.append((column, merged))
+    return found[0] if len(found) == 1 else (None, None)
+
+
+def _merged_row_balance_closes(row, candidates):
+    """Whether the merged row states both its own before and after balances.
+
+    The interpreter has checked them against the amount and direction. This
+    single call site takes the shared balance chain once it is available.
+    """
+    before = [item for item in candidates.get("balance_before", ()) if item.get("same_entry_before")]
+    after = [item for item in candidates.get("balance", ()) if item.get("same_entry_after")]
+    return bool(before and after) and all(_money(_value(row, item), item)[0] is not None for item in (*before, *after))
+
+
+def _day_totals(row, candidates):
+    """((day, side, currency), amount) each amount of a row states, by its time, money and direction columns.
+
+    Split income/expense columns give their side; an amount column takes the
+    side its direction cell writes. A row without a day states nothing.
+    """
+    day = next((stamp.date().isoformat() for item in candidates.get("trade_time", ())
+                if (stamp := _time(_value(row, item))) is not None), None)
+    if day is None:
+        return []
+    currency = next((_text(_value(row, item)) for item in candidates.get("currency", ()) if _text(_value(row, item))), "")
+    currency = _CURRENCY.get(currency, currency.upper()) or "CNY"
+    direction = next((_text(_value(row, item)).lower() for item in candidates.get("direction", ())
+                      if _text(_value(row, item))), "")
+    sides = [(field, side) for field, side in (("income_amt", "in"), ("expense_amt", "out"))]
+    if direction in _IN or direction in _OUT:
+        sides.append(("amount", "in" if direction in _IN else "out"))
+    found = []
+    for field, side in sides:
+        for item in candidates.get(field, ()):
+            value = _money(_value(row, item), item)[0]
+            if value:
+                found.append(((day, side, currency), value))
+    return found
+
+
+def _watch_day_totals(watch, sheet, record, row, candidates):
+    """Note a counted detail row's day totals, or a pending summary row's stated ones (ruling 5)."""
+    if table_structure_reading.summary_sheet(sheet["name"]):
+        if record["disposition"] == "unresolved" and (stated := _day_totals(row, candidates)):
+            watch["pending"].append((record, stated))
+    elif record["disposition"] == "accepted":
+        for key, value in _day_totals(row, candidates):
+            amount, count = watch["totals"].get(key, (Decimal(0), 0))
+            watch["totals"][key] = (amount + value, count + 1)
+
+
+def _summary_rows(watch):
+    """Mark the pending rows of a summary-named sheet that restate a detail sheet's day total (ruling 5).
+
+    A row whose every amount equals the sum of the counted rows of the
+    workbook's other sheets on that day, with that side and currency, is a
+    summary row: kept, visible and not counted, its basis naming the sum.
+    Other rows stay pending. Returns how many rows it marked.
+    """
+    marked = 0
+    for record, stated in watch["pending"]:
+        if any(watch["totals"].get(key, (None,))[0] != value for key, value in stated):
+            continue
+        details = record["details"]
+        for field in ("validation_issues", "validation_basis", "review_reasons"):
+            details.pop(field, None)
+        matched = [{"day": day, "side": side, "currency": currency, "amount": format(value, ".2f"),
+                    "detail_rows": watch["totals"][(day, side, currency)][1]} for (day, side, currency), value in stated]
+        notes = json.loads(details.get(table_structure_reading.DETAIL_FIELD) or "{}")
+        notes["summary_row"] = matched
+        details.update({
+            "financial_effect": "not_a_flow",
+            table_structure_reading.DETAIL_FIELD: table_structure_reading.detail(notes),
+            "reason": table_structure_reading.SUMMARY_ROW_TEXT.format(items="；".join(
+                f"{item['day']} {'收入' if item['side'] == 'in' else '支出'} {item['currency']} {item['amount']}"
+                f"（明细 {item['detail_rows']} 行）" for item in matched))})
+        record.update(disposition="non_transaction", reason_code=table_structure_reading.SUMMARY_ROW_REASON)
+        marked += 1
+    return marked
+
+
+def _dated_money_rows(rows, header_no, profile):
+    """Whether a row below a header writes a time and an amount in its columns.
+
+    Without a header, a row holding a time cell and an amount cell counts.
+    """
+    if header_no is None:
+        return any(any(_time(cell) is not None for cell in row or ()) and any(_money_cell(cell) for cell in row or ())
+                   for row in rows)
+    found = _candidates(rows[header_no], profile)
+    times = found.get("trade_time", ())
+    money = [item for field in ("amount", "income_amt", "expense_amt") for item in found.get(field, ())]
+    return any(any(_time(_value(row, item)) is not None for item in times)
+               and any(_money_cell(_value(row, item)) for item in money)
+               for row in rows[header_no + 1:] if row)
+
+
+def _own_account_named(sheet_name, rows, header_no, candidates, profile, headers):
+    """(own account, pending note) a sheet or file name states (F25), as _own_account_above.
+
+    A payment platform's bill never takes it (F52 reads those templates).
+    """
+    if (candidates.get("self_account") or candidates.get("self_card")
+            or _shape({**candidates, "self_account": [{}]}, profile) != "B"
+            or table_structure_reading.third_party_bill([_text(header) for header in headers],
+                                                        table_structure_reading.source_name())):
+        return None, None
+    counters = {_text(_value(row, item)) for row in rows[header_no + 1:] if row
+                for item in candidates.get("counter_account", ())}
+    for source, name in (("工作表名", sheet_name), ("文件名", table_structure_reading.source_name())):
+        numbers = table_structure_reading.named_accounts(name)
+        if len(numbers) > 1 or numbers and (numbers[0]["masked"] or numbers[0]["doubtful"]
+                                            or numbers[0]["value"] in counters):
+            return None, {"field": "self_account", "reason": table_structure_reading.PENDING_OWN_ACCOUNT,
+                          "cells": [{"source": source, "value": number["value"]} for number in numbers]}
+        if numbers:
+            value = numbers[0]["value"]
+            cell = {"source": source, "value": value, "basis": f"本方账号取自{source}"}
+            return {"candidates": {"self_account": [{
+                "index": None, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False, "unit_currency": "",
+                "basis": table_structure_reading.NAMED_ACCOUNT_BASIS, "source_name": source,
+                "source_component": value, "identity_kind": "account"}]},
+                "source": source, "cell": cell}, None
+    return None, None
+
+
+_GROUP_FIELDS = ("trade_time", "time_part", "amount", "income_amt", "expense_amt", "direction", "self_account",
+                 "self_card", "counter_account", "counter_name", "balance", "currency", "summary", "trade_no")
+
+
+def _row_groups(raw, position, rows, header_no, candidates, suffix, accepted):
+    """({first row: {"row", "note"}}, {part row: first row}) of rows that are one transaction (F51).
+
+    Two or three adjacent rows, none complete alone (a time and an amount),
+    share one group key: the same written number, or a number cell merged
+    down over them in a workbook. Their written cells must not disagree, each
+    later row must supply a field the earlier ones lack, the group ends once
+    it is accepted, and together they must be accepted as exactly one
+    transaction.
+    """
+    keys = candidates.get("trade_no", ())
+    if len(keys) != 1:
+        return {}, {}
+    key = keys[0]
+    times = candidates.get("trade_time", ())
+    money = [item for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ())]
+
+    def partial(row):
+        return (any(_cell_present(cell) for cell in row or ()) and not (
+            any(_time(_value(row, item)) is not None for item in times)
+            and any(_money_cell(_value(row, item)) for item in money)))
+
+    numbers = [number for number in range(header_no + 2, len(rows) + 1) if partial(rows[number - 1])]
+    if not numbers:
+        return {}, {}
+    spans = {}
+    if suffix == ".xlsx":
+        try:
+            merges = table_tiered_headers.xlsx_merge_ranges(raw, {position: set(numbers)})[position]
+        except ValueError:
+            merges = {}
+        for ranges in merges.values():
+            for left, first, right, last in ranges:
+                if left == right == key["index"] + 1 and first < last:
+                    spans.update((row, first) for row in range(first, last + 1))
+    eligible, groups, parts, number = set(numbers), {}, {}, header_no + 2
+    while number <= len(rows):
+        label = _text(_value(rows[number - 1], key)) if number in eligible else ""
+        members, joined = [number], None
+        # Extend a group only while it is incomplete, and only by a row that
+        # supplies a field the group lacks: two transactions under one number
+        # stay two (M7).
+        while label and len(members) < 3 and members[-1] + 1 in eligible:
+            following = members[-1] + 1
+            value = _text(_value(rows[following - 1], key))
+            if not (value == label or not value and spans.get(following) == number):
+                break
+            extended = _joined_row(rows, [*members, following], candidates)
+            if extended is None or all(origin != following for origin, _column in extended[1].values()):
+                break
+            members, joined = [*members, following], extended
+            if accepted(joined[0]) is not None:
+                break
+        if joined is not None and accepted(joined[0]) is not None:
+            merged, fields = joined
+            groups[number] = {"row": merged, "note": {"rows": members, "key": label, "fields": fields}}
+            parts.update((member, number) for member in members[1:])
+            number = members[-1] + 1
+            continue
+        number += 1
+    return groups, parts
+
+
+def _joined_row(rows, members, candidates):
+    """(row, field coordinates) of grouped rows whose written cells never disagree, else None."""
+    width = max(len(rows[member - 1]) for member in members)
+    merged, origin = [None] * width, {}
+    for member in members:
+        for column, cell in enumerate(rows[member - 1]):
+            if not _cell_present(cell):
+                continue
+            if merged[column] is not None and _text(merged[column]) != _text(cell):
+                return None
+            if merged[column] is None:
+                merged[column], origin[column] = cell, member
+    fields = {field: [origin[item["index"]], item["index"] + 1] for field in _GROUP_FIELDS
+              for item in candidates.get(field, ()) if item["index"] in origin}
+    return ["" if cell is None else cell for cell in merged], fields
+
+
+def _query_owner_values(rows, header_no, candidates):
+    """The cells of a query-condition own column that holds several values, else []."""
+    items = [item for field in ("self_account", "self_card") for item in candidates.get(field, ())
+             if item.get("query_condition")]
+    if not items:
+        return []
+    values = {}
+    for number, row in enumerate(rows[header_no + 1:], header_no + 2):
+        if row and (value := _text(_value(row, items[0]))):
+            values.setdefault(value, number)
+    if len(values) < 2:
+        return []
+    return [{"row": number, "column": items[0]["index"] + 1, "value": value}
+            for value, number in sorted(values.items(), key=lambda pair: pair[1])][:8]
+
+
+def _own_account_above(preamble, candidates, profile, headers):
+    """(own account, pending note) the rows above an own-ledger header state (F3).
+
+    Only a region with no own account or card column whose shape an own
+    account completes takes one. Exactly one stated number becomes every
+    row's own account, citing its cell; several or masked numbers leave the
+    own-account mapping cell for a decision. A query condition (查询卡号) is
+    the own one only where no payment-institution field marks a statement
+    found by a bound card (F48).
+    """
+    if (candidates.get("self_account") or candidates.get("self_card")
+            or _shape({**candidates, "self_account": [{}]}, profile) != "B"):
+        return None, None
+    stated = table_structure_reading.own_account(preamble, _text)
+    if stated is None:
+        return None, None
+    if stated["status"] == "one" and stated["query"] and _PAYMENT_LAYOUT_HEADINGS.intersection(
+            _norm(_text(header)) for header in headers):
+        stated = {"status": "pending", "cells": [{key: stated["account"][key] for key in ("row", "column", "value")}]}
+    if stated["status"] != "one":
+        return None, {"field": "self_account", "reason": table_structure_reading.PENDING_OWN_ACCOUNT,
+                      "cells": stated["cells"]}
+    cell = stated["account"]
+    source = table_structure_reading.cited(cell)
+    common = {"index": None, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False, "unit_currency": "",
+              "basis": table_structure_reading.OWN_ACCOUNT_BASIS, "source_name": source}
+    found = {"self_account": [{**common, "source_component": cell["value"],
+                               "identity_kind": "card" if "卡" in cell["label"] and "账" not in cell["label"]
+                               and "帐" not in cell["label"] else "account"}]}
+    if stated["name"] and not candidates.get("self_name"):
+        found["self_name"] = [{**common, "source_component": stated["name"]["value"],
+                               "source_name": table_structure_reading.cited(stated["name"])}]
+    return {"candidates": found, "source": source,
+            "cell": {key: cell[key] for key in ("row", "column", "value")}}, None
+
+
+def _last_entry_row(rows, header_no):
+    """1-based number of the last row below the header written with a time and an amount.
+
+    Without one no row closes the table: the number is past the last row.
+    """
+    for number in range(len(rows), header_no + 1, -1):
+        row = rows[number - 1] or ()
+        if any(_time(cell) is not None for cell in row) and any(_money_cell(cell) for cell in row):
+            return number
+    return len(rows) + 1
+
+
+def _closing_notes(rows, start):
+    """1-based rows of the closing notes after the last other row below the header.
+
+    Notes close a table: with no other written row below the header (a wrong
+    delimiter reads every record as one cell) there are none.
+    """
+    found = set()
+    for number in range(len(rows), start + 1, -1):
+        row = rows[number - 1]
+        if not any(_cell_present(cell) for cell in row or ()):
+            continue
+        if _closing_note(row) is None:
+            return frozenset(found)
+        found.add(number)
+    return frozenset()
+
+
 def _bytes(source):
     try:
         if isinstance(source, (bytes, bytearray)):
@@ -2039,14 +2638,30 @@ def _bytes(source):
     return raw
 
 
-def _strict_source_csv(text, profile):
-    """Use complete quoted records and recognized column structure as evidence."""
+def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None):
+    """Use complete quoted records and recognized column structure as evidence.
+
+    ``trimmed_cells`` receives, per 1-based row, the blank cells beyond the
+    header width that an ordinary profile ignored. Under the structure reading
+    a record of another width between full-width records no longer rejects
+    the file (F23): ``misaligned_rows`` receives each one's physical line and
+    original text, and only that record is undecided.
+    """
     from . import feedback_import, table_archive
     auxiliary = set(table_archive._AUXILIARY) | set(table_archive._SOURCE_AUXILIARY)
     auxiliary |= {frozenset(names) for names in feedback_import.SCHEMAS.values()}
     choice, priority, ambiguous = None, -1, False
     damaged_recognized = damaged_physical = False
     absent_seen = False
+    chosen_trimmed = {}
+    # Ordinary profiles read a blank cell beyond the header width, and the
+    # closing notes after the last transaction, as no width difference (F2).
+    # Such files were rejected by this reader before, so no session of these
+    # profiles read them otherwise; the notes' disposition is the session's.
+    structure = (profile in STRUCTURE_PROFILES
+                 or profile in ARCHIVE_STRUCTURE_PROFILES and table_structure_reading.active())
+    middle = structure and table_structure_reading.active()
+    chosen_misaligned = []
     for delimiter in (",", "\t", ";", "|"):
         # Absent separators produce identical quoted records and structure.
         # Keep the first one, including its format choice and safety errors.
@@ -2072,15 +2687,31 @@ def _strict_source_csv(text, profile):
         # An auxiliary label cannot hide a later financial region. The whole
         # member has already passed quote, field and record safety validation.
         valid = not (auxiliary_rows and header is not None)
-        for row in rows[start + 1:]:
+        # A width difference anywhere else keeps the existing rule.
+        trimmed, closing, misaligned, last_full = {}, (), [], 0
+        if structure and header is not None:
+            closing = _closing_notes(rows, start)
+            if middle:
+                last_full = max((number for number, row in enumerate(rows[start + 1:], start + 2)
+                                 if len(row) >= width and not any(cell.strip() for cell in row[width:])
+                                 and any(cell.strip() for cell in row)), default=0)
+        for number, row in enumerate(rows[start + 1:], start + 2):
             if not row or not any(cell.strip() for cell in row):
                 continue
+            if number in closing:
+                continue
+            if structure and header is not None and len(row) > width and not any(cell.strip() for cell in row[width:]):
+                trimmed[number] = len(row) - width
+                del row[width:]
             # A same-width header cannot change this structural check. The
             # parser independently interprets every region after CSV selection.
             if len(row) != width and not known_auxiliary:
                 regional, _, _ = _locate_header([row], profile)
                 if regional is not None:
                     width = len(row)
+            if len(row) != width and not auxiliary_rows and number < last_full:
+                misaligned.append(number)
+                continue
             if len(row) != width and not auxiliary_rows:
                 valid = False
                 break
@@ -2092,6 +2723,7 @@ def _strict_source_csv(text, profile):
             candidate_priority = 2 if recognized else int(max(map(len, rows)) > 1)
             if candidate_priority > priority:
                 choice, priority, ambiguous = (rows, delimiter), candidate_priority, False
+                chosen_trimmed, chosen_misaligned = trimmed, misaligned
             elif candidate_priority == priority and not ambiguous and rows != choice[0]:
                 ambiguous = True
         # Keep one exact representative, rather than every delimiter matrix
@@ -2105,7 +2737,27 @@ def _strict_source_csv(text, profile):
     if choice is None:
         error = _CSVWidthMismatch if damaged_physical else TableImportError
         raise error("CSV引号或记录结构损坏，文件未接纳")
+    if trimmed_cells is not None:
+        trimmed_cells.update(chosen_trimmed)
+    if misaligned_rows is not None and chosen_misaligned:
+        misaligned_rows.update(_physical_lines(text, choice[1], chosen_misaligned))
     return choice
+
+
+def _physical_lines(text, delimiter, numbers):
+    """{record: {"line", "text"}}: the first physical line and original text of each CSV record."""
+    wanted, found = set(numbers), {}
+    lines = text.splitlines()
+    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
+    start = 1
+    for number, _record in enumerate(reader, 1):
+        end = reader.line_num
+        if number in wanted:
+            found[number] = {"line": start, "text": "\n".join(lines[start - 1:end])[:512]}
+            if len(found) == len(wanted):
+                break
+        start = end + 1
+    return found
 
 
 def _csv_text(raw):
@@ -2128,8 +2780,14 @@ def _csv_text(raw):
 def _csv(raw, suffix, profile=IDENTITY_PROFILE):
     text, encoding = _csv_text(raw)
     if profile in SOURCE_CONTRACT_PROFILES:
-        rows, delimiter = _strict_source_csv(text, profile)
-        return [{"path": "table.csv", "name": "", "rows": rows, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw), "encoding": encoding, "delimiter": delimiter}]
+        trimmed, misaligned = {}, {}
+        rows, delimiter = _strict_source_csv(text, profile, trimmed, misaligned)
+        sheet = {"path": "table.csv", "name": "", "rows": rows, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw), "encoding": encoding, "delimiter": delimiter}
+        if trimmed:
+            sheet["trimmed_blank_cells"] = trimmed
+        if misaligned:
+            sheet["misaligned_rows"] = misaligned
+        return [sheet]
     choices = []
     for delimiter in ("\t", ",", ";", "|"):
         sample = []
@@ -3388,6 +4046,15 @@ def validate_corroborated_trade_clock(value, raw):
         return False
 
 
+def _posting_days(row, candidates):
+    """The structure reading's day of each written posting-role time (P1), else []."""
+    days = []
+    for item in candidates.get("trade_time", ()):
+        if item.get("posting_date_only") and (stamp := _time(_value(row, item))) is not None:
+            days.append({**item, "source_component": stamp.date().isoformat(), "time_format": None})
+    return days
+
+
 def _financial_times(row, candidates, issues, *, corroboration_notes=None, compact_dated_clock=False, source_parts=None):
     """Normalize every date/clock candidate before comparing semantic values."""
     if corroboration_notes is not None:
@@ -3584,7 +4251,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                             continue
                     selected.append(item)
                 time_candidates[field] = selected
-            if posting and not transaction:
+            if posting and not transaction and (days := _posting_days(row, candidates)):
+                # Maintainer ruling P1: with no transaction time written, the
+                # posting (acceptance, processing) day is the transaction day.
+                time_candidates.update(trade_time=days, time_part=[])
+            elif posting and not transaction:
                 issues.append("unsupported_time_role")
             if explicit_zone and not any(item.get("zoned_time") for item in time_candidates.get("trade_time", [])):
                 issues.append("unsupported_timezone")
@@ -4835,7 +5506,7 @@ def _row_time_declaration(row, candidates):
     return selected
 
 
-def _auxiliary_header(rows, profile, tiers):
+def _auxiliary_header(rows, profile, tiers, *, sheet_name="", workbook=False):
     header_no = next((index for index, row in enumerate(rows) if any(_cell_present(value) for value in row)), None)
     if header_no is None:
         return None
@@ -4847,7 +5518,19 @@ def _auxiliary_header(rows, profile, tiers):
     if profile in EVIDENCE_PROFILES:
         from . import evidence_resolution
         role = role or evidence_resolution.classify_auxiliary(names, native_observations=profile in NATIVE_OBSERVATION_PROFILES)
-    if role not in {"account", "client", "subaccount", "account_inquiry"}:
+    if role is None and table_structure_reading.active() and profile in READING_PROFILES:
+        # Material that records no transaction (F27): freeze receipts, query
+        # notices and a workbook's summary sheet are auxiliary. A summary
+        # sheet whose rows carry a time, an amount and a counterparty stays an
+        # ordinary table, pending without an own account (B5).
+        located = _locate_header(rows, profile)[0]
+        if located is None:
+            role = table_structure_reading.auxiliary_role(names, sheet_name, workbook)
+            if role == "summary" and _dated_money_rows(rows, None, profile):
+                role = None
+        elif workbook and table_structure_reading.summary_sheet(sheet_name) and not _dated_money_rows(rows, located, profile):
+            return located, "summary"
+    if role not in {"account", "client", "subaccount", "account_inquiry", *table_structure_reading.AUXILIARY_ROLES}:
         return None
     # A later transaction region must go through the ordinary complete parser.
     if any(parent > header_no + 1 for parent in tiers) or _locate_header(rows[header_no + 1:], profile)[0] is not None:
@@ -4862,7 +5545,8 @@ def _append_auxiliary_sheet(plan, sheet, *, details_pool=None, tiers=(), confirm
     if account_columns:
         header = (0, "account")
     else:
-        header = (0, "field_description") if confirmed_field_description else _auxiliary_header(rows, plan["profile"], tiers)
+        header = (0, "field_description") if confirmed_field_description else _auxiliary_header(
+            rows, plan["profile"], tiers, sheet_name=sheet["name"], workbook=sheet.get("encoding") in {"xlsx", "xls"})
     if header is None:
         return False
     header_no, role = header
@@ -5449,7 +6133,9 @@ def _declared_deposit_statement(rows):
     if not rows or not any(_text(cell) == "存入金额" for cell in rows[0]):
         return False
     headers, data = rows[0], rows[1:]
-    candidates = _candidates(headers, VOUCHER_REFERENCE_PROFILE)
+    # The registered layout is recognized as before the split-heading reading.
+    with table_structure_reading.reading(False):
+        candidates = _candidates(headers, VOUCHER_REFERENCE_PROFILE)
     if _shape(candidates, VOUCHER_REFERENCE_PROFILE) != "B" or _declared_deposit_column(headers, candidates) is None:
         return False
     if (not data or any(len(row) != len(headers) or _has_compact_dated_clock(row, candidates) for row in data)
@@ -5493,6 +6179,11 @@ def _endpoint_groups(candidates, side):
     return {"银行账号": bank, "账卡号": mixed, "卡号": cards}
 
 
+def _account_name_heading(name):
+    return ("账户" in name or "帐户" in name) and "名" in name and not any(
+        word in name for word in ("账号", "帐号", "卡号"))
+
+
 def _counter_scope(candidates, headers):
     # Retain a position for every physical column, including a column the
     # mapper never nominated. Only exact source roles can supply a value.
@@ -5506,6 +6197,13 @@ def _counter_scope(candidates, headers):
     for index, header in enumerate(headers):
         title = _text(header)
         role = counter_instrument_role(_norm(title))
+        if role == "possible" and table_structure_reading.active():
+            # A heading with 账户 and 名 (对方账户名) is a name, not an account;
+            # a counterparty-account spelling (对方账户账号) is the account (F21).
+            if _account_name_heading(_norm(title)):
+                role = None
+            elif _READING_FIELDS.get(_norm(title)) == "counter_account":
+                role = "account"
         # Reconcile the original bank-name role before permissive endpoint
         # discovery. A positive instrument role still creates a conflict.
         if index in banks and role not in {"query", "history"}:
@@ -5586,7 +6284,9 @@ def _reported_endpoint_scope(rows):
         # An untyped instrument alongside a bank number needs a separate
         # disposition, not a second assertion that it is a bank number.
         return bool(groups["账卡号"] and len(present) > 1)
-    return any(affected(row, groups) for row in rows[1:] for groups in sides)
+    # Footer and note lines (打印时间, 以下空白) are never endpoint evidence.
+    return any(affected(row, groups) for row in rows[1:]
+               if not (table_structure_reading.active() and _closing_note(row) is not None) for groups in sides)
 
 
 def _checked_endpoint_profile(rows):
@@ -5610,10 +6310,12 @@ def _checked_endpoint_profile(rows):
     return SPLIT_AMOUNT_ENDPOINT_PROFILE if _declared_deposit_statement(rows) else TYPED_ENDPOINT_PROFILE
 
 
-def reported_endpoint_repreview_profile(original, suffix):
-    # The import service owns the verified, retained source snapshot.
-    rows = _csv(_bytes(original), suffix, VOUCHER_REFERENCE_PROFILE)[0]["rows"]
-    return _checked_endpoint_profile(rows)
+def reported_endpoint_repreview_profile(original, suffix, *, structure_reading=False):
+    # The import service owns the verified, retained source snapshot; the
+    # session's structure reading decides the endpoint scope as its preview did.
+    with table_structure_reading.reading(structure_reading):
+        rows = _csv(_bytes(original), suffix, VOUCHER_REFERENCE_PROFILE)[0]["rows"]
+        return _checked_endpoint_profile(rows)
 
 
 # A note can only withhold an endpoint. Narrowing the set of affected rows
@@ -6279,7 +6981,20 @@ def confirmed_plan_sha256(plan):
 SOURCE_POSTING_HOLDS_KEY = "_source_posting_holds_v1"
 
 
-def parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, voucher_reference=False,
+def parse(source, *, _structure_reading=False, _source_name="", **options):
+    """Interpret a table; ``_structure_reading`` applies table_structure_reading.
+
+    The reading is for a new or re-made ordinary preview and the sessions it
+    prepared. Trial, confirmed-layout and archive parses keep their own rules.
+    """
+    profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
+    enabled = _structure_reading and profile in READING_PROFILES and not any(options.get(key) for key in (
+        "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout"))
+    with table_structure_reading.reading(enabled, _source_name):
+        return _parse_entry(source, **options)
+
+
+def _parse_entry(source, *, suffix, mode=None, mapping=None, reference_policy=None, voucher_reference=False,
           profile=None, _details_pool=None,
           _defer_occurrence_binding=False, _retain_csv_format=False, _auto_event_profile=False, _decoded_csv=None,
           _manual_mapping_evidence=False, _confirmed_layout=None, _trial_xlsx=False, _trial_csv=False,
@@ -6878,6 +7593,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if any(column not in {original_columns[item["index"]] for item in native.get(field, ())}
                    for field, column in mapping.items() if field in ACCOUNT_CARD_FIELDS):
                 raise TableImportError("原表明确区分账号和卡号，不能改作其他端点")
+    if profile not in READING_PROFILES or archive_member and _dedicated_member_family(sheets, profile):
+        # A selected special layout, or a container member that alone would be
+        # read by a dedicated profile, keeps its own reading for the rest of the
+        # parse, as its saved sessions replay it.
+        table_structure_reading.pause()
     # Auto-selection is confined to a fresh ordinary delimited preview. Saved
     # sessions replay the parser profile stored with their original preview.
     discover_compact_clock = auto_event_profile and profile == VOUCHER_REFERENCE_PROFILE and suffix in {".csv", ".tsv", ".txt"}
@@ -6905,10 +7625,19 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         text_columns = TransactionTextColumns(source_column_edits)
     recorded_tier = False
     selected = False
+    # The ordinary structure reading (table_structure_reading) of a new
+    # preview; confirmed physical layouts and archive members keep theirs.
+    structure = (table_structure_reading.active() and confirmed_layout is None
+                 and (profile in ARCHIVE_STRUCTURE_PROFILES if archive_member else profile in STRUCTURE_PROFILES))
+    structure_used = set()
     # Currency notes are read after this pass, by the rows it actually turned
     # into transactions; a sheet that kept a CNY default under a foreign note
     # (its own or another sheet's) is parsed once more with that note.
     note_rows, note_transactions, defaulted, yen_signed = {}, {}, set(), set()
+    # A workbook's summary-named sheets beside its details (ruling 5).
+    named = [table_structure_reading.summary_sheet(sheet["name"]) for sheet in sheets]
+    day_watch = ({"totals": {}, "pending": []} if structure and any(named) and not all(named)
+                 and all(sheet.get("encoding") in {"xlsx", "xls"} for sheet in sheets) else None)
     for sheet in sheets:
         raw_rows = sheet["rows"]
         kept_notes = note_rows.setdefault(sheet["path"], {})
@@ -6923,7 +7652,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                               if (kept := _note_row(row)) is not None)
             continue
         tiers, orphans = tiers_by_sheet.get(sheet["path"], ({}, {}))
+        trimmed_cells = sheet.get("trimmed_blank_cells", {})
+        misaligned_rows = sheet.get("misaligned_rows", {}) if structure else {}
+        last_entry, page_sums = {}, {}
         if profile in SOURCE_ROLE_PROFILES and _append_auxiliary_sheet(plan, sheet, details_pool=details_pool, tiers=tiers):
+            if plan["documents"][-1].get("source_role") in table_structure_reading.AUXILIARY_ROLES:
+                structure_used.add("auxiliary_sheet")
             # An auxiliary sheet (account list, notes) is read whole for currency notes.
             kept_notes.update((number, kept) for number, row in enumerate(raw_rows, 1)
                               if (kept := _note_row(row)) is not None)
@@ -6931,6 +7665,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 raw_rows.clear()
             continue
         header_no, initial_tier = _initial_region(raw_rows, profile, tiers)
+        upper_row, upper_labels = None, None
+        if structure and initial_tier is None and suffix == ".xlsx" and not sections:
+            upper_row, upper_labels = _two_row_header(raw, sheets.index(sheet) + 1, raw_rows, profile, header_no)
+            if upper_row:
+                header_no = upper_row
+        if structure and header_no is not None:
+            # Read before the loop: container profiles release rows as they go.
+            last_entry["row"] = _last_entry_row(raw_rows, header_no)
         region_mode, region_mapping = mode, mapping
         if sections:
             first = min(sections)
@@ -6938,12 +7680,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 raise TableImportError("金额单位或符号声明不能跨表区应用")
             header_no = first - 1
             region_mode, region_mapping = sections[first]
-        headers = raw_rows[header_no] if header_no is not None else []
+        headers = upper_labels or (raw_rows[header_no] if header_no is not None else [])
+        # The upper row of a two-row header is the header, not a note.
+        preamble_end = upper_row - 1 if upper_row else header_no
         # A preamble stating a foreign currency contradicts a CNY cell; a
         # foreign list or numeric code contradicts only a blank one.
-        preamble_foreign_row, preamble_blank_row = (_preamble_foreign_currency(raw_rows[:header_no])
-                                                    if header_no else (None, None))
-        preamble_yen_row = _yen_note_row(raw_rows[:header_no]) if header_no else None
+        preamble_foreign_row, preamble_blank_row = (_preamble_foreign_currency(raw_rows[:preamble_end])
+                                                    if preamble_end else (None, None))
+        preamble_yen_row = _yen_note_row(raw_rows[:preamble_end]) if preamble_end else None
         # Against a CNY column only a preamble label or amount statement can
         # contradict it; without a currency column every note of the sheet is
         # read strictly (the preamble below, the rest after this pass).
@@ -6956,7 +7700,31 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             voucher_reference=voucher_reference, profile=profile, tiered_proof=initial_tier,
             manual_mapping_evidence=manual_mapping_evidence, currency_deselected=currency_deselected,
             reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
-        preamble_withhold = _preamble_withholds_cny(raw_rows[:header_no]) if header_no else None
+        preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
+        own_account, own_pending = None, None
+        # A summary sheet never inherits an own account (B3).
+        inherits = structure and not table_structure_reading.summary_sheet(sheet["name"])
+        if inherits and preamble_end and not sections:
+            own_account, own_pending = _own_account_above(raw_rows[:preamble_end], candidates, profile, headers)
+            if own_account:
+                actual_mode = "B"
+        if inherits and header_no is not None and not sections and not own_account and not own_pending:
+            own_account, own_pending = _own_account_named(sheet["name"], raw_rows, header_no, candidates, profile,
+                                                          headers)
+            if own_account:
+                actual_mode = "B"
+        if structure and header_no is not None and not sections and (queried := _query_owner_values(
+                raw_rows, header_no, candidates)):
+            # A query condition column with several values is no own account (F48).
+            for field in ("self_account", "self_card"):
+                kept = [item for item in candidates.get(field, ()) if not item.get("query_condition")]
+                if kept:
+                    candidates[field] = kept
+                elif candidates.pop(field, None) is not None:
+                    current_mapping.pop(field, None)
+            actual_mode = region_mode or _shape(candidates, profile)
+            own_pending = {"field": "self_account", "reason": table_structure_reading.PENDING_OWN_ACCOUNT,
+                           "cells": queried}
         if verified_reference is not None:
             if (header_no != 0 or verified_reference["header_row"] != 1
                     or active_reference_policy != TRANSACTION_REFERENCE_POLICY
@@ -7014,6 +7782,17 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         if source_contract:
             document.update(source_contract=table_contracts.VERSION, contract_sha256=source_contract.digest,
                             amount_model=source_contract.amount_model, candidate_scope="all_region_candidates")
+        row_groups, group_parts = (_row_groups(raw, sheets.index(sheet) + 1, raw_rows, header_no, candidates, suffix,
+                                               lambda row: _interpret_table_row(
+                                                   row, candidates, actual_mode, profile, active_reference_policy,
+                                                   source_contract, sign_contracts.get(sheet["path"]))[0][0])
+                                   if structure and header_no is not None and not sections else ({}, {}))
+        if own_pending:
+            document[table_structure_reading.PENDING_FIELD] = [own_pending]
+        if own_account and "basis" in own_account["cell"]:
+            document["own_account_basis"] = own_account["cell"]["basis"]
+        if upper_row:
+            document["upper_header_row"] = upper_row
         plan["documents"].append(document)
         member_count = 0
         ambiguous_layouts = {}
@@ -7046,6 +7825,24 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             details = {"sheet": sheet["name"], "source_row": str(index), "financial_effect": "not_a_flow"}
             result, own_side = None, ""
             observation = None
+            structure_notes = {}
+            if index in trimmed_cells:
+                structure_notes["trailing_blank_cells"] = trimmed_cells[index]
+            if index in row_groups:
+                # F51: this row and the next one or two are one transaction.
+                row = row_groups[index]["row"]
+                structure_notes["row_group"] = row_groups[index]["note"]
+            if index in misaligned_rows and header_no is not None and index > header_no + 1:
+                # F23: a record of another width between full ones is this row's
+                # matter alone; extra cells go back into one text column only
+                # when the merged row is valid and its own balances close.
+                column, merged = _merged_misaligned_row(row, headers, candidates, actual_mode, profile,
+                                                        active_reference_policy, source_contract,
+                                                        sign_contracts.get(sheet["path"]), sheet["delimiter"])
+                structure_notes["misaligned_row"] = {"line": misaligned_rows[index]["line"], **(
+                    {"merged_column": column + 1} if merged else {"text": misaligned_rows[index]["text"]})}
+                if merged:
+                    row = merged
             if verified_reference is not None:
                 details[VERIFIED_REFERENCE_DETAIL] = VERIFIED_REFERENCE_POLICY
             tier_boundary = (_tier_boundary(raw_rows, index, tiers, candidates)
@@ -7096,6 +7893,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 recorded_tier = True
             elif not any(_cell_present(value) for value in row):
                 disposition, reason = "non_transaction", "blank_record"
+            elif index in group_parts:
+                disposition, reason = "non_transaction", table_structure_reading.ROW_GROUP_REASON
+                structure_notes["row_group"] = {"first_row": group_parts[index]}
+            elif upper_row and index == upper_row:
+                disposition, reason = "non_transaction", table_structure_reading.UPPER_HEADER_REASON
+                structure_notes["upper_header"] = {"row": index, "labels": [label for label in headers if "·" in label]}
             elif header_no is not None and index < header_no + 1:
                 if ambiguous_layouts:
                     disposition, reason = "unresolved", "ambiguous_region_header"
@@ -7107,6 +7910,22 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 details["financial_effect"] = "undetermined"
                 if ambiguous_layouts:
                     details["validation_issues"] = reason
+            elif (structure and index > header_no + 1
+                  and (footer := _footer_line(row, index, candidates, raw_rows, header_no, last_entry, page_sums))):
+                disposition, reason = "non_transaction", (
+                    table_structure_reading.TOTAL_REASON if footer in {"total", "total_row"}
+                    else table_structure_reading.FOOTER_REASON)
+                if footer == "total_row":
+                    # A total written like a transaction stays visible: its
+                    # record says why it is not counted (X23 ruling).
+                    structure_notes["footer"] = "total"
+                    structure_notes["total_row"], details["reason"] = _total_row_note(row, candidates, page_sums, headers)
+                    _restart_page(page_sums)
+                else:
+                    structure_notes["footer"] = footer
+                if footer == "total" and (differences := _footer_total_check(row, candidates, page_sums)):
+                    # Only recorded: a stated total never changes a row.
+                    structure_notes["total_check"] = differences
             elif index not in sections and _overlapping_header(row, candidates, profile):
                 _remember_layout(ambiguous_layouts, candidates)
                 _remember_layout(ambiguous_layouts, _candidates(row, profile))
@@ -7144,6 +7963,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
 
                 declarations = _direction_declarations(headers, index, direction_error_cells, recheck_enabled)
                 tier_binding = None
+                own_account = None
+                page_sums = {}
                 document["header_rows"].append(index)
                 plan["mapping_evidence"].extend(_region_evidence(headers, candidates, labels, sheet["path"], index))
                 disposition, reason = "non_transaction", "repeated_header"
@@ -7161,6 +7982,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     profile in CSV_TAIL_FINANCIAL_PROFILES and len(row) == sheet["present_tail_width"]):
                 disposition, reason = "unresolved", "row_width"
                 details["financial_effect"] = "undetermined"
+                if "misaligned_row" in structure_notes:
+                    details["reason"] = (f"本行（文件第 {structure_notes['misaligned_row']['line']} 行）有 {len(row)} 格，"
+                                         f"表头有 {len(headers)} 格，不能唯一并回，原文可查，待核后办理。")
                 if profile in CSV_DIRECT_ORIGINAL_PROFILES:
                     details["reason"] = f"本行有 {len(row)} 个实有原格，原表头有 {len(headers)} 格。缺哪列待核，按原位置保存。"
             elif region_error:
@@ -7190,6 +8014,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if sheet["path"] in workbook_money_issues:
                     money_problem, unit_origin = "unknown_unit", workbook_money_issues[sheet["path"]]
                 interpreted = True
+                if structure:
+                    _add_to_sums(page_sums, row, candidates)
+                if own_account:
+                    # The own account stated above the header (F3), cited per row.
+                    row_money_candidates = {**row_money_candidates, **own_account["candidates"]}
+                    structure_notes["own_account"] = own_account["cell"]
                 outcome, row_candidates, row_reference_policy, interpreter, options = _interpret_table_row(
                     row, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
                     sign_contracts.get(sheet["path"]), check_direction=check_direction_declaration,
@@ -7203,6 +8033,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         row, headers, row_candidates, outcome, declarations, header_row=document["header_rows"][-1],
                         source_row=index, error_cells=direction_error_cells, interpreter=interpreter, options=options)
                 result, disposition, reason, parsed_details = outcome
+                if structure and result is not None and (posted := next((
+                        item for item in candidates.get("trade_time", ())
+                        if item.get("posting_date_only") and _time(_value(row, item)) is not None), None)):
+                    # Ruling P1: the record names the column that gave its day (L11).
+                    structure_notes["time"] = f"交易时间取自{_text(_header_value(headers[posted['index']], profile))}"
+                if own_account and "source_account_column" in parsed_details:
+                    parsed_details["source_account_column"] = own_account["source"]
                 if money_problem and disposition not in {"non_transaction", "auxiliary"}:
                     result, disposition, reason = None, "unresolved", money_problem
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
@@ -7411,8 +8248,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if text_columns is not None and actual_mode:
                     text_columns.observe(sheet["path"], document["header_rows"][-1], headers, labels, candidates,
                                          region_mapping, profile, index, row, result, details)
-            if source_contract and reason in {"ambiguous_region_header", CSV_TAIL_INCOMPLETE_REASON}:
+            if source_contract and reason in {"ambiguous_region_header", CSV_TAIL_INCOMPLETE_REASON,
+                                              table_structure_reading.FOOTER_REASON,
+                                              table_structure_reading.TOTAL_REASON,
+                                              table_structure_reading.UPPER_HEADER_REASON,
+                                              table_structure_reading.ROW_GROUP_REASON}:
                 details.update(source_contract.details())
+            if structure_notes:
+                details[table_structure_reading.DETAIL_FIELD] = table_structure_reading.detail(structure_notes)
+                structure_used.update(structure_notes)
             details.setdefault("reason", REASONS[reason])
             if source_contract and reason == "missing_direction":
                 details["reason"] = ("缺少明确方向及同一笔交易的完整前后账面余额；普通相邻余额未证明连续性，"
@@ -7493,6 +8337,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 posting_evidence.observe(sheet["path"], section, headers, row, index, is_header=index == section,
                                         bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())))
             plan["records"].append(record)
+            if day_watch is not None and header_no is not None and index > header_no + 1:
+                _watch_day_totals(day_watch, sheet, record, row, candidates)
             if (result is not None and profile in SOURCE_CONTRACT_PROFILES
                     and suffix in {".csv", ".tsv", ".txt"}
                     and frozenset(header_names) == BANK_FEEDBACK_31_COLUMNS
@@ -7548,6 +8394,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                        else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
             return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "withhold_sheets": needed,
                              "withhold_yen": yen_needed})
+    if day_watch is not None and _summary_rows(day_watch):
+        structure_used.add("summary_row")
+    if any(entry["basis"] == table_structure_reading.SPLIT_BASIS for entry in plan["mapping_evidence"]):
+        structure_used.add("split_heading")
+    if structure_used:
+        # A ready session prepared before this reading needs a new preview.
+        plan[table_structure_reading.AFFECTED] = sorted(structure_used)
     if report_currency_notes:
         plan["_currency_note"] = next((row for row in notes.values() if row), None)
         plan["_default_cny"] = bool(defaulted - set(withhold_sheets or ()))
@@ -7559,7 +8412,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         from . import posting_proposal
         posting_proposal.scoped(plan, posting_selection, sheets)
     if (physical_source and len(sheets) == 1 and profile == VOUCHER_REFERENCE_PROFILE and not plan["rows"]
-            and plan["records"] and all(item["reason_code"] == "unknown_table" for item in plan["records"])):
+            and plan["records"] and all(item["reason_code"] == "unknown_table" for item in plan["records"])
+            # A region whose own-account cell waits for a decision keeps it.
+            and not any(table_structure_reading.PENDING_FIELD in document for document in plan["documents"])):
         from . import source_column_use
         if source_column_use.aligned_direction_column(sheets[0]["rows"]) is not None:
             return _csv_source_only_plan(sheets[0], profile=CSV_ALIGNED_DIRECTION_SOURCE_PROFILE)

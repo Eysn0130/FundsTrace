@@ -5,6 +5,7 @@ import pytest
 
 from app import table_import
 from app.services import imports
+from package_formats import layered
 
 
 CSV = ("交易时间,付款账号,收款账号,交易金额\n"
@@ -168,9 +169,12 @@ def test_mixed_parser_operations_do_not_change_profile_or_support(client, databa
 
 def as_prior_format(members, version):
     """``members`` as a client before formats 8 and 9 wrote them: no same-pair or same-side members and no
-    base format. A real package of that format never carried number cells or decisions."""
+    base format. A real package of that format never carried number cells or decisions, nor the source
+    readings of format 10."""
     import json
     from app import case_packages
+    from package_formats import without_readings
+    without_readings(members)
     for table in (*case_packages.MIRROR_PKG_COLS, *case_packages.SAME_SIDE_PKG_COLS):
         members.pop(f"{table}.parquet", None)
     meta = json.loads(members["meta.json"])
@@ -201,7 +205,7 @@ def test_operation_package_rejects_invalid_support_atomically(client, database, 
     cid = client.post('/api/cases', json={'name': 'Synthetic tampered operation package'}).json()['id']
     import_csv(client, cid)
     members = package_members(client.get(f'/api/cases/{cid}/export').content)
-    assert json.loads(members['meta.json'])['format'] == 6
+    assert layered(json.loads(members['meta.json'])) == 6
     if defect == 'missing':
         del members['import_source_operations.parquet']
     elif defect == 'old_version':

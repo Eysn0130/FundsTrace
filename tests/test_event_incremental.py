@@ -128,7 +128,8 @@ def bridge_source(database, cid, targets):
     """
     source_id = "synthetic-bridge"
     first_source = targets[0][0]
-    database.x("insert into import_sources select ?,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,origin,row_kind,imported_at "
+    database.x("insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,origin,row_kind,imported_at,readings_json) "
+               "select ?,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,origin,row_kind,imported_at,readings_json "
                "from import_sources where case_id=? and source_id=?", [source_id, cid, first_source])
     database.x("insert into evidence_sources values (?,?,null,true)", [cid, source_id])
     for number, (original_source, flow_id, reference) in enumerate(targets, 1):
