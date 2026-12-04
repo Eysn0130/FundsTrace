@@ -35,7 +35,8 @@ from pydantic import BaseModel, Field, model_validator
 
 from . import db, diagnostics, importer, sample_data, table_import
 from . import canvas_investigation, evidence_resolution
-from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, require_case, photo_name
+from .case_packages import (CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package_file, import_package,
+                            open_workspace, recover_workspaces, require_case, photo_name)
 from . import license as lic
 from .services import imports as import_service
 from .services import accounts as account_service
@@ -51,6 +52,7 @@ from .import_coverage import import_coverage
 async def application_lifespan(application):
     try:
         import_service.recover_interrupted()
+        recover_workspaces()  # package folders a stopped process left
     except Exception as error:
         # The startup failure otherwise reaches only stderr, which the desktop discards.
         diagnostics.record("startup_failed", error=error)
@@ -2760,10 +2762,18 @@ def _pending_accounts(case_id: int, canvas_id: int = 0) -> "pd.DataFrame":
 
 @app.get("/api/cases/{case_id}/export")
 def export_case(case_id: int):
-    content, case_name = export_package(case_id)
+    # Streamed from its own workspace, removed once sent: a large package is never held in memory.
+    from starlette.background import BackgroundTask
+    work, release = open_workspace("download")
+    try:
+        target = work / "case.fundcase"
+        case_name = export_package_file(case_id, target)
+    except BaseException:
+        release()
+        raise
     fname = urllib.parse.quote(f"案件包_{case_name}.fundcase")
-    return Response(content, media_type="application/octet-stream",
-                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{fname}"})
+    return FileResponse(target, media_type="application/octet-stream", background=BackgroundTask(release),
+                        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{fname}"})
 
 
 @app.post("/api/cases/import")

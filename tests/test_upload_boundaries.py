@@ -63,12 +63,13 @@ def test_case_package_budget_rejects_before_case_or_photo_publication(
     photo_root = database.DATA_DIR / "photos"
     files_before = {p.relative_to(photo_root): p.read_bytes() for p in photo_root.rglob("*") if p.is_file()}
     temporary_paths = []
-    original_temporary_directory = case_packages.tempfile.TemporaryDirectory
+    original_temporary_directory = case_packages.tempfile.mkdtemp
     def record_temporary_directory(*args, **kwargs):
         directory = original_temporary_directory(*args, **kwargs)
-        temporary_paths.append(directory.name)
+        temporary_paths.append(directory)
         return directory
-    monkeypatch.setattr(case_packages.tempfile, "TemporaryDirectory", record_temporary_directory)
+    # A package operation's workspace (case_packages._workspace) is made by mkdtemp.
+    monkeypatch.setattr(case_packages.tempfile, "mkdtemp", record_temporary_directory)
     monkeypatch.setattr(case_packages, limit, 1, raising=False)
     response = import_package(client, content)
     assert response.status_code == 400, response.text
@@ -116,6 +117,7 @@ def test_case_export_rejects_packages_over_import_budget(
     original = client.get("/api/account-photos/orig", params={"case_id": cid, "account": "SYN-A"})
     assert original.status_code == 200 and original.content == photo
     assert not list(export_tmp.iterdir())
+    assert not list((database.DATA_DIR / "package-work").iterdir())
 
 
 @pytest.mark.parametrize("budget,extension", [("ID_TABLE_MAX_BYTES", "csv"),

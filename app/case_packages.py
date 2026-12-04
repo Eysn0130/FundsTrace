@@ -1,4 +1,5 @@
 """Validated versioned case packages and compensating photo operations."""
+import contextlib
 import datetime
 import hashlib
 import io
@@ -76,12 +77,96 @@ _TYPES = {
 _BIGINT_MIN, _BIGINT_MAX = -(2**63), 2**63 - 1
 
 # Package budgets do not select a parser version or authorize table truncation.
-MAX_PACKAGE_BYTES = 512 * 1024 * 1024
-MAX_PACKAGE_EXPANDED_BYTES = 2 * 1024 * 1024 * 1024
+# An import streams each member to its own registered workspace, one member
+# at a time, after checking the disk can hold what the package declares.
+MAX_PACKAGE_BYTES = 2 * 1024 * 1024 * 1024
+MAX_PACKAGE_EXPANDED_BYTES = 8 * 1024 * 1024 * 1024
 MAX_PACKAGE_MEMBER_BYTES = 512 * 1024 * 1024
 MAX_PACKAGE_META_BYTES = 1024 * 1024
 MAX_PACKAGE_MEMBERS = 10_000
-MAX_PACKAGE_ROWS = 10_000_000
+MAX_PACKAGE_ROWS = 30_000_000
+# From format 10 a package declares its layers in meta.json (the shape of the
+# T1 readings layer): a format number not below a layer's own may carry it,
+# each declared layer must bring its content and an undeclared one must not,
+# and the remaining rules read the base format. Formats 8 and 9 keep their
+# implied layers. A case that needs no new layer keeps its former format.
+LAYERED_FORMAT = 10
+# chunked_members (F61): a table larger than one member travels as ordered
+# parts, listed in meta.json "parts" with each part's rows, bytes and SHA-256.
+# Its number follows T1's readings (10) and U2's trace_state (11); the three
+# are aligned in merge order. Declared only when a table exceeds one member.
+CHUNKED_FORMAT = 12
+PACKAGE_LAYERS = {"mirror": 8, "same_side": 9, "chunked_members": CHUNKED_FORMAT}
+LATEST_FORMAT = max(PACKAGE_LAYERS.values())
+PART_BYTES = 256 * 1024 * 1024
+MAX_TABLE_PARTS = 64
+_PART_NAME = re.compile(r"(?P<table>[a-z_]+)\.part-(?P<index>[0-9]{4})\.parquet")
+_PART_ROW_GROUP = 20000
+# Room beyond the declared members: the joined copy of split tables, the
+# validation engine's spill and the case's growth in the database.
+_VALIDATION_SPILL = 2 * 1024 * 1024 * 1024
+_DISK_MARGIN = 512 * 1024 * 1024
+# The key that orders a table's rows, as the import checks it.
+_TABLE_KEYS = {
+    "flows": "id", "batches": "id", "canvases": "id", "tracked_flows": "flow_id,canvas_id",
+    "import_sources": "source_id", "evidence_sources": "source_id", "import_source_operations": "source_id",
+    "flow_sources": "source_id,source_row", "import_members": "source_id,member_path",
+    "import_records": "source_id,record_no", "mirror_decisions": "decision_id", "same_side_decisions": "decision_id",
+    "mirror_decision_members": "decision_id,flow_id,source_id,source_row",
+    "source_number_cells": "source_id,member_path,source_row,column_index",
+    "source_number_members": "source_id,member_path",
+    "same_side_decision_members": "decision_id,side,source_sha256,source_size,member_path,member_sha256,source_row",
+}
+
+
+# Operation-private folders on the data volume, registered before use so a
+# start removes those a stopped process left (recover_workspaces).
+_WORK_ROOT = "package-work"
+_WORK_NAME = re.compile(r"[a-z-]+-[A-Za-z0-9_]+")
+_RUN = uuid.uuid4().hex
+
+
+def _work_root():
+    root = Path(db.DATA_DIR) / _WORK_ROOT
+    root.mkdir(parents=True, exist_ok=True)
+    if root.is_symlink() or root.resolve() != root.resolve(strict=True):
+        raise HTTPException(409, "案件包工作目录不可用")
+    return root
+
+
+@contextlib.contextmanager
+def _workspace(kind):
+    """A folder for one package operation, removed when it ends and, after a stop, at the next start."""
+    path = Path(tempfile.mkdtemp(prefix=f"{kind}-", dir=_work_root()))
+    try:
+        with db.transaction():
+            db.x("insert into package_workspaces(name,run_id,created_at) values (?,?,current_timestamp)",
+                 [path.name, _RUN])
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
+        try:
+            with db.transaction():
+                db.x("delete from package_workspaces where name=?", [path.name])
+        except Exception:
+            pass  # removed again at the next start
+
+
+def open_workspace(kind):
+    """A workspace held past this call (a streamed download): returns the folder and its release."""
+    stack = contextlib.ExitStack()
+    path = stack.enter_context(_workspace(kind))
+    return path, stack.close
+
+
+def recover_workspaces():
+    """At start: remove the package folders an earlier process left, by their registration only."""
+    root = Path(db.DATA_DIR) / _WORK_ROOT
+    for row in db.q_raw("select name from package_workspaces where run_id<>?", [_RUN]):
+        if _WORK_NAME.fullmatch(row["name"]):
+            shutil.rmtree(root / row["name"], ignore_errors=True)
+        with db.transaction():
+            db.x("delete from package_workspaces where name=? and run_id<>?", [row["name"], _RUN])
 
 
 def photo_name(value):
@@ -106,11 +191,93 @@ def _require_export_budget(within_limit, detail):
 
 
 def export_package(case_id):
+    """The package as bytes (tests and small callers); the route streams the file instead."""
+    with _workspace("export") as work:
+        target = Path(work) / "case.fundcase"
+        name = export_package_file(case_id, target)
+        return target.read_bytes(), name
+
+
+def _key_range(keys, lower, upper):
+    """Rows whose key is at or after ``lower`` and before ``upper`` (lexicographic, keys never null)."""
+    def compare(bound, final):
+        terms, params = [], []
+        for index, column in enumerate(keys):
+            equal = [f"{keys[previous]} = ?" for previous in range(index)]
+            operator = final if index == len(keys) - 1 else final[0]
+            terms.append("(" + " and ".join([*equal, f"{column} {operator} ?"]) + ")")
+            params.extend([*bound[:index], bound[index]])
+        return "(" + " or ".join(terms) + ")", params
+    condition, params = compare(lower, ">=")
+    if upper is not None:
+        before, more = compare(upper, "<")
+        condition, params = f"{condition} and {before}", [*params, *more]
+    return condition, params
+
+
+def _split_table(con, table, sql, params, path, rows, directory):
+    """One exported table as parts below the member limit, in key order; the whole file is removed."""
+    key = _TABLE_KEYS.get(table, "account")
+    per_part = max(1, (PART_BYTES * rows) // max(path.stat().st_size, 1))
+    bounds = con.execute(f"""select {key} from (select {key}, row_number() over (order by {key}) - 1 as rn
+                             from ({sql}) q) where rn % ? = 0 order by rn""", [*params, per_part]).fetchall()
+    _require_export_budget(len(bounds) <= MAX_TABLE_PARTS, "分片数量超出处理范围")
+    parts, total = [], 0
+    for index, lower in enumerate(bounds):
+        upper = bounds[index + 1] if index + 1 < len(bounds) else None
+        condition, more = _key_range(key.split(","), lower, upper)
+        part = directory / f"{table}.part-{index + 1:04d}.parquet"
+        con.sql(f"select * from ({sql}) q where {condition} order by {key}", params=[*params, *more]).write_parquet(
+            str(part), compression="zstd", row_group_size=_PART_ROW_GROUP)
+        _require_export_budget(part.stat().st_size <= MAX_PACKAGE_MEMBER_BYTES, "ZIP 成员大小超出处理范围")
+        count = _parquet_row_count(con, part)
+        total += count
+        parts.append((part, count))
+    _require_export_budget(total == rows, "分片行数与原表不一致")
+    path.unlink()
+    return parts
+
+
+def _export_query(table, cols, case_id, decisions, same_side):
+    if table == "mirror_decisions":
+        return ("""select decision_id, seq, verdict, actor, score_same, basis_json, policy, created_at_utc,
+                case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes
+            from mirror_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
+                [decisions, case_id, decisions])
+    if table == "mirror_decision_members":
+        # A carried decision keeps its members that are still records
+        # of this case; a source withdrawn since is not referenced.
+        return ("""select distinct m.decision_id, m.flow_id, m.side,
+                case when s.source_id is null then '' else m.source_id end source_id,
+                case when s.source_id is null then 0 else m.source_row end source_row,
+                case when s.source_id is null then '' else m.sha256 end sha256,
+                case when s.source_id is null then '' else m.parser_version end parser_version
+            from mirror_decision_members m
+            join flows f on f.case_id=m.case_id and f.id=m.flow_id
+            left join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
+            where m.case_id=? and m.decision_id in (select unnest(?::varchar[]))""", [case_id, decisions])
+    if table == "same_side_decisions":
+        return ("""select decision_id, seq, verdict, actor, policy, created_at_utc,
+                case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes,
+                coalesce(scope, 'pair') as scope
+            from same_side_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
+                [same_side, case_id, same_side])
+    if table == "same_side_decision_members":
+        # The flow each side named is kept for the record only, and
+        # only while it is a flow of this case.
+        return ("""select m.decision_id, m.side, m.source_sha256, m.source_size, m.member_path, m.member_sha256,
+                m.source_row, case when f.id is null then 0 else m.flow_id end flow_id
+            from same_side_decision_members m left join flows f on f.case_id=m.case_id and f.id=m.flow_id
+            where m.case_id=? and m.decision_id in (select unnest(?::varchar[]))""", [case_id, same_side])
+    return f"select {cols} from {table} where case_id = ?", [case_id]
+
+
+def export_package_file(case_id, target):
+    """Write the case's package to ``target``; returns the case name. Nothing is held in memory whole."""
     # The lock spans every table and photo read, so writers cannot split the snapshot.
-    with tempfile.TemporaryDirectory(prefix="fundcase-export-") as tmp, db.transaction() as con:
+    with _workspace("export-tables") as tmp, db.transaction() as con:
         case_name = require_case(case_id)["name"]
         has_zoned = bool(con.execute("select 1 from flows where case_id=? and trade_time_utc is not null limit 1", [case_id]).fetchone())
-        buf = io.BytesIO()
         cancellation_profiles = sorted(feedback_import.CANCELLATION_PROFILES)
         cancellation_supported = ",".join("?" for _ in cancellation_profiles)
         has_cancellation_rules = bool(con.execute(f"""select 1 from import_sources where case_id=?
@@ -118,7 +285,7 @@ def export_package(case_id):
         has_table_records = bool(con.execute("""select 1 from import_sources where case_id=?
                   and row_kind='table_record' limit 1""", [case_id]).fetchone())
         has_resolution = bool(con.execute("select 1 from import_sources where case_id=? and parser_version in (" + ",".join("?" for _ in evidence_resolution.PROFILES) + ") limit 1", [case_id, *sorted(evidence_resolution.PROFILES)]).fetchone())
-        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        if True:
             has_operations = bool(con.execute("select 1 from import_source_operations where case_id=? limit 1", [case_id]).fetchone())
             # Only decisions that still state a fact about two present records
             # (see mirror_pairs.pair_facts); replaced or dead ones stay in this
@@ -148,26 +315,10 @@ def export_package(case_id):
             material_metadata=materials.package_metadata(case_id)
             if material_metadata is not None:
                 metadata['materials']=material_metadata
-            encoded_meta=json.dumps(metadata,ensure_ascii=False,separators=(',',':')).encode('utf-8')
-            if len(encoded_meta)>MAX_PACKAGE_META_BYTES:
-                raise HTTPException(409,'检材登记元数据超出案件包处理范围，无法生成完整案件包')
-            expanded_bytes = len(encoded_meta)
-            archive.writestr("meta.json",encoded_meta)
-
-            def write_member(path, name):
-                nonlocal expanded_bytes
-                size = path.stat().st_size
-                _require_export_budget(size <= MAX_PACKAGE_MEMBER_BYTES, "ZIP 成员大小超出处理范围")
-                expanded_bytes += size
-                _require_export_budget(len(archive.infolist()) < MAX_PACKAGE_MEMBERS, "ZIP 成员数量超出处理范围")
-                _require_export_budget(expanded_bytes <= MAX_PACKAGE_EXPANDED_BYTES, "ZIP 展开大小超出处理范围")
-                with path.open("rb") as source, archive.open(name, "w") as target:
-                    shutil.copyfileobj(source, target, 1024 * 1024)
-                _require_export_budget(buf.tell() <= MAX_PACKAGE_BYTES, "压缩文件不能超过 512MiB")
-
             has_journals = any(con.execute(f"select 1 from {table} where case_id=? limit 1", [case_id]).fetchone()
                                for table in JOURNAL_PKG_COLS)
-            rows = 0
+            # Every table is written first; one that exceeds a member is split.
+            rows, members, parts = 0, [], {}
             for table, cols in _ALL_PKG_COLS.items():
                 if table == "flows" and has_zoned:
                     cols = ZONED_FLOW_COLS
@@ -183,43 +334,25 @@ def export_package(case_id):
                         or table.startswith("same_side_") and not same_side:
                     continue
                 path = Path(tmp) / f"{table}.parquet"
-                if table == "mirror_decisions":
-                    con.sql("""select decision_id, seq, verdict, actor, score_same, basis_json, policy, created_at_utc,
-                            case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes
-                        from mirror_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
-                            params=[decisions, case_id, decisions]).write_parquet(str(path))
-                elif table == "mirror_decision_members":
-                    # A carried decision keeps its members that are still records
-                    # of this case; a source withdrawn since is not referenced.
-                    con.sql("""select distinct m.decision_id, m.flow_id, m.side,
-                            case when s.source_id is null then '' else m.source_id end source_id,
-                            case when s.source_id is null then 0 else m.source_row end source_row,
-                            case when s.source_id is null then '' else m.sha256 end sha256,
-                            case when s.source_id is null then '' else m.parser_version end parser_version
-                        from mirror_decision_members m
-                        join flows f on f.case_id=m.case_id and f.id=m.flow_id
-                        left join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
-                        where m.case_id=? and m.decision_id in (select unnest(?::varchar[]))""",
-                            params=[case_id, decisions]).write_parquet(str(path))
-                elif table == "same_side_decisions":
-                    con.sql("""select decision_id, seq, verdict, actor, policy, created_at_utc,
-                            case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes,
-                            coalesce(scope, 'pair') as scope
-                        from same_side_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
-                            params=[same_side, case_id, same_side]).write_parquet(str(path))
-                elif table == "same_side_decision_members":
-                    # The flow each side named is kept for the record only, and
-                    # only while it is a flow of this case.
-                    con.sql("""select m.decision_id, m.side, m.source_sha256, m.source_size, m.member_path, m.member_sha256,
-                            m.source_row, case when f.id is null then 0 else m.flow_id end flow_id
-                        from same_side_decision_members m left join flows f on f.case_id=m.case_id and f.id=m.flow_id
-                        where m.case_id=? and m.decision_id in (select unnest(?::varchar[]))""",
-                            params=[case_id, same_side]).write_parquet(str(path))
-                else:
-                    con.sql(f"select {cols} from {table} where case_id = ?", params=[case_id]).write_parquet(str(path))
-                rows += _parquet_row_count(con, path)
+                sql, params = _export_query(table, cols, case_id, decisions, same_side)
+                con.sql(sql, params=params).write_parquet(str(path))
+                count = _parquet_row_count(con, path)
+                rows += count
                 _require_export_budget(rows <= MAX_PACKAGE_ROWS, "Parquet 总行数超出处理范围")
-                write_member(path, path.name)
+                if path.stat().st_size <= MAX_PACKAGE_MEMBER_BYTES:
+                    members.append((path, path.name))
+                    continue
+                split = _split_table(con, table, sql, params, path, count, Path(tmp))
+                parts[table] = [{"name": part.name, "rows": part_rows, "bytes": part.stat().st_size,
+                                 "sha256": _file_sha256(part)} for part, part_rows in split]
+                members.extend((part, part.name) for part, _ in split)
+            if parts:
+                metadata.update(format=CHUNKED_FORMAT, base_format=base_format, parts=parts, layers=[
+                    *(("mirror",) if decisions else ()), *(("same_side",) if same_side or has_cells else ()),
+                    "chunked_members"])
+            encoded_meta=json.dumps(metadata,ensure_ascii=False,separators=(',',':')).encode('utf-8')
+            if len(encoded_meta)>MAX_PACKAGE_META_BYTES:
+                raise HTTPException(409,'检材登记元数据超出案件包处理范围，无法生成完整案件包')
             written = set()
             for row in db.q("select fname from account_photos where case_id = ?", [case_id]):
                 name = row["fname"]
@@ -229,11 +362,116 @@ def export_package(case_id):
                 if not path.is_file() or path.is_symlink():
                     raise HTTPException(409, "案件照片文件缺失，无法生成完整案件包")
                 if name not in written:
-                    write_member(path, f"photos/{name}")
+                    members.append((path, f"photos/{name}"))
                     written.add(name)
+            expanded_bytes = len(encoded_meta)
+            with target.open("xb") as stream, zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+                archive.writestr("meta.json",encoded_meta)
+                for path, name in members:
+                    size = path.stat().st_size
+                    _require_export_budget(size <= MAX_PACKAGE_MEMBER_BYTES, "ZIP 成员大小超出处理范围")
+                    expanded_bytes += size
+                    _require_export_budget(len(archive.infolist()) < MAX_PACKAGE_MEMBERS, "ZIP 成员数量超出处理范围")
+                    _require_export_budget(expanded_bytes <= MAX_PACKAGE_EXPANDED_BYTES, "ZIP 展开大小超出处理范围")
+                    with path.open("rb") as source, archive.open(name, "w") as member:
+                        shutil.copyfileobj(source, member, 1024 * 1024)
+                    _require_export_budget(stream.tell() <= MAX_PACKAGE_BYTES, "压缩文件不能超过 2GiB")
         # The central directory and end record also count toward the input limit.
-        _require_export_budget(buf.tell() <= MAX_PACKAGE_BYTES, "压缩文件不能超过 512MiB")
-        return buf.getvalue(), case_name
+        _require_export_budget(target.stat().st_size <= MAX_PACKAGE_BYTES, "压缩文件不能超过 2GiB")
+        return case_name
+
+
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _package_layers(meta, names, mirror_members, same_side_members, part_names):
+    """The layers a package declares, each checked on its own; None for a package declaring none.
+
+    A package from format 10 lists its layers; a format number not below a
+    layer's own may carry it. A declared layer brings its tables or content,
+    an undeclared one brings none, and a base format is recorded. Formats 8
+    and 9 declare nothing: their layers follow from the number, as before.
+    """
+    if "layers" not in meta:
+        if meta["format"] >= LAYERED_FORMAT:
+            _invalid(f"格式 {meta['format']} 须声明所带的层")
+        if part_names or "parts" in meta:
+            _invalid("分片成员只属于声明了 chunked_members 层的案件包")
+        return None
+    layers = meta.pop("layers")
+    if (not isinstance(layers, list) or len(set(map(str, layers))) != len(layers)
+            or any(layer not in PACKAGE_LAYERS or PACKAGE_LAYERS[layer] > meta["format"] for layer in layers)):
+        _invalid("案件包声明的层无效或高于其格式号")
+    if type(meta.get("base_format")) is not int or meta["base_format"] not in (2, 3, 4, 5, 6, 7):
+        _invalid(f"格式 {meta['format']} 缺少有效的基础格式")
+    if len(mirror_members) != (2 if "mirror" in layers else 0):
+        _invalid("同笔认定层的两张表须随声明成对提供")
+    decided = {f"{table}.parquet" for table in ("same_side_decisions", "same_side_decision_members")} & set(names)
+    if bool(same_side_members) != ("same_side" in layers) or len(decided) == 1:
+        _invalid("同侧待核层的数据须随声明提供，认定表须成对提供")
+    if ("chunked_members" in layers) != bool(part_names) or ("chunked_members" in layers) != ("parts" in meta):
+        _invalid("分片层的成员与清单须随声明提供")
+    return frozenset(layers)
+
+
+def _checked_parts(listed, part_names, sizes):
+    """The part list of the chunked_members layer, checked against the archive before anything is read."""
+    if not isinstance(listed, dict) or not listed:
+        _invalid("分片清单无效")
+    expected = set()
+    for table, entries in listed.items():
+        if table not in _ALL_PKG_COLS or not isinstance(entries, list) or not 2 <= len(entries) <= MAX_TABLE_PARTS:
+            _invalid("分片清单的表或片数无效")
+        if f"{table}.parquet" in sizes:
+            _invalid(f"{table} 同时有整表与分片")
+        for index, entry in enumerate(entries, 1):
+            name = f"{table}.part-{index:04d}.parquet"
+            if (not isinstance(entry, dict) or set(entry) != {"name", "rows", "bytes", "sha256"} or entry["name"] != name
+                    or type(entry["rows"]) is not int or entry["rows"] < 0 or type(entry["bytes"]) is not int
+                    or not isinstance(entry["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"])):
+                _invalid(f"{table} 分片清单无效或顺序不符")
+            if name not in sizes:
+                _invalid(f"{table} 缺少分片")
+            if sizes[name] != entry["bytes"]:
+                _invalid(f"{table} 分片展开大小与清单不符")
+            expected.add(name)
+    if expected != part_names:
+        _invalid("包含清单之外的分片")
+    return listed
+
+
+def _require_space(directory, sizes, parts):
+    """Refuse a package the disk cannot hold: its members, the joined copy of split tables and the spill."""
+    declared = sum(sizes.values())
+    joined = sum(part["bytes"] for entries in parts.values() for part in entries)
+    needed = declared + joined + _VALIDATION_SPILL + _DISK_MARGIN
+    free = shutil.disk_usage(directory).free
+    if free < needed:
+        raise HTTPException(409, f"磁盘剩余空间不足：导入此案件包约需 {needed / 1024 ** 3:.1f} GiB，"
+                                 f"当前可用 {free / 1024 ** 3:.1f} GiB")
+
+
+def _joined_parts(check, table, listed, pieces, directory):
+    """One file of a split table's rows, its parts read in list order after their row counts are checked."""
+    ordered = [pieces[entry["name"]] for entry in listed]
+    for entry, path in zip(listed, ordered):
+        if _parquet_row_count(check, path) != entry["rows"]:
+            _invalid(f"{table} 分片行数与清单不符")
+    joined = directory / f"{table}.parquet"
+    check.execute(f"copy (select * from read_parquet(?)) to '{_sql_path(joined)}' "
+                  f"(format parquet, compression zstd, row_group_size {_PART_ROW_GROUP})", [[str(path) for path in ordered]])
+    for path in ordered:
+        path.unlink()
+    return joined
+
+
+def _sql_path(path):
+    return str(path).replace("'", "''")
 
 
 def _invalid(message):
@@ -1938,8 +2176,9 @@ def _validate_package(content, directory):
     source = io.BytesIO(content) if isinstance(content, (bytes, bytearray, memoryview)) else content
     source.seek(0, os.SEEK_END)
     if source.tell() > MAX_PACKAGE_BYTES:
-        _invalid("压缩文件不能超过 512MiB")
+        _invalid("压缩文件不能超过 2GiB")
     source.seek(0)
+    parts = {}
     try:
         with zipfile.ZipFile(source) as archive:
             infos = archive.infolist()
@@ -1950,24 +2189,40 @@ def _validate_package(content, directory):
             if len(set(names)) != len(names):
                 _invalid("ZIP 中有重复文件")
             allowed = {"meta.json", *(f"{t}.parquet" for t in _ALL_PKG_COLS)}
+            part_names = set()
             for item in infos:
                 name = item.filename
                 limit = MAX_PACKAGE_META_BYTES if name == "meta.json" else MAX_PACKAGE_MEMBER_BYTES
                 if not 0 <= item.file_size <= limit:
                     _invalid("ZIP 成员大小超出处理范围")
-                if name not in allowed and not (name.startswith("photos/") and photo_name(name[7:])):
+                if (match := _PART_NAME.fullmatch(name)) and match["table"] in _ALL_PKG_COLS:
+                    part_names.add(name)
+                elif name not in allowed and not (name.startswith("photos/") and photo_name(name[7:])):
                     _invalid("包含格式之外的文件或路径")
                 if item.is_dir() or item.flag_bits & 1 or (item.external_attr >> 16) & 0o170000 == 0o120000:
                     _invalid("不支持目录、加密文件或符号链接")
-            if not {"meta.json", "flows.parquet"}.issubset(names):
+            if "meta.json" not in names:
                 _invalid("缺少 meta.json / flows.parquet")
             with archive.open("meta.json") as member:
                 meta = json.loads(member.read(MAX_PACKAGE_META_BYTES + 1).decode("utf-8"))
-            if not isinstance(meta, dict) or type(meta.get("format")) is not int or meta["format"] not in (1, 2, 3, 4, 5, 6, 7, 8, 9):
+            if isinstance(meta, dict) and type(meta.get("format")) is int and meta["format"] > LATEST_FORMAT:
+                _invalid("案件包版本较新，请升级程序后再导入")
+            if not isinstance(meta, dict) or type(meta.get("format")) is not int or meta["format"] not in range(1, LATEST_FORMAT + 1):
                 _invalid("不支持的格式版本")
+            sizes = {item.filename: item.file_size for item in infos}
+            # Each split table reads as its one logical member from here on.
+            names = sorted({name for name in names if name not in part_names}
+                           | {f"{_PART_NAME.fullmatch(name)['table']}.parquet" for name in part_names})
+            if "flows.parquet" not in names:
+                _invalid("缺少 meta.json / flows.parquet")
             mirror_members = {f"{table}.parquet" for table in MIRROR_PKG_COLS} & set(names)
             same_side_members = {f"{table}.parquet" for table in SAME_SIDE_PKG_COLS} & set(names)
-            if meta["format"] in (8, 9):
+            layers = _package_layers(meta, names, mirror_members, same_side_members, part_names)
+            if layers is not None and "chunked_members" in layers:
+                parts = _checked_parts(meta.pop("parts"), part_names, sizes)
+            if layers is not None:
+                meta["format"] = meta.pop("base_format")
+            elif meta["format"] in (8, 9):
                 # Same-pair (8) and same-side (9) data over an ordinary base
                 # format; every other rule below reads the base format unchanged.
                 if type(meta.get("base_format")) is not int or meta["base_format"] not in (2, 3, 4, 5, 6, 7):
@@ -1991,15 +2246,30 @@ def _validate_package(content, directory):
                 _invalid("来源文件策略无效")
             if not isinstance(meta.get("name"), str) or not meta["name"].strip():
                 _invalid("案件名无效")
-            paths, photos = {}, {}
-            for name in names:
+            _require_space(directory, sizes, parts)
+            paths, photos, pieces = {}, {}, {}
+            for item in infos:
+                name = item.filename
                 if not (name.endswith(".parquet") or name.startswith("photos/")):
                     continue
                 path = directory / name
                 path.parent.mkdir(parents=True, exist_ok=True)
+                # One member at a time, streamed: never a whole member in memory.
+                digest, size = hashlib.sha256(), 0
                 with archive.open(name) as member, path.open("xb") as target:
-                    shutil.copyfileobj(member, target, 1024 * 1024)
-                if name.endswith(".parquet"):
+                    for block in iter(lambda: member.read(1024 * 1024), b""):
+                        digest.update(block)
+                        size += len(block)
+                        target.write(block)
+                if size != item.file_size:
+                    _invalid("成员展开大小与声明不符")
+                if name in part_names:
+                    table = _PART_NAME.fullmatch(name)["table"]
+                    listed = next(part for part in parts[table] if part["name"] == name)
+                    if digest.hexdigest() != listed["sha256"]:
+                        _invalid(f"{table} 分片摘要不符")
+                    pieces.setdefault(table, {})[name] = path
+                elif name.endswith(".parquet"):
                     paths[name[:-8]] = path
                 else:
                     photos[name[7:]] = path
@@ -2010,6 +2280,8 @@ def _validate_package(content, directory):
         with duckdb.connect(config={"threads": 1, "memory_limit": "256MiB",
                                    "temp_directory": str(directory / "validation-spill"),
                                    "max_temp_directory_size": "2GiB"}) as check:
+            for table, listed in parts.items():
+                paths[table] = _joined_parts(check, table, listed, pieces[table], directory)
             rows = sum(_parquet_row_count(check, path) for path in paths.values())
             if rows > MAX_PACKAGE_ROWS:
                 _invalid("Parquet 总行数超出处理范围")
@@ -2307,7 +2579,7 @@ def _validate_package(content, directory):
             # Import only the checked values; no later parse can bypass validation.
             for table in paths:
                 path = directory / f"validated-{table}.parquet"
-                check.table(table).write_parquet(str(path))
+                check.table(table).write_parquet(str(path), row_group_size=_PART_ROW_GROUP)
                 paths[table] = path
     except (duckdb.Error, ValueError, TypeError, OverflowError) as exc:
         _invalid(f"Parquet 数据损坏、字段无效或超出处理预算（{type(exc).__name__}）")
@@ -2315,7 +2587,7 @@ def _validate_package(content, directory):
 
 
 def import_package(content):
-    with tempfile.TemporaryDirectory(prefix="fundcase-import-") as tmp:
+    with _workspace("import") as tmp:
         name, paths, photos, material_groups = _validate_package(content, Path(tmp))
         photo_root = db.DATA_DIR / "photos"
         photo_root.mkdir(parents=True, exist_ok=True)

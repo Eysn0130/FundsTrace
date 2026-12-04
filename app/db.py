@@ -531,6 +531,13 @@ create table if not exists import_file_gc (
     sha256 varchar not null,
     delete_after timestamp not null
 );
+-- A case package operation's private folder under package-work, registered
+-- before use. A start removes the folders of earlier runs (app/case_packages.py).
+create table if not exists package_workspaces (
+    name varchar primary key,
+    run_id varchar not null,
+    created_at timestamp not null
+);
 """
 
 # 索引须在旧库迁移（补 case_id 列）之后创建。
