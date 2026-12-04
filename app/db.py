@@ -734,12 +734,12 @@ def con():
                       join import_sources p on p.case_id=c.case_id and p.source_id=c.source_id
                       where fs.case_id=f.case_id and fs.flow_id=f.id
                         and p.row_kind='archive_record'
-                        and p.parser_version in ('funds-trace-bank-feedback-v3','funds-trace-bank-feedback-v4','funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8')
+                        and p.parser_version in ('funds-trace-bank-feedback-v3','funds-trace-bank-feedback-v4','funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8','funds-trace-bank-feedback-v9')
                         and c.disposition='cancelled' and c.reason_code='matched_cancellation'
                         and {table_cancellation_links.active_support_sql('p')}
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_role')='original'
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_policy')='paired-cancellation-v1'
-                        and (p.parser_version not in ('funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8') or
+                        and (p.parser_version not in ('funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8','funds-trace-bank-feedback-v9') or
                           json_extract_string(try_cast(c.details_json as json),'$.canonical_currency')=f.currency)
                     ) and not exists (
                       select 1 from table_cancelled_flows c where c.case_id=f.case_id and c.flow_id=f.id

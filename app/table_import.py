@@ -26,6 +26,7 @@ import unicodedata
 import zipfile
 
 from .importer import FIELD_SYNONYMS, _row_key
+from . import money
 from .table_mapping import (
     ACCOUNT_CARD_FIELDS, counter_instrument_role, document_number_header, identity_field,
     payer_bank_identifier, reported_counter_bank_name_header,
@@ -794,8 +795,20 @@ _CNY_SYMBOLS = frozenset(("¥", "￥", "CNY¥", "CNY￥"))
 _TRADITIONAL_CNY_NAMES = frozenset(("人民幣", "人民幣元"))
 
 
+_cny_alias = money.cny_spelling
+
+
+def _aliased_cny(value):
+    """A currency cell naming CNY only by a spelling the historical reading did not know (156, 本币, CNH, rmb, ＣＮＹ)."""
+    return (value not in _CNY_SYMBOLS and value not in _TRADITIONAL_CNY_NAMES
+            and _CURRENCY.get(value, value.upper()) not in _ISO_CURRENCIES and _cny_alias(value))
+
+
 def _source_currency(value):
-    """The currency code a bound currency cell names: ¥, ￥ or 人民幣 is CNY, else the parsed name or the value itself."""
+    """The currency code a bound currency cell names: ¥, ￥, 人民幣 or a CNY spelling is CNY, else the parsed name or the value itself."""
+    if _aliased_cny(value):
+        _read_spelling(2)
+        return "CNY"
     return "CNY" if value in _CNY_SYMBOLS or value in _TRADITIONAL_CNY_NAMES else _CURRENCY.get(value, value.upper())
 
 
@@ -891,6 +904,9 @@ def _currency_word_kind(word):
         return "foreign"
     if re.fullmatch(r"\d{3}", word) and (code := _ISO_NUMERIC_CURRENCIES.get(int(word))):
         return "CNY" if code == "CNY" else "numeric"
+    if _cny_alias(word):  # CNH, 本币 (F9)
+        _read_spelling(2)
+        return "CNY"
     return None
 
 
@@ -1146,24 +1162,32 @@ def _cny_words(value):
     words = [word for word in re.split(r"[\s,，;；、/|()（）\[\]【】:：。]+", _simplified(value or "")) if word]
     if not words:
         return None
-    named = [word for word in words if word not in _CURRENCY_QUALIFIERS]
-    return bool(named) and all(_norm(word) in _CNY_LITERALS or word.upper() == "CNY" for word in named)
+    # 本币 qualifies a named currency (人民币（本币）); written alone it names CNY (F9).
+    named = [word for word in words if word not in _CURRENCY_QUALIFIERS] or [word for word in words if word == "本币"]
+    if not named or not all(_norm(word) in _CNY_LITERALS or word.upper() == "CNY" or _cny_alias(word) for word in named):
+        return False
+    if not all(_norm(word) in _CNY_LITERALS or word.upper() == "CNY" for word in named):
+        _read_spelling(2)  # CNH, 本币 or 156 (F9)
+    return True
 
 
 # The closed list of label values a table without a currency column lets
 # pass: empty or a dash, all (全部, 所有, ALL, 不限), or CNY written plainly
-# (人民币, 人民币元, CNY, RMB, 元, ¥, 156, 01), also run together or with a cash
-# or remittance qualifier (CNY人民币, CNY¥, 人民币（现钞）, 人民币现钞).
+# (人民币, 人民币元, CNY, RMB, CNH, 本币, 元, ¥, 156, 01), also run together or with a
+# cash or remittance qualifier (CNY人民币, CNY¥, 人民币（现钞）, 人民币现钞).
 _PERMITTED_CURRENCY_WORDS = frozenset(("全部", "所有", "all", "不限", "156", "01"))
-_PERMITTED_CNY_WORD = re.compile(r"(?:cny|rmb|人民币元?|人民幣元?|元|¥)+(?:现钞|现汇|钞户|汇户|钞|汇)?")
+_PERMITTED_CNY_WORD = re.compile(r"(?:cny|cnh|rmb|人民币元?|人民幣元?|本币|元|¥)+(?:现钞|现汇|钞户|汇户|钞|汇)?")
 
 
 def _permitted_currency_value(value):
     """Whether a label value is on the closed list; nothing written passes, a qualifier alone (现汇) does not."""
     words = _currency_words(value)
-    named = [word for word in words if word not in _CURRENCY_QUALIFIERS]
-    return (not words or bool(named)) and all(
+    named = [word for word in words if word not in _CURRENCY_QUALIFIERS] or [word for word in words if word == "本币"]
+    permitted = (not words or bool(named)) and all(
         (normal := _norm(word)) in _PERMITTED_CURRENCY_WORDS or _PERMITTED_CNY_WORD.fullmatch(normal) for word in named)
+    if permitted and any("cnh" in _norm(word) or "本币" in word for word in named):
+        _read_spelling(2)  # F9
+    return permitted
 
 
 def _preamble_withholds_cny(rows):
@@ -3047,12 +3071,13 @@ def _excel(raw, suffix, *, mark_errors=False):
 
 
 # Ordinary cell spellings read since a session reading version (maintainer
-# list 2026-12-04: F8 amounts). A plan records the newest version whose
-# spelling changed how one of its cells reads; a ready saved under an earlier
-# version is asked for a new preview instead of booking such rows unseen.
-# Parser versions are unchanged; stored receipts are not reinterpreted.
+# list 2026-12-04). A plan records the newest version whose spelling changed
+# how one of its cells reads; a ready saved under an earlier version is asked
+# for a new preview instead of booking such rows unseen. Parser versions are
+# unchanged; stored receipts are not reinterpreted.
+# Versions: 1 amounts (F8), 2 currencies (F9).
 CELL_READING_KEY = "_cell_reading_interpretation"
-CELL_READING_VERSION = 1
+CELL_READING_VERSION = 2
 CELL_READING_USED = "_cell_reading_used"
 _CELL_READING = contextvars.ContextVar("funds_trace_cell_reading", default=None)
 
@@ -3954,7 +3979,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             currencies.append("CNY")
         else:
             issues.append("invalid_currency")
-    signs_only = True
+    signs_only, aliased = True, None
     for candidate in currency_candidates:
         if candidate.get("coded_bank_csv"):
             continue
@@ -3963,6 +3988,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             continue
         has_reported_currency = True
         signs_only = signs_only and value in _CNY_SYMBOLS
+        aliased = aliased or (value if _aliased_cny(value) else None)
         currency = _source_currency(value)
         if currency not in _ISO_CURRENCIES:
             issues.append("invalid_currency")
@@ -4011,6 +4037,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # ¥ is also the yen sign: the row yields to a currency-like column of
         # the row or a preamble as a blank cell does (see parse).
         notes["currency_basis"] = SIGN_CURRENCY_CNY_BASIS
+    elif currencies and currency == "CNY" and aliased:
+        notes["currency_basis"] = f"原表币种栏本行写{aliased}，按人民币计"
     elif not currencies:
         notes["currency_basis"] = (DEFAULT_CNY_BASIS if currency == "CNY" else "来源币种未明确，按原始记录保留")
     if mode == "B":

@@ -484,7 +484,8 @@ def _feedback_journals(check, paths):
             needs_currency = (role == "transaction" and disposition != "non_transaction"
                               and "invalid_currency" not in details.get("validation_issues", "").split(","))
             if needs_currency:
-                expected_currency = feedback_import.currency_details(details.get("source_currency"))
+                expected_currency = feedback_import.currency_details(
+                    details.get("source_currency"), cny_spellings=archives[source_id] in feedback_import.SPELLING_PROFILES)
                 if expected_currency is None or any(details.get(field) != value for field, value in expected_currency.items()):
                     _invalid("反馈包币种规范化依据无效")
                 record_currencies[source_id, number] = (details["source_currency"], details["canonical_currency"])

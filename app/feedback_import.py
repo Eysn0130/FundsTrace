@@ -19,7 +19,7 @@ import zipfile
 import zlib
 
 from app.feedback_cancellations import CancellationIndex, Observation, PAIR_FIELDS, POLICY, cancellation_text
-from . import source_transaction_status
+from . import money, source_transaction_status
 
 
 # Rule changes must not give unchanged physical occurrences new identities.
@@ -32,9 +32,13 @@ CURRENCY_PROFILE = "funds-trace-bank-feedback-v5"
 EVIDENCE_PROFILE = "funds-trace-bank-feedback-v6"
 MICROSECOND_PROFILE = "funds-trace-bank-feedback-v7"
 MICROSECOND_EVIDENCE_PROFILE = "funds-trace-bank-feedback-v8"
-MICROSECOND_PROFILES = frozenset({MICROSECOND_PROFILE, MICROSECOND_EVIDENCE_PROFILE})
+# v7 plus the ordinary CNY spellings and a blank currency read as CNY, keeping
+# the written value (maintainer rulings 2026-12-02 and list F9, 2026-12-04).
+SPELLING_PROFILE = "funds-trace-bank-feedback-v9"
+SPELLING_PROFILES = frozenset({SPELLING_PROFILE})
+MICROSECOND_PROFILES = frozenset({MICROSECOND_PROFILE, MICROSECOND_EVIDENCE_PROFILE, *SPELLING_PROFILES})
 EVIDENCE_PROFILES = frozenset({EVIDENCE_PROFILE, MICROSECOND_EVIDENCE_PROFILE})
-PROFILE = MICROSECOND_PROFILE
+PROFILE = SPELLING_PROFILE
 CURRENCY_PROFILES = frozenset({CURRENCY_PROFILE, EVIDENCE_PROFILE, *MICROSECOND_PROFILES})
 TEXT_PROFILES = frozenset({TEXT_PROFILE, *CURRENCY_PROFILES})
 CANCELLATION_PROFILES = frozenset({CANCELLATION_PROFILE, *TEXT_PROFILES})
@@ -140,9 +144,16 @@ def max_records(profile):
     return EVIDENCE_MAX_RECORDS if profile in EVIDENCE_PROFILES else TEXT_MAX_RECORDS if profile in TEXT_PROFILES else MAX_RECORDS
 
 
-def currency_details(raw):
-    """The v5 closed currency contract, never a general ISO or symbol guess."""
+def currency_details(raw, *, cny_spellings=False):
+    """The v5 closed currency contract, never a general ISO or symbol guess.
+
+    With ``cny_spellings`` (v9) a CNY spelling (人民币, 156, 本币, CNH, rmb,
+    ＣＮＹ ...) and a blank cell are CNY too; the written value is kept.
+    """
     canonical = "CNY" if raw == "RMB" else raw if raw in SUPPORTED_CURRENCIES | {"AUD"} else None
+    if canonical is None and cny_spellings and (not raw or money.cny_spelling(raw)):
+        return {"source_currency": raw, "canonical_currency": "CNY",
+                "currency_basis": "blank_currency_cny" if not raw else "cny_spelling"}
     if canonical is None:
         return None
     return {"source_currency": raw, "canonical_currency": canonical,
@@ -410,7 +421,8 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
             return None, "non_transaction", "failed_transaction", details, None
 
     currency = source["交易币种"]
-    normalized_currency = currency_details(currency) if profile in CURRENCY_PROFILES else None
+    normalized_currency = (currency_details(currency, cny_spellings=profile in SPELLING_PROFILES)
+                           if profile in CURRENCY_PROFILES else None)
     if normalized_currency is not None:
         details.update(normalized_currency)
         currency = normalized_currency["canonical_currency"]

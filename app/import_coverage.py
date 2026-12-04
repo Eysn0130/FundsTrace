@@ -196,7 +196,7 @@ def import_coverage(case_id, *, known_excluded=None):
                                               'funds-trace-bank-feedback-v2',
                                               'funds-trace-bank-feedback-v3',
                                               'funds-trace-bank-feedback-v4',
-                                              'funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8',
+                                              'funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8','funds-trace-bank-feedback-v9',
                                               'funds-trace-table-v5',
                                               'funds-trace-table-v6',
                                               'funds-trace-table-v7',
@@ -219,7 +219,7 @@ def import_coverage(case_id, *, known_excluded=None):
                   then false else true end as unsupported_rule,
                 case when s.parser_version in ('funds-trace-bank-feedback-v1',
                                                   'funds-trace-bank-feedback-v2',
-                                                  'funds-trace-bank-feedback-v3','funds-trace-bank-feedback-v4','funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8')
+                                                  'funds-trace-bank-feedback-v3','funds-trace-bank-feedback-v4','funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8','funds-trace-bank-feedback-v9')
                               and r.reason_code='own_identity_conflict'
                             or s.parser_version in ({table_cancellation_links._profiles(table_archive.CANCELLATION_PROFILES)})
                               and r.reason_code='cancellation_historical_conflict'
@@ -241,6 +241,7 @@ def import_coverage(case_id, *, known_excluded=None):
                     when 'funds-trace-bank-feedback-v6' then 4.75
                     when 'funds-trace-bank-feedback-v7' then 4.875
                     when 'funds-trace-bank-feedback-v8' then 4.9375
+                    when 'funds-trace-bank-feedback-v9' then 4.96875
                     when 'funds-trace-table-v5' then 5
                     when 'funds-trace-table-v6' then 5.5
                     when 'funds-trace-table-v7' then 5.75
