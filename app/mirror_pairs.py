@@ -20,7 +20,7 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
    numbers and a bank's own serial, voucher or teller numbers never block.
 3. Remaining records pair on the same source date when at least one side has
    date precision only, unless that date is the first or last day of either
-   ledger's coverage. The timed record (else the lower ID) is kept.
+   ledger's coverage. The timed record is kept.
 4. Within each rule the pairs are a maximum matching of the records the rule
    allows to pair (v8): a contradicting pair never takes a record that another
    pair needs. Among maximum matchings, pairs naming one number come first,
@@ -31,6 +31,10 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
    numbers of a shape both sides write), the rule folds none of them: they
    are left for judgment (see settle). A component over GROUP_LIMIT records
    gets the same answer or, past the work limits, none (v9, see _large).
+
+The kept record's relation counts the transfer: a same-side payment judged
+one keeps its own kept record; a tie under rules 2 and 3 goes to the first
+original row by content, never to a record ID (_keeping).
 
 Confirmed and conflicting event members never enter: reference proof wins.
 User verdicts are facts about pairs of records and apply before these rules
@@ -53,7 +57,7 @@ import unicodedata
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v14"
+POLICY = "ledger-mirror-pairs-v15"
 TOLERANCE = timedelta(seconds=120)
 PENDING_WINDOW = timedelta(hours=24)
 GROUP_LIMIT = 64
@@ -1018,9 +1022,8 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
                 found, nodes = _joint(list(part.items()), window_allowed, classes, evidence,
                                       estimate=lambda members: _window_pairs(*sides(members)))
                 for payer, payee in found:
-                    kept, folded = sorted((nodes[payer], nodes[payee]), key=lambda row: (_clock(row), row["id"]))
-                    result.append((kept["id"], folded["id"], "120s"))
-                    taken.update((kept["id"], folded["id"]))
+                    result.append(("120s", (payer, _clock(nodes[payer])), (payee, _clock(nodes[payee]))))
+                    taken.update((payer, payee))
                 continue
             [members] = part.values()
             left, right = sides(members)
@@ -1042,9 +1045,8 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
                            if rules.allows(payer["id"], right[index]["id"])]
                 found = settle(left, right, allowed, **evidence)
             for payer, payee in found:
-                kept, folded = sorted((by_id[payer], by_id[payee]), key=lambda row: (_clock(row), row["id"]))
-                result.append((kept["cls"], folded["cls"], "120s"))
-                taken.update((kept["cls"], folded["cls"]))
+                result.append(("120s", *((by_id[flow_id]["cls"], _clock(by_id[flow_id])) for flow_id in (payer, payee))))
+                taken.update((by_id[payer]["cls"], by_id[payee]["cls"]))
     if dated:
         rest = [row for row in rows if row["cls"] not in taken]
         coverage = _coverage(case_id, {row["self_account"] for row in rest})
@@ -1074,9 +1076,8 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
                                       estimate=lambda members: len(sides(members)[0]) * len(sides(members)[1]))
                 undated = {row["cls"] for _, members in group for row in members if row["id"] not in dated}
                 for payer, payee in found:
-                    timed = [node for node in (payer, payee) if node in undated]
-                    kept = timed[0] if timed else min(payer, payee)
-                    result.append((kept, payee if kept == payer else payer, "same_day"))
+                    # The timed record is kept.
+                    result.append(("same_day", *((node, node not in undated) for node in (payer, payee))))
                     taken.update((payer, payee))
                 continue
             [(_, members)] = group
@@ -1091,10 +1092,30 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
             found = [] if allowed is None else settle(payers, payees, allowed, timed=False, **evidence)
             by_id = {row["id"]: row for row in members}
             for payer, payee in found:
-                timed = [by_id[flow_id] for flow_id in (payer, payee) if flow_id not in dated]
-                kept = timed[0]["id"] if timed else min(payer, payee)
-                result.append((by_id[kept]["cls"], by_id[payee if kept == payer else payer]["cls"], "same_day"))
+                result.append(("same_day", *((by_id[flow_id]["cls"], flow_id in dated) for flow_id in (payer, payee))))
                 taken.update((by_id[payer]["cls"], by_id[payee]["cls"]))
+    return _keeping(result, classes)
+
+
+def _keeping(found, classes):
+    """[(kept, folded, rule)] of pairs given as [(rule, (payment, order), (payment, order))].
+
+    The kept record's relation carries the transfer's money. A same-side
+    payment judged one keeps the record kept for it, so its money stays on
+    that record's relation whichever of its relations the other ledger meets
+    (recheck of 99d0198, item 7). Otherwise ``order``, the rule's own (the
+    earlier clock, the timed record), decides, and a tie goes to the first
+    original row by content (``same_side_pairs.stable_keys``), never to an
+    internal ID; only records with no original row fall back to it."""
+    def rank(side):
+        payment, order = side
+        return payment not in classes.members, order
+    stable = classes.stable({payment for _, left, right in found if rank(left) == rank(right)
+                             for payment, _ in (left, right)})
+    result = []
+    for rule, left, right in found:
+        kept, folded = sorted((left, right), key=lambda side: (*rank(side), stable.get(side[0], ()), side[0]))
+        result.append((kept[0], folded[0], rule))
     return result
 
 
@@ -1147,10 +1168,12 @@ class _Run:
     """A sorted run of payees with a skip-pointer chain.
 
     Components link consecutive members at most once; matching removes members
-    as they are reached. Both walk the chain to the next unmarked index."""
+    as they are reached. Both walk the chain to the next unmarked index. Equal
+    values keep the order of the records' original rows (``_order``, set by
+    _group), else of their IDs."""
 
     def __init__(self, items, value):
-        self.items = sorted(items, key=lambda node: (value(node), node["id"]))
+        self.items = sorted(items, key=lambda node: (value(node), node.get("_order", ()), node["id"]))
         self.values = [value(node) for node in self.items]
         self.position = {node["id"]: index for index, node in enumerate(self.items)}
         self.skip = list(range(len(self.items) + 1))
@@ -1450,9 +1473,10 @@ def _matching(payers, payees, dated, rules=None):
     for node in payees:
         if node["id"] not in dated and plain(node["id"]):
             by_basis[node["basis"]][1].append(node)
+    # Records of one clock keep the order of their original rows (``_order``), never their IDs alone.
     for left, right in by_basis.values():
-        left.sort(key=lambda node: (_clock(node), node["id"]))
-        right.sort(key=lambda node: (_clock(node), node["id"]))
+        left.sort(key=lambda node: (_clock(node), node.get("_order", ()), node["id"]))
+        right.sort(key=lambda node: (_clock(node), node.get("_order", ()), node["id"]))
         start, queue = 0, deque()
         for payee in right:
             clock = _clock(payee)
@@ -1507,7 +1531,7 @@ def _matching_apart(left_rows, right_rows, dated, apart):
     time order, for a group of any size (an oversized one too, so its
     suggested pairs skip the same pairs)."""
     ranges, _ = _index(right_rows, dated)
-    order = {row["id"]: (row["trade_time"], row["id"]) for row in right_rows}
+    order = {row["id"]: (row["trade_time"], row.get("_order", ()), row["id"]) for row in right_rows}
     adjacent = {payer["id"]: sorted({run.items[position]["id"] for run, low, high in ranges(payer) for position in range(low, high)
                                      if frozenset((payer["id"], run.items[position]["id"])) not in apart}, key=order.get)
                 for payer in left_rows}
@@ -1537,14 +1561,20 @@ def _adjacent_contradiction(left_rows, right_rows, dated, numbers):
                for payer in payers for run, low, high in ranges(payer) for position in range(low, high))
 
 
-def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, orders=None):
+def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, orders=None, keys=None):
     """One judgment group (payer rows, payee rows) with its maximum matching.
 
     The matching is what a "same" answer states pair by pair, so it skips
     the pairs in ``apart`` (pairs of this group the user judged separate; the
     caller passes only those): only the user may replace such a statement.
-    Members it leaves unmatched are stated nothing about."""
-    order = lambda row: (row["trade_time"], row["id"])
+    Members it leaves unmatched are stated nothing about. ``keys``
+    (``same_side_pairs.stable_keys``) orders records of one time, and so
+    which of a pair is shown kept, by their original rows' content rather
+    than their IDs (recheck of 99d0198, item 7 follow-up B)."""
+    keys = keys or {}
+    for row in (*left_rows, *right_rows):
+        row["_order"] = keys.get(row["id"], ())
+    order = lambda row: (row["trade_time"], row["_order"], row["id"])
     left_rows, right_rows = sorted(left_rows, key=order), sorted(right_rows, key=order)
     members = [row["id"] for row in (*left_rows, *right_rows)]
     rows_by_id = {row["id"]: row for row in (*left_rows, *right_rows)}
@@ -1592,8 +1622,7 @@ def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, ord
         gap = int(abs((_clock(left) - _clock(right)).total_seconds())) if timed else None
         days = abs((left["trade_time"].date() - right["trade_time"].date()).days)
         candidates = [row for row in (left, right) if row["id"] not in dated]
-        kept = (candidates[0] if len(candidates) == 1
-                else min(left, right, key=lambda row: (row["trade_time"], row["id"])))
+        kept = candidates[0] if len(candidates) == 1 else min(left, right, key=order)
         folded = right if kept is left else left
         matched.append((kept["id"], folded["id"], gap, days))
     oversize = len(members) > GROUP_LIMIT
@@ -1650,6 +1679,10 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None):
     for row in rows:
         by_key[(row["payer_account"], row["payee_account"], row["amount"], row["currency"])][
             0 if row["self_account"] == row["payer_account"] else 1].append(row)
+    # Records of one time are ordered by their original rows' content (_group).
+    times = Counter((key, row["trade_time"]) for key, sides in by_key.items() for row in (*sides[0], *sides[1]))
+    keys = classes.stable({row["id"] for key, sides in by_key.items() for row in (*sides[0], *sides[1])
+                           if times[key, row["trade_time"]] > 1})
     groups = []
     for payers, payees in by_key.values():
         if not payers or not payees:
@@ -1665,7 +1698,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None):
             # "same" answer would then turn over is one the user told apart
             # personally, and only the user's own "same" on this group does it.
             # In any other group the matching skips the pairs told apart.
-            group = _group(left_rows, right_rows, dated, frozenset() if answered else own, references, orders)
+            group = _group(left_rows, right_rows, dated, frozenset() if answered else own, references, orders, keys)
             for flag, numbers in (("reference_conflict", references), ("order_conflict", orders)):
                 if (group["facts"].get(flag) and not group["pairs"]
                         or any(_numbers_contradict(numbers, kept, folded) for kept, folded in group["pairs"])):
@@ -1798,12 +1831,21 @@ class _Classes:
     row. Recomputed from the folds as they are now, never stored."""
 
     def __init__(self, case_id):
+        self.case_id = case_id
         self.kept = same_side_representatives(case_id)
         self.members = defaultdict(set)
         for flow_id, kept in self.kept.items():
             self.members[kept].update((flow_id, kept))
-        from . import same_side_pairs
-        self.order = same_side_pairs.stable_keys(case_id, set(self.kept) | set(self.kept.values())) if self.kept else {}
+        self.order = {}
+        self.stable(set(self.kept) | set(self.kept.values()))
+
+    def stable(self, flow_ids):
+        """``same_side_pairs.stable_keys`` of these records (and of any read before), each read once."""
+        missing = set(flow_ids) - self.order.keys()
+        if missing:
+            from . import same_side_pairs
+            self.order.update(same_side_pairs.stable_keys(self.case_id, missing))
+        return self.order
 
     def rep(self, flow_id):
         return self.kept.get(flow_id, flow_id)
@@ -1938,7 +1980,7 @@ def rebuild(case_id):
     # Pairs without a fact follow the rules, or are registered for judgment.
     classes = _Classes(case_id)
     facts, rows, decisions = _onto_representatives(case_id, *_standing(case_id), classes)
-    locked, held, apart = [], set(), set()
+    locked, judged, held, apart, same = [], [], set(), set(), []
     for pair, fact in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
         members = _applies(pair, fact, rows, decisions, classes)
         if members is None:
@@ -1950,18 +1992,26 @@ def rebuild(case_id):
         payers = [row for row in members if row["self_account"] == row["payer_account"]]
         payees = [row for row in members if row["self_account"] != row["payer_account"]]
         if len(payers) == 1 and len(payees) == 1:
-            locked.append({**_group(payers, payees, _precision(case_id, members)), "verdict": "same"})
-            held.update(pair)
+            same.append((pair, payers, payees))
+    keys = classes.stable({row["id"] for _, payers, payees in same if payers[0]["trade_time"] == payees[0]["trade_time"]
+                           for row in (*payers, *payees)})
+    for pair, payers, payees in same:
+        dated = _precision(case_id, [*payers, *payees])
+        group = _group(payers, payees, dated, keys=keys)
+        locked.append({**group, "verdict": "same"})
+        held.update(pair)
+        # Ordered as _group orders them: the timed record, else the earlier.
+        order = {row["id"]: (row["id"] in dated, row["trade_time"]) for row in (*payers, *payees)}
+        judged += [("decided_same", *((classes.rep(flow_id), order[flow_id]) for flow_id in two))
+                   for two in group["pairs"]]
     found = pairs(case_id, frozenset(held), frozenset(apart), classes)
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
     _, groups = _pending(case_id, used | held, set(), frozenset(apart), classes)
     groups += locked
     sources = _sources(case_id, {member for group in groups for member in group["members"]})
-    for group in groups:
-        # Until judged, a possible same transfer stays as the records show
-        # it (each side counts); only a "same" decision folds it (P0-3, v4).
-        if group["verdict"] == "same":
-            found.extend((classes.rep(kept), classes.rep(folded), "decided_same") for kept, folded in group["pairs"])
+    # Until judged, a possible same transfer stays as the records show it
+    # (each side counts); only a "same" decision folds it (P0-3, v4).
+    found += _keeping(judged, classes)
     stored_groups = {(row["group_key"], row["verdict"]) for row in db.q_raw(
         "select group_key,verdict from mirror_groups where case_id=?", [case_id])}
     db.x("delete from mirror_groups where case_id=?", [case_id])
@@ -2033,7 +2083,7 @@ SUGGEST_LIMIT = 4096
 
 
 def _by_time(row):
-    return row["trade_time"], row["id"]
+    return row["trade_time"], row.get("_order", ()), row["id"]
 
 
 class _GroupPairs:
@@ -2047,6 +2097,13 @@ class _GroupPairs:
 
     def __init__(self, case_id, sides):
         self.rows = rows = {row["id"]: row for row in db.q_raw(_ROW_SQL, [case_id, sorted(sides)])}
+        # Records of one time ordered as the stored group orders them (_pending),
+        # so a page lists the same candidates first whatever the import order.
+        times = Counter(row["trade_time"] for row in rows.values())
+        from . import same_side_pairs
+        self.keys = same_side_pairs.stable_keys(case_id, [key for key, row in rows.items() if times[row["trade_time"]] > 1])
+        for row in rows.values():
+            row["_order"] = self.keys.get(row["id"], ())
         self.payers = sorted((rows[key] for key, side in sides.items() if side == "payer" and key in rows), key=_by_time)
         self.payees = sorted((rows[key] for key, side in sides.items() if side == "payee" and key in rows), key=_by_time)
         self.payer_ids, self.payee_ids = {row["id"] for row in self.payers}, {row["id"] for row in self.payees}
@@ -2064,7 +2121,7 @@ class _GroupPairs:
         if self._suggested is None:
             self._suggested = set()
             if self.payers and self.payees and len(self.payers) + len(self.payees) <= SUGGEST_LIMIT:
-                group = _group(self.payers, self.payees, self.dated, self.apart, self.references, self.orders)
+                group = _group(self.payers, self.payees, self.dated, self.apart, self.references, self.orders, self.keys)
                 self._suggested = {(kept, folded) if kept in self.payer_ids else (folded, kept) for kept, folded in group["pairs"]
                                    if frozenset((kept, folded)) not in self.apart}
         return self._suggested
@@ -2440,7 +2497,10 @@ def _pair_group(case_id, members, verdict, facts):
     payees = [row for row in members if row["self_account"] != row["payer_account"]]
     if len(payers) != 1 or len(payees) != 1:
         return None
-    group = _group(payers, payees, _precision(case_id, members))
+    from . import same_side_pairs
+    keys = (same_side_pairs.stable_keys(case_id, [payers[0]["id"], payees[0]["id"]])
+            if payers[0]["trade_time"] == payees[0]["trade_time"] else None)
+    group = _group(payers, payees, _precision(case_id, members), keys=keys)
     # Several such pairs can share the anchor: the clocks of both records tell them apart.
     times = [row["trade_time"].isoformat(sep=" ") for row in (payers[0], payees[0])]
     return {"group_key": group["key"], "score_same": group["score"], "facts": {**group["facts"], **facts, "times": times},

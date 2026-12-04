@@ -161,7 +161,7 @@ def test_a_package_round_trip_keeps_dots_marks_and_membership(client, make_case)
                       {(A, D, "100.00"): VERIFIED, (E, A, "50.00"): None})
     package = client.get(f"/api/cases/{cid}/export").content
     meta, carried = receipts(package)
-    assert (meta["format"], meta["layers"]) == (11, ["trace_state"]) and meta["base_format"] in range(2, 8) and len(carried) == 1
+    assert meta["format"] == 11 and meta["layers"][-1] == "trace_state" and meta["base_format"] in range(2, 8) and len(carried) == 1
     restored = restore(client, package)
     assert state(client, restored) == before
     restored_ids = rows_by(client, restored)
@@ -169,7 +169,7 @@ def test_a_package_round_trip_keeps_dots_marks_and_membership(client, make_case)
     assert written["restored_from_package"] is True and written["anchor_id"] == restored_ids[(B, A, "100.00")]
     # Export -> restore -> export carries the same evidence again.
     again = client.get(f"/api/cases/{restored}/export").content
-    assert receipts(again) == (receipts(again)[0], carried) and receipts(again)[0]["layers"] == ["trace_state"]
+    assert receipts(again) == (receipts(again)[0], carried) and receipts(again)[0]["layers"] == meta["layers"]
     assert state(client, restore(client, again)) == before
 
 
@@ -178,16 +178,20 @@ TRACE_MEMBERS = {"trace_verifications.parquet", "trace_pending.parquet", "untrac
 
 
 def older_package(content):
-    """The same case as a package before the trace_state layer: no tracing tables, the base format."""
+    """The same case as a package before the trace_state layer: no tracing tables, its other layers kept."""
     import json
 
     def older(name, data):
         if name in TRACE_MEMBERS:
             return None
         if name == "meta.json":
+            from app.case_packages import PACKAGE_LAYERS
             meta = json.loads(data)
-            meta.pop("layers", None)
-            meta["format"] = meta.pop("base_format", meta["format"])
+            layers = [layer for layer in meta.pop("layers", []) if layer != "trace_state"]
+            if layers:
+                meta.update(layers=layers, format=max(PACKAGE_LAYERS[layer] for layer in layers))
+            else:
+                meta["format"] = meta.pop("base_format", meta["format"])
             return json.dumps(meta).encode()
         return data
     return rewrite(content, older)
@@ -393,3 +397,26 @@ def test_a_malformed_receipt_refuses_the_package(client, make_case, database):
         response = client.post("/api/cases/import", files={"file": ("broken.fundcase", rewrite(package, broken))})
         assert response.status_code == 400, response.text
     assert database.q_raw("select count(*) n from cases")[0]["n"] == cases
+
+
+def test_a_package_with_readings_and_tracing_state_round_trips(client, database, make_case):
+    """Both declared layers in one package: the readings and the tracing state come back, and again."""
+    import json
+    cid = traced_case(client, make_case, "SYN readings and trace")
+    before = state(client, cid)
+    readings = sorted(row["readings_json"] for row in database.q_raw(
+        "select readings_json from import_sources where case_id=? and readings_json is not null", [cid]))
+    assert readings, "the synthetic statement records how it was read"
+    package = client.get(f"/api/cases/{cid}/export").content
+    meta, carried = receipts(package)
+    assert (meta["format"], meta["layers"]) == (11, ["readings", "trace_state"])
+    restored = restore(client, package)
+    assert state(client, restored) == before
+    assert sorted(row["readings_json"] for row in database.q_raw(
+        "select readings_json from import_sources where case_id=? and readings_json is not null", [restored])) == readings
+    again = client.get(f"/api/cases/{restored}/export").content
+    assert receipts(again) == (receipts(again)[0], carried) and receipts(again)[0]["layers"] == ["readings", "trace_state"]
+    # Without the tracing layer, the same case is a readings package (format 10).
+    older = older_package(package)
+    assert json.loads(__import__("zipfile").ZipFile(__import__("io").BytesIO(older)).read("meta.json"))["format"] == 10
+    assert restore(client, older)

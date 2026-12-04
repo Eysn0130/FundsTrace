@@ -569,12 +569,12 @@ def test_a_removal_marker_of_a_record_gone_does_not_raise_the_package_format(cli
     imported(client, cid, statement(A, ("2026-05-28 09:00:00", B, "进", "100.00")), "a.csv")
     database.x("insert into untracked_flows(case_id,canvas_id,flow_id) values (?,0,?)", [cid, 987654321])
     meta = json.loads(zipfile.ZipFile(io.BytesIO(client.get(f"/api/cases/{cid}/export").content)).read("meta.json"))
-    assert "layers" not in meta
+    assert "trace_state" not in meta.get("layers", [])
     anchor = int(rows_by(client, cid)[(B, A, "100.00")])
     assert client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [anchor]}).status_code == 200
     assert client.request("DELETE", "/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [anchor]}).status_code == 200
     meta = json.loads(zipfile.ZipFile(io.BytesIO(client.get(f"/api/cases/{cid}/export").content)).read("meta.json"))
-    assert meta["layers"] == ["trace_state"]
+    assert meta["layers"][-1] == "trace_state"
 
 
 def test_too_many_unordered_records_are_order_unknown_and_say_why(client, make_case):

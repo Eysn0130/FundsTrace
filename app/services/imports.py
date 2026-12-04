@@ -4,6 +4,7 @@ The database owns session state; disk filenames never grant access. A completed
 receipt is committed with its flows and remains readable after source cleanup.
 """
 import asyncio
+import contextlib
 from bisect import bisect_right
 import datetime as dt
 import csv
@@ -27,6 +28,7 @@ import anyio
 
 from app import db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import diagnostics, import_preview_cache, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
+from app import table_structure_reading
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_ready_evidence
@@ -48,6 +50,32 @@ _INTAKE_KEY = "_intake_policy"
 _INTAKE_ITEMS = "_intake_items_v1"
 _PDF_MEMBER_OBSERVATIONS = "_pdf_member_observations_v1"
 _NARRATIVE_DECISIONS = "_narrative_decisions_v1"
+# Set on a frozen commit request when startup redoes it once (maintainer decision P6).
+_RESUMED_AFTER_RESTART = "_resumed_after_restart"
+# The code that froze a commit request, and when: a redo runs that request only
+# under the same code; after an update the original is previewed again first.
+_CODE_IDENTITY_KEY = "_code_identity"
+_COMMITTED_AT_KEY = "_committed_at"
+_code_identity = None
+
+
+def code_identity():
+    """The program reading frozen requests: its build (version and source digest, see
+    app/code_identity.py) and the reading versions it carries. Unreadable counts as different."""
+    global _code_identity
+    if _code_identity is None:
+        from app import code_identity as build_identity, table_contracts, table_sign_declarations, table_time_formats
+        from .import_posting_overlap import POSTING_IDENTITY_VERSION
+        identity = {"build": build_identity.load() or build_identity.unknown(),
+                    "profiles": sorted({*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES,
+                                        *feedback_import.SUPPORTED_PROFILES, *evidence_resolution.PROFILES,
+                                        pdf_import.PROFILE, pdf_text_import.PROFILE, importer.PARSER_VERSION}),
+                    "readings": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
+                                 POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION]}
+        _code_identity = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:32]
+    return _code_identity
+
+
 _ACCOUNT_USE_CODE_TRIAL = "_account_use_code_trial_v1"
 _REFERENCE_COLUMNS_TRIAL = "_verified_reference_columns_v1"
 _TRANSACTION_STATUS_POLICY = "_transaction_status_policy"
@@ -70,6 +98,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "preview_history_changed": "本案其他来源已变化，可入账的原行与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览接纳的行现在待核。请按同一原件重新预览后确认。",
+           table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
            "layout_preview_changed": "已确认物理表区的案件来源发生变化，请上传原件重新核对",
            "source_changed": "上传文件校验失败，请重新上传文件",
@@ -320,7 +349,8 @@ def _session(case_id, import_id, surface="v1", bind=False):
     context = db.read_lock() if not bind and db.in_read_snapshot() else db.transaction()
     with context:
         cid = _cid(case_id) if case_id is not None else None
-        rows = db.q_raw("select * from import_sessions where import_id=? and surface=?", [import_id, surface])
+        rows = db.q_raw(f"select * from import_sessions where import_id=? and surface=? and {_NOT_PROBE}",
+                        [import_id, surface])
         if not rows:
             raise _missing()
         row = rows[0]
@@ -349,7 +379,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
            transaction_status_policy=None, subaccount_choice=None, recognize_material_feedback=False,
            reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
-           transaction_text_columns=False):
+           transaction_text_columns=False, structure_reading=True, source_name=""):
     # Never retain a previous large preview beside a newly parsed plan.
     import_preview_cache.discard()
     status_option = {"transaction_status_policy": transaction_status_policy} if transaction_status_policy else {}
@@ -429,7 +459,8 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                                               else None),
                                             pdf_member_observations=pdf_member_observations,
                                             _trial_members=trial_members,
-                                            narrative_decisions=narrative_decisions, **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
+                                            narrative_decisions=narrative_decisions, structure_reading=structure_reading,
+                                            **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
                         else table_import.parse(source, suffix=suffix, mode=mode, mapping=mapping,
                                                 profile=table_profile,
                                                 voucher_reference=reference_policy is not None,
@@ -442,6 +473,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                                 _direction_alternatives=direction_alternatives,
                                                 _reported_direction_codes=reported_direction_codes,
                                                 _ordinary_source_posting=True, _posting_selection=posting_selection,
+                                                _structure_reading=structure_reading, _source_name=source_name,
                                                 _trial_xlsx=(intake_policy == _INTAKE_POLICY and _auto_event_profile
                                                              and table_profile == table_import.VOUCHER_REFERENCE_PROFILE
                                                              and suffix == ".xlsx"),
@@ -1483,7 +1515,8 @@ def _upload_size(source):
     return size
 
 
-def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence=False, intake_trial=False, *, trial_members=False):
+def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence=False, intake_trial=False, *, trial_members=False,
+                 redo_probe_of=None):
     cid = _cid(case_id) if case_id is not None else None
     filename = Path((filename or "transactions.csv").replace("\\", "/")).name
     extension = Path(filename).suffix
@@ -1513,7 +1546,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
         raise ServiceError(400, "file_too_large", "文件超过 300MB，请拆分后重新上传")
     # The request owns this seekable spool until the worker has returned.
     # Failed parsing never creates a retained original.
-    parsed, created, reference_basis = None, False, None
+    parsed, created, staged, reference_basis = None, False, False, None
     status_policy = table_import.TRANSACTION_STATUS_POLICY if surface == "v1" and intake_trial and not is_pdf else None
     try:
         if cancelled.is_set():
@@ -1539,6 +1572,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                               if books or suffix == ".rar" or table_archive.should_parse(source, native_observations=True, retain_opaque=intake_trial) else None)
                              if suffix in {".zip", ".rar"} else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
             parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
+                            source_name=filename,
                             feedback_profile=feedback_import.MICROSECOND_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
                             _auto_event_profile=table_profile in table_import.CLOSED_BANK_SUCCESSORS,
                             intake_policy=_INTAKE_POLICY if intake_trial else None,
@@ -1561,12 +1595,16 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 parsed = _parse(source, suffix=suffix, table_profile=table_import.VOUCHER_REFERENCE_PROFILE,
                                 reference_policy=table_import.TRANSACTION_REFERENCE_POLICY,
                                 intake_policy=_INTAKE_POLICY, narrative_decisions=True, transaction_status_policy=status_policy,
-                                reported_bank_name_roles=True)
+                                reported_bank_name_roles=True, source_name=filename)
         if cancelled.is_set():
             raise _PreviewCancelled()
         import_id = uuid.uuid4().hex
         directory = _directory(create=True)
         path = directory / f"{import_id}{suffix}"
+        # Registered before any byte is written: a stop before the session commits
+        # leaves a copy the next start finds and deletes (recover_staged_uploads).
+        _stage_upload(import_id, suffix)
+        staged = True
         digest, size = hashlib.sha256(), 0
         source.seek(0)
         with path.open("xb") as stream:
@@ -1598,7 +1636,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
             request = {"_table_profile": plan["profile"],
                        SOURCE_CURRENCY_INTERPRETATION_KEY: SOURCE_CURRENCY_INTERPRETATION_VERSION,
-                       POSTING_IDENTITY_KEY: POSTING_IDENTITY_VERSION}
+                       POSTING_IDENTITY_KEY: POSTING_IDENTITY_VERSION,
+                       table_structure_reading.SESSION_KEY: table_structure_reading.VERSION}
             _remember_bank_name_policy(request, plan)
             _remember_direction_policies(request, plan)
             _remember_source_posting_holds(request, plan)
@@ -1637,6 +1676,9 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                     _remember_history_admission(request, bound_plan)
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
                 request[_INTAKE_ITEMS] = _intake_materials(parsed)
+            if redo_probe_of is not None:
+                # A redo's preview of an interrupted import's original (F45): never the user's upload.
+                request[_REDO_PROBE_OF] = redo_probe_of
             session["request_json"] = _json(request) if request else None
             db.x("""insert into import_sessions(import_id,case_id,surface,filename,suffix,sha256,size_bytes,
                       mode,mapping_json,columns_json,request_json,stage,created_at,updated_at,expires_at,source_state)
@@ -1645,6 +1687,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                   parsed[2], _json(parsed[3]), _json(list(parsed[0].columns)),
                   session["request_json"],
                   now, now, now + dt.timedelta(days=7)])
+            db.x("delete from import_upload_staging where import_id=?", [import_id])
             # Preview still consumes operation-private staging. A late disk
             # failure must roll back the ready session with its retained file.
             evidence_resolution.operation_context(parsed, session["sha256"])
@@ -1658,40 +1701,49 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                         import_preview_cache.key(cache_session, _table_profile(cache_session), _table_overrides(cache_session)),
                         parsed, pure_stamp):
                     parsed = None  # The finite cache now owns this one original plan.
-        deliberate_confirmation = (result.get("table_summary") or {}).get("profile") in {
-            *table_import.RETAINED_CSV_SOURCE_PROFILES, *table_import.CSV_TAIL_ORDINARY_PROFILES,
-            table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE,
-            table_import.DEPOSIT_DIRECTION_TRIAL_PROFILE, table_import.REPORTED_PERSONNEL_FEEDBACK_PROFILE,
-            table_import.REPORTED_SUBACCOUNT_FIELDS_PROFILE, table_import.SCOPED_SHORT_ADDRESS_FEEDBACK_PROFILE,
-            table_import.SCOPED_CLIENT_FEEDBACK_PROFILE}
-        summary = result.get("table_summary") or {}
-        from .import_posting_overlap import HOLD
-        # Same-use text columns only offer an optional choice of summary or
-        # channel wording; they never withhold an otherwise automatic upload.
-        deliberate_confirmation = (deliberate_confirmation or posting_owner.KEY in request
-                                   or HOLD in request
-                                   or _stored_direction_alternatives(request)
-                                   or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
-        if (summary.get("unresolved") and not summary.get("accepted")
-                and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict"}.intersection(
-                    summary.get("reason_counts", {}))):
-            deliberate_confirmation = True
-        result["automatic"] = not deliberate_confirmation and reference_basis is None and not (
-            result.get("reference_policy_available") and reference_choice_conflict)
+        result["automatic"] = not _preview_needs_confirmation(result, request, reference_basis=reference_basis,
+                                                             reference_choice_conflict=reference_choice_conflict)
         return result
     except BaseException:
         if created:
             import_preview_cache.discard(import_id)
             path.unlink(missing_ok=True)
+        if staged:
+            _unstage_upload(import_id)
         raise
     finally:
         _close_staging(parsed)
 
 
+def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False):
+    """Whether a preview waits for the user rather than committing on its own."""
+    from . import ordinary_posting_review as posting_owner
+    from .import_posting_overlap import HOLD
+    summary = result.get("table_summary") or {}
+    deliberate = summary.get("profile") in {
+        *table_import.RETAINED_CSV_SOURCE_PROFILES, *table_import.CSV_TAIL_ORDINARY_PROFILES,
+        table_import.BANK_FEEDBACK39_WORKBOOK_PROFILE,
+        table_import.DEPOSIT_DIRECTION_TRIAL_PROFILE, table_import.REPORTED_PERSONNEL_FEEDBACK_PROFILE,
+        table_import.REPORTED_SUBACCOUNT_FIELDS_PROFILE, table_import.SCOPED_SHORT_ADDRESS_FEEDBACK_PROFILE,
+        table_import.SCOPED_CLIENT_FEEDBACK_PROFILE}
+    # Same-use text columns only offer an optional choice of summary or
+    # channel wording; they never withhold an otherwise automatic upload.
+    deliberate = (deliberate or posting_owner.KEY in request or HOLD in request
+                  or _stored_direction_alternatives(request)
+                  or bool(request.get(table_import.SOURCE_POSTING_HOLDS_KEY)))
+    if (summary.get("unresolved") and not summary.get("accepted")
+            and {"invalid_currency", "unknown_unit", "conflicting_unit", "currency_unit_conflict"}.intersection(
+                summary.get("reason_counts", {}))):
+        deliberate = True
+    return deliberate or reference_basis is not None or bool(
+        result.get("reference_policy_available") and reference_choice_conflict)
+
+
 async def _upload(case_id, file, surface, *, resolve_evidence=False, intake_trial=False, receive=None):
     pdf = intake_trial and Path(file.filename or "").suffix.lower() == ".pdf"
-    return await _execute_preview(_upload_sync, case_id, file.file, file.filename, surface, resolve_evidence,
-                                  intake_trial, receive=receive if pdf else None)
+    with _naming_redo_preview():
+        return await _execute_preview(_upload_sync, case_id, file.file, file.filename, surface, resolve_evidence,
+                                      intake_trial, receive=receive if pdf else None)
 
 
 async def upload(case_id, file, *, intake_trial=False, receive=None):
@@ -1754,15 +1806,23 @@ def _directory_preview_sync(cancelled, case_id, files, surface, intake_trial=Fal
 
 
 async def upload_directory(case_id, files, *, surface="v1", intake_trial=False):
-    return await _execute_preview(_directory_preview_sync, case_id, files, surface, intake_trial)
+    with _naming_redo_preview():
+        return await _execute_preview(_directory_preview_sync, case_id, files, surface, intake_trial)
 
 
 def _reference_non_number_facts(rows):
     return {row["_source_row"]: import_validation._facts({**row, "trade_no": ""}) for row in rows}
 
 
+def _reading_options(session, request):
+    """Read a saved session's source as its preview did: by its file name and its reading (L9)."""
+    return {"source_name": session["filename"],
+            "structure_reading": request.get(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION}
+
+
 def _before_reference_rule(source, session, request, proof):
     baseline = _parse(source, suffix=session["suffix"], table_profile=_table_profile(session),
+                      **_reading_options(session, request),
                       intake_policy=request.get(_INTAKE_KEY),
                       transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
                       narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
@@ -1899,7 +1959,8 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 raise ServiceError(409, "subaccount_preview_changed", "已有处置或来源已发生变化")
             if not items:
                 with _source(session, snapshot=True) as previous:
-                    prior = _parse(previous, suffix=session["suffix"], table_profile=profile)
+                    prior = _parse(previous, suffix=session["suffix"], table_profile=profile,
+                                   **_reading_options(session, request))
                 try:
                     items = _intake_materials(prior)
                 finally:
@@ -1995,7 +2056,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
         with _source(session, snapshot=True) as source:
             try:
                 refresh_endpoints = _old_reported_endpoint_scope(session, profile) and (
-                    table_import.reported_endpoint_repreview_profile(source, session["suffix"]))
+                    table_import.reported_endpoint_repreview_profile(source, session["suffix"], structure_reading=True))
                 if _reported_header_has_preamble(profile, request):
                     scope = table_import._reported_header_plan(table_import._bytes(source))
                     if scope and scope["profile"] == table_import.CSV_REPORTED_MARKER_HEADER_PROFILE:
@@ -2034,6 +2095,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                                       and not (explicit_reference_policy or reference_trial))
             parsed = _parse(source, body.mode if use_request_mapping else None,
                             chosen_mapping if use_request_mapping else None, suffix=session["suffix"],
+                            source_name=session["filename"],
                             feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
                             table_profile=profile, reference_policy=reference_policy, verified_reference=reference_proof,
                             reported_bank_name_roles=True,
@@ -2090,6 +2152,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 request.update(mode=parsed[2], mapping=parsed[3], _table_overrides=overrides,
                                _manual_mapping_evidence_v1=overrides)
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = SOURCE_CURRENCY_INTERPRETATION_VERSION
+                request[table_structure_reading.SESSION_KEY] = table_structure_reading.VERSION
                 from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
                 request[POSTING_IDENTITY_KEY] = POSTING_IDENTITY_VERSION
                 if table_plan := parsed[0].attrs.get("table_plan"):
@@ -2227,10 +2290,50 @@ def _receipt(raw):
             "self_accounts_count": raw.get("self_accounts_count", 0), "main_matched": raw.get("main_matched", []),
             "accounts_in_batch": raw.get("accounts_in_batch", 0), "main_detected": raw.get("main_detected", [])}
     for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections",
-                "trace_skipped"):
+                "trace_skipped", "readings"):
         if key in raw:
             result[key] = raw[key]
     return result
+
+
+def _structure_reading_profile(parsed):
+    plan = parsed[0].attrs.get("table_plan") or {}
+    return plan.get("profile") in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)
+
+
+def _reading_outcome(parsed):
+    """Each record's disposition and each written row, whole, in source order.
+
+    A row is compared by every field it writes (all but the parser's private
+    keys), with its source sheet and row.
+    """
+    frame, _sheet, _mode, _mapping, rows, _stats = parsed
+    plan = frame.attrs.get("table_plan") or {}
+    records = sorted((record["member_path"], record["source_row"], record["disposition"], record["reason_code"])
+                     for record in plan.get("records", ()))
+    facts = sorted(json.dumps({key: str(value) for key, value in row.items()
+                               if not key.startswith("_") or key in ("_source_sheet", "_source_row")},
+                              ensure_ascii=False, sort_keys=True)
+                   for row in rows)
+    return records, facts
+
+
+def _refuse_changed_reading(parsed, former):
+    """409 table_structure_repreview when the former reading reads the source otherwise (B4).
+
+    A session saved before the structure reading was previewed by the former
+    reading; any record or written fact the current reading changes, or a
+    former reading that no longer reads the source, needs a new preview.
+    """
+    try:
+        old = former()
+    except ServiceError:
+        raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW]) from None
+    try:
+        if _reading_outcome(old) != _reading_outcome(parsed):
+            raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW])
+    finally:
+        _close_staging(old)
 
 
 def _run(import_id):
@@ -2264,30 +2367,52 @@ def _run(import_id):
             elif is_pdf_review:
                 parsed = _pdf_parsed(session, request.get("_pdf_plan"))
             else:
+                run_options = dict(
+                    suffix=session["suffix"], source_name=session["filename"],
+                    feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
+                    table_profile=_table_profile(session),
+                    reference_policy=request.get("reference_policy") if is_table else None,
+                    verified_reference=request.get(_REFERENCE_COLUMNS_TRIAL),
+                    manual_mapping_evidence=bool(request.get("_manual_mapping_evidence_v1")), confirmed_layout=layout,
+                    reported_bank_name_roles=_stored_bank_name_policy(request),
+                    direction_alternatives=_stored_direction_alternatives(request),
+                    reported_direction_codes=request.get(retained_directions.ORDINARY_CODES_KEY) is True,
+                    source_column_edits=request.get(source_column_use.CHOICES),
+                    transaction_text_columns=request.get(source_column_use.TEXT_POLICY) is True,
+                    posting_selection=financial_scope,
+                    intake_policy=request.get(_INTAKE_KEY),
+                    transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
+                    pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
+                    narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
+                run_mode = request["mode"] if not is_table or overrides else None
+                run_mapping = request["mapping"] if not is_table or overrides else None
                 try:
                     if not financial_scope and layout is None and _REFERENCE_COLUMNS_TRIAL not in request:
                         parsed = import_preview_cache.take(import_preview_cache.key(session, _table_profile(session), overrides))
                 except (OSError, ValueError):
                     raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
+                former_session = (is_table and request.get(table_structure_reading.SESSION_KEY)
+                                  != table_structure_reading.VERSION)
+                former = lambda: _parse(source, run_mode, run_mapping, **{**run_options, "structure_reading": False})
                 if parsed is None:
-                    parsed = _parse(
-                        source, request["mode"] if not is_table or overrides else None,
-                        request["mapping"] if not is_table or overrides else None, suffix=session["suffix"],
-                        feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
-                        table_profile=_table_profile(session),
-                        reference_policy=request.get("reference_policy") if is_table else None,
-                        verified_reference=request.get(_REFERENCE_COLUMNS_TRIAL),
-                        manual_mapping_evidence=bool(request.get("_manual_mapping_evidence_v1")), confirmed_layout=layout,
-                        reported_bank_name_roles=_stored_bank_name_policy(request),
-                        direction_alternatives=_stored_direction_alternatives(request),
-                        reported_direction_codes=request.get(retained_directions.ORDINARY_CODES_KEY) is True,
-                        source_column_edits=request.get(source_column_use.CHOICES),
-                        transaction_text_columns=request.get(source_column_use.TEXT_POLICY) is True,
-                        posting_selection=financial_scope,
-                        intake_policy=request.get(_INTAKE_KEY),
-                        transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
-                        pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
-                        narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
+                    try:
+                        parsed = _parse(source, run_mode, run_mapping, **run_options)
+                    except ServiceError:
+                        if not former_session or profile not in (*table_import.READING_PROFILES,
+                                                                 *table_import.ARCHIVE_STRUCTURE_PROFILES):
+                            raise
+                        # The current reading no longer reads what the former
+                        # one previewed (B4): a new preview, unless the former
+                        # reading fails too.
+                        source.seek(0)
+                        _close_staging(former())
+                        raise ServiceError(409, table_structure_reading.REPREVIEW,
+                                           _errors[table_structure_reading.REPREVIEW]) from None
+                if former_session and _structure_reading_profile(parsed):
+                    # A ready saved before the structure reading commits only
+                    # what its own reading previewed (B4).
+                    source.seek(0)
+                    _refuse_changed_reading(parsed, former)
             evidence_resolution.operation_context(parsed, session["sha256"])
             _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
@@ -2317,6 +2442,8 @@ def _run(import_id):
             processed_total = len((plan or table_plan)["records"]) if plan or table_plan else len(rows)
             db.x("update import_sessions set stage='importing',total=?,updated_at=? where import_id=?",
                  [processed_total, _now(), import_id])
+        if request.get(_RESUMED_AFTER_RESTART):
+            _await_first_screen()
         # One shared transaction includes the receipt, provenance and account
         # changes. Restart can never observe durable rows without their receipt.
         # No other write may run between the data commit and the completion
@@ -2358,6 +2485,11 @@ def _run(import_id):
             from .import_posting_overlap import needs_new_preview
             if needs_new_preview(request, table_plan):
                 raise ServiceError(409, "posting_identity_repreview", _errors["posting_identity_repreview"])
+            # A ready saved before the structure reading whose rows it now
+            # reads differently needs a new preview (checked after parsing).
+            if (request.get(table_structure_reading.SESSION_KEY) != table_structure_reading.VERSION
+                    and (table_plan or {}).get(table_structure_reading.AFFECTED)):
+                raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW])
             if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
                 raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
@@ -2384,6 +2516,12 @@ def _run(import_id):
                           "size_bytes": session["size_bytes"], "mode": mode, "mapping": mapping,
                           "sheet": sheet, "parser_version": (plan or table_plan)["profile"] if plan or table_plan else getattr(importer, "PARSER_VERSION", "funds-trace-import-v1"),
                           "row_kind": _frame.attrs.get("source_row_kind", "unknown")}
+            # The session's reading is recorded with the source, so imported
+            # data says which reading produced it after the session expires.
+            if (request.get(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION
+                    and table_plan is not None and table_plan["profile"] in (
+                        *table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)):
+                provenance["readings"] = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY}
             summary_snapshot = {}
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 if plan is not None:
@@ -2417,6 +2555,8 @@ def _run(import_id):
                                            refresh_source_index=not (pdf_source_only or plan is None and table_plan is not None
                                                and table_plan["profile"] in table_import.SOURCE_LEDGER_PROFILES))
             receipt["source_id"] = import_id
+            if "readings" in provenance:
+                receipt["readings"] = provenance["readings"]
             db.x("insert into import_source_operations(case_id,source_id,batch_id,active) values (?,?,?,true)",
                  [session["case_id"], import_id, receipt["batch_id"]])
             if provenance["parser_version"] in evidence_resolution.PROFILES:
@@ -2682,6 +2822,7 @@ def _old_direction_alternatives_changed(session, stored, profile, columns):
     # A later region may declare a role absent from the first saved column list.
     with _source(session, snapshot=True) as original:
         parsed = _parse(original, suffix=session["suffix"], table_profile=profile, direction_alternatives=True,
+                        **_reading_options(session, stored),
                         reference_policy=stored.get("reference_policy"), verified_reference=stored.get(_REFERENCE_COLUMNS_TRIAL))
     try:
         return _direction_alternatives_present(parsed[0].attrs["table_plan"])
@@ -2708,6 +2849,7 @@ def _old_bank_name_ready_changed(session, stored, profile, columns):
     # be readable through its intake reader.
     with _source(session, snapshot=True) as original:
         parsed = _parse(original, suffix=session["suffix"], table_profile=profile,
+                        **_reading_options(session, stored),
                         reference_policy=stored.get("reference_policy"),
                         verified_reference=stored.get(_REFERENCE_COLUMNS_TRIAL),
                         transaction_status_policy=stored.get(_TRANSACTION_STATUS_POLICY),
@@ -2808,7 +2950,7 @@ def _needs_currency_repreview(session, stored, columns, profile, manifest):
     return False
 
 
-def _commit(case_id, import_id, body, surface, *, trial_roles=False):
+def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True, extra=None):
     _report_committed()
     with db.transaction():
         session = _session(case_id, import_id, surface, bind=True)
@@ -2928,7 +3070,9 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                 if _old_reported_endpoint_scope(session, profile):
                     with _source(session, snapshot=True) as original:
                         try:
-                            updated = table_import.reported_endpoint_repreview_profile(original, session["suffix"])
+                            updated = table_import.reported_endpoint_repreview_profile(
+                                original, session["suffix"], structure_reading=stored.get(
+                                    table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION)
                         except table_import.TableImportError as exc:
                             raise ServiceError(409, "preview_changed", "原件端点作用域未核准，请重新核对") from exc
                         if updated and not _equivalent_endpoint_ready(original, session, stored, profile, updated, manifest):
@@ -2957,6 +3101,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                 request[_HISTORY_ADMISSION] = stored[_HISTORY_ADMISSION]
             if SOURCE_CURRENCY_INTERPRETATION_KEY in stored:
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = stored[SOURCE_CURRENCY_INTERPRETATION_KEY]
+            if table_structure_reading.SESSION_KEY in stored:
+                request[table_structure_reading.SESSION_KEY] = stored[table_structure_reading.SESSION_KEY]
             if _stored_bank_name_policy(stored):
                 request[table_import.COUNTER_BANK_NAME_POLICY_KEY] = stored[table_import.COUNTER_BANK_NAME_POLICY_KEY]
             if _stored_direction_alternatives(stored):
@@ -3010,11 +3156,12 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                     request[_CONFIRMED_LAYOUT] = layout
                     if _TRIAL_LAYOUT_DECISION in stored:
                         request[_TRIAL_LAYOUT_DECISION] = stored[_TRIAL_LAYOUT_DECISION]
+            request.update({_CODE_IDENTITY_KEY: code_identity(), _COMMITTED_AT_KEY: _now().isoformat()}, **(extra or {}))
             db.x("""update import_sessions set mode=?,mapping_json=?,request_json=?,stage='parsing',done=0,total=0,
                       result_json=null,error_code=null,attempt=attempt+1,owner_token=?,updated_at=?
                       where import_id=?""", [body.mode, _json(mapping), _json(request), OWNER_TOKEN, _now(), import_id])
             result = {"import_id": import_id, "started": True}
-    if result["started"]:
+    if result["started"] and start:
         try:
             threading.Thread(target=_run, args=(import_id,), daemon=True, name=f"import-{import_id[:8]}").start()
         except Exception:
@@ -3038,6 +3185,24 @@ def legacy_commit(body):
     return _commit(body.case_id, body.import_id, body, "legacy")
 
 
+_RESUMED_NOTICE = "该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账"
+# A redo after an update commits what a fresh upload would under the current reading.
+_RESUMED_UPDATED = "_resumed_with_current_reading"
+_RESUMED_UPDATED_NOTICE = "该导入曾因程序关闭中断，重启后已按当前版本的读法用保存的原文件自动完成，未重复入账"
+
+
+def _resumed(session):
+    return bool(session["request_json"] and json.loads(session["request_json"]).get(_RESUMED_AFTER_RESTART))
+
+
+def _resumed_notice(session):
+    """The one line a redo at start adds to its completion, once it is done; otherwise None."""
+    request = json.loads(session["request_json"] or "{}")
+    if session["stage"] != "done" or not request.get(_RESUMED_AFTER_RESTART):
+        return None
+    return _RESUMED_UPDATED_NOTICE if request.get(_RESUMED_UPDATED) else _RESUMED_NOTICE
+
+
 def _progress(case_id, import_id, surface):
     session = _session(case_id, import_id, surface)
     if session["stage"] == "ready":
@@ -3049,10 +3214,13 @@ def _progress(case_id, import_id, surface):
               "result": json.loads(session["result_json"]) if session["result_json"] and stage == "done" else None,
               "error": error, "error_code": error_code,
               "source_available": _source_available(session),
-              "recoverable": stage == "error" and _source_available(session)}
+              "recoverable": stage == "error" and _source_available(session),
+              "resumed_after_restart": _resumed(session), "resumed_notice": _resumed_notice(session)}
     feedback = (result["result"] or {}).get("feedback")
     if stage == "done" and feedback:
         result["message"] = f"自动处理完成，全部 {feedback['record_total']} 条来源记录已保存"
+    if stage == "done" and result["resumed_notice"]:
+        result["message"] = f"{result['message']}；{result['resumed_notice']}"
     if stage == "done" and (result["result"] or {}).get("source_id"):
         # Read only committed journal facts. In-flight writes have no per-file
         # completion receipt and must not be presented as successful imports.
@@ -3464,7 +3632,10 @@ def list_records(case_id, source_id, page=1, page_size=100, disposition=None, me
             params.append(str(pdf_page))
         total = db.q_raw(f"select count(*) n from import_records where case_id=? and source_id=?{condition}",
                          [cid, source_id, *params])[0]["n"]
+        stored = db.q_raw("select readings_json from import_sources where case_id=? and source_id=?", [cid, source_id])
+        readings = json.loads(stored[0]["readings_json"]) if stored and stored[0]["readings_json"] else {}
         return {"case_id": str(cid), "source_id": source_id, "total": total, "page": page, "page_size": page_size,
+                "readings": readings,
                 "items": _record_items(cid, source_id, disposition=disposition, member_path=member_path, source_row=source_row, pdf_page=pdf_page, include_preview=include_preview,
                                        limit=page_size, offset=(page - 1) * page_size)}
 
@@ -3763,9 +3934,10 @@ def list_sessions(case_id, limit=100, import_id=None):
     cid = _cid(case_id)
     limit = max(1, min(int(limit), 200))
     if import_id is None:
-        rows = db.q_raw("select * from import_sessions where case_id=? order by created_at desc,import_id desc limit ?", [cid, limit])
+        rows = db.q_raw(f"""select * from import_sessions where case_id=? and {_NOT_PROBE}
+                            order by created_at desc,import_id desc limit ?""", [cid, limit])
     else:
-        rows = db.q_raw("select * from import_sessions where case_id=? and import_id=?", [cid, import_id])
+        rows = db.q_raw(f"select * from import_sessions where case_id=? and import_id=? and {_NOT_PROBE}", [cid, import_id])
     items = []
     for row in rows:
         available = _source_available(row)
@@ -3776,6 +3948,7 @@ def list_sessions(case_id, limit=100, import_id=None):
                       "expires_at": row["expires_at"].isoformat(timespec="seconds") + "Z" if row["expires_at"] else None,
                       "error_code": row["error_code"], "attempt": row["attempt"],
                       "source_available": available, "recoverable": row["stage"] == "error" and available,
+                      "resumed_after_restart": _resumed(row), "resumed_notice": _resumed_notice(row),
                       "request": {k: v for k, v in json.loads(row["request_json"]).items() if not k.startswith("_")}
                                  if row["request_json"] and "mode" in json.loads(row["request_json"]) else None,
                       "result": json.loads(row["result_json"]) if row["result_json"] and row["stage"] == "done" else None})
@@ -3783,23 +3956,300 @@ def list_sessions(case_id, limit=100, import_id=None):
 
 
 def recover_interrupted():
-    """Call once during startup, after the single database owner is established."""
+    """Call once during startup, after the single database owner is established.
+
+    An interrupted commit committed nothing: its data, receipt and provenance
+    share one transaction, which the stop rolled back. When its frozen request,
+    its retained original and its case remain, it is redone once (maintainer
+    decision P6), one at a time in commit order so duplicates are attributed as
+    they would have been. A request frozen by other code is not run as is: the
+    original is previewed again and committed only when that preview needs no
+    confirmation and maps the same. A redo interrupted again waits for the user.
+    A committed receipt only has its completion reported.
+    """
     import_preview_cache.discard()
+    queue = []
     with db.transaction():
         now = _now()
+        # A redo's preview a stop left behind is no upload of the user's.
+        for probe in db.q_raw(f"select import_id from import_sessions where not ({_NOT_PROBE})"):
+            _retire_probe(probe["import_id"])
         # The receipt and its facts committed together; only the completion
         # report was lost. Never replay writes.
         db.x("""update import_sessions set stage='done',updated_at=? where stage='importing' and result_json is not null
                 and (owner_token is null or owner_token<>?)""", [now, OWNER_TOKEN])
-        interrupted = db.q_raw("""select import_id,stage from import_sessions where stage in ('parsing','importing')
-                                  and (owner_token is null or owner_token<>?)""", [OWNER_TOKEN])
+        interrupted = db.q_raw("""select s.*,exists(select 1 from cases c where c.id=s.case_id) case_exists
+                                  from import_sessions s where s.stage in ('parsing','importing')
+                                  and (s.owner_token is null or s.owner_token<>?)""", [OWNER_TOKEN])
+        for row in interrupted:
+            request = json.loads(row["request_json"] or "{}")
+            if ("mode" not in request or request.get(_RESUMED_AFTER_RESTART) or not row["case_exists"]
+                    or not _source_available(row)):
+                continue
+            same_code = request.get(_CODE_IDENTITY_KEY) == code_identity()
+            # Marked once here: a redo stopped again is never redone. A request
+            # frozen by other code counts its attempt when it is committed again.
+            db.x("""update import_sessions set request_json=?,stage='parsing',done=0,total=0,result_json=null,
+                      error_code=null,attempt=attempt+?,owner_token=?,updated_at=? where import_id=?""",
+                 [_json({**request, _RESUMED_AFTER_RESTART: True}), int(same_code), OWNER_TOKEN, now, row["import_id"]])
+            queue.append((request.get(_COMMITTED_AT_KEY) or row["updated_at"].isoformat(), row["import_id"],
+                          same_code, row["case_id"], row["surface"], request))
         rows = db.q_raw("""update import_sessions set stage='error',done=0,result_json=null,error_code='import_interrupted',
                            updated_at=?,expires_at=? where stage in ('parsing','importing')
                            and (owner_token is null or owner_token<>?) returning import_id""",
                         [now, now + dt.timedelta(days=30), OWNER_TOKEN])
+    recover_staged_uploads()  # originals a stop left before their session existed
+    purge_deleted_case_uploads()  # also the copies of retired probes, before any new preview
+    queued = {item[1] for item in queue}
     for row in interrupted:
-        diagnostics.record("import_interrupted", import_id=row["import_id"], stage=row["stage"])
-    return {"recovered": len(rows)}
+        diagnostics.record("import_resumed" if row["import_id"] in queued else "import_interrupted",
+                           import_id=row["import_id"], stage=row["stage"])
+    queue.sort(key=lambda item: (item[0], item[1]))
+    if queue:
+        try:
+            threading.Thread(target=_redo_interrupted, args=(queue,), daemon=True, name="import-resume").start()
+        except Exception:
+            for _, import_id, *_ in queue:
+                _leave_interrupted(import_id)
+    return {"recovered": len(rows), "resumed": len(queue)}
+
+
+def _leave_interrupted(import_id):
+    with db.transaction():
+        now = _now()
+        db.x("""update import_sessions set stage='error',error_code='import_interrupted',done=0,result_json=null,
+                  updated_at=?,expires_at=? where import_id=? and result_json is null and stage<>'done'""",
+             [now, now + dt.timedelta(days=30), import_id])
+    return False
+
+
+class _NotRedone(Exception):
+    pass
+
+
+def _stage_upload(import_id, suffix):
+    with db.transaction():
+        db.x("insert into import_upload_staging(import_id,suffix,run_id,created_at) values (?,?,?,?)",
+             [import_id, suffix, OWNER_TOKEN, _now()])
+
+
+def _unstage_upload(import_id):
+    """After a failed upload removed its copy; a later start deletes it otherwise."""
+    try:
+        with db.transaction():
+            db.x("delete from import_upload_staging where import_id=?", [import_id])
+    except Exception:
+        pass  # the registration stays for the next start
+
+
+def recover_staged_uploads():
+    """Queue for deletion the originals an earlier run was writing when it stopped.
+
+    Only rows of another run and without a session qualify: an upload of this
+    run may still be writing. The copy, possibly partial, is hashed as it is and
+    queued in import_file_gc, so purge_deleted_case_uploads deletes it with its
+    usual checks (no session, no source reference, same bytes and inode). A
+    missing copy only drops its registration; a non-regular path is left alone.
+    """
+    for row in db.q_raw("select * from import_upload_staging where run_id<>?", [OWNER_TOKEN]):
+        import_id, suffix = row["import_id"], row["suffix"]
+        if db.q_raw("select 1 from import_sessions where import_id=?", [import_id]):
+            with db.transaction():
+                db.x("delete from import_upload_staging where import_id=? and run_id<>?", [import_id, OWNER_TOKEN])
+            continue
+        try:
+            # A row this version cannot name (a suffix of a later version, a
+            # foreign ID) stays registered: startup never fails on it.
+            path = _path(import_id, suffix)
+            metadata = path.lstat()
+        except FileNotFoundError:
+            metadata = None
+        except (OSError, ServiceError):
+            continue
+        if metadata is not None and not stat.S_ISREG(metadata.st_mode):
+            continue
+        digest = None
+        if metadata is not None:
+            try:
+                descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                with os.fdopen(descriptor, "rb") as stream:
+                    hasher = hashlib.sha256()
+                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                        hasher.update(block)
+                digest = hasher.hexdigest()
+            except OSError:
+                continue
+        with db.transaction():
+            if digest is not None:
+                db.x("insert or ignore into import_file_gc(import_id,suffix,sha256,delete_after) values (?,?,?,?)",
+                     [import_id, suffix, digest, _now()])
+            db.x("delete from import_upload_staging where import_id=? and run_id<>?", [import_id, OWNER_TOKEN])
+
+
+# The name a folder preview gives the original it registers.
+_DIRECTORY_ORIGINAL = "目录原件.zip"
+# The interrupted import a redo's own preview of the retained original belongs to.
+_REDO_PROBE_OF = "_redo_probe_of"
+_NOT_PROBE = "(request_json is null or json_extract_string(request_json,'$._redo_probe_of') is null)"
+_REDO_BUSY = "正在自动完成上次中断的导入，请稍后再预览"
+_redo_previewing = threading.Event()
+
+
+@contextlib.contextmanager
+def _redo_preview():
+    """The single preview slot, held by a redo."""
+    with _preview_lock:
+        _redo_previewing.set()
+        try:
+            yield
+        finally:
+            _redo_previewing.clear()
+
+
+@contextlib.contextmanager
+def _naming_redo_preview():
+    """A preview refused because a redo holds the slot says so."""
+    try:
+        yield
+    except ServiceError as error:
+        if error.code == "preview_busy" and _redo_previewing.is_set():
+            raise ServiceError(409, "preview_busy", _REDO_BUSY) from None
+        raise
+
+
+def _retire_probe(import_id):
+    """Inside a transaction: drop a redo's preview session, queueing its copy of the original
+    for deletion by registration (purge_deleted_case_uploads). True when this call removed it."""
+    import_preview_cache.discard(import_id)
+    rows = db.q_raw(f"""select suffix,sha256 from import_sessions where import_id=? and result_json is null
+                        and not ({_NOT_PROBE})""", [import_id])
+    if not rows:
+        return False
+    db.x("insert or ignore into import_file_gc(import_id,suffix,sha256,delete_after) values (?,?,?,?)",
+         [import_id, rows[0]["suffix"], rows[0]["sha256"], _now()])
+    db.x("delete from import_sessions where import_id=?", [import_id])
+    return True
+
+
+def _fresh_upload_reproduces(session, frozen):
+    """Whether a plain upload of the retained original is how this import was previewed.
+
+    Trial, PDF, folder and book-scoped previews take other inputs; after an
+    update they wait for the user.
+    """
+    from . import book_scope
+    return (session["surface"] in ("v1", "legacy") and session["filename"] != _DIRECTORY_ORIGINAL
+            and book_scope.active is None and frozen.get("_table_profile") not in _PDF_PROFILES
+            and not frozen.keys() & {_NARRATIVE_DECISIONS, _PDF_MEMBER_OBSERVATIONS, _TRANSACTION_STATUS_POLICY,
+                                     _ACCOUNT_USE_CODE_TRIAL, "reference_policy_basis"})
+
+
+def _commit_after_update(case_id, import_id, surface, frozen):
+    """Commit what a fresh upload of the retained original would commit on its own under this code.
+
+    The original is previewed by the upload path itself, so the decision whether
+    it needs confirmation is the upload's, with all its inputs. The preview runs
+    outside the write lock, after the first screen. Under the lock only the
+    comparison and the commit run, once the case and this redo's session are
+    found unchanged: the preview needs no confirmation and maps as the frozen
+    request does. Otherwise the import waits for the user, with nothing written.
+    """
+    from app.api.models import CommitRequest
+    session = db.q_raw("select * from import_sessions where import_id=?", [import_id])[0]
+    if not _fresh_upload_reproduces(session, frozen):
+        return _leave_interrupted(import_id)
+    _await_first_screen()
+    fresh = None
+    try:
+        # TODO(F43): join the preview queue once it lands, so a user's preview waits instead of failing.
+        with _source(session, snapshot=True) as original, _redo_preview():
+            preview = _upload_sync(threading.Event(), str(case_id), original, session["filename"], surface,
+                                   redo_probe_of=import_id)
+        fresh = preview["import_id"]
+        with db.transaction():
+            current = db.q_raw("""select s.*,exists(select 1 from cases c where c.id=s.case_id) case_exists
+                                  from import_sessions s where s.import_id=?""", [import_id])
+            if (not current or not current[0]["case_exists"] or current[0]["stage"] != "parsing"
+                    or current[0]["owner_token"] != OWNER_TOKEN or current[0]["result_json"] is not None
+                    or not _resumed(current[0])):
+                raise _NotRedone()
+            current = current[0]
+            new = db.q_raw("select * from import_sessions where import_id=?", [fresh])[0]
+            if (preview.get("automatic") is not True or preview.get("mode") != frozen["mode"]
+                    or preview.get("mapping") != frozen["mapping"]
+                    or (new["sha256"], new["size_bytes"]) != (current["sha256"], current["size_bytes"])):
+                raise _NotRedone()
+            # The interrupted session takes the new preview's state, as a preview again by the user would.
+            taken = {key: value for key, value in json.loads(new["request_json"] or "{}").items() if key != _REDO_PROBE_OF}
+            db.x("""update import_sessions set mode=?,mapping_json=?,columns_json=?,request_json=?,stage='ready',
+                      expires_at=? where import_id=?""",
+                 [new["mode"], new["mapping_json"], new["columns_json"], _json(taken) if taken else None,
+                  new["expires_at"], import_id])
+            _retire_probe(fresh)
+            evidence = preview.get("ready_evidence") or preview.get("layout_review") or {}
+            revision = evidence.get("revision") if surface == "v1" else None
+            policy = {"reference_policy": frozen["reference_policy"]} if frozen.get("reference_policy") else {}
+            body = CommitRequest(mode=frozen["mode"], mapping=frozen["mapping"],
+                                 self_accounts=frozen.get("self_accounts") or [], mark_accounts=frozen.get("mark_accounts"),
+                                 **({"ready_revision": revision} if revision else {}),
+                                 **({"material_group_id": frozen["material_group_id"]} if frozen.get("material_group_id") else {}),
+                                 **policy)
+            _commit(str(case_id), import_id, body, surface, start=False,
+                    extra={_RESUMED_AFTER_RESTART: True, _RESUMED_UPDATED: True})
+        return True
+    except (_NotRedone, ServiceError, ValueError):
+        return _leave_interrupted(import_id)
+    finally:
+        if fresh is not None:
+            # Its copy of the original is deleted by its registration, never directly.
+            with db.transaction():
+                _retire_probe(fresh)
+            purge_deleted_case_uploads()
+
+
+def _redo_interrupted(queue):
+    """One worker, in commit order: each redo finishes before the next begins."""
+    for _, import_id, same_code, case_id, surface, frozen in queue:
+        try:
+            if same_code or _commit_after_update(case_id, import_id, surface, frozen):
+                _run(import_id)
+        except Exception as error:
+            diagnostics.record("import_failed", error=error, import_id=import_id, code="import_failed")
+            _leave_interrupted(import_id)
+
+
+# The workbench's first screen after a start must not wait behind a redo (the
+# desktop gives it 120 s). A redo previews and writes only once the workbench
+# page and its first data requests have been answered; other requests, such as
+# polling, do not hold it back. The desktop host announces that its window will
+# ask, so a redo also waits before the page is requested. Never beyond the limit.
+_FIRST_SCREEN = frozenset(("/", "/api/cases", "/api/stats"))
+_activity = {"page": None, "expected": False, "done": set()}
+_FIRST_SCREEN_LIMIT = 60.0
+
+
+def expect_first_screen():
+    """Called by the desktop host before serving: its window loads the workbench next."""
+    _activity["expected"] = True
+
+
+def note_request(path):
+    import time
+    if path == "/" and _activity["page"] is None:
+        _activity["page"] = time.monotonic()
+
+
+def note_response(path):
+    if path in _FIRST_SCREEN and _activity["page"] is not None:
+        _activity["done"].add(path)
+
+
+def _await_first_screen():
+    import time
+    started = time.monotonic()
+    while ((_activity["page"] is not None or _activity["expected"]) and not _FIRST_SCREEN <= _activity["done"]
+           and time.monotonic() - started < _FIRST_SCREEN_LIMIT):
+        time.sleep(0.1)
 
 
 def cleanup_uploads(case_id=None, now=None, dry_run=True):

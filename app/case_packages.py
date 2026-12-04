@@ -41,6 +41,17 @@ JOURNAL_PKG_COLS = {
     "import_members": "source_id, member_path, role, sha256, size_bytes, encoding, row_count",
     "import_records": "source_id, record_no, member_path, source_row, record_key, disposition, reason_code, details_json",
 }
+# A source's session-level readings (importer.SOURCE_READINGS) travel as one
+# more import_sources column, the "readings" layer, introduced by format 10.
+# From format 10 a package declares its layers in meta.json: a format number
+# not below a layer's own may carry it, each declared layer must bring its
+# tables or column and an undeclared one must not, and the remaining rules
+# read the base format. Formats 8 and 9 keep their implied layers. A package
+# without the column restores sources that record none.
+SOURCE_READINGS_COL = "readings_json"
+READINGS_FORMAT = 10
+PACKAGE_LAYERS = {"mirror": 8, "same_side": 9, "readings": READINGS_FORMAT}
+LATEST_FORMAT = max(PACKAGE_LAYERS.values())
 EVIDENCE_PKG_COLS = {"evidence_sources": "source_id, batch_id, active"}
 OPERATION_PKG_COLS = {"import_source_operations": "source_id, batch_id, active"}
 # Same-pair decisions are case facts (ticket P0-2). Present only in format 8,
@@ -70,15 +81,10 @@ TRACE_PKG_COLS = {
     "trace_judgments": "anchor_id, direction, chosen_id, anchor_identity, chosen_identity, judged_at, state",
     "trace_requests": "canvas_id, anchor_id, direction, drawn_ids",
 }
-# From format 10 a package declares its layers in meta.json over a base
-# format: a format number not below a layer's own may carry it, each declared
-# layer must bring its tables and an undeclared one must not, each layer is
-# checked on its own, and the remaining rules read the base format. Formats 8
-# and 9 keep their implied layers. Format 10 is the readings layer's
-# (another branch); the tracing layer takes the next number.
-LAYERED_FROM = 10
+# The tracing state is the "trace_state" layer, introduced by format 11,
+# after the readings layer.
 TRACE_FORMAT = 11
-PACKAGE_LAYERS = {"mirror": 8, "same_side": 9, "trace_state": TRACE_FORMAT}
+PACKAGE_LAYERS = {**PACKAGE_LAYERS, "trace_state": TRACE_FORMAT}
 LATEST_FORMAT = max(PACKAGE_LAYERS.values())
 _ALL_PKG_COLS = {**CASE_PKG_COLS, **PROVENANCE_PKG_COLS, **JOURNAL_PKG_COLS, **EVIDENCE_PKG_COLS, **OPERATION_PKG_COLS,
                  **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS, **TRACE_PKG_COLS}
@@ -168,6 +174,8 @@ def export_package(case_id):
                       "trace_judgments": tracing.packaged_judgments(case_id),
                       "trace_requests": tracing.packaged_requests(case_id)}
             verifications = any(traced.values())
+            has_readings = bool(con.execute("select 1 from import_sources where case_id=? and readings_json is not null limit 1",
+                                            [case_id]).fetchone())
             metadata={
                 "name": case_name, "exported_at": datetime.datetime.now().isoformat(),
                 "format": 9 if same_side or has_cells else 8 if decisions else base_format,
@@ -175,9 +183,11 @@ def export_package(case_id):
             }
             if decisions or same_side or has_cells:
                 metadata["base_format"] = base_format
-            if verifications:
-                metadata.update(format=TRACE_FORMAT, base_format=base_format, layers=[
-                    *(("mirror",) if decisions else ()), *(("same_side",) if same_side or has_cells else ()), "trace_state"])
+            # Each layer the case has is declared; the number is the highest layer's.
+            layers = [*(("mirror",) if decisions else ()), *(("same_side",) if same_side or has_cells else ()),
+                      *(("readings",) if has_readings else ()), *(("trace_state",) if verifications else ())]
+            if has_readings or verifications:
+                metadata.update(format=max(PACKAGE_LAYERS[layer] for layer in layers), base_format=base_format, layers=layers)
             from .services import materials
             material_metadata=materials.package_metadata(case_id)
             if material_metadata is not None:
@@ -205,6 +215,8 @@ def export_package(case_id):
             for table, cols in _ALL_PKG_COLS.items():
                 if table == "flows" and has_zoned:
                     cols = ZONED_FLOW_COLS
+                if table == "import_sources" and has_readings:
+                    cols = f"{cols}, {SOURCE_READINGS_COL}"
                 if table in OPERATION_PKG_COLS and not has_operations:
                     continue
                 if table in EVIDENCE_PKG_COLS and not has_resolution:
@@ -280,19 +292,19 @@ def _invalid(message):
     raise HTTPException(400, f"案件包无效：{message}")
 
 
-def _package_layers(meta, names, mirror_members, same_side_members, trace_members):
+def _package_layers(meta, names, mirror_members, same_side_members, trace_members=frozenset()):
     """The layers a package declares, each checked on its own; None for a package declaring none.
 
-    The same rules as the readings layer's branch (at merge its function
-    takes the trace_state member check below): from format 10 a package lists
-    its layers (at least one); a format number not below a layer's own may
-    carry it. A declared layer brings its tables, an undeclared one brings
-    none, and a base format no higher than the format is recorded. Formats 8
-    and 9 may omit the list, their layers following from the number as
-    before; when they write it, it must be exactly those layers. Earlier
-    formats carry no layers."""
+    A package from format 10 lists its layers (at least one); a format
+    number not below a layer's own may carry it. A declared layer brings its
+    tables (its column is checked with import_sources), an undeclared one
+    brings none, and a base format no higher than the format is recorded.
+    Formats 8 and 9 may omit the list, their layers following from the
+    number as before; when they write it, it must be exactly those layers.
+    Earlier formats carry no layers.
+    """
     if "layers" not in meta:
-        if meta["format"] >= LAYERED_FROM:
+        if meta["format"] >= READINGS_FORMAT:
             _invalid(f"格式 {meta['format']} 须声明所带的层")
         return None
     layers = meta.pop("layers")
@@ -302,7 +314,7 @@ def _package_layers(meta, names, mirror_members, same_side_members, trace_member
         _invalid("案件包声明的层无效或高于其格式号")
     if meta["format"] < min(PACKAGE_LAYERS.values()):
         _invalid(f"格式 {meta['format']} 不能声明层")
-    if meta["format"] >= LAYERED_FROM and not layers:
+    if meta["format"] >= READINGS_FORMAT and not layers:
         _invalid(f"格式 {meta['format']} 须声明所带的层")
     if meta["format"] == 8 and set(layers) != {"mirror"} or meta["format"] == 9 and not (
             "same_side" in layers and set(layers) <= {"same_side", "mirror"}):
@@ -315,7 +327,9 @@ def _package_layers(meta, names, mirror_members, same_side_members, trace_member
     decided = {f"{table}.parquet" for table in ("same_side_decisions", "same_side_decision_members")} & set(names)
     if bool(same_side_members) != ("same_side" in layers) or len(decided) == 1:
         _invalid("同侧待核层的数据须随声明提供，认定表须成对提供")
-    if trace_members != ({f"{table}.parquet" for table in TRACE_PKG_COLS} if "trace_state" in layers else set()):
+    if "readings" in layers and "import_sources.parquet" not in names:
+        _invalid("读法层须带来源追溯表")
+    if set(trace_members) != ({f"{table}.parquet" for table in TRACE_PKG_COLS} if "trace_state" in layers else set()):
         _invalid("追踪状态层的各表须随声明全部提供，未声明时不得提供")
     return frozenset(layers)
 
@@ -1728,7 +1742,12 @@ def _table_journals(check, paths):
                     or (disposition == "cancelled") != (reason == "matched_cancellation")
                     or disposition == "non_monetary" and reason != "zero_amount"
                     or disposition == "non_transaction" and reason not in (
-                        "blank_record", "repeated_header", "feedback_only", "failed_transaction", table_tiered_headers.PARENT_REASON)
+                        "blank_record", "repeated_header", "feedback_only", "failed_transaction", table_tiered_headers.PARENT_REASON,
+                        table_import.table_structure_reading.FOOTER_REASON,
+                        table_import.table_structure_reading.TOTAL_REASON,
+                        table_import.table_structure_reading.SUMMARY_ROW_REASON,
+                        table_import.table_structure_reading.UPPER_HEADER_REASON,
+                        table_import.table_structure_reading.ROW_GROUP_REASON)
                     or disposition == "auxiliary" and reason not in ("preamble", "auxiliary_table", "non_business_attachment")
                     or disposition == "unresolved" and reason in (
                         "transaction_valid", "flow_deleted", "zero_amount", "blank_record",
@@ -1800,6 +1819,7 @@ def _table_journals(check, paths):
                     or role == "table" and reason == "auxiliary_table"
                     or role == "auxiliary" and not field_description and details.get("source_role") not in (
                         "account", "client", "manifest", "subaccount", "freeze",
+                        *table_import.table_structure_reading.AUXILIARY_ROLES,
                         *(("reported_party_fields",) if grouped_report else ()),
                         *((table_archive.RESIDENTIAL_FEEDBACK_ROLE,) if source_profiles[source_id] in table_import.STANDALONE_ADDRESS_FEEDBACK_PROFILES else ()),
                         *(("description",) if intake_role in {"description", *trial_delayed_pair.DELAYED_ROLES,
@@ -2051,6 +2071,7 @@ def _validate_package(content, directory):
             same_side_members = {f"{table}.parquet" for table in SAME_SIDE_PKG_COLS} & set(names)
             trace_members = {f"{table}.parquet" for table in TRACE_PKG_COLS} & set(names)
             layers = _package_layers(meta, names, mirror_members, same_side_members, trace_members)
+            readings_format = layers is not None and "readings" in layers
             if layers is not None:
                 meta["format"] = meta.pop("base_format")
             elif meta["format"] in (8, 9):
@@ -2102,6 +2123,10 @@ def _validate_package(content, directory):
             for table, path in paths.items():
                 cols = [c.strip() for c in (ZONED_FLOW_COLS if table == "flows" and meta["format"] == 7 else _ALL_PKG_COLS[table]).split(",")]
                 actual = [r[0] for r in check.execute("describe select * from read_parquet(?)", [str(path)]).fetchall()]
+                if table == "import_sources" and (SOURCE_READINGS_COL in actual) != readings_format:
+                    _invalid("来源读法列须随读法层声明提供")
+                if table == "import_sources" and readings_format:
+                    cols.append(SOURCE_READINGS_COL)
                 if len(actual) != len(cols) or set(actual) != set(cols):
                     _invalid(f"{table} 列不符合格式")
                 _check_integer_columns(check, path, table, cols)
@@ -2112,6 +2137,16 @@ def _validate_package(content, directory):
                             _invalid(f"{table} 整数字段无效")
                 casts = ",".join(f"cast({c} as {_TYPES.get(c, 'varchar')}) as {c}" for c in cols)
                 check.execute(f"create table {table} as select {casts} from read_parquet(?)", [str(path)])
+                if table == "import_sources" and SOURCE_READINGS_COL in cols:
+                    from .importer import valid_readings
+                    for (value,) in check.execute(
+                            f"select distinct {SOURCE_READINGS_COL} from import_sources where {SOURCE_READINGS_COL} is not null").fetchall():
+                        try:
+                            readings = json.loads(value)
+                        except (TypeError, ValueError, RecursionError):
+                            readings = None
+                        if not valid_readings(readings):
+                            _invalid("来源读法版本无效")
                 if table == "flows":
                     if meta["format"] != 7:
                         for field in ("trade_time_utc", "trade_time_original", "trade_time_offset"):
@@ -2487,6 +2522,9 @@ def import_package(content):
                         mappings["import_sources"] = mapping
                         con.execute(f"create temp table {mapping} as select source_id old_id, replace(cast(uuid() as varchar),'-','') new_id from read_parquet(?)", [str(paths["import_sources"])])
                         cols = [c.strip() for c in PROVENANCE_PKG_COLS["import_sources"].split(",") if c.strip() != "source_id"]
+                        if SOURCE_READINGS_COL in {r[0] for r in con.execute(
+                                "describe select * from read_parquet(?)", [str(paths["import_sources"])]).fetchall()}:
+                            cols.append(SOURCE_READINGS_COL)
                         con.execute(f"insert into import_sources(source_id,case_id,{','.join(cols)},origin) select m.new_id,?,{','.join('p.'+c for c in cols)},'package' from read_parquet(?) p join {mapping} m on p.source_id=m.old_id", [new_cid, str(paths["import_sources"])])
                         con.execute(f"insert into flow_sources(case_id,source_id,source_row,flow_id,disposition) select ?,s.new_id,p.source_row,f.new_id,p.disposition from read_parquet(?) p join {mapping} s on p.source_id=s.old_id join {mappings['flows']} f on p.flow_id=f.old_id", [new_cid, str(paths["flow_sources"])])
                         for table, fields in JOURNAL_PKG_COLS.items():

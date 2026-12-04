@@ -888,6 +888,8 @@ class ImportResult(ContractModel):
     rows_corrected: int = Field(default=0, exclude_if=lambda count: not count)
     source_corrections: list[ImportSourceCorrection] = Field(default_factory=list, exclude_if=lambda items: not items)
     trace_skipped: TraceSkipped | None = Field(default=None, exclude_if=lambda value: value is None)
+    readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings,
+                                     description="Session-level readings this source was read by, name to version.")
 
 
 class ImportMemberResult(ContractModel):
@@ -907,6 +909,8 @@ class ImportJob(ContractModel):
     error_code: str | None = None
     recoverable: bool = False
     source_available: bool = False
+    resumed_after_restart: bool = False
+    resumed_notice: str | None = None
     withdrawn: bool = False
     member_results: list[ImportMemberResult] = Field(default_factory=list)
 
@@ -930,6 +934,8 @@ class ImportSession(ContractModel):
     attempt: int
     source_available: bool
     recoverable: bool
+    resumed_after_restart: bool = False
+    resumed_notice: str | None = None
     request: ImportSavedRequest | None
     result: ImportResult | None
 
@@ -1170,6 +1176,8 @@ class ImportRecordPage(ContractModel):
     total: int
     page: int
     page_size: int
+    readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings,
+                                     description="Session-level readings this source was read by, name to version.")
 
 
 class ImportOriginalCell(ContractModel):

@@ -368,7 +368,8 @@ create table if not exists import_sources (
     parser_version varchar not null,
     origin varchar default 'upload',
     row_kind varchar default 'unknown',
-    imported_at timestamp default (current_timestamp at time zone 'UTC')
+    imported_at timestamp default (current_timestamp at time zone 'UTC'),
+    readings_json varchar
 );
 
 create table if not exists flow_sources (
@@ -592,6 +593,15 @@ create table if not exists import_file_gc (
     sha256 varchar not null,
     delete_after timestamp not null
 );
+-- An upload's original being written before its session exists (registered
+-- and committed first, removed with the session insert). run_id is the
+-- writing process, and only a later start deletes what an earlier run left.
+create table if not exists import_upload_staging (
+    import_id varchar primary key,
+    suffix varchar not null,
+    run_id varchar not null,
+    created_at timestamp not null
+);
 """
 
 # 索引须在旧库迁移（补 case_id 列）之后创建。
@@ -622,7 +632,8 @@ def _migrate(c):
                             ("main_accounts", "source", "varchar default 'manual'"),
                             ("resolved_endpoints", "endpoint_account", "varchar default ''"),
                             ("resolved_endpoints", "endpoint_card", "varchar default ''"),
-                            ("resolved_endpoints", "card_state", "varchar default 'missing'")):
+                            ("resolved_endpoints", "card_state", "varchar default 'missing'"),
+                            ("import_sources", "readings_json", "varchar")):
         cols = {r[1] for r in c.execute(f"pragma table_info('{table}')").fetchall()}
         if cols and col not in cols:
             c.execute(f"alter table {table} add column {col} {ddl}")
