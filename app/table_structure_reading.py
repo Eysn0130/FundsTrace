@@ -1,0 +1,418 @@
+"""Ordinary statement structures read by rule (table-structure-reading-v1).
+
+Maintainer rulings of 2026-12-04: what a statement states plainly is read by
+rule, without further interpretation; what a rule cannot decide is left for a
+decision and is never shown as a pending layout.
+
+- F2: a cell beyond the header width that is blank on a data row is ignored.
+  After the last transaction, a line of one or two text cells (a printed
+  time, a page note) is a footer note, whatever its width.
+- F3: exactly one own account or card number written above the header is
+  every row's own account, citing its source cell. Several or masked numbers
+  are never chosen: the own-account mapping cell is left for a decision.
+- F5: split income/expense headings are read as a pair only. A two-row
+  workbook header reads a movement parent (发生额, 金额) over its 收入/支出 or
+  贷方/借方 children.
+- F21: further spellings of common headings (importer.READING_SYNONYMS); a
+  heading with 账户 and 名 is a name, never an account column. A posting,
+  acceptance or processing time alone is the transaction day (ruling P1).
+- F48: query conditions are not own accounts. One query card or account,
+  with no own column and no payment-institution fields, is the own one;
+  otherwise the own-account mapping cell is left for a decision. A payment
+  account (支付账号) is the own account and a card beside it its bound card.
+- F25: with no own column and nothing stated above the header, one account
+  number (12-19 digits) in the sheet name, else in the file name, is the own
+  account unless it is a counterparty number of the table; several numbers
+  leave the own-account mapping cell for a decision.
+- F27: a sheet or file that only records a freeze (冻结回执), a query notice
+  (协助查询通知要素, 查询说明) or, in a workbook, a summary sheet (named
+  汇总/统计/合计) with no transaction time column is auxiliary material.
+- F51: two or three adjacent rows sharing one explicit group key (the same
+  number, or a vertically merged number cell) whose cells complement each
+  other into one transaction are read as that transaction; the other rows
+  are recorded as its parts. Complete rows are never joined.
+- F19: a footer line (合计, 本页合计, 以下空白, 打印时间 ...) is a note when no
+  transaction time is written in its time columns. A stated total is compared
+  with the rows it closes; a difference is only recorded.
+
+The reading is versioned on the prepared session (``SESSION_KEY``). Parser
+profiles are unchanged: a ready session prepared before this reading is asked
+for a new preview when the reading changes its rows (``AFFECTED``).
+"""
+from contextlib import contextmanager
+from contextvars import ContextVar
+import json
+import re
+import unicodedata
+
+
+POLICY = "table-structure-reading-v1"
+SESSION_KEY = "_table_structure_reading"
+# The name under which a committed source records this reading (its receipt
+# and provenance), with POLICY as its version.
+RECEIPT_KEY = "table_structure"
+VERSION = 1
+REPREVIEW = "table_structure_repreview"
+REPREVIEW_MESSAGE = "表头、表尾和本方账号的读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。"
+AFFECTED = "_table_structure_affected"
+DETAIL_FIELD = "table_structure_basis"
+SYNONYM_BASIS = "reading_header_alias"
+QUERY_OWNER_BASIS = "query_condition_owner"
+NAMED_ACCOUNT_BASIS = "own_account_in_name"
+FOOTER_REASON = "footer_note"
+FOOTER_TEXT = "表尾说明（打印时间、以下空白等）不计入资金统计"
+TOTAL_REASON = "total_line"
+SUMMARY_ROW_REASON = "summary_row"
+SUMMARY_ROW_DEFAULT = "汇总行，未计入：与同一工作簿明细表当天同方向同币种各行之和相等"
+SUMMARY_ROW_TEXT = "汇总行，未计入：金额等于同一工作簿明细表当天同方向同币种各行之和（{items}）"
+TOTAL_TEXT = "合计行，未计入资金统计；金额与本页或整表各行之和的核对见依据"
+
+_ACTIVE = ContextVar("table_structure_reading", default=False)
+_SOURCE_NAME = ContextVar("table_structure_source_name", default="")
+
+
+@contextmanager
+def reading(enabled, source_name=""):
+    """Apply this reading to the parse run inside the block; ``source_name`` is the upload's file name."""
+    token, named = _ACTIVE.set(bool(enabled)), _SOURCE_NAME.set(source_name or "")
+    try:
+        yield
+    finally:
+        _ACTIVE.reset(token)
+        _SOURCE_NAME.reset(named)
+
+
+def source_name():
+    return _SOURCE_NAME.get()
+
+
+def active():
+    return _ACTIVE.get()
+
+
+def pause():
+    """Stop the reading for the rest of the enclosing ``reading`` block."""
+    _ACTIVE.set(False)
+
+
+def detail(notes):
+    """The record detail naming what this reading did to the row."""
+    return json.dumps({"policy": POLICY, **notes}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def plain(text):
+    return re.sub(r"\s+", "", unicodedata.normalize("NFKC", text or ""))
+
+
+# F3 own account above the header ----------------------------------------
+
+PENDING_FIELD = "pending_mapping"
+OWN_ACCOUNT_BASIS = "own_account_above_header"
+PENDING_OWN_ACCOUNT = "表头上方写有多个或遮蔽的本方账号、卡号，本方账号待选定"
+_ACCOUNT_LABELS = ("本方账号", "本方帐号", "本方卡号", "客户账号", "客户帐号", "银行账号", "银行卡号", "交易账号",
+                   "交易卡号", "账户号码", "帐户号码", "账号/卡号", "卡号/账号", "账户号", "帐户号", "账号", "帐号",
+                   "卡号", "账户", "帐户")
+_NAME_LABELS = ("账户名称", "帐户名称", "客户名称", "客户姓名", "账户名", "帐户名", "户名", "姓名")
+# Query conditions (F48): never an own account by their label alone.
+_QUERY_LABELS = ("查询卡号", "查询账号", "查询帐号")
+_LABELLED = {kind: re.compile("(" + "|".join(sorted(labels, key=len, reverse=True)) + r")\s*:\s*([^\s,;|:]+)")
+             for kind, labels in (("account", _ACCOUNT_LABELS), ("name", _NAME_LABELS), ("query", _QUERY_LABELS))}
+_BARE = {"account": frozenset(_ACCOUNT_LABELS), "name": frozenset(_NAME_LABELS), "query": frozenset(_QUERY_LABELS)}
+_ACCOUNT_VALUE = re.compile(r"[0-9A-Za-z*][0-9A-Za-z*\-]{3,63}")
+
+
+def _account_value(value):
+    return bool(_ACCOUNT_VALUE.fullmatch(value)) and sum(char.isdigit() for char in value) >= 4
+
+
+def _name_value(value):
+    return 0 < len(value) <= 40 and not any(char.isdigit() for char in value)
+
+
+def _stated(rows, text, kind):
+    """Each cell above the header that states a ``kind`` (account or name) by its label.
+
+    A label counts only at the start of a cell or after a separator, so 对方账号
+    and 查询账号 are not the own account. The value follows a colon in the same
+    cell, or is the next written cell of a bare label.
+    """
+    valid = _name_value if kind == "name" else _account_value
+    found = []
+    for number, row in enumerate(rows, 1):
+        cells = [unicodedata.normalize("NFKC", text(cell)).strip() for cell in row or ()]
+        for column, cell in enumerate(cells, 1):
+            for match in _LABELLED[kind].finditer(cell):
+                start = match.start(1)
+                if (start == 0 or cell[start - 1].isspace() or cell[start - 1] in ",;|") and valid(match[2]):
+                    found.append({"row": number, "column": column, "value": match[2], "label": match[1]})
+            label = cell.rstrip(":").strip()
+            if label in _BARE[kind]:
+                following = next(((index, value) for index, value in enumerate(cells[column:], column + 1) if value), None)
+                if following and valid(following[1]):
+                    found.append({"row": number, "column": following[0], "value": following[1], "label": label})
+    return found
+
+
+def own_account(rows, text):
+    """The own account that the rows above a header state, or None without one.
+
+    Exactly one unmasked number: {"status": "one", "account": cell, "name":
+    cell or None, "query": bool}. Several numbers or a masked one are never
+    chosen: {"status": "pending", "cells": [...]}. Query conditions (查询卡号)
+    count only where no own account is labelled; the caller decides whether
+    the table lets a query condition be the own one (F48).
+    """
+    cells = _stated(rows, text, "account")
+    query = not cells
+    if query:
+        cells = _stated(rows, text, "query")
+    if not cells:
+        return None
+    numbers = {re.sub(r"-", "", cell["value"]) for cell in cells}
+    if len(numbers) != 1 or "*" in next(iter(numbers)):
+        return {"status": "pending", "cells": [{key: cell[key] for key in ("row", "column", "value")} for cell in cells]}
+    names = _stated(rows, text, "name")
+    return {"status": "one", "account": cells[0], "query": query,
+            "name": names[0] if len({cell["value"] for cell in names}) == 1 else None}
+
+
+# One contiguous run of digits, possibly masked, bounded by neither a digit,
+# a mask nor a letter (an ID number cut at its X is no account).
+_NAMED_RUN = re.compile(r"(?<![0-9A-Za-z*])[0-9*]+(?![0-9A-Za-z*])")
+_THIRD_PARTY_NAMES = re.compile("微信|支付宝|财付通|云闪付|alipay|wechat|tenpay", re.IGNORECASE)
+_THIRD_PARTY_FIELDS = frozenset(("支付方式", "当前状态", "商户单号", "商家订单号", "交易订单号", "交易状态", "交易创建时间",
+                                 "商品", "商品名称", "交易对方", "交易来源地", "服务费(元)"))
+
+
+def _calendar(digits):
+    """Whether digits read as a date, a date and time, or a date range."""
+    import datetime as dt
+    def day(text):
+        try:
+            return 1990 <= int(text[:4]) <= 2100 and bool(dt.date(int(text[:4]), int(text[4:6]), int(text[6:8])))
+        except ValueError:
+            return False
+    if len(digits) == 16:
+        return day(digits[:8]) and day(digits[8:])
+    if len(digits) in (10, 12, 14, 17) and day(digits[:8]):
+        clock = digits[8:14]
+        return all(int(clock[index:index + 2]) < limit for index, limit in ((0, 24), (2, 60), (4, 60))
+                   if len(clock) > index)
+    return False
+
+
+_MOBILE = re.compile(r"1[3-9]\d{9}")
+
+
+def _doubtful(digits):
+    """Whether a run may be other than an account: a millisecond Unix time in
+    2000-2100 (13 digits) or a first-generation ID number (15 digits: a
+    region, a valid YYMMDD, three digits)."""
+    import datetime as dt
+    if len(digits) == 13 and 946684800000 <= int(digits) < 4102444800000:
+        return True
+    if len(digits) == 15:
+        try:
+            return bool(dt.date(1900 + int(digits[6:8]), int(digits[8:10]), int(digits[10:12])))
+        except ValueError:
+            return False
+    return False
+
+
+def named_accounts(name):
+    """The account-shaped numbers a file or sheet name holds (F25), each {"value", "masked", "doubtful"}.
+
+    A candidate is one contiguous run of 12-25 digits, possibly masked; a
+    date, a date and time, a date range, an 18-digit ID number, a mobile
+    number and a run joined to letters are no accounts. A run that may be a
+    millisecond time or a first-generation ID number is listed as doubtful,
+    never selected.
+    """
+    found = []
+    for match in _NAMED_RUN.finditer(unicodedata.normalize("NFKC", name or "")):
+        value = match[0]
+        digits = value.replace("*", "")
+        if not 12 <= len(value) <= 25 or len(digits) < 4 or not value[0].isdigit() or not value[-1].isdigit():
+            continue
+        if "*" not in value and (len(digits) == 18 or _calendar(digits) or _MOBILE.fullmatch(digits)):
+            continue
+        if all(value != item["value"] for item in found):
+            found.append({"value": value, "masked": "*" in value, "doubtful": "*" not in value and _doubtful(digits)})
+    return found
+
+
+def third_party_bill(headings, name=""):
+    """Whether a table is a payment platform's bill (F52 reads those templates later)."""
+    names = {plain(heading) for heading in headings}
+    return bool(_THIRD_PARTY_NAMES.search(name or "")) or ("收/支" in names and len(names & _THIRD_PARTY_FIELDS) >= 2)
+
+
+SUMMARY_SHEET = re.compile("汇总|统计|合计")
+
+
+def summary_sheet(name):
+    """A sheet named as a summary never inherits an own account (B3)."""
+    return bool(SUMMARY_SHEET.search(name or ""))
+
+
+_FREEZE_FIELDS = frozenset(("银行名称", "账号", "冻结措施类型", "冻结措施类型名称", "冻结金额", "冻结机关", "冻结开始日期",
+                            "冻结截止日期", "措施序号", "备注", "任务流水号", "查控主体类别"))
+_QUERY_FIELDS = frozenset(("查询账号", "查询帐号", "查询卡号", "查询对象", "查询内容", "查询开始日期", "查询结束日期",
+                           "查询起始日期", "查询截止日期", "通知书编号", "文书编号", "报文类型", "查询类型", "查询类型说明",
+                           "明细查询操作的传入参数"))
+_SUMMARY_NAME = SUMMARY_SHEET
+AUXILIARY_ROLES = frozenset(("freeze", "query_notice", "summary"))
+
+
+def auxiliary_role(headings, sheet_name, workbook):
+    """The auxiliary role of a sheet whose header row holds ``headings`` (F27), else None.
+
+    A freeze receipt has 冻结金额 among only freeze fields; a query notice has
+    only query fields. A summary sheet is a sheet of a workbook named
+    汇总/统计/合计; the caller has found no transaction header in it.
+    """
+    names = {plain(heading) for heading in headings} - {""}
+    if names and "冻结金额" in names and names <= _FREEZE_FIELDS:
+        return "freeze"
+    if len(names) >= 2 and names <= _QUERY_FIELDS and any(name.startswith("查询") for name in names):
+        return "query_notice"
+    if workbook and _SUMMARY_NAME.search(sheet_name or ""):
+        return "summary"
+    return None
+
+
+def cited(cell):
+    """The own-account source as each record cites it."""
+    if "source" in cell:
+        return cell["source"]
+    return f"表头上方第{cell['row']}行第{cell['column']}列"
+
+
+# F5 split income / expense headings -------------------------------------
+
+SPLIT_BASIS = "paired_split_heading"
+ROW_GROUP_REASON = "row_group_part"
+ROW_GROUP_TEXT = "与同组首行合读为一笔交易，各字段原位可查，不另计入资金统计"
+UPPER_HEADER_REASON = "header_upper_row"
+UPPER_HEADER_TEXT = "两行表头的上层，已与下层合读为字段名，不计入资金统计"
+# A two-row header's upper row is looked for among the first rows only.
+MAX_UPPER_ROW = 32
+_IN_SIDES = frozenset(("收入", "贷方", "存入", "入账", "进账", "收", "贷"))
+_OUT_SIDES = frozenset(("支出", "借方", "支取", "出账", "支", "借"))
+_MOVEMENT_PARENTS = frozenset(("发生额", "发生金额", "金额", "交易金额", "交易发生额", "本笔发生额", "记账金额",
+                               "收支金额", "借贷发生额", "收支发生额"))
+# Each flat heading's side and the families it pairs within: 入账金额 is an
+# income column only beside 出账金额; on its own it is a second amount of the
+# same event (a credit card's posted amount), never a separate payment.
+_FLAT = {
+    **dict.fromkeys(("收入", "收入额", "收入金额", "收入发生额"), ("in", ("收支",))),
+    **dict.fromkeys(("支出", "支出额", "支出发生额"), ("out", ("收支",))),
+    "支出金额": ("out", ("收支", "存取金额")),
+    **dict.fromkeys(("贷方", "贷方金额", "贷方发生额"), ("in", ("借贷",))),
+    **dict.fromkeys(("借方", "借方金额", "借方发生额"), ("out", ("借贷",))),
+    "存入": ("in", ("存取",)), "支取": ("out", ("存取",)),
+    "存入金额": ("in", ("存取金额",)), "支取金额": ("out", ("存取金额",)),
+    "存款金额": ("in", ("存款",)), "取款金额": ("out", ("存款",)),
+    "入账金额": ("in", ("入出账",)), "进账金额": ("in", ("进出账金额",)),
+    "出账金额": ("out", ("入出账", "进出账金额")),
+    "进账": ("in", ("进出账",)), "出账": ("out", ("进出账",)),
+}
+_QUALIFIED = re.compile(r"(.+?)(?:\((.+)\)|·(.+))")
+
+
+def _child_side(child):
+    return "in" if child in _IN_SIDES else "out" if child in _OUT_SIDES else None
+
+
+def split_side(heading):
+    """(side, families) of a heading naming one side of split amount columns, else None.
+
+    The flat headings (存入金额, 贷方 ...) and a movement parent qualified by a
+    side (记账金额（收入）, or 发生额·收入 read from a two-row header), which
+    pairs only with its own parent's other side.
+    """
+    heading = plain(heading)
+    if heading in _FLAT:
+        return _FLAT[heading]
+    match = _QUALIFIED.fullmatch(heading)
+    if match and match[1] in _MOVEMENT_PARENTS and (side := _child_side(match[2] or match[3])):
+        return side, ("parent:" + match[1],)
+    return None
+
+
+def paired_sides(headings):
+    """{column: side} of the split headings that have an opposite side in a shared family."""
+    found = {column: reading for column, heading in headings.items() if (reading := split_side(heading))}
+    return {column: side for column, (side, families) in found.items()
+            if any(other_side != side and set(families) & set(other_families)
+                   for other, (other_side, other_families) in found.items() if other != column)}
+
+
+def upper_row_candidates(rows, text):
+    """1-based rows that may be a movement parent above its side children."""
+    found = set()
+    for number, row in enumerate(rows[:MAX_UPPER_ROW], 1):
+        lower = rows[number] if number < len(rows) else None
+        if (lower and any(plain(text(cell)) in _MOVEMENT_PARENTS for cell in row or ())
+                and any(_child_side(plain(text(cell))) for cell in lower)):
+            found.add(number)
+    return found
+
+
+def combined_header(upper, lower, upper_row, merges, text):
+    """The labels of a two-row header read as one, or None when it is not that form.
+
+    Every written lower cell is a side word under a movement parent: written
+    right above it, or the anchor of a merge of the upper row covering it. A
+    lower cell left blank keeps the upper label (a vertical merge). Both an
+    income and an expense side are required. Children read as 发生额·收入.
+    """
+    width = max(len(upper), len(lower))
+    above = [plain(text(upper[index])) if index < len(upper) else "" for index in range(width)]
+    below = [plain(text(lower[index])) if index < len(lower) else "" for index in range(width)]
+    spans = [(left, right) for left, first, right, last in merges if first == last == upper_row and left < right]
+    labels, sides = [], set()
+    for column in range(1, width + 1):
+        child = below[column - 1]
+        if not child:
+            labels.append(text(upper[column - 1]) if column <= len(upper) else "")
+            continue
+        anchor = column if above[column - 1] else next(
+            (left for left, right in spans if left < column <= right and above[left - 1]), None)
+        side = _child_side(child)
+        if side is None or anchor is None or above[anchor - 1] not in _MOVEMENT_PARENTS:
+            return None
+        sides.add(side)
+        labels.append(f"{above[anchor - 1]}·{child}")
+    return labels if sides == {"in", "out"} else None
+
+
+# F19 footer lines -------------------------------------------------------
+
+_TOTAL_WORDS = ("本页合计", "本页小计", "合计", "小计", "总计", "累计")
+_NOTE_WORDS = ("以下空白", "以下无数据", "以下无内容", "以下为空", "打印时间", "打印日期", "打印人", "打印机构", "打印网点")
+_FOOTER_WORD = re.compile("(" + "|".join(sorted(_TOTAL_WORDS + _NOTE_WORDS, key=len, reverse=True))
+                          + r")(?:金额|笔数)?(?=$|[:(\[【,;/]|\d)")
+
+
+def footer_word(text):
+    """The footer word (合计, 以下空白, 打印时间 ...) that opens a cell's text, or None."""
+    match = _FOOTER_WORD.match(plain(text))
+    return match[1] if match else None
+
+
+def total_word(word):
+    return word in _TOTAL_WORDS
+
+
+# A row written like a transaction is a total only when its summary says
+# 合计, 小计 or 本页合计 outright (the maintainer's X23 ruling); 总计 and 累计
+# rows with a time stay transactions.
+_ROW_TOTAL_WORDS = ("本页合计", "本页小计", "合计", "小计")
+_TOTAL_CELL = re.compile("(?:" + "|".join(sorted(_ROW_TOTAL_WORDS, key=len, reverse=True)) + r")(?:金额)?:?")
+TOTAL_ROW_TEXT = "合计行，未计入：{heading}写明「{word}」，金额等于本页收付为「{side}」的各行之和（{amounts}）"
+
+
+def total_cell(text):
+    """Whether a cell (a summary) says nothing but 合计, 小计 or 本页合计 (合计：, 本页合计金额)."""
+    return bool(_TOTAL_CELL.fullmatch(plain(text)))

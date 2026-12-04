@@ -912,6 +912,8 @@ class ImportResult(ContractModel):
     # How the file, or each member, was read, as a versioned label (biff-v1, html-v2, text-v1, ...).
     reading: str | None = Field(default=None, exclude_if=lambda reading: reading is None)
     member_readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings)
+    readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings,
+                                     description="Session-level readings this source was read by, name to version.")
 
 
 class ImportMemberResult(ContractModel):
@@ -932,6 +934,8 @@ class ImportJob(ContractModel):
     error_code: str | None = None
     recoverable: bool = False
     source_available: bool = False
+    resumed_after_restart: bool = False
+    resumed_notice: str | None = None
     withdrawn: bool = False
     member_results: list[ImportMemberResult] = Field(default_factory=list)
 
@@ -955,6 +959,8 @@ class ImportSession(ContractModel):
     attempt: int
     source_available: bool
     recoverable: bool
+    resumed_after_restart: bool = False
+    resumed_notice: str | None = None
     request: ImportSavedRequest | None
     result: ImportResult | None
 
@@ -1197,6 +1203,8 @@ class ImportRecordPage(ContractModel):
     total: int
     page: int
     page_size: int
+    readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings,
+                                     description="Session-level readings this source was read by, name to version.")
 
 
 class ImportOriginalCell(ContractModel):

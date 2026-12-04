@@ -3,7 +3,7 @@ from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from contextlib import closing
 from dataclasses import dataclass, replace
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 import csv
 from decimal import Decimal, localcontext
 from hashlib import file_digest
@@ -1896,6 +1896,12 @@ def canvas_ledger_pairs(case_id, flow_ids, *, include_competition=False, cross_s
             and all(flow not in conflicting and len(partners[flow]) == 1 for flow in key)]
 
 
+def _unordered_day(left, right):
+    """Two clocks of one day, one a midnight without an offset: a possibly dropped
+    time of day (time_precision.of) that orders against nothing else that day."""
+    return left.date() == right.date() and time.min in (left.time(), right.time())
+
+
 def _recorded_next_spend(journal, account, currency, since):
     book = account, currency
     if book in journal.incomplete_books or (account, None) in journal.incomplete_books or book not in journal.ledger:
@@ -1903,20 +1909,33 @@ def _recorded_next_spend(journal, account, currency, since):
     clocks, groups = journal.ledger[book]
     credits = []
     gaps = journal.clock_gaps.get(account, ())
-    for stamp in clocks[bisect_right(clocks, since):]:
+    found = None
+    # The receiving day is read whole: an entry unordered with the receipt may follow it.
+    day = datetime.combine(since.date(), time.min)
+    for stamp in clocks[bisect_left(clocks, day):]:
+        unordered = _unordered_day(stamp, since)
+        if stamp <= since and not unordered:
+            continue
+        if found is not None and stamp.date() != found[1].date():
+            break
         postings = [(position, _feedback_direction(journal.rows[position][5])) for position in groups[stamp]]
         debits = [position for position, side in postings if side == "out"]
-        if any(side is None for _, side in postings) or len(debits) > 1:
+        if any(side is None for _, side in postings) or len(debits) > 1 or debits and (unordered or found):
             return None
         credits.extend(position for position, side in postings if side == "in")
         if len(credits) >= _BANK32_CONTEXT_LIMIT:
             return None
         if debits:
-            if bisect_left(gaps, since) != bisect_right(gaps, stamp):
+            # An entry of unknown currency that may lie between the receipt and this debit.
+            if any((gap >= since or _unordered_day(gap, since)) and (gap <= stamp or _unordered_day(gap, stamp))
+                   for gap in gaps[bisect_left(gaps, day):bisect_right(gaps, datetime.combine(stamp.date(), time.max))]):
                 return None
             [debit] = debits
-            return debit, credits
-    return None
+            if stamp.time() != time.min:
+                return debit, credits
+            # A debit with no proved time of day is first only when its day holds no other debit.
+            found = debit, stamp
+    return (found[0], credits) if found else None
 
 
 def recorded_destination(case_id, selected, *, source_cache=None):
@@ -1962,7 +1981,8 @@ def recorded_destination(case_id, selected, *, source_cache=None):
     target = journal.rows[target_row]
     target_clock = _bank32_clock(target[2])
     endpoint = target[6]
-    if (any(item["clock"] >= target_clock for item in postings) or not _bank32_posting_text(target)
+    if (any(item["clock"] >= target_clock or _unordered_day(item["clock"], target_clock) for item in postings)
+            or not _bank32_posting_text(target)
             or not _ACCOUNT_DIGITS.fullmatch(endpoint) or not endpoint.strip("0")):
         return None
     alternatives = set(credits) - {item["source_row"] for item in postings}

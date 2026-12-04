@@ -66,6 +66,8 @@ try {
         limits = @{ taskbarAppearance = $false; windows10And11Interactive = $false } }
     $PackagedBackend = Join-Path $CandidateDir "resources/backend"
     if ((Get-Sha256 (Join-Path $PackagedBackend "build-manifest.json")) -ne (Get-Sha256 $NativeManifest)) { throw "The packaged backend manifest differs from the native build." }
+    # Interrupted imports are redone as frozen only under the same program identity (F45).
+    Invoke-Checked { node desktop/tests/backend-identity.cjs $PackagedBackend }
     $Resources = (Get-Content -Raw -LiteralPath $NativeManifest | ConvertFrom-Json).resources
     foreach ($Resource in $Resources.PSObject.Properties) {
         if ((Get-Sha256 (Join-Path $PackagedBackend "_internal/$($Resource.Name)")) -ne $Resource.Value -or (Get-Sha256 (Join-Path $ProjectRoot $Resource.Name)) -ne $Resource.Value) { throw "Packaged frontend resource drift." }

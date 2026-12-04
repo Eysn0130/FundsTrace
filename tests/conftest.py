@@ -30,9 +30,18 @@ def legacy_feedback_reader(monkeypatch):
     monkeypatch.setattr(table_archive, "should_parse", lambda source, **_: select(source, native_observations=False))
 
 
+def _reset_first_screen():
+    # The startup redo gate remembers which first-screen requests this process
+    # has answered. Each test is a fresh start: a page opened by an earlier test
+    # must not hold a later test's redo back for the full limit.
+    from app.services import imports
+    imports._activity.update(page=None, expected=False, done=set())
+
+
 @pytest.fixture
 def database(tmp_path, monkeypatch):
     """One database per test, with no checkpoint thread sharing a closed handle."""
+    _reset_first_screen()
     with db._lock:
         if db._con is not None:
             db._con.close()
@@ -54,6 +63,7 @@ def database(tmp_path, monkeypatch):
     with imports._unreported_lock:
         imports._unreported.clear()
         imports._report_failures.clear()
+    _reset_first_screen()
 
 
 @pytest.fixture

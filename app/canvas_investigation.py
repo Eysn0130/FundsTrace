@@ -639,7 +639,8 @@ def paths(body):
                  "display_account": _display_account(check["account"], metadata),
                  **{side + "_entry_in_scope": None if check[side + "_entry_id"] is None
                     else check[side + "_entry_id"] in scope_ids for side in ("credit", "debit")}}
-                for check in analytics.hop_checks([values[0] for _, _, _, values in steps])]
+                for check in analytics.hop_checks([values[0] for _, _, _, values in steps],
+                                                  [target for _, target, _, _ in steps[:-1]])]
             outside.update(check[side + "_entry_id"] for check in result[-1]["hop_checks"]
                            for side in ("credit", "debit") if check[side + "_entry_in_scope"] is False)
         from . import principal_evidence

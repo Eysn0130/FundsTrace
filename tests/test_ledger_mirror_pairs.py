@@ -66,11 +66,17 @@ def roles(client, cid):
 
 
 def test_zero_and_three_second_delay_count_once_and_keep_both_rows(client, make_case):
+    """The earlier record is kept; in one second, the one whose original row sorts first by content (here
+    the file digest), in either import order (recheck of 99d0198, item 7: never the lower record ID)."""
+    import hashlib
     for delay in ("10:00:00", "10:00:03"):
-        cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], [f"2026-01-02 {delay}"])
-        assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.00"}], 1)
-        assert roles(client, cid) == [("2026-01-02 10:00:00", "SYN-A-0001", "kept"),
-                                      (f"2026-01-02 {delay}", "SYN-B-0002", "folded")]
+        payer_first = delay != "10:00:00" or (hashlib.sha256(payer_ledger("2026-01-02 10:00:00")[1]).hexdigest()
+                                              < hashlib.sha256(payee_ledger(f"2026-01-02 {delay}")[1]).hexdigest())
+        for payee_first in (False, True):
+            cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], [f"2026-01-02 {delay}"], payee_first=payee_first)
+            assert counted(client, cid) == (1, [{"currency": "CNY", "amount": "100.00"}], 1)
+            assert roles(client, cid) == [("2026-01-02 10:00:00", "SYN-A-0001", "kept" if payer_first else "folded"),
+                                          (f"2026-01-02 {delay}", "SYN-B-0002", "folded" if payer_first else "kept")]
 
 
 def test_a_burst_of_equal_transfers_pairs_one_to_one_in_time_order(client, make_case):

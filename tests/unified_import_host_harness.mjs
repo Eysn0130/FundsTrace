@@ -9,7 +9,7 @@ const original = readFileSync(new URL('../static/unified-import.js', import.meta
 assert.equal(original.split("import('/workspace/assets/import-entry.js')").length, 2);
 const source = original.replace("import('/workspace/assets/import-entry.js')", 'loadImportModule()');
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
-function harness(url = 'http://synthetic.test/?case_id=1', loader) {
+function harness(url = 'http://synthetic.test/?case_id=1', loader, ports = {}) {
   let context = { caseId: 1, generation: 1 }, replacement;
   const mounted = [], elements = [], requests = [], warnings = [], listeners = new Map();
   const window = { location: { href: url }, history: { replaceState(_a, _b, location) { replacement = String(location); } },
@@ -20,7 +20,8 @@ function harness(url = 'http://synthetic.test/?case_id=1', loader) {
     document: { createElement: () => ({ remove() { this.removed = true; } }), body: { append(value) { elements.push(value); } } },
     loadImportModule: loader || (async () => ({ mountImport(element, options) { mounted.push({ element, options }); return { dispose() {}, settled() {} }; } })),
     caseContext: () => ({ ...context }), isCurrentCase: value => value.caseId === context.caseId && value.generation === context.generation,
-    toast: value => warnings.push(value), fetch: async path => { requests.push(path); return { ok: true, json: async () => ({ case_id: '1', items: [] }) }; } };
+    toast: value => warnings.push(value), fetch: async path => { requests.push(path); return ports.fetch ? ports.fetch(path) : { ok: true, json: async () => ({ case_id: '1', items: [] }) }; },
+    setTimeout: callback => { Promise.resolve().then(callback); return 0; }, localStorage: ports.localStorage };
   vm.runInNewContext(source, sandbox);
   return { api: window.FundsUnifiedImport, mounted, elements, requests, warnings, listeners,
     replacement: () => replacement, switchCase(value) { context = value; listeners.get('funds:feedback-binding')?.(); } };
@@ -45,4 +46,40 @@ test('the canvas refuses to mount without a case and aborts its owner on page ex
   h.switchCase({ caseId: 1, generation: 3 }); await h.api.open();
   assert.equal(h.mounted.length, 1); assert.equal(h.mounted[0].options.signal.aborted, false);
   h.listeners.get('pagehide')(); assert.equal(h.mounted[0].options.signal.aborted, true);
+});
+
+test('an import redone at start and still running at load is announced once, when it completes', async () => {
+  const resumed = { case_id: '1', import_id: 'b'.repeat(32), surface: 'legacy', filename: '合成 中断.csv', stage: 'importing',
+    resumed_after_restart: true };
+  const store = new Map(), storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+  let checks = 0;
+  const ports = { localStorage: storage, fetch: path => {
+    const done = path.includes('import_id=') && ++checks >= 2;
+    return { ok: true, json: async () => ({ case_id: '1', items: [{ ...resumed, stage: done ? 'done' : 'importing' }] }) };
+  } };
+  const settle = async () => { for (let turn = 0; turn < 20; turn++) await new Promise(done => setImmediate(done)); };
+  const h = harness(undefined, undefined, ports);
+  await h.api.restore(); await settle();
+  // The dialog for the running task mounted meanwhile; the line still follows its completion.
+  assert.equal(h.mounted.length, 1);
+  const lines = h.warnings.filter(text => text.startsWith('该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账'));
+  assert.deepEqual(lines, ['该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账：合成 中断.csv']);
+  assert(h.requests.some(path => path.endsWith('/imports?import_id=' + resumed.import_id)));
+  assert.deepEqual(JSON.parse(store.get('fundsTrace.resumedImportNotices.1')), [resumed.import_id]);
+  const again = harness(undefined, undefined, { localStorage: storage,
+    fetch: () => ({ ok: true, json: async () => ({ case_id: '1', items: [{ ...resumed, stage: 'done' }] }) }) });
+  await again.api.restore(); await settle();
+  assert.equal(again.warnings.length, 0);
+});
+
+test('an import redone after an update is announced with the line the service gives it', async () => {
+  const updated = '该导入曾因程序关闭中断，重启后已按当前版本的读法用保存的原文件自动完成，未重复入账';
+  const resumed = { case_id: '1', import_id: 'c'.repeat(32), surface: 'v1', filename: '合成 更新后.csv', stage: 'done',
+    resumed_after_restart: true, resumed_notice: updated };
+  const store = new Map(), storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+  const ports = { localStorage: storage, fetch: () => ({ ok: true, json: async () => ({ case_id: '1', items: [resumed] }) }) };
+  const settle = async () => { for (let turn = 0; turn < 20; turn++) await new Promise(done => setImmediate(done)); };
+  const h = harness(undefined, undefined, ports);
+  await h.api.restore(); await settle();
+  assert.deepEqual(h.warnings.filter(text => text.startsWith('该导入曾因')), [updated + '：合成 更新后.csv']);
 });
