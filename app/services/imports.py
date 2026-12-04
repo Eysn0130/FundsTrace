@@ -1368,7 +1368,8 @@ def _feedback_summary(plan):
             "review_examples": [{k: r[k] for k in ("member_path", "source_row", "reason_code")}
                                 for r in plan["records"] if r["disposition"] == "review"][:10],
             "unresolved_examples": [{k: r[k] for k in ("member_path", "source_row", "reason_code")}
-                                    for r in plan["records"] if r["disposition"] == "unresolved"][:10]}
+                                    for r in plan["records"] if r["disposition"] == "unresolved"][:10],
+            **({"not_imported": plan["not_imported"]} if plan.get("not_imported") else {})}
 
 
 def _feedback_profile(session):

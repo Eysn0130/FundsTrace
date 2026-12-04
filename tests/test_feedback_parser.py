@@ -512,8 +512,8 @@ def test_actual_decompression_reads_are_also_bounded(monkeypatch):
     source = archive([("tx.csv", table("transaction", [transaction()]))])
     original = feedback._validate_members
 
-    def lower_limit_after_metadata_check(archive):
-        infos = original(archive)
+    def lower_limit_after_metadata_check(archive, **options):
+        infos = original(archive, **options)
         monkeypatch.setattr(feedback, "MAX_MEMBER_BYTES", 4)
         return infos
 

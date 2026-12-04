@@ -36,10 +36,16 @@ MICROSECOND_EVIDENCE_PROFILE = "funds-trace-bank-feedback-v8"
 # the written value, and the ordinary time spellings of the table reader
 # (maintainer rulings 2026-12-02 and lists F9/F10, 2026-12-04).
 SPELLING_PROFILE = "funds-trace-bank-feedback-v9"
-SPELLING_PROFILES = frozenset({SPELLING_PROFILE})
+# v9 plus the intake's member isolation (archive-member-isolation-v1): system
+# metadata (__MACOSX/, ._*, .DS_Store, Thumbs.db) is skipped, a member that
+# cannot be read is listed as not imported and the rest of the package imports.
+ISOLATION_PROFILE = "funds-trace-bank-feedback-v10"
+ISOLATION_PROFILES = frozenset({ISOLATION_PROFILE})
+MEMBER_ISOLATION_POLICY = "archive-member-isolation-v1"
+SPELLING_PROFILES = frozenset({SPELLING_PROFILE, *ISOLATION_PROFILES})
 MICROSECOND_PROFILES = frozenset({MICROSECOND_PROFILE, MICROSECOND_EVIDENCE_PROFILE, *SPELLING_PROFILES})
 EVIDENCE_PROFILES = frozenset({EVIDENCE_PROFILE, MICROSECOND_EVIDENCE_PROFILE})
-PROFILE = SPELLING_PROFILE
+PROFILE = ISOLATION_PROFILE
 CURRENCY_PROFILES = frozenset({CURRENCY_PROFILE, EVIDENCE_PROFILE, *MICROSECOND_PROFILES})
 TEXT_PROFILES = frozenset({TEXT_PROFILE, *CURRENCY_PROFILES})
 CANCELLATION_PROFILES = frozenset({CANCELLATION_PROFILE, *TEXT_PROFILES})
@@ -173,7 +179,21 @@ def record_key(member_path: str, member_sha256: str, source_row: int, identity_d
     return hashlib.sha256(framed.encode("utf-8")).hexdigest()
 
 
-def _validate_members(archive, profile=PROFILE):
+def system_metadata(path):
+    """Finder/Explorer bookkeeping files carry no statement content."""
+    parts = path.rstrip("/").split("/")
+    return "__MACOSX" in parts[:-1] or parts[-1].startswith("._") or parts[-1].casefold() in {".ds_store", "thumbs.db"}
+
+
+# A member's own unreadable content (v10 isolates it); package budgets and
+# unsafe, encrypted or dishonest entries still refuse the whole package.
+_MEMBER_READ_ERRORS = frozenset(("non_csv_member", "invalid_encoding", "binary_member", "invalid_csv", "field_size",
+                                 "missing_header", "duplicate_header", "unknown_schema", "csv_width"))
+
+
+def _validate_members(archive, profile=PROFILE, *, not_imported=None):
+    """The data members to read; with ``not_imported`` (v10) system metadata is
+    skipped and a member that is not CSV is listed there instead of refusing."""
     member_limit = EVIDENCE_MAX_MEMBERS if profile in EVIDENCE_PROFILES else MAX_MEMBERS
     member_bytes = EVIDENCE_MAX_MEMBER_BYTES if profile in EVIDENCE_PROFILES else MAX_MEMBER_BYTES
     expanded_limit = EVIDENCE_MAX_EXPANDED_BYTES if profile in EVIDENCE_PROFILES else MAX_EXPANDED_BYTES
@@ -207,8 +227,13 @@ def _validate_members(archive, profile=PROFILE):
             # a data member. Reading it also applies ZIP/header integrity checks.
             _read_member(archive, info, 0)
             continue
+        if not_imported is not None and system_metadata(name):
+            continue
         if not name.lower().endswith(".csv"):
-            raise FeedbackImportError("non_csv_member")
+            if not_imported is None:
+                raise FeedbackImportError("non_csv_member")
+            not_imported.append((len(seen), name, "non_csv_member"))
+            continue
         if info.file_size > member_bytes or info.file_size < 0:
             raise FeedbackImportError("member_size")
         expanded += info.file_size
@@ -216,7 +241,7 @@ def _validate_members(archive, profile=PROFILE):
             raise FeedbackImportError("expanded_size")
         data_infos.append(info)
     if not data_infos:
-        raise FeedbackImportError("non_csv_member")
+        raise FeedbackImportError(not_imported[0][2] if not_imported else "non_csv_member")
     return data_infos
 
 
@@ -627,6 +652,8 @@ def parse(source, *, profile=PROFILE, transaction_status_policy=None) -> dict:
         source = _flatten_family(source)
     record_limit = max_records(profile)
     rows, records, members, contexts, accounts = [], [], [], [], {}
+    isolate = profile in ISOLATION_PROFILES
+    not_imported = [] if isolate else None
     cancellation_index = CancellationIndex() if profile in CANCELLATION_PROFILES else None
     expanded, transaction_total = 0, 0
     counts = {"accepted": 0, "review": 0, "non_transaction": 0, "auxiliary": 0,
@@ -636,14 +663,31 @@ def parse(source, *, profile=PROFILE, transaction_status_policy=None) -> dict:
         source.seek(0)
         with zipfile.ZipFile(source, "r") as archive:
             infos = (_validate_members(archive, profile) if profile in EVIDENCE_PROFILES
-                     else _validate_members(archive))
+                     else _validate_members(archive, not_imported=not_imported))
+            positions = {info.filename: position for position, info in enumerate(archive.infolist(), 1)}
             for info in infos:
-                payload, expanded = (_read_member(archive, info, expanded, profile) if profile in EVIDENCE_PROFILES
-                                     else _read_member(archive, info, expanded))
+                try:
+                    payload, expanded = (_read_member(archive, info, expanded, profile) if profile in EVIDENCE_PROFILES
+                                         else _read_member(archive, info, expanded))
+                    text, encoding = _decode(payload, profile=profile)
+                    table = _table(text, encoding, profile=profile)
+                    role, header = next(table)
+                    if isolate:
+                        # Read the whole member before any of its records counts.
+                        for _ in _table(text, encoding, profile=profile):
+                            pass
+                except FeedbackImportError as error:
+                    if not isolate or error.code not in _MEMBER_READ_ERRORS:
+                        raise
+                    not_imported.append((positions[info.filename], info.filename, error.code))
+                    continue
+                except (zipfile.BadZipFile, zlib.error):
+                    if not isolate:
+                        raise
+                    # Damaged compressed data (a CRC mismatch) of this member alone.
+                    not_imported.append((positions[info.filename], info.filename, "invalid_archive"))
+                    continue
                 digest = hashlib.sha256(payload).hexdigest()
-                text, encoding = _decode(payload, profile=profile)
-                table = _table(text, encoding, profile=profile)
-                role, header = next(table)
                 member = {"member_path": info.filename, "role": role, "sha256": digest,
                           "size_bytes": len(payload), "encoding": encoding, "row_count": 0}
                 members.append(member)
@@ -699,6 +743,8 @@ def parse(source, *, profile=PROFILE, transaction_status_policy=None) -> dict:
     except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, OSError,
             RuntimeError, NotImplementedError, ValueError, TypeError, AttributeError, zlib.error):
         raise FeedbackImportError("invalid_archive") from None
+    if isolate and not members:
+        raise FeedbackImportError(sorted(not_imported)[0][2])
 
     member_hashes = {member["member_path"]: member["sha256"] for member in members}
     for record in records:
@@ -733,6 +779,8 @@ def parse(source, *, profile=PROFILE, transaction_status_policy=None) -> dict:
                  key: {direction: format(value, ".2f") for direction, value in totals.items()}
                  for key, totals in direction_totals.items()}}
     plan = {"profile": profile, "rows": rows, "records": records, "members": members, "stats": stats}
+    if isolate:
+        plan["not_imported"] = [{"member_path": path, "reason": reason} for _, path, reason in sorted(not_imported)]
     if profile in EVIDENCE_PROFILES:
         plan["_member_families"] = getattr(source, "_feedback_families", {})
     if cancellation_index is not None:

@@ -163,7 +163,8 @@ def test_the_legacy_feedback_package_reads_cny_spellings_and_a_blank_currency(cl
             for n, value in enumerate(LEGACY_SPELLINGS)]
     rows.append(transaction(**{"交易流水号": "SYN-L7", "交易币种": "01", "交易金额": "50.00"}))
     view = package_preview(client, cid, archive(rows))
-    assert view["feedback"]["profile"] == feedback_import.PROFILE == "funds-trace-bank-feedback-v9"
+    assert view["feedback"]["profile"] == feedback_import.PROFILE
+    assert feedback_import.PROFILE in feedback_import.SPELLING_PROFILES
     assert view["feedback"]["reason_counts"]["transaction_valid"] == len(LEGACY_SPELLINGS)
     assert view["feedback"]["reason_counts"]["invalid_currency"] == 1
     # 1 + ... + 7; the 01 row stays pending.
