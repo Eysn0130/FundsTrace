@@ -1087,3 +1087,18 @@ def test_b5_a_statistics_sheet_with_real_rows_stays_pending(client, make_case):
     assert results["alone"][1:3] == (2, {"unknown_table": 2})
     control = workbook_bytes([("明细", [OWN_HEAD, *OWN_ROWS]), ("Sheet2", [OWN_HEAD, *OWN_ROWS])])
     assert_same_everywhere(carried(client, make_case, "0000222233334444-control.xlsx", control), 4)
+
+
+# M6 posting day per column ---------------------------------------------
+
+def test_m6_a_row_without_its_transaction_time_does_not_take_the_posting_day(client, make_case):
+    """P1 reads a posting-only column; a table with a transaction time column keeps it per row."""
+    head = ["交易时间", "记账日期", "对方账号", "对方户名", "收付标志", "交易金额", "币种", "摘要"]
+    rows = [["2024-01-05 09:00:00", "2024-01-05", "SYN-0002", "李四", "收", "100.00", "CNY", "转账"],
+            ["", "2024-01-06", "SYN-0003", "王五", "付", "20.00", "CNY", "转账"]]
+    above = [["账号：0000222233334444"]]
+    results = carried(client, make_case, "posted.csv", lines(*above, head, *rows))
+    assert_same_everywhere(results, 1)
+    booked, unresolved, _reasons, totals, flows = results["alone"]
+    assert (unresolved, totals) == (1, {"CNY": "100.00"})
+    assert [flow[2:4] for flow in flows] == [("100.00", "2024-01-05 09:00:00")]

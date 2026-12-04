@@ -2049,10 +2049,12 @@ def _reading_roles(headers, found):
         found[field] = [{"index": index, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
                          "unit_currency": "", "basis": table_structure_reading.QUERY_OWNER_BASIS,
                          "identity_kind": "card" if field == "self_card" else "account", "query_condition": True}]
-    for field in ("trade_time", "time_part"):
-        for item in found.get(field, ()):
-            if item.get("time_role") in {"posting", "receipt", "settlement"}:
-                item["posting_date_only"] = True
+    # P1 reads a column: only when every time column is a posting-role one.
+    # A table with a transaction time column keeps it for every row (M6).
+    times = [item for field in ("trade_time", "time_part") for item in found.get(field, ())]
+    if times and all(item.get("time_role") in {"posting", "receipt", "settlement"} for item in times):
+        for item in times:
+            item["posting_date_only"] = True
 
 
 def _paired_split_columns(headers, found, profile):
