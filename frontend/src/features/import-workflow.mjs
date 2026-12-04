@@ -1,4 +1,21 @@
 /* Shared import state for both entry points. Hosts own HTTP, leases and refresh. */
+// One folder request carries at most these (the server's multipart and size
+// bounds); a larger folder goes as several folder batches of whole files.
+const FOLDER_FILES = 1000, FOLDER_BYTES = 300 * 1024 * 1024, FOLDER_FILE_BYTES = 256 * 1024 * 1024;
+
+export function folderBatches(files) {
+  const batches = [];
+  let current = [], size = 0;
+  for (const file of files) {
+    // A file the server must refuse on its own never takes its neighbours with it.
+    if (file.size > FOLDER_FILE_BYTES) { batches.push([file]); continue; }
+    if (current.length && (current.length >= FOLDER_FILES || size + file.size > FOLDER_BYTES)) { batches.push(current); current = []; size = 0; }
+    current.push(file); size += file.size;
+  }
+  if (current.length) batches.push(current);
+  return batches;
+}
+
 export function hasFixedPdfLayout(preview) {
   const profile = preview?.table_summary?.profile;
   return profile === 'pdf-review-v1' || profile === 'pdf-text-ledger-v1' || profile === 'pdf-text-observation-v1';
@@ -15,7 +32,7 @@ export function createImportWorkflow(options) {
   const current = (item, token) => alive() && items.includes(item) && item.request === token;
   const active = item => ['uploading', 'previewing', 'committing', 'polling'].includes(item.phase);
   function publish() {
-    snapshot = { items: items.map(({ files, clockStart, timed, autoCancelled, ...item }) => ({ ...item })), selectedId, reading, running, stopped, error, dataVersion, withdrawing };
+    snapshot = { items: items.map(({ files, clockStart, timed, autoCancelled, prepared, ...item }) => ({ ...item })), selectedId, reading, running, stopped, error, dataVersion, withdrawing };
     for (const listener of listeners) listener();
   }
   function task(item) {
@@ -45,6 +62,12 @@ export function createImportWorkflow(options) {
     item.importId = value.import_id; if (!item.directory) item.filename = value.filename; item.preview = value;
     item.mode = value.mode; item.mapping = { ...value.mapping }; item.mappingDrafts[value.mode] = item.mapping; item.referencePolicy = value.reference_policy === 'transaction-reference-v1';
     if (!item.selectionInitialized) { item.marked = value.self_accounts_in_file.map(account => account.account); item.selectionInitialized = true; }
+    // An upload over a package limit arrives as batches of whole members; each
+    // further batch is already a ready import and needs no second upload.
+    if (value.next_batches?.length) {
+      const batches = value.next_batches.map(batch => Object.assign(makeItem(batch.filename), { prepared: batch, materialGroupId: item.materialGroupId }));
+      items.splice(items.indexOf(item) + 1, 0, ...batches);
+    }
     update(item, { dirty: false, phase: 'ready', error: '', referenceReview: undefined });
   }
   function stop(message = '已停止后续文件；已提交任务继续处理') {
@@ -145,11 +168,11 @@ export function createImportWorkflow(options) {
         if (items.some(item => active(item) || item.phase === 'unknown')) break;
         const item = items.find(row => row.phase === 'queued');
         if (!item) break;
-        const token = ++item.request, selected = item.files; item.files = [];
+        const token = ++item.request, selected = item.files, prepared = item.prepared; item.files = []; item.prepared = undefined;
         update(item, { phase: 'uploading' });
         try {
-          const value = item.directory ? await options.client.previewDirectory(selected, lifetime.signal)
-            : await options.client.preview(selected[0], lifetime.signal);
+          const value = prepared ?? (item.directory ? await options.client.previewDirectory(selected, lifetime.signal)
+            : await options.client.preview(selected[0], lifetime.signal));
           if (!current(item, token)) return;
           accept(item, value);
           // Only a fresh upload can authorize automatic submission. Repreview,
@@ -177,7 +200,8 @@ export function createImportWorkflow(options) {
       if (!alive() || token !== intake || !files.length) return;
       if (directory && !options.client.previewDirectory) throw new Error('当前宿主不支持文件夹导入，请选择文件或压缩包。');
       const directoryPath = files[0].webkitRelativePath || files[0].name;
-      const accepted = directory ? [makeItem(directoryPath.includes('/') ? directoryPath.split('/')[0] : '所选文件夹', files, true)]
+      const folder = directoryPath.includes('/') ? directoryPath.split('/')[0] : '所选文件夹';
+      const accepted = directory ? folderBatches(files).map((group, index, all) => makeItem(all.length > 1 ? `${folder}（第${index + 1}批）` : folder, group, true))
         : files.map(file => makeItem(file.name, [file]));
       const materialGroupId = crypto.randomUUID().replaceAll('-', '');
       for (const item of accepted) item.materialGroupId = materialGroupId;

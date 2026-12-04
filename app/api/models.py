@@ -724,6 +724,14 @@ class ImportLayoutReviewIssue(ContractModel):
 ReferencePolicyBasis = Literal["uniform35_source_header", "model_verified_source_columns", "rule_verified_source_columns"]
 
 
+class ImportBatch(ContractModel):
+    """One batch of whole members of an upload that exceeded a package limit."""
+    index: int
+    count: int | None = None
+    original_filename: str
+    original_sha256: str
+
+
 class ImportPreview(ContractModel):
     source_balance_binding: ImportBalanceBinding | None = Field(default=None, exclude_if=lambda binding: binding is None)
     resolution: ResolutionSummary | None = None
@@ -750,6 +758,9 @@ class ImportPreview(ContractModel):
     layout_model_trial_conflict: bool = False
     layout_rule_evidence: ImportRuleLayoutEvidence | None = None
     layout_review_issue: ImportLayoutReviewIssue | None = Field(default=None, exclude_if=lambda issue: issue is None)
+    batch: ImportBatch | None = Field(default=None, exclude_if=lambda batch: batch is None)
+    # The remaining batches of the same upload, each already a ready import.
+    next_batches: list["ImportPreview"] = Field(default_factory=list, exclude_if=lambda batches: not batches)
 
 
 class IntakeMaterial(ContractModel):

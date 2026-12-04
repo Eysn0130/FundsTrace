@@ -48,6 +48,7 @@ _INTAKE_KEY = "_intake_policy"
 _INTAKE_ITEMS = "_intake_items_v1"
 _PDF_MEMBER_OBSERVATIONS = "_pdf_member_observations_v1"
 _MEMBER_ISOLATION = "_member_isolation"
+_BATCH = "_upload_batch_v1"
 _NARRATIVE_DECISIONS = "_narrative_decisions_v1"
 _ACCOUNT_USE_CODE_TRIAL = "_account_use_code_trial_v1"
 _REFERENCE_COLUMNS_TRIAL = "_verified_reference_columns_v1"
@@ -1504,7 +1505,76 @@ def _upload_size(source):
     return size
 
 
-def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence=False, intake_trial=False, *, trial_members=False):
+def _discard_ready(import_ids):
+    """Remove ready sessions this operation created; nothing was committed from them."""
+    removed = []
+    with db.transaction():
+        for import_id in import_ids:
+            for row in db.q_raw("select suffix from import_sessions where import_id=? and stage='ready'", [import_id]):
+                db.x("delete from import_sessions where import_id=? and stage='ready'", [import_id])
+                removed.append((import_id, row["suffix"]))
+    for import_id, suffix in removed:
+        import_preview_cache.discard(import_id)
+        _path(import_id, suffix).unlink(missing_ok=True)
+
+
+def _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence, intake_trial, trial_members, limit):
+    """Import an archive over a package limit as batches of whole members.
+
+    Each batch is an ordinary upload of a ZIP holding those members with their
+    paths and bytes unchanged, so it keeps every existing limit and lifecycle.
+    A batch still over the record limit is halved. If any batch fails, the
+    ready sessions created here are removed and the failure is reported.
+    """
+    try:
+        groups = table_archive.member_batches(source)
+    except table_import.TableImportError as error:
+        failure = ServiceError(400, "invalid_table_file", str(error))
+        failure.failure_kind = "file"
+        raise failure from None
+    if not groups or len(groups) == 1 and len(groups[0]) < 2:
+        raise limit  # One member alone exceeds the limit: nothing to split.
+    source.seek(0)
+    original = {"original_filename": filename, "original_sha256": hashlib.file_digest(source, "sha256").hexdigest(),
+                "original_size": _upload_size(source)}
+    stem = filename[:-len(Path(filename).suffix)] if Path(filename).suffix else filename
+    results, pending = [], list(reversed(groups))
+    try:
+        while pending:
+            if cancelled.is_set():
+                raise _PreviewCancelled()
+            names = pending.pop()
+            with tempfile.TemporaryFile(mode="w+b", prefix="funds-trace-batch-", dir=db.DATA_DIR) as part:
+                try:
+                    table_archive.write_batch(source, names, part)
+                except table_import.TableImportError as error:
+                    failure = ServiceError(400, "invalid_table_file", str(error))
+                    failure.failure_kind = "file"
+                    raise failure from None
+                index = len(results) + 1
+                try:
+                    result = _upload_sync(cancelled, case_id, part, f"{stem}（第{index}批）.zip", surface, resolve_evidence,
+                                          intake_trial, trial_members=trial_members,
+                                          batch={**original, "index": index, "members": len(names)})
+                except ServiceError as error:
+                    if error.message in table_archive.BATCH_LIMIT_ERRORS and len(names) > 1:
+                        half = len(names) // 2
+                        pending.extend([names[half:], names[:half]])
+                        continue
+                    raise
+            results.append(result)
+    except BaseException:
+        _discard_ready([result["import_id"] for result in results])
+        raise
+    for result in results:
+        result["batch"]["count"] = len(results)
+    first = results[0]
+    first["next_batches"] = results[1:]
+    return first
+
+
+def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence=False, intake_trial=False, *, trial_members=False,
+                 batch=None):
     cid = _cid(case_id) if case_id is not None else None
     filename = Path((filename or "transactions.csv").replace("\\", "/")).name
     extension = Path(filename).suffix
@@ -1574,19 +1644,28 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                              if suffix in {".zip", ".rar", ".7z"} else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
             if suffix in {".zip", ".rar", ".7z"} and table_profile in table_archive.SUPPORTED_PROFILES and not books:
                 member_isolation = table_archive.MEMBER_ISOLATION_POLICY
-            parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
-                            feedback_profile=feedback_import.MICROSECOND_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
-                            _auto_event_profile=table_profile in table_import.CLOSED_BANK_SUCCESSORS,
-                            intake_policy=_INTAKE_POLICY if intake_trial else None,
-                            pdf_member_observations=pdf_member_observations, narrative_decisions=intake_trial,
-                            trial_members=trial_members, transaction_status_policy=status_policy,
-                            member_isolation=member_isolation,
-                            recognize_material_feedback=surface == "v1", reported_bank_name_roles=True,
-                            retain_physical_csv=surface == "v1" and not intake_trial,
-                            direction_alternatives=surface == "v1" and not intake_trial,
-                            reported_direction_codes=surface == "v1" and not intake_trial,
-                            transaction_text_columns=(surface == "v1" and not intake_trial and financial_scope is None
-                                                      and suffix in {".csv", ".tsv", ".txt", ".xls", ".xlsx"}))
+            try:
+                parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
+                                feedback_profile=feedback_import.MICROSECOND_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
+                                _auto_event_profile=table_profile in table_import.CLOSED_BANK_SUCCESSORS,
+                                intake_policy=_INTAKE_POLICY if intake_trial else None,
+                                pdf_member_observations=pdf_member_observations, narrative_decisions=intake_trial,
+                                trial_members=trial_members, transaction_status_policy=status_policy,
+                                member_isolation=member_isolation,
+                                recognize_material_feedback=surface == "v1", reported_bank_name_roles=True,
+                                retain_physical_csv=surface == "v1" and not intake_trial,
+                                direction_alternatives=surface == "v1" and not intake_trial,
+                                reported_direction_codes=surface == "v1" and not intake_trial,
+                                transaction_text_columns=(surface == "v1" and not intake_trial and financial_scope is None
+                                                          and suffix in {".csv", ".tsv", ".txt", ".xls", ".xlsx"}))
+            except ServiceError as error:
+                # An isolated upload over a package limit continues as batches
+                # of whole members; a batch reports its limit to its caller.
+                if (batch is None and surface == "v1" and member_isolation and financial_scope is None
+                        and error.message in table_archive.BATCH_LIMIT_ERRORS):
+                    return _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence,
+                                           intake_trial, trial_members, error)
+                raise
             if surface == "v1" and intake_trial and suffix == ".xlsx":
                 reference_basis = parsed[0].attrs.get("table_plan", {}).get("_reference_policy_basis")
             if reference_basis is not None:
@@ -1660,6 +1739,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             request[_PDF_MEMBER_OBSERVATIONS] = True
         if member_isolation:
             request[_MEMBER_ISOLATION] = member_isolation
+        if batch is not None:
+            request[_BATCH] = batch
         evidence_resolution.operation_context(parsed, session["sha256"])
         pure_stamp = None if is_pdf else import_preview_cache.stamp(parsed)
         with db.transaction():
@@ -1717,6 +1798,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             deliberate_confirmation = True
         result["automatic"] = not deliberate_confirmation and reference_basis is None and not (
             result.get("reference_policy_available") and reference_choice_conflict)
+        if batch is not None:
+            result["batch"] = {key: batch[key] for key in ("index", "original_filename", "original_sha256")}
         return result
     except BaseException:
         if created:

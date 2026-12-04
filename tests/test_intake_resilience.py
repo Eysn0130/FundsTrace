@@ -182,7 +182,7 @@ def test_encrypted_zip_is_refused_and_asks_for_the_password(client, database, ma
     assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
 
 
-@pytest.mark.parametrize("attack", ["traversal", "depth", "member_size", "member_count"])
+@pytest.mark.parametrize("attack", ["traversal", "depth", "member_size", "nested_member_count"])
 def test_archive_safety_limits_still_refuse_the_whole_upload(client, database, make_case, monkeypatch, attack):
     cid = make_case("SYN unsafe archive")
     good = ("a.csv", csv_bytes())
@@ -194,9 +194,11 @@ def test_archive_safety_limits_still_refuse_the_whole_upload(client, database, m
         monkeypatch.setattr(table_archive, "MAX_MEMBER_BYTES", 64)
         raw = zipped([good, ("b.xlsx", xlsx_bytes())])
     else:
+        # Top-level members over the count are imported in batches; one nested
+        # container over it cannot be split and still refuses the upload.
         monkeypatch.setattr(table_archive, "EVIDENCE_MAX_MEMBERS", 1)
         monkeypatch.setattr(table_archive, "MAX_MEMBERS", 1)
-        raw = zipped([good, ("b.xlsx", xlsx_bytes())])
+        raw = zipped([("inner.zip", zipped([good, ("b.xlsx", xlsx_bytes())]))])
     response = upload(client, cid, "unsafe.zip", raw)
     assert response.status_code == 400, response.text
     assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0

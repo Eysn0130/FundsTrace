@@ -1,0 +1,108 @@
+"""An archive over a package limit is imported in batches of whole members.
+
+Every batch keeps the existing limits; the totals are the literal synthetic
+values written here.
+"""
+from decimal import Decimal
+
+import pytest
+
+from app import table_archive, table_import
+from test_folder_evidence import complete
+from test_intake_resilience import csv_bytes, directory, upload, xlsx_bytes, zipped
+
+
+def all_flows(client, cid):
+    items, page = [], 1
+    while True:
+        body = client.get(f"/api/v1/cases/{cid}/flows",
+                          params={"granularity": "observations", "page_size": 200, "page": page}).json()
+        items.extend(body["items"])
+        if len(items) >= body["total"] or not body["items"]:
+            return items
+        page += 1
+
+
+def batches(view):
+    return [view, *view.get("next_batches", [])]
+
+
+def commit_all(client, cid, views):
+    for view in views:
+        job = complete(client, cid, view)
+        assert job["stage"] == "done", job
+        assert job["result"]["ok"] == view["table_summary"]["accepted"], job
+
+
+def test_zip_over_the_member_limit_is_imported_in_batches(client, make_case):
+    cid = make_case("SYN many members")
+    members = [(f"m{n:03d}.csv", csv_bytes(f"M{n:03d}", (f"{n}.01",))) for n in range(300)]
+    response = upload(client, cid, "many.zip", zipped(members))
+    assert response.status_code == 200, response.text
+    views = batches(response.json())
+    assert len(views) == 2
+    assert [view["batch"]["index"] for view in views] == [1, 2]
+    assert all(view["batch"]["original_filename"] == "many.zip" for view in views)
+    assert all(len(view["table_summary"]["members"]) <= table_archive.MAX_MEMBERS for view in views)
+    paths = [member["member_path"] for view in views for member in view["table_summary"]["members"]]
+    assert sorted(paths) == [name for name, _ in members]
+    assert sum(view["table_summary"]["accepted"] for view in views) == 300
+    commit_all(client, cid, views)
+    flows = all_flows(client, cid)
+    assert len(flows) == 300
+    assert sum(Decimal(flow["amount"]) for flow in flows) == sum(Decimal(f"{n}.01") for n in range(300))
+
+
+def test_batches_split_further_until_each_keeps_the_record_limit(client, make_case, monkeypatch):
+    for name in ("MAX_RECORDS", "EVIDENCE_MAX_RECORDS"):
+        monkeypatch.setattr(table_archive, name, 5)
+    cid = make_case("SYN record batches")
+    members = [(f"r{n}.csv", csv_bytes(f"R{n}", ("1.00", "2.00", "3.00"))) for n in range(4)]
+    views = batches(upload(client, cid, "rows.zip", zipped(members)).json())
+    assert len(views) == 4
+    assert all(view["table_summary"]["record_total"] <= 5 for view in views)
+    commit_all(client, cid, views)
+    flows = all_flows(client, cid)
+    assert len(flows) == 12 and sum(Decimal(flow["amount"]) for flow in flows) == Decimal("24.00")
+
+
+def test_directory_over_the_record_limit_is_imported_in_batches(client, make_case, monkeypatch):
+    monkeypatch.setattr(table_archive, "EVIDENCE_MAX_RECORDS", 5)
+    cid = make_case("SYN directory batches")
+    members = [(f"folder/r{n}.csv", csv_bytes(f"D{n}", ("1.00", "2.00", "3.00"))) for n in range(3)]
+    response = directory(client, cid, members)
+    assert response.status_code == 200, response.text
+    views = batches(response.json())
+    assert len(views) == 3
+    commit_all(client, cid, views)
+    assert len(all_flows(client, cid)) == 9
+
+
+def test_a_member_that_alone_exceeds_a_limit_still_refuses(client, database, make_case, monkeypatch):
+    monkeypatch.setattr(table_archive, "MAX_MEMBER_BYTES", 400)
+    cid = make_case("SYN oversized member")
+    response = upload(client, cid, "big.zip", zipped([("a.csv", csv_bytes()), ("b.xlsx", xlsx_bytes())]))
+    assert response.status_code == 400, response.text
+    assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
+
+
+def test_a_single_table_over_the_row_limit_stays_refused_with_a_clear_message(client, make_case, monkeypatch):
+    monkeypatch.setattr(table_import, "MAX_RECORDS", 2)
+    cid = make_case("SYN oversized table")
+    response = upload(client, cid, "big.csv", csv_bytes())
+    assert response.status_code == 400
+    assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
+    message = response.json()["error"]["message"]
+    assert "行" in message and "拆分" in message
+
+
+def test_failed_batch_leaves_no_ready_session_behind(client, database, make_case, monkeypatch):
+    monkeypatch.setattr(table_archive, "MAX_MEMBERS", 2)
+    monkeypatch.setattr(table_archive, "EVIDENCE_MAX_MEMBERS", 2)
+    cid = make_case("SYN batch rollback")
+    too_deep = zipped([("one.zip", zipped([("two.zip", zipped([("x.csv", csv_bytes("C"))]))]))])
+    members = [("a.csv", csv_bytes("A")), ("b.csv", csv_bytes("B")), ("deep.zip", too_deep)]
+    response = upload(client, cid, "unsafe.zip", zipped(members))
+    assert response.status_code == 400, response.text
+    assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
+    assert not list((database.DATA_DIR / "uploads").glob("*"))

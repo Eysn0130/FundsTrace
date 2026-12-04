@@ -126,6 +126,12 @@ MEMBER_RETENTION_POLICY = "archive-member-retention-v1"
 MEMBER_ISOLATION_POLICY = "archive-member-isolation-v1"
 EMPTY_MEMBER_REASON = "空文件"
 ENCRYPTED_ARCHIVE_MESSAGE = "压缩包已加密，需要密码；请解除密码后重新上传"
+# Package limits an upload may exceed as a whole and still be imported in
+# batches of whole members, each batch keeping every limit.
+BATCH_LIMIT_ERRORS = frozenset(("反馈包成员数超出安全处理范围", "反馈包累计展开量超出安全处理范围", "反馈包记录数超出安全处理范围"))
+# Bounds on one upload split into batches: declared members and expansion.
+MAX_BATCHED_MEMBERS = 4 * EVIDENCE_MAX_MEMBERS
+MAX_BATCHED_EXPANDED_BYTES = 4 * EVIDENCE_MAX_EXPANDED_BYTES
 # Whole-package refusals raised while reading one member; isolating them would
 # change what the package as a whole is allowed to mean.
 _PACKAGE_MEMBER_ERRORS = frozenset((
@@ -291,6 +297,76 @@ def needs_directory_rules(source):
         return False
     finally:
         source.seek(0)
+
+
+def member_batches(source):
+    """Top-level members in archive order, packed into batches within the CSV-only limits.
+
+    Only the listing is read. A nested container stays one member of its
+    batch. The batch reading re-validates every member and limit.
+    """
+    source.seek(0)
+    try:
+        with rar_archive.open_archive(source) as archive:
+            batches, current, size, total, count, names = [], [], 0, 0, 0, set()
+            for info in archive.infolist():
+                name = _path(info.orig_filename)
+                if name in names:
+                    raise table_import.TableImportError("反馈包包含重复成员路径")
+                names.add(name)
+                if info.flag_bits & 1:
+                    raise table_import.TableImportError(ENCRYPTED_ARCHIVE_MESSAGE)
+                if stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK:
+                    raise table_import.TableImportError("反馈包不接受加密成员或符号链接")
+                if info.is_dir():
+                    continue
+                if not 0 <= info.file_size <= MAX_MEMBER_BYTES:
+                    raise table_import.TableImportError("反馈包单成员超出安全处理大小")
+                count, total = count + 1, total + info.file_size
+                if count > MAX_BATCHED_MEMBERS or total > MAX_BATCHED_EXPANDED_BYTES:
+                    raise table_import.TableImportError("压缩包分批后仍超出安全处理范围，请拆分后上传")
+                if current and (len(current) >= MAX_MEMBERS or size + info.file_size > MAX_EXPANDED_BYTES):
+                    batches.append(current)
+                    current, size = [], 0
+                current.append(info.orig_filename)
+                size += info.file_size
+            return batches + [current] if current else batches
+    except rar_archive.EncryptedArchive:
+        raise table_import.TableImportError(ENCRYPTED_ARCHIVE_MESSAGE) from None
+    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError) as error:
+        if isinstance(error, table_import.TableImportError):
+            raise
+        raise table_import.TableImportError("反馈包读取或完整性校验失败，整包未接纳") from None
+    finally:
+        source.seek(0)
+
+
+def write_batch(source, names, target):
+    """Copy the named top-level members, bytes and paths unchanged, into a new ZIP."""
+    source.seek(0)
+    try:
+        with rar_archive.open_archive(source) as archive, \
+                zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as output:
+            members = {info.orig_filename: info for info in archive.infolist()}
+            for name in names:
+                info, size = members[name], 0
+                entry = zipfile.ZipInfo(_path(name), date_time=(1980, 1, 1, 0, 0, 0))
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                with archive.open(info) as leaf, output.open(entry, "w") as sink:
+                    while block := leaf.read(min(1024 * 1024, MAX_MEMBER_BYTES - size + 1)):
+                        size += len(block)
+                        if size > MAX_MEMBER_BYTES:
+                            raise table_import.TableImportError("反馈包单成员超出安全处理大小")
+                        sink.write(block)
+                if size != info.file_size:
+                    raise table_import.TableImportError("反馈包成员大小校验失败")
+    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError) as error:
+        if isinstance(error, table_import.TableImportError):
+            raise
+        raise table_import.TableImportError("反馈包读取或完整性校验失败，整包未接纳") from None
+    finally:
+        source.seek(0)
+    target.seek(0)
 
 
 def _leaf_suffixes(stream, depth=0, budget=None):

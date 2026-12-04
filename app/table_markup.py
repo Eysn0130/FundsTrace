@@ -145,7 +145,8 @@ def _grid(rows):
                     occupied[(index + below, column + offset)] = True
             column += colspan
             if column > MAX_COLUMNS:
-                raise _error("表格记录数或列数超出安全处理范围")
+                from .table_import import table_size_error
+                raise table_size_error()
         while occupied.pop((index, len(row)), False):
             row.append(None)
         while row and row[-1] is None:

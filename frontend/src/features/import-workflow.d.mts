@@ -14,6 +14,7 @@ export interface ImportItem {
 }
 export interface ImportState { items: ImportItem[]; selectedId: string | null; reading: boolean; running: boolean; stopped: boolean; error: string; withdrawing: boolean; dataVersion: number }
 export function hasFixedPdfLayout(preview: ImportPreview | null | undefined): boolean;
+export function folderBatches<T extends { size: number }>(files: T[]): T[][];
 export interface ImportWorkflow {
   snapshot(): ImportState; subscribe(listener: () => void): () => void; start(): Promise<void>;
   upload(read: (signal: AbortSignal) => File[] | Promise<File[]>, directory?: boolean): Promise<void>;

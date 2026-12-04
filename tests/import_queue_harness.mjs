@@ -275,3 +275,32 @@ test('case revocation clears displayed facts and ignores a late submitted receip
   assert.equal(h.queue.snapshot().dataVersion, 0);
   assert.equal(h.queue.snapshot().items.length, 0);
 });
+
+test('an upload split into batches commits every batch without another upload', async () => {
+  const commits = [];
+  const h = harness({
+    preview: async file => { h.calls.push(file.name);
+      return { ...preview('batch-1'), filename: 'many（第1批）.zip', batch: { index: 1, count: 3 },
+        next_batches: [2, 3].map(n => ({ ...preview(`batch-${n}`), filename: `many（第${n}批）.zip`, batch: { index: n, count: 3 } })) }; },
+    commit: async (id, body) => { commits.push([id, body.material_group_id]); return { case_id: '1', import_id: id }; } });
+  await h.queue.upload(() => files().slice(0, 1));
+  assert.deepEqual(h.calls, ['first.zip']);
+  assert.deepEqual(commits.map(([id]) => id), ['batch-1', 'batch-2', 'batch-3']);
+  assert.equal(new Set(commits.map(([, group]) => group)).size, 1);
+  assert.deepEqual(h.queue.snapshot().items.map(item => [item.filename, item.phase]),
+    [['many（第1批）.zip', 'done'], ['many（第2批）.zip', 'done'], ['many（第3批）.zip', 'done']]);
+});
+
+test('a folder over the request limits is uploaded as folder batches of whole files', async () => {
+  const sent = [];
+  const big = 200 * 1024 * 1024;
+  const folder = [...Array.from({ length: 1001 }, (_, n) => ({ name: `f${n}.csv`, size: 10, webkitRelativePath: `folder/f${n}.csv` })),
+    { name: 'large-a.csv', size: big, webkitRelativePath: 'folder/large-a.csv' },
+    { name: 'large-b.csv', size: big, webkitRelativePath: 'folder/large-b.csv' }];
+  const h = harness({ previewDirectory: async picked => { sent.push(picked); return preview(`directory-${sent.length}`); } });
+  await h.queue.upload(() => folder, true);
+  assert.ok(sent.length >= 3);
+  assert.ok(sent.every(group => group.length <= 1000 && group.reduce((total, file) => total + file.size, 0) <= 300 * 1024 * 1024));
+  assert.deepEqual(sent.flat().map(file => file.name).sort(), folder.map(file => file.name).sort());
+  assert.ok(h.queue.snapshot().items.every(item => item.directory && item.phase === 'done'));
+});

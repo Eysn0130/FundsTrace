@@ -2093,6 +2093,42 @@
         "title": "ImportBalanceRoleTrialRequest",
         "type": "object"
       },
+      "ImportBatch": {
+        "additionalProperties": false,
+        "description": "One batch of whole members of an upload that exceeded a package limit.",
+        "properties": {
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "original_filename": {
+            "title": "Original Filename",
+            "type": "string"
+          },
+          "original_sha256": {
+            "title": "Original Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "original_filename",
+          "original_sha256"
+        ],
+        "title": "ImportBatch",
+        "type": "object"
+      },
       "ImportClockWitness": {
         "additionalProperties": false,
         "properties": {
@@ -3400,6 +3436,16 @@
             "title": "Automatic",
             "type": "boolean"
           },
+          "batch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportBatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "case_id": {
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
@@ -3494,6 +3540,13 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "next_batches": {
+            "items": {
+              "$ref": "#/components/schemas/ImportPreview"
+            },
+            "title": "Next Batches",
+            "type": "array"
           },
           "preview": {
             "items": {

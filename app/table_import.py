@@ -2138,7 +2138,7 @@ def _csv(raw, suffix, profile=IDENTITY_PROFILE):
                 reader = csv.reader(stream, delimiter=delimiter, strict=True)
                 for index, row in enumerate(reader):
                     if index >= MAX_RECORDS:
-                        raise TableImportError("表格记录数或列数超出安全处理范围")
+                        raise table_size_error()
                     sample.append(row)
                     if index >= 99:
                         break
@@ -2187,9 +2187,15 @@ class _DecodedCSV:
         return sheets
 
 
+def table_size_error():
+    """One table over the row or column limit cannot be split into batches."""
+    return TableImportError(f"表格记录数或列数超出安全处理范围（超过{MAX_RECORDS:,}行或{MAX_COLUMNS}列）；"
+                            "单个表格无法自动分批，请按工作表或时间段拆分后上传")
+
+
 def _check_row(row, count):
     if count > MAX_RECORDS or len(row) > MAX_COLUMNS:
-        raise TableImportError("表格记录数或列数超出安全处理范围")
+        raise table_size_error()
     if any(len(_text(value)) > MAX_FIELD for value in row):
         raise TableImportError("表格字段超出安全处理大小")
 
