@@ -92,3 +92,20 @@ describe('a re-read that waits for the user', () => {
     expect(screen.getByRole('button', { name: '重新尝试' })).toBeTruthy();
   });
 });
+
+describe('an original left for review', () => {
+  it('opens its new reading in the import dialog, read without its old registration', async () => {
+    const session = { case_id: '7', import_id: 'b'.repeat(32), surface: 'v1', filename: '合成 手动映射.csv', mode: 'B', mapping: {},
+      stage: 'ready', source_state: 'retained', created_at: '2026-01-01T00:00:00Z', expires_at: null, error_code: null, attempt: 0,
+      source_available: true, recoverable: false, request: null, result: null } as const;
+    const reviewRereadSource = vi.fn(async (_sourceId: string) => ({ import_id: session.import_id }) as never);
+    const imports = vi.fn(async () => ({ case_id: '7', items: [session] }));
+    const opened = vi.fn();
+    render(<UpgradeRereadPanel client={client({ reread: async () => status({ state: 'none', summary: null, message: null,
+      needs_review: [{ source_id: 'a'.repeat(32), filename: '合成 手动映射.csv', reason: 'reread_needs_review' }] }),
+      reviewRereadSource, imports })} caseId="7" scopeSignal={new AbortController().signal} onReview={opened} />);
+    fireEvent.click(await screen.findByRole('button', { name: '重新预览' }));
+    await waitFor(() => expect(opened).toHaveBeenCalledWith(session));
+    expect(reviewRereadSource.mock.calls[0][0]).toBe('a'.repeat(32));
+  });
+});

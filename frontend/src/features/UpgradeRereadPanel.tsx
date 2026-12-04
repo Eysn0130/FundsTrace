@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import type { RereadFact, RereadStatus } from '../../../contracts/api-v1';
+import type { ImportSession, RereadFact, RereadStatus } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1 } from '../panel/host';
 import { linkAbortSignal } from '../panel/cancellation';
 
@@ -15,8 +15,9 @@ const fact = (value: RereadFact | null) => value
   : '不计入';
 
 /** The revision an upgrade re-read wrote for this case (decision P5): what changed, and one-click revert. */
-export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, interval = 1500 }: {
-  client: FundsCaseClientV1; caseId: string; scopeSignal: AbortSignal; onChanged?: () => void; interval?: number;
+export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onReview, interval = 1500 }: {
+  client: FundsCaseClientV1; caseId: string; scopeSignal: AbortSignal; onChanged?: () => void;
+  onReview?: (session: ImportSession) => void; interval?: number;
 }) {
   const [status, setStatus] = useState<RereadStatus | null>(null);
   const [error, setError] = useState('');
@@ -65,6 +66,19 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, int
     } catch (reason) { if (!signal.aborted) setError((reason as Error).message); }
     finally { if (!signal.aborted) setBusy(false); }
   };
+  const openReview = async (sourceId: string) => {
+    const signal = lifetime.current.signal;
+    if (!client.reviewRereadSource || !onReview || busy || signal.aborted) return;
+    setBusy(true); setError('');
+    try {
+      // Read as a fresh upload without its old registration; confirming it replaces that registration.
+      const preview = await client.reviewRereadSource(sourceId, signal);
+      const listed = await client.imports(signal, preview.import_id);
+      const session = listed.items.find(item => item.import_id === preview.import_id && item.case_id === caseId);
+      if (!signal.aborted && session) onReview(session);
+    } catch (reason) { if (!signal.aborted) setError((reason as Error).message); }
+    finally { if (!signal.aborted) setBusy(false); }
+  };
   if (!client.reread) return null;
   const alert = error ? <div role="alert" className="error-banner">{error}</div> : null;
   if (!status || status.case_id !== caseId) return alert;
@@ -99,7 +113,9 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, int
       <span className="source-note">重读后暂时无法导出案件包。</span></div>}
     {review.length > 0 && <div className="source-note"><p>以下原件按新版本读法需要核对，没有自动重读：</p>
       <ul>{review.map((item, index) => <li key={`${item.source_id}:${item.reason}:${index}`}>
-        {`${item.filename} · ${reasons[item.reason] ?? item.reason}${item.rows ? `（${item.rows} 行）` : ''}`}</li>)}</ul></div>}
+        {`${item.filename} · ${reasons[item.reason] ?? item.reason}${item.rows ? `（${item.rows} 行）` : ''}`}
+        {client.reviewRereadSource && onReview && <> <button className="text-button" disabled={busy}
+          onClick={() => void openReview(item.source_id)}>重新预览</button></>}</li>)}</ul></div>}
     {alert}
   </section>;
 }

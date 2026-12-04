@@ -147,7 +147,9 @@ export const api = {
   reread: (id: string, signal?: AbortSignal) => request<RereadStatus>(`${casePath(id)}/reread`, { signal }),
   revertReread: (id: string, signal?: AbortSignal) => request<RereadStatus>(`${casePath(id)}/reread/revert`, { method: 'POST', signal }),
   applyReread: (id: string, signal?: AbortSignal) => request<RereadStatus>(`${casePath(id)}/reread/apply`, { method: 'POST', signal }),
+  reviewRereadSource: (id: string, sourceId: string, signal?: AbortSignal) =>
+    request<ImportPreview>(`${casePath(id)}/reread/sources/${encodeURIComponent(sourceId)}/preview`, { method: 'POST', signal }),
 };
 
-type OptionalUseCase = 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'importSourceMetadata' | 'withdrawImportSource' | 'importRecords' | 'importReview' | 'compareImportRows' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
+type OptionalUseCase = 'previewDirectory' | 'reread' | 'revertReread' | 'applyReread' | 'reviewRereadSource' | 'importSourceMetadata' | 'withdrawImportSource' | 'importRecords' | 'importReview' | 'compareImportRows' | 'importSignedAmounts' | 'importFundsReport' | 'verifyImportSource' | 'importReportRecords' | 'importReportAccounts' | 'downloadFundsReport' | 'importModelTrial' | 'importReferenceTrial' | 'importColumnEvidence' | 'intakeStatus' | 'importIntake' | 'importIntakePage' | 'downloadIntakeMember';
 export type FundsApi = Omit<typeof api, OptionalUseCase> & Partial<Pick<typeof api, OptionalUseCase>>;

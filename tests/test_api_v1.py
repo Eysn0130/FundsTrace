@@ -382,7 +382,10 @@ def test_contract_generation_is_current_and_ignores_inherited_data_directory(tmp
     schema = json.loads((root / "contracts/openapi-v1.json").read_text())
     assert all(path.startswith("/api/v1/") for path in schema["paths"])
     operations = [operation for path in schema["paths"].values() for operation in path.values()]
-    assert len(operations) == len({operation["operationId"] for operation in operations}) == 55
+    assert len(operations) == len({operation["operationId"] for operation in operations}) == 56
+    review = schema["paths"]["/api/v1/cases/{case_id}/reread/sources/{source_id}/preview"]["post"]
+    assert review["operationId"] == "v1_reread_review_preview"
+    assert review["responses"]["200"]["content"]["application/json"]["schema"] == {"$ref": "#/components/schemas/ImportPreview"}
     reread = "/api/v1/cases/{case_id}/reread"
     for path, method, operation_id in ((reread, "get", "v1_reread_status"), (reread + "/revert", "post", "v1_reread_revert"),
                                        (reread + "/apply", "post", "v1_reread_apply")):

@@ -22,7 +22,8 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 | `GET /cases/{case_id}/imports/{import_id}` | 无 | `ImportJob`，进度、结果或安全错误提示 |
 | `GET /cases/{case_id}/reread` | 无 | `RereadStatus`：升级后重读（P5）的状态、进度、按原行与币种的变化摘要、需要重新预览的原件、能否退回 |
 | `POST /cases/{case_id}/reread/revert` | 无 | `RereadStatus`；恢复上一修订，案件重读后又被写入或程序已再次更新时 409 `reread_revert_blocked` |
-| `POST /cases/{case_id}/reread/apply` | 无 | `RereadStatus`；按当前版本重新重读，含用户退回过的代次；有导入进行中时 409 |
+| `POST /cases/{case_id}/reread/apply` | 无 | `RereadStatus`；按当前版本重新重读，只能从退回、排队、失败、需要核对、大案件等待、等待导入状态发起，含用户退回过的代次；后台忙时 `queued=true`；有导入进行中时 409 |
+| `POST /cases/{case_id}/reread/sources/{source_id}/preview` | 无 | `ImportPreview`；重读留下待核对的原件按“没有旧登记的全新上传”预览，用户确认提交时在同一写入事务里撤回旧登记 |
 
 表中路径均追加在 `/api/v1` 后。契约完整字段见 [OpenAPI](../contracts/openapi-v1.json) 和由同一 schema 生成的 [TypeScript](../contracts/api-v1.d.ts)。
 

@@ -706,7 +706,35 @@ def status(case_id):
                 if state in ("running", "pending") else None,
                 "summary": summary, "message": _message(summary) if summary else _state_message(state),
                 "revert_available": state == "current" and blocked is None, "revert_blocked": blocked,
-                "needs_review": json.loads(row["review_json"]) if row.get("review_json") else []}
+                "needs_review": _still_to_review(case_id, row)}
+
+
+def _still_to_review(case_id, row):
+    """The originals left for review whose registration is still the one the re-read left."""
+    items = json.loads(row["review_json"]) if row.get("review_json") else []
+    if not items:
+        return []
+    active = {item["source_id"] for item in db.q_raw("""select source_id from import_source_operations
+        where case_id=? and active and source_id in (select unnest(?::varchar[]))""", [case_id, [item["source_id"] for item in items]])}
+    return [item for item in items if item["source_id"] in active]
+
+
+def review_preview_sync(cancelled, case_id, source_id):
+    """A preview of an original left for review, read as a fresh upload into the case without
+    its old registration; confirming it replaces that registration in the same write."""
+    from . import imports
+    with db._lock:
+        _require_case(case_id)
+        listed = {item["source_id"] for item in _still_to_review(case_id, _row(case_id) or {})}
+        rows = db.q_raw("""select s.* from import_sessions s join import_source_operations o
+            on o.case_id=s.case_id and o.source_id=s.import_id and o.active where s.case_id=? and s.import_id=?""",
+                        [case_id, source_id])
+    if source_id not in listed or not rows:
+        raise ServiceError(404, "reread_review_not_found", "这份原件不在需要核对的列表中")
+    old = rows[0]
+    with imports._source(old, snapshot=True) as stream:
+        return imports._upload_sync(cancelled, str(case_id), stream, old["filename"], old["surface"],
+                                    replacing=frozenset({source_id}), review_of=source_id)
 
 
 DEFERRED = "案件较大，待案件包分片功能上线后再重读"

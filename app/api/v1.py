@@ -333,6 +333,14 @@ def reread_apply(case_id: CaseId):
     return upgrade_reread.apply(int(case_id))
 
 
+@router.post("/cases/{case_id}/reread/sources/{source_id}/preview", response_model=ImportPreview,
+             operation_id="v1_reread_review_preview")
+async def reread_review_preview(case_id: CaseId, source_id: ImportId):
+    """Preview an original the re-read left for review; confirming it replaces its old registration."""
+    with imports._naming_redo_preview():
+        return await imports._execute_preview(upgrade_reread.review_preview_sync, int(case_id), source_id)
+
+
 @router.get("/cases/{case_id}/resolution", response_model=ResolutionRegistry, operation_id="v1_resolution")
 def resolution(case_id: CaseId):
     return evidence_resolution.registry(case_id)

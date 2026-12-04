@@ -67,7 +67,7 @@ export function ImportHistoryDialog({ target, client, scopeSignal, importId, act
   return <Modal title="导入记录" onClose={onClose} busy={cleanBusy}>
     <div className="modal-context">当前案件 <strong>{target.name}</strong><span>{importId ? '指定导入记录 · 仅本案' : '最近 100 条 · 仅本案'}</span>{importId && onShowAll && <button className="text-button" onClick={onShowAll}>查看最近导入记录</button>}</div>
     <div className="history-toolbar"><p className="muted">继续导入前会重新预览，不会自动写入。下列为导入当时的历史回执，撤回后仍保留；当前有效流水以案件统计和现有来源关联为准，保留回执不表示历史问题已解决。</p><button className="button secondary" disabled={loading} onClick={() => setReload(value => value + 1)}>刷新记录</button></div>
-    {!importId && <UpgradeRereadPanel client={client} caseId={target.caseId} scopeSignal={scopeSignal} onChanged={() => setReload(value => value + 1)} />}
+    {!importId && <UpgradeRereadPanel client={client} caseId={target.caseId} scopeSignal={scopeSignal} onChanged={() => setReload(value => value + 1)} onReview={onOpen} />}
     {error && <div role="alert" className="error-banner">{error}<button onClick={() => setReload(value => value + 1)}>重试记录查询</button></div>}
     {actionError && <div role="alert" className="error-banner">{actionError}</div>}
     <div className="import-history" aria-busy={loading}>

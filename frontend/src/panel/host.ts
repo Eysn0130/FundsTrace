@@ -50,6 +50,8 @@ export interface FundsCaseClientV1 {
   reread?(signal?: AbortSignal): Promise<RereadStatus>;
   revertReread?(signal?: AbortSignal): Promise<RereadStatus>;
   applyReread?(signal?: AbortSignal): Promise<RereadStatus>;
+  /** A preview of an original the re-read left for review; confirming it replaces its old registration. */
+  reviewRereadSource?(sourceId: string, signal?: AbortSignal): Promise<ImportPreview>;
 }
 
 export interface FundsHostActionsV1 {

@@ -56,6 +56,9 @@ _RESUMED_AFTER_RESTART = "_resumed_after_restart"
 GENERATION_KEY = "_interpretation_generation"
 UPGRADE_REREAD_KEY = "_upgrade_reread"
 UPGRADE_REVERTED_KEY = "_upgrade_reverted"
+# A user's own new reading of an original an upgrade re-read left for review:
+# its write withdraws that registration in the same transaction.
+REREAD_REPLACES_KEY = "_reread_replaces"
 # The code that froze a commit request, and when: a redo runs that request only
 # under the same code; after an update the original is previewed again first.
 _CODE_IDENTITY_KEY = "_code_identity"
@@ -1529,7 +1532,7 @@ def _upload_size(source):
 
 
 def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence=False, intake_trial=False, *, trial_members=False,
-                 redo_probe_of=None, replacing=()):
+                 redo_probe_of=None, replacing=(), review_of=None):
     cid = _cid(case_id) if case_id is not None else None
     filename = Path((filename or "transactions.csv").replace("\\", "/")).name
     extension = Path(filename).suffix
@@ -1691,6 +1694,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             if redo_probe_of is not None:
                 # A redo's preview of an interrupted import's original (F45): never the user's upload.
                 request[_REDO_PROBE_OF] = redo_probe_of
+            if review_of is not None:
+                request.update({REREAD_REPLACES_KEY: review_of, UPGRADE_REREAD_KEY: review_of})
             session["request_json"] = _json(request) if request else None
             db.x("""insert into import_sessions(import_id,case_id,surface,filename,suffix,sha256,size_bytes,
                       mode,mapping_json,columns_json,request_json,stage,created_at,updated_at,expires_at,source_state)
@@ -2120,8 +2125,10 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                     and parsed[5]["accepted"] <= reference_trial["previous_accepted"]):
                 raise ServiceError(422, "reference_layout_not_admitted", "分列试算未增加可采纳的原始交易记录")
             evidence_resolution.operation_context(parsed, session["sha256"])
-            _bind_feedback_plan(session["case_id"], parsed)
-            _bind_table_plan(session["case_id"], parsed, source=session)
+            # A reviewed re-read previews again as a fresh upload without the registration it replaces.
+            replacing = frozenset({request[REREAD_REPLACES_KEY]}) if request.get(REREAD_REPLACES_KEY) else frozenset()
+            _bind_feedback_plan(session["case_id"], parsed, replacing)
+            _bind_table_plan(session["case_id"], parsed, source=session, excluded_sources=replacing)
             if reference_trial is not None:
                 selected_facts = _reference_non_number_facts(parsed[4])
                 additions = selected_facts.keys() - prior_facts.keys()
@@ -2407,6 +2414,13 @@ def _run(import_id, prepared=None):
             current = _session(session["case_id"], import_id, session["surface"])
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
+            if replaced := request.get(REREAD_REPLACES_KEY):
+                # The user confirmed a new reading of this original: its registration goes with this write.
+                active = db.q_raw("""select batch_id from import_source_operations where case_id=? and source_id=? and active""",
+                                  [session["case_id"], replaced])
+                if not active:
+                    raise ServiceError(409, "reread_source_changed", "这份原件的旧登记已经变化，请关闭后重新核对")
+                _withdraw_batch(session["case_id"], active[0]["batch_id"])
             if financial_scope:
                 posting_owner.require_current(current,financial_scope,request.get("ready_revision"),ready=False)
             if (book_receipt := request.get(ordinary_book_review.KEY)) and book_receipt.get("choice"):
@@ -3079,6 +3093,9 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     request[_CONFIRMED_LAYOUT] = layout
                     if _TRIAL_LAYOUT_DECISION in stored:
                         request[_TRIAL_LAYOUT_DECISION] = stored[_TRIAL_LAYOUT_DECISION]
+            for key in (REREAD_REPLACES_KEY, UPGRADE_REREAD_KEY):
+                if key in stored:
+                    request[key] = stored[key]
             from . import upgrade_reread
             request[GENERATION_KEY] = upgrade_reread.REREAD_GENERATION
             request.update({_CODE_IDENTITY_KEY: code_identity(), _COMMITTED_AT_KEY: _now().isoformat()}, **(extra or {}))

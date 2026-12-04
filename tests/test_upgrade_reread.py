@@ -850,3 +850,26 @@ def test_the_reading_registry_is_pinned_to_the_generation():
     """Changing how an original is read without bumping REREAD_GENERATION fails here (P5)."""
     assert upgrade_reread.READINGS_PINNED == {upgrade_reread.REREAD_GENERATION: upgrade_reread.readings_digest()}, (
         "the readings changed: bump REREAD_GENERATION, say what it changed and pin the new digest")
+
+
+def test_an_original_left_for_review_is_previewed_and_confirmed_in_its_place(client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic case mapped by hand, reviewed")
+    load(client, cid, HEADER + ROWS, mapping=lambda mapping: {k: v for k, v in mapping.items() if k != "currency"})
+    upgrade(monkeypatch)
+    upgrade_reread.run_pending()
+    [item] = status(client, cid)["needs_review"]
+    preview = client.post(f"/api/v1/cases/{cid}/reread/sources/{item['source_id']}/preview")
+    assert preview.status_code == 200, preview.text
+    view = preview.json()
+    submission = {"mode": view["mode"], "mapping": view["mapping"]}
+    if view.get("layout_review") or view.get("ready_evidence"):
+        submission["ready_revision"] = (view.get("ready_evidence") or view["layout_review"])["revision"]
+    base = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    assert client.post(base + "/commit", json=submission).status_code == 200
+    assert poll(client, cid, view["import_id"])["stage"] == "done"
+    # Read as a fresh upload without the old registration, which went with the write.
+    assert counted(client, cid) == (3, "150.00")
+    assert database.q("select count(*) n from import_source_operations where case_id=? and active", [cid])[0]["n"] == 1
+    assert status(client, cid)["needs_review"] == []
+    missing = client.post(f"/api/v1/cases/{cid}/reread/sources/{item['source_id']}/preview")
+    assert missing.status_code == 404
