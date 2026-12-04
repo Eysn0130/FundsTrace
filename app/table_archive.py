@@ -14,7 +14,7 @@ from pathlib import PurePosixPath
 import stat
 import zipfile
 
-from . import feedback_import, table_import, table_cancellations, import_attachments, pdf_text_observations, rar_archive
+from . import feedback_import, table_import, table_cancellations, import_attachments, pdf_text_observations, rar_archive, table_xls
 
 
 IDENTITY_PROFILE = "funds-trace-table-archive-v1"
@@ -263,13 +263,15 @@ def system_metadata(path):
 
 
 def encrypted(source):
-    """Whether a ZIP declares any encrypted member; malformed input is left to the reader."""
+    """Whether a ZIP or 7z needs a password; malformed input is left to the reader."""
     try:
         source.seek(0)
         if rar_archive.is_rar(source):
             return False
-        with zipfile.ZipFile(source) as archive:
+        with rar_archive.open_archive(source) as archive:
             return any(info.flag_bits & 1 for info in archive.infolist())
+    except rar_archive.EncryptedArchive:
+        return True
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError):
         return False
     finally:
@@ -311,7 +313,7 @@ def _leaf_suffixes(stream, depth=0, budget=None):
             if budget["bytes"] > EVIDENCE_MAX_EXPANDED_BYTES:
                 raise ValueError("profile_expanded_size_limit")
             suffix = PurePosixPath(name).suffix.lower()
-            if suffix in {".zip", ".rar"}:
+            if suffix in {".zip", ".rar", ".7z"}:
                 if depth >= MAX_DEPTH:
                     raise ValueError("profile_depth_limit")
                 with archive.open(info) as member:
@@ -320,57 +322,25 @@ def _leaf_suffixes(stream, depth=0, budget=None):
                     raise ValueError("profile_member_size_mismatch")
                 if suffix == ".rar" and not rar_archive.is_rar(io.BytesIO(payload)):
                     continue  # An opaque historical attachment keeps its own disposition.
+                if suffix == ".7z" and not rar_archive.is_7z(io.BytesIO(payload)):
+                    yield suffix
+                    continue
                 yield from _leaf_suffixes(io.BytesIO(payload), depth + 1, budget)
             else:
-                yield suffix
+                # WPS .et is read as BIFF and macro-enabled .xlsm as XLSX.
+                yield {".et": ".xls", ".xlsm": ".xlsx"}.get(suffix, suffix)
 
 
 def evidence_profile(source):
     """Opt actual XLS members into the XLS-capable profile without reading business table payloads.
 
-    Only nested ZIP payloads are opened to inspect their member metadata. The
-    normal parser still validates every leaf and owns the public error. A
-    container by itself must not upgrade historical CSV interpretation.
+    Only nested container payloads are opened to inspect their member
+    metadata. The normal parser still validates every leaf and owns the public
+    error. A container by itself must not upgrade historical CSV interpretation.
     """
-    budget = {"members": 0, "bytes": 0}
-
-    def contains_xls(stream, depth=0):
-        with rar_archive.open_archive(stream) as archive:
-            names = set()
-            for info in archive.infolist():
-                budget["members"] += 1
-                if budget["members"] > EVIDENCE_MAX_MEMBERS:
-                    raise ValueError("profile_member_limit")
-                name = _path(info.orig_filename)
-                if name in names or info.flag_bits & 1 or stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK:
-                    raise ValueError("invalid_profile_member")
-                names.add(name)
-                if info.is_dir():
-                    continue
-                if not 0 <= info.file_size <= MAX_MEMBER_BYTES:
-                    raise ValueError("profile_member_size_limit")
-                budget["bytes"] += info.file_size
-                if budget["bytes"] > EVIDENCE_MAX_EXPANDED_BYTES:
-                    raise ValueError("profile_expanded_size_limit")
-                suffix = PurePosixPath(name).suffix.lower()
-                if suffix == ".xls":
-                    return True
-                if suffix in {".zip", ".rar"}:
-                    if depth >= MAX_DEPTH:
-                        raise ValueError("profile_depth_limit")
-                    with archive.open(info) as member:
-                        payload = member.read(MAX_MEMBER_BYTES + 1)
-                    if len(payload) != info.file_size:
-                        raise ValueError("profile_member_size_mismatch")
-                    if info.filename.lower().endswith(".rar") and not rar_archive.is_rar(io.BytesIO(payload)):
-                        continue  # Opaque historical attachments retain their own disposition.
-                    if contains_xls(io.BytesIO(payload), depth + 1):
-                        return True
-            return False
-
     try:
         source.seek(0)
-        if contains_xls(source):
+        if any(suffix == ".xls" for suffix in _leaf_suffixes(source)):
             return BANK_SOURCE_XLS_PROFILE
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError):
         pass  # The normal parser owns archive validation and its public error.
@@ -2271,10 +2241,14 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     # The complete, size-checked payload owns these bytes now.
                     # Keep no second chunk buffer through member interpretation.
                     chunks.clear()
+                    if member_isolation and not metadata:
+                        # A workbook is read by its leading bytes; the name stays the member path.
+                        suffix = table_xls.detected_suffix(payload, suffix)
                     if metadata:
                         # Never read as a table: retained without a flow or a failure.
                         merge(import_attachments.plan(payload, path, system_metadata=True), path, prefix)
-                    elif suffix == ".zip" or suffix == ".rar" and rar_archive.is_rar(io.BytesIO(payload)):
+                    elif (suffix == ".zip" or suffix == ".rar" and rar_archive.is_rar(io.BytesIO(payload))
+                          or member_isolation and suffix == ".7z" and rar_archive.is_7z(io.BytesIO(payload))):
                         if depth >= MAX_DEPTH:
                             raise table_import.TableImportError("反馈包嵌套层数超出安全处理范围")
                         visit(io.BytesIO(payload), path, depth + 1)
@@ -2388,6 +2362,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 raise
                         merge(part, path, prefix)
                     payload = None
+        except rar_archive.EncryptedArchive:
+            raise table_import.TableImportError(ENCRYPTED_ARCHIVE_MESSAGE) from None
         except (zipfile.BadZipFile, RuntimeError, OSError, ValueError) as error:
             if isinstance(error, table_import.TableImportError):
                 raise

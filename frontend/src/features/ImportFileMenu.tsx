@@ -117,7 +117,7 @@ export function ImportFileMenu({ id, anchor, node, original, physicalFile, item,
     value => value.member_path === node.memberPaths[0] && !['xls', 'xlsx'].includes(value.encoding)) : undefined;
   const sourceName = metadata?.filename || (item.directory ? `${item.filename}.zip` : item.filename);
   const sourceAvailable = metadata?.source_available ?? item.job?.source_available ?? item.resume?.source_available ?? false;
-  const nativeCopy = !!sourceId && !!actions?.sourceCopy && !isArchive && /\.(csv|tsv|txt|xls|xlsx|pdf)$/i.test(sourceName);
+  const nativeCopy = !!sourceId && !!actions?.sourceCopy && !isArchive && /\.(csv|tsv|txt|xls|xlsx|xlsm|et|pdf)$/i.test(sourceName);
   const withdrawn = item.job?.withdrawn || metadata?.withdrawn;
   const originalKind = original.kind === 'folder' ? '文件夹' : isArchive ? '压缩包' : '文件';
   const canWithdraw = !withdrawn && !!client.withdrawImportSource && !!metadata?.active_batch_id

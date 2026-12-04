@@ -961,7 +961,7 @@ def _table_journals(check, paths):
                 or encoding == "xls" and source_profiles[source_id] not in table_import.XLS_READER_PROFILES
                 or source_profiles[source_id] in table_import.STANDALONE_XLS_PROFILES and encoding != "xls"
                 or encoding == "xls" and source_profiles[source_id] in table_import.XLS_EVIDENCE_ARCHIVE_PROFILES
-                   and not re.search(r"\.xls/worksheets/[0-9]{4}$", path, re.IGNORECASE)):
+                   and not re.search(r"\.(?:xls|et)/worksheets/[0-9]{4}$", path, re.IGNORECASE)):
             _invalid("自动表格成员元数据无效")
         if encoding == "xls":
             xls_members.add((source_id, path))
@@ -2147,6 +2147,9 @@ def _validate_package(content, directory):
                     mapping = json.loads(mapping_json) if isinstance(mapping_json, str) else None
                     suffix = Path(filename).suffix.lower() if isinstance(filename, str) else ""
                     from . import pdf_import, pdf_text_import, pdf_text_observations, table_import, table_archive
+                    if suffix in {".xls", ".xlsx", ".xlsm", ".et"} and parser_version in table_import.SUPPORTED_PROFILES:
+                        # Read by its leading bytes; the parser version records BIFF or XLSX.
+                        suffix = ".xls" if parser_version in table_import.XLS_READER_PROFILES else ".xlsx"
                     pdf_profiles = {pdf_import.PROFILE: pdf_import, pdf_text_import.PROFILE: pdf_text_import,
                                     **dict.fromkeys(pdf_text_observations.PROFILES, pdf_text_observations)}
                     pdf_source = parser_version in pdf_profiles
@@ -2179,7 +2182,7 @@ def _validate_package(content, directory):
                                                and (parser_version not in {table_tiered_headers.PROFILE, *table_import.TRIAL_XLSX_PROFILES}
                                                     or suffix == ".xlsx")
                                                and (parser_version != table_import.CODED_BANK_CSV_TRIAL_PROFILE or suffix == ".csv")
-                                               and ((suffix in (".zip", ".rar") and parser_version in table_archive.SUPPORTED_PROFILES and sheet == ""
+                                               and ((suffix in (".zip", ".rar", ".7z") and parser_version in table_archive.SUPPORTED_PROFILES and sheet == ""
                                                      and (suffix == ".zip" or parser_version in table_import.NATIVE_OBSERVATION_PROFILES))
                                                     or (suffix in (".csv", ".tsv", ".txt", ".xlsx", ".xls")
                                                         and parser_version in table_import.SUPPORTED_PROFILES

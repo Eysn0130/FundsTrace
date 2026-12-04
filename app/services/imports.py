@@ -59,7 +59,9 @@ _PDF_TEXT_READERS = {
     pdf_text_import.PROFILE: pdf_text_import, **dict.fromkeys(pdf_text_observations.PROFILES, pdf_text_observations),
 }
 _PDF_PROFILES = (pdf_import.PROFILE, *_PDF_TEXT_READERS)
-_extensions = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".zip", ".rar"}
+_extensions = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".zip", ".rar", ".7z"}
+# Spreadsheet names whose reader is chosen by the leading bytes (table_xls.detected_suffix).
+_workbook_names = {".xlsm", ".et"}
 _max_upload = 300 * 1024 * 1024
 _preview_lock = threading.Lock()
 JOURNAL_CHUNK_RECORDS = 5_000
@@ -210,7 +212,8 @@ def _known_file_failure(error):
     # olefile/xlrd raise these for bytes that are not a readable BIFF workbook
     # (HTML or text saved as .xls, truncated containers); still the file's format.
     known = (table_import.TableImportError, feedback_import.FeedbackImportError,
-             csv.Error, UnicodeError, zipfile.BadZipFile, OleFileError, xlrd.XLRDError, CompDocError)
+             csv.Error, UnicodeError, zipfile.BadZipFile, OleFileError, xlrd.XLRDError, CompDocError,
+             rar_archive.ArchiveFormatError)
     visiting, checked = set(), set()
 
     def visit(value):
@@ -367,6 +370,8 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
         if table_profile in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES):
             if suffix == ".rar" and not rar_archive.is_rar(source):
                 raise table_import.TableImportError("RAR文件签名不符，整包未接纳")
+            if suffix == ".7z" and not rar_archive.is_7z(source):
+                raise table_import.TableImportError("7z文件签名不符，整包未接纳")
             standalone_profile = table_profile == table_import.STANDALONE_FEEDBACK_PROFILE
             reported_subaccount_fields = table_profile == table_import.REPORTED_SUBACCOUNT_FIELDS_PROFILE
             subaccount_profile = reported_subaccount_fields or table_profile in (
@@ -1505,9 +1510,15 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     extension = Path(filename).suffix
     suffix = extension.lower() or ".csv"
     is_pdf = suffix == ".pdf" and intake_trial and surface == "v1"
-    pdf_member_observations = intake_trial and suffix in {".zip", ".rar"}
-    if suffix not in _extensions and not is_pdf:
-        raise ServiceError(400, "unsupported_file_type", "请上传 CSV、TXT、TSV、Excel、ZIP 或 RAR 文件")
+    pdf_member_observations = intake_trial and suffix in {".zip", ".rar", ".7z"}
+    if suffix not in _extensions | _workbook_names and not is_pdf:
+        raise ServiceError(400, "unsupported_file_type", "请上传 CSV、TXT、TSV、Excel、WPS 表格、ZIP、RAR 或 7z 文件")
+    # A workbook is read by its leading bytes: HTML or XML saved as .xls, a
+    # renamed XLSX, macro-enabled .xlsm (macros are never run) and WPS .et.
+    # The display name keeps the real extension.
+    from app import table_xls
+    suffix = table_xls.detected_suffix(source.read(4096), suffix)
+    source.seek(0)
     if is_pdf and cid is None:
         raise ServiceError(422, "pdf_case_required", "请先选择案件，再上传 PDF")
     # Decide the parser before shortening the display name, and never remove
@@ -1527,7 +1538,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                        if surface=="v1" and not intake_trial and posting_owner.active else None)
     if expected_size > _max_upload:
         raise ServiceError(400, "file_too_large", "文件超过 300MB，请拆分后重新上传")
-    if suffix == ".zip" and table_archive.encrypted(source):
+    if suffix in {".zip", ".7z"} and table_archive.encrypted(source):
         failure = ServiceError(400, "encrypted_archive", table_archive.ENCRYPTED_ARCHIVE_MESSAGE)
         failure.failure_kind = "file"
         raise failure
@@ -1551,7 +1562,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             if books:
                 archive_profile = table_archive.BANK_SOURCE_EVIDENCE_PROFILE
                 resolve_evidence = True
-            elif suffix in {".zip", ".rar"}:
+            elif suffix in {".zip", ".rar", ".7z"}:
                 resolve_evidence = (resolve_evidence or intake_trial or evidence_resolution.complete_family(source)
                                     or evidence_resolution.declared_auxiliary_family(source))
                 archive_profile = table_archive.evidence_profile(source)
@@ -1559,9 +1570,9 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             # XLSX, text, attachments) is read like a directory.
             table_profile = (((archive_profile if resolve_evidence or archive_profile in table_archive.XLS_EVIDENCE_PROFILES
                                or table_archive.needs_directory_rules(source) else table_archive.PROFILE)
-                              if books or suffix == ".rar" or table_archive.should_parse(source, native_observations=True, retain_opaque=intake_trial) else None)
-                             if suffix in {".zip", ".rar"} else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
-            if suffix in {".zip", ".rar"} and table_profile in table_archive.SUPPORTED_PROFILES and not books:
+                              if books or suffix in {".rar", ".7z"} or table_archive.should_parse(source, native_observations=True, retain_opaque=intake_trial) else None)
+                             if suffix in {".zip", ".rar", ".7z"} else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
+            if suffix in {".zip", ".rar", ".7z"} and table_profile in table_archive.SUPPORTED_PROFILES and not books:
                 member_isolation = table_archive.MEMBER_ISOLATION_POLICY
             parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
                             feedback_profile=feedback_import.MICROSECOND_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
@@ -3356,7 +3367,7 @@ def _open_registered_member(session, member):
 
     member_path = member["member_path"]
     original = _source(session, snapshot=True)
-    if session["suffix"] not in (".zip", ".rar"):
+    if session["suffix"] not in (".zip", ".rar", ".7z"):
         return original, session["filename"]
     worksheet = (table_import.archive_workbook_path(member_path)
                  if member.get("sheet") and member["size_bytes"] == 0 else None)

@@ -13,14 +13,14 @@ export interface ImportTreeNode {
 const extension = (name: string) => name.split('.').at(-1)?.toLowerCase();
 export function importIcon(name: string, kind?: ImportTreeNode['kind']) {
   const type = extension(name);
-  return kind === 'folder' ? 'folder' : kind === 'archive' || type === 'zip' || type === 'rar' ? 'import-file-zip'
-    : kind === 'sheet' || type === 'xlsx' || type === 'xls' ? 'import-file-type-xls' : type === 'csv' ? 'import-file-type-csv' : type === 'tsv' ? 'import-file-type-tsv' : type === 'txt' ? 'import-file-type-txt'
+  return kind === 'folder' ? 'folder' : kind === 'archive' || type === 'zip' || type === 'rar' || type === '7z' ? 'import-file-zip'
+    : kind === 'sheet' || type === 'xlsx' || type === 'xls' || type === 'xlsm' || type === 'et' ? 'import-file-type-xls' : type === 'csv' ? 'import-file-type-csv' : type === 'tsv' ? 'import-file-type-tsv' : type === 'txt' ? 'import-file-type-txt'
       : type === 'pdf' ? 'import-file-type-pdf' : 'import-file-type-generic';
 }
 export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
   return items.map(item => {
     const root: ImportTreeNode = { id: item.id, itemId: item.id, name: item.filename, path: '',
-      kind: item.directory ? 'folder' : /\.(zip|rar)$/i.test(item.filename) ? 'archive' : 'file',
+      kind: item.directory ? 'folder' : /\.(zip|rar|7z)$/i.test(item.filename) ? 'archive' : 'file',
       children: [], memberPaths: [], fileCount: 0, dispositions: {} };
     const tableSummary = item.job?.result?.table_summary ?? item.preview?.table_summary;
     const summary = tableSummary ?? item.job?.result?.feedback ?? item.preview?.feedback;
@@ -41,10 +41,10 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
         path = path ? `${path}/${parts[index]}` : parts[index];
         let node = lookup.get(path);
         if (!node) {
-          const file = index === parts.length - 1 ? /\.[^./]+$/.test(parts[index]) : !!sheetName && index === parts.length - 2 && /\.(?:xls|xlsx)$/i.test(parts[index]);
+          const file = index === parts.length - 1 ? /\.[^./]+$/.test(parts[index]) : !!sheetName && index === parts.length - 2 && /\.(?:xls|xlsx|xlsm|et)$/i.test(parts[index]);
           const sheet = index === parts.length - 1 && sheetName;
           node = { id: `${item.id}:${path}`, itemId: item.id, name: sheet || parts[index], path,
-            kind: sheet ? 'sheet' : /\.(zip|rar)$/i.test(parts[index]) ? 'archive' : file ? 'file' : index === parts.length - 1 ? 'sheet' : 'folder',
+            kind: sheet ? 'sheet' : /\.(zip|rar|7z)$/i.test(parts[index]) ? 'archive' : file ? 'file' : index === parts.length - 1 ? 'sheet' : 'folder',
             children: [], memberPaths: [], fileCount: 0, dispositions: {} };
           parent.children.push(node); lookup.set(path, node);
         }

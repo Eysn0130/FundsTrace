@@ -166,7 +166,7 @@ export function ImportTree({ roots, items, selectedId, onOpen, onContext, query 
       onContextMenu={onContext ? event => { event.preventDefault(); event.stopPropagation(); context(node, event.currentTarget, { x: event.clientX, y: event.clientY }); } : undefined}>
       {level > 1 && <span className="ft-tree-guides" aria-hidden="true"><span className="ft-tree-elbow" />{ancestorLines.slice(1).map((continues, ancestor) => continues ? <span key={ancestor} className="ft-tree-ancestor" style={{ left: `${ancestor * 24 + 16 - ((level - 1) * 24 + (!node.children.length ? 24 : 0))}px` }} /> : null)}</span>}
       <div className="ft-tree-line"><div className="ft-tree-label">{node.children.length ? <button type="button" className="ft-tree-toggle" tabIndex={-1} aria-label={`${isOpen ? '收起' : '展开'}${node.name}`} onClick={event => { event.stopPropagation(); toggle(node.id); }}><ImportIcon name="chevron-right" className={isOpen ? 'is-expanded' : ''} /></button> : node.kind === 'folder' || node.kind === 'archive' || level === 1 ? <span className="ft-tree-toggle" /> : null}
-        <ImportIcon name={importIcon(node.name, node.kind)} className={`ft-file-icon ${node.kind === 'sheet' || /\.(xls|xlsx|csv)$/i.test(node.name) ? 'is-spreadsheet' : ''}`} />
+        <ImportIcon name={importIcon(node.name, node.kind)} className={`ft-file-icon ${node.kind === 'sheet' || /\.(xls|xlsx|xlsm|et|csv)$/i.test(node.name) ? 'is-spreadsheet' : ''}`} />
         <ImportFileName className="ft-tree-name" name={node.name} path={node.path || node.name} />
         <span className="ft-tree-state">{showTerminal ? <>
           <span className="ft-tree-terminal" data-tone={failed ? 'danger' : 'success'} aria-hidden={!metadataActive || undefined} title={state.label}>
