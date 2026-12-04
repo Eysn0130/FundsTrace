@@ -11,6 +11,7 @@ import pytest
 from app import importer, table_archive, table_import
 from app.services import imports
 from test_feedback_import_api import complete
+from package_formats import layered
 
 
 def preview(client, cid, content, filename="synthetic.csv"):
@@ -352,7 +353,11 @@ def test_trial_template_direction_uses_existing_enums_on_the_registered_source(
     ordinary = make_case("Synthetic prior direction template")
     old = preview(client, ordinary, raw)
     assert old["table_summary"]["profile"] == table_import.VOUCHER_REFERENCE_PROFILE
-    assert old["table_summary"]["reason_counts"] == {"missing_direction": 2}
+    # The ordinary structure reading (F21) reads the 进出标志 spelling of a
+    # direction column; 进出标识 is not on its list.
+    ordinary_rows = 2 if heading == "进出标志" else 0
+    assert old["table_summary"]["reason_counts"] == (
+        {"transaction_valid": 2} if ordinary_rows else {"missing_direction": 2})
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     cid = make_case("Synthetic declared direction template")
@@ -362,8 +367,12 @@ def test_trial_template_direction_uses_existing_enums_on_the_registered_source(
     assert summary["reason_counts"] == {"transaction_valid": 2}
     assert view["mapping"]["direction"] == heading and view["automatic"] and not view["layout_model_trial"]
     assert complete(client, cid, view)["result"]["ok"] == 2
-    assert complete(client, ordinary, old)["result"]["ok"] == 0
+    assert complete(client, ordinary, old)["result"]["ok"] == ordinary_rows
     expected = {("00023456", "00012345", "8.34"), ("00012345", "00023456", "2.15")}
+    # The ordinary reading books 进 as received by the own card and 出 as paid.
+    ordinary_flows = client.get(f"/api/v1/cases/{ordinary}/flows").json()["items"]
+    assert {(row["payer_account"], row["payee_account"], row["amount"]) for row in ordinary_flows} == (
+        expected if ordinary_rows else set())
     with database._lock:
         database._con.close()
         database._con = None
@@ -746,7 +755,7 @@ def test_envelope_replay_does_not_reuse_different_facts_from_manual_table_mappin
     assert source_snapshot(database, cid, view["import_id"]) == frozen
     assert receipt(client, cid, view["import_id"]) == first["result"]
     archive = case_packages.export_package(cid)[0]
-    assert json.loads(_members(archive)["meta.json"])["format"] == 6
+    assert layered(json.loads(_members(archive)["meta.json"])) == 6
     restored = case_packages.import_package(archive)["case_id"]
     if archive_profile == "funds-trace-table-archive-v3":
         assert len(client.get(f"/api/v1/cases/{restored}/flows").json()["items"]) == 2

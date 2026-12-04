@@ -1,4 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type DragEvent } from 'react';
+import { RESUMED_LINE } from './resumed-import';
 import type { ImportPreview, ImportSession } from '../../../contracts/api-v1';
 import { Modal } from '../components/Modal';
 import { useFeedback } from '../feedback/Feedback';
@@ -415,6 +416,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
             : <p>原列、说明原行和全表流水已核证。可开始导入。</p>}</div>}
           {attachment && <p role="note">{attachmentReason ? feedbackReason(attachmentReason) : '附件内容暂不可预览。'}</p>}
 
+          {complete && (item.job?.resumed_after_restart || item.resume?.resumed_after_restart) && <p className="source-note" role="status">{item.job?.resumed_notice ?? item.resume?.resumed_notice ?? RESUMED_LINE}。</p>}
           {item.error && <div className={unknown || complete || item.phase === 'skipped' ? 'warning-banner' : 'error-banner'} role="alert"><span>{item.error}</span>{unknown && <p>导入结果暂无法确认，请重新查询进度，确认前不会再次提交。</p>}{unknown && item.importId && <button className="button secondary" onClick={() => void flow?.query(item.id)}>重新查询进度</button>}{item.phase === 'failed' && item.importId && (item.preview || item.resume?.source_available) && item.job?.recoverable !== false && <button className="button secondary" onClick={() => void flow?.repreview(item.id)}>{item.preview ? '重新预览后重试' : '重试恢复预览'}</button>}</div>}
 
           {!showResultDetails && inspectable && (preview || mappingRows.length > 0) && <section className="ft-mapping-section"><div className="ft-section-heading"><h4>字段映射</h4><p className="ft-header-detection">{documents.length ? documents.map((document, index) => <span key={index}>{document.header_row != null ? `表头第 ${String(document.header_row)} 行` : '表头未能唯一识别'}{index < documents.length - 1 ? '；' : ''}</span>) : classified ? '表头未识别' : '表头行未确定'}{distinctColumns.length > 0 && <> · 已识别 {recognized.size} / {distinctColumns.length} 个字段</>}</p>{item.dirty && <span>映射已修改</span>}</div>

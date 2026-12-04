@@ -14,6 +14,7 @@ from app.services import imports
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 from test_feedback_package import _archive, _members, _mutate
+from package_formats import layered
 
 
 COLUMNS = tuple("交易卡号 交易账号 查询反馈结果原因 交易户名 交易证件号码 交易时间 交易金额 交易余额 收付标志 交易对手账卡号 现金标志 对手户名 对手身份证号 对手开户银行 摘要说明 交易币种 交易网点名称 交易发生地 交易是否成功 传票号 IP地址 MAC地址 对手交易余额 交易流水号 日志号 凭证种类 凭证号 交易柜员号 备注 商户名称 商户代码 交易类型".split())
@@ -181,7 +182,7 @@ def test_mixed_v1_v2_package_keeps_versions_notes_and_no_originals(client, datab
     complete(client, cid, preview(client, cid, content, "synthetic.zip"))
     package = case_packages.export_package(cid)[0]
     members = _members(package)
-    assert json.loads(members["meta.json"])["format"] == 6
+    assert layered(json.loads(members["meta.json"])) == 6
     assert json.loads(members["meta.json"])["source_files"] == "not_included"
     assert not any(path.endswith((".csv", ".zip")) for path in members)
     restored = case_packages.import_package(package)["case_id"]

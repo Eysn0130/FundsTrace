@@ -123,7 +123,8 @@ def cte(source_sql, *, include_ids=False):
     """WITH prefix exposing original selected_observations and selected_facts.
 
     Source joins may repeat an ID; an observation is one (case_id,id). Confirmed
-    events merge only selected observations, using their selected minimum ID.
+    events merge only selected observations, represented by the selected
+    member whose original row comes first by content (_funds_event_keys).
     Unresolved observations remain distinct rows without a uniqueness claim.
     """
     selected_ids = """,list(cast(id as varchar) order by id) over (partition by case_id,fact_event_id,
@@ -183,14 +184,29 @@ def cte(source_sql, *, include_ids=False):
         left join resolved_events e on e.case_id=m.case_id and e.event_id=m.event_id
         left join same_side_folds ss on ss.case_id=s.case_id and ss.flow_id=s.id
         left join mirror_pairs mp on mp.case_id=s.case_id and mp.flow_id=coalesce(ss.kept_id,s.id)
+    ), _funds_event_keys as (
+        -- A confirmed event is represented by its member whose original row
+        -- comes first by content (member digest and size, physical row,
+        -- member path: same_side_pairs.stable_keys), never by the lower ID,
+        -- so neither the import order nor a container chooses it.
+        select s.case_id _funds_key_case,s.id _funds_key_flow,
+            min((m.sha256,m.size_bytes,r.source_row,r.member_path)) _funds_key
+        from _funds_selected s
+        join event_members em on em.case_id=s.case_id and em.flow_id=s.id and em.status='confirmed'
+        join flow_sources fs on fs.case_id=s.case_id and fs.flow_id=s.id
+        join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        where r.disposition in ('imported','duplicate')
+        group by s.case_id,s.id
     ), _funds_ranked as (
         -- One fact per event, else per fold: a same-side payment the user
         -- judged one (same_side_folds) joins its kept record, and that record
         -- its two-ledger mirror, so one fact may hold more than two records.
-        select *,
+        select * exclude (_funds_key_case,_funds_key_flow,_funds_key),
             row_number() over (partition by case_id,fact_event_id,
                 case when fact_event_id is null then coalesce(fact_rep_id,id) end
-                order by id<>coalesce(fact_rep_id,id),id) _funds_rank,
+                order by id<>coalesce(fact_rep_id,id),_funds_key nulls last,id) _funds_rank,
             count(*) over (partition by case_id,fact_event_id,
                 case when fact_event_id is null then coalesce(fact_rep_id,id) end) observation_count,
             count(*) filter (where fact_same_side_kept is null or fact_same_side_kept=id) over (partition by case_id,
@@ -198,7 +214,7 @@ def cte(source_sql, *, include_ids=False):
             -- All records of one same-side class share its fact's partition.
             count(fact_same_side_kept) over (partition by case_id,
                 fact_event_id,case when fact_event_id is null then coalesce(fact_rep_id,id) end) _funds_same_side_count{selected_ids}
-        from selected_observations
+        from selected_observations left join _funds_event_keys on _funds_key_case=case_id and _funds_key_flow=id
     ), selected_facts as (
         select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank,fact_rep_id,
                           fact_mirror_peer_id,fact_mirror_rule,fact_same_side_kept,_funds_mirror_count,_funds_same_side_count),
@@ -537,9 +553,9 @@ def observation_edges(case_id, source_sql, params):
     return db.q_raw(cte(source_sql) + """, _funds_edge_reps as (
             select payer_account,payee_account,first_value(id) over w fact_id,
                 first_value(payer_account) over w rep_payer,first_value(payee_account) over w rep_payee
-            from selected_observations
+            from _funds_ranked
             window w as (partition by case_id,fact_event_id,case when fact_event_id is null then coalesce(fact_rep_id,id) end
-                order by id<>coalesce(fact_rep_id,id),id rows between unbounded preceding and unbounded following))
+                order by _funds_rank rows between unbounded preceding and unbounded following))
         select fact_id,payer_account,payee_account,rep_payer,rep_payee from _funds_edge_reps
         where coalesce(payer_account,'')<>'' and coalesce(payee_account,'')<>''
           and (rep_payer is distinct from payer_account or rep_payee is distinct from payee_account)
@@ -577,16 +593,20 @@ def from_rows(case_id, rows):
                 kept = fact.get("fact_rep_id")
                 key = (("event", fact["fact_event_id"]) if fact["fact_status"] == "confirmed"
                        else ("mirror", kept) if kept is not None else ("observation", fact["id"]))
-                if key in grouped:
-                    grouped[key]["observation_count"] += 1
-                    if key[0] == "mirror" and fact["id"] == kept:
-                        # The kept (earlier) record represents the fold.
-                        grouped[key] = {**fact, "amount": fact["fact_amount"], "currency": fact["fact_currency"],
-                                        "observation_count": grouped[key]["observation_count"]}
-                    continue
-                grouped[key] = {**fact, "amount": fact["fact_amount"], "currency": fact["fact_currency"],
-                                "observation_count": 1}
-        facts = sorted(grouped.values(), key=lambda row: row["id"])
+                grouped.setdefault(key, []).append(fact)
+        # The kept record represents a fold; a confirmed event its member whose
+        # original row comes first by content, as the cte ranks them.
+        from .same_side_pairs import stable_keys
+        order = stable_keys(case_id, [fact["id"] for key, values in grouped.items()
+                                      if key[0] == "event" and len(values) > 1 for fact in values])
+        facts = []
+        for key, values in grouped.items():
+            fact = (next((fact for fact in values if fact["id"] == key[1]), values[0]) if key[0] == "mirror" else
+                    min(values, key=lambda fact: (fact["id"] not in order, order.get(fact["id"], ()), fact["id"]))
+                    if key[0] == "event" else values[0])
+            facts.append({**fact, "amount": fact["fact_amount"], "currency": fact["fact_currency"],
+                          "observation_count": len(values)})
+        facts.sort(key=lambda row: row["id"])
         funds = _row_summary(facts)
         canonical = []
         for fact in facts:

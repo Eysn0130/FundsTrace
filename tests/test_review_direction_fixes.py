@@ -527,15 +527,13 @@ def test_the_committed_source_records_its_reading(client, database, make_case):
     case_id = make_case("Reading provenance")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "交易币种"]
     view, job = _import(client, case_id, "reading.csv", _csv(headers, [["2030-06-01 09:00:00", A, B, "-1.00", "CNY"]]))
-    expected = {"amount_sign": "amount-sign-reading-v1"}
-    assert importer.valid_readings(expected)
-    assert job["result"]["readings"] == expected
+    expected = job["result"]["readings"]
+    assert expected["amount_sign"] == "amount-sign-reading-v1" and importer.valid_readings(expected)
     page = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()
     assert page["readings"] == expected
     [stored] = database.q_raw("select readings_json from import_sources where case_id=?", [int(case_id)])
     assert json.loads(stored["readings_json"]) == expected
-    # The case package carries readings in T1's readings layer (format 10);
-    # until that layer is on this branch a package does not carry them.
+    # The case package carries readings in the readings layer (format 10).
     from app import case_packages
     if "readings" in getattr(case_packages, "PACKAGE_LAYERS", {}):
         from test_mirror_pending_groups import export_import

@@ -186,10 +186,18 @@ def _competing(rows, selected, unproved):
 
 
 def selected_order_upper_bound(postings, currency):
-    """Capacity of the chosen postings if their reported clock orders availability."""
+    """Capacity of the chosen postings if their reported clock orders availability.
+
+    A midnight without an offset may be a dropped time of day (time_precision.of):
+    it spans its day, so like an equal clock it does not order an opposite
+    posting of that day.
+    """
     def clock(row):
         return row["clock"]
 
+    if any(credit["clock"].date() == debit["clock"].date() and time.min in (credit["clock"].time(), debit["clock"].time())
+           for credit in postings if credit["direction"] == "in" for debit in postings if debit["direction"] == "out"):
+        return None
     ordered = sorted(postings, key=clock)
     credits = [row for row in ordered if row["direction"] == "in"]
     total_credit = available = joint_upper = 0
