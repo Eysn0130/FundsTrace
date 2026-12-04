@@ -2052,9 +2052,15 @@ def _card_links(case_id, pairs):
     ids = sorted({flow_id for pair in pairs for flow_id in pair})
     if not ids:
         return {}
-    raw = {row["id"]: row for row in db.q_raw("""select f.id,f.payer_account,f.payee_account,f.self_account,
+    # Numbers read by their spelling key (F15), before any card alias.
+    raw = {row["id"]: row for row in db.q_raw("""select f.id,coalesce(p.account,f.payer_account) payer_account,
+            coalesce(q.account,f.payee_account) payee_account,coalesce(s.account,f.self_account) self_account,
             exists(select 1 from resolved_endpoints e where e.case_id=f.case_id and e.flow_id=f.id) typed
-        from flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, ids])}
+        from flows f
+        left join account_spellings p on p.case_id=f.case_id and p.raw=f.payer_account
+        left join account_spellings q on q.case_id=f.case_id and q.raw=f.payee_account
+        left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account
+        where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, ids])}
     candidates = {}
     for payer_id, payee_id in pairs:
         payer, payee = raw.get(payer_id), raw.get(payee_id)
@@ -2067,8 +2073,9 @@ def _card_links(case_id, pairs):
             candidates[(payer_id, payee_id)] = (payee["payer_account"], payer["self_account"])
     if not candidates:
         return {}
-    owned = {row["account"] for row in db.q_raw("""select distinct raw_self_account account from effective_flows
-        where case_id=? and raw_self_account in (select unnest(?::varchar[]))""",
+    owned = {row["account"] for row in db.q_raw("""select distinct coalesce(s.account,f.self_account) account from flows f
+        left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account
+        where f.case_id=? and coalesce(s.account,f.self_account) in (select unnest(?::varchar[]))""",
         [case_id, sorted({card for card, _ in candidates.values()})])}
     return {pair: link for pair, link in candidates.items() if link[0] not in owned}
 
@@ -2119,9 +2126,12 @@ def rebuild(case_id):
 
     Returns True when the stored pairs or group verdicts changed.
     """
-    # The card aliases the user's answers state come first: they decide on
-    # which relation the records of those answers now stand.
-    aliased = _judged_cards(case_id)
+    # Spellings of one number are read as one account (F15), and the card
+    # aliases the user's answers state come next: they decide on which
+    # relation the records of those answers now stand.
+    from . import account_keys
+    aliased = account_keys.refresh(case_id)
+    aliased = _judged_cards(case_id) or aliased
     # The user's facts about pairs of records apply before the rules, for as
     # long as both records of a pair are present, whatever is imported or
     # withdrawn around them (a later import can make a rule applicable to
