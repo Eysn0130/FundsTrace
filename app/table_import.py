@@ -3075,9 +3075,9 @@ def _excel(raw, suffix, *, mark_errors=False):
 # how one of its cells reads; a ready saved under an earlier version is asked
 # for a new preview instead of booking such rows unseen. Parser versions are
 # unchanged; stored receipts are not reinterpreted.
-# Versions: 1 amounts (F8), 2 currencies (F9).
+# Versions: 1 amounts (F8), 2 currencies (F9), 3 times (F10).
 CELL_READING_KEY = "_cell_reading_interpretation"
-CELL_READING_VERSION = 2
+CELL_READING_VERSION = 3
 CELL_READING_USED = "_cell_reading_used"
 _CELL_READING = contextvars.ContextVar("funds_trace_cell_reading", default=None)
 
@@ -3207,7 +3207,20 @@ def _historical_money(value, candidate):
 _COMPACT_DATED_CLOCK = re.compile(r"[0-9]{8} [0-9]{2}:[0-9]{2}:[0-9]{2}")
 
 
-def _time(value, *, compact_dated_clock=False):
+def _time(value, *, compact_dated_clock=False, day_month=None):
+    """Read a date or date-time cell; an ordinary spelling the historical grammar rejects is read in it (F10).
+
+    ``day_month`` is the order the cell's whole column proves for d/m/yyyy dates.
+    """
+    parsed = _historical_time(value, compact_dated_clock=compact_dated_clock)
+    if parsed is None and isinstance(_raw(value), str) and (
+            plain := table_time_formats.plain_time(_text(value), day_month=day_month)) is not None:
+        if (parsed := _historical_time(plain)) is not None:
+            _read_spelling(3)
+    return parsed
+
+
+def _historical_time(value, *, compact_dated_clock=False):
     value = _raw(value)
     if isinstance(value, dt.datetime):
         return value if value.tzinfo is None else None
@@ -3246,7 +3259,8 @@ def _date_only(value):
     if isinstance(value, dt.date):
         return True
     raw = _text(value).replace("年", "-").replace("月", "-").replace("日", "")
-    return bool(re.fullmatch(r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{8}", raw))
+    # A d/m/yyyy or m/d/yyyy date is a date too, whichever order its column proves (F10).
+    return bool(re.fullmatch(r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{8}|\d{1,2}([-/.])\d{1,2}\1\d{4}", raw))
 
 
 def _shown_time(value):
@@ -3509,6 +3523,50 @@ def validate_corroborated_trade_clock(value, raw):
         return False
 
 
+def _plain_clock(raw):
+    clock = (plain := table_time_formats.plain_clock(raw)) and table_financial.clock(plain)
+    if clock is not None:
+        _read_spelling(3)
+    return clock
+
+
+def _day_month_order(values):
+    """The order the d/m/yyyy dates of one column prove (F10): 'dmy' when one
+    value's first part exceeds 12, 'mdy' when one value's second part does,
+    'undecided' when none does or both orders are proved by different values."""
+    first = second = False
+    for value in values:
+        if parts := table_time_formats.day_month_parts(_text(value)):
+            first |= parts[0] > 12 >= parts[1]
+            second |= parts[1] > 12 >= parts[0]
+    return "dmy" if first and not second else "mdy" if second and not first else "undecided"
+
+
+def _day_month_candidates(candidates, row, rows, index, orders):
+    """This row's time candidates carrying the day/month order their whole column proves.
+
+    ``orders`` caches each column of the sheet, read once from this row, the
+    first holding such a date, to the sheet's end (rows of a consumed sheet
+    before it are already released).
+    """
+    fields = ("trade_time", "time_part")
+    shaped = {item["index"] for field in fields for item in candidates.get(field, ())
+              if table_time_formats.day_month_parts(_text(_value(row, item)))}
+    if not shaped:
+        return candidates
+    for column in shaped - orders.keys():
+        orders[column] = _day_month_order(cells[column] for cells in chain((row,), rows[index:])
+                                          if cells is not None and column < len(cells))
+    return {field: [{**item, "day_month": orders[item["index"]]} if field in fields and item["index"] in shaped
+                    else item for item in items] for field, items in candidates.items()}
+
+
+def _undecided_day_month(row_candidates):
+    """The 1-based column whose day/month order its dates do not prove, if this row reads one."""
+    return next((item["index"] + 1 for field in ("trade_time", "time_part") for item in row_candidates.get(field, ())
+                 if item.get("day_month") == "undecided"), None)
+
+
 def _financial_times(row, candidates, issues, *, corroboration_notes=None, compact_dated_clock=False, source_parts=None):
     """Normalize every date/clock candidate before comparing semantic values."""
     if corroboration_notes is not None:
@@ -3519,6 +3577,9 @@ def _financial_times(row, candidates, issues, *, corroboration_notes=None, compa
             return corroborated
     clocks, dates = [], []
     present = False
+    # A clock cell beside a separate date cell also reads 09.05.03, 90503 and
+    # a nanosecond fraction (F10).
+    dated = any(_text(value := _value(row, item)) and _date_only(value) for item in candidates.get("trade_time", []))
     for item in candidates.get("time_part", []):
         source = _value(row, item)
         raw = _text(source)
@@ -3530,6 +3591,8 @@ def _financial_times(row, candidates, issues, *, corroboration_notes=None, compa
                 continue
             value = (table_time_formats.precise_clock(raw) if item.get("precise_time") and item.get("time_format") == "HHMMSSFFFFFF"
                      else table_financial.clock(raw))
+            if value is None and dated and not item.get("time_format"):
+                value = _plain_clock(raw)
             if value is None:
                 issues.append("invalid_time")
             else:
@@ -3547,6 +3610,9 @@ def _financial_times(row, candidates, issues, *, corroboration_notes=None, compa
             issues.append("invalid_time")
             continue
         clock = table_financial.clock(raw)
+        if (clock is None and dated and not item.get("time_format") and not _date_only(value)
+                and _norm(item.get("source_name", "")) in _CLOCK_HEADERS):
+            clock = _plain_clock(raw)
         if clock is not None:
             clocks.append(clock)
             if source_parts is not None:
@@ -3560,7 +3626,8 @@ def _financial_times(row, candidates, issues, *, corroboration_notes=None, compa
     for item, value, declared_date, compact in dates:
         zoned = table_time_formats.source_time_value(_text(value))
         parsed = (_time(zoned["wall_clock"]) if any(item.get("zoned_time") for item in candidates.get("trade_time", []))
-                  and zoned["basis"] == "explicit_offset" else _time(value, compact_dated_clock=compact))
+                  and zoned["basis"] == "explicit_offset" else _time(value, compact_dated_clock=compact,
+                                                                     day_month=item.get("day_month")))
         if parsed is None:
             issues.append("invalid_time")
             continue
@@ -3594,6 +3661,8 @@ def _zoned_fields(row, time_candidates, financial):
     zoned = [(item, table_time_formats.source_time_value(_text(_value(row, item))))
              for item in time_candidates.get("trade_time", []) if item.get("zoned_time") and _text(_value(row, item))] if financial else []
     explicit = [value for _, value in zoned if value["basis"] == "explicit_offset"]
+    if any(value["offset"] not in _text(_value(row, item)) for item, value in zoned if value["basis"] == "explicit_offset"):
+        _read_spelling(3)  # an offset written without its colon (F10)
     if explicit:
         if len(explicit) != len(zoned) or len({value["utc"] for value in explicit}) > 1:
             return {}, "conflicting_time"
@@ -7143,6 +7212,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         plan["documents"].append(document)
         member_count = 0
         ambiguous_layouts = {}
+        day_month_orders = {}
         pending_leaf = None
         tier_binding = None
         included = sheet.get("included_positions")
@@ -7315,6 +7385,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     movement_units, document["header_rows"][-1], index, row, candidates)
                 if sheet["path"] in workbook_money_issues:
                     money_problem, unit_origin = "unknown_unit", workbook_money_issues[sheet["path"]]
+                row_money_candidates = _day_month_candidates(row_money_candidates, row, raw_rows, index, day_month_orders)
                 interpreted = True
                 outcome, row_candidates, row_reference_policy, interpreter, options = _interpret_table_row(
                     row, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
@@ -7329,6 +7400,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         row, headers, row_candidates, outcome, declarations, header_row=document["header_rows"][-1],
                         source_row=index, error_cells=direction_error_cells, interpreter=interpreter, options=options)
                 result, disposition, reason, parsed_details = outcome
+                if reason == "invalid_time" and (column := _undecided_day_month(row_candidates)):
+                    # The row waits for the order to be decided at its original position (F10).
+                    parsed_details["reason"] = f"原表第 {column} 列日期的日、月顺序不能由整列确定，待决。"
                 if money_problem and disposition not in {"non_transaction", "auxiliary"}:
                     result, disposition, reason = None, "unresolved", money_problem
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,

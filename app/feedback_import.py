@@ -19,7 +19,7 @@ import zipfile
 import zlib
 
 from app.feedback_cancellations import CancellationIndex, Observation, PAIR_FIELDS, POLICY, cancellation_text
-from . import money, source_transaction_status
+from . import money, source_transaction_status, table_time_formats
 
 
 # Rule changes must not give unchanged physical occurrences new identities.
@@ -33,7 +33,8 @@ EVIDENCE_PROFILE = "funds-trace-bank-feedback-v6"
 MICROSECOND_PROFILE = "funds-trace-bank-feedback-v7"
 MICROSECOND_EVIDENCE_PROFILE = "funds-trace-bank-feedback-v8"
 # v7 plus the ordinary CNY spellings and a blank currency read as CNY, keeping
-# the written value (maintainer rulings 2026-12-02 and list F9, 2026-12-04).
+# the written value, and the ordinary time spellings of the table reader
+# (maintainer rulings 2026-12-02 and lists F9/F10, 2026-12-04).
 SPELLING_PROFILE = "funds-trace-bank-feedback-v9"
 SPELLING_PROFILES = frozenset({SPELLING_PROFILE})
 MICROSECOND_PROFILES = frozenset({MICROSECOND_PROFILE, MICROSECOND_EVIDENCE_PROFILE, *SPELLING_PROFILES})
@@ -366,7 +367,16 @@ def _money(value, field):
         return None, f"invalid_{field}"
 
 
-def _time(value, *, fractional=False):
+def _time(value, *, fractional=False, spellings=False):
+    """The closed time form; with ``spellings`` (v9) also its ordinary spellings (20240105 09:05:03,
+    2024年01月05日 09时05分03秒, 09.05.03, nine-digit nanoseconds kept to microseconds)."""
+    parsed = _closed_time(value, fractional=fractional)
+    if parsed is None and spellings and (plain := table_time_formats.plain_time(value)) is not None:
+        parsed = _closed_time(plain, fractional=fractional)
+    return parsed
+
+
+def _closed_time(value, *, fractional=False):
     pattern = _FRACTIONAL_TIME if fractional else _TIME
     if not pattern.fullmatch(value) or not 1900 <= int(value[:4]) <= 2100:
         return None
@@ -429,7 +439,8 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
     amount, amount_reason = _money(source["交易金额"], "amount")
     balance, balance_reason = (_money(source["交易余额"], "balance")
                                if source["交易余额"] else (None, None))
-    trade_time = _time(source["交易时间"], fractional=profile in MICROSECOND_PROFILES)
+    trade_time = _time(source["交易时间"], fractional=profile in MICROSECOND_PROFILES,
+                       spellings=profile in SPELLING_PROFILES)
     direction = {"进": "in", "入": "in", "出": "out"}.get(source["收付标志"])
     reasons = []
     if amount is not None and amount < 0:
@@ -514,7 +525,8 @@ def _cancellation_observation(source, record, profile=PROFILE):
                 and issues[0] in {"negative_reversal_text", "negative_revocation_text",
                                   "negative_reversal_revocation_text"}
                 and cancellation_text(source))
-    return Observation(record["record_no"], scope, source["交易流水号"], _time(source["交易时间"], fractional=profile in MICROSECOND_PROFILES),
+    return Observation(record["record_no"], scope, source["交易流水号"], _time(source["交易时间"], fractional=profile in MICROSECOND_PROFILES,
+                       spellings=profile in SPELLING_PROFILES),
                        amount if amount_issue is None else None,
                        balance if balance_issue is None and record["reason_code"] != "failed_transaction" else None,
                        {"进": "in", "入": "in", "出": "out"}.get(source["收付标志"]),
