@@ -1,4 +1,6 @@
 """Run the complete synthetic regression suite without using business state."""
+import hashlib
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -6,26 +8,38 @@ import sys
 import tempfile
 
 
-PYTHON_SHARDS = (1, 2, 3)
+PYTHON_SHARDS = 12
 
 
 def pytest_addoption(parser):
-    parser.addoption("--ci-shard", type=int, choices=PYTHON_SHARDS,
-                     help="run one of the three Python/G6 CI shards")
+    parser.addoption("--ci-shard", type=int, choices=range(1, PYTHON_SHARDS + 1),
+                     help=f"run one of the {PYTHON_SHARDS} Python/G6 CI shards")
+    parser.addoption("--ci-shard-report",
+                     help="write the collection digest and this shard's test count to this file")
+
+
+def shard_report(items, selected):
+    """Digest of the whole collection, then this shard's and the whole test count."""
+    collected = json.dumps([item.nodeid for item in items]).encode("ascii")
+    return f"{hashlib.sha256(collected).hexdigest()} {len(selected)} {len(items)}"
 
 
 def pytest_collection_modifyitems(config, items):
     shard = config.getoption("--ci-shard")
     if shard is None:
         return
-    # Keep all parametrizations and fixtures of each test module together.
-    by_path = [(item, item.path.relative_to(config.rootpath).as_posix()) for item in items]
-    paths = sorted({path for _, path in by_path})
-    selected = set(paths[shard - 1::len(PYTHON_SHARDS)])
-    deselected = [item for item, path in by_path if path not in selected]
+    # Deal tests by sorted node ID so neighbouring parametrizations of a slow
+    # test land on different shards; each shard keeps the collection order.
+    ranked = sorted(range(len(items)), key=lambda index: items[index].nodeid)
+    kept = set(ranked[shard - 1::PYTHON_SHARDS])
+    selected = [item for index, item in enumerate(items) if index in kept]
+    report = config.getoption("--ci-shard-report")
+    if report:
+        Path(report).write_text(shard_report(items, selected) + "\n", encoding="ascii")
+    deselected = [item for index, item in enumerate(items) if index not in kept]
     if deselected:
         config.hook.pytest_deselected(items=deselected)
-    items[:] = [item for item, path in by_path if path in selected]
+    items[:] = selected
 
 
 def main():

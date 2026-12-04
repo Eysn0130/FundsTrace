@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 from types import SimpleNamespace
@@ -15,10 +16,18 @@ from scripts import ci, test as regression
 
 
 GROUPS = ("python", "react", "desktop")
+ROOT = Path(__file__).resolve().parents[1]
+DIGEST = "0" * 64
 
 
 def flags(*groups):
     return {group: "true" if group in groups else "false" for group in GROUPS}
+
+
+def shard_outputs(total=24, digest=DIGEST):
+    counts = [total // ci.PYTHON_SHARDS + (shard < total % ci.PYTHON_SHARDS)
+              for shard in range(ci.PYTHON_SHARDS)]
+    return {f"shard_{shard}": f"{digest} {count} {total}" for shard, count in enumerate(counts, 1)}
 
 
 def needs_for(*groups):
@@ -31,26 +40,59 @@ def needs_for(*groups):
         },
     }
     if "python" in groups:
-        needs["python"]["outputs"] = {"shard_1": "success", "shard_2": "success", "shard_3": "success"}
+        needs["python"]["outputs"] = shard_outputs()
     return needs
 
 
 class ShardTests(unittest.TestCase):
-    def test_collected_files_are_assigned_once_without_reordering_items(self):
-        root = Path("synthetic-repo")
-        paths = tuple(root / "tests" / f"test_{name}.py" for name in "abcde")
-        order = [4, 0, 1, 0, 2, 3, 4]
-        items = [SimpleNamespace(path=paths[index], nodeid=f"test[{position}]")
-                 for position, index in enumerate(order)]
-        expected = {None: [0, 1, 2, 3, 4, 5, 6], 1: [1, 3, 5], 2: [0, 2, 6], 3: [4]}
-        for shard, positions in expected.items():
-            with self.subTest(shard=shard):
-                retained, deselected = list(items), []
-                config = SimpleNamespace(rootpath=root, getoption=lambda option: shard,
-                    hook=SimpleNamespace(pytest_deselected=lambda items: deselected.extend(items)))
-                regression.pytest_collection_modifyitems(config, retained)
-                self.assertEqual(retained, [items[position] for position in positions])
-                self.assertEqual(deselected, [item for item in items if item not in retained])
+    def deal(self, items, shard, report=None):
+        retained, deselected = list(items), []
+        options = {"--ci-shard": shard, "--ci-shard-report": report}
+        config = SimpleNamespace(getoption=options.get,
+            hook=SimpleNamespace(pytest_deselected=lambda items: deselected.extend(items)))
+        regression.pytest_collection_modifyitems(config, retained)
+        kept = set(map(id, retained))
+        self.assertEqual(list(map(id, deselected)), [id(item) for item in items if id(item) not in kept])
+        return retained
+
+    def test_every_collected_test_runs_on_exactly_one_shard_in_collection_order(self):
+        # A slow test's parametrizations sort together and must not share a shard.
+        slow = [f"tests/test_b.py::test_slow[{seed}]" for seed in range(regression.PYTHON_SHARDS)]
+        names = ["tests/test_c.py::test_last", *slow, "tests/test_a.py::test_first",
+                 *(f"tests/test_a.py::test_case[{index}]" for index in range(30)),
+                 "tests/test_a.py::test_first"]  # Duplicate IDs keep both items.
+        items = [SimpleNamespace(nodeid=name) for name in names]
+        self.assertEqual(self.deal(items, None), items)
+        shards = [self.deal(items, shard) for shard in range(1, regression.PYTHON_SHARDS + 1)]
+        dealt = [item for shard in shards for item in shard]
+        self.assertEqual(sorted(map(id, dealt)), sorted(map(id, items)))
+        for shard in shards:
+            kept = set(map(id, shard))
+            self.assertEqual(list(map(id, shard)), [id(item) for item in items if id(item) in kept])
+            self.assertEqual(sum(item.nodeid in slow for item in shard), 1)
+
+    def test_each_shard_reports_the_same_collection_and_its_own_count(self):
+        items = [SimpleNamespace(nodeid=f"tests/test_\u5408\u6210.py::test_case[{index}]") for index in range(25)]
+        with tempfile.TemporaryDirectory(prefix="funds-trace-ci-shard-") as temporary:
+            reports = {}
+            for shard in range(1, regression.PYTHON_SHARDS + 1):
+                path = Path(temporary) / f"shard-{shard}"
+                selected = self.deal(items, shard, str(path))
+                reports[f"shard_{shard}"] = path.read_text(encoding="ascii").strip()
+                self.assertEqual(reports[f"shard_{shard}"].split()[1:], [str(len(selected)), "25"])
+        ci.check_python_shards(reports)
+        reordered = items[1:] + items[:1]
+        self.assertNotEqual(regression.shard_report(reordered, []).split()[0],
+                            regression.shard_report(items, []).split()[0])
+
+    def test_the_workflow_runs_and_collects_every_shard(self):
+        workflow = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
+        numbers = list(range(1, ci.PYTHON_SHARDS + 1))
+        self.assertEqual(regression.PYTHON_SHARDS, ci.PYTHON_SHARDS)
+        [matrix] = re.findall(r"^ +shard: \[([0-9, ]+)\]$", workflow, re.MULTILINE)
+        self.assertEqual([int(number) for number in matrix.split(",")], numbers)
+        self.assertEqual(re.findall(r"^ +shard_([0-9]+): \$\{\{ steps\.complete\.outputs\.shard_\1 \}\}$",
+                                    workflow, re.MULTILINE), [str(number) for number in numbers])
 
 
 class ClassificationTests(unittest.TestCase):
@@ -188,17 +230,34 @@ class GateTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         ci.check_gate(needs)
 
-    def test_python_requires_success_from_each_shard(self):
-        for result in (None, "failure", "cancelled", "skipped"):
+    def test_python_requires_every_shard_to_run_its_share_of_one_collection(self):
+        last = f"shard_{ci.PYTHON_SHARDS}"
+        broken = {
+            "missing": lambda outputs: outputs.pop("shard_2"),
+            "extra": lambda outputs: outputs.update(shard_99=outputs["shard_1"]),
+            "success only": lambda outputs: outputs.update(shard_2="success"),
+            "empty": lambda outputs: outputs.update(shard_2=""),
+            "not text": lambda outputs: outputs.update(shard_2=None),
+            "other digest": lambda outputs: outputs.update(shard_2=f"{'1' * 64} 2 24"),
+            "other total": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 25"),
+            "a test twice": lambda outputs: outputs.update(shard_2=f"{DIGEST} 3 24"),
+            "a test missed": lambda outputs: outputs.update({last: f"{DIGEST} 1 24"}),
+            "upper-case digest": lambda outputs: outputs.update(shard_2=f"{'A' * 64} 2 24"),
+            "trailing text": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 24 extra"),
+        }
+        for name, change in broken.items():
             needs = needs_for("python")
-            shard_outputs = needs["python"]["outputs"]
-            if result is None:
-                shard_outputs.pop("shard_2")
-            else:
-                shard_outputs["shard_2"] = result
-            with self.subTest(result=result):
-                with self.assertRaisesRegex(ValueError, "all three Python shards"):
+            change(needs["python"]["outputs"])
+            with self.subTest(name=name):
+                with self.assertRaises(ValueError):
                     ci.check_gate(needs)
+        for outputs in (None, [], shard_outputs(total=0)):
+            needs = needs_for("python")
+            needs["python"]["outputs"] = outputs
+            with self.subTest(outputs=outputs):
+                with self.assertRaises(ValueError):
+                    ci.check_gate(needs)
+        ci.check_gate({**needs_for("python"), "python": {"result": "success", "outputs": shard_outputs(total=11424)}})
 
     def test_unrelated_group_must_be_skipped(self):
         for group in GROUPS:

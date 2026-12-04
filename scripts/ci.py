@@ -10,7 +10,9 @@ import sys
 
 
 GROUPS = ("python", "react", "desktop")
-PYTHON_SHARD_OUTPUTS = {"shard_1": "success", "shard_2": "success", "shard_3": "success"}
+# Keep in step with scripts/test.py and the workflow's Python matrix and outputs.
+PYTHON_SHARDS = 12
+SHARD_REPORT = re.compile(r"([0-9a-f]{64}) ([0-9]+) ([0-9]+)")
 DOC_MEDIA = {
     ".avif", ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".svg",
     ".webp", ".mp4", ".mov", ".webm", ".eot", ".otf", ".ttf", ".woff",
@@ -88,8 +90,24 @@ def check_gate(needs):
         actual = needs[group].get("result")
         if actual != expected:
             raise ValueError(f"{group} must be {expected}; got {actual!r}")
-    if outputs["python"] == "true" and needs["python"].get("outputs") != PYTHON_SHARD_OUTPUTS:
-        raise ValueError("all three Python shards must each report success")
+    if outputs["python"] == "true":
+        check_python_shards(needs["python"].get("outputs"))
+
+
+def check_python_shards(outputs):
+    """Every shard ran its share of one identical collection, and the shares add up."""
+    names = {f"shard_{shard}" for shard in range(1, PYTHON_SHARDS + 1)}
+    if not isinstance(outputs, dict) or set(outputs) != names:
+        raise ValueError(f"all {PYTHON_SHARDS} Python shards must each report their tests")
+    reports = [SHARD_REPORT.fullmatch(value) if isinstance(value, str) else None
+               for value in outputs.values()]
+    if not all(reports):
+        raise ValueError("each Python shard report must be a digest and two test counts")
+    if len({(report[1], report[3]) for report in reports}) != 1:
+        raise ValueError("Python shards collected different tests")
+    total = int(reports[0][3])
+    if total == 0 or sum(int(report[2]) for report in reports) != total:
+        raise ValueError("Python shards must together run every collected test once")
 
 
 def main(argv=None):
