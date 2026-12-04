@@ -49,11 +49,21 @@ class TransactionTextColumns:
                          if parser._literal_tier_cell(row[n - 1]) is not None and parser._text(row[n - 1])}
             unknown = any(isinstance(row[n - 1], (parser._XlsxError, parser._WorkbookValue))
                           and parser._literal_tier_cell(row[n - 1]) is None for n in eligible)
-            conflict = primary not in available and (unknown or len(set(available.values())) > 1)
-            chosen = None
-            if not conflict:
-                chosen = primary if primary in available else next(iter(available), None)
-            values[field] = available.get(chosen, "")
+            if field == "summary" and primary is None:
+                # Every summary-like column (摘要, 备注, 附言, 用途 ...) joins the
+                # summary in column order, each still bound to its own column
+                # (maintainer list F54); only an unreadable cell leaves it pending.
+                conflict = unknown
+                chosen = () if conflict else tuple(available)
+                values[field] = "；".join(dict.fromkeys(available[n] for n in chosen))
+                if len(set(available.values())) > 1 and not conflict:
+                    parser._read_spelling(5)  # these columns were held as a conflict before
+            else:
+                conflict = primary not in available and (unknown or len(set(available.values())) > 1)
+                chosen = ()
+                if not conflict:
+                    chosen = (primary,) if primary in available else tuple(available)[:1]
+                values[field] = available.get(chosen[0], "") if chosen else ""
             bindings[field] = []
             for n in columns:
                 if n not in eligible:
@@ -61,7 +71,7 @@ class TransactionTextColumns:
                 elif conflict:
                     state = "pending"
                     region["columns"][n - 1]["status"] = "conflict"
-                elif n == chosen:
+                elif n in chosen:
                     state = "manual" if n in edits or len(eligible) != len(columns) else "rule"
                 elif n in available and available[n] == values[field]:
                     state = "corroborating"
