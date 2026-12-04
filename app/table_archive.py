@@ -2320,6 +2320,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     import_progress.next_member()
                     if member_isolation and not metadata:
                         # A workbook is read by its leading bytes; the name stays the member path.
+                        if reading := table_xls.reading_kind(io.BytesIO(payload), suffix):
+                            plan.setdefault("_member_readings", {})[path] = reading
                         suffix = table_xls.detected_suffix(payload, suffix)
                     if metadata:
                         # Never read as a table: retained without a flow or a failure.

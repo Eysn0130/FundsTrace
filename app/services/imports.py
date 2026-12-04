@@ -49,6 +49,9 @@ _INTAKE_ITEMS = "_intake_items_v1"
 _PDF_MEMBER_OBSERVATIONS = "_pdf_member_observations_v1"
 _MEMBER_ISOLATION = "_member_isolation"
 _BATCH = "_upload_batch_v1"
+# How a file, or each archive member, was read (biff, ooxml, html, spreadsheetml, docx, text).
+_READING = "_reading"
+_MEMBER_READINGS = "_member_readings"
 _NARRATIVE_DECISIONS = "_narrative_decisions_v1"
 _ACCOUNT_USE_CODE_TRIAL = "_account_use_code_trial_v1"
 _REFERENCE_COLUMNS_TRIAL = "_verified_reference_columns_v1"
@@ -1666,6 +1669,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     # renamed XLSX, macro-enabled .xlsm (macros are never run) and WPS .et.
     # The display name keeps the real extension.
     from app import table_xls
+    reading = None if suffix in {".zip", ".rar", ".7z", ".pdf"} else table_xls.reading_kind(source, suffix)
     suffix = table_xls.detected_suffix(source.read(4096), suffix)
     source.seek(0)
     if is_pdf and cid is None:
@@ -1818,6 +1822,10 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             request[_PDF_MEMBER_OBSERVATIONS] = True
         if member_isolation:
             request[_MEMBER_ISOLATION] = member_isolation
+            if readings := (parsed[0].attrs.get("table_plan") or {}).get("_member_readings"):
+                request[_MEMBER_READINGS] = readings
+        if reading:
+            request[_READING] = reading
         if batch is not None:
             request[_BATCH] = batch
         evidence_resolution.operation_context(parsed, session["sha256"])
@@ -3156,8 +3164,9 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                         request[key] = source_roles
             if stored.get(_PDF_MEMBER_OBSERVATIONS) is True:
                 request[_PDF_MEMBER_OBSERVATIONS] = True
-            if _MEMBER_ISOLATION in stored:
-                request[_MEMBER_ISOLATION] = stored[_MEMBER_ISOLATION]
+            for key in (_MEMBER_ISOLATION, _MEMBER_READINGS, _READING, _BATCH):
+                if key in stored:
+                    request[key] = stored[key]
             if stored.get(_NARRATIVE_DECISIONS) is True:
                 request[_NARRATIVE_DECISIONS] = True
             if stored.get(_ACCOUNT_USE_CODE_TRIAL) is True:

@@ -326,6 +326,37 @@ def detected_suffix(head, suffix):
     return _NAMED_READERS[suffix]
 
 
+def reading_kind(source, suffix):
+    """How a workbook-named or text file is read: biff, ooxml, html, spreadsheetml, docx or text.
+
+    Recorded with the source so a later change to one reader can be versioned.
+    Archives and other names return None.
+    """
+    source.seek(0)
+    head = source.read(4096)
+    source.seek(0)
+    reading = detected_suffix(head, suffix)
+    if reading in {".csv", ".tsv", ".txt"}:
+        return "text"
+    if reading == ".xlsx":
+        return "ooxml"
+    if reading != ".xls":
+        return None
+    if head.startswith(OLE_MAGIC):
+        return "biff"
+    if head.startswith(ZIP_MAGIC):
+        import zipfile
+        try:
+            with zipfile.ZipFile(source) as package:
+                return "docx" if "word/document.xml" in package.namelist() else "ooxml"
+        except (zipfile.BadZipFile, OSError, ValueError, RuntimeError):
+            return "ooxml"
+        finally:
+            source.seek(0)
+    from . import table_markup
+    return table_markup.kind(head) or "biff"
+
+
 def read_workbook(raw):
     """Return XLSX-compatible sheet dictionaries from unencrypted BIFF8 bytes.
 
