@@ -62,6 +62,29 @@ test('requests require an owned renderer and exact backend origin; blob download
   assert.equal(downloadAllowed('blob:https://example.com/a', origin), false);
 });
 
+test('no launch configuration names an official review grant for the backend', t => {
+  // Review grants such as the source-image review reach the backend only from a
+  // private Mac source trial's own bootstrap, never from this host.
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'funds-trace-launch-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const python = path.join(directory, 'python'); fs.writeFileSync(python, 'not executed');
+  const scope = path.join(directory, 'scope.json');
+  const trialData = path.join(directory, 'funds-trace-model-trial-local', 'data');
+  const grants = ['Balance', 'Counterparty', 'Trace', 'Pair', 'PdfCell', 'Direction', 'Subaccount', 'Residence', 'OpeningReply'];
+  const env = { FUNDS_TRACE_MODEL_ENDPOINTS: '{}', FUNDS_TRACE_REFERENCE_REVIEW_SCOPE_FILE: scope,
+    ...Object.fromEntries(grants.map(name => [`FUNDS_TRACE_OFFICIAL_${name.toUpperCase()}_REVIEW_FILE`, scope])) };
+  const configs = [
+    launchConfig({ packaged: false, repoRoot: directory, python, dataDir: path.join(directory, 'data'), env }),
+    launchConfig({ packaged: false, repoRoot: directory, python, dataDir: directory, synthetic: true, env }),
+    launchConfig({ packaged: false, platform: 'darwin', repoRoot: directory, python, dataDir: trialData, modelTrial: true, env }),
+  ];
+  for (const config of configs) {
+    assert.deepEqual(Object.keys(config).filter(key => /^official.*ReviewFile$/.test(key)), []);
+    assert.deepEqual(Object.keys(config.env).filter(key => /official/i.test(key)), []);
+  }
+  assert.equal(configs[2].referenceReviewScopeFile, scope);
+});
+
 test('source launch isolates runtime and Python settings, preserving only normal license configuration', t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'funds-trace-launch-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
