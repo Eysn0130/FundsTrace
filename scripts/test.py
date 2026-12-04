@@ -18,10 +18,10 @@ def pytest_addoption(parser):
                      help="write the collection digest and this shard's test count to this file")
 
 
-def shard_report(items, selected):
-    """Digest of the whole collection, then this shard's and the whole test count."""
+def shard_report(items, shard, selected):
+    """Digest of the whole collection, this shard, its test count and the whole count."""
     collected = json.dumps([item.nodeid for item in items]).encode("ascii")
-    return f"{hashlib.sha256(collected).hexdigest()} {len(selected)} {len(items)}"
+    return f"{hashlib.sha256(collected).hexdigest()} {shard} {len(selected)} {len(items)}"
 
 
 def pytest_collection_modifyitems(config, items):
@@ -35,7 +35,7 @@ def pytest_collection_modifyitems(config, items):
     selected = [item for index, item in enumerate(items) if index in kept]
     report = config.getoption("--ci-shard-report")
     if report:
-        Path(report).write_text(shard_report(items, selected) + "\n", encoding="ascii")
+        Path(report).write_text(shard_report(items, shard, selected) + "\n", encoding="ascii")
     deselected = [item for index, item in enumerate(items) if index not in kept]
     if deselected:
         config.hook.pytest_deselected(items=deselected)

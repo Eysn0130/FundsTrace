@@ -12,7 +12,7 @@ import sys
 GROUPS = ("python", "react", "desktop")
 # Keep in step with scripts/test.py and the workflow's Python matrix and outputs.
 PYTHON_SHARDS = 12
-SHARD_REPORT = re.compile(r"([0-9a-f]{64}) ([0-9]+) ([0-9]+)")
+SHARD_REPORT = re.compile(r"([0-9a-f]{64}) ([0-9]+) ([0-9]+) ([0-9]+)")
 DOC_MEDIA = {
     ".avif", ".bmp", ".gif", ".ico", ".jpeg", ".jpg", ".png", ".svg",
     ".webp", ".mp4", ".mov", ".webm", ".eot", ".otf", ".ttf", ".woff",
@@ -95,19 +95,24 @@ def check_gate(needs):
 
 
 def check_python_shards(outputs):
-    """Every shard ran its share of one identical collection, and the shares add up."""
+    """Each shard ran its own dealt share of one identical collection."""
     names = {f"shard_{shard}" for shard in range(1, PYTHON_SHARDS + 1)}
     if not isinstance(outputs, dict) or set(outputs) != names:
         raise ValueError(f"all {PYTHON_SHARDS} Python shards must each report their tests")
-    reports = [SHARD_REPORT.fullmatch(value) if isinstance(value, str) else None
-               for value in outputs.values()]
-    if not all(reports):
-        raise ValueError("each Python shard report must be a digest and two test counts")
-    if len({(report[1], report[3]) for report in reports}) != 1:
+    reports = {name: SHARD_REPORT.fullmatch(value) if isinstance(value, str) else None
+               for name, value in outputs.items()}
+    if not all(reports.values()):
+        raise ValueError("each Python shard report must be a digest, its shard and two test counts")
+    if len({(report[1], report[4]) for report in reports.values()}) != 1:
         raise ValueError("Python shards collected different tests")
-    total = int(reports[0][3])
-    if total == 0 or sum(int(report[2]) for report in reports) != total:
-        raise ValueError("Python shards must together run every collected test once")
+    total = int(reports["shard_1"][4])
+    if total == 0:
+        raise ValueError("Python shards collected no tests")
+    for name, report in reports.items():
+        shard = int(name.removeprefix("shard_"))
+        # Tests are dealt in turn, so shard k runs positions k-1, k-1+N, ...
+        if int(report[2]) != shard or int(report[3]) != len(range(shard - 1, total, PYTHON_SHARDS)):
+            raise ValueError(f"{name} did not run its own share of the collected tests")
 
 
 def main(argv=None):

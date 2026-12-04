@@ -27,7 +27,7 @@ def flags(*groups):
 def shard_outputs(total=24, digest=DIGEST):
     counts = [total // ci.PYTHON_SHARDS + (shard < total % ci.PYTHON_SHARDS)
               for shard in range(ci.PYTHON_SHARDS)]
-    return {f"shard_{shard}": f"{digest} {count} {total}" for shard, count in enumerate(counts, 1)}
+    return {f"shard_{shard}": f"{digest} {shard} {count} {total}" for shard, count in enumerate(counts, 1)}
 
 
 def needs_for(*groups):
@@ -79,11 +79,11 @@ class ShardTests(unittest.TestCase):
                 path = Path(temporary) / f"shard-{shard}"
                 selected = self.deal(items, shard, str(path))
                 reports[f"shard_{shard}"] = path.read_text(encoding="ascii").strip()
-                self.assertEqual(reports[f"shard_{shard}"].split()[1:], [str(len(selected)), "25"])
+                self.assertEqual(reports[f"shard_{shard}"].split()[1:], [str(shard), str(len(selected)), "25"])
         ci.check_python_shards(reports)
         reordered = items[1:] + items[:1]
-        self.assertNotEqual(regression.shard_report(reordered, []).split()[0],
-                            regression.shard_report(items, []).split()[0])
+        self.assertNotEqual(regression.shard_report(reordered, 1, []).split()[0],
+                            regression.shard_report(items, 1, []).split()[0])
 
     def test_the_workflow_runs_and_collects_every_shard(self):
         workflow = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
@@ -238,12 +238,16 @@ class GateTests(unittest.TestCase):
             "success only": lambda outputs: outputs.update(shard_2="success"),
             "empty": lambda outputs: outputs.update(shard_2=""),
             "not text": lambda outputs: outputs.update(shard_2=None),
-            "other digest": lambda outputs: outputs.update(shard_2=f"{'1' * 64} 2 24"),
-            "other total": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 25"),
-            "a test twice": lambda outputs: outputs.update(shard_2=f"{DIGEST} 3 24"),
-            "a test missed": lambda outputs: outputs.update({last: f"{DIGEST} 1 24"}),
-            "upper-case digest": lambda outputs: outputs.update(shard_2=f"{'A' * 64} 2 24"),
-            "trailing text": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 24 extra"),
+            "other digest": lambda outputs: outputs.update(shard_2=f"{'1' * 64} 2 2 24"),
+            "other total": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 2 25"),
+            "a test twice": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 3 24"),
+            "a test missed": lambda outputs: outputs.update({last: f"{DIGEST} {ci.PYTHON_SHARDS} 1 24"}),
+            # Two legs ran shard 1, with equal counts and sums; shard 3 never ran.
+            "a shard run twice": lambda outputs: outputs.update(shard_3=outputs["shard_1"]),
+            "shard counts swapped": lambda outputs: outputs.update(shard_1=f"{DIGEST} 1 1 24", **{
+                last: f"{DIGEST} {ci.PYTHON_SHARDS} 3 24"}),
+            "upper-case digest": lambda outputs: outputs.update(shard_2=f"{'A' * 64} 2 2 24"),
+            "trailing text": lambda outputs: outputs.update(shard_2=f"{DIGEST} 2 2 24 extra"),
         }
         for name, change in broken.items():
             needs = needs_for("python")
