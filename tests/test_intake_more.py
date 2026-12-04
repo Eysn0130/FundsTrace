@@ -113,3 +113,33 @@ def test_text_named_xls_without_a_unique_delimiter_stays_refused(client, make_ca
     response = upload(client, cid, "uncertain.xls", raw)
     assert response.status_code == 400, response.text
     assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
+
+
+def test_progress_does_not_double_count_an_archive_read_twice(client, make_case, monkeypatch):
+    # A member stating a foreign currency makes the archive be read a second time.
+    ledger = ["交易时间,本方账号,对方账号,借贷标志,交易金额,余额"] + [
+        f"2026-01-02 10:{n // 60:02d}:{n % 60:02d},SYN-OWN-0001,SYN-OTHER-{n:04d},借,1.00,{1000 - n}.00" for n in range(50)]
+    raw = zipped([("说明.csv", "本账户为英镑账户\n".encode()), ("交易明细.csv", ("\n".join(ledger) + "\n").encode())])
+    sinks, install = [], import_progress.reporting
+
+    def capture(sink):
+        sinks.append(sink)
+        return install(sink)
+
+    monkeypatch.setattr(import_progress, "reporting", capture)
+    passes = []
+    from app import table_archive
+    parse = table_archive._parse
+
+    def counted(*args, **options):
+        passes.append(1)
+        return parse(*args, **options)
+
+    monkeypatch.setattr(table_archive, "_parse", counted)
+    cid = make_case("SYN progress re-read")
+    response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("bundle.zip", raw)},
+                           headers={"X-FundsTrace-Preview-Id": uuid.uuid4().hex})
+    assert response.status_code == 200, response.text
+    assert len(passes) == 2
+    # 说明.csv has one physical line and 交易明细.csv has 51.
+    assert [sink.total for sink in sinks] == [52]

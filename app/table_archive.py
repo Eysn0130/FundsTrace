@@ -2193,6 +2193,7 @@ def parse(source, profile=PROFILE, **options):
         plan["_details_pool"].close()
     if plan.get("_plan_store") is not None:
         plan["_plan_store"].close()
+    import_progress.new_pass()
     return _parse(source, profile, _member_notes=needed, **options)
 
 
