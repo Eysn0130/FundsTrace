@@ -16,6 +16,9 @@ import zipfile
 MAX_MEMBERS = 2048
 MAX_SOURCE_BYTES = 300 * 1024 * 1024
 DECODE_SECONDS = 30
+# A 7z is decoded once into operation-private spools; this matches the largest
+# upload the table layer will split into batches.
+MAX_DECODED_BYTES = 4 * 1024 * 1024 * 1024
 SEVEN_ZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
 
 
@@ -183,21 +186,48 @@ class _RarArchive:
 
 
 class _SevenZipArchive(_RarArchive):
-    """List and decode 7z with the same pinned 7-Zip; members never touch the file system."""
+    """List and decode 7z with the same pinned 7-Zip; members never touch the file system.
+
+    A solid 7z decodes every member from its block start, so all members are
+    decoded in one pass, in listing order, into operation-private spools that
+    are removed with the archive. The listing is streamed and stops as soon as
+    it exceeds the member limit.
+    """
     suffix, options = ".7z", ("-t7z", "-p")
 
     def __init__(self, source):
-        self.source, self.temporary = source, None
+        self.source, self.temporary, self._payloads = source, None, None
+        flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         try:
-            listing = subprocess.run(
+            process = subprocess.Popen(
                 [str(_decoder()), "l", "-slt", "-ba", "-sccUTF-8", "-t7z", "-p", "--", str(self._source_path())],
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=self.temporary.name,
-                timeout=DECODE_SECONDS, creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
-            if listing.returncode != 0:
-                if b"encrypted" in listing.stderr.lower() or b"password" in listing.stderr.lower():
+                creationflags=flags)
+            timer = _deadline(process, DECODE_SECONDS)
+            try:
+                lines, entries = [], 0
+                for line in process.stdout:
+                    if line.startswith(b"Path = "):
+                        entries += 1
+                        if entries > MAX_MEMBERS:
+                            raise ArchiveFormatError("7z成员数超出安全处理范围，整包未接纳")
+                    lines.append(line)
+                error = process.stderr.read()
+                code = process.wait(timeout=DECODE_SECONDS)
+            finally:
+                timer.cancel()
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                process.stdout.close()
+                process.stderr.close()
+            if timer.expired.is_set():
+                raise subprocess.TimeoutExpired("7z", DECODE_SECONDS)
+            if code != 0:
+                if b"encrypted" in error.lower() or b"password" in error.lower():
                     raise EncryptedArchive("7z归档已加密，需要密码")
                 raise ArchiveFormatError("7z结构损坏或不完整，整包未接纳")
-            self.members = self._members(listing.stdout.decode("utf-8"))
+            self.members = self._members(b"".join(lines).decode("utf-8"))
         except subprocess.TimeoutExpired as error:
             self.__exit__()
             raise ValueError("7z读取超出安全处理时间，整包未接纳") from error
@@ -235,13 +265,84 @@ class _SevenZipArchive(_RarArchive):
                                            (stat.S_IFLNK if mode.startswith("l") else stat.S_IFDIR if directory else stat.S_IFREG) << 16,
                                            native))
             if len(members) > MAX_MEMBERS:
-                raise ValueError("7z成员数超出安全处理范围")
+                raise ArchiveFormatError("7z成员数超出安全处理范围，整包未接纳")
         return members
 
+    def _decode_all(self):
+        """Decode every member once, in listing order, split by the declared sizes."""
+        if self._payloads is not None:
+            return self._payloads
+        files = [member for member in self.members if not member.is_dir()]
+        if any(member.flag_bits & 1 for member in files):
+            raise EncryptedArchive("7z归档已加密，需要密码")
+        if sum(member.file_size for member in files) > MAX_DECODED_BYTES:
+            raise ArchiveFormatError("7z累计展开量超出安全处理范围，整包未接纳")
+        process = subprocess.Popen(
+            [str(_decoder()), "x", "-so", "-bd", "-bb0", "-y", "-spd", "-ssc", *self.options, "--", str(self._source_path())],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=self.temporary.name,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
+        timer = _deadline(process, DECODE_SECONDS * 10)
+        payloads = {}
+        try:
+            for member in files:
+                spool = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b", dir=self.temporary.name)
+                payloads[id(member)] = spool
+                remaining = member.file_size
+                while remaining:
+                    block = process.stdout.read(min(1024 * 1024, remaining))
+                    if not block:
+                        raise ArchiveFormatError("7z解码失败或成员校验未通过，整包未接纳")
+                    spool.write(block)
+                    remaining -= len(block)
+            if process.stdout.read(1) or process.wait(timeout=DECODE_SECONDS * 10) != 0:
+                raise ArchiveFormatError("7z解码失败或成员校验未通过，整包未接纳")
+        except subprocess.TimeoutExpired as error:
+            for spool in payloads.values():
+                spool.close()
+            raise ValueError("7z解码超出安全处理时间，整包未接纳") from error
+        except BaseException:
+            for spool in payloads.values():
+                spool.close()
+            if timer.expired.is_set():
+                raise ValueError("7z解码超出安全处理时间，整包未接纳") from None
+            raise
+        finally:
+            timer.cancel()
+            if process.poll() is None:
+                process.kill()
+            process.stdout.close()
+            process.wait()
+        self._payloads = payloads
+        return payloads
+
+    @contextmanager
+    def open(self, member):
+        member = next(item for item in self.members if item.filename == member) if isinstance(member, str) else member
+        spool = self._decode_all()[id(member)]
+        spool.seek(0)
+        yield spool
+
     def __exit__(self, *_):
+        for spool in (self._payloads or {}).values():
+            spool.close()
+        self._payloads = None
         if self.temporary is not None:
             self.temporary.cleanup()
             self.temporary = None
+
+
+def _deadline(process, seconds):
+    """Kill the process after the deadline; the timer remembers whether it fired."""
+    expired = threading.Event()
+
+    def kill():
+        expired.set()
+        process.kill()
+
+    timer = threading.Timer(seconds, kill)
+    timer.daemon, timer.expired = True, expired
+    timer.start()
+    return timer
 
 
 @dataclass(frozen=True)
