@@ -161,7 +161,10 @@ def test_bound_own_account_card_query_and_graph_keep_unknown_separate(client, ma
     assert client.get(base + "/stats").json()["amount_total"] == "10.25"
 
 
-def test_unknown_direction_retains_prior_balance_uncertainty_for_known_postings(client, make_case):
+def test_unknown_direction_retains_prior_balance_uncertainty_for_known_postings(client, make_case,
+                                                                              former_amount_sign_reading):
+    # The -2.30 row is a no-money source posting only under the reading before
+    # 2026-12-04; that reading still holds for old cases.
     cid = make_case("SYN unknown direction cannot bridge balances")
     rows = [unknown("10.00", 收付标志="出", 交易对手账卡号="SYN-COUNTER", 交易余额="100.00"),
             unknown("12.34", 交易时间="2026-01-01 10:01:00", 交易余额="90.00"),

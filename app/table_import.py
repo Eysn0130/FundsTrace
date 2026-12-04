@@ -3531,9 +3531,18 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                 "financial_effect": "not_a_flow", "reason": table_status.LIMIT_REASON}
         code_basis = all(item.get("source_name") == "交易是否成功"
                          and item.get("numeric_status_policy", "historical") != "unknown" for item in status_candidates)
+        # A registered posting status counts a blank or digit code only on a
+        # row with its ledger facts and owner (the contract's closed rule).
+        ledger_facts = (all(any(_text(_value(row, item)) for item in candidates.get(field, []))
+                            for field in ("trade_time", "amount", "balance", "direction", "trade_no"))
+                        and any(_text(_value(row, item)) for field in ("self_account", "self_card")
+                                for item in candidates.get(field, [])))
         cells = [(item.get("source_name") or "", _text(_value(row, item)),
-                  "posting" if item.get("source_posting_status") else "code" if code_basis
-                  else "unknown_code" if item.get("numeric_status_policy") == "unknown" else "")
+                  "posting" if item.get("source_posting_status") and ledger_facts
+                  else "literal" if transaction_status_policy and item.get("source_name") == source_transaction_status.COLUMN
+                  else "code" if code_basis
+                  else "unknown_code" if item.get("numeric_status_policy") == "unknown" or item.get("source_posting_status")
+                  else "")
                  for item in status_candidates]
         cells += [(heading, _text(row[index]) if index < len(row) else "", "")
                   for index, heading in amount_sign.get("status_columns", ())]
@@ -3560,15 +3569,15 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             # it is not a payment.
             return None, "non_transaction", table_status.LIMIT_CHANGE, {
                 "financial_effect": "not_a_flow", "reason": table_status.LIMIT_REASON}
-        if status_reading is not None and any(cell[1] for cell in cells):
-            # A posting status or a code without a codebook counts the row
-            # without being a reported success (as before).
-            opaque = all(not cell[1] or cell[2] in {"posting", "unknown_code"} and cell[1].isdigit() for cell in cells)
+        if status_reading is not None and cells:
+            # A blank cell, a posting status or a code without a codebook
+            # counts the row without being a reported success (as before).
+            opaque = all(not cell[1] or cell[2] in {"posting", "unknown_code", "literal"} and cell[1].isdigit()
+                         for cell in cells)
             notes["reported_status"] = ("source_reported_success" if status_reading == "counted" and not opaque
                                         else "unknown")
         if literal:
             notes[source_transaction_status.DETAIL_FIELD] = transaction_status_policy
-            notes.setdefault("reported_status", "unknown")
         status_candidates = []
     if transaction_status_policy and status_candidates:
         exact = [item for item in status_candidates if item["source_name"] == source_transaction_status.COLUMN]
@@ -7785,8 +7794,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 details.update(source_contract.details())
             details.setdefault("reason", REASONS[reason])
             if source_contract and reason == "missing_direction" and table_amount_sign.QUESTION not in details:
-                details["reason"] = ("缺少明确方向及同一笔交易的完整前后账面余额；普通相邻余额未证明连续性，"
-                                     "不能补方向。该笔未计入资金统计和节点关系，收支及关联分析可能不完整")
+                # D4 (2026-12-04): a closing balance chain may decide a direction,
+                # so the reading states that the chain did not; the former reading
+                # keeps its own explanation.
+                details["reason"] = (("缺少明确方向，同一笔交易的前后账面余额和余额链也未能认定方向。"
+                                      if sign_reading else
+                                      "缺少明确方向及同一笔交易的完整前后账面余额；普通相邻余额未证明连续性，不能补方向。")
+                                     + "该笔未计入资金统计和节点关系，收支及关联分析可能不完整")
             if (profile in SOURCE_ROLE_PROFILES and reason == "missing_identity"
                     and index not in direct_endpoint_holds and 0 not in direct_endpoint_holds
                     and not (profile == PAYMENT_SOURCE_PROFILE and _payer_role_columns(headers))

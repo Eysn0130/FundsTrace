@@ -137,7 +137,9 @@ def trial_replay_source(version):
 
 
 @pytest.mark.parametrize(("version", "main", "neutral", "reason", "financial"), [
-    (99, ("table.csv", 2), ("table.csv", 5), "invalid_direction", ("SYN-99-PEER", "SYN-99-SELF", None)),
+    # F6 (2026-12-04): the numeric code 02 without a balance chain waits in
+    # the decision channel (missing_direction) instead of being invalid.
+    (99, ("table.csv", 2), ("table.csv", 5), "missing_direction", ("SYN-99-PEER", "SYN-99-SELF", None)),
     (100, ("worksheets/0001", 3), ("worksheets/0002", 2), "missing_time", ("000SYN-100-PEER", "000SYN-100-SELF", "90.00")),
     (101, ("table.csv", 2), ("table.csv", 5), "conflicting_field", ("SYN-101-SELF", "000012300", None)),
 ], ids=["v99", "v100", "v101"])

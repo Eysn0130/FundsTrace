@@ -440,7 +440,9 @@ def decide(facts, unlocated, *, pairing_first=False):
         scope = {fact["row"]: group for group in groups.values() for fact in group}
         card = _card_region(members)
         for fact in members:
-            if fact.get("status_unknown"):
+            # A registered archive's strict pairing contract requires an
+            # explicit success code; the chain does not admit its rows.
+            if fact.get("status_unknown") and not pairing_first:
                 # D1/F49: a balance chain that proves the balance moved by the
                 # amount counts the row; an unproved hold is a limit change.
                 moved, _ = chain_direction(fact, scope.get(fact["row"]), liability=card)

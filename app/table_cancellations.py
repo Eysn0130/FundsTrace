@@ -170,7 +170,10 @@ def _pair_failure(cancellation, references, prior, unlocated, proved):
     if len(matches) != 2:
         return "cancellation_reference_not_unique", None, None
     original = next(item for item in matches if item is not cancellation)
-    if original["quality"] != "accepted" or original["amount"] is None or original["amount"] <= 0:
+    if (original["quality"] != "accepted" or original["amount"] is None or original["amount"] <= 0
+            or original["status"] not in {"code_success", "text_success"}):
+        # validate_evidence requires an accepted original's explicit success
+        # status; a row counted from a blank status cell is not one.
         return "cancellation_original_invalid", None, None
     if original["action"] == "conflict":
         return "cancellation_action_unproven", None, None
@@ -189,7 +192,8 @@ def _pair_failure(cancellation, references, prior, unlocated, proved):
         return "cancellation_time_ambiguous", None, None
     if any(item["balance"] is None for item in (original, cancellation, witness)):
         return "cancellation_missing_balance", None, None
-    if witness["quality"] not in {"accepted", "valid_zero"} and witness["number"] not in proved:
+    if ((witness["quality"] not in {"accepted", "valid_zero"} or witness["status"] not in {"code_success", "text_success"})
+            and witness["number"] not in proved):
         return "cancellation_witness_untrusted", None, None
     with localcontext() as context:
         context.prec = 50

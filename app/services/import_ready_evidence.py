@@ -1528,14 +1528,24 @@ def intake_source_field_notes(session, items):
                                     for column, role in counterpart)
                 note([column for column, _ in counterpart], f"原表分别声明{declared}。")
 
+    # The amount-sign reading (2026-12-04) reads more writings (F6) and lets
+    # split 收入/支出 columns decide whatever code the flag column holds (D4).
+    from .. import table_amount_sign
+    reading = json.loads(session["request_json"] or "{}").get(table_amount_sign.SESSION_KEY) == table_amount_sign.VERSION
+    split_columns = reading and bool(candidates.get("expense_amt")) and bool(candidates.get("income_amt"))
+
+    def read(value):
+        value = table_import._enum(value)
+        return (value in table_import._IN | table_import._OUT
+                or reading and (bool(table_amount_sign.flag_word(value)) or split_columns and value.isdigit()))
+
     for marker in candidates.get("direction", ()):
         column = marker["index"] + 1
         if column == resolved_direction_column or names[column - 1] not in {"借贷标志", "收付标志"}:
             continue
         split_rows = split_scope[1] if split_scope and split_scope[0] == column else ()
         unknown = [number for number, row in rows
-                   if number not in split_rows and row[column - 1].strip()
-                   and table_import._enum(row[column - 1]) not in table_import._IN | table_import._OUT]
+                   if number not in split_rows and row[column - 1].strip() and not read(row[column - 1])]
         if unknown:
             note([column], "这些原行的方向值缺少可采用的释义，收付仍待核。", unknown)
         elif party_labels and rows and len(candidates["direction"]) == 1:

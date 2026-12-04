@@ -27,6 +27,7 @@ COUNTED = frozenset(("成功", "交易成功", "支付成功", "已入账", "入
 NOT_HAPPENED = frozenset(("失败", "交易失败", "交易关闭", "已关闭", "已撤销", "撤销", "未支付", "不成功",
                           "failed", "failure"))
 ACCEPTED_ONLY = frozenset(("受理成功", "银行受理成功", "已受理", "已提交"))
+CODE_HEADING = "交易是否成功"
 YES = frozenset(("是", "y", "yes"))
 NO = frozenset(("否", "n", "no"))
 # Status headings beyond the established ones (交易是否成功, 交易状态, status).
@@ -53,10 +54,13 @@ def status(values, *, receipt=False):
     """'counted', 'not_happened', 'instruction', 'unknown' or None (no status cell).
 
     values: (heading, text) or (heading, text, kind) of every status cell of
-    the row; kind "code" keeps the established 1/01 code basis of 交易是否成功,
-    "unknown_code" the same digits under a policy without a codebook, and
-    "posting" a registered posting-status column whose digit codes state no
-    claim.
+    the row. kind "" is an ordinary status column, where a blank cell counts
+    (D1/F4); "code" the established 1/01 code basis of 交易是否成功 and
+    "unknown_code" the same digits under a policy without a codebook (1/01
+    count); "literal" the isolated trial's literal status column (1/01 and a
+    blank count); "posting" a registered posting-status column on a row with
+    its ledger facts (a blank or any digit code counts). A blank 交易是否成功
+    code cell reports no state and is unclear, as before.
     """
     if not values:
         return None
@@ -64,8 +68,12 @@ def status(values, *, receipt=False):
     for heading, text, *kind in values:
         value = (text or "").strip().lower().replace(" ", "")
         kind = kind[0] if kind else ""
-        if (not value or value in COUNTED or _REFUNDED.match(value)
-                or kind in {"code", "unknown_code"} and value in {"1", "01"} or kind == "posting" and value.isdigit()):
+        coded = kind in {"code", "unknown_code", "literal"}
+        if kind == "posting" and (not value or value.isdigit()):
+            readings.add("counted")
+        elif not value:
+            readings.add("unknown" if kind == "code" or heading == CODE_HEADING and kind != "literal" else "counted")
+        elif value in COUNTED or _REFUNDED.match(value) or coded and value in {"1", "01"}:
             readings.add("counted")
         elif value in NOT_HAPPENED or "失败" in value:
             readings.add("not_happened")
