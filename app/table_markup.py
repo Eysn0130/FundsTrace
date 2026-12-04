@@ -25,7 +25,9 @@ _WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _CHARSET = re.compile(rb"""charset\s*=\s*["']?\s*([A-Za-z0-9_.:-]{1,40})""", re.IGNORECASE)
 _SPACE = re.compile(r"\s+")
 # A markup document is a whole page of text; these bound one document read.
-MAX_MARKUP_BYTES = 32 * 1024 * 1024
+# The general per-file limit of an archive member; streaming and the cell
+# budget below are what bound the work.
+MAX_MARKUP_BYTES = 256 * 1024 * 1024
 MAX_CELLS = 4_000_000  # cells of every table read, merged placeholders and rows included
 _CHUNK = 1024 * 1024
 
@@ -53,8 +55,13 @@ def _error(message):
 
 
 def _too_large():
+    """Rows or columns over the general table limits; that message names both."""
     from .table_import import table_size_error
     return table_size_error()
+
+
+def _too_many_bytes(what):
+    return _error(f"{what}超过 {MAX_MARKUP_BYTES // (1024 * 1024)} MiB 的安全处理大小，文件未接纳")
 
 
 class _Budget:
@@ -64,7 +71,7 @@ class _Budget:
     def take(self, count):
         self.cells += count
         if self.cells > MAX_CELLS:
-            raise _too_large()
+            raise _error(f"表格单元格数（含合并占位）超过 {MAX_CELLS:,} 格的安全处理上限，文件未接纳；请按工作表或时间段拆分")
 
 
 class _Grid:
@@ -230,23 +237,25 @@ def _sheet(raw, index, name, rows, reading):
             "size": 0, "encoding": "xls", "delimiter": "", "reading": reading}
 
 
-def _choose(tables, raw, reading, absent):
-    """The first table whose header the ordinary rules recognise, else the first with a header."""
-    from .table_import import VOUCHER_REFERENCE_PROFILE, _locate_header
-    for position, rows, _ in tables:
-        if rows and _locate_header(rows, VOUCHER_REFERENCE_PROFILE)[0] is not None:
-            # The name records which physical table of the page was read.
-            return [_sheet(raw, 1, f"表格{position}", rows, reading)]
-    for position, rows, header in tables:
-        if header or sum(1 for row in rows if sum(1 for value in row if value) >= 2) >= 2:
-            return [_sheet(raw, 1, f"表格{position}", rows, reading)]
-    raise _error(absent)
+def _sheets(tables, raw, reading, absent):
+    """Every table as its own sheet, as a workbook's sheets are read.
+
+    The ordinary rules then read each one; a table whose header they do not
+    recognise is listed as not imported. A layout or banner table, or a
+    one-line strip such as a footer total, has fewer than two rows of at
+    least two filled cells: it holds no table and is passed over.
+    """
+    data = [(name, rows) for name, rows in tables
+            if sum(1 for row in rows if sum(1 for value in row if value not in (None, "")) >= 2) >= 2]
+    if not data:
+        raise _error(absent)
+    return [_sheet(raw, index, name, rows, reading) for index, (name, rows) in enumerate(data, 1)]
 
 
 def read_html(raw):
-    """Read the table of an HTML page; nothing on the page is run."""
+    """Read the tables of an HTML page, each as a sheet; nothing on the page is run."""
     if len(raw) > MAX_MARKUP_BYTES:
-        raise _too_large()
+        raise _too_many_bytes("网页文件")
     budget = _Budget()
     parser = _Tables(budget)
     text = _decode_html(raw)
@@ -258,8 +267,8 @@ def read_html(raw):
         raise _error("HTML表格结构无法安全识别，文件未接纳") from None
     while parser.stack:
         parser._close_row(parser.stack.pop())
-    tables = [(position, table["grid"].rows, table["header"]) for position, table in enumerate(parser.tables, 1)]
-    return _choose(tables, raw, "html", "网页文件中没有带表头的表格，文件未接纳")
+    tables = [(f"表格{position}", table["grid"].rows) for position, table in enumerate(parser.tables, 1)]
+    return _sheets(tables, raw, "html", "网页文件中没有表格，文件未接纳")
 
 
 class _Done(Exception):
@@ -269,7 +278,7 @@ class _Done(Exception):
 def _parse_xml(raw, start, end, data):
     """Stream XML through expat; any document type or entity declaration is refused."""
     if len(raw) > MAX_MARKUP_BYTES:
-        raise _too_large()
+        raise _too_many_bytes("XML文档")
     parser = expat.ParserCreate(namespace_separator=" ")
 
     def forbid(*_):
@@ -329,10 +338,12 @@ def _spreadsheet_value(state, text):
 
 
 def read_spreadsheetml(raw):
-    """Read the first worksheet of an Excel 2003 XML spreadsheet."""
+    """Read every worksheet of an Excel 2003 XML spreadsheet."""
     from .table_import import MAX_COLUMNS, MAX_RECORDS
+    if len(raw) > MAX_MARKUP_BYTES:
+        raise _too_many_bytes("XML工作簿")
     ns = _SPREADSHEET_NS + " "
-    budget, grid = _Budget(), None
+    budget, grid, sheets = _Budget(), None, []
     styles = {}
     state = {"root": None, "style": None, "cell": None, "data": 0, "text": [], "name": "Sheet1"}
 
@@ -385,12 +396,14 @@ def read_spreadsheetml(raw):
             state["data"] += 1  # Rich text inside Data still belongs to the cell.
 
     def end(name):
+        nonlocal grid
         if name == ns + "Style":
             state["style"] = None
         elif grid is None:
             return
         elif name == ns + "Worksheet":
-            raise _Done()
+            sheets.append((state["name"], grid.close()))
+            grid = None
         elif state["data"]:
             state["data"] -= 1
         elif name == ns + "Cell" and state["cell"] is not None:
@@ -405,9 +418,11 @@ def read_spreadsheetml(raw):
             state["text"].append(text)
 
     _parse_xml(raw, start, end, data)
-    if grid is None:
+    if grid is not None:
+        sheets.append((state["name"], grid.close()))
+    if not sheets:
         raise _error("XML工作簿没有工作表，文件未接纳")
-    return [_sheet(raw, 1, state["name"], grid.close(), "spreadsheetml")]
+    return [_sheet(raw, index, name, rows, "spreadsheetml") for index, (name, rows) in enumerate(sheets, 1)]
 
 
 def is_docx(raw):
@@ -421,7 +436,7 @@ def is_docx(raw):
 
 
 def read_docx(raw):
-    """Read a table of a Word document; nothing else in it is run or read."""
+    """Read the tables of a Word document, each as a sheet; nothing else in it is run or read."""
     import io
     import zipfile
     from .table_import import MAX_COLUMNS, TableImportError
@@ -431,11 +446,11 @@ def read_docx(raw):
             if info.flag_bits & 1:
                 raise _error("Word文档已加密，需要密码；请解除密码后重新上传")
             if not 0 <= info.file_size <= MAX_MARKUP_BYTES:
-                raise _too_large()
+                raise _too_many_bytes("Word文档正文")
             with package.open(info) as stream:
                 document = stream.read(MAX_MARKUP_BYTES + 1)
             if len(document) > MAX_MARKUP_BYTES:
-                raise _too_large()
+                raise _too_many_bytes("Word文档正文")
     except TableImportError:
         raise
     except (zipfile.BadZipFile, KeyError, OSError, RuntimeError, ValueError, EOFError):
@@ -493,4 +508,5 @@ def read_docx(raw):
             state["text"].append(text)
 
     _parse_xml(document, start, end, data)
-    return _choose(sorted(tables), raw, "docx", "Word文档中没有带表头的表格，文件未接纳")
+    return _sheets([(f"表格{position}", rows) for position, rows, _ in sorted(tables, key=lambda table: table[0])],
+                   raw, "docx", "Word文档中没有表格，文件未接纳")

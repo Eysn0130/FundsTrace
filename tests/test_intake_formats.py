@@ -33,7 +33,7 @@ def html_table(encoding="utf-8", prefix="A"):
     return page.encode(encoding)
 
 
-def spreadsheetml(extra_sheet=True, prefix="A"):
+def spreadsheetml(extra_sheet=False, prefix="A"):
     def row(values, types):
         return "<Row>" + "".join(f'<Cell><Data ss:Type="{kind}">{value}</Data></Cell>' for value, kind in zip(values, types)) + "</Row>"
     data = [row(HEADER, ["String"] * 6)]
@@ -132,10 +132,13 @@ def test_gbk_html_table_uses_its_declared_charset(client, make_case):
     assert view["table_summary"]["accepted"] == 3 and view["table_summary"]["currency_totals"] == TOTAL
 
 
-def test_spreadsheetml_reads_only_the_first_worksheet(client, make_case):
-    cid = make_case("SYN xml first sheet")
+def test_spreadsheetml_reads_every_worksheet(client, make_case):
+    # Review N4 (supersedes "first worksheet only"): read as the same workbook saved as .xlsx is.
+    cid = make_case("SYN xml every sheet")
     view = upload(client, cid, "two.xls", spreadsheetml(extra_sheet=True)).json()
-    assert view["table_summary"]["accepted"] == 3 and view["table_summary"]["currency_totals"] == TOTAL
+    assert view["table_summary"]["accepted"] == 4 and view["table_summary"]["currency_totals"] == {"CNY": "1059.00"}
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and committed_total(client, cid) == (4, Decimal("1059.00"))
 
 
 def test_html_without_any_header_table_is_a_classified_file_failure(client, make_case):

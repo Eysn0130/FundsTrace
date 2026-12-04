@@ -2192,9 +2192,13 @@ UNADAPTED_MEMBER_REASON = "格式尚未适配，原件已保留"
 _PLAIN_MEMBER_REASONS = frozenset((EMPTY_MEMBER_REASON, DAMAGED_CONTAINER_REASON, ENCRYPTED_MEMBER_REASON, UNADAPTED_MEMBER_REASON))
 
 
+def headerless_sheet_reason(sheet):
+    return f"{sheet}：未识别表头"
+
+
 def plain_member_reason(reason):
     """Plain wording for why a member was not imported; the reader's own message stays the detail."""
-    if reason in _PLAIN_MEMBER_REASONS:
+    if reason in _PLAIN_MEMBER_REASONS or reason.endswith("：未识别表头"):
         return reason
     if "损坏" in reason and "加密" in reason:
         return "文件损坏、加密或不是能识别的表格"

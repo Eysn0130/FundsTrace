@@ -1189,6 +1189,17 @@ def _table_summary(plan):
             reason = table_archive.plain_member_reason(detail)
             failures.append({"member_path": record["member_path"], "reason": reason, **({"detail": detail} if detail != reason else {})})
             kept += table_archive.member_kept(detail)
+    # A sheet or table without a header the ordinary rules recognise, whose
+    # rows were all left as an unknown table, is listed as not imported.
+    headerless = {document["member_path"]: document["sheet"] for document in plan["documents"]
+                  if document.get("sheet") and "role" not in document and document.get("header_row") is None}
+    if headerless:
+        for record in plan["records"]:
+            if record["member_path"] in headerless and record["reason_code"] != "unknown_table":
+                headerless.pop(record["member_path"])
+        for path, sheet in headerless.items():
+            failures.append({"member_path": path, "reason": table_archive.headerless_sheet_reason(sheet)})
+            kept += 1
     return {"profile": plan["profile"], "record_total": len(plan["records"]),
             "accepted": len(plan["rows"]),
             "cancelled": stats.get("cancelled", 0), "excluded_flows": 0, "effective_added": None,
