@@ -11,6 +11,7 @@ as light linked rows, "separate" counts every record.
 from app import mirror_pairs
 from test_cross_source_support import register, withdraw
 from test_ledger_mirror_pairs import ledger, listing, stats, track_all
+from package_formats import layered
 
 # Five days after 2026-01-02 10:00:00: past the three-day rule, still pending (F35).
 LATER = "2026-01-07 10:10:00"
@@ -235,7 +236,7 @@ def test_decisions_survive_package_round_trips_and_repeated_imports(client, make
         assert decide(client, cid, group, verdict).status_code == 200
         content, restored = export_import(client, cid)
         meta, names = package_meta(content)
-        assert meta["format"] == 8 and meta["base_format"] in range(2, 8)
+        assert layered(meta) == 8 and meta["base_format"] in range(2, 8)
         assert {"mirror_decisions.parquet", "mirror_decision_members.parquet"} <= names
         assert upper(client, restored) == expected
         # The same package imports again as another independent case.
@@ -247,7 +248,7 @@ def test_a_case_without_decisions_keeps_its_ordinary_format(client, make_case):
     cid, _ = setup(client, make_case, "Synthetic undecided package", ["2026-01-02 10:00:00"], [LATER])
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
-    assert meta["format"] in range(2, 8) and "base_format" not in meta
+    assert layered(meta) in range(2, 8) and "mirror" not in meta.get("layers", ())
     assert not any(name.startswith("mirror_") for name in names)
     assert upper(client, restored) == (2, "200.00", 0)
 
@@ -312,7 +313,7 @@ def test_a_sourceless_base_format_two_case_keeps_its_decision(client, database, 
     assert decide(client, cid, group, "separate").status_code == 200
     content, restored = export_import(client, cid)
     meta, _ = package_meta(content)
-    assert (meta["format"], meta["base_format"]) == (8, 2)
+    assert (layered(meta), meta["base_format"]) == (8, 2)
     count, totals, folded = stats(client, restored)
     assert (count["upper"], folded) == (2, 0)
 
@@ -401,7 +402,7 @@ def test_a_zoned_base_format_seven_case_keeps_its_decision(client, make_case):
     assert decide(client, cid, group, "separate").status_code == 200
     content, restored = export_import(client, cid)
     meta, _ = package_meta(content)
-    assert (meta["format"], meta["base_format"]) == (8, 7)
+    assert (layered(meta), meta["base_format"]) == (8, 7)
     assert upper(client, restored) == (2, "200.00", 0)
 
 
@@ -414,7 +415,7 @@ def test_a_case_whose_decision_lost_its_sources_exports_without_it(client, make_
     register(client, cid, ("payee-other.csv", payee(LATER)[1].replace(b"501.00", b"501.0")))
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
-    assert meta["format"] != 8 and not any(name.startswith("mirror_") for name in names)
+    assert layered(meta) != 8 and not any(name.startswith("mirror_") for name in names)
     assert upper(client, restored) == (2, "200.00", 0)
 
 

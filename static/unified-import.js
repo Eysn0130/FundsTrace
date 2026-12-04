@@ -54,12 +54,44 @@
       if (value.case_id !== String(context.caseId)) throw new Error('导入记录与当前案件不一致');
       const item = importId ? value.items.find(row => row.import_id === importId && row.case_id === String(context.caseId))
         : value.items.find(row => row.case_id === String(context.caseId) && (['parsing', 'importing'].includes(row.stage) || row.stage === 'error' && row.error_code === 'import_interrupted'));
+      // An import the last stop interrupted is redone once at start. Its line follows its own
+      // completion, whatever the dialog does meanwhile; only a case change ends the wait.
+      if (!importId) for (const row of value.items) {
+        if (row.case_id === String(context.caseId) && row.resumed_after_restart
+          && ['parsing', 'importing', 'done'].includes(row.stage) && !resumeNoticed(context, row.import_id)) void noticeResumed(context, row);
+      }
       if (item) {
         if (['parsing', 'importing'].includes(item.stage)) await window.FundsImportWorkflow.observeExternal(context, item.import_id, item.surface);
         if (token === intent && current(context)) await display(context, item);
       }
       else if (importId) toast('未找到当前案件的导入记录，请从导入记录中核对。', 'err');
     } catch (failure) { if (token === intent && current(context)) toast(String(failure.message).slice(0, 180), 'err'); }
+  }
+  const RESUMED_LINE = '该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账';
+  const resumedKey = context => 'fundsTrace.resumedImportNotices.' + String(context.caseId);
+  function resumeNoticed(context, importId) {
+    try { return JSON.parse(localStorage.getItem(resumedKey(context)) || '[]').includes(importId); } catch { return false; }
+  }
+  async function noticeResumed(context, row) {
+    let found = row;
+    // The session list serves v1 and legacy sessions alike.
+    const path = '/api/v1/cases/' + encodeURIComponent(context.caseId) + '/imports?import_id=' + encodeURIComponent(row.import_id);
+    for (let wait = 0; ['parsing', 'importing'].includes(found.stage) && wait < 900; wait++) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      if (!current(context)) return;
+      const response = await fetch(path);
+      if (!response.ok) return;
+      const value = await response.json();
+      found = value.items?.find(item => item.import_id === row.import_id && item.case_id === String(context.caseId));
+      if (!found) return;
+    }
+    if (found.stage !== 'done' || !current(context) || resumeNoticed(context, row.import_id)) return;
+    // The service words the line: a redo after an update used the current version's reading.
+    toast((found.resumed_notice || RESUMED_LINE) + '：' + String(row.filename).slice(0, 80));
+    try {
+      const seen = JSON.parse(localStorage.getItem(resumedKey(context)) || '[]').filter(id => id !== row.import_id).slice(-49);
+      localStorage.setItem(resumedKey(context), JSON.stringify([...seen, row.import_id]));
+    } catch { /* the line may repeat when storage is unavailable */ }
   }
   function open() {
     if (view && current(view.context)) return;

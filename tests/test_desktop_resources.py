@@ -31,6 +31,9 @@ def test_direct_build_entry_resolves_its_source_package(tmp_path):
     package.mkdir()
     (package / "__init__.py").touch()
     (package / "rar_archive.py").write_text("def decoder_resources(): return []\n", encoding="utf-8")
+    (package / "code_identity.py").write_text(
+        "MANIFEST = 'code-identity.json'\ndef build_manifest(root): return {'version': '0', 'sources': '0' * 64}\n",
+        encoding="utf-8")
     probe = textwrap.dedent("""
         import importlib.metadata, runpy, sys
         namespace = runpy.run_path(sys.argv[1])
@@ -39,6 +42,8 @@ def test_direct_build_entry_resolves_its_source_package(tmp_path):
         scope['native_arch'] = lambda: 'x64'
         importlib.metadata.version = lambda name: '6.22.3'
         def reached_native_build(*args, **kwargs):
+            # The packaged backend carries the program identity it cannot compute itself.
+            assert any(item.endswith('code-identity.json:.') for item in args[0]), args[0]
             raise SystemExit(0)
         scope['subprocess'].run = reached_native_build
         scope['main']()

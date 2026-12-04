@@ -45,15 +45,25 @@ jobs:
     needs: plan
     if: needs.plan.outputs.python == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        # Keep in step with PYTHON_SHARDS in scripts/test.py and scripts/ci.py.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
     outputs:
       shard_1: ${{ steps.complete.outputs.shard_1 }}
       shard_2: ${{ steps.complete.outputs.shard_2 }}
       shard_3: ${{ steps.complete.outputs.shard_3 }}
+      shard_4: ${{ steps.complete.outputs.shard_4 }}
+      shard_5: ${{ steps.complete.outputs.shard_5 }}
+      shard_6: ${{ steps.complete.outputs.shard_6 }}
+      shard_7: ${{ steps.complete.outputs.shard_7 }}
+      shard_8: ${{ steps.complete.outputs.shard_8 }}
+      shard_9: ${{ steps.complete.outputs.shard_9 }}
+      shard_10: ${{ steps.complete.outputs.shard_10 }}
+      shard_11: ${{ steps.complete.outputs.shard_11 }}
+      shard_12: ${{ steps.complete.outputs.shard_12 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -74,7 +84,9 @@ jobs:
         # Each synthetic case can create a database. Keep failed cases for diagnosis.
         env:
           CI_SHARD: ${{ matrix.shard }}
-        run: .venv/bin/python scripts/test.py -v --tb=short -o tmp_path_retention_policy=failed --ci-shard "$CI_SHARD"
+        run: >-
+          .venv/bin/python scripts/test.py -v --tb=short -o tmp_path_retention_policy=failed
+          --ci-shard "$CI_SHARD" --ci-shard-report "$RUNNER_TEMP/python-shard-report"
       - name: Check generated API and pinned G6
         if: matrix.shard == 1
         run: |
@@ -84,7 +96,9 @@ jobs:
         id: complete
         env:
           CI_SHARD: ${{ matrix.shard }}
-        run: printf 'shard_%s=success\n' "$CI_SHARD" >> "$GITHUB_OUTPUT"
+        run: |
+          report=$(cat "$RUNNER_TEMP/python-shard-report")
+          printf 'shard_%s=%s\n' "$CI_SHARD" "$report" >> "$GITHUB_OUTPUT"
 
   react:
     needs: plan

@@ -13,6 +13,7 @@ from test_table_currency_region_lifecycle import source_snapshot
 from test_table_write_integrity import persisted
 from test_feedback_time_precision import flows
 from xls_fixtures import workbook
+from package_formats import layered
 
 
 def materials(xls=False, *, conflicting_account=False):
@@ -52,7 +53,7 @@ def export_restore(client, cid):
     response = client.get(f'/api/cases/{cid}/export')
     assert response.status_code == 200, response.text
     with zipfile.ZipFile(io.BytesIO(response.content)) as packed:
-        assert json.loads(packed.read('meta.json'))['format'] == 6
+        assert layered(json.loads(packed.read('meta.json'))) == 6
     restored = client.post('/api/cases/import', files={'file': ('synthetic.fundcase', response.content)})
     assert restored.status_code == 200, restored.text
     return restored.json()['case_id']

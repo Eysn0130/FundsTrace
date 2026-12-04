@@ -14,6 +14,7 @@ withdrawn. Expected counts are the synthetic issuer's truth, by hand.
 from test_event_import import csv_rows, transaction
 from test_folder_evidence import accepted
 from test_mirror_pending_groups import decide, export_import, package_meta
+from package_formats import layered
 
 ORDER = {"参考号机构": "合成清算机构", "参考号渠道": "合成清算系统", "参考号业务域": "合成全局支付订单",
          "跨账簿事件参考号": "ORDER-01"}
@@ -73,7 +74,7 @@ def test_a_package_exported_during_the_conflict_carries_the_verdict(client, make
     # Format 9: the ledgers' number cells travel too (same-side data,
     # registered for every table since review item 9), beside format 8's
     # same-pair tables over the same base format.
-    assert meta["format"] == 9 and meta["base_format"] in range(2, 8)
+    assert layered(meta) == 9 and meta["base_format"] in range(2, 8)
     assert {"mirror_decisions.parquet", "mirror_decision_members.parquet", "source_number_cells.parquet"} <= names
     assert edge_count(client, restored) == (1, "100.00", 0)
     # The restored case withdraws the same unrelated batch: still one transfer,
@@ -153,7 +154,7 @@ def test_a_package_exported_while_the_verdict_waits_carries_it(client, make_case
     withdraw(client, cid, batch)
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
-    assert meta["format"] == 8 and "mirror_decisions.parquet" in names
+    assert layered(meta) == 8 and "mirror_decisions.parquet" in names
     assert relations(client, restored) == ([(1, "100.00"), (1, "100.00")], 0)
     accepted(client, restored, accounts, scope_bank=None)
     assert relations(client, restored) == ([(1, "100.00")], 0)
