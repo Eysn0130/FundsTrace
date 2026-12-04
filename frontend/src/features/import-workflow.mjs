@@ -59,12 +59,14 @@ export function createImportWorkflow(options) {
   function accept(item, value) {
     if (value.case_id !== options.target.caseId || item.importId && value.import_id !== item.importId) throw new Error('预览与当前案件导入记录不一致。');
     item.importId = value.import_id; if (!item.directory) item.filename = value.filename; item.preview = value;
+    if (value.batch) item.batch = value.batch;
     item.mode = value.mode; item.mapping = { ...value.mapping }; item.mappingDrafts[value.mode] = item.mapping; item.referencePolicy = value.reference_policy === 'transaction-reference-v1';
     if (!item.selectionInitialized) { item.marked = value.self_accounts_in_file.map(account => account.account); item.selectionInitialized = true; }
     // An upload over a package limit arrives as batches of whole members; each
     // further batch is already a ready import and needs no second upload.
     if (value.next_batches?.length) {
-      const batches = value.next_batches.map(batch => Object.assign(makeItem(batch.filename), { prepared: batch, materialGroupId: item.materialGroupId }));
+      // Each batch is already a ready import: one not committed stays in the import records.
+      const batches = value.next_batches.map(batch => Object.assign(makeItem(batch.filename), { prepared: batch, batch: batch.batch, materialGroupId: item.materialGroupId }));
       items.splice(items.indexOf(item) + 1, 0, ...batches);
     }
     update(item, { dirty: false, phase: 'ready', error: '', referenceReview: undefined });

@@ -130,6 +130,17 @@ it('shows a failed member as not imported before its member results arrive', () 
   expect(row.textContent).not.toContain('待核对');
 });
 
+it('names a batch left uncommitted when the queue stops, and where to continue it', () => {
+  // Review L-b: a batch is already a ready import; it was not "not uploaded".
+  const item = workbook(true);
+  item.phase = 'skipped'; item.batch = { index: 2, count: 3 };
+  const [root] = buildImportTree([item]);
+  render(createElement(ImportTree, { roots: [root], items: [item], onOpen: () => {}, showMetadata: true }));
+  const row = screen.getAllByRole('treeitem')[0];
+  expect(row.textContent).toContain('未提交（第2批，共3批），可在导入记录中继续');
+  expect(row.textContent).not.toContain('未上传');
+});
+
 it('says how many documents were kept when none could be read as transactions', () => {
   // Review L-e: an upload of documents only is kept, not refused.
   const summary = { ...workbook(true).preview!.table_summary!, accepted: 0, documents_kept: 2,
