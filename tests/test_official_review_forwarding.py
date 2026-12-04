@@ -19,7 +19,8 @@ import test_official_review_mcp as gate
 
 MODEL, PROMPT, ANSWER = gate.MODEL, gate.PROMPT, gate.ANSWER
 TOOL, PLUGIN_TOOL = gate.TOOL, gate.PLUGIN_TOOL
-FIXED = '"temperature":0,"seed":20261122,"cache_prompt":false'
+FIXED = '"temperature":0,"seed":20261122,"cache_prompt":false,"chat_template_kwargs":{"enable_thinking":false}'
+FIXED_NAMES = ["temperature", "seed", "cache_prompt", "chat_template_kwargs"]
 HEAD = ('{"model":"qwen35-4b","stream":true,"store":false,"max_tokens":256,"messages":[{"role":"user","content":"'
         + PROMPT + '"}],"stream_options":{"include_usage":true},')
 GOLDEN_WITHOUT_TOOL = (HEAD + FIXED + "}").encode()
@@ -231,7 +232,7 @@ def test_responses_review_without_tools_carries_the_registered_schema_last():
               '{"type":"string","enum":["C17","C18","DEFER"]}},"required":["account_column"],'
               '"additionalProperties":false}}').encode()
     assert [(done.answer, done.raw) for done in runs] == [(ANSWER, [golden])] * len(WRITINGS)
-    assert runs[0].receipt["native_turns"][0]["added_fields"] == ["temperature", "seed", "cache_prompt", "json_schema"]
+    assert runs[0].receipt["native_turns"][0]["added_fields"] == [*FIXED_NAMES, "json_schema"]
     assert runs[0].receipt["forwarding"]["answer_format"]["mode"] == "json_schema"
 
     plain = _run([gate.responds(ANSWER)], script, protocol=wire.RESPONSES, offers={})
@@ -239,22 +240,156 @@ def test_responses_review_without_tools_carries_the_registered_schema_last():
     assert plain.raw == [(RESPONSES_HEAD + FIXED + "}").encode()]
 
 
+ABSENT = object()
+
+
+def _responses_answer(created=MODEL, in_progress=MODEL, completed=MODEL, progress=ABSENT):
+    """A Responses stream that answers directly. Each argument is the model a frame names, or ABSENT."""
+    def named(frame, model):
+        return frame if model is ABSENT else {**frame, "model": model}
+
+    item = {"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+            "content": [{"type": "output_text", "text": json.dumps(ANSWER)}]}
+    start = {"id": "resp_synthetic", "object": "response", "status": "in_progress"}
+    frames = [{"type": "response.created", "response": named(start, created)},
+              {"type": "response.in_progress", "response": named(start, in_progress)},
+              named({"type": "response.output_item.added", "output_index": 0, "item": {"id": "msg_1"}}, progress),
+              {"type": "response.output_item.done", "output_index": 0, "item": item},
+              {"type": "response.completed", "response": named(
+                  {"id": "resp_synthetic", "object": "response", "status": "completed", "output": [item]}, completed)}]
+    return "".join(f"event: {frame['type']}\ndata: {json.dumps(frame)}\n\n" for frame in frames).encode()
+
+
+def _responses_direct(session, post):
+    request = {"model": MODEL, "stream": True, "store": False, "max_output_tokens": 256,
+               "input": [gate.RESPONSES_USER]}
+    status, body = post(session, "/v1/responses", WRITINGS["compact"](request))
+    if status != 200:
+        return ""
+    frames = [json.loads(line[6:]) for line in body.decode().splitlines() if line.startswith("data: ")]
+    return frames[-1]["response"]["output"][0]["content"][0]["text"]
+
+
+@pytest.mark.parametrize("names", [
+    # The local model server leaves the model off the opening frames.
+    {"created": ABSENT, "in_progress": ABSENT},
+    {"created": ABSENT},
+    {"created": ABSENT, "completed": ABSENT},
+    {},
+], ids=["only_on_completed", "in_progress_and_completed", "only_on_in_progress", "on_every_response"])
+def test_responses_answer_is_accepted_once_a_frame_names_the_recheck_model(names):
+    done = _run([_responses_answer(**names)], _responses_direct, protocol=wire.RESPONSES, offers={})
+
+    assert (done.answer, done.stage) == (ANSWER, "terminal_matched")
+
+
+@pytest.mark.parametrize("names", [
+    {"created": ABSENT, "in_progress": ABSENT, "completed": ABSENT},
+    {"created": "other-model"},
+    {"created": ABSENT, "in_progress": "other-model"},
+    {"completed": "other-model"},
+    {"created": ABSENT, "in_progress": ABSENT, "completed": None},
+    {"progress": "other-model"},
+    {"created": ABSENT, "in_progress": ABSENT, "progress": MODEL.upper()},
+], ids=["no_frame", "mismatch_on_created", "mismatch_on_in_progress", "mismatch_on_completed",
+        "null_on_completed", "mismatch_on_progress_frame", "case_variant_on_progress_frame"])
+def test_responses_answer_without_proof_of_the_recheck_model_is_refused(names):
+    done = _run([_responses_answer(**names)], _responses_direct, protocol=wire.RESPONSES, offers={})
+
+    assert (done.answer, done.receipt, done.stage) == (None, None, "native_stream_rejected")
+    assert len(done.raw) == 1
+
+
+def _chat_answer(*names, usage=True):
+    """A chat stream that answers directly: a content chunk, the finishing chunk and, with
+    `usage`, the usage frame. Each name is the model that frame names, or ABSENT."""
+    def named(frame, model):
+        return frame if model is ABSENT else {**frame, "model": model}
+
+    frames = [{"id": "chatcmpl-synthetic", "choices": [
+                  {"index": 0, "delta": {"role": "assistant", "content": json.dumps(ANSWER)}, "finish_reason": None}]},
+              {"id": "chatcmpl-synthetic", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}]
+    if usage:
+        frames.append({"id": "chatcmpl-synthetic", "choices": [],
+                       "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
+    assert len(names) == len(frames)
+    return gate._stream(*(named(frame, model) for frame, model in zip(frames, names)), "[DONE]")
+
+
+@pytest.mark.parametrize("stream", [
+    _chat_answer(ABSENT, ABSENT, MODEL), _chat_answer(ABSENT, MODEL, usage=False),
+    _chat_answer(MODEL, ABSENT, ABSENT), _chat_answer(MODEL, MODEL, MODEL),
+], ids=["only_on_usage_frame", "only_on_finishing_chunk", "only_on_first_chunk", "on_every_frame"])
+def test_chat_answer_is_accepted_once_a_frame_names_the_recheck_model(stream):
+    done = _run([stream], _direct(), offers={})
+
+    assert (done.answer, done.stage) == (ANSWER, "terminal_matched")
+
+
+@pytest.mark.parametrize("stream", [
+    _chat_answer(ABSENT, ABSENT, ABSENT), _chat_answer(ABSENT, ABSENT, usage=False),
+    _chat_answer("other-model", MODEL, MODEL), _chat_answer(MODEL, "other-model", MODEL),
+    _chat_answer(MODEL, MODEL, "other-model"), _chat_answer(ABSENT, ABSENT, None),
+    _chat_answer(MODEL.upper(), ABSENT, ABSENT),
+], ids=["no_frame", "no_frame_without_usage", "mismatch_on_first_chunk", "mismatch_on_finishing_chunk",
+        "mismatch_on_usage_frame", "null_on_usage_frame", "case_variant_on_first_chunk"])
+def test_chat_answer_without_proof_of_the_recheck_model_is_refused(stream):
+    done = _run([stream], _direct(), offers={})
+
+    assert (done.answer, done.receipt, done.stage) == (None, None, "native_stream_rejected")
+    assert len(done.raw) == 1
+
+
 def test_receipt_names_the_appended_fields_and_both_request_hashes():
     done = _run(*_one_read(wire.CHAT, TOOL, WRITINGS["indented"]))
 
     assert done.receipt["forwarding"] == {
         "serialization": "fundstrace-compact-v1",
-        "fixed_fields": {"temperature": 0, "seed": 20261122, "cache_prompt": False},
+        "fixed_fields": {"temperature": 0, "seed": 20261122, "cache_prompt": False,
+                         "chat_template_kwargs": {"enable_thinking": False}},
         "answer_format": {"mode": "none", "reason": "no_schema_registered"}}
     assert [(turn["added_fields"], turn["forwarded_bytes"]) for turn in done.receipt["native_turns"]] == [
-        (["temperature", "seed", "cache_prompt"], len(raw)) for raw in done.raw]
+        (FIXED_NAMES, len(raw)) for raw in done.raw]
     assert all(turn["request_sha256"] != turn["forwarded_sha256"] for turn in done.receipt["native_turns"])
     assert done.receipt["native_response_sha256"] == done.receipt["native_turns"][-1]["response_sha256"]
 
 
 def test_fixed_seed_is_the_direct_path_seed():
-    assert wire.FIXED_FIELDS == {"temperature": 0, "seed": models._SEED, "cache_prompt": False}
-    assert models._SEED == 20261122
+    assert wire.FIXED_FIELDS["seed"] == models._SEED == 20261122
+
+
+def test_gate_turns_thinking_off_with_the_direct_path_template_switch(monkeypatch):
+    # The direct path renders its prompt through the chat template with this
+    # switch and checks for the empty think block. The gate sends the same switch.
+    direct = {}
+
+    def request(_self, _tag, route, body):
+        direct.setdefault(route, body)
+        if route == "/apply-template":
+            return {"prompt": "<|im_start|>user\n合成<|im_end|>\n" + models._NO_THINK}
+        if route == "/tokenize":
+            return {"tokens": [1, 2]}
+        return {"content": json.dumps(ANSWER), "truncated": False, "stop_type": "eos"}
+
+    monkeypatch.setattr(models._LoopbackProvider, "_request", request)
+    assert models._LoopbackProvider({MODEL: ("127.0.0.1", 1)})._completion("合成", SCHEMA) == ANSWER
+
+    plain = _run([gate.says(ANSWER)], _direct(), offers={})
+    tooled = _run(*_one_read(wire.RESPONSES, TOOL, WRITINGS["compact"]), protocol=wire.RESPONSES)
+
+    switch = direct["/apply-template"]["chat_template_kwargs"]
+    assert switch == {"enable_thinking": False}
+    assert [json.loads(raw)["chat_template_kwargs"] for raw in [*plain.raw, *tooled.raw]] == [switch] * 3
+
+
+def test_receipt_keeps_its_own_copy_of_the_fixed_fields():
+    first = _run([gate.says(ANSWER)], _direct(), offers={})
+    first.receipt["forwarding"]["fixed_fields"]["chat_template_kwargs"]["enable_thinking"] = True
+
+    second = _run([gate.says(ANSWER)], _direct(), offers={})
+
+    assert second.raw == first.raw == [GOLDEN_WITHOUT_TOOL]
+    assert second.receipt["forwarding"]["fixed_fields"]["chat_template_kwargs"] == {"enable_thinking": False}
 
 
 def test_direct_path_schema_constrains_a_review_without_tools_and_is_recorded():
@@ -277,16 +412,16 @@ def test_direct_path_schema_constrains_a_review_without_tools_and_is_recorded():
     answer, seen = completion()
 
     assert answer == ANSWER
-    assert list(seen[0])[-4:] == ["temperature", "seed", "cache_prompt", "json_schema"]
+    assert list(seen[0])[-5:] == [*FIXED_NAMES, "json_schema"]
     assert seen[0]["json_schema"] == SCHEMA
-    assert receipts[0]["native_turns"][0]["added_fields"] == ["temperature", "seed", "cache_prompt", "json_schema"]
+    assert receipts[0]["native_turns"][0]["added_fields"] == [*FIXED_NAMES, "json_schema"]
     assert receipts[0]["forwarding"]["answer_format"] == {
         "mode": "json_schema", "schema_sha256": sha256(models._json(SCHEMA).encode()).hexdigest()}
 
     answer, seen = completion(answer_format="none")
 
     assert answer == ANSWER and "json_schema" not in seen[0]
-    assert receipts[1]["native_turns"][0]["added_fields"] == ["temperature", "seed", "cache_prompt"]
+    assert receipts[1]["native_turns"][0]["added_fields"] == FIXED_NAMES
     assert receipts[1]["forwarding"]["answer_format"] == {"mode": "none", "reason": "disabled_by_configuration"}
     assert receipts[0]["forwarded_wire_sha256"] != receipts[1]["forwarded_wire_sha256"]
     with pytest.raises(ValueError):
@@ -307,6 +442,8 @@ def test_answer_schema_is_not_sent_with_a_request_that_offers_the_tool():
     {"temperature": 0}, {"temperature": 0.7}, {"seed": 20261122}, {"seed": 1}, {"cache_prompt": False},
     {"cache_prompt": True}, {"json_schema": SCHEMA}, {"response_format": {"type": "json_object"}},
     {"grammar": "root ::= [0-9]+"}, {"top_p": 1}, {"chat_template_kwargs": {"enable_thinking": True}},
+    {"chat_template_kwargs": {"enable_thinking": False}}, {"chat_template_kwargs": {}},
+    {"reasoning_format": "none"}, {"reasoning_effort": "none"},
 ])
 def test_host_cannot_supply_decoding_or_format_fields_itself(extra):
     request = {**gate._native_request([gate.USER], pages=()), **extra}
@@ -370,7 +507,8 @@ def test_image_review_is_forwarded_as_the_gate_writes_it(write):
     answer, provider, seen = gate._image_review(
         [gate.asks("P1", name=PLUGIN_TOOL), gate.says({"reading": "合成读数"})], script)
 
-    fixed = {"temperature": 0, "seed": 20261122, "cache_prompt": False}
+    fixed = {"temperature": 0, "seed": 20261122, "cache_prompt": False,
+             "chat_template_kwargs": {"enable_thinking": False}}
     expected = [{"model": MODEL, "stream": True, "store": False, "max_tokens": 256, "messages": [plain],
                  "stream_options": {"include_usage": True}, "tools": [gate.IMAGE_TOOL], **fixed},
                 {"model": MODEL, "stream": True, "store": False, "max_tokens": 256, "messages": [plain, *turns[1:]],
