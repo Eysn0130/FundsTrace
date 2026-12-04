@@ -1551,11 +1551,28 @@ def _uniform37_workbook_header(headers, profile):
 
 
 def _evidence_value(value, profile):
-    # v7 adds evidence to the XLS reader without granting its formula cache
-    # authority over identities, event references or posting-order declarations.
-    if profile in XLS_EVIDENCE_ARCHIVE_PROFILES and isinstance(value, _WorkbookValue) and (value.formula or value.invalid_type):
+    # Formula text is never evidence (identity, display account, entity key);
+    # rows pass their adopted cells (_adopted_cells), so a formula left here
+    # had no result adopted. v7 keeps XLS invalid typed cells out as well.
+    if isinstance(value, _WorkbookValue) and (value.formula or profile in XLS_EVIDENCE_ARCHIVE_PROFILES and value.invalid_type):
         return None
     return _raw(value)
+
+
+def _adopted_cells(row, candidates):
+    """A transaction row's cells as its fields adopted them, for evidence.
+
+    Review of the F24 change: in every format a formula cell's evidence is
+    the value the row adopted, the result the workbook stored where the cell
+    serves a field of the row and that result is valid, otherwise nothing.
+    """
+    if not any(isinstance(cell, _WorkbookValue) and cell.formula for cell in row):
+        return row
+    _read_spelling(6)  # the former reading cited an XLSX formula's text as evidence
+    columns = {item["index"] for field, items in (candidates or {}).items() if field != "feedback_reason"
+               for item in items if "index" in item}
+    return [(cell.stored if index in columns else None) if isinstance(cell, _WorkbookValue) and cell.formula else cell
+            for index, cell in enumerate(row)]
 
 
 def _header_parts(value, profile=IDENTITY_PROFILE):
@@ -7747,7 +7764,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 from . import evidence_resolution
                 include_counter = neutral_observation
                 if feedback_header_names is not None:
-                    source_cells = {name: _text(_evidence_value(value, profile)) for name, value in zip(header_names, row)}
+                    source_cells = {name: _text(_evidence_value(value, profile)) for name, value in zip(header_names, _adopted_cells(row, candidates))}
                     if profile in BANK_SOURCE_ARCHIVE_PROFILES:
                         # Use the same resolved role as the admitted or retained ledger row.
                         feedback_direction = "in" if own_side == "payee" else "out" if own_side == "payer" else "unknown"
@@ -7760,7 +7777,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     proof_columns, fallback_roles = (_identity_proof_candidates(candidates, own_side)
                                                      if manual_mapping_evidence else (candidates, ()))
                     identity_evidence = evidence_resolution.transaction_evidence(
-                        header_names, [_evidence_value(v, profile) for v in row], proof_columns, identity_result, _identity_pair,
+                        header_names, [_evidence_value(v, profile) for v in _adopted_cells(row, candidates)], proof_columns, identity_result, _identity_pair,
                         own_side=own_side, include_counter=include_counter, excluded_account_fallback=fallback_roles)
                     if identity_evidence is not None:
                         details[evidence_resolution.DETAIL_FIELD] = identity_evidence
@@ -7770,13 +7787,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 from . import event_resolution
                 details.update(event_resolution.parse_fields(
                     header_names,
-                    [None if isinstance(value, _WorkbookValue) and (value.formula or value.invalid_type) else _raw(value) for value in row],
+                    [None if isinstance(value, _WorkbookValue) and (value.formula or value.invalid_type) else _raw(value) for value in _adopted_cells(row, candidates)],
                     accepted=result is not None, posting_scope=document["header_rows"][-1]))
             if (profile in POSTING_PAIR_PROFILES and len(row) == len(headers)
                     and disposition in {"accepted", "unresolved", "non_monetary"}
                     and reason not in {"preamble", "blank_record", "repeated_header", "ambiguous_region_header", DIRECTION_POSTING_REVIEW_REASON}):
                 from . import bank_posting_pairs
-                pair_contract = bank_posting_pairs.capture(header_names, [_text(_evidence_value(v, profile)) for v in row])
+                pair_contract = bank_posting_pairs.capture(header_names, [_text(_evidence_value(v, profile)) for v in _adopted_cells(row, candidates)])
                 if pair_contract is not None:
                     details[bank_posting_pairs.FIELD] = pair_contract
             # The envelope owns one bounded decoded cache for all members.
@@ -7806,7 +7823,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     and result.get("trade_no") and result.get("self_account") and result.get("balance") is not None):
                 # One complete source member may report a posting twice with
                 # only its branch label changed. Preserve both physical rows.
-                observed = [(name, _raw(_evidence_value(cell, profile))) for name, cell in zip(header_names, row)
+                observed = [(name, _raw(_evidence_value(cell, profile))) for name, cell in zip(header_names, _adopted_cells(row, candidates))
                             if name != "交易网点名称"]
                 result["_source_posting_repeat_key"] = hashlib.sha256(json.dumps(observed, ensure_ascii=False,
                     separators=(",", ":"), default=str).encode()).hexdigest()

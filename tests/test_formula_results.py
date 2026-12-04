@@ -238,3 +238,64 @@ def test_xlsx_and_xls_trust_a_stored_formula_result_in_the_same_fields_only(clie
     rows, formula, cached = CARRIER_CASES[case]
     outcomes = {kind: _directory_outcome(client, *_carrier(kind, rows, formula, cached)) for kind in ("xlsx", "xls")}
     assert outcomes["xlsx"] == outcomes["xls"] == CARRIER_EXPECTED[case], outcomes
+
+ACCOUNT_ROWS = [["date", "payer_account", "payee_account", "amount", "currency", "辅助列"],
+                ["2026-04-03", None, "SYN-PEER", "10", "CNY", "SYN-A"],
+                ["2026-04-04", None, "SYN-PEER", "20", "CNY", "SYN-B"]]
+ACCOUNT_FORMULA = 'INDIRECT("F"&ROW())'
+
+
+def _account_carrier(kind):
+    """Both payer accounts are the same formula text; Excel stored SYN-A and SYN-B."""
+    cells = [list(row) for row in ACCOUNT_ROWS]
+    if kind == "xlsx":
+        cells[1][1] = cells[2][1] = "=" + ACCOUNT_FORMULA
+        return "accounts.xlsx", _workbook(cells, {"B2": ("str", "SYN-A"), "B3": ("str", "SYN-B")})
+    import xlwt
+    from test_table_xls_reader import formula_workbook
+    from xls_fixtures import workbook
+    cells[1][1] = cells[2][1] = xlwt.Formula(ACCOUNT_FORMULA)
+    return "accounts.xls", formula_workbook(workbook([("Accounts", cells)]), cache_kind="string",
+                                            cached=["SYN-A", "SYN-B"])
+
+
+def _account_outcome(client, name, blob):
+    """Identity evidence and entities of one source given as a directory member."""
+    from app import evidence_resolution
+    from test_folder_evidence import complete, preview
+    cid = _case(client, f"Synthetic formula accounts {name} {len(blob)}")
+    view = preview(client, cid, [(name, blob)], scope_bank=None)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done", job
+    records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
+    assert [(record["source_row"], record["disposition"]) for record in records] == [(2, "imported"), (3, "imported")]
+    evidence = [json.loads(record["details"][evidence_resolution.DETAIL_FIELD]) for record in records]
+    entities = client.get(f"/api/v1/cases/{cid}/resolution").json()["entities"]
+    # Flows name each resolved endpoint by its entity.
+    numbers = {item["entity_id"]: item["account_number"] for item in entities}
+    items = client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 100}).json()["items"]
+    flows = sorted((numbers.get(flow["payer_account"], flow["payer_account"]), flow["amount"]) for flow in items)
+    return evidence, sorted((item["account_number"], item["display_account"]) for item in entities), flows
+
+
+def test_a_formula_account_is_evidenced_by_its_stored_result_in_xlsx_and_xls_alike(client):
+    """Review of 6a27b30 (high 2): XLSX gave the formula text to identity evidence,
+    so one formula written in two rows made one entity of two accounts."""
+    outcomes = {kind: _account_outcome(client, *_account_carrier(kind)) for kind in ("xlsx", "xls")}
+    for evidence, entities, flows in outcomes.values():
+        assert flows == [("SYN-A", "10.00"), ("SYN-B", "20.00")]
+        assert [row["endpoints"]["payer"]["account"] for row in evidence] == ["SYN-A", "SYN-B"]
+        assert entities == [("SYN-A", "SYN-A"), ("SYN-B", "SYN-B"), ("SYN-PEER", "SYN-PEER")]
+    assert outcomes["xlsx"] == outcomes["xls"]
+
+
+def test_a_single_workbook_never_registers_formula_text_as_an_account(client):
+    """One source only: the identity register must not key an entity by the formula."""
+    rows = [["date", "payer_account", "payee_account", "amount", "currency"],
+            ["2026-04-03", '="SYN-"&"A"', "SYN-PEER", "10", "CNY"],
+            ["2026-04-04", "SYN-A", "SYN-PEER", "20", "CNY"]]
+    evidence, entities, flows = _account_outcome(client, "single.xlsx", _workbook(rows, {"B2": ("str", "SYN-A")}))
+    assert flows == [("SYN-A", "10.00"), ("SYN-A", "20.00")]
+    assert [row["endpoints"]["payer"]["account"] for row in evidence] == ["SYN-A", "SYN-A"]
+    assert entities == [("SYN-A", "SYN-A"), ("SYN-PEER", "SYN-PEER")]
+

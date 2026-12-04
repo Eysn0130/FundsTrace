@@ -71,13 +71,17 @@ def formula_workbook(raw, *, cache_kind="number", cached=3.0, range_kind=None,
                 low_row, high_row, low_col, high_col = shared_range
                 assert all(low_row <= row <= high_row and low_col <= col <= high_col
                            for row, col in coordinates)
-        if cache_kind == "number":
-            cache = struct.pack("<d", cached)
-        else:
+        # ``cached`` may list one stored result per formula, in record order.
+        results = list(cached) if isinstance(cached, (list, tuple)) else [cached] * len(formulas)
+        assert len(results) == len(formulas)
+
+        def cache_of(value):
+            if cache_kind == "number":
+                return struct.pack("<d", value)
             codes = {"string": 0, "boolean": 1, "error": 2, "empty": 3}
             assert cache_kind in codes
-            scalar = int(cached) if cache_kind in {"boolean", "error"} else 0
-            cache = bytes([codes[cache_kind], 0, scalar, 0, 0, 0, 255, 255])
+            scalar = int(value) if cache_kind in {"boolean", "error"} else 0
+            return bytes([codes[cache_kind], 0, scalar, 0, 0, 0, 255, 255])
         shared = None
         if range_kind:
             tokens = anchor_payload[22:22 + struct.unpack_from("<H", anchor_payload, 20)[0]]
@@ -90,8 +94,9 @@ def formula_workbook(raw, *, cache_kind="number", cached=3.0, range_kind=None,
             offsets[old_position] = len(rebuilt)
             formula_record = tag == 0x0006
             if formula_record:
+                result = results.pop(0)
                 payload = bytearray(payload)
-                payload[6:14] = cache
+                payload[6:14] = cache_of(result)
                 if range_kind:
                     tokens = bytes([0x01]) + struct.pack("<HH", *anchor)
                     flags = struct.unpack_from("<H", payload, 14)[0]
@@ -104,7 +109,7 @@ def formula_workbook(raw, *, cache_kind="number", cached=3.0, range_kind=None,
                 shared_tag, shared_payload = shared
                 rebuilt.extend(struct.pack("<HH", shared_tag, len(shared_payload)) + shared_payload)
             if formula_record and cache_kind == "string":
-                text = str(cached).encode("utf-16le")
+                text = str(result).encode("utf-16le")
                 payload = struct.pack("<HB", len(text) // 2, 1) + text
                 rebuilt.extend(struct.pack("<HH", 0x0207, len(payload)) + payload)
         for position, tag in new_records:
