@@ -2246,6 +2246,28 @@ def _merged_row_balance_closes(row, candidates):
     return bool(before and after) and all(_money(_value(row, item), item)[0] is not None for item in (*before, *after))
 
 
+def _own_account_named(sheet_name, rows, header_no, candidates, profile):
+    """(own account, pending note) a sheet or file name states (F25), as _own_account_above."""
+    if (candidates.get("self_account") or candidates.get("self_card")
+            or _shape({**candidates, "self_account": [{}]}, profile) != "B"):
+        return None, None
+    counters = {re.sub(r"[ _\-]", "", _text(_value(row, item))) for row in rows[header_no + 1:] if row
+                for item in candidates.get("counter_account", ())}
+    for source, name in (("工作表名", sheet_name), ("文件名", table_structure_reading.source_name())):
+        numbers = table_structure_reading.named_accounts(name)
+        if len(numbers) > 1 or len(numbers) == 1 and numbers[0] in counters:
+            return None, {"field": "self_account", "reason": table_structure_reading.PENDING_OWN_ACCOUNT,
+                          "cells": [{"source": source, "value": number} for number in numbers]}
+        if numbers:
+            cell = {"source": source, "value": numbers[0]}
+            return {"candidates": {"self_account": [{
+                "index": None, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False, "unit_currency": "",
+                "basis": table_structure_reading.NAMED_ACCOUNT_BASIS, "source_name": source,
+                "source_component": numbers[0], "identity_kind": "account"}]},
+                "source": source, "cell": cell}, None
+    return None, None
+
+
 def _query_owner_values(rows, header_no, candidates):
     """The cells of a query-condition own column that holds several values, else []."""
     items = [item for field in ("self_account", "self_card") for item in candidates.get(field, ())
@@ -6671,7 +6693,7 @@ def confirmed_plan_sha256(plan):
 SOURCE_POSTING_HOLDS_KEY = "_source_posting_holds_v1"
 
 
-def parse(source, *, _structure_reading=False, **options):
+def parse(source, *, _structure_reading=False, _source_name="", **options):
     """Interpret a table; ``_structure_reading`` applies table_structure_reading.
 
     The reading is for a new or re-made ordinary preview and the sessions it
@@ -6680,7 +6702,7 @@ def parse(source, *, _structure_reading=False, **options):
     profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
     enabled = _structure_reading and profile in STRUCTURE_PROFILES and not any(options.get(key) for key in (
         "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout"))
-    with table_structure_reading.reading(enabled):
+    with table_structure_reading.reading(enabled, _source_name):
         return _parse_entry(source, **options)
 
 
@@ -7386,6 +7408,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             own_account, own_pending = _own_account_above(raw_rows[:preamble_end], candidates, profile, headers)
             if own_account:
                 actual_mode = "B"
+        if structure and header_no is not None and not sections and not own_account and not own_pending:
+            own_account, own_pending = _own_account_named(sheet["name"], raw_rows, header_no, candidates, profile)
+            if own_account:
+                actual_mode = "B"
         if structure and header_no is not None and not sections and (queried := _query_owner_values(
                 raw_rows, header_no, candidates)):
             # A query condition column with several values is no own account (F48).
@@ -8055,7 +8081,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         from . import posting_proposal
         posting_proposal.scoped(plan, posting_selection, sheets)
     if (physical_source and len(sheets) == 1 and profile == VOUCHER_REFERENCE_PROFILE and not plan["rows"]
-            and plan["records"] and all(item["reason_code"] == "unknown_table" for item in plan["records"])):
+            and plan["records"] and all(item["reason_code"] == "unknown_table" for item in plan["records"])
+            # A region whose own-account cell waits for a decision keeps it.
+            and not any(table_structure_reading.PENDING_FIELD in document for document in plan["documents"])):
         from . import source_column_use
         if source_column_use.aligned_direction_column(sheets[0]["rows"]) is not None:
             return _csv_source_only_plan(sheets[0], profile=CSV_ALIGNED_DIRECTION_SOURCE_PROFILE)

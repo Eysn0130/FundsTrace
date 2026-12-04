@@ -20,6 +20,10 @@ decision and is never shown as a pending layout.
   with no own column and no payment-institution fields, is the own one;
   otherwise the own-account mapping cell is left for a decision. A payment
   account (支付账号) is the own account and a card beside it its bound card.
+- F25: with no own column and nothing stated above the header, one account
+  number (12-19 digits) in the sheet name, else in the file name, is the own
+  account unless it is a counterparty number of the table; several numbers
+  leave the own-account mapping cell for a decision.
 - F19: a footer line (合计, 本页合计, 以下空白, 打印时间 ...) is a note when no
   transaction time is written in its time columns. A stated total is compared
   with the rows it closes; a difference is only recorded.
@@ -44,20 +48,27 @@ AFFECTED = "_table_structure_affected"
 DETAIL_FIELD = "table_structure_basis"
 SYNONYM_BASIS = "reading_header_alias"
 QUERY_OWNER_BASIS = "query_condition_owner"
+NAMED_ACCOUNT_BASIS = "own_account_in_name"
 FOOTER_REASON = "footer_note"
 FOOTER_TEXT = "表尾说明（合计、打印时间、以下空白等）不计入资金统计"
 
 _ACTIVE = ContextVar("table_structure_reading", default=False)
+_SOURCE_NAME = ContextVar("table_structure_source_name", default="")
 
 
 @contextmanager
-def reading(enabled):
-    """Apply this reading to the parse run inside the block."""
-    token = _ACTIVE.set(bool(enabled))
+def reading(enabled, source_name=""):
+    """Apply this reading to the parse run inside the block; ``source_name`` is the upload's file name."""
+    token, named = _ACTIVE.set(bool(enabled)), _SOURCE_NAME.set(source_name or "")
     try:
         yield
     finally:
         _ACTIVE.reset(token)
+        _SOURCE_NAME.reset(named)
+
+
+def source_name():
+    return _SOURCE_NAME.get()
 
 
 def active():
@@ -150,8 +161,25 @@ def own_account(rows, text):
             "name": names[0] if len({cell["value"] for cell in names}) == 1 else None}
 
 
+_NAMED_NUMBER = re.compile(r"(?<![0-9])[0-9](?:[0-9]|[ _\-](?=[0-9])){10,40}[0-9](?![0-9])")
+
+
+def named_accounts(name):
+    """The distinct account-shaped numbers (12-19 digits, common separators) a file or sheet name holds (F25)."""
+    found = []
+    for match in _NAMED_NUMBER.finditer(unicodedata.normalize("NFKC", name or "")):
+        digits = re.sub(r"[ _\-]", "", match[0])
+        # A longer run joined by separators holds several numbers.
+        for number in [digits] if len(digits) <= 19 else re.split(r"[ _\-]", match[0]):
+            if 12 <= len(number) <= 19 and number not in found:
+                found.append(number)
+    return found
+
+
 def cited(cell):
     """The own-account source as each record cites it."""
+    if "source" in cell:
+        return cell["source"]
     return f"表头上方第{cell['row']}行第{cell['column']}列"
 
 

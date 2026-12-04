@@ -351,7 +351,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
            transaction_status_policy=None, subaccount_choice=None, recognize_material_feedback=False,
            reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
-           transaction_text_columns=False, structure_reading=True):
+           transaction_text_columns=False, structure_reading=True, source_name=""):
     # Never retain a previous large preview beside a newly parsed plan.
     import_preview_cache.discard()
     status_option = {"transaction_status_policy": transaction_status_policy} if transaction_status_policy else {}
@@ -444,7 +444,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                                 _direction_alternatives=direction_alternatives,
                                                 _reported_direction_codes=reported_direction_codes,
                                                 _ordinary_source_posting=True, _posting_selection=posting_selection,
-                                                _structure_reading=structure_reading,
+                                                _structure_reading=structure_reading, _source_name=source_name,
                                                 _trial_xlsx=(intake_policy == _INTAKE_POLICY and _auto_event_profile
                                                              and table_profile == table_import.VOUCHER_REFERENCE_PROFILE
                                                              and suffix == ".xlsx"),
@@ -1542,6 +1542,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                               if books or suffix == ".rar" or table_archive.should_parse(source, native_observations=True, retain_opaque=intake_trial) else None)
                              if suffix in {".zip", ".rar"} else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
             parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
+                            source_name=filename,
                             feedback_profile=feedback_import.MICROSECOND_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
                             _auto_event_profile=table_profile in table_import.CLOSED_BANK_SUCCESSORS,
                             intake_policy=_INTAKE_POLICY if intake_trial else None,
@@ -2038,6 +2039,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                                       and not (explicit_reference_policy or reference_trial))
             parsed = _parse(source, body.mode if use_request_mapping else None,
                             chosen_mapping if use_request_mapping else None, suffix=session["suffix"],
+                            source_name=session["filename"],
                             feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
                             table_profile=profile, reference_policy=reference_policy, verified_reference=reference_proof,
                             reported_bank_name_roles=True,
@@ -2272,6 +2274,7 @@ def _run(import_id):
                     parsed = _parse(
                         source, request["mode"] if not is_table or overrides else None,
                         request["mapping"] if not is_table or overrides else None, suffix=session["suffix"],
+                        source_name=session["filename"],
                         feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
                         table_profile=_table_profile(session),
                         reference_policy=request.get("reference_policy") if is_table else None,

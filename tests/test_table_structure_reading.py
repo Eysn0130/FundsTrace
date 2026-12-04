@@ -619,3 +619,57 @@ def test_an_extra_cell_beside_the_amount_is_not_guessed(client, make_case):
     summary = preview(client, case, raw_lines(LEDGER, *rows))["table_summary"]
     assert (summary["accepted"], summary["unresolved"]) == (5, 1)
     assert summary["reason_counts"] == {"transaction_valid": 5, "row_width": 1}
+
+
+# F25 --------------------------------------------------------------------
+
+def test_an_account_in_the_file_name_is_the_own_account(client, make_case):
+    case = make_case()
+    view = preview(client, case, lines(OWN_HEAD, *OWN_ROWS), "0000222233334444_明细.csv")
+    summary = view["table_summary"]
+    assert view["automatic"] and (summary["accepted"], summary["unresolved"]) == (2, 0)
+    _job, flows, stats = committed(client, case, view)
+    assert_two_flows(flows, stats, own="0000222233334444")
+    assert records(client, case, view)[0]["details"]["source_account_column"] == "文件名"
+
+
+def test_an_account_as_the_sheet_name_is_the_own_account(client, make_case):
+    book = Workbook()
+    book.active.title = "0000222233334444"
+    for row in (OWN_HEAD, *OWN_ROWS):
+        book.active.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+    case = make_case()
+    view = preview(client, case, stream.getvalue(), "statement.xlsx")
+    assert view["table_summary"]["accepted"] == 2
+    _job, flows, stats = committed(client, case, view)
+    assert_two_flows(flows, stats, own="0000222233334444")
+    assert records(client, case, view)[0]["details"]["source_account_column"] == "工作表名"
+
+
+def test_two_account_numbers_in_the_file_name_are_not_guessed(client, make_case):
+    case = make_case()
+    summary = preview(client, case, lines(OWN_HEAD, *OWN_ROWS), "0000222233334444-0000555566667777.csv")["table_summary"]
+    assert summary["accepted"] == 0
+    [pending] = summary["documents"][0][table_structure_reading.PENDING_FIELD]
+    assert [cell["value"] for cell in pending["cells"]] == ["0000222233334444", "0000555566667777"]
+
+
+def test_a_payment_account_column_wins_over_the_file_name(client, make_case):
+    case = make_case()
+    head = ["支付账号", "交易时间", "交易金额", "收付标志", "交易流水号", "交易币种", "对方账号"]
+    rows = [["SYN-WALLET-1", "2025-01-03 10:12:13", "100.10", "入", "SYN-CLR-1", "CNY", "SYN-CREDIT"]]
+    view = preview(client, case, lines(head, *rows), "0000222233334444.csv")
+    assert view["table_summary"]["accepted"] == 1
+    _job, flows, _stats = committed(client, case, view)
+    assert flows[0]["payee_account"] == "SYN-WALLET-1"
+
+
+def test_a_counterparty_number_in_the_file_name_is_not_the_own_account(client, make_case):
+    case = make_case()
+    head = list(OWN_HEAD)
+    rows = [list(row) for row in OWN_ROWS]
+    rows[0][1] = "0000222233334444"
+    summary = preview(client, case, lines(head, *rows), "0000222233334444.csv")["table_summary"]
+    assert summary["accepted"] == 0
