@@ -74,12 +74,10 @@ def _oracle(layout, combo):
     chain = None if balance == "none" else balance
     if layout == "split":
         # Anchors make every column's majority positive: a negative is that
-        # column's reversal, the ambiguous row the chain decides (step 1); a
-        # row written in the usual sign stands (L1).
+        # column's reversal. These rows have no flag, so their balances come
+        # first (step 1; D4 item 6 needs a column and an agreeing flag, M2).
         written = "in" if first == "income" else "out"
-        if sign == "+":
-            return written, "column"
-        reading = "out" if written == "in" else "in"
+        reading = written if sign == "+" else ("out" if written == "in" else "in")
         return (chain, "chain") if chain else (reading, "column")
     flag = None if first == "none" else first
     # Card action words (利息, 消费) never make a debit ledger a card ledger

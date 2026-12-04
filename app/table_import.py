@@ -3929,7 +3929,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                    if sign is not None and not coded_native else None)
         if witness and not sign.get("forced") and (
                 sign["status"] != table_amount_sign.DECIDED and witness in sign["candidates"]
-                or sign["column"] and split_negative and witness != sign["direction"]):
+                or sign["column"] and witness != sign["direction"]
+                and not (sign["flag"] == sign["direction"] and not split_negative)):
             # D4 step 3 (and step 1's priority): the same-row book balances decide.
             sign = {**sign, "status": table_amount_sign.DECIDED, "direction": witness,
                     "basis": table_amount_sign.WITNESS_BASIS}
@@ -4149,6 +4150,12 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"as_listed", "reversed"}, cells, table_amount_sign.TWO_ENDED_REASON, field="orientation")
         notes["reason"] = table_amount_sign.TWO_ENDED_REASON + "。" + table_amount_sign.MODEL_NOTE
+    if reading is not None and reading.get("suspect"):
+        # Review H1: the strict pairing refused this row's pair; it is counted
+        # by its proven direction and both rows say so.
+        partner, why = reading["suspect"]
+        notes[table_amount_sign.SUSPECT_FIELD] = str(partner)
+        notes[table_amount_sign.SUSPECT_REASON_FIELD] = f"可能为冲正对（与第 {partner} 行），未能证明：{why}"
     if reading is not None and reading.get("card"):
         # F53: a liability book; a deposit-type balance chain must not read it.
         notes[table_amount_sign.BOOK_KIND_FIELD] = table_amount_sign.LIABILITY_BOOK
@@ -4333,6 +4340,7 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "coded": coded, "sign": "-" if negative else "+" if amount else "0",
         "amount": format(amount.copy_abs(), ".2f") if amount is not None else None,
         "own": fields.get("self_account") or "", "card": _field(row, candidates, "self_card", []),
+        "counter": fields.get("counter_account") or "",
         "currency": currency or "", "number": fields.get("trade_no") or "",
         "time": stamp.isoformat(sep=" ") if stamp else None, "utc": bool(zoned and zoned.get("trade_time_utc")),
         "midnight": bool(stamp and stamp.time() == dt.time() and not (zoned and zoned.get("trade_time_utc"))),
@@ -7644,6 +7652,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                       raw_rows, document["header_rows"][-1] if document["header_rows"] else 0,
                                       candidates, headers, status_filled, sheet["path"], row),
                                   "status_override": (amount_sign_overrides or {}).get("status", {}).get((sheet["path"], index)),
+                                  "suspect": (amount_sign_overrides or {}).get("suspect", {}).get((sheet["path"], index)),
                                   "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
                                   "mark": any(table_amount_sign.marked(_text(row[column]))
                                               for column in _reversal_mark_columns(headers) if column < len(row))}
@@ -8010,11 +8019,12 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         if overrides is None:
             overrides = table_amount_sign.decide(sign_facts, sign_unlocated)
             fallback = overrides.pop("fallback", None) if overrides else None
-            if fallback:
+            candidates = overrides.pop("candidates", None) if overrides else None
+            if fallback or candidates:
                 # B3: the strict pairing reads its held rows first; the rows it
-                # leaves unpaired take these decisions (table_archive).
+                # leaves unpaired take these decisions (table_cancellations.resolve_strict).
                 fallback = {"base": {"direction": overrides["direction"], "status": overrides["status"]},
-                            "extra": fallback}
+                            "extra": fallback or {}, "candidates": candidates or {}}
             if overrides and (overrides["direction"] or overrides["status"]):
                 plan["rows"].clear()
                 plan["records"].clear()

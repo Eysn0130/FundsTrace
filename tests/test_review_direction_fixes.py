@@ -173,27 +173,112 @@ def test_b3_a_strict_archive_row_left_unpaired_goes_on_to_the_chain(client, make
 def test_b3_a_pair_the_strict_pairing_refuses_is_not_paired_again_by_d6(client, make_case):
     """Weaker evidence never overturns a stronger refusal (ruling of
     2026-12-04): the original and its reversal share one clock, so the strict
-    pairing cannot prove the order and refuses the pair. D6 would pair the
-    same rows in an ordinary table (same number, amount, opposite signs);
-    inside the 32-column archive it does not: the original stays counted and
-    the reversal waits (the chain has no unique earlier balance either)."""
-    from test_table_cancellations import COLUMNS, source, transaction
+    pairing cannot prove the order and refuses the pair; D6 does not pair it
+    again. The original counts as written, the reversal waits (no unique
+    earlier balance), and both say they may be a reversal pair. A complete
+    32-column CSV reads the same alone and inside an archive (review H1)."""
+    from test_table_cancellations import transaction
     rows = [transaction(),
             transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00",
                            "交易流水号": "SYN-PAIR"}),
             transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "-10.00", "摘要说明": "冲正",
                            "交易余额": "100.00", "交易流水号": "SYN-PAIR"})]
-    case_id = make_case("B3 refused pair")
-    view, job = _import(client, case_id, "synthetic.zip", source(rows, path="table.csv")[1])
-    records = _records(client, case_id, view)
-    assert "reversal_pair" not in {item["reason_code"] for item in records.values()}
-    assert records[3]["disposition"] == "imported" and records[4]["disposition"] == "unresolved"
-    assert ("SYN-OWN", "SYN-COUNTER", "10.00") in _money_flows(client, case_id)
-    # The same rows uploaded as an ordinary table pair by D6.
-    plain = make_case("B3 refused pair as a plain table")
-    view, job = _import(client, plain, "synthetic.csv", source(rows, path="table.csv")[0])
-    records = _records(client, plain, view)
-    assert {records[row]["reason_code"] for row in (3, 4)} == {"reversal_pair"}
+    for carrier, case_id, view in _strict_carriers(client, make_case, "B3 refused pair", rows):
+        records = _records(client, case_id, view)
+        assert "reversal_pair" not in {item["reason_code"] for item in records.values()}, carrier
+        assert records[3]["disposition"] == "imported" and records[4]["disposition"] == "unresolved", carrier
+        assert {records[row]["details"].get("possible_reversal_pair") for row in (3, 4)} == {"3", "4"}, carrier
+        assert ("SYN-OWN", "SYN-COUNTER", "10.00") in _raw_flows(client, case_id)
+
+
+def _strict_carriers(client, make_case, label, rows):
+    """The same 32-column bytes as a standalone CSV, a ZIP member and a
+    directory upload (review H1, 甲): (carrier, case, view) each."""
+    from test_table_cancellations import source
+    body, package = source(rows, path="table.csv")
+    results = []
+    for carrier in ("csv", "zip", "directory"):
+        case_id = make_case(f"{label} {carrier}")
+        if carrier == "directory":
+            view, _ = _directory(client, case_id, [("synthetic/table.csv", body)])
+        elif carrier == "zip":
+            view, _ = _import(client, case_id, "synthetic.zip", package)
+        else:
+            view, _ = _import(client, case_id, "synthetic.csv", body)
+        results.append((carrier, case_id, view))
+    return results
+
+
+def test_h1_n2_twins_the_strict_pairing_never_reads_pair_by_d6_in_every_carrier(client, make_case):
+    """乙: +6.00 进 and -6.00 出 (no reversal words) share SYN-T7; the strict
+    pairing never reads them, so D6 pairs them in every carrier. The
+    reversal-worded -4.00 has no original; its balance rose 100 -> 104, so
+    the chain reads 4.00 received. Expected: 1.00 out + 4.00 in = 5.00."""
+    from test_table_cancellations import transaction
+    rows = [transaction(),
+            transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "6.00", "收付标志": "进",
+                           "交易余额": "106.00", "交易流水号": "SYN-T7"}),
+            transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-6.00", "交易余额": "100.00",
+                           "交易流水号": "SYN-T7"}),
+            transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "-4.00", "摘要说明": "冲正",
+                           "交易余额": "104.00", "交易流水号": "SYN-T9"})]
+    seen = []
+    for carrier, case_id, view in _strict_carriers(client, make_case, "H1 N2", rows):
+        flows = _raw_flows(client, case_id)
+        assert flows == [("SYN-COUNTER", "SYN-OWN", "4.00"), ("SYN-OWN", "SYN-COUNTER", "1.00")], carrier
+        assert _totals(_stats(client, case_id)) == {"CNY": "5.00"}, carrier
+        seen.append(flows)
+    assert all(item == seen[0] for item in seen)
+
+
+def test_h1_n3_a_pair_the_strict_pairing_refuses_is_counted_and_marked_in_every_carrier(client, make_case):
+    """The original fell 100 -> 89 (11, not 10), so the strict pairing refuses
+    the pair. Both rows count by their proven directions (10.00 paid as
+    written; the reversal's balance rose 89 -> 99: 10.00 received) and both
+    say they may be a reversal pair: 1 + 10 + 10 = 21.00 in every carrier."""
+    from test_table_cancellations import transaction
+    rows = [transaction(),
+            transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "89.00",
+                           "交易流水号": "SYN-PAIR"}),
+            transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "摘要说明": "冲正",
+                           "交易余额": "99.00", "交易流水号": "SYN-PAIR"})]
+    seen = []
+    for carrier, case_id, view in _strict_carriers(client, make_case, "H1 N3", rows):
+        flows = _raw_flows(client, case_id)
+        assert flows == [("SYN-COUNTER", "SYN-OWN", "10.00"), ("SYN-OWN", "SYN-COUNTER", "1.00"),
+                         ("SYN-OWN", "SYN-COUNTER", "10.00")], carrier
+        assert _totals(_stats(client, case_id)) == {"CNY": "21.00"}, carrier
+        records = _records(client, case_id, view)
+        marks = {row: records[row]["details"].get("possible_reversal_pair") for row in (3, 4)}
+        assert marks == {3: "4", 4: "3"}, carrier
+        assert records[4]["details"]["possible_reversal_reason"].startswith("可能为冲正对（与第 3 行），未能证明")
+        seen.append(flows)
+    assert all(item == seen[0] for item in seen)
+
+
+def test_h1_a_refused_pair_is_not_silent_on_the_canvas_or_in_exports(client, make_case):
+    """N3's refused pair: the money edges carry the yellow-dot mark, the
+    record note names the pair, and exports count it."""
+    from test_export_pending_note import descriptions
+    from test_table_cancellations import source, transaction
+    rows = [transaction(),
+            transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "89.00",
+                           "交易流水号": "SYN-PAIR"}),
+            transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "摘要说明": "冲正",
+                           "交易余额": "99.00", "交易流水号": "SYN-PAIR"})]
+    case_id = make_case("H1 refused pair marks")
+    _import(client, case_id, "synthetic.csv", source(rows, path="table.csv")[0])
+    ids = [int(row["id"]) for row in _observations(client, case_id)]
+    assert client.post("/api/track", json={"case_id": case_id, "flow_ids": ids}).status_code == 200
+    edges = client.get("/api/graph", params={"case_id": case_id}).json()["edges"]
+    marked = sorted(edge["possible_reversal"]["count"] for edge in edges if edge.get("possible_reversal"))
+    assert marked == [1, 1]
+    from app import source_ledger
+    note = source_ledger.reversal_suspect_note(int(case_id), next(
+        edge["possible_reversal"]["ids"][0] for edge in edges if edge.get("possible_reversal")))
+    assert "可能为冲正对" in note and "未能证明" in note
+    png, pdf = descriptions(client, case_id, [str(value) for value in ids])
+    assert "本案 2 条记录可能为冲正对、未能证明" in png
 
 
 # M4: a ready prepared before the reading is read both ways.
@@ -302,6 +387,68 @@ def test_m9_p19_a_party_label_does_not_block_a_salary_and_a_blocked_row_waits_al
     assert _records(client, case_id, view)[4]["disposition"] == "unresolved"
 
 
+# Review M1: in one amount column a flagged row pairs by its flag.
+
+@pytest.mark.parametrize("second", ["100.00", "-100.00"])
+def test_m1_a_flagged_row_pairs_by_its_flag_however_its_sign_is_written(client, make_case, second):
+    """100.00 进 N1 and 100.00 出 N1 pair exactly as 100.00 进 N1 and
+    -100.00 出 N1 do (both read in and out): neither row counts."""
+    case_id = make_case(f"M1 {second}")
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易流水号"]
+    view, job = _import(client, case_id, "flagged.csv", _csv(headers, [
+        ["2030-06-01 09:00:00", A, B, "100.00", "进", "CNY", "SYN-N1"],
+        ["2030-06-01 10:00:00", A, B, second, "出", "CNY", "SYN-N1"],
+        ["2030-06-01 11:00:00", A, C, "30.00", "出", "CNY", "SYN-N2"]]))
+    records = _records(client, case_id, view)
+    assert {records[row]["reason_code"] for row in (2, 3)} == {"reversal_pair"}
+    assert _money_flows(client, case_id) == [(A, C, "30.00")]
+
+
+def test_m1_rows_with_other_counterparties_never_pair_on_a_shared_number(client, make_case):
+    """A placeholder number (0000) on 20.00 出 to B and 20.00 进 from C: two
+    movements with different parties, no reversal pair; both count."""
+    case_id = make_case("M1 counterparty guard")
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易流水号"]
+    view, job = _import(client, case_id, "placeholder.csv", _csv(headers, [
+        ["2030-06-01 09:00:00", A, B, "20.00", "出", "CNY", "0000"],
+        ["2030-06-01 10:00:00", A, C, "20.00", "进", "CNY", "0000"]]))
+    assert _money_flows(client, case_id) == [(A, B, "20.00"), (C, A, "20.00")]
+
+
+# Review M2: a split row with only its column follows its own balances (L1C).
+
+def test_m2_l1c_a_split_row_without_a_flag_follows_its_same_entry_balances(client, make_case):
+    """收入 35.00 with no flag, balance 135.00 before and 100.00 after: the
+    balance fell, so the row is a 35.00 payment (step 1: the balances come
+    first); D4 item 6 holds only where column and an agreeing flag are both
+    written."""
+    case_id = make_case("M2 L1C")
+    headers = ["交易时间", "本方账号", "对方账号", "收入金额", "支出金额", "交易前账面余额", "交易后账面余额", "交易币种"]
+    view, job = _import(client, case_id, "l1c.csv", _csv(headers, [
+        ["2030-06-01 09:00:00", A, B, "35.00", "", "135.00", "100.00", "CNY"]]))
+    assert _money_flows(client, case_id) == [(A, B, "35.00")]
+
+
+# Review Low 1: the 409 signature compares currencies too (GC).
+
+def test_low1_gc_a_booked_currency_change_asks_for_a_new_preview(client, database, make_case):
+    """100.00 USD with 入账金额 100.00 and 入账币种 CNY: the former reading
+    books 100.00 USD, the amount-sign reading 100.00 CNY."""
+    from app import table_amount_sign
+    case_id = make_case("Low1 GC")
+    headers = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易币种", "交易流水号", "入账金额", "入账币种"]
+    blob = _csv(headers, [["2030-06-01 09:00:00", A, B, "出", "100.00", "USD", "SYN-GC", "100.00", "CNY"]])
+    view = client.post(f"/api/v1/cases/{case_id}/imports/preview", files={"file": ("gc.csv", blob)}).json()
+    stored = json.loads(database.q_raw("select request_json from import_sessions where import_id=?",
+                                       [view["import_id"]])[0]["request_json"])
+    stored.pop(table_amount_sign.SESSION_KEY)
+    database.x("update import_sessions set request_json=? where import_id=?",
+               [json.dumps(stored, ensure_ascii=False), view["import_id"]])
+    job = _commit(client, case_id, view)
+    assert job["stage"] == "error" and "amount_sign_repreview" in json.dumps(job, ensure_ascii=False)
+    assert _money_flows(client, case_id) == []
+
+
 # L1: a split row written as its column and flag say stands against its balances.
 
 def test_l1_p10_a_split_row_agreeing_with_its_flag_stands_and_records_a_breakpoint(client, make_case):
@@ -373,17 +520,27 @@ def test_l9_p28_a_booked_amount_without_its_currency_column_is_never_the_transac
 
 def test_the_committed_source_records_its_reading(client, database, make_case):
     """The unified readings field: the receipt, the records page and
-    import_sources.readings_json carry {"amount_sign": "amount-sign-v1"}, a
+    import_sources.readings_json carry {"amount_sign": "amount-sign-reading-v1"}, a
     name and version registered in importer.SOURCE_READINGS. (The case
     package carries readings_json in the readings layer T1 introduces.)"""
     from app import importer
     case_id = make_case("Reading provenance")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "交易币种"]
     view, job = _import(client, case_id, "reading.csv", _csv(headers, [["2030-06-01 09:00:00", A, B, "-1.00", "CNY"]]))
-    expected = {"amount_sign": "amount-sign-v1"}
+    expected = {"amount_sign": "amount-sign-reading-v1"}
     assert importer.valid_readings(expected)
     assert job["result"]["readings"] == expected
     page = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()
     assert page["readings"] == expected
     [stored] = database.q_raw("select readings_json from import_sources where case_id=?", [int(case_id)])
     assert json.loads(stored["readings_json"]) == expected
+    # The case package carries readings in T1's readings layer (format 10);
+    # until that layer is on this branch a package does not carry them.
+    from app import case_packages
+    if "readings" in getattr(case_packages, "PACKAGE_LAYERS", {}):
+        from test_mirror_pending_groups import export_import
+        _, restored = export_import(client, case_id)
+        [copied] = database.q_raw("select source_id, readings_json from import_sources where case_id=?", [int(restored)])
+        assert json.loads(copied["readings_json"]) == expected
+        restored_page = client.get(f"/api/v1/cases/{restored}/imports/{copied['source_id']}/records").json()
+        assert restored_page["readings"] == expected

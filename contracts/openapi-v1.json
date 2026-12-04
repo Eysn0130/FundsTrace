@@ -4207,19 +4207,12 @@
             "type": "integer"
           },
           "readings": {
-            "anyOf": [
-              {
-                "additionalProperties": {
-                  "type": "string"
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Session-level readings (name -> versioned identifier) this source was read with.",
-            "title": "Readings"
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Session-level readings this source was read by, name to version.",
+            "title": "Readings",
+            "type": "object"
           },
           "source_id": {
             "title": "Source Id",
@@ -5240,19 +5233,12 @@
             "type": "integer"
           },
           "readings": {
-            "anyOf": [
-              {
-                "additionalProperties": {
-                  "type": "string"
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Session-level readings (name -> versioned identifier) this source was read with.",
-            "title": "Readings"
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Session-level readings this source was read by, name to version.",
+            "title": "Readings",
+            "type": "object"
           },
           "source_id": {
             "title": "Source Id",
@@ -5845,19 +5831,12 @@
             "type": "integer"
           },
           "readings": {
-            "anyOf": [
-              {
-                "additionalProperties": {
-                  "type": "string"
-                },
-                "type": "object"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Session-level readings (name -> versioned identifier) this source was read with.",
-            "title": "Readings"
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Session-level readings this source was read by, name to version.",
+            "title": "Readings",
+            "type": "object"
           },
           "resolution": {
             "anyOf": [

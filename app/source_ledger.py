@@ -921,12 +921,39 @@ def direction_question_count(case_id, canvas_id=None, flow_ids=None):
     return len(direction_questions(case_id, ids))
 
 
+def reversal_suspects(case_id, flow_ids):
+    """Money observations whose row the strict reversal pairing refused to
+    pair (review H1): counted by their proven directions, marked for review."""
+    ids = sorted({int(value) for value in flow_ids})
+    if not ids:
+        return set()
+    from .table_amount_sign import SUSPECT_FIELD
+    from .table_cancellation_links import active_support_sql
+    return {str(row["flow_id"]) for row in db.q_raw(f"""
+        select distinct fs.flow_id from flow_sources fs
+        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
+          and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}""", [case_id, ids])}
+
+
+def attach_reversal_suspects(case_id, result):
+    """Mark money edges holding a possible reversal pair (yellow dot)."""
+    edges = [edge for edge in result.get("edges", ()) if edge.get("kind") != "source_ledger" and edge.get("ids")]
+    marked = reversal_suspects(case_id, [flow_id for edge in edges for flow_id in edge["ids"]])
+    for edge in edges:
+        ids = [str(flow_id) for flow_id in edge["ids"] if str(flow_id) in marked]
+        if ids:
+            edge["possible_reversal"] = {"count": len(ids), "ids": ids}
+    return result
+
+
 def question_counts(case_id):
     """Case-wide pending questions of active sources by kind (L2): an own
     direction, a two-ended orientation, or whether a row moved money."""
     from .table_amount_sign import QUESTION
     from .table_cancellation_links import active_support_sql
-    counts = {"direction": 0, "orientation": 0, "status": 0}
+    counts = {"direction": 0, "orientation": 0, "status": 0, "possible_reversal": 0}
     for row in db.q_raw(f"""
             select json_extract_string(json_extract_string(r.details_json,'$.{QUESTION}'),'$.field') field,
                    count(*) n
@@ -935,6 +962,11 @@ def question_counts(case_id):
               and {active_support_sql('p')} group by 1""", [case_id]):
         if row["field"] in counts:
             counts[row["field"]] += row["n"]
+    from .table_amount_sign import SUSPECT_FIELD
+    counts["possible_reversal"] = db.q_raw(f"""
+        select count(*) n from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        where r.case_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}""",
+        [case_id])[0]["n"]
     return counts
 
 
@@ -947,7 +979,11 @@ def direction_question_export_note(count, counts=None):
         parts.append(f"本案 {counts['orientation']} 条两端式记录付收方向未能认定")
     if counts.get("status"):
         parts.append(f"本案 {counts['status']} 条记录是否动账未能认定")
-    return ("另有 " + "，".join(parts) + "，均待判定，未计入资金统计") if parts else ""
+    note = ("另有 " + "，".join(parts) + "，均待判定，未计入资金统计") if parts else ""
+    if counts.get("possible_reversal"):
+        suspect = f"本案 {counts['possible_reversal']} 条记录可能为冲正对、未能证明，已按证明的方向计入或待判定"
+        note = f"{note}；{suspect}" if note else suspect
+    return note
 
 
 _QUESTION_ROLES = {"status": "状态格", "amount": "金额格", "income": "收入格", "expense": "支出格", "flag": "标志格",
@@ -967,7 +1003,7 @@ def direction_question_note(case_id, flow_id):
           and contains(r.details_json,'"{QUESTION}"') and {active_support_sql('p')}
         order by r.source_id,r.record_no limit 1""", [case_id, int(flow_id)])
     if not rows:
-        return None
+        return reversal_suspect_note(case_id, flow_id)
     details = json.loads(rows[0]["details_json"])
     if not valid_question(details.get(QUESTION)):
         return None
@@ -976,6 +1012,22 @@ def direction_question_note(case_id, flow_id):
                      for cell in question["cells"] if cell["role"] != "summary" or cell["raw"])
     subject = "是否动账" if question.get("field") == "status" else "收付方向"
     return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。规则未能认定{subject}，待判定；本行未计入资金统计。"
+
+
+def reversal_suspect_note(case_id, flow_id):
+    """The note a possible reversal pair's dot opens: the row and why."""
+    from .table_amount_sign import SUSPECT_FIELD, SUSPECT_REASON_FIELD
+    from .table_cancellation_links import active_support_sql
+    rows = db.q_raw(f"""
+        select r.source_row,r.details_json from flow_sources fs
+        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        where fs.case_id=? and fs.flow_id=? and contains(r.details_json,'"{SUSPECT_FIELD}"') and {active_support_sql('p')}
+        order by r.source_id,r.record_no limit 1""", [case_id, int(flow_id)])
+    if not rows:
+        return None
+    reason = json.loads(rows[0]["details_json"]).get(SUSPECT_REASON_FIELD, "")
+    return f"原第 {rows[0]['source_row']} 行：{reason}。两条都按余额等证明的方向计入（证明不了的待判定）。"
 
 
 def attach_graph(case_id, canvas_id, result, view=None):

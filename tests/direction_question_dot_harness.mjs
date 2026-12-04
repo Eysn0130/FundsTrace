@@ -45,6 +45,15 @@ test('a money edge or a source relation without a question has no direction dot'
   assert.equal(h.directionQuestionDotHits([{ source: 'A', target: 'B', ids: [1], kind: 'source_ledger' }]).size, 0);
 });
 
+test('a money edge holding a pair the strict pairing refused carries the dot at its first row', () => {
+  const h = harness();
+  const hits = h.directionQuestionDotHits([{ source: 'SYN-A', target: 'SYN-B', ids: [4, 5], possible_reversal: { count: 1, ids: ['5'] } },
+    { source: 'SYN-B', target: 'SYN-A', kind: 'source_ledger', ids: [6], possible_reversal: { ids: ['6'] } }]);
+  assert.deepEqual([...hits.keys()], ['SYN-A=>SYN-B']);
+  assert.deepEqual(JSON.parse(JSON.stringify(hits.get('SYN-A=>SYN-B'))),
+    [{ kind: 'possible_reversal', anchor: '5', ids: ['5'] }]);
+});
+
 test('the dot sits on the line midpoint of a label-less source relation and merges with other dots', () => {
   const h = harness();
   const merged = h.mergeDotHits(new Map([['SYN-B=>SYN-A', [{ group_key: 'g', anchor: '2' }]]]),

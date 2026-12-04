@@ -239,8 +239,11 @@ def test_booked_signed_rows_questions_and_pairs_survive_a_case_package(client, m
     _import(client, case_id, "package.csv", _csv(headers, [
         ["2030-02-01 09:00:00", A, B, "-20.00", "出", "80.00", "CNY", "SYN-P1"],
         ["2030-02-01 10:00:00", A, C, "-35.00", "进", "", "CNY", "SYN-P2"],
-        ["2030-02-01 11:00:00", A, D, "-7.00", "出", "", "CNY", "SYN-P3"],
+        ["2030-02-01 11:00:00", A, D, "-7.00", "进", "", "CNY", "SYN-P3"],
         ["2030-02-01 11:05:00", A, D, "7.00", "出", "", "CNY", "SYN-P3"]]))
+    # SYN-P3: -7.00 进 contradicts its sign (a question) and 7.00 出 reads out;
+    # read in opposite directions they pair by D6 (review M1: a flagged row
+    # pairs by its flag), so neither counts.
     before = (_money_flows(client, case_id), _totals(_stats(client, case_id)))
     assert before == ([(A, B, "20.00")], {"CNY": "20.00"})
     _, restored = export_import(client, case_id)

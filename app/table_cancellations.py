@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation, localcontext
+import copy
 import csv
 import hashlib
 import io
@@ -370,6 +371,63 @@ def apply(plan, payload, *, allow_feedback28=False, csv_format=None):
         plan["rows"] = [row for row in plan["rows"] if row["_source_row"] not in excluded]
     refresh_stats(plan)
     return plan
+
+
+_KEPT_FAILURES = frozenset(("cancellation_unlocated_record", "cancellation_missing_scope"))
+
+
+def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, csv_format=None):
+    """Apply the strict pairing first, then the amount-sign reading's
+    decisions for the rows it read and left (review B3 and H1).
+
+    record: True applies the pairing to the part (an archive member keeps its
+    cancellation evidence); False evaluates it on a copy and states its pairs
+    as D6 pairs, so a standalone table reads the same money (format, not
+    carrier, decides). Rows it could not place keep that finding; a pair it
+    refused is counted by the directions the reading proves and both rows
+    are marked. reparse(overrides) re-reads the member with those decisions.
+    """
+    from .table_amount_sign import FALLBACK
+    fallback = part.pop(FALLBACK, None)
+    if record:
+        apply(part, payload, allow_feedback28=allow_feedback28, csv_format=csv_format)
+    if not fallback:
+        return part
+    observed = part
+    if not record:
+        observed = {**part, "records": copy.deepcopy(part["records"]), "rows": list(part["rows"])}
+        apply(observed, payload, allow_feedback28=allow_feedback28, csv_format=csv_format)
+    rows = {record_["record_no"]: record_["source_row"] for record_ in observed["records"]}
+    by_row = {record_["source_row"]: record_ for record_ in observed["records"]}
+    paired = {}
+    for pair in observed.get("cancellations", ()):
+        original, cancellation = rows[pair["original_record_no"]], rows[pair["cancellation_record_no"]]
+        paired[original], paired[cancellation] = cancellation, original
+    path = next((key[0] for key in (*fallback["extra"], *fallback["candidates"], *fallback["base"]["direction"])),
+                (part.get("documents") or [{}])[0].get("member_path", ""))
+    extra, suspects = {}, {}
+    for key, outcome in fallback["extra"].items():
+        issues = set(by_row[key[1]]["details"].get("validation_issues", "").split(",")) if key[1] in by_row else set()
+        if key[1] not in paired and not issues & _KEPT_FAILURES:
+            extra[key] = outcome
+    for key, partner in fallback["candidates"].items():
+        found = by_row.get(key[1])
+        if found is None or key[1] in paired:
+            continue
+        issues = [issue for issue in found["details"].get("validation_issues", "").split(",")
+                  if issue.startswith("cancellation_")]
+        if issues and issues[0] not in _KEPT_FAILURES:
+            why = REASONS.get(issues[0], issues[0])
+            suspects[key], suspects[key[0], partner] = (partner, why), (key[1], why)
+    pairs = {} if record else {(path, row): ("pair", partner) for row, partner in paired.items()}
+    if not extra and not suspects and not pairs:
+        return part
+    new = reparse({"direction": {**fallback["base"]["direction"], **extra, **pairs},
+                   "status": fallback["base"]["status"], "suspect": suspects})
+    new.pop(FALLBACK, None)
+    if record:
+        apply(new, payload, allow_feedback28=allow_feedback28, csv_format=csv_format)
+    return new
 
 
 def _number(value):

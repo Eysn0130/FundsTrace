@@ -11,6 +11,7 @@ from contextlib import ExitStack, closing, nullcontext
 from copy import deepcopy
 from decimal import Decimal, localcontext
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -438,7 +439,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                             _trial_members=trial_members,
                                             narrative_decisions=narrative_decisions, amount_sign=amount_sign,
                                             **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
-                        else table_import.parse(source, suffix=suffix, mode=mode, mapping=mapping,
+                        else _standalone_table(source, suffix=suffix, mode=mode, mapping=mapping,
                                                 profile=table_profile,
                                                 voucher_reference=reference_policy is not None,
                                                 _manual_mapping_evidence=manual_mapping_evidence,
@@ -2407,6 +2408,11 @@ def _run(import_id):
                           "size_bytes": session["size_bytes"], "mode": mode, "mapping": mapping,
                           "sheet": sheet, "parser_version": (plan or table_plan)["profile"] if plan or table_plan else getattr(importer, "PARSER_VERSION", "funds-trace-import-v1"),
                           "row_kind": _frame.attrs.get("source_row_kind", "unknown")}
+            # The session's reading is recorded with the source, so imported
+            # data says which reading produced it after the session expires
+            # (a legacy feedback package records its reading in its profile).
+            if table_plan is not None and _session_reading(request):
+                provenance.setdefault("readings", {})["amount_sign"] = AMOUNT_SIGN_RECEIPT
             summary_snapshot = {}
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 if plan is not None:
@@ -2442,12 +2448,8 @@ def _run(import_id):
             receipt["source_id"] = import_id
             db.x("insert into import_source_operations(case_id,source_id,batch_id,active) values (?,?,?,true)",
                  [session["case_id"], import_id, receipt["batch_id"]])
-            if table_plan is not None and (readings := source_readings(request)):
-                # The reading that produced these table records outlives the
-                # session (a legacy feedback package records it in its profile).
-                db.x("update import_sources set readings_json=? where case_id=? and source_id=?",
-                     [json.dumps(readings, sort_keys=True), session["case_id"], import_id])
-                receipt["readings"] = readings
+            if "readings" in provenance:
+                receipt["readings"] = provenance["readings"]
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 db.x("insert into evidence_sources(case_id,source_id,batch_id,active) values (?,?,?,true)", [session["case_id"], import_id, receipt["batch_id"]])
             if provenance["parser_version"] in evidence_resolution.OCCURRENCE_PROFILES:
@@ -2595,32 +2597,40 @@ def _previous_ordinary_money(session, stored, profile):
 
 def _reading_signature(parsed):
     """What a reading decides for each row: its disposition, and for a flow
-    its parties, amount, own account and time."""
+    its parties, amount, currency, own account and time."""
     plan = parsed[0].attrs.get("table_plan") or {}
     records = sorted((record.get("member_path") or "", record["source_row"], record["disposition"])
                      for record in plan.get("records", ()))
     rows = sorted((str(row.get("_record_key") or row.get("_source_row") or ""), row.get("payer_account") or "",
-                   row.get("payee_account") or "", str(row.get("amount")), row.get("self_account") or "",
-                   str(row.get("trade_time"))) for row in parsed[4])
+                   row.get("payee_account") or "", str(row.get("amount")), row.get("currency") or "",
+                   row.get("self_account") or "", str(row.get("trade_time"))) for row in parsed[4])
     return records, rows
 
 
-def source_readings(request):
-    """The registered readings (importer.SOURCE_READINGS) a prepared session
-    carries, for its committed source."""
-    readings = {}
-    if _session_reading(request):
-        readings["amount_sign"] = "amount-sign-v1"
-    return readings
+# The amount-sign reading's entry in importer.SOURCE_READINGS.
+AMOUNT_SIGN_RECEIPT = "amount-sign-reading-v1"
 
 
-def _stored_readings(source):
-    """A committed source's readings, or None when it records none."""
-    try:
-        value = json.loads(source.get("readings_json") or "null")
-    except (TypeError, ValueError):
-        return None
-    return value if value and importer.valid_readings(value) else None
+def _standalone_table(source, **options):
+    """Parse one table upload. A complete 32-column bank feedback CSV is read
+    with the same strict reversal pairing as inside an archive (review H1,
+    甲): format, not carrier, decides; its pairs are stated as D6 pairs."""
+    if options.get("suffix", "").lower() != ".csv" or not options.get("_amount_sign"):
+        return table_import.parse(source, **options)
+    options["_strict_pairing"] = frozenset({table_import.BANK_FEEDBACK_32_COLUMNS})
+    plan = table_import.parse(source, **options)
+    if table_amount_sign.FALLBACK not in plan:
+        return plan
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        payload = bytes(source)
+    else:
+        source.seek(0)
+        payload = source.read()
+
+    def reparse(overrides):
+        return table_import.parse(io.BytesIO(payload), **options, _amount_sign_overrides=overrides)
+    from app import table_cancellations
+    return table_cancellations.resolve_strict(plan, payload, reparse, record=False)
 
 
 def _session_reading(stored):
@@ -3495,7 +3505,7 @@ def _record_items(cid, source_id, *, disposition=None, member_path=None, source_
 
 def list_records(case_id, source_id, page=1, page_size=100, disposition=None, member_path=None, include_preview=False, source_row=None, *, pdf_page=None):
     with db._lock:
-        cid, source = _journal_source(case_id, source_id, include_pdf=True)
+        cid, _ = _journal_source(case_id, source_id, include_pdf=True)
         condition, params = (" and disposition=?", [disposition]) if disposition is not None else ("", [])
         if member_path is not None:
             condition += " and member_path=?"
@@ -3508,12 +3518,12 @@ def list_records(case_id, source_id, page=1, page_size=100, disposition=None, me
             params.append(str(pdf_page))
         total = db.q_raw(f"select count(*) n from import_records where case_id=? and source_id=?{condition}",
                          [cid, source_id, *params])[0]["n"]
-        result = {"case_id": str(cid), "source_id": source_id, "total": total, "page": page, "page_size": page_size,
-                  "items": _record_items(cid, source_id, disposition=disposition, member_path=member_path, source_row=source_row, pdf_page=pdf_page, include_preview=include_preview,
-                                         limit=page_size, offset=(page - 1) * page_size)}
-        if readings := _stored_readings(source):
-            result["readings"] = readings
-        return result
+        stored = db.q_raw("select readings_json from import_sources where case_id=? and source_id=?", [cid, source_id])
+        readings = json.loads(stored[0]["readings_json"]) if stored and stored[0]["readings_json"] else {}
+        return {"case_id": str(cid), "source_id": source_id, "total": total, "page": page, "page_size": page_size,
+                "readings": readings,
+                "items": _record_items(cid, source_id, disposition=disposition, member_path=member_path, source_row=source_row, pdf_page=pdf_page, include_preview=include_preview,
+                                       limit=page_size, offset=(page - 1) * page_size)}
 
 
 def review_records(case_id, source_id, member_path, view='all', page=1, page_size=50, issue_index=None):

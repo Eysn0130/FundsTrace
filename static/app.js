@@ -1744,9 +1744,9 @@ function initGraph() {
       // with none, it opens the trace review at a same-side pending record,
       // whose 同侧 column lists the pairs (one dot per edge, D7).
       const drawn = state.graphView.mirrorDotEdges?.get(edgeKey(ev.item.getModel())) || [];
-      const hits = drawn.filter(hit => hit.kind !== 'same_side' && hit.kind !== 'direction_question');
+      const hits = drawn.filter(hit => !['same_side', 'direction_question', 'possible_reversal'].includes(hit.kind));
       const sameSide = drawn.find(hit => hit.kind === 'same_side');
-      const question = drawn.find(hit => hit.kind === 'direction_question');
+      const question = drawn.find(hit => hit.kind === 'direction_question' || hit.kind === 'possible_reversal');
       if (hits.length) requestMirrorJudgment('dot', hits);
       else if (sameSide) void openContext(String(sameSide.anchor)).catch(() => {});
       else if (question) void openDirectionQuestion(String(question.anchor)).catch(() => {});
@@ -5029,6 +5029,10 @@ function directionQuestionDotHits(edges) {
   for (const edge of edges || []) {
     const ids = edge?.kind === 'source_ledger' ? (edge.direction_question?.ids || []).map(String) : [];
     if (ids.length) hits.set(edgeKey(edge), [{ kind: 'direction_question', anchor: ids[0], ids }]);
+    // A money relation holding a pair the strict reversal pairing refused:
+    // both rows count by their proven directions; the dot opens why.
+    const suspects = edge && edge.kind !== 'source_ledger' ? (edge.possible_reversal?.ids || []).map(String) : [];
+    if (suspects.length) hits.set(edgeKey(edge), [{ kind: 'possible_reversal', anchor: suspects[0], ids: suspects }]);
   }
   return hits;
 }
