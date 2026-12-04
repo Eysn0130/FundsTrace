@@ -438,7 +438,9 @@ def _recurring_state(client, database, cid):
 
 
 @pytest.mark.parametrize("kept", sorted(KEPT))
-@pytest.mark.parametrize("days", [20, 40])
+# 20 days (80 records over two relations) already exceeds the 64-record
+# component limit; a longer run adds time, not coverage.
+@pytest.mark.parametrize("days", [20])
 def test_one_verdict_among_recurring_transfers_changes_only_its_own_day(client, database, make_case, days, kept):
     """On 4ef2fc7, 20 days: 60 → 79 (the rule's 20 folds gone, two groups pending); now 60 → 59."""
     files = _recurring(days)
