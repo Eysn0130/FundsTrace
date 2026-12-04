@@ -7,7 +7,6 @@ from hashlib import file_digest
 import csv
 import io
 import json
-from time import monotonic
 from uuid import uuid4
 import zipfile
 
@@ -28,7 +27,6 @@ class Review:
     anchor_id: int
     revision: str
     flow_ids: frozenset[int]
-    expires: float
     canvas_membership: str | None
     directions: tuple[frozenset[int], frozenset[int]]
     trace_cards: dict = field(default_factory=dict)
@@ -38,7 +36,6 @@ class Review:
 # All callers that issue, use or revoke a review hold the existing DB lock.
 _reviews: dict[str, Review] = {}
 _MAX_OPEN = 128
-_VALID_FOR_SECONDS = 900
 _EDGE_RELATED_LIMIT = 500
 _PAIR_REVIEW_LIMIT = 64
 _CARD_MIRROR_REASON = "source_card_text_pending"
@@ -56,8 +53,7 @@ def _issue(case_id, canvas_id, anchor_id, revision, rows, forward, reverse, *, m
     while len(_reviews) >= _MAX_OPEN:
         del _reviews[next(iter(_reviews))]
     token = uuid4().hex
-    _reviews[token] = Review(case_id, canvas_id, anchor_id, revision, frozenset(rows),
-                             monotonic() + _VALID_FOR_SECONDS, membership,
+    _reviews[token] = Review(case_id, canvas_id, anchor_id, revision, frozenset(rows), membership,
                              tuple(frozenset(row["id"] for row in direction) for direction in (forward, reverse)),
                              {key: tuple(item["evidence"] for item in items)
                               for key, items in (trace_cards or {}).items()},
@@ -67,8 +63,7 @@ def _issue(case_id, canvas_id, anchor_id, revision, rows, forward, reverse, *, m
 
 def _require(token, case_id, canvas_id, *, anchor_id=None):
     review = _reviews.get(token)
-    if (review is None or review.expires <= monotonic()
-            or (review.case_id, review.canvas_id) != (case_id, canvas_id)
+    if (review is None or (review.case_id, review.canvas_id) != (case_id, canvas_id)
             or anchor_id is not None and review.anchor_id != anchor_id):
         raise HTTPException(409, "核对窗口已失效，请重新打开核对")
     if analysis_snapshot.revision(case_id) != review.revision:
@@ -77,6 +72,10 @@ def _require(token, case_id, canvas_id, *, anchor_id=None):
         raise HTTPException(409, "核对画布已失效，请重新打开核对")
     if review.canvas_membership is not None and canvas_membership(case_id, canvas_id) != review.canvas_membership:
         raise HTTPException(409, "图谱上的关系成员已更新，请重新打开核对")
+    # No time limit (F30): while the case, its sources and the canvas are as
+    # the review read them, the review stays usable, however long it was open.
+    # Any change above rejects it, as does closing it or its eviction past
+    # _MAX_OPEN open reviews.
     return review
 
 
