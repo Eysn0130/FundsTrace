@@ -133,10 +133,12 @@ def test_an_rmb_mark_contradicting_the_row_currency_stays_pending(client):
     cid = _case(client, "Synthetic RMB mark under USD")
     view = _preview(client, cid, f"{HEAD},币种\nSYN-1,2026-01-02 10:00:00,SYN-A,SYN-B,RMB12.34,USD\n"
                                  "SYN-2,2026-01-02 10:00:01,SYN-A,SYN-B,RMB5.00,人民币\n"
-                                 "SYN-3,2026-01-02 10:00:02,SYN-A,SYN-B,5.00元,USD\n")
-    # 元 is the unit word (美元, 港元 end in it); only RMB/CNY name a currency.
-    assert view["stats"]["reason_counts"] == {"currency_unit_conflict": 1, "transaction_valid": 2}
-    assert view["stats"]["currency_totals"] == {"CNY": "5.00", "USD": "5.00"}
+                                 "SYN-3,2026-01-02 10:00:02,SYN-A,SYN-B,5.00元,USD\n"
+                                 "SYN-4,2026-01-02 10:00:03,SYN-A,SYN-B,¥2.00,USD\n")
+    # 元 is the unit word (美元, 港元 end in it) and ¥ may be a display mark of
+    # the locale (or the yen): only RMB/CNY name a currency.
+    assert view["stats"]["reason_counts"] == {"currency_unit_conflict": 1, "transaction_valid": 3}
+    assert view["stats"]["currency_totals"] == {"CNY": "5.00", "USD": "7.00"}
 
 
 def test_a_blank_written_in_full_width_dashes_stays_a_missing_amount(client):
