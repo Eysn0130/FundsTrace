@@ -1133,7 +1133,7 @@ def _preview_result(session, parsed, legacy=False, *, preserve_staging=False):
                            source_record_no=record["record_no"])
     table_plan = frame.attrs.get("table_plan")
     if table_plan is not None:
-        result["table_summary"] = _table_summary(table_plan)
+        result["table_summary"] = _table_summary(table_plan, session.get("filename"))
         request = json.loads(session.get("request_json") or "{}")
         result["reference_policy"] = request.get("reference_policy")
         result["reference_policy_basis"] = request.get("reference_policy_basis")
@@ -1168,7 +1168,7 @@ def _preview_result(session, parsed, legacy=False, *, preserve_staging=False):
     return deepcopy(result)
 
 
-def _table_summary(plan):
+def _table_summary(plan, filename=None):
     from app.import_staging import StagedSequence
     stats = plan["stats"]
     records = plan["records"]
@@ -1187,18 +1187,25 @@ def _table_summary(plan):
             detail = (record["details"]["reason"] if record["reason_code"] == table_archive.UNREADABLE_REASON
                       else table_archive.UNADAPTED_MEMBER_REASON)
             reason = table_archive.plain_member_reason(detail)
-            failures.append({"member_path": record["member_path"], "reason": reason, **({"detail": detail} if detail != reason else {})})
+            failures.append({"member_path": record["member_path"], "reason": reason, "rows": 1,
+                             **({"detail": detail} if detail != reason else {})})
             kept += table_archive.member_kept(detail)
     # A sheet or table without a header the ordinary rules recognise, whose
     # rows were all left as an unknown table, is listed as not imported.
     headerless = {document["member_path"]: document["sheet"] for document in plan["documents"]
                   if document.get("sheet") and "role" not in document and document.get("header_row") is None}
     if headerless:
+        counts = dict.fromkeys(headerless, 0)
         for record in plan["records"]:
-            if record["member_path"] in headerless and record["reason_code"] != "unknown_table":
-                headerless.pop(record["member_path"])
+            if record["member_path"] in headerless:
+                if record["reason_code"] != "unknown_table":
+                    headerless.pop(record["member_path"])
+                else:
+                    counts[record["member_path"]] += 1
         for path, sheet in headerless.items():
-            failures.append({"member_path": path, "reason": table_archive.headerless_sheet_reason(sheet)})
+            workbook = table_import.archive_workbook_path(path) or filename or "工作簿"
+            failures.append({"member_path": path, "rows": counts[path],
+                             "reason": table_archive.headerless_sheet_reason(workbook, int(path[-4:]), sheet)})
             kept += 1
     return {"profile": plan["profile"], "record_total": len(plan["records"]),
             "accepted": len(plan["rows"]),
@@ -2679,7 +2686,7 @@ def _run(import_id):
                 if plan is not None:
                     summary_snapshot["feedback"] = _feedback_summary(plan)
                 if table_plan is not None:
-                    summary_snapshot["table_summary"] = _table_summary(table_plan)
+                    summary_snapshot["table_summary"] = _table_summary(table_plan, session["filename"])
                 # All mutations/proofs of records are finished. Their exact
                 # read-only replay no longer overlaps the financial writer.
                 if "_plan_store" not in (plan or table_plan):
@@ -2738,7 +2745,7 @@ def _run(import_id):
                 if (provenance["parser_version"] in evidence_resolution.OCCURRENCE_PROFILES
                         or ("_plan_store" in table_plan and table_plan["profile"] in table_import.SOURCE_LEDGER_PROFILES)):
                     if "table_summary" not in receipt:
-                        receipt["table_summary"] = _table_summary(table_plan)
+                        receipt["table_summary"] = _table_summary(table_plan, session["filename"])
                     # The ledger now reads the written journal in this transaction.
                     # The receipt already holds the summary and main declarations.
                     rows = []
@@ -2758,7 +2765,7 @@ def _run(import_id):
                     from app import analysis_snapshot
                     analysis_snapshot.invalidate(session["case_id"])
                 if "table_summary" not in receipt:
-                    receipt["table_summary"] = _table_summary(table_plan)
+                    receipt["table_summary"] = _table_summary(table_plan, session["filename"])
                 from app import source_ledger
                 receipt["table_summary"].update(
                     excluded_flows=db.q_raw("""select (select count(*) from flows where case_id=?) -
@@ -2789,6 +2796,11 @@ def _run(import_id):
             if receipt["ok"] and _TRIAL_LAYOUT_DECISION in request:
                 receipt["layout_decision"] = request[_TRIAL_LAYOUT_DECISION]
             receipt = _receipt(receipt)
+            # How each file was read (for example html-v2, biff-v1) goes with the receipt.
+            if isinstance(request.get(_READING), str):
+                receipt["reading"] = request[_READING]
+            if isinstance(request.get(_MEMBER_READINGS), dict) and request[_MEMBER_READINGS]:
+                receipt["member_readings"] = request[_MEMBER_READINGS]
             if isinstance(batch := request.get(_BATCH), dict):
                 # One batch of a larger upload: the receipt names the original and its place.
                 receipt["batch"] = {key: batch[key] for key in ("index", "count", "original_filename", "original_sha256")

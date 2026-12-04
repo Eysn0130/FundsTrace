@@ -67,9 +67,11 @@ def test_every_readable_member_kind_is_read_by_its_bytes_and_survives_a_package(
     assert view["table_summary"]["currency_totals"] == {"CNY": "601.00"}
     request = json.loads(database.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])[0]["request_json"])
     readings = {path.rsplit("/", 1)[-1]: kind for path, kind in request["_member_readings"].items()}
-    assert readings["旧表改名.xlsx"] == "biff" and readings["网页改名.xlsx"] == "html" and readings["协查.docx"] == "docx"
+    # Review L5: versioned labels, also in the receipt.
+    assert readings["旧表改名.xlsx"] == "biff-v1" and readings["网页改名.xlsx"] == "html-v2" and readings["协查.docx"] == "docx-v2"
     job = complete(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == 31, job
+    assert job["result"]["member_readings"] == request["_member_readings"]
     assert committed_total(client, cid) == (31, Decimal("601.00"))
     round_trip(client, cid, (31, Decimal("601.00")))
 

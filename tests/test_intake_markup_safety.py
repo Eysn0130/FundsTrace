@@ -128,7 +128,10 @@ def test_the_reading_kind_is_recorded(client, database, make_case, name, raw, re
     cid = make_case("SYN reading kind")
     view = upload(client, cid, name, raw).json()
     request = json.loads(database.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])[0]["request_json"])
-    assert request["_reading"] == reading
+    # Review L5: the markup readers now read every table: version 2.
+    assert request["_reading"] == f"{reading}-v2"
+    job = complete(client, cid, view)
+    assert job["result"]["reading"] == f"{reading}-v2"
 
 
 def page(*tables):
@@ -167,8 +170,9 @@ def test_a_table_without_a_recognisable_header_is_listed_not_dropped(client, mak
     notes = [["合成附注甲", "说明文字一"], ["合成附注乙", "说明文字二"], ["合成附注丙", "说明文字三"]]
     view = upload(client, cid, "mixed.xls", page((True, [HEADER, *rows("A", ("10.00", "20.00", "30.00"))]), (False, notes))).json()
     assert view["table_summary"]["accepted"] == 3
-    assert [(failure["member_path"], failure["reason"]) for failure in view["table_summary"]["member_failures"]] == [
-        ("worksheets/0002", "表格2：未识别表头")]
+    # Review L3: the workbook and the sheet's place, never the internal path; counted in rows.
+    assert [(failure["member_path"], failure["reason"], failure["rows"]) for failure in view["table_summary"]["member_failures"]] == [
+        ("worksheets/0002", "mixed.xls 第2张表：未识别表头", 3)]
 
 
 def test_a_large_html_table_is_read_or_refused_with_the_limit_it_hits(client, make_case):

@@ -2203,8 +2203,10 @@ UNADAPTED_MEMBER_REASON = "格式尚未适配，原件已保留"
 _PLAIN_MEMBER_REASONS = frozenset((EMPTY_MEMBER_REASON, DAMAGED_CONTAINER_REASON, ENCRYPTED_MEMBER_REASON, UNADAPTED_MEMBER_REASON))
 
 
-def headerless_sheet_reason(sheet):
-    return f"{sheet}：未识别表头"
+def headerless_sheet_reason(workbook, number, sheet):
+    """「网银.xls 第1张表（交易明细）：未识别表头」: the workbook, the sheet's place, and its own name when it has one."""
+    named = f"（{sheet}）" if sheet and not re.fullmatch(r"表格\d+", sheet) else ""
+    return f"{PurePosixPath(workbook).name} 第{number}张表{named}：未识别表头"
 
 
 def plain_member_reason(reason):
