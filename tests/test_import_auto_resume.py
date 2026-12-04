@@ -134,7 +134,9 @@ for row in db.q_raw("select import_id,request_json from import_sessions where st
     request={**json.loads(row['request_json']),'_code_identity':'synthetic-earlier-version'}
     db.x('update import_sessions set request_json=? where import_id=?',[json.dumps(request),row['import_id']])
 point=os.environ['KILL']
-if point=='probe':
+if point=='copy':
+    imports.evidence_resolution.operation_context=lambda *args,**kwargs:os._exit(77)
+elif point=='probe':
     real_upload=imports._upload_sync
     def probe(*args,**kwargs):
         real_upload(*args,**kwargs)
@@ -179,13 +181,14 @@ with TestClient(app) as client:
 print(json.dumps({'listed':listed,'sessions':[row['import_id'] for row in db.q_raw('select import_id from import_sessions')],
                   'files':sorted(path.name for path in imports._directory().iterdir()),
                   'queued':db.q_raw('select count(*) n from import_file_gc')[0]['n'],
+                  'staged':db.q_raw('select count(*) n from import_upload_staging')[0]['n'],
                   'flows':db.q_raw('select count(*) n from flows')[0]['n'],'batches':db.q_raw('select count(*) n from batches')[0]['n']}))
 db._con.close()
 db._con=None
 """
 
 
-@pytest.mark.parametrize("point", ["probe", "takeover", "after"])
+@pytest.mark.parametrize("point", ["copy", "probe", "takeover", "after"])
 def test_a_stop_inside_a_redo_after_an_update_leaves_no_session_copy_or_money(tmp_path, point):
     runtime = tmp_path / f"更新后 {point}"
     assert run(IMPORT, runtime, tmp_path, crash=True).returncode == 79
@@ -198,7 +201,52 @@ def test_a_stop_inside_a_redo_after_an_update_leaves_no_session_copy_or_money(tm
     iid = state["import_id"]
     assert json.loads(left.stdout) == {
         "listed": [[iid, "error", "import_interrupted"]], "sessions": [iid], "files": [f"{iid}.csv"], "queued": 0,
-        "flows": 0, "batches": 0}
+        "staged": 0, "flows": 0, "batches": 0}
+
+
+# A user's own upload stopped after its original was written, before its session committed.
+UPLOAD_STOPPED = r"""
+import asyncio,io,json,os
+from fastapi import UploadFile
+from app import db
+from app.services import imports
+db._start_ckpt=lambda:None
+cid=db.q("insert into cases(name) values ('Synthetic upload stopped') returning id")[0]['id']
+(db.DATA_DIR/'control.json').write_text(json.dumps({'case_id':str(cid),'import_id':''}))
+imports.evidence_resolution.operation_context=lambda *args,**kwargs:os._exit(77)
+asyncio.run(imports.upload(str(cid),UploadFile(file=io.BytesIO(os.environ['CSV_ROWS'].encode()),filename='合成 上传.csv')))
+"""
+
+
+def test_a_stop_after_an_upload_wrote_its_original_leaves_no_file(tmp_path):
+    runtime = tmp_path / "上传中断"
+    stopped = run(UPLOAD_STOPPED, runtime, tmp_path, crash=False)
+    assert stopped.returncode == 77, stopped.stdout + stopped.stderr
+    assert [path.suffix for path in (runtime / "uploads").iterdir()] == [".csv"]  # the original was written
+    left = run(LEFT, runtime, tmp_path, crash=False)
+    assert left.returncode == 0, left.stdout + left.stderr
+    assert json.loads(left.stdout) == {"listed": [], "sessions": [], "files": [], "queued": 0, "staged": 0,
+                                       "flows": 0, "batches": 0}
+
+
+def test_a_purge_while_an_upload_is_in_flight_leaves_its_original(database, make_case, monkeypatch):
+    cid = make_case()
+    real = imports.evidence_resolution.operation_context
+    seen = []
+
+    def meanwhile(*args, **kwargs):
+        if not seen:  # the original is written, its session not yet committed
+            seen.append(sorted(path.name for path in imports._directory().iterdir()))
+            imports.purge_deleted_case_uploads()  # as another case's deletion would
+            imports.recover_staged_uploads()  # only an earlier run's leftovers
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(imports.evidence_resolution, "operation_context", meanwhile)
+    iid = upload(cid)["import_id"]
+    assert seen == [[f"{iid}.csv"]]
+    assert imports._path(iid, ".csv").is_file()
+    assert database.q("select count(*) n from import_upload_staging")[0]["n"] == 0
+    assert database.q("select count(*) n from import_file_gc")[0]["n"] == 0
 
 
 def test_an_interrupted_redo_is_not_redone_again(tmp_path):

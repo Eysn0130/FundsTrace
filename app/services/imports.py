@@ -347,7 +347,8 @@ def _session(case_id, import_id, surface="v1", bind=False):
     context = db.read_lock() if not bind and db.in_read_snapshot() else db.transaction()
     with context:
         cid = _cid(case_id) if case_id is not None else None
-        rows = db.q_raw("select * from import_sessions where import_id=? and surface=?", [import_id, surface])
+        rows = db.q_raw(f"select * from import_sessions where import_id=? and surface=? and {_NOT_PROBE}",
+                        [import_id, surface])
         if not rows:
             raise _missing()
         row = rows[0]
@@ -1541,7 +1542,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
         raise ServiceError(400, "file_too_large", "文件超过 300MB，请拆分后重新上传")
     # The request owns this seekable spool until the worker has returned.
     # Failed parsing never creates a retained original.
-    parsed, created, reference_basis = None, False, None
+    parsed, created, staged, reference_basis = None, False, False, None
     status_policy = table_import.TRANSACTION_STATUS_POLICY if surface == "v1" and intake_trial and not is_pdf else None
     try:
         if cancelled.is_set():
@@ -1595,6 +1596,10 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
         import_id = uuid.uuid4().hex
         directory = _directory(create=True)
         path = directory / f"{import_id}{suffix}"
+        # Registered before any byte is written: a stop before the session commits
+        # leaves a copy the next start finds and deletes (recover_staged_uploads).
+        _stage_upload(import_id, suffix)
+        staged = True
         digest, size = hashlib.sha256(), 0
         source.seek(0)
         with path.open("xb") as stream:
@@ -1676,6 +1681,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                   parsed[2], _json(parsed[3]), _json(list(parsed[0].columns)),
                   session["request_json"],
                   now, now, now + dt.timedelta(days=7)])
+            db.x("delete from import_upload_staging where import_id=?", [import_id])
             # Preview still consumes operation-private staging. A late disk
             # failure must roll back the ready session with its retained file.
             evidence_resolution.operation_context(parsed, session["sha256"])
@@ -1696,6 +1702,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
         if created:
             import_preview_cache.discard(import_id)
             path.unlink(missing_ok=True)
+        if staged:
+            _unstage_upload(import_id)
         raise
     finally:
         _close_staging(parsed)
@@ -3858,6 +3866,7 @@ def recover_interrupted():
                            updated_at=?,expires_at=? where stage in ('parsing','importing')
                            and (owner_token is null or owner_token<>?) returning import_id""",
                         [now, now + dt.timedelta(days=30), OWNER_TOKEN])
+    recover_staged_uploads()  # originals a stop left before their session existed
     purge_deleted_case_uploads()  # also the copies of retired probes, before any new preview
     queued = {item[1] for item in queue}
     for row in interrupted:
@@ -3884,6 +3893,63 @@ def _leave_interrupted(import_id):
 
 class _NotRedone(Exception):
     pass
+
+
+def _stage_upload(import_id, suffix):
+    with db.transaction():
+        db.x("insert into import_upload_staging(import_id,suffix,run_id,created_at) values (?,?,?,?)",
+             [import_id, suffix, OWNER_TOKEN, _now()])
+
+
+def _unstage_upload(import_id):
+    """After a failed upload removed its copy; a later start deletes it otherwise."""
+    try:
+        with db.transaction():
+            db.x("delete from import_upload_staging where import_id=?", [import_id])
+    except Exception:
+        pass  # the registration stays for the next start
+
+
+def recover_staged_uploads():
+    """Queue for deletion the originals an earlier run was writing when it stopped.
+
+    Only rows of another run and without a session qualify: an upload of this
+    run may still be writing. The copy, possibly partial, is hashed as it is and
+    queued in import_file_gc, so purge_deleted_case_uploads deletes it with its
+    usual checks (no session, no source reference, same bytes and inode). A
+    missing copy only drops its registration; a non-regular path is left alone.
+    """
+    for row in db.q_raw("select * from import_upload_staging where run_id<>?", [OWNER_TOKEN]):
+        import_id, suffix = row["import_id"], row["suffix"]
+        if db.q_raw("select 1 from import_sessions where import_id=?", [import_id]):
+            with db.transaction():
+                db.x("delete from import_upload_staging where import_id=? and run_id<>?", [import_id, OWNER_TOKEN])
+            continue
+        path = _path(import_id, suffix)
+        try:
+            metadata = path.lstat()
+        except FileNotFoundError:
+            metadata = None
+        except OSError:
+            continue
+        if metadata is not None and not stat.S_ISREG(metadata.st_mode):
+            continue
+        digest = None
+        if metadata is not None:
+            try:
+                descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                with os.fdopen(descriptor, "rb") as stream:
+                    hasher = hashlib.sha256()
+                    for block in iter(lambda: stream.read(1024 * 1024), b""):
+                        hasher.update(block)
+                digest = hasher.hexdigest()
+            except OSError:
+                continue
+        with db.transaction():
+            if digest is not None:
+                db.x("insert or ignore into import_file_gc(import_id,suffix,sha256,delete_after) values (?,?,?,?)",
+                     [import_id, suffix, digest, _now()])
+            db.x("delete from import_upload_staging where import_id=? and run_id<>?", [import_id, OWNER_TOKEN])
 
 
 # The name a folder preview gives the original it registers.
@@ -3980,10 +4046,11 @@ def _commit_after_update(case_id, import_id, surface, frozen):
                     or (new["sha256"], new["size_bytes"]) != (current["sha256"], current["size_bytes"])):
                 raise _NotRedone()
             # The interrupted session takes the new preview's state, as a preview again by the user would.
+            taken = {key: value for key, value in json.loads(new["request_json"] or "{}").items() if key != _REDO_PROBE_OF}
             db.x("""update import_sessions set mode=?,mapping_json=?,columns_json=?,request_json=?,stage='ready',
                       expires_at=? where import_id=?""",
-                 [new["mode"], new["mapping_json"], new["columns_json"], new["request_json"], new["expires_at"],
-                  import_id])
+                 [new["mode"], new["mapping_json"], new["columns_json"], _json(taken) if taken else None,
+                  new["expires_at"], import_id])
             _retire_probe(fresh)
             evidence = preview.get("ready_evidence") or preview.get("layout_review") or {}
             revision = evidence.get("revision") if surface == "v1" else None
