@@ -71,18 +71,26 @@
   // After an upgrade the service re-reads the case's retained originals (P5). Its summary
   // is said once per revision; details and the revert are in the case's import records.
   const rereadKey = context => 'fundsTrace.rereadNotices.' + String(context.caseId);
+  const rereadWatched = new Set();
   async function noticeReread(context) {
     const path = '/api/v1/cases/' + encodeURIComponent(context.caseId) + '/reread';
+    // One watcher per case binding: the records are read again on every dialog.
+    const watch = String(context.caseId) + ':' + String(context.generation);
+    if (rereadWatched.has(watch)) return;
+    rereadWatched.add(watch);
     let status;
-    for (let wait = 0; wait < 900; wait++) {
-      const response = await fetch(path);
-      if (!response.ok || !current(context)) return;
-      status = await response.json();
-      // Marked pending before the first screen, then running: wait for its end (review M5).
-      if (status.case_id !== String(context.caseId) || !['pending', 'running'].includes(status.state)) break;
-      await new Promise(resolve => setTimeout(resolve, 2000));
-      if (!current(context)) return;
-    }
+    try {
+      // Marked pending before the first screen, then running: followed until it ends, however
+      // long a large case takes, backing off to one read a minute (review L7). A case change ends it.
+      for (let delay = 2000; ; delay = Math.min(delay * 2, 60000)) {
+        const response = await fetch(path);
+        if (!response.ok || !current(context)) return;
+        status = await response.json();
+        if (status.case_id !== String(context.caseId) || !['pending', 'running'].includes(status.state)) break;
+        await new Promise(resolve => setTimeout(resolve, delay));
+        if (!current(context)) return;
+      }
+    } finally { rereadWatched.delete(watch); }
     if (!status || status.case_id !== String(context.caseId) || status.state !== 'current' || !status.message || !status.summary) return;
     const mark = String(status.generation) + ':' + String(status.summary.completed_at_utc);
     try { if (localStorage.getItem(rereadKey(context)) === mark) return; } catch { /* said again when storage is unavailable */ }

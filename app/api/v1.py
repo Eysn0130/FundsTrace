@@ -18,7 +18,7 @@ from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequ
                      CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
-from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage, RereadStatus
+from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage, RereadApplyRequest, RereadStatus
 from .models import SameSideDecisionRequest, SameSideDecisionResult, SameSidePairPage
 from .models import ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview
 from .models import (ImportRecordedClock, ImportRecordedClockRequest, ImportReadyEvidence, ImportReadyProposal, ImportReadyProposalRequest, ImportReadyReadRequest,
@@ -329,8 +329,8 @@ def reread_revert(case_id: CaseId):
 
 
 @router.post("/cases/{case_id}/reread/apply", response_model=RereadStatus, operation_id="v1_reread_apply")
-def reread_apply(case_id: CaseId):
-    return upgrade_reread.apply(int(case_id))
+def reread_apply(case_id: CaseId, body: RereadApplyRequest | None = None):
+    return upgrade_reread.apply(int(case_id), force_large=bool(body and body.force_large))
 
 
 @router.post("/cases/{case_id}/reread/sources/{source_id}/preview", response_model=ImportPreview,

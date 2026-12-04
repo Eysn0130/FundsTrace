@@ -3,7 +3,7 @@ import type { ImportSession, RereadFact, RereadStatus } from '../../../contracts
 import type { FundsCaseClientV1 } from '../panel/host';
 import { linkAbortSignal } from '../panel/cancellation';
 
-const changes = { added: '新增', removed: '移除', changed: '内容变化', other: '其他变化' } as const;
+const changes = { added: '新增', removed: '移除', changed: '内容变化', display: '显示信息变化', other: '其他变化' } as const;
 const reasons: Record<string, string> = {
   reread_needs_review: '新版本读法需要重新预览确认映射',
   reread_held_at_write: '写入时出现预览时没有的待核行',
@@ -75,7 +75,9 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
       const preview = await client.reviewRereadSource(sourceId, signal);
       const listed = await client.imports(signal, preview.import_id);
       const session = listed.items.find(item => item.import_id === preview.import_id && item.case_id === caseId);
-      if (!signal.aborted && session) onReview(session);
+      if (signal.aborted) return;
+      if (!session) throw new Error('没有找到这份原件的新预览，请在导入记录中查看。');
+      onReview(session);
     } catch (reason) { if (!signal.aborted) setError((reason as Error).message); }
     finally { if (!signal.aborted) setBusy(false); }
   };
@@ -91,11 +93,12 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
       : queued ? '已排队：其他案件正在重读，完成后自动开始。' : '已排队按新版本重读本案保存的原文件…'}</p>}
     {status.message && !['running', 'pending', 'reverted'].includes(state) && <p>{status.message}</p>}
     {state === 'current' && summary && summary.by_currency.map(entry => <p key={entry.currency} className="source-note">
-      {`${entry.currency || '未知币种'}：新增 ${entry.added} 笔（${entry.added_amount}），移除 ${entry.removed} 笔（${entry.removed_amount}），内容变化 ${entry.changed} 笔`}</p>)}
+      {`${entry.currency || '未知币种'}（按不同流水计）：新增 ${entry.added} 笔（${entry.added_amount}），移除 ${entry.removed} 笔（${entry.removed_amount}），内容变化 ${entry.changed} 笔`}</p>)}
     {state === 'current' && summary && summary.rows.length > 0 && <details>
-      <summary>{`查看变化的原行（${summary.rows.length}${summary.total > summary.rows.length ? ` / 共 ${summary.total}` : ''}）`}</summary>
+      <summary>{`查看变化的原行（${summary.rows.length >= 100 ? '前 100 行' : summary.rows.length}）`}</summary>
       <ul>{summary.rows.map((row, index) => <li key={`${row.original}:${row.member_path}:${row.source_row}:${index}`}>
-        {`${row.filename} · ${row.member_path} 第 ${row.source_row} 行 · ${changes[row.change]} · ${fact(row.before)} → ${fact(row.after)}`}</li>)}</ul>
+        {`${row.filename} · ${row.member_path} 第 ${row.source_row} 行 · ${changes[row.change]}`
+          + (row.before || row.after ? ` · ${fact(row.before)} → ${fact(row.after)}` : '')}</li>)}</ul>
     </details>}
     {state === 'current' && (status.revert_available
       ? (confirming
@@ -109,7 +112,8 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
     {(state === 'failed' || state === 'review') && <button className="button secondary" disabled={busy || !client.applyReread}
       onClick={() => void act(client.applyReread)}>重新尝试</button>}
     {state === 'deferred' && <div className="upgrade-reread-confirm">
-      <button className="button secondary" disabled={busy || !client.applyReread} onClick={() => void act(client.applyReread)}>立即重读</button>
+      <button className="button secondary" disabled={busy || !client.applyReread}
+        onClick={() => void act(client.applyReread && (signal => client.applyReread!(signal, { forceLarge: true })))}>立即重读</button>
       <span className="source-note">重读后暂时无法导出案件包。</span></div>}
     {review.length > 0 && <div className="source-note"><p>以下原件按新版本读法需要核对，没有自动重读：</p>
       <ul>{review.map((item, index) => <li key={`${item.source_id}:${item.reason}:${index}`}>

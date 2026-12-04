@@ -580,8 +580,9 @@ def test_a_reread_commits_what_a_fresh_upload_into_the_case_without_its_old_sour
     assert excluded == [("other.csv", frozenset()), ("statement.csv", frozenset()), ("other.csv", frozenset()),
                         ("statement.csv", frozenset()), ("other.csv", frozenset({old_other})),
                         ("statement.csv", frozenset({reread}))]
-    # The same-original history checks leave out the same registration, and nothing else.
-    assert history == [frozenset({old_other}), frozenset({reread})]
+    # The same-original history checks leave out the same registration, and nothing else: at each
+    # preview, then again at the write, which meets the case as its preview did.
+    assert history == [frozenset({old_other}), frozenset({reread}), frozenset({old_other}), frozenset({reread})]
 
 
 
@@ -603,9 +604,10 @@ def read_cells(monkeypatch, cells):
     monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", 1)
 
 
-@pytest.mark.parametrize("cells", [{(0, "2026-03-01 12:00:00"): "2026-03-01 12:30:00"}, {(7, "570.00"): "571.00"},
-                                   {(3, "合成乙"): "合成丙"}], ids=["time", "balance", "counterparty"])
-def test_a_new_reading_of_any_persisted_fact_is_a_revision(client, database, make_case, monkeypatch, cells):
+@pytest.mark.parametrize("cells,kind", [({(0, "2026-03-01 12:00:00"): "2026-03-01 12:30:00"}, "changed"),
+                                        ({(7, "570.00"): "571.00"}, "changed"), ({(3, "合成乙"): "合成丙"}, "display")],
+                         ids=["time", "balance", "counterparty"])
+def test_a_new_reading_of_any_persisted_fact_is_a_revision(client, database, make_case, monkeypatch, cells, kind):
     cid = make_case("Synthetic case with a wide statement")
     load(client, cid, WIDE + WIDE_ROWS)
     before = facts(database, cid)
@@ -613,7 +615,12 @@ def test_a_new_reading_of_any_persisted_fact_is_a_revision(client, database, mak
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     current = status(client, cid)
     assert current["state"] == "current", current
-    assert (current["summary"]["changed"], current["summary"]["total"]) == (1, 1)
+    summary = current["summary"]
+    # A name is display information: shown apart, never a content change or in the currency lines (review L6).
+    assert (summary["changed"], summary["display"], summary["total"]) == ((1, 0, 1) if kind == "changed" else (0, 1, 0))
+    assert [row["change"] for row in summary["rows"]] == [kind]
+    if kind == "display":
+        assert summary["by_currency"] == [] and "1 个原行仅显示信息变化" in current["message"]
     assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
     assert facts(database, cid) == before
 
@@ -715,7 +722,7 @@ def test_apply_starts_only_where_a_reread_may_start_and_says_when_it_is_queued(c
     assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
     busy = threading.Event()
     blocker = threading.Thread(target=busy.wait, args=(10,))
-    monkeypatch.setattr(upgrade_reread, "_worker", blocker)
+    monkeypatch.setattr(upgrade_reread, "_running", blocker)
     blocker.start()
     try:
         queued = client.post(f"/api/v1/cases/{cid}/reread/apply").json()
@@ -764,9 +771,9 @@ def test_snapshots_are_deleted_by_registration_only(client, database, old_case, 
     second = database.q_raw("select snapshot_dir from case_rereads where case_id=?", [cid])[0]["snapshot_dir"]
     assert second != first and not Path(first).exists() and Path(second).exists()
     assert database.q("select count(*) n from reread_folder_gc")[0]["n"] == 0
-    left = upgrade_reread.revision_root() / str(cid) / "left-by-a-stop"
+    left = upgrade_reread.revision_root() / str(cid) / ("a" * 32)  # a revision a stop left
     left.mkdir()
-    stray = upgrade_reread.revision_root() / str(cid) / "never-registered"
+    stray = upgrade_reread.revision_root() / str(cid) / ("b" * 32)
     stray.mkdir()
     database.x("insert into reread_folder_gc(path,registered_at) values (?,current_timestamp)", [str(left)])
     upgrade_reread.cleanup()
@@ -840,7 +847,13 @@ def test_a_case_too_large_for_one_package_member_waits_for_the_user(client, data
     assert facts(database, cid) == before
     current = status(client, cid)
     assert (current["state"], current["message"]) == ("deferred", "案件较大，待案件包分片功能上线后再重读")
-    started = client.post(f"/api/v1/cases/{cid}/reread/apply")  # 立即重读
+    # Not without saying so (review L10): the answer is the reason it waits, nothing starts.
+    refused = client.post(f"/api/v1/cases/{cid}/reread/apply")
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"] == {**refused.json()["error"], "code": "reread_deferred",
+                                       "message": "案件较大，待案件包分片功能上线后再重读"}
+    assert status(client, cid)["state"] == "deferred" and facts(database, cid) == before
+    started = client.post(f"/api/v1/cases/{cid}/reread/apply", json={"force_large": True})  # 立即重读
     assert started.status_code == 200, started.text
     upgrade_reread.wait_idle()
     assert status(client, cid)["state"] == "current"
@@ -873,3 +886,371 @@ def test_an_original_left_for_review_is_previewed_and_confirmed_in_its_place(cli
     assert status(client, cid)["needs_review"] == []
     missing = client.post(f"/api/v1/cases/{cid}/reread/sources/{item['source_id']}/preview")
     assert missing.status_code == 404
+
+
+# Review of 09cbdeb..eb9511f: records keep their own registration, a reviewed original is the
+# user's own import, every persisted fact counts, and the worker takes up what "apply" queues.
+def mirror_members(database, cid):
+    """The same-pair verdict members by original row, and whether each names an active registration."""
+    return database.q_raw("""select d.verdict, m.side, s.filename, r.source_row, o.active,
+               exists (select 1 from flows f where f.case_id=m.case_id and f.id=m.flow_id) present
+        from mirror_decision_members m join mirror_decisions d on d.case_id=m.case_id and d.decision_id=m.decision_id
+        join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
+        join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.record_no=m.source_row
+        join import_source_operations o on o.case_id=m.case_id and o.source_id=m.source_id
+        where m.case_id=? order by all""", [cid])
+
+
+def test_an_original_registered_twice_keeps_a_verdict_on_both_sides_record_by_record(client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic two-ledger case, the payer's original registered twice")
+    payer = tuple(reversed(out("payer.csv", ("2026-01-01 09:00:00", "1.00", "999.00"), ("2026-01-03", "100.00", "899.00"))))
+    load(client, cid, *payer)
+    load(client, cid, payer[0], "payer-again.csv")  # the same original, a second registration
+    load(client, cid, *reversed(into("payee.csv", ("2026-01-01 09:30:00", "2.00", "502.00"),
+                                     ("2026-01-03 15:00:00", "100.00", "602.00"))))
+    load(client, cid, HEADER + ROWS)  # a row the upgrade reads anew: the re-read writes a revision
+    flows = [int(item["id"]) for item in client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 100}).json()["items"]]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": flows}).status_code == 200
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert decide(client, cid, group, "separate").status_code == 200
+    before = mirror_members(database, cid)
+    assert {row["filename"] for row in before} == {"payer.csv", "payer-again.csv", "payee.csv"}
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    current = status(client, cid)
+    # Was: both records of the payer's flow moved onto one new record, a key conflict, and the re-read always failed.
+    assert current["state"] == "current", current
+    assert pending(client, cid) == 0  # the verdict stands on unchanged rows
+    after = mirror_members(database, cid)
+    assert [(row["verdict"], row["side"], row["filename"], row["source_row"]) for row in after] == [
+        (row["verdict"], row["side"], row["filename"], row["source_row"]) for row in before]
+    assert all(row["active"] and row["present"] for row in after)
+
+
+def review(client, cid, source_id):
+    """Preview an original left for review; the submission confirms it as previewed."""
+    preview = client.post(f"/api/v1/cases/{cid}/reread/sources/{source_id}/preview")
+    assert preview.status_code == 200, preview.text
+    view = preview.json()
+    submission = {"mode": view["mode"], "mapping": view["mapping"]}
+    if view.get("layout_review") or view.get("ready_evidence"):
+        submission["ready_revision"] = (view.get("ready_evidence") or view["layout_review"])["revision"]
+    return view, submission
+
+
+def left_for_review(database, cid, filename):
+    """An original whose earlier preview a plain upload would not repeat: the re-read leaves it to the user."""
+    [session] = database.q_raw("select import_id,request_json from import_sessions where case_id=? and filename=?",
+                               [cid, filename])
+    request = {**json.loads(session["request_json"]), imports._NARRATIVE_DECISIONS: True}
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), session["import_id"]])
+    return session["import_id"]
+
+
+def test_a_reviewed_original_is_the_users_own_import_in_place_of_its_old_registration(
+        client, database, make_case, monkeypatch):
+    cid = mirror_case(client, make_case)
+    load(client, cid, HEADER + ROWS)
+    flows = [row["id"] for row in database.q_raw("select id from flows where case_id=?", [cid])]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": flows}).status_code == 200
+    for row in database.q_raw("select account from main_accounts where case_id=?", [cid]):
+        assert client.request("DELETE", "/api/main-accounts", json={"case_id": cid, "account": row["account"]}).status_code == 200
+    payer, statement = left_for_review(database, cid, "payer.csv"), left_for_review(database, cid, "statement.csv")
+    references, verdict = tracked(database, cid), mirror_members(database, cid)
+    upgrade(monkeypatch)
+    upgrade_reread.run_pending()
+    assert {item["source_id"] for item in status(client, cid)["needs_review"]} == {payer, statement}
+
+    view, submission = review(client, cid, payer)
+    submission["mark_accounts"] = []  # the user unticks the ledger's own account
+    # 1-2: listed like any upload, so "重新预览" opens it.
+    listed = client.get(f"/api/v1/cases/{cid}/imports", params={"import_id": view["import_id"]}).json()["items"]
+    assert [(item["stage"], item["upgrade_reread"]) for item in listed] == [("ready", False)]
+    # 5: a start does not take the user's ready preview for a stopped re-read.
+    upgrade_reread.cleanup()
+    assert client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/commit", json=submission).status_code == 200
+    assert poll(client, cid, view["import_id"])["stage"] == "done"
+    # 4: canvas references and the verdict follow the original's rows to its new registration.
+    assert tracked(database, cid) == references and pending(client, cid) == 0
+    assert [(row["side"], row["filename"], row["source_row"]) for row in mirror_members(database, cid)] == [
+        (row["side"], row["filename"], row["source_row"]) for row in verdict]
+    assert all(row["active"] and row["present"] for row in mirror_members(database, cid))
+
+    view, submission = review(client, cid, statement)
+    # 3: confirmed with the user's main-account choice.
+    submission["mark_accounts"] = ["000101"]
+    assert client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/commit", json=submission).status_code == 200
+    assert poll(client, cid, view["import_id"])["stage"] == "done"
+    assert [row["account"] for row in database.q_raw("select account from main_accounts where case_id=?", [cid])] == ["000101"]
+    assert counted(client, cid)[0] == 7  # four transfers of the two ledgers, three rows of the statement
+    assert {(row["filename"], row["source_row"]) for row in tracked(database, cid)} >= {
+        (row["filename"], row["source_row"]) for row in references}
+    assert status(client, cid)["needs_review"] == []
+    assert database.q("select count(*) n from import_source_operations where case_id=? and active", [cid])[0]["n"] == 3
+
+
+def test_a_reviewed_original_meets_the_history_check_of_the_users_own_import(client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic case mapped by hand, reviewed")
+    load(client, cid, HEADER + ROWS, mapping=lambda mapping: {k: v for k, v in mapping.items() if k != "currency"})
+    upgrade(monkeypatch)
+    upgrade_reread.run_pending()
+    [item] = status(client, cid)["needs_review"]
+    view, submission = review(client, cid, item["source_id"])
+    stored = json.loads(database.q_raw("select request_json from import_sessions where import_id=?",
+                                       [view["import_id"]])[0]["request_json"])
+    assert imports._HISTORY_ADMISSION in stored  # what the case's history decided when it was previewed
+    # The history its confirmation covers is no longer what the case decides now.
+    stored[imports._HISTORY_ADMISSION]["sha256"] = "0" * 64
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
+    before = facts(database, cid)
+    client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/commit", json=submission)
+    job = poll(client, cid, view["import_id"])
+    assert (job["stage"], job["error_code"]) == ("error", "preview_history_changed")
+    assert facts(database, cid) == before  # the old registration stays until a new preview is confirmed
+
+
+def test_a_reviewed_original_interrupted_by_a_stop_is_redone_at_start(client, database, make_case, monkeypatch):
+    cid = make_case("Synthetic case mapped by hand, reviewed, stopped")
+    load(client, cid, HEADER + ROWS, mapping=lambda mapping: {k: v for k, v in mapping.items() if k != "currency"})
+    flows = [row["id"] for row in database.q_raw("select id from flows where case_id=?", [cid])]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": flows}).status_code == 200
+    references = tracked(database, cid)
+    upgrade(monkeypatch)
+    upgrade_reread.run_pending()
+    [item] = status(client, cid)["needs_review"]
+    view, submission = review(client, cid, item["source_id"])
+    with monkeypatch.context() as patch:
+        patch.setattr(imports.threading, "Thread", lambda **kwargs: type("Idle", (), {"start": lambda self: None})())
+        assert client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/commit", json=submission).status_code == 200
+    database.x("update import_sessions set owner_token='previous-process' where import_id=?", [view["import_id"]])
+    upgrade_reread.cleanup()  # the re-read's own start-up cleanup leaves the user's import alone
+    assert imports.recover_interrupted()["resumed"] == 1
+    job = poll(client, cid, view["import_id"])
+    assert (job["stage"], job["resumed_after_restart"]) == ("done", True)
+    assert counted(client, cid) == (3, "150.00")
+    assert tracked(database, cid) == references
+    assert database.q("select count(*) n from import_source_operations where case_id=? and active", [cid])[0]["n"] == 1
+
+
+NUMBERED = "序号,交易时间,本方账号,对方账号,交易金额,收付标志,币种\n"
+NUMBERED_ROWS = ("1,2026-03-01 10:00:00,000101,000202,100.00,收,CNY\n"
+                 "2,2026-03-01 12:00:00,000101,000404,30.00,支,CNY\n")
+
+
+def test_a_new_reading_of_number_cells_alone_is_a_revision_equal_to_a_fresh_upload(
+        client, database, make_case, monkeypatch):
+    from app.services import import_posting_overlap
+    cells = "select member_path,source_row,column_index,heading,literal,kind from source_number_cells where case_id=? order by all"
+    cid = make_case("Synthetic case with row ordinals")
+    load(client, cid, NUMBERED + NUMBERED_ROWS)
+    before = database.q_raw(cells, [cid])
+    assert before, "the ordinals are stored with the rows"
+    real = import_posting_overlap.number_cells
+    # The new reading stores ordinals zero-padded; nothing else is read differently.
+    monkeypatch.setattr(import_posting_overlap, "number_cells", lambda found: [
+        (column, name, text.zfill(4) if kind == "ordinal" else text, kind) for column, name, text, kind in real(found)])
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", 1)
+    fresh = make_case("Synthetic case read by the new version")
+    load(client, fresh, NUMBERED + NUMBERED_ROWS)
+    assert upgrade_reread.run_pending()["reread"] == 1
+    current = status(client, cid)
+    assert current["state"] == "current", current
+    assert (current["summary"]["total"], current["summary"]["other"]) == (0, 2)
+    active = """select member_path,source_row,column_index,heading,literal,kind from source_number_cells c
+        where case_id=? and source_id in (select source_id from import_source_operations o where o.case_id=c.case_id and o.active)
+        order by all"""
+    assert database.q_raw(active, [cid]) == database.q_raw(active, [fresh]) != before
+
+
+def test_a_case_applied_again_while_the_worker_runs_is_taken_up_in_the_same_run(client, database, make_case, monkeypatch):
+    first, second = make_case("Synthetic case A"), make_case("Synthetic case B")
+    for cid in (first, second):
+        load(client, cid, HEADER + ROWS)
+    upgrade(monkeypatch)
+    real, calls = upgrade_reread.reread_case, []
+    passed, resume = threading.Event(), threading.Event()
+
+    def reread(case_id):
+        calls.append(case_id)
+        if case_id == first and calls.count(first) == 1:
+            with database.transaction():  # a failure the user retries at once
+                upgrade_reread._set(case_id, state="failed", generation=upgrade_reread.REREAD_GENERATION)
+            return "failed"
+        if case_id == second:
+            passed.set()
+            assert resume.wait(10)
+        return real(case_id)
+
+    monkeypatch.setattr(upgrade_reread, "reread_case", reread)
+    assert upgrade_reread._start(upgrade_reread._drain)
+    assert passed.wait(10)
+    retried = client.post(f"/api/v1/cases/{first}/reread/apply").json()
+    assert (retried["state"], retried["queued"]) == ("pending", True)
+    resume.set()
+    upgrade_reread.wait_idle()
+    assert calls == [first, second, first]
+    assert status(client, first)["state"] == status(client, second)["state"] == "current"
+
+
+def test_an_apply_while_the_worker_is_stopping_is_never_lost(client, database, old_case, monkeypatch):
+    cid = old_case
+    upgrade(monkeypatch)
+    with database.transaction():
+        upgrade_reread._set(cid, state="failed", generation=upgrade_reread.REREAD_GENERATION)
+    real, stopping, applied = upgrade_reread._due, threading.Event(), threading.Event()
+
+    def due():
+        found = real()
+        if not found and not stopping.is_set():
+            stopping.set()  # the worker found nothing due and is about to stop
+            assert applied.wait(10)
+        return found
+
+    monkeypatch.setattr(upgrade_reread, "_due", due)
+    assert upgrade_reread._start(upgrade_reread._drain)
+    assert stopping.wait(10)
+    queued = client.post(f"/api/v1/cases/{cid}/reread/apply").json()
+    applied.set()
+    assert queued["queued"] is True
+    upgrade_reread.wait_idle()
+    assert status(client, cid)["state"] == "current"
+
+
+def test_a_failure_that_aborts_the_write_is_recorded_as_itself(client, database, old_case, monkeypatch):
+    from app import diagnostics
+    cid = old_case
+    upgrade(monkeypatch)
+    recorded = []
+    monkeypatch.setattr(diagnostics, "record", lambda event, *, error=None, **fields: recorded.append(
+        (fields.get("code"), type(error).__name__)))
+    # A failure while executing (here a key conflict) aborts the whole transaction.
+    monkeypatch.setattr(upgrade_reread, "_diff", lambda: database.x(
+        "insert into cases(id,name) select id,name from cases where id=?", [cid]))
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 1}
+    current = database.q_raw("select state,summary_json from case_rereads where case_id=?", [cid])[0]
+    # Not the aborted transaction's refusal to drop the comparison tables.
+    assert (current["state"], json.loads(current["summary_json"])) == ("failed", {"error": "ConstraintException"})
+    assert ("upgrade_reread_failed", "ConstraintException") in recorded
+
+
+def test_a_snapshot_no_state_can_restore_is_deleted(client, database, old_case, monkeypatch):
+    cid = old_case
+    upgrade(monkeypatch)
+    upgrade_reread.run_pending()
+    snapshot = Path(database.q_raw("select snapshot_dir from case_rereads where case_id=?", [cid])[0]["snapshot_dir"])
+    assert snapshot.exists()
+    upgrade(monkeypatch, generation=2)
+    withdraw = imports._withdraw_batch
+    monkeypatch.setattr(imports, "_withdraw_batch", lambda *args: (_ for _ in ()).throw(RuntimeError("synthetic")))
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 1}
+    row = database.q_raw("select state,snapshot_dir from case_rereads where case_id=?", [cid])[0]
+    assert (row["state"], row["snapshot_dir"]) == ("failed", None) and not snapshot.exists()
+    monkeypatch.setattr(imports, "_withdraw_batch", withdraw)
+    assert client.post(f"/api/v1/cases/{cid}/reread/apply").status_code == 200
+    upgrade_reread.wait_idle()
+    assert status(client, cid)["state"] == "none"  # the second generation reads nothing new
+    folder = upgrade_reread.revision_root() / str(cid)
+    assert not folder.exists() or not any(folder.iterdir())
+    assert database.q("select count(*) n from reread_folder_gc")[0]["n"] == 0
+
+
+def test_originals_beyond_the_parse_budget_are_parsed_at_the_write_and_read_alike(
+        client, database, make_case, monkeypatch):
+    import pathlib
+    cid = make_case("Synthetic case of two originals")
+    load(client, cid, HEADER + ROWS)
+    load(client, cid, HEADER + "2026-03-02 10:00:00,000101,000505,-5.00,支,CNY\n", "later.csv")
+    upgrade(monkeypatch)
+    monkeypatch.setattr(upgrade_reread, "_PARSED_RECORDS", 3)  # the first original only
+    parsed, real = [], imports._parse_committed
+
+    def parse(session, request):
+        parsed.append((session["filename"], database._lock._is_owned()))
+        return real(session, request)
+
+    monkeypatch.setattr(imports, "_parse_committed", parse)
+    real_bytes = pathlib.Path.read_bytes
+    monkeypatch.setattr(pathlib.Path, "read_bytes", lambda self: (_ for _ in ()).throw(AssertionError(self))
+                        if self.suffix == ".parquet" else real_bytes(self))  # snapshot digests are streamed
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert parsed == [("statement.csv", False), ("later.csv", True)]
+    assert status(client, cid)["summary"]["added"] == 2 and counted(client, cid) == (4, "155.00")
+
+
+def test_rows_held_at_the_write_are_compared_by_original_row_not_by_number(client, database, old_case, monkeypatch):
+    cid = old_case
+    before = facts(database, cid)
+    writing, real_run, real_amount = threading.local(), imports._run, table_import._amount_field
+
+    def run(import_id, prepared=None):
+        writing.active = True
+        try:
+            return real_run(import_id, prepared)
+        finally:
+            writing.active = False
+
+    def amount(row, candidates, name, issues):
+        value = real_amount(row, candidates, name, issues)
+        if getattr(writing, "active", False) and name == "amount" and value is not None:
+            if value < 0:
+                return -value  # the write accepts the row its preview left for review...
+            if value == Decimal("30.00"):
+                issues.append("invalid_amount")  # ...and leaves another: as many rows, another one
+                return None
+        return value
+
+    monkeypatch.setattr(imports, "_run", run)
+    monkeypatch.setattr(table_import, "_amount_field", amount)
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", 1)
+    monkeypatch.setattr(upgrade_reread, "_PARSED_RECORDS", 0)  # every original is parsed at its write,
+    monkeypatch.setattr(imports.import_preview_cache, "take", lambda key: None)  # read again there
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 1}
+    assert facts(database, cid) == before
+    [held] = status(client, cid)["needs_review"]
+    assert (held["reason"], held["rows"]) == ("reread_held_at_write", 1)
+
+
+@pytest.mark.usefixtures("legacy_feedback_reader")
+def test_a_feedback_package_holding_more_at_the_write_waits_for_review(client, database, make_case, monkeypatch):
+    from test_feedback_import_api import archive, complete, preview, transaction
+    cid = make_case("Synthetic feedback case")
+    content = archive([transaction(), transaction(**{"交易流水号": "SYN-T2", "交易金额": "20.50"})])
+    assert complete(client, cid, preview(client, cid, content))["stage"] == "done"
+    before = facts(database, cid)
+    writing, real_run, real_bind = threading.local(), imports._run, imports._bind_feedback_plan
+
+    def run(import_id, prepared=None):
+        writing.active = True
+        try:
+            return real_run(import_id, prepared)
+        finally:
+            writing.active = False
+
+    def bind(case_id, parsed, excluded=()):
+        real_bind(case_id, parsed, excluded)
+        plan, rows = parsed[0].attrs.get("feedback_plan"), parsed[4]
+        if excluded and getattr(writing, "active", False) and rows:
+            # At the write, history decides one row the preview accepted (as an identity conflict would).
+            record = next(record for record in plan["records"] if record["record_no"] == rows[0]["_source_row"])
+            record.update(disposition="unresolved", reason_code="own_identity_conflict")
+            rows[:] = rows[1:]
+
+    monkeypatch.setattr(imports, "_run", run)
+    monkeypatch.setattr(imports, "_bind_feedback_plan", bind)
+    monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", 1)
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 1}
+    assert facts(database, cid) == before
+    [held] = status(client, cid)["needs_review"]
+    assert (held["reason"], held["rows"]) == ("reread_held_at_write", 1)
+
+
+@pytest.mark.parametrize("name", ["..", "x" * 32, "a" * 31, "A" * 32, "a" * 32 + "/inner"])
+def test_only_a_revision_folder_of_the_layout_is_ever_deleted(database, make_case, name):
+    cid = make_case()
+    root = upgrade_reread.revision_root()
+    target = root / str(cid) / name if name != ".." else root / str(cid) / ".." / ("c" * 32)
+    target.mkdir(parents=True, exist_ok=True)
+    database.x("insert into reread_folder_gc(path,registered_at) values (?,current_timestamp)", [str(target)])
+    upgrade_reread.cleanup()
+    assert target.exists()
+    assert database.q("select count(*) n from reread_folder_gc")[0]["n"] == 0

@@ -5,14 +5,16 @@ import type { FundsCaseClientV1 } from '../panel/host';
 import { UpgradeRereadPanel } from './UpgradeRereadPanel';
 
 const summary = {
-  added: 1, removed: 0, changed: 1, other: 0, total: 2, verdicts_to_confirm: 1, generation: 1, completed_at_utc: '2026-12-04T00:00:00Z',
+  added: 1, removed: 0, changed: 1, display: 1, other: 0, sources: 0, total: 2, verdicts_to_confirm: 1, generation: 1, completed_at_utc: '2026-12-04T00:00:00Z',
   by_currency: [{ currency: 'CNY', added: 1, removed: 0, changed: 1, added_amount: '20.00', removed_amount: '0.00' }],
   rows: [
     { filename: 'statement.csv', member_path: 'table.csv', original: 'a1b2c3d4e5f6', source_row: 3, change: 'added' as const, before: null,
       after: { amount: '20.00', currency: 'CNY', payer_account: '000101', payee_account: '000303', trade_time: null, balance: null } },
     { filename: 'statement.csv', member_path: 'table.csv', original: 'a1b2c3d4e5f6', source_row: 4, change: 'changed' as const,
       before: { amount: '100.00', currency: 'CNY', payer_account: '000101', payee_account: '000404', trade_time: null, balance: null },
-      after: { amount: '100.10', currency: 'CNY', payer_account: '000101', payee_account: '000404', trade_time: null, balance: null } }],
+      after: { amount: '100.10', currency: 'CNY', payer_account: '000101', payee_account: '000404', trade_time: null, balance: null } },
+    { filename: 'statement.csv', member_path: 'table.csv', original: 'a1b2c3d4e5f6', source_row: 5, change: 'display' as const,
+      before: null, after: null }],
   skipped_sources: [],
 };
 const status = (overrides: Partial<RereadStatus> = {}): RereadStatus => ({
@@ -29,7 +31,9 @@ describe('the case revision an upgrade re-read wrote', () => {
     render(<UpgradeRereadPanel client={client({ reread: async () => current, revertReread })} caseId="7"
       scopeSignal={new AbortController().signal} onChanged={changed} />);
     expect(await screen.findByText(/本次升级改了 2 笔/)).toBeTruthy();
-    expect(screen.getByText('CNY：新增 1 笔（20.00），移除 0 笔（0.00），内容变化 1 笔')).toBeTruthy();
+    expect(screen.getByText('CNY（按不同流水计）：新增 1 笔（20.00），移除 0 笔（0.00），内容变化 1 笔')).toBeTruthy();
+    // A name or summary read anew is shown apart, without facts it does not change.
+    expect(screen.getByText('statement.csv · table.csv 第 5 行 · 显示信息变化')).toBeTruthy();
     expect(screen.getByText(/statement\.csv · table\.csv 第 4 行 · 内容变化 · 100\.00 CNY 000101→000404 → 100\.10 CNY 000101→000404/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '退回上一修订' }));
     expect(revertReread).not.toHaveBeenCalled();
@@ -81,6 +85,8 @@ describe('a re-read that waits for the user', () => {
     expect(screen.getByText('重读后暂时无法导出案件包。')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '立即重读' }));
     expect(await screen.findByText('已排队：其他案件正在重读，完成后自动开始。')).toBeTruthy();
+    // Said explicitly: the service refuses a large case's re-read without it.
+    expect(applyReread).toHaveBeenCalledWith(expect.any(AbortSignal), { forceLarge: true });
   });
 
   it('lists what the write held and lets the user try again', async () => {
@@ -90,6 +96,15 @@ describe('a re-read that waits for the user', () => {
       applyReread: vi.fn() })} caseId="7" scopeSignal={new AbortController().signal} />);
     expect(await screen.findByText('合成 账单.csv · 写入时出现预览时没有的待核行（2 行）')).toBeTruthy();
     expect(screen.getByRole('button', { name: '重新尝试' })).toBeTruthy();
+  });
+
+  it('retries without overriding the large-case wait', async () => {
+    const applyReread = vi.fn(async () => status({ state: 'pending', summary: null, message: null }));
+    render(<UpgradeRereadPanel client={client({ reread: async () => status({ state: 'failed', summary: null,
+      message: '按新版本重读没有完成，案件保持原样' }), applyReread })} caseId="7" scopeSignal={new AbortController().signal} />);
+    fireEvent.click(await screen.findByRole('button', { name: '重新尝试' }));
+    await waitFor(() => expect(applyReread).toHaveBeenCalledOnce());
+    expect(applyReread.mock.calls[0]).toHaveLength(1);
   });
 });
 
@@ -107,5 +122,17 @@ describe('an original left for review', () => {
     fireEvent.click(await screen.findByRole('button', { name: '重新预览' }));
     await waitFor(() => expect(opened).toHaveBeenCalledWith(session));
     expect(reviewRereadSource.mock.calls[0][0]).toBe('a'.repeat(32));
+  });
+
+  it('says so when the new preview is not in the records, instead of doing nothing', async () => {
+    const reviewRereadSource = vi.fn(async (_sourceId: string) => ({ import_id: 'c'.repeat(32) }) as never);
+    const opened = vi.fn();
+    render(<UpgradeRereadPanel client={client({ reread: async () => status({ state: 'none', summary: null, message: null,
+      needs_review: [{ source_id: 'a'.repeat(32), filename: '合成 手动映射.csv', reason: 'reread_needs_review' }] }),
+      reviewRereadSource, imports: vi.fn(async () => ({ case_id: '7', items: [] })) })} caseId="7"
+      scopeSignal={new AbortController().signal} onReview={opened} />);
+    fireEvent.click(await screen.findByRole('button', { name: '重新预览' }));
+    expect(await screen.findByText('没有找到这份原件的新预览，请在导入记录中查看。')).toBeTruthy();
+    expect(opened).not.toHaveBeenCalled();
   });
 });

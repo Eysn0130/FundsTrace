@@ -1532,7 +1532,9 @@ def _upload_size(source):
 
 
 def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence=False, intake_trial=False, *, trial_members=False,
-                 redo_probe_of=None, replacing=(), review_of=None):
+                 redo_probe_of=None, replacing=(), review_of=None, held_out=None):
+    """``held_out``: a set that receives the original rows (member, physical row) this
+    preview leaves for review; an upgrade re-read's write must find no others."""
     cid = _cid(case_id) if case_id is not None else None
     filename = Path((filename or "transactions.csv").replace("\\", "/")).name
     extension = Path(filename).suffix
@@ -1689,13 +1691,17 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 _remember_posting_overlap(request, parsed[0].attrs.get("table_plan"))
                 if bound_plan := parsed[0].attrs.get("table_plan") or parsed[0].attrs.get("feedback_plan"):
                     _remember_history_admission(request, bound_plan)
+                    if held_out is not None:
+                        held_out.update(_unresolved_rows(bound_plan))
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
                 request[_INTAKE_ITEMS] = _intake_materials(parsed)
             if redo_probe_of is not None:
                 # A redo's preview of an interrupted import's original (F45): never the user's upload.
                 request[_REDO_PROBE_OF] = redo_probe_of
             if review_of is not None:
-                request.update({REREAD_REPLACES_KEY: review_of, UPGRADE_REREAD_KEY: review_of})
+                # The user's own import in every other respect: listed, confirmed with its
+                # main-account choice and history check, redone after a stop (review H-2).
+                request[REREAD_REPLACES_KEY] = review_of
             session["request_json"] = _json(request) if request else None
             db.x("""insert into import_sessions(import_id,case_id,surface,filename,suffix,sha256,size_bytes,
                       mode,mapping_json,columns_json,request_json,stage,created_at,updated_at,expires_at,source_state)
@@ -1730,6 +1736,20 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
         raise
     finally:
         _close_staging(parsed)
+
+
+# Dispositions of a row left for review: a table's and a feedback package's.
+HELD_DISPOSITIONS = ("unresolved", "review")
+
+
+def _unresolved_rows(plan):
+    """The original rows (member, physical row) a bound plan leaves for review."""
+    from app.import_staging import StagedSequence
+    records = plan["records"]
+    found = ([item for held in HELD_DISPOSITIONS for item in records.select(disposition=held)]
+             if isinstance(records, StagedSequence)
+             else (record for record in records if record["disposition"] in HELD_DISPOSITIONS))
+    return {(record["member_path"], int(record["source_row"])) for record in found}
 
 
 def _preview_needs_confirmation(result, request, *, reference_basis=None, reference_choice_conflict=False):
@@ -2351,6 +2371,7 @@ def _run(import_id, prepared=None):
     """
     journal_records = None
     parsed = prepared
+    carrying = False  # a review import's carry-over tables, until they are dropped
     # Holds the write lock from the data commit through the completion report.
     completing = ExitStack()
     try:
@@ -2415,12 +2436,19 @@ def _run(import_id, prepared=None):
             if current["owner_token"] != OWNER_TOKEN or current["stage"] != "importing":
                 return
             if replaced := request.get(REREAD_REPLACES_KEY):
-                # The user confirmed a new reading of this original: its registration goes with this write.
+                # The user confirmed a new reading of this original: its registration goes with this
+                # write, and canvas references and verdicts follow its rows (review H-2).
                 active = db.q_raw("""select batch_id from import_source_operations where case_id=? and source_id=? and active""",
                                   [session["case_id"], replaced])
                 if not active:
                     raise ServiceError(409, "reread_source_changed", "这份原件的旧登记已经变化，请关闭后重新核对")
+                from . import upgrade_reread
+                carrying = True
+                upgrade_reread.hold_replacement(session["case_id"], replaced, import_id)
                 _withdraw_batch(session["case_id"], active[0]["batch_id"])
+            # A new reading of a registered original meets the case without that registration,
+            # as its preview did.
+            replaced_sources = frozenset(filter(None, (request.get(REREAD_REPLACES_KEY), request.get(UPGRADE_REREAD_KEY))))
             if financial_scope:
                 posting_owner.require_current(current,financial_scope,request.get("ready_revision"),ready=False)
             if (book_receipt := request.get(ordinary_book_review.KEY)) and book_receipt.get("choice"):
@@ -2428,9 +2456,10 @@ def _run(import_id, prepared=None):
             if profile in table_import.VERIFIED_REFERENCE_PROFILES and _reference_history_conflicts(
                     session, verified=_REFERENCE_COLUMNS_TRIAL in request):
                 raise ServiceError(409, "reference_original_active", _errors["reference_original_active"])
-            _bind_feedback_plan(session["case_id"], parsed)
+            _bind_feedback_plan(session["case_id"], parsed, replaced_sources)
             from .import_posting_overlap import HOLD
-            _bind_table_plan(session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()), commit=True)
+            _bind_table_plan(session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()), commit=True,
+                             excluded_sources=replaced_sources)
             # The confirmation covers the rows the case's stored sources
             # decided when it was previewed. One that is released or decided
             # differently now is written only after a new preview shows it.
@@ -2572,6 +2601,9 @@ def _run(import_id, prepared=None):
                         [session["case_id"], session["case_id"]])[0]["n"] - source_ledger.nonpositive_count(session["case_id"]),
                     effective_added=db.q_raw("select count(*) n from effective_flows where case_id=? and batch_id=?",
                                              [session["case_id"], receipt["batch_id"]])[0]["n"])
+            if carrying:
+                upgrade_reread.follow_replacement(session["case_id"])
+                carrying = False
             if not is_pdf and not request.get(UPGRADE_REREAD_KEY):
                 _mark_mains(session["case_id"], receipt, request)
             if provenance["parser_version"] in evidence_resolution.PROFILES:
@@ -2591,10 +2623,10 @@ def _run(import_id, prepared=None):
                 event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
                     {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
             from . import materials
-            if request.get(UPGRADE_REREAD_KEY):
+            if previous_reading := request.get(UPGRADE_REREAD_KEY) or request.get(REREAD_REPLACES_KEY):
                 # The new reading of a registered original keeps its batch and number;
                 # no counter advances (an original without a label stays without).
-                materials.transfer(session['case_id'], request[UPGRADE_REREAD_KEY], import_id)
+                materials.transfer(session['case_id'], previous_reading, import_id)
             else:
                 materials.register(session['case_id'],import_id,request.get('material_group_id') or import_id)
             if receipt["ok"] and _TRIAL_LAYOUT_DECISION in request:
@@ -2634,6 +2666,9 @@ def _run(import_id, prepared=None):
                  [code, now, now + dt.timedelta(days=30), import_id, OWNER_TOKEN])
     finally:
         completing.close()
+        if carrying:
+            from . import upgrade_reread
+            upgrade_reread.release_replacement()
         import_preview_cache.discard(import_id)
         _close_staging(parsed)
         if journal_records is not None:
@@ -4136,9 +4171,13 @@ def _commit_after_update(case_id, import_id, surface, frozen):
     fresh = None
     try:
         # TODO(F43): join the preview queue once it lands, so a user's preview waits instead of failing.
+        # A user's review of an upgrade re-read stays one: its preview meets the case without
+        # the registration it replaces, and carries that replacement over.
+        replaced = frozen.get(REREAD_REPLACES_KEY)
         with _source(session, snapshot=True) as original, _redo_preview():
             preview = _upload_sync(threading.Event(), str(case_id), original, session["filename"], surface,
-                                   redo_probe_of=import_id)
+                                   redo_probe_of=import_id, replacing=frozenset({replaced}) if replaced else (),
+                                   review_of=replaced)
         fresh = preview["import_id"]
         with db.transaction():
             current = db.q_raw("""select s.*,exists(select 1 from cases c where c.id=s.case_id) case_exists

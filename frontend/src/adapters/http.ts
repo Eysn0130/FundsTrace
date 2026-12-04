@@ -70,7 +70,7 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
   if (reviewRereadSource) client.reviewRereadSource = (sourceId, signal) => run(signal, combined => reviewRereadSource(caseId, sourceId, combined));
   if (reread) client.reread = signal => run(signal, combined => reread(caseId, combined));
   if (revertReread) client.revertReread = signal => run(signal, combined => revertReread(caseId, combined));
-  if (applyReread) client.applyReread = signal => run(signal, combined => applyReread(caseId, combined));
+  if (applyReread) client.applyReread = (signal, options) => run(signal, combined => applyReread(caseId, combined, options));
   const { importSourceMetadata, withdrawImportSource } = transport;
   if (importSourceMetadata) client.importSourceMetadata = (sourceId, signal) => run(signal, combined => importSourceMetadata(caseId, sourceId, combined));
   if (withdrawImportSource) client.withdrawImportSource = (sourceId, batchId, signal) => run(signal, combined => withdrawImportSource(caseId, sourceId, batchId, combined));

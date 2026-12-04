@@ -146,7 +146,8 @@ export const api = {
   cleanup: (id: string, dryRun = true, signal?: AbortSignal) => request<CleanupResult>(`${casePath(id)}/imports/cleanup`, { ...json({ dry_run: dryRun }), signal }),
   reread: (id: string, signal?: AbortSignal) => request<RereadStatus>(`${casePath(id)}/reread`, { signal }),
   revertReread: (id: string, signal?: AbortSignal) => request<RereadStatus>(`${casePath(id)}/reread/revert`, { method: 'POST', signal }),
-  applyReread: (id: string, signal?: AbortSignal) => request<RereadStatus>(`${casePath(id)}/reread/apply`, { method: 'POST', signal }),
+  applyReread: (id: string, signal?: AbortSignal, options?: { forceLarge?: boolean }) =>
+    request<RereadStatus>(`${casePath(id)}/reread/apply`, { ...json({ force_large: options?.forceLarge === true }), signal }),
   reviewRereadSource: (id: string, sourceId: string, signal?: AbortSignal) =>
     request<ImportPreview>(`${casePath(id)}/reread/sources/${encodeURIComponent(sourceId)}/preview`, { method: 'POST', signal }),
 };

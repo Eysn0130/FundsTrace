@@ -936,7 +936,7 @@ class RereadRow(ContractModel):
     member_path: str
     original: str
     source_row: int
-    change: Literal["added", "removed", "changed", "other"]
+    change: Literal["added", "removed", "changed", "display", "other"]
     before: RereadFact | None
     after: RereadFact | None
 
@@ -958,10 +958,14 @@ class RereadSkippedSource(ContractModel):
 
 
 class RereadSummary(ContractModel):
+    """``added``, ``removed``, ``changed`` and ``total`` count distinct flows, as the currency
+    lines do; ``display`` and ``other`` count original rows; ``sources`` counts originals."""
     added: int
     removed: int
     changed: int
+    display: int = 0
     other: int
+    sources: int = 0
     total: int
     verdicts_to_confirm: int
     by_currency: list[RereadCurrency]
@@ -969,6 +973,12 @@ class RereadSummary(ContractModel):
     skipped_sources: list[RereadSkippedSource]
     generation: int
     completed_at_utc: str
+
+
+class RereadApplyRequest(ContractModel):
+    """``force_large``: re-read a case too large for one package member now; its package
+    cannot be exported until case packages split large tables."""
+    force_large: bool = False
 
 
 class RereadProgress(ContractModel):

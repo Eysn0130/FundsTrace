@@ -9169,6 +9169,19 @@
         "title": "RepreviewRequest",
         "type": "object"
       },
+      "RereadApplyRequest": {
+        "additionalProperties": false,
+        "description": "``force_large``: re-read a case too large for one package member now; its package\ncannot be exported until case packages split large tables.",
+        "properties": {
+          "force_large": {
+            "default": false,
+            "title": "Force Large",
+            "type": "boolean"
+          }
+        },
+        "title": "RereadApplyRequest",
+        "type": "object"
+      },
       "RereadCurrency": {
         "additionalProperties": false,
         "properties": {
@@ -9330,6 +9343,7 @@
               "added",
               "removed",
               "changed",
+              "display",
               "other"
             ],
             "title": "Change",
@@ -9508,6 +9522,7 @@
       },
       "RereadSummary": {
         "additionalProperties": false,
+        "description": "``added``, ``removed``, ``changed`` and ``total`` count distinct flows, as the currency\nlines do; ``display`` and ``other`` count original rows; ``sources`` counts originals.",
         "properties": {
           "added": {
             "title": "Added",
@@ -9527,6 +9542,11 @@
           "completed_at_utc": {
             "title": "Completed At Utc",
             "type": "string"
+          },
+          "display": {
+            "default": 0,
+            "title": "Display",
+            "type": "integer"
           },
           "generation": {
             "title": "Generation",
@@ -9553,6 +9573,11 @@
             },
             "title": "Skipped Sources",
             "type": "array"
+          },
+          "sources": {
+            "default": 0,
+            "title": "Sources",
+            "type": "integer"
           },
           "total": {
             "title": "Total",
@@ -17079,6 +17104,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RereadApplyRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "content": {
