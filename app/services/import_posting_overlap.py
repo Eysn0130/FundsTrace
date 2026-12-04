@@ -1182,7 +1182,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     plan.pop(NUMBER_CELLS,None)
     plan.pop(NUMBER_MEMBERS,None)
     plan.pop("_former_fold_rows",None)
-    if not rows or not session or session["surface"] != "v1" or session["suffix"] not in SUFFIXES:
+    if not rows or not session or session["suffix"] not in SUFFIXES:
         return set()
     archived = session["suffix"] == _ZIP
     # Occurrence and trial sources keep their own registered identities. The
@@ -1197,6 +1197,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     # A standalone table whose writer folds fact-equal rows without reading
     # their originals.
     folding = not container and not evidence and not compare_originals and replayable
+    # A single table whose rows meet within their file by ruling D3 (every
+    # route and carrier alike): an ordinary table, and a table read through
+    # its originals (direct CSV, bank 39-column workbook), which keeps its own
+    # rule only for how its rows meet registered rows.
+    within = folding or compare_originals
     # An archive keeps each record of a member, but its members meet one
     # another and registered flows as separate files would: a record that
     # reads as every row of a flow, number for number, joins it (B1), so the
@@ -1352,7 +1357,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     first_copy, all_copies = {}, {}
     if container or evidence:
         for member_row in plan["members"]:
-            first_copy.setdefault(member_row["sha256"], member_row["member_path"])
+            # Only table members (an evidence plan's ``transaction``) are copies
+            # of one another: an unreadable, empty or metadata member (role
+            # ``attachment``, no rows) shares a digest with any other empty
+            # file and is never a first copy.
+            if member_row.get("role", "table") in ("table", "transaction"):
+                first_copy.setdefault(member_row["sha256"], member_row["member_path"])
 
     by_position = {row["_source_row"]: row for row in rows}
 
@@ -1763,7 +1773,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 # Fact-equal rows of one standalone table: the cells no field
                 # reads say whether they are one posting or two (ruling D3).
                 relation = None
-                if (folding and peer is not item and original and other and member == peer_member
+                if (within and peer is not item and original and other and member == peer_member
                         and facts(item) == facts(peer)):
                     relation = settled(
                         _unmapped_relation(item, original, other, mapped) if original[0] == other[0] else
@@ -1922,6 +1932,20 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                            "，本行按原行另行登记；本行载有已核凭证，不作同侧待核" if verified else
                            "，本行按原行另行登记；那条记录的来源不参与同侧待核")
                         + f"（{SOURCE_REFERENCE_POLICY}）。"))
+            if (within and not folding and pos not in bound and pos not in held and original
+                    and original[2] is not None):
+                # A table read through its originals: D3 decides its rows within
+                # the file; how they meet registered rows stays its own rule, an
+                # original equal cell for cell (the same member and region) is a
+                # copy of that registered row. Its postings take those copies'
+                # flows one to one, as any file's postings take their kind's.
+                ours = [entry for entry in history.get(key, ()) if own == (
+                    importer._posting_key(entry[1]), entry[1].get("self_account") or "", entry[1].get("self_name") or "")]
+                copied = {entry[0] for entry in ours
+                          if entry[3] == member and (other := old.get(entry[2], {}).get((entry[3], entry[5])))
+                          and other[0] == original[0] and other[2] is not None and other[2] == original[2]}
+                reading[pos] = (replays.get(pos), in_stable_order(copied - {replays.get(pos)}),
+                                len({entry[0] for entry in ours}))
             if pos in archive_join:
                 plan.setdefault("_card_existing_postings", {})[pos] = archive_join[pos]
             if pos in archive_alias:
@@ -1981,7 +2005,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             if met_apart and pos not in held:
                 note = (f"本案已登记来源（或本行来源）按原件判重，规范字段相同的原行所载编号不同或可能不同、无从证明是同一行，"
                         f"本行按原行另行登记（{SOURCE_REFERENCE_POLICY}）。")
-                if folding:
+                if within:
                     if pos not in separate:
                         separated(pos, (own_all or {}, {}), [], "本案已登记来源", note=note, pending=False)
                 else:
@@ -1999,7 +2023,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         # physical row is registered on, each other posting takes the first
         # flow of its kind the file has not taken, and those beyond add
         # payments. Rows of a member in another table region share its file.
-        if folding:
+        if within:
             classes = defaultdict(list)
             for pos in reading:
                 if pos not in held:
@@ -2074,7 +2098,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             # A row kept apart may still be linked, from an earlier import of
             # the same original, to the flow a former rule folded it into.
             plan.setdefault("_former_fold_rows", []).append(pos)
-            if folding and pos not in reading:
+            if within and pos not in reading:
                 # A row this binding keeps apart outside the postings above
                 # (its cells unread): a flow of its own, or its replayed one.
                 if replays.get(pos) is not None:
