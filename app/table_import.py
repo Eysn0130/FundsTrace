@@ -1306,9 +1306,6 @@ def _unit_token(value):
 _CNY_UNIT_NAMES = {"rmb": "cny", "人民币": "人民币元"}
 
 
-# 交易说明 and numbered remarks are summary-like columns too (maintainer list F54).
-_F54_SUMMARY_NAMES = ("交易说明", "备注1", "备注2")
-_F54_SUMMARY_HEADINGS = frozenset(_norm(value) for value in _F54_SUMMARY_NAMES)
 _EXTRA = {
     "trade_no": ["transaction id", "transaction number", "reference", "reference number", "trade_no"],
     "trade_time": ["transaction date", "transaction time", "transaction datetime", "datetime", "timestamp", "posting date", "trade_time"],
@@ -1331,7 +1328,7 @@ _EXTRA = {
     "expense_amt": ["expense", "debit", "debit amount", "money out", "withdrawal", "支出", "借方发生金额"],
     "balance": ["closing balance", "running balance", "交易余额"],
     "currency": ["currency code", "ccy", "币别"],
-    "summary": ["description", "memo", "narrative", "摘要说明", *_F54_SUMMARY_NAMES],
+    "summary": ["description", "memo", "narrative", "摘要说明"],
     "channel": ["channel", "transaction type"],
     "status": ["交易是否成功", "交易状态", "transaction status", "status"],
     "feedback_reason": ["查询反馈结果原因"],
@@ -3122,9 +3119,12 @@ class _StoredResults:
 # for a new preview instead of booking such rows unseen. Parser versions are
 # unchanged; stored receipts are not reinterpreted.
 # Versions: 1 amounts (F8), 2 currencies (F9), 3 times (F10), 4 the stored
-# results of workbook formulas (F24), 5 joined summary columns (F54).
+# results of workbook formulas (F24), 6 the summary columns joined as a
+# commit without the layout revision joins them (F54). 5 named a broader
+# summary reading of this branch's interim builds; a ready saved under it is
+# asked again.
 CELL_READING_KEY = "_cell_reading_interpretation"
-CELL_READING_VERSION = 5
+CELL_READING_VERSION = 6
 CELL_READING_USED = "_cell_reading_used"
 _CELL_READING = contextvars.ContextVar("funds_trace_cell_reading", default=None)
 
@@ -3982,9 +3982,6 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         else:
             fragments = list(dict.fromkeys(_text(_value(row, item)) for item in candidates.get(field, []) if _text(_value(row, item))))
             fields[field] = "；".join(fragments)
-            if field == "summary" and any(_norm(item.get("source_name", "")) in _F54_SUMMARY_HEADINGS
-                                          and _text(_value(row, item)) for item in candidates.get(field, [])):
-                _read_spelling(5)
     if not coded_account and not fields["self_account"] and candidates.get("self_card") and candidates.get("self_account"):
         # This fallback is bounded to the explicit source pair, not arbitrary cards.
         account_columns = candidates["self_account"]

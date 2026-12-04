@@ -50,14 +50,15 @@ class TransactionTextColumns:
             unknown = any(isinstance(row[n - 1], (parser._XlsxError, parser._WorkbookValue))
                           and parser._literal_tier_cell(row[n - 1]) is None for n in eligible)
             if field == "summary" and primary is None:
-                # Every summary-like column (摘要, 备注, 附言, 用途 ...) joins the
-                # summary in column order, each still bound to its own column
-                # (maintainer list F54); only an unreadable cell leaves it pending.
+                # Every summary column (摘要, 备注, 附言, 用途 ...) joins the summary
+                # in column order, as a commit without the layout revision always
+                # read them, each still bound to its own column (maintainer list
+                # F54); only an unreadable cell leaves it pending.
                 conflict = unknown
                 chosen = () if conflict else tuple(available)
                 values[field] = "；".join(dict.fromkeys(available[n] for n in chosen))
                 if len(set(available.values())) > 1 and not conflict:
-                    parser._read_spelling(5)  # these columns were held as a conflict before
+                    parser._read_spelling(6)  # these columns were held as a conflict before
             else:
                 conflict = primary not in available and (unknown or len(set(available.values())) > 1)
                 chosen = ()

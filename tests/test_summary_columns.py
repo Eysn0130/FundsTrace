@@ -2,10 +2,16 @@
 
 Maintainer list F54 (2026-12-04): with 摘要 and 备注 both present, the preview
 and a commit carrying the layout revision (as the workspace sends it) left
-the summary empty, while a commit without the revision joined them. 摘要,
-备注, 附言, 用途, 交易说明 and 备注1/备注2 are joined with "；" in their column
-order; each source column stays traceable, and the preview shows the value
-the commit books. The revision locks the layout, not where fields go.
+the summary empty, while a commit without the revision joined them. Both
+routes now join the summary columns (摘要, 备注, 附言, 用途 ...) with "；" in
+their column order, as the route without the revision always did; each
+source column stays traceable and the preview shows the value the commit
+books. The revision locks the layout, not where fields go.
+
+Ruling (2026-12-04): the summary is also a duplicate and pairing input, so
+no new summary heading is read here. 交易说明, 备注1 and 备注2 stay outside
+the summary (their text stays in the original row) until a display-only
+summary is stored apart from the identity one (F59).
 """
 import io
 import json
@@ -73,22 +79,22 @@ def _split(first, second):
 @pytest.mark.parametrize("rows,expected", [
     (DEBIT_CREDIT, {"2031-06-03 08:14:30": "虚构收入；演示", "2031-06-04 14:55:13": "虚构支出；演示"}),
     (_split("摘要", "备注"), {"SYN-P1": "合成用途甲；合成附注甲", "SYN-P2": "合成用途乙；合成附注乙"}),
-    (_split("备注1", "备注2"), {"SYN-P1": "合成用途甲；合成附注甲", "SYN-P2": "合成用途乙；合成附注乙"}),
     (_split("用途", "附言"), {"SYN-P1": "合成用途甲；合成附注甲", "SYN-P2": "合成用途乙；合成附注乙"}),
-    (_split("交易说明", "备注"), {"SYN-P1": "合成用途甲；合成附注甲", "SYN-P2": "合成用途乙；合成附注乙"}),
-], ids=["debit-credit", "summary-remark", "remark1-remark2", "purpose-postscript", "description-remark"])
+    # Not summary headings (F59 brings them back): no summary, or only 备注's.
+    (_split("备注1", "备注2"), {"SYN-P1": "", "SYN-P2": ""}),
+    (_split("交易说明", "备注"), {"SYN-P1": "合成附注甲", "SYN-P2": "合成附注乙"}),
+], ids=["debit-credit", "summary-remark", "purpose-postscript", "remark1-remark2", "description-remark"])
 def test_summary_columns_are_joined_in_preview_and_either_commit(client, rows, expected, with_revision):
     cid = _case(client, f"Synthetic summary columns {rows[0][5]} {with_revision}")
     view, job = _import(client, cid, rows, with_revision=with_revision)
     assert sorted(row["summary"] for row in view["preview"]) == sorted(expected.values())
     assert _summaries(client, cid) == expected
-    # Each source column of the summary stays traceable on the record.
-    if with_revision:
+    # Each source column of a joined summary stays traceable on the record.
+    columns = [index + 1 for index, heading in enumerate(rows[0]) if heading in {"摘要", "备注", "用途", "附言"}]
+    if with_revision and len(columns) > 1:
         [document] = job["result"]["table_summary"]["documents"]
         records = client.get(f"/api/v1/cases/{cid}/imports/{job['import_id']}/records",
                              params={"member_path": document["member_path"], "page_size": 10}).json()["items"]
-        columns = [index + 1 for index, heading in enumerate(rows[0])
-                   if heading in {"摘要", "备注", "备注1", "备注2", "用途", "附言", "交易说明"}]
         for record in records:
             bindings = json.loads(record["details"]["source_text_bindings"])
             assert bindings["fields"]["summary"] == [[column, "rule"] for column in columns]
@@ -144,21 +150,40 @@ def _commit_text(client, cid, name, text):
 
 
 @pytest.mark.parametrize("with_trade_no", [True, False])
-def test_an_extra_remark_column_keeps_the_duplicate_outcome_of_the_former_reading(client, with_trade_no):
-    """The same two transactions, then again with an extra 备注 column: the
-    outcome measured on the former reading (99d0198) is kept: the second
-    file's rows are held as conflicting fields, nothing is booked twice."""
-    cid = _case(client, f"Synthetic remark dedup {with_trade_no}")
+@pytest.mark.parametrize("extra", ["备注", "备注1"])
+def test_an_extra_remark_column_keeps_the_duplicate_outcome_of_the_former_reading(client, with_trade_no, extra):
+    """The same two transactions, then again with an extra remark column: the
+    outcome measured on the former reading (99d0198) is kept. Under 备注 the
+    second file's rows are held as conflicting fields (a known limitation of
+    the former reading too); 备注1 is no summary heading, so they are
+    duplicates. Nothing is booked twice either way."""
+    cid = _case(client, f"Synthetic remark dedup {with_trade_no} {extra}")
     head = ("交易流水号," if with_trade_no else "") + "交易时间,付款账号,收款账号,交易金额,摘要"
     rows = lambda remark: "".join((f"{number}," if with_trade_no else "") + f"{clock},SYN-A,SYN-B,{amount},{summary}"
                                   + (f",{note}" if remark else "") + "\n"
                                   for number, clock, amount, summary, note in DEDUP_ROWS)
     first = _commit_text(client, cid, "first.csv", f"{head}\n{rows(False)}")
-    second = _commit_text(client, cid, "second.csv", f"{head},备注\n{rows(True)}")
+    second = _commit_text(client, cid, "second.csv", f"{head},{extra}\n{rows(True)}")
     assert (first["ok"], first["rows_dup"]) == (2, 0)
-    assert (second["ok"], second["rows_dup"]) == (0, 0)
-    assert second["table_summary"]["reason_counts"] == {"conflicting_field": 2}
+    if extra == "备注":
+        assert (second["ok"], second["rows_dup"]) == (0, 0)
+        assert second["table_summary"]["reason_counts"] == {"conflicting_field": 2}
+    else:
+        assert (second["ok"], second["rows_dup"]) == (0, 2)
+        assert second["table_summary"]["reason_counts"] == {"transaction_valid": 2}
     flows = client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 10}).json()
     assert flows["total"] == 2
     assert sorted(item["summary"] for item in flows["items"]) == ["合成摘要乙", "合成摘要甲"]
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": "16.80"}]
+
+
+def test_text_outside_the_summary_stays_visible_in_the_original_row(client):
+    cid = _case(client, "Synthetic numbered remarks")
+    view, job = _import(client, cid, _split("备注1", "备注2"), with_revision=True)
+    assert _summaries(client, cid) == {"SYN-P1": "", "SYN-P2": ""}
+    [document] = job["result"]["table_summary"]["documents"]
+    review = client.get(f"/api/v1/cases/{cid}/imports/{job['import_id']}/review",
+                        params={"member_path": document["member_path"]})
+    assert review.status_code == 200, review.text
+    text = json.dumps(review.json(), ensure_ascii=False)
+    assert "合成用途甲" in text and "合成附注甲" in text
