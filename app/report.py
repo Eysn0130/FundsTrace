@@ -284,7 +284,7 @@ def build_report(case_id, results, case_info):
         add(f"<table>{cycle_head}{rows}</table>" if rows else
             f"<p>没有确定在 {cyc.get('window_days', 7)} 天内走完的资金闭环。</p>")
         if possible:
-            add(f"""<h4>可能成环（时刻未知）：{len(possible)} 个</h4>
+            add(f"""<h4>可能成环（时刻未知）· {len(possible)} 个</h4>
             <p>这些闭环里有只写日期或零点的记录，当天几点发生不明，记录跨度可能在 {cyc.get('window_days', 7)} 天内，也可能超出，
             不计入上面的环路数。括号内为跨度的最短与最长天数。</p>
             <table>{cycle_head}{cycle_rows(possible)}</table>""")

@@ -361,7 +361,7 @@ function renderResultCategory(name) {
     const definite = value.cycles.length ? cycleTable(value.cycles, '环路检测')
       : possible.length ? `<p class="analysis-result-principle">没有确定在 ${days} 天内走完的资金闭环。</p>`
         : '<div class="analysis-empty">当前有界搜索未返回资金闭环线索</div>';
-    const maybe = possible.length ? `<h3 class="analysis-subheading">可能成环（时刻未知）· ${count(possible.length)} 项</h3><p class="analysis-result-principle">这些闭环里有只写日期或零点的记录，当天几点发生不明，记录跨度可能在 ${days} 天内，也可能超出，不计入上面的环路数。括号内为跨度的最短与最长天数。</p>${cycleTable(possible, '可能成环')}` : '';
+    const maybe = possible.length ? `<h3 class="analysis-subheading">可能成环（时刻未知）· ${count(possible.length)} 个</h3><p class="analysis-result-principle">这些闭环里有只写日期或零点的记录，当天几点发生不明，记录跨度可能在 ${days} 天内，也可能超出，不计入上面的环路数。括号内为跨度的最短与最长天数。</p>${cycleTable(possible, '可能成环')}` : '';
     content = card(`环路检测 · ${days} 天内按时序走完${subjects}`, `时序相容的闭环线索：每跳不早于上一跳；只写日期或零点的记录按当天任何时刻计算跨度；回转比例为近似值，时序与比例不证明同一笔本金或异常性质。${boundedScope}`,
       definite + maybe, value.count);
   }

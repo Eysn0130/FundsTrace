@@ -667,8 +667,13 @@ def _reported_debit(case_id, own, locator, physical, candidates, postings, rows,
     # A debit within the anchor's second or day, or within the first debit's, has no proved order.
     if when < until or sum(start < ends for start, _, _ in debits) != 1:
         return None
+    def between(stamp):
+        """Whether a posting may lie between the anchor and the first debit: its second or day overlaps them."""
+        start, end = _reported_span(stamp)
+        return end > since and start < ends
+
     if source_navigation and _unresolved_source_postings(case_id, locator,
-            (number for number, (stamp, _) in postings.items() if since <= stamp.replace(microsecond=0) < ends)):
+            (number for number, (stamp, _) in postings.items() if between(stamp))):
         return None
     target_cells = {cell["column"]: cell for cell in physical[target]}
     counterparties = candidates.get("counter_account", ())
@@ -684,7 +689,7 @@ def _reported_debit(case_id, own, locator, physical, candidates, postings, rows,
     names = candidates.get("counter_name", ())
     name = target_cells.get(names[0]["index"] + 1) if len(names) == 1 else None
     other = [] if source_navigation else [number for number, (stamp, side) in postings.items() if number != position and side == "in"
-             and since <= stamp.replace(microsecond=0) < ends]
+             and between(stamp)]
     needed = {position, target, *other}
     by_position = _bound_reported_rows(case_id, own, locator, postings, needed, source_anchor=source_anchor)
     if by_position is None:

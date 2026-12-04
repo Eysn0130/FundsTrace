@@ -5797,9 +5797,8 @@ function pendingRecordedDestinationMarkup(value) {
   const locations = rows.length ? `涉及原表第 ${esc(rows.join('、'))} 行${value.position_count > rows.length ? '等' : ''}。` : '';
   // A date, or a midnight that may have lost its time, gives only the day: order within it is unknown.
   const dated = (value.time_of_day_unknown_rows || []).length > 0, anchorDated = value.anchor_time_of_day_unknown === true;
-  const day = dated && anchorDated ? '所选入账只写了日期或零点，同日也有只写日期或零点的出账，先后不明。'
-    : anchorDated ? '所选入账只写了日期或零点，与同日出账的先后不明。'
-      : dated ? '同日有只写日期或零点的出账，先后不明。' : '';
+  const day = (anchorDated ? '所选入账只写了日期或零点，与同日出账的先后不明。' : '')
+    + (dated ? '有只写日期或零点的出账与所选入账或其他出账同日，先后不明。' : '');
   if (value.reason === 'time_of_day_order_unknown') return `<p>下一笔出账还不能确定：${day}${locations}</p>`;
   const reason = value.reason === 'clock_or_source_role_competition' ? '这些原行的交易钟或收付依据仍需核对。' : '';
   return `<p>原表记载的下一笔出账待核。${locations}${day}${reason}</p>`;

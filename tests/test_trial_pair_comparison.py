@@ -979,14 +979,17 @@ def _native32_short_competition(client, case, variant):
             finish_b["交易时间"] = in_later["交易时间"]
         elif variant.endswith("_midnight"):
             # A midnight without an offset may be a dropped time of day: it orders only by date.
+            # A "gap" entry has an unknown currency, so it stays out of the book's ledger.
             day, debit = {"same_day": ("2037-03-02", True), "earlier_day": ("2037-03-01", True),
-                          "next_day": ("2037-03-03", False), "next_day_tied": ("2037-03-03", True)}[
+                          "next_day": ("2037-03-03", False), "next_day_tied": ("2037-03-03", True),
+                          "same_day_gap": ("2037-03-02", "gap"), "earlier_day_gap": ("2037-03-01", "gap")}[
                 variant.removeprefix("recorded_destination_").removesuffix("_midnight")]
             if day == "2037-03-03":
                 finish_b["交易时间"] = day + " 00:00:00"
             if debit:
                 stamp = day + (" 10:00:00" if day == "2037-03-03" else " 00:00:00")
-                rows.append({**posting("B", 0, "出", "1.00", "", "9008", peer="00000009008"), "交易时间": stamp})
+                rows.append({**posting("B", 0, "出", "1.00", "", "9008", peer="00000009008"), "交易时间": stamp,
+                             **({"交易币种": "XYZ"} if debit == "gap" else {})})
     if variant == "swap_logs":
         in_later["日志号"], in_earlier["日志号"] = in_earlier["日志号"], in_later["日志号"]
     elif variant in {"primary_competition", "slip_competition", "primary_competition_extra", "slip_competition_extra"}:

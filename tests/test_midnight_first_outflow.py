@@ -84,6 +84,9 @@ def test_a_midnight_credit_has_no_strictly_later_first_outflow_that_day(client, 
     # A midnight of the day before ends by the credit's day; one of the day after starts after the timed outflow.
     ("2033-04-14 00:00:00", 4),
     ("2033-04-16 00:00:00", 4),
+    # A clock cell writing only the date reads the same way, no longer blocking every day.
+    ("2033-04-14", 4),
+    ("2033-04-16", 4),
 ])
 def test_another_days_midnight_outflow_still_orders_by_date(client, make_case, kind, other_day, first):
     review, rows = destination(client, make_case, kind, [
@@ -97,10 +100,11 @@ def test_another_days_midnight_outflow_still_orders_by_date(client, make_case, k
 
 
 @pytest.mark.parametrize("kind", ["csv", "xlsx"])
-def test_a_next_day_midnight_outflow_is_the_first_when_nothing_else_follows(client, make_case, kind):
+@pytest.mark.parametrize("written", ["2033-04-16 00:00:00", "2033-04-16"])
+def test_a_next_day_midnight_outflow_is_the_first_when_nothing_else_follows(client, make_case, kind, written):
     review, rows = destination(client, make_case, kind, [
         posting("MID-IN", "2033-04-15 09:00:00", "80.00", "收"),
-        posting("NEXT-OUT", "2033-04-16 00:00:00", "17.00", "支", counter="10017"),
+        posting("NEXT-OUT", written, "17.00", "支", counter="10017"),
     ], anchor=2)
     debit = review["source_recorded_destination"]["debit"]
     assert (debit["id"], debit["source_row"], debit["amount"]) == (rows[3]["flow_id"], 3, "17.00")
@@ -243,6 +247,8 @@ def test_desktop_card_reported_debit_skips_a_same_day_midnight(client, make_case
     ("recorded_destination_earlier_day_midnight", 12),
     ("recorded_destination_next_day_midnight", 12),
     ("recorded_destination_next_day_tied_midnight", None),
+    ("recorded_destination_same_day_gap_midnight", None),
+    ("recorded_destination_earlier_day_gap_midnight", 12),
 ])
 def test_ledger_destination_keeps_a_midnight_debit_unordered_within_its_day(client, make_case, monkeypatch,
                                                                              variant, first):
@@ -258,3 +264,16 @@ def test_ledger_destination_keeps_a_midnight_debit_unordered_within_its_day(clie
                         ).raise_for_status().json()["review"]
     destination = review.get("recorded_destination")
     assert (destination and destination["debit"]["source_row"]) == first
+
+
+@pytest.mark.parametrize(("credit", "listed"), [
+    ("2040-06-04 00:00:00", [3]),  # may follow the 09:00 credit, before the next day's debit
+    ("2040-06-03 00:00:00", []),   # the day before: earlier than the selected credit
+])
+def test_desktop_card_lists_a_same_day_midnight_credit_among_other_credits(client, make_case, monkeypatch,
+                                                                          credit, listed):
+    review = generic_workbook(client, make_case, monkeypatch, [
+        ("2040-06-04 09:00:00", "收", "80.00"), (credit, "收", "5.00"), ("2040-06-05 10:00:00", "付", "23.00")])
+    reported = review["reported_destination"]
+    assert reported["debit"]["source_row"] == 4
+    assert [item["source_row"] for item in reported["other_credits"]] == listed

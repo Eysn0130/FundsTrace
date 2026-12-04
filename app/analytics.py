@@ -691,6 +691,9 @@ def _find_cycles(flows, max_len, max_cycles, min_total, window_days, budget, sta
     # day is kept apart and never counted as one (ruling of 2026-12-04).
     best, ranks = {}, {}
     possible, possible_ranks = {}, {}
+    # Account cycles with a definite instance, kept even when the display limit
+    # drops that instance: such a cycle is never also listed as only possible.
+    definite_keys = set()
     window = timedelta(days=window_days)
     intervals = {}
 
@@ -783,10 +786,11 @@ def _find_cycles(flows, max_len, max_cycles, min_total, window_days, budget, sta
                     **_sequence_timing([by_id[edge["id"]] for edge in edges_seq] + [f])}
                 search["matches_considered"] += 1
                 if within:
+                    definite_keys.add(key)
                     possible.pop(key, None)
                     possible_ranks.pop(key, None)
                     keep(best, ranks, key, cycle, closeness(cycle))
-                elif key not in best:
+                elif key not in definite_keys:
                     keep(possible, possible_ranks, key, cycle, closeness(cycle))
                 continue
             if nxt in nodes_seq or nxt not in eligible or depth + 1 > max_len:

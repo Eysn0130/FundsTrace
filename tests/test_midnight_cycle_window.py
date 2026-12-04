@@ -22,7 +22,7 @@ HEADER = ["交易时间", "本方账号", "对方账号", "交易金额", "收�
 
 
 def statement(kind, hops):
-    rows = [[stamp, payer, payee, "1000.00", "付", "CNY"] for stamp, payer, payee in hops]
+    rows = [[stamp, payer, payee, *(amount or ["1000.00"]), "付", "CNY"] for stamp, payer, payee, *amount in hops]
     if kind == "csv":
         text = "\n".join(",".join(row) for row in [HEADER, *rows]) + "\n"
         return "cycle.csv", text.encode()
@@ -30,7 +30,8 @@ def statement(kind, hops):
     sheet = book.active
     sheet.append(HEADER)
     for stamp, *rest in rows:
-        sheet.append([datetime.fromisoformat(stamp), *rest])
+        # An explicit offset stays text: a workbook date-time cell carries none.
+        sheet.append([stamp if "+" in stamp else datetime.fromisoformat(stamp), *rest])
     stream = io.BytesIO()
     book.save(stream)
     return "cycle.xlsx", stream.getvalue()
@@ -49,9 +50,9 @@ def imported(client, make_case, kind, hops):
     return cid
 
 
-def cycles(client, cid, days):
+def cycles(client, cid, days, **limits):
     response = client.post("/api/analysis/run", json={"case_id": cid, "params": {
-        "algorithms": ["cycles"], "cycle_window_days": days}})
+        "algorithms": ["cycles"], "cycle_window_days": days, **limits}})
     assert response.status_code == 200, response.text
     return response.json()["cycles"]
 
@@ -99,6 +100,17 @@ def test_an_explicit_clock_keeps_an_exact_span(client, make_case, kind):
 
 
 @pytest.mark.parametrize("kind", ["csv", "xlsx"])
+def test_an_offset_midnight_is_an_exact_instant(client, make_case, kind):
+    cid = imported(client, make_case, kind, [(stamp.replace(" ", "T") + "+08:00", payer, payee)
+                                             for stamp, payer, payee in LATE_MIDNIGHT])
+    found = cycles(client, cid, 1)
+    assert (found["count"], found["possible_count"]) == (1, 0)
+    # 09:00 to the next midnight, both at +08:00: exactly 15 h.
+    assert spans(found["cycles"]) == [(0.6, 0.6, 0.6, "continuous")]
+    assert found["cycles"][0]["start_time"].endswith("Z") and found["time_basis"] == "utc"
+
+
+@pytest.mark.parametrize("kind", ["csv", "xlsx"])
 def test_a_same_day_midnight_inside_the_window_is_a_cycle_of_unknown_order(client, make_case, kind):
     cid = imported(client, make_case, kind, [
         ("2033-04-15 09:00:00", A, B), ("2033-04-15 00:00:00", B, C), ("2033-04-15 10:00:00", C, A)])
@@ -134,3 +146,98 @@ def test_the_report_lists_possible_cycles_apart_and_never_says_none_found(client
     assert "未发现符合环路参数" not in page
     assert "可能成环（时刻未知）" in page
     assert "0.6–1.6 天" in page
+
+
+D = "000404"
+
+
+@pytest.mark.parametrize("kind", ["csv", "xlsx"])
+def test_a_definite_cycle_dropped_by_the_display_limit_is_never_listed_as_possible(client, make_case, kind):
+    # A-B closes within two hours (return 50 of 100), and again from B over a
+    # date-only 04-02 payment, which only possibly fits one day. C-D returns
+    # in full, ranks first and takes the single display place.
+    cid = imported(client, make_case, kind, [
+        ("2033-04-01 10:00:00", A, B, "100.00"), ("2033-04-01 12:00:00", B, A, "50.00"),
+        ("2033-04-02", A, B, "10.00"), ("2033-04-05 10:00:00", C, D, "100.00"), ("2033-04-05 11:00:00", D, C, "100.00")])
+    full = cycles(client, cid, 1)
+    assert sorted(item["accounts"][0] for item in full["cycles"]) == [A, C]
+    assert full["possible_cycles"] == []
+    limited = cycles(client, cid, 1, cycle_max=1)
+    assert [(item["accounts"], item["window_fit"]) for item in limited["cycles"]] == [([C, D], "within")]
+    assert (limited["possible_count"], limited["possible_cycles"]) == (0, [])
+    assert limited["search"]["result_limited"] is True and limited["truncated"] is True
+
+
+def _brute_force(flows, window, max_len=4):
+    """Every simple cycle, with no proved reversal, classified by the span its records allow."""
+    from datetime import timedelta
+
+    def when(flow):
+        start = datetime.fromisoformat(flow["trade_time"])
+        return start, start + timedelta(days=1) if flow["_day_only"] else start
+
+    def later(left, right):
+        (a, _), (b, _) = when(left), when(right)
+        if left["_day_only"] or right["_day_only"]:
+            return a.date() > b.date()
+        return a > b
+
+    found = {}
+
+    def extend(path):
+        last = path[-1]
+        for flow in flows:
+            if flow["payer_account"] != last["payee_account"] or flow in path or later(last, flow):
+                continue
+            accounts = [item["payer_account"] for item in path]
+            if flow["payee_account"] == path[0]["payer_account"]:
+                if later(path[0], flow):
+                    continue
+                spans = [when(item) for item in [*path, flow]]
+                shortest = max(max(a for a, _ in spans) - min(b for _, b in spans), timedelta(0))
+                longest = max(b for _, b in spans) - min(a for a, _ in spans)
+                if shortest <= window:
+                    nodes = [*accounts, flow["payer_account"]]
+                    key = tuple(nodes[nodes.index(min(nodes)):] + nodes[:nodes.index(min(nodes))])
+                    found[key] = found.get(key) or longest <= window
+            elif flow["payee_account"] not in accounts and len(path) + 1 < max_len:
+                extend([*path, flow])
+
+    for flow in flows:
+        extend([flow])
+    return {key for key, definite in found.items() if definite}, {key for key, definite in found.items() if not definite}
+
+
+def test_bounded_cycle_lists_match_a_brute_force_under_small_display_limits():
+    import random
+    from datetime import timedelta
+    from decimal import Decimal
+
+    from app import analytics
+
+    rng = random.Random(20261204)
+    for trial in range(400):
+        flows, accounts = [], rng.choice(["ABC", "ABCD"])
+        for number in range(rng.randint(5, 12)):
+            payer, payee = rng.sample(accounts, 2)
+            midnight = rng.random() < 0.35
+            stamp = f"2033-04-{rng.randint(1, 3):02d} " + ("00:00:00" if midnight else f"{rng.randint(1, 23):02d}:00:00")
+            flows.append({"id": number + 1, "payer_account": payer, "payee_account": payee, "payer_name": "",
+                          "payee_name": "", "amount": Decimal(rng.choice(["10.00", "50.00", "100.00"])),
+                          "currency": "CNY", "trade_time": stamp, "trade_time_utc": None, "_day_only": midnight})
+        definite, possible = _brute_force(flows, timedelta(days=1))
+
+        def keys(items):
+            return [tuple(item["accounts"][item["accounts"].index(min(item["accounts"])):]
+                          + item["accounts"][:item["accounts"].index(min(item["accounts"]))]) for item in items]
+
+        for limit in (1, 2, 3, 100):
+            result = analytics._find_cycles(flows, 4, limit, Decimal(0), 1, 10 ** 6, 300, None)
+            shown, apart = keys(result["cycles"]), keys(result["possible_cycles"])
+            context = (trial, limit, flows)
+            assert set(shown) <= definite and set(apart) <= possible, context
+            assert len(shown) == len(set(shown)) == min(limit, len(definite)), context
+            if not definite:
+                assert len(apart) == min(limit, len(possible)), context
+            if limit == 100:
+                assert (set(shown), set(apart)) == (definite, possible), context
