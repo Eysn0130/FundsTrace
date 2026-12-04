@@ -52,7 +52,7 @@ GROUP_LIMIT = 64
 OPEN_PAIR_LIMIT = 4096
 VERDICTS = ("same", "separate", "open")
 RELATIONS = {"possible": "编号写法可能相同", "same_number": "同一编号只差逐行编号或分列于两份清单",
-             "ordinal": "只差逐行编号"}
+             "ordinal": "只差逐行编号", "historical": "旧版导入时各自成笔、编号原格相同"}
 
 _FACT_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account",
                 "payee_bank", "amount", "balance", "currency", "summary", "channel", "trade_time_utc",
@@ -133,6 +133,9 @@ def _rows(case_id, flow_ids):
             row["issued"] = None if row["cells"] is None else {
                 name: import_posting_overlap._number_reading(literal)
                 for name, (kind, literal, _) in row["cells"].items() if kind == "issued"}
+            row["ordinals"] = None if row["cells"] is None else {
+                name: import_posting_overlap._number_reading(literal)
+                for name, (kind, literal, _) in row["cells"].items() if kind == "ordinal"}
     return found
 
 
@@ -308,8 +311,21 @@ def _groups(case_id):
     return groups, rows
 
 
-def _pair_relation(group, left, right):
-    return group["relation"].get((group["signature"][left], group["signature"][right]))
+def _pair_relation(group, left, right, rows=None):
+    """The pending relation of two members, or None.
+
+    With ``rows``, two rows of one region that differ in no number cell,
+    their row ordinal included, read ``historical``: the import of today
+    would fold them, so a former import kept them apart (final review of
+    d95b76e, low 3).
+    """
+    found = group["relation"].get((group["signature"][left], group["signature"][right]))
+    if found == "ordinal" and rows is not None and any(
+            first["region"] is not None and first["region"] == second["region"]
+            and first["issued"] == second["issued"] and first["ordinals"] == second["ordinals"]
+            for first in rows[left] for second in rows[right]):
+        return "historical"
+    return found
 
 
 def _decisions(case_id):
@@ -538,7 +554,7 @@ def rebuild(case_id):
         stored.append((group["key"], False, False))
         for index, left in enumerate(group["members"]):
             for right in group["members"][index + 1:]:
-                relation = _pair_relation(group, left, right)
+                relation = _pair_relation(group, left, right, rows)
                 if relation is None:
                     continue
                 pairs.append((group["key"], left, right, relation, _judged(rows, classes, left, right, apart)))
@@ -712,10 +728,63 @@ def undecided_count(case_id, canvas_id=None, flow_ids=None):
     return len(_pending(case_id, rows))
 
 
-def note(count):
+def outside_count(case_id, canvas_id=None, flow_ids=None):
+    """Groups whose open pairs all have one record shown and the other not (final review of d95b76e, mid 1).
+
+    ``undecided_count`` counts the groups with an open pair between shown
+    records; these show one record of a pair whose other record is off the
+    canvas or out of the export.
+    """
+    shown_ids = None if flow_ids is None else sorted({int(value) for value in flow_ids})
+    if canvas_id is not None:
+        rows = db.q_raw("""select g.group_key,g.oversize,coalesce(g.settled,false) settled,m.flow_id,
+                t.flow_id is not null and (?::bigint[] is null or list_contains(?::bigint[],m.flow_id)) shown
+            from same_side_groups g join same_side_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
+            left join tracked_flows t on t.case_id=m.case_id and t.canvas_id=? and t.flow_id=m.flow_id
+            where g.case_id=?""", [shown_ids, shown_ids, canvas_id, case_id])
+    elif shown_ids is not None:
+        rows = db.q_raw("""select g.group_key,g.oversize,coalesce(g.settled,false) settled,m.flow_id,
+                list_contains(?::bigint[],m.flow_id) shown
+            from same_side_groups g join same_side_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
+            where g.case_id=?""", [shown_ids, case_id])
+    else:
+        return 0
+    groups = {}
+    for row in rows:
+        item = groups.setdefault(row["group_key"], {"oversize": row["oversize"], "settled": row["settled"],
+                                                    "members": set(), "shown": set()})
+        item["members"].add(row["flow_id"])
+        if row["shown"]:
+            item["shown"].add(row["flow_id"])
+    groups = {key: item for key, item in groups.items() if item["shown"] and not item["settled"]}
+    if not groups:
+        return 0
+    folds = {row["flow_id"]: row["kept_id"] for row in db.q_raw(
+        "select flow_id,kept_id from same_side_folds where case_id=?", [case_id])}
+    pairs = defaultdict(list)
+    for row in db.q_raw("""select group_key,left_id,right_id from same_side_group_pairs
+            where case_id=? and judged is null and group_key in (select unnest(?::varchar[]))""", [case_id, sorted(groups)]):
+        pairs[row["group_key"]].append((row["left_id"], row["right_id"]))
+    found = 0
+    for key, item in groups.items():
+        shown = {folds.get(flow_id, flow_id) for flow_id in item["shown"]}
+        everyone = {folds.get(flow_id, flow_id) for flow_id in item["members"]}
+        if item["oversize"]:
+            found += len(shown) == 1 and len(everyone) > 1
+            continue
+        ends = [(folds.get(left, left) in shown, folds.get(right, right) in shown) for left, right in pairs[key]]
+        found += bool(ends) and not any(all(end) for end in ends) and any(any(end) for end in ends)
+    return found
+
+
+def note(count, outside=0):
     """The export sentence for same-side groups still open, or ""."""
-    return (f"另有同侧可能重复的记录 {count} 组（同一编号重列或编号写法可能相同），暂按原始记录分别计，待认定"
-            if count else "")
+    parts = []
+    if count:
+        parts.append(f"另有同侧可能重复的记录 {count} 组（同一编号重列、编号写法可能相同或旧版导入时各自成笔），暂按原始记录分别计，待认定")
+    if outside:
+        parts.append(f"另有 {outside} 组同侧可能重复的记录只有一条在本图中，与之可能重复的记录不在本图，暂按原始记录分别计，待认定")
+    return "；".join(parts)
 
 
 def _records(case_id, flow_ids, rows=None):
@@ -795,7 +864,7 @@ def pair_page(case_id, group_key, offset=0, limit=20, anchor=None, analysis=None
         for pair in window:
             left, right = min(pair), max(pair)
             judged = _judged(rows, classes, left, right, apart)
-            page.append({"left_id": left, "right_id": right, "relation": _pair_relation(group, left, right),
+            page.append({"left_id": left, "right_id": right, "relation": _pair_relation(group, left, right, rows),
                          "judged": judged, "withdrawable": _withdrawable(standing, left, right, judged)})
     else:
         candidates = db.q_raw("""select left_id,right_id,relation,judged from same_side_group_pairs
@@ -860,26 +929,38 @@ def groups_for_rows(case_id, flow_ids):
     return result
 
 
-def _mirror_conflict(case_id, classes, left, right):
+def _mirror_conflict(case_id, groups, rows, classes, left, right, apart):
     """Why joining two same-side classes contradicts the user's same-pair answers, or None (B2).
 
-    One payment cannot be the same transfer as two different records of the
-    other ledger, nor both the same transfer as a record and not it.
+    One payment cannot be the same transfer as two payments of the other
+    ledger, nor both the same transfer as a record and not it. The other
+    ledger's records are read through its own same-side classes as they
+    stand: two of its records judged one payment are one, and two still
+    open in one pending group may yet be one (final review of d95b76e, low
+    2), so the answers on both ledgers can be given in any order. Records
+    the user told apart, or that no pending group joins, are two payments.
     """
     from . import mirror_pairs
     facts, _, _ = mirror_pairs._standing(case_id)
-    same, apart = defaultdict(set), defaultdict(set)
+    same, told_apart = defaultdict(set), defaultdict(set)
     for pair, (relation, _) in facts.items():
         first, second = sorted(pair)
-        target = same if relation == "same" else apart
+        target = same if relation == "same" else told_apart
         target[first].add(second)
         target[second].add(first)
+    in_group = {flow_id: group["key"] for group in groups for flow_id in group["members"]}
+
     def partners(table, root):
-        return set().union(*(table.get(flow_id, set()) for flow_id in classes.members(root)))
+        return {classes.find(flow_id) for member in classes.members(root) for flow_id in table.get(member, ())}
+
+    def may_be_one(first, second):
+        return first == second or (in_group.get(first) is not None and in_group.get(first) == in_group.get(second)
+                                   and _judged(rows, classes, first, second, apart) is None)
+
     left_same, right_same = partners(same, left), partners(same, right)
-    if left_same and right_same and left_same != right_same:
-        return "这两条已分别与对侧账本的不同记录认定为同一笔转账（同笔认定），不能再是同一笔；请先撤回那项同笔认定"
-    if left_same & partners(apart, right) or right_same & partners(apart, left):
+    if any(not may_be_one(first, second) for first in left_same for second in right_same):
+        return "这两条已分别与对侧账本的两笔不同付款认定为同一笔转账（同笔认定），不能再是同一笔；请先撤回那项同笔认定"
+    if left_same & partners(told_apart, right) or right_same & partners(told_apart, left):
         return "其中一条与对侧账本某条记录已认定为同一笔转账，另一条已认定与它不是同一笔（同笔认定）；请先撤回那项认定"
     return None
 
@@ -955,7 +1036,7 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
                                    "这一对已认定为同一笔" if verdict == "same" else "这一对已认定不是同一笔")
             if verdict == "open" and current[0] == "open":
                 raise ServiceError(409, "same_side_pair_already_judged", "这一对尚无认定可撤回；整组认定请在组上撤回")
-            if verdict == "same" and (message := _mirror_conflict(case_id, classes, left, right)):
+            if verdict == "same" and (message := _mirror_conflict(case_id, groups, rows, classes, left, right, apart)):
                 raise ServiceError(409, "same_side_conflict", message)
             if verdict == "same" and (found := _conflicts(rows, classes, left, right, apart)):
                 reason, blocking = found

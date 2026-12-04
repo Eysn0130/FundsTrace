@@ -27,11 +27,61 @@ const edge = (ids, source = 'SYN-A', target = 'SYN-B') => ({ source, target, ids
 
 test('an edge holding both records of an open pair carries the dot, anchored at the first', () => {
   const h = harness();
-  const pending = [{ group_key: 'g1', member_ids: ['3', '5', '8'], open_pairs: [['3', '8'], ['5', '8']] }];
+  const pending = [{ group_key: 'g1', member_ids: ['3', '5', '8'], open_pairs: [['3', '8']] }];
   const hits = h.sameSideDotEdgeHits([edge([3, 8]), edge([5], 'SYN-A', 'SYN-C'), edge([5, 9], 'SYN-C', 'SYN-D')], pending);
   assert.deepEqual([...hits.keys()], ['SYN-A=>SYN-B']);
   assert.deepEqual(JSON.parse(JSON.stringify(hits.get('SYN-A=>SYN-B'))), [{ group_key: 'g1', anchor: '3', kind: 'same_side' }]);
   assert.equal(h.sameSideDotEdgeHits([edge([3, 5])], pending).size, 0, 'two records of no open pair: no dot');
+});
+
+test('a pair whose records sit on two edges marks both, each opening at its own record', () => {
+  // An evidence record's endpoints resolve to typed entities; a table row of the same facts stays on
+  // the raw accounts (final review of d95b76e, mid 1).
+  const h = harness();
+  const pending = [{ group_key: 'g1', member_ids: ['1', '2'], open_pairs: [['1', '2']] }];
+  const hits = h.sameSideDotEdgeHits([edge([1], 'fte_a', 'fte_b'), edge([2]), edge([7], 'SYN-X', 'SYN-Y')], pending);
+  assert.deepEqual([...hits.keys()].sort(), ['SYN-A=>SYN-B', 'fte_a=>fte_b']);
+  assert.equal(hits.get('fte_a=>fte_b')[0].anchor, '1');
+  assert.equal(hits.get('SYN-A=>SYN-B')[0].anchor, '2');
+  assert.equal(h.sameSideDotEdgeHits([edge([1], 'fte_a', 'fte_b')], pending).size, 0, 'the other record off the canvas: no dot');
+  const oversize = [{ group_key: 'big', member_ids: ['1', '2', '3'], open_pairs: null, oversize: true }];
+  assert.deepEqual([...h.sameSideDotEdgeHits([edge([1], 'fte_a', 'fte_b'), edge([3])], oversize).keys()].sort(),
+    ['SYN-A=>SYN-B', 'fte_a=>fte_b']);
+  const merged = h.mergeDotHits(new Map(), hits);
+  assert.equal(merged.get('SYN-A=>SYN-B').length, 1, 'one dot per edge');
+});
+
+test('the 同侧 column names where a pair record is when this review does not list it', () => {
+  const h = harness();
+  vm.runInContext(`var state = { lastGraph: { nodes: [{ account: 'fte_a', name: '合成甲' }, { account: 'fte_b', name: '合成乙' }],
+    edges: [{ source: 'fte_a', target: 'fte_b', ids: [1] }, { source: 'SYN-A', target: 'SYN-B', ids: [2] }] } };`, h);
+  const row = id => ({ id, trade_time: '2026-03-04 09:10:11', amount: '100.00', currency: 'CNY', number_cells: [] });
+  const selection = { data: { same_side_groups: [{ group_key: 'g', member_ids: ['1', '2', '9'], open: true,
+    pair_page: { total: 2, offset: 0, limit: 20, items: [
+      { left: row('1'), right: row('2'), relation: 'possible', judged: null },
+      { left: row('2'), right: row('9'), relation: 'possible', judged: null }] } }] } };
+  const html = h.sameSideGroupMarkup(selection, new Set(['2']));
+  const pairs = html.split('<li class="sg-pair">').slice(1);
+  assert.match(pairs[0], /在画布另一条连线上（合成甲 → 合成乙）/);
+  assert.match(pairs[1], /不在当前画布上/);
+  assert.doesNotMatch(h.sameSideGroupMarkup(selection, new Set(['1', '2', '9'])), /sg-place/, 'every record listed: no hint');
+  // Browser walk: unnamed typed entities read as their numbers, never as internal IDs.
+  vm.runInContext(`state.lastGraph.nodes = [{ account: 'fte_a', name: '', display_account: 'SYN-PAY-A' },
+    { account: 'fte_b', name: '', account_number: 'SYN-PAY-B' }];`, h);
+  const numbered = h.sameSideGroupMarkup(selection, new Set(['2'])).split('<li class="sg-pair">')[1];
+  assert.match(numbered, /在画布另一条连线上（SYN-PAY-A → SYN-PAY-B）/);
+  vm.runInContext(`state.lastGraph.nodes = [];`, h);
+  assert.match(h.sameSideGroupMarkup(selection, new Set(['2'])), /在画布另一条连线上（— → —）/);
+  assert.doesNotMatch(h.sameSideGroupMarkup(selection, new Set(['2'])), /fte_/);
+});
+
+test('a pair a former import kept apart reads as such', () => {
+  const h = harness();
+  const row = id => ({ id, trade_time: '2026-03-04 09:10:11', amount: '100.00', currency: 'CNY', number_cells: [] });
+  const html = h.sameSideGroupMarkup({ data: { same_side_groups: [{ group_key: 'g', member_ids: ['1', '2'], open: true,
+    pair_page: { total: 1, offset: 0, limit: 20, items: [{ left: row('1'), right: row('2'), relation: 'historical', judged: null }] } }] } });
+  assert.match(html, /旧版导入时各自成笔、编号原格相同/);
+  assert.deepEqual([...html.matchAll(/data-same-side="(\w+)"/g)].map(match => match[1]), ['same', 'separate']);
 });
 
 test('an oversized group without listed pairs is marked by two of its records on an edge', () => {

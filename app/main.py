@@ -759,12 +759,33 @@ def _graph(case_id: int, canvas_id: int, view=None):
     empty = funds_projection.summarize_rows([])
     sources = funds_projection.account_summaries(source, params, selected=True)
     source_empty = funds_projection.empty_source_summary()
+    # A payment counts once, on its representative record's edge. Records whose
+    # representative sits on another edge (a same-side pair judged one whose two
+    # records resolve to different endpoints) count nothing on their own edge.
+    # Only a same-side fold can join records of two edges; skip the scan without one.
+    folds = db.q_raw("select 1 from same_side_folds where case_id=? and flow_id<>kept_id limit 1", [case_id])
+    elsewhere = {} if not folds else {(row["source"], row["target"]): row["n"] for row in db.q(prefix + """, _funds_edge_reps as (
+            select payer_account,payee_account,
+                first_value(payer_account) over w rep_payer,first_value(payee_account) over w rep_payee
+            from selected_observations
+            window w as (partition by case_id,fact_event_id,case when fact_event_id is null then coalesce(fact_rep_id,id) end
+                order by id<>coalesce(fact_rep_id,id),id rows between unbounded preceding and unbounded following))
+        select payer_account as source,payee_account as target,count(*) n from _funds_edge_reps
+        where coalesce(payer_account,'')<>'' and coalesce(payee_account,'')<>''
+          and (rep_payer is distinct from payer_account or rep_payee is distinct from payee_account)
+        group by payer_account,payee_account""", params)}
     for edge in edges:
         # The selected rows' own names; several are a stated conflict, not one of them.
         for side in ("source", "target"):
             edge[side + "_name"], edge[side + "_names"] = evidence_resolution.reported_names(edge[side + "_names"])
-        funds = rollups[(0, edge["source"], edge["target"])]
-        edge.update(funds=funds, **sources[(0, edge["source"], edge["target"])])
+        key, moved = (0, edge["source"], edge["target"]), elsewhere.get((edge["source"], edge["target"]), 0)
+        if key not in rollups and moved == len(edge["ids"]):
+            funds, own = empty, source_empty
+        else:
+            funds, own = rollups[key], sources[key]
+        edge.update(funds=funds, **own)
+        if moved:
+            edge["counted_elsewhere"] = moved
         edge["currencies"] = [item["currency"] for item in edge["amount_totals"] if item["currency"]]
         if edge.get("pending_observation_count"):
             edge["funds_pending"] = True
@@ -2142,7 +2163,7 @@ _HTML_NODE_FACTS = ("out_cnt", "in_cnt", "out_amt", "in_amt", "out_totals", "in_
                     "out_observation_count", "in_observation_count", "is_main", "is_same_name", "source_ledger")
 _HTML_EDGE_FACTS = ("cnt", "ids", "amount_totals", "total", "currencies", "funds", "event_summary",
                     "pending_observation_count", "pending_pair_observation_count", "funds_pending",
-                    "time_basis_pending", "kind", "source_ledger", "source_ledger_label")
+                    "time_basis_pending", "kind", "source_ledger", "source_ledger_label", "counted_elsewhere")
 
 
 def _record_id(value):
@@ -2186,6 +2207,9 @@ def _html_edge_label(facts):
     count = "—" if cnt is None else (re.sub(r"\B(?=(?:[0-9]{3})+$)", ",", text) if not isinstance(cnt, bool)
                                      and re.fullmatch(r"-?[0-9]+", text) else "—") + "笔"
     pending = bool(facts.get("source_observation_notice"))
+    moved = facts.get("counted_elsewhere")
+    if type(moved) is int and moved > 0:
+        count += f"（{moved}条已计入另一连线）"
     if rows:
         amounts = "\n".join(_html_money(row.get("amount"), row.get("currency", "CNY")) for row in rows)
     else:
@@ -2321,7 +2345,8 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         # Two-ledger groups, then same-side groups (D8): both still counted as recorded.
         return "；".join(text for text in (
             mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)),
-            same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, flow_ids))) if text)
+            same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, flow_ids),
+                                 same_side_pairs.outside_count(case_id, canvas_id, flow_ids))) if text)
 
 
 def _graph_png_bytes(image: str) -> bytes:
@@ -2454,7 +2479,8 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
         # Inside the same lock as the rows it describes.
         mirror_note = mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id))
         from . import same_side_pairs
-        same_side_note = same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id))
+        same_side_note = same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id),
+                                              same_side_pairs.outside_count(case_id, canvas_id))
         registry = {}
         if resolution:
             wanted = {row[side + "_account"] for row in rows for side in ("payer", "payee")

@@ -204,3 +204,43 @@ def test_a_frame_inside_the_day_states_a_payment_judged_one_once(client, make_ca
     payer = {_flow_of(client, cid, ("K.csv", 2)), _flow_of(client, cid, ("F.csv", 2))}
     listed = payer & set(unknown["ids"])
     assert listed in (set(), payer)
+
+
+# Final review of d95b76e, low 2: both ledgers list one payment twice, apart
+# only by their row ordinal, and the rule pairs P1–Q1 and P2–Q2. Once the user
+# confirms both pairs, P1≡P2 and Q1≡Q2 together are one transfer, so either
+# can be judged first.
+PAYER_LISTED = ("payer.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,行号\n"
+                              "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,1\n"
+                              "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,2\n").encode())
+PAYEE_LISTED = ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,行号\n"
+                              "2026-01-02 10:00:30,SYN-B-0002,SYN-A-0001,贷,100.00,1\n"
+                              "2026-01-02 10:00:30,SYN-B-0002,SYN-A-0001,贷,100.00,2\n").encode())
+
+
+def _listed_case(client, make_case, name):
+    cid = make_case(name)
+    register(client, cid, PAYER_LISTED)
+    register(client, cid, PAYEE_LISTED)
+    pairs = _confirm_rule_pairs(client, cid, [_flow_of(client, cid, ("payee.csv", row)) for row in (2, 3)])
+    assert sorted(pairs) == sorted((_flow_of(client, cid, ("payer.csv", row)), _flow_of(client, cid, ("payee.csv", row)))
+                                   for row in (2, 3))
+    return cid
+
+
+@pytest.mark.parametrize("payer_first", [True, False], ids=["payer-first", "payee-first"])
+def test_both_ledgers_listing_one_payment_twice_reach_one_transfer_in_either_order(client, make_case, payer_first):
+    cid = _listed_case(client, make_case, f"Synthetic listed both sides {payer_first}")
+    sides = [[("payer.csv", 2), ("payer.csv", 3)], [("payee.csv", 2), ("payee.csv", 3)]]
+    for rows in (sides if payer_first else sides[::-1]):
+        answered = _decide(client, cid, rows, "same")
+        assert answered.status_code == 200, answered.text
+    assert _paid(client, cid) == (1, [{"currency": "CNY", "amount": "100.00"}])
+
+
+def test_a_payment_cannot_be_the_same_transfer_as_two_receipts_told_apart(client, make_case):
+    """Q1 and Q2 judged two payments: P1≡P2 would make one payment the same transfer as both (409)."""
+    cid = _listed_case(client, make_case, "Synthetic listed receipts apart")
+    assert _decide(client, cid, [("payee.csv", 2), ("payee.csv", 3)], "separate").status_code == 200
+    refused = _decide(client, cid, [("payer.csv", 2), ("payer.csv", 3)], "same")
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "same_side_conflict")

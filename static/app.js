@@ -3120,7 +3120,9 @@ function edgeLabel(e) {
   const lines = [];
   const s = state.edgeLabels;
   const pendingPair = Boolean(e.source_observation_notice);
-  const count = fundsCount(e.funds, e.cnt).replace(/ /g, '');
+  // Records whose payment counts on another edge (a same-side pair judged one across two edges).
+  const moved = Number.isInteger(e.counted_elsewhere) && e.counted_elsewhere > 0 ? `（${e.counted_elsewhere}条已计入另一连线）` : '';
+  const count = fundsCount(e.funds, e.cnt).replace(/ /g, '') + moved;
   const countLabel = pendingPair ? `${count}（同笔待核）` : count;
   if (s.has('money') && (e.cnt != null || e.total != null || e.amount_totals?.some(item => item.amount != null))) lines.push(`${countLabel}·${pendingPair ? '原额合计' : ''}${totalLabel(e.amount_totals, e.total, e.currencies?.[0])}`);
   else if (s.has('currency') && e.currencies?.length) lines.push(e.currencies.join(' / '));
@@ -4942,11 +4944,17 @@ function mirrorDotEdgeHits(edges, pending) {
   return hits;
 }
 
-/* Edges holding an open same-side pair (rows of one ledger side no rule
- * proves one payment or two, counted as recorded until judged): both records
- * of the pair on the edge. A group listed without pairs (oversized) is marked
- * by two of its records on the edge. Each hit opens the trace review at the
- * pair's first record. */
+/* Edges holding a record of an open same-side pair (rows of one ledger side
+ * no rule proves one payment or two, counted as recorded until judged) whose
+ * other record is on the canvas too: on the same edge, or on another one, as
+ * when one record's endpoints resolve to typed entities and the other's stay
+ * raw accounts (final review of d95b76e, mid 1). Every such edge carries the
+ * dot, so the pair is never shown across two edges without one. A group
+ * listed without pairs (oversized) is marked on each edge holding one of its
+ * records when two of them are on the canvas. Each hit opens the trace
+ * review at the pair's record on that edge (the first of the pair when both
+ * are). A pair whose other record is off the canvas marks nothing; the
+ * review names where that record is. */
 function sameSideDotEdgeHits(edges, pending) {
   const hits = new Map();
   const groups = (pending || []).filter(group => group?.group_key != null).map(group => ({
@@ -4954,15 +4962,32 @@ function sameSideDotEdgeHits(edges, pending) {
     open: Array.isArray(group.open_pairs) ? group.open_pairs.map(pair => pair.map(String)) : null,
   }));
   if (!groups.length) return hits;
+  const edgesOf = new Map();
   for (const edge of edges || []) {
     if (!edge || edge.kind === 'source_ledger') continue;
-    const shown = new Set((edge.ids || []).map(String)), found = [];
-    for (const group of groups) {
-      const pair = group.open ? group.open.find(([left, right]) => shown.has(left) && shown.has(right))
-        : [...shown].filter(id => group.members.has(id)).slice(0, 2);
-      if (pair?.length === 2) found.push({ group_key: group.group_key, anchor: pair[0], kind: 'same_side' });
+    for (const id of (edge.ids || []).map(String)) {
+      if (!edgesOf.has(id)) edgesOf.set(id, []);
+      edgesOf.get(id).push(edgeKey(edge));
     }
-    if (found.length) hits.set(edgeKey(edge), found);
+  }
+  const mark = (key, group, anchor) => {
+    const found = hits.get(key) || [];
+    if (!found.some(hit => hit.group_key === group.group_key)) found.push({ group_key: group.group_key, anchor, kind: 'same_side' });
+    hits.set(key, found);
+  };
+  for (const group of groups) {
+    if (group.open) {
+      for (const [left, right] of group.open) {
+        const leftEdges = edgesOf.get(left) || [], rightEdges = edgesOf.get(right) || [];
+        if (!leftEdges.length || !rightEdges.length) continue;
+        for (const key of leftEdges) mark(key, group, left);
+        for (const key of rightEdges) mark(key, group, rightEdges.includes(key) && leftEdges.includes(key) ? left : right);
+      }
+    } else {
+      const shown = [...group.members].filter(id => edgesOf.has(id));
+      if (shown.length < 2) continue;
+      for (const id of shown) for (const key of edgesOf.get(id)) mark(key, group, id);
+    }
   }
   return hits;
 }
@@ -5161,7 +5186,8 @@ function mirrorPairsMarkup(group) {
     <ol class="sg-pair-list">${items}</ol>${pager}</div>`;
 }
 
-const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', same_number: '同一编号分列于两份清单', ordinal: '同号只差逐行编号' };
+const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', same_number: '同一编号分列于两份清单', ordinal: '同号只差逐行编号',
+  historical: '旧版导入时各自成笔、编号原格相同' };
 
 /* 同侧: rows of one ledger side with equal facts that no rule proves one
  * payment or two (one number listed twice, or two spellings that may be one
@@ -5170,14 +5196,31 @@ const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', same_number:
  * pair itself carries (an answer reached through other answers, or through
  * the whole group's, is withdrawn there). The pairs come a page at a time;
  * 全部不是同一笔 answers every open pair of the group at once. */
-function sameSideGroupMarkup(selection) {
+/* Where a record of a same-side pair is when this review does not list it:
+ * on another edge of the canvas, or off the canvas (final review of
+ * d95b76e, mid 1). */
+function sameSideRecordPlace(id, visible) {
+  if (!visible || visible.has(String(id))) return '';
+  const graph = typeof state !== 'undefined' ? state.lastGraph : null;
+  if (!graph) return '';
+  const edge = (graph.edges || []).find(item => item?.kind !== 'source_ledger' && (item.ids || []).map(String).includes(String(id)));
+  if (!edge) return '不在当前画布上';
+  // As nodeLabel shows a node: its name and number, never an internal entity ID.
+  const name = account => { const node = (graph.nodes || []).find(item => String(item.account ?? item.id) === String(account));
+    const number = node?.display_account || node?.account_number || (String(account).startsWith('fte_') ? '' : String(account));
+    return [node?.name, number].filter(Boolean).join(' ') || '—'; };
+  return `在画布另一条连线上（${name(edge.source)} → ${name(edge.target)}）`;
+}
+
+function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPlace) {
   const groups = selection.data.same_side_groups || [];
   if (!groups.length) return '';
   const origin = row => row.source_file && row.source_row != null
     ? ` · ${esc([row.source_file, row.source_sheet].filter(Boolean).join(' · '))} · 原行 ${esc(row.source_row)}` : '';
   const cells = row => (row.number_cells || []).map(cell => ` · ${esc(cell.heading)} ${esc(cell.value)}`).join('');
+  const where = row => { const text = place(row.id, visible); return text ? ` · <em class="sg-place">${esc(text)}</em>` : ''; };
   const record = (label, row) => `<span class="sg-pair-row"><b>${label}</b> <time>${esc(row.trade_time || '—')}</time>
-    · ${moneyHtml(row.amount, row.currency)}${cells(row)}${origin(row)}</span>`;
+    · ${moneyHtml(row.amount, row.currency)}${cells(row)}${origin(row)}${where(row)}</span>`;
   const judged = { same: '已认定同一笔', separate: '已认定不是同一笔', excluded: '另一条已与编号不同的记录认定为同一笔，不能再是同一笔' };
   const items = groups.map(group => {
     const key = esc(group.group_key), page = group.pair_page;
@@ -5808,7 +5851,7 @@ function renderSuggestions(rows) {
     return `<section class="sgroup"><h3 class="sg-title">${title}</h3>
       <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${observed}${list || (observed ? '' : `<p class="sg-empty">${empty}</p>`)}</div></section>`;
   };
-  wrap.innerHTML = mirrorGroupMarkup(selection, visible) + sameSideGroupMarkup(selection)
+  wrap.innerHTML = mirrorGroupMarkup(selection, visible) + sameSideGroupMarkup(selection, visible)
     + group('source', '来源') + group('target', '去向');
   wrap.querySelectorAll('[data-same-side]').forEach(button => {
     button.onclick = () => {

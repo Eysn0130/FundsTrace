@@ -9586,7 +9586,8 @@
             "enum": [
               "possible",
               "same_number",
-              "ordinal"
+              "ordinal",
+              "historical"
             ],
             "title": "Relation",
             "type": "string"

@@ -1228,3 +1228,84 @@ def test_a_trial_table_row_meets_a_table_row_alike_in_either_order(client, datab
     count = database.q_raw("""select count(*) n from flows where case_id=?
         and id in (select id from source_effective_flows where case_id=?)""", [case_id, case_id])[0]["n"]
     assert (count, same_side_pairs.undecided_count(case_id)) == (1, 0)
+
+
+def test_two_equal_rows_an_archive_kept_apart_before_read_as_such_and_stay_judgeable(client, database, make_case, monkeypatch):
+    """Final review of d95b76e, low 3: an archive imported when each physical row was its own flow keeps
+    its two cell-for-cell equal rows apart (history is not rewritten). After the startup read of their
+    cells they are pending, labelled as split by the former import, not as rows apart by an ordinal."""
+    from app import same_side_pairs
+    from app.services import import_posting_overlap
+    case_id = make_case()
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("T.csv", _numbered(("SYN-P1", "SYN-P1")))
+    with monkeypatch.context() as earlier:
+        earlier.setattr(import_posting_overlap, "held_rows", lambda *args, **options: set())
+        _import(client, case_id, "T.zip", out.getvalue())
+    with database.transaction():
+        same_side_pairs.backfill(case_id)
+        same_side_pairs.rebuild(case_id)
+    first, second = (("T.zip/T.csv", 2),), (("T.zip/T.csv", 3),)
+    assert _state(client, case_id) == (2, "200.00", [first, second], [[(first, second)]])
+    group = _group(client, case_id, _flow_of(client, case_id, first[0]))
+    [pair] = group["pair_page"]["items"]
+    assert (pair["relation"], pair["judged"]) == ("historical", None)
+    assert same_side_pairs.RELATIONS["historical"] == "旧版导入时各自成笔、编号原格相同"
+    assert "旧版导入时各自成笔" in same_side_pairs.note(1)
+    assert _decide(client, case_id, [first[0], second[0]], "same").status_code == 200
+    assert _state(client, case_id)[:2] == (1, "100.00")
+
+
+def test_a_pair_split_across_two_edges_is_listed_and_one_record_alone_says_where_the_other_is(client, database, make_case):
+    """Final review of d95b76e, mid 1: an evidence folder's record resolves its endpoints to typed
+    entities, a table row of the same facts stays on the raw accounts. The open pair spans two canvas
+    edges (the canvas marks both, ``same_side_judgment_harness.mjs``); an export of both counts the
+    group, an export of one record says the other is outside it."""
+    from test_folder_evidence import accepted
+    from test_export_pending_note import descriptions
+    case_id = make_case()
+    accepted(client, case_id, [("ledger.csv", _numbered(("SYN-1-23",)))], scope_bank=None)
+    _upload(client, case_id, "C.csv", _numbered(("SYN123",)))
+    flows = [str(item["id"]) for item in _flows(client, case_id)]
+    graph = _graph(client, case_id, flows)
+    [group] = graph["same_side_pending"]
+    [pair] = group["open_pairs"]
+    holding = [edge for edge in graph["edges"] if set(map(str, edge["ids"])) & set(pair)]
+    assert len(holding) == 2 and all(len(set(map(str, edge["ids"])) & set(pair)) == 1 for edge in holding)
+    from test_ledger_mirror_pairs import track_all
+    track_all(client, case_id)
+    both = descriptions(client, case_id, [int(value) for value in flows])
+    assert all("另有同侧可能重复的记录 1 组" in text for text in both)
+    table_row = _flow_of(client, case_id, ("C.csv", 2))
+    alone = descriptions(client, case_id, [int(table_row)])
+    assert all("1 组同侧可能重复的记录只有一条在本图中" in text for text in alone)
+
+
+def test_a_pair_split_across_two_edges_judged_one_counts_once_and_the_other_edge_says_where(client, database, make_case):
+    """Browser walk of mid 1: judging the split pair "same" answered /api/graph with 500 (the
+    folded record's edge had no fact of its own). One payment of 100 now: the kept record's
+    edge counts it, the other edge counts nothing and says its record is counted on another
+    edge, in the canvas data and in an HTML export of the graph as /api/graph returns it."""
+    from test_folder_evidence import accepted
+    from test_export_pending_note import raw_graph_snapshot
+    from test_ledger_mirror_pairs import track_all
+    case_id = make_case()
+    accepted(client, case_id, [("ledger.csv", _numbered(("SYN-1-23",)))], scope_bank=None)
+    _upload(client, case_id, "C.csv", _numbered(("SYN123",)))
+    flows = [str(item["id"]) for item in _flows(client, case_id)]
+    track_all(client, case_id)
+    revision = client.get("/api/graph", params={"case_id": case_id}).json()["analysis_revision"]
+    answered = client.post(f"/api/v1/cases/{case_id}/same-side-decisions", json={
+        "group_key": _group(client, case_id, flows[0])["group_key"], "verdict": "same",
+        "analysis_revision": revision, "member_ids": flows})
+    assert answered.status_code == 200, answered.text
+    response = client.get("/api/graph", params={"case_id": case_id})
+    assert response.status_code == 200, response.text
+    graph = response.json()
+    assert graph["transaction_count"] == 1 and not graph.get("same_side_pending")
+    counted = sorted((edge["cnt"], edge["total"], edge.get("counted_elsewhere", 0)) for edge in graph["edges"])
+    assert counted == [(0, "0.00", 1), (1, "100.00", 0)]
+    exported = client.post("/api/export/graph.html", json=raw_graph_snapshot(case_id, graph))
+    assert exported.status_code == 200, exported.text
+    assert "0笔（1条已计入另一连线）·¥0.00" in exported.text and "1笔·¥100.00" in exported.text
