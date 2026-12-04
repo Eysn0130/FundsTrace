@@ -2233,6 +2233,26 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 merge(declared, path, prefix)
                                 payload = None
                                 continue
+                            strict_pairing = (frozenset({table_import.BANK_FEEDBACK_32_COLUMNS, *(
+                                (frozenset(feedback_import.COLUMNS),) if profile in EVIDENCE_PROFILES or native_observations else ())})
+                                if profile in CANCELLATION_PROFILES and suffix == ".csv" else frozenset())
+
+                            def member_parse(**extra):
+                                return table_import.parse(
+                                            io.BytesIO(payload), suffix=suffix,
+                                            profile=member_profile,
+                                            _ordinary_source_posting=ordinary_source_posting,
+                                            reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
+                                                              if profile in REFERENCE_PROFILES else None),
+                                            _details_pool=details_pool,
+                                            _defer_occurrence_binding=profile in EVIDENCE_PROFILES,
+                                            _retain_csv_format=profile in CANCELLATION_PROFILES and suffix == ".csv",
+                                            _trial_archive_member=trial_members and suffix in {".csv", ".xlsx"},
+                                            transaction_status_policy=transaction_status_policy,
+                                            _foreign_elsewhere=(_member_notes or {}).get(path),
+                                            _report_currency_notes=_collect is not None,
+                                            **{"_decoded_csv": decoded_csv, "_amount_sign": amount_sign,
+                                               "_strict_pairing": strict_pairing, **extra})
                             with localcontext() as context:
                                 if profile in CANCELLATION_PROFILES:
                                     context.prec = max(context.prec, 50)
@@ -2253,7 +2273,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                             transaction_status_policy=transaction_status_policy,
                                             _foreign_elsewhere=(_member_notes or {}).get(path),
                                             _report_currency_notes=_collect is not None,
-                                            _amount_sign=amount_sign))
+                                            _amount_sign=amount_sign, _strict_pairing=strict_pairing))
                             if _collect is not None and not role:
                                 if part.pop("_currency_note", None):
                                     _collect["notes"][path] = True
@@ -2270,13 +2290,38 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 intake_role = _intake_aux_role(header, role)
                                 if intake_role != role:
                                     _declare_intake_role(part, intake_role)
-                            try:
-                                if (profile in CANCELLATION_PROFILES and not role and suffix == ".csv"
-                                        and part.get("profile") not in table_import.TRIAL_TABLE_PROFILES):
-                                    table_cancellations.apply(part, payload, allow_feedback28=profile in EVIDENCE_PROFILES or native_observations,
-                                                              csv_format=part.get("_csv_format"))
-                            finally:
-                                part.pop("_csv_format", None)
+                            def strict_pairs(part):
+                                try:
+                                    if (profile in CANCELLATION_PROFILES and not role and suffix == ".csv"
+                                            and part.get("profile") not in table_import.TRIAL_TABLE_PROFILES):
+                                        table_cancellations.apply(part, payload, allow_feedback28=profile in EVIDENCE_PROFILES or native_observations,
+                                                                  csv_format=part.get("_csv_format"))
+                                finally:
+                                    part.pop("_csv_format", None)
+                            strict_pairs(part)
+                            fallback = part.pop(table_import.table_amount_sign.FALLBACK, None)
+                            if fallback:
+                                # B3: rows the strict pairing left unpaired go on
+                                # through D6, the chain and 2+1 as in any table.
+                                # A row the pairing could not place (no scope, a
+                                # time it cannot locate) keeps that finding: the
+                                # chain has no surer order to read it by.
+                                kept = {record["source_row"] for record in part["records"]
+                                        if record["disposition"] == "cancelled" or {
+                                            "cancellation_unlocated_record", "cancellation_missing_scope"}
+                                        & set(record["details"].get("validation_issues", "").split(","))}
+                                extra = {key: outcome for key, outcome in fallback["extra"].items()
+                                         if key[1] not in kept}
+                                if extra:
+                                    with localcontext() as context:
+                                        if profile in CANCELLATION_PROFILES:
+                                            context.prec = max(context.prec, 50)
+                                        part = member_parse(_decoded_csv=None, _amount_sign_overrides={
+                                            "direction": {**fallback["base"]["direction"], **extra},
+                                            "status": fallback["base"]["status"]})
+                                    for key in (table_import.table_amount_sign.FALLBACK, "_currency_note", "_default_cny"):
+                                        part.pop(key, None)
+                                    strict_pairs(part)
                         except table_import.TableImportError as error:
                             if member_retention != MEMBER_RETENTION_POLICY or str(error) not in _UNREADABLE_MEMBER_ERRORS:
                                 raise

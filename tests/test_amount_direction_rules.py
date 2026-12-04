@@ -160,13 +160,16 @@ def test_d6_a_marked_reversal_pairs_with_its_original(client, make_case):
     assert _money_flows(client, case_id) == [(A, C, "30.00")]
 
 
-@pytest.mark.parametrize("row", [
-    ["2030-02-01 09:00:00", A, B, "-20.00", "出", "CNY", ""],
+# M4: a ready prepared before the reading is read both ways; a new preview is
+# asked for exactly when a row's disposition, parties, amount, own account or
+# time differ. An unexplained code without a balance is held either way.
+@pytest.mark.parametrize("row,differs", [
+    (["2030-02-01 09:00:00", A, B, "-20.00", "出", "CNY", ""], True),
     # F4, F6 and F49 change rows without a negative amount.
-    ["2030-02-01 09:00:00", A, B, "20.00", "出", "CNY", "交易关闭"],
-    ["2030-02-01 09:00:00", A, B, "20.00", "来账", "CNY", ""],
-    ["2030-02-01 09:00:00", A, B, "20.00", "1", "CNY", ""]], ids=["negative", "status", "word", "code"])
-def test_a_ready_previewed_before_the_reading_asks_for_a_new_preview(client, database, make_case, row):
+    (["2030-02-01 09:00:00", A, B, "20.00", "出", "CNY", "交易关闭"], True),
+    (["2030-02-01 09:00:00", A, B, "20.00", "来账", "CNY", ""], True),
+    (["2030-02-01 09:00:00", A, B, "20.00", "1", "CNY", ""], False)], ids=["negative", "status", "word", "code"])
+def test_a_ready_previewed_before_the_reading_asks_for_a_new_preview(client, database, make_case, row, differs):
     from app import table_amount_sign
     case_id = make_case("Repreview")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易状态"]
@@ -185,7 +188,10 @@ def test_a_ready_previewed_before_the_reading_asks_for_a_new_preview(client, dat
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
         time.sleep(.01)
-    assert job["stage"] == "error" and "amount_sign_repreview" in json.dumps(job, ensure_ascii=False)
+    if differs:
+        assert job["stage"] == "error" and "amount_sign_repreview" in json.dumps(job, ensure_ascii=False)
+    else:
+        assert job["stage"] == "done"
     assert _money_flows(client, case_id) == []
 
 
@@ -273,11 +279,16 @@ def test_ruling8_graph_exports_state_the_rows_whose_direction_is_undecided(clien
     _import(client, case_id, "export.csv", _csv(headers, [
         ["2030-02-01 09:00:00", A, B, "-100.00", "收", "CNY"],
         ["2030-02-01 10:00:00", A, C, "-20.00", "出", "CNY"]]))
+    # L2: a two-ended orientation and a status question are counted apart.
+    _import(client, case_id, "two-ended.csv", _csv(["交易时间", "付款人账号", "收款人账号", "交易金额", "交易币种", "交易状态"], [
+        ["2030-02-01 11:00:00", A, D, "-5.00", "CNY", "成功"],
+        ["2030-02-01 12:00:00", A, D, "6.00", "CNY", "处理中"]]))
     _graph_edges(client, case_id)
     ids = [row["id"] for row in client.get(f"/api/v1/cases/{case_id}/flows",
                                            params={"granularity": "observations"}).json()["items"]]
     png, pdf = descriptions(client, case_id, ids)
-    note = "另有 1 条记录收付方向未能认定（规则与智能判断均未认定），未计入资金统计"
+    note = ("另有 1 条记录收付方向未能认定，本案 1 条两端式记录付收方向未能认定，本案 1 条记录是否动账未能认定，"
+            "均待判定，未计入资金统计")
     assert note in png and note in pdf
 
 

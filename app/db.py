@@ -307,7 +307,8 @@ create table if not exists import_sources (
     parser_version varchar not null,
     origin varchar default 'upload',
     row_kind varchar default 'unknown',
-    imported_at timestamp default (current_timestamp at time zone 'UTC')
+    imported_at timestamp default (current_timestamp at time zone 'UTC'),
+    readings_json varchar
 );
 
 create table if not exists flow_sources (
@@ -559,6 +560,7 @@ def _migrate(c):
                             ("flows", "trade_time_original", "varchar"),
                             ("flows", "trade_time_offset", "varchar"),
                             ("main_accounts", "source", "varchar default 'manual'"),
+                            ("import_sources", "readings_json", "varchar"),
                             ("resolved_endpoints", "endpoint_account", "varchar default ''"),
                             ("resolved_endpoints", "endpoint_card", "varchar default ''"),
                             ("resolved_endpoints", "card_state", "varchar default 'missing'")):

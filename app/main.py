@@ -2380,7 +2380,8 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
             same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, flow_ids),
                                  same_side_pairs.outside_count(case_id, canvas_id, flow_ids)),
             source_ledger.direction_question_export_note(
-                source_ledger.direction_question_count(case_id, canvas_id, flow_ids))) if text)
+                source_ledger.direction_question_count(case_id, canvas_id, flow_ids),
+                source_ledger.question_counts(case_id))) if text)
 
 
 def _graph_png_bytes(image: str) -> bytes:

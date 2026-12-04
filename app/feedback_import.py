@@ -19,7 +19,7 @@ import zipfile
 import zlib
 
 from app.feedback_cancellations import CancellationIndex, Observation, PAIR_FIELDS, POLICY, cancellation_text
-from . import source_transaction_status, table_status
+from . import source_transaction_status, table_amount_sign, table_status
 
 
 # Rule changes must not give unchanged physical occurrences new identities.
@@ -435,7 +435,10 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None, sta
     trade_time = _time(source["交易时间"], fractional=profile in MICROSECOND_PROFILES)
     direction = {"进": "in", "入": "in", "出": "out"}.get(source["收付标志"])
     reasons = []
-    signed_reading = profile in SIGNED_PROFILES and amount is not None and amount < 0 and not reversal and not revocation
+    # L5: a negative that carries reversal or refund wording is held, as in
+    # the table reading (strict pairing, chain, then 2+1).
+    held = reversal or revocation or table_amount_sign.reversal(text) or table_amount_sign.refund(text)
+    signed_reading = profile in SIGNED_PROFILES and amount is not None and amount < 0 and not held
     if signed_reading:
         # A negative with 出, or with no flag, is written consistently: a
         # booked outflow of its absolute value. 进/入 contradicts the sign.

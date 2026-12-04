@@ -100,7 +100,9 @@ def _observation(record, source, *, fractional_feedback=False):
     account = source[column]
     account_hash = hash_value(account)
     scope = scope_digest(column, account_hash, currency) if account and currency else ""
-    quality = ("accepted" if record["disposition"] == "accepted" else
+    # A negative the amount-sign reading booked is no strict-pairing original.
+    quality = ("accepted" if record["disposition"] == "accepted" and amount is not None and amount > 0 else
+               "other" if record["disposition"] == "accepted" else
                "valid_zero" if record["disposition"] == "non_monetary" and record["reason_code"] == "zero_amount" else
                "negative_only" if record["disposition"] == "unresolved" and record["details"].get("validation_issues") == "negative_amount" else "other")
     if record["reason_code"] == "repeated_header":
@@ -428,6 +430,9 @@ def validate_evidence(records):
                                  "non_transaction" if record["reason_code"] in {"blank_record", "feedback_only"} else
                                  "positive" if record["disposition"] in {"accepted", "imported", "duplicate", "removed"} else
                                  "zero" if record["disposition"] == "non_monetary" else None)
+            if (expected_movement == "positive" and movement == "negative"
+                    and "source_signed_amount" in record["details"]):
+                expected_movement = "negative"  # A negative the amount-sign reading booked.
             if ((expected_movement is not None and movement != expected_movement)
                     or (movement in {"header", "non_transaction"} and expected_movement != movement)):
                 raise ValueError("conflicting cancellation observation")

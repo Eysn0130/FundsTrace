@@ -60,7 +60,9 @@ CONFLICT_REASON = "金额符号与收付标志矛盾"
 FLAG_COLUMN_REASON = "收付标志与金额所在的收入／支出列矛盾"
 UNDECIDED_REASON = "原表没有可认定收付方向的依据"
 COLUMN_REASON = "收入／支出列内正负各半，无法按该列多数认定方向"
-MODEL_NOTE = "规则未能认定收付方向，已交智能判断（2+1），未能认定；保留原行和来源记账，未计入资金统计。"
+# L2: 2+1 is not called yet; the row waits for a decision.
+MODEL_NOTE = "规则未能认定收付方向，待判定；保留原行和来源记账，未计入资金统计。"
+STATUS_NOTE = "规则未能认定是否动账，待判定；保留原行，未计入资金统计。"
 PAIRED_REASON = "与原交易配成一对冲正，两条都保留原行，不计入统计和画布"
 BREAKPOINT_NOTE = "写明且一致的收付方向与余额链不符，方向不变，只记余额链断点"
 SIGN_CONVENTION = "原金额符号：负为本方支出、正为本方收入（无收付标志）"
@@ -77,6 +79,7 @@ LIABILITY_BOOK = "liability"
 DETAILS_FIELDS = frozenset(("source_signed_amount", QUESTION, BREAKPOINT, "reversal_pair_row",
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD))
 FACT = "_amount_sign_fact"
+FALLBACK = "_amount_sign_fallback"
 AFFECTED = "_amount_sign_affected"
 
 # Ruling switches.
@@ -126,8 +129,18 @@ def refund(text):
     return bool(_REFUND.search(text or ""))
 
 
+# M9: party labels name a role, not an action ("付款人：…" on a receipt).
+_PARTY_LABELS = re.compile(r"(?:收款|付款)(?:人|方|账户|帐户|账号|帐号|户名|单位|银行|行)")
+_TOKENS = re.compile(r"[\s,，;；:：、/|()（）\[\]【】\-—_]+")
+
+
 def blocked(text, negative):
-    return bool(_BLOCK[negative].search(text or ""))
+    """Whether a word in the action position (the summary or type cell) names
+    the opposite of this sign: a whole token that is, begins or ends with the
+    word, after party labels are removed."""
+    words = BLOCK_NEGATIVE if negative else BLOCK_POSITIVE
+    tokens = [token for token in _TOKENS.split(_PARTY_LABELS.sub(" ", text or "")) if token]
+    return any(token.startswith(word) or token.endswith(word) for token in tokens for word in words)
 
 
 def marked(value):
@@ -192,10 +205,10 @@ def perspective_note(texts):
 
 
 def _status(status, *, direction=None, basis=None, candidates=("in", "out"), flag=None, held=False,
-            sign_read=False, positive_candidate=False, contradiction=False, column=None):
+            sign_read=False, positive_candidate=False, contradiction=False, column=None, blocked=False):
     return {"status": status, "direction": direction, "basis": basis, "candidates": set(candidates), "flag": flag,
             "held": held, "sign_read": sign_read, "positive_candidate": positive_candidate,
-            "contradiction": contradiction, "column": column}
+            "contradiction": contradiction, "column": column, "blocked": blocked}
 
 
 def classify(*, negative, flag, signed, sign_direction, off, text, coded, mark=False):
@@ -226,21 +239,25 @@ def classify(*, negative, flag, signed, sign_direction, off, text, coded, mark=F
         if flag == "in":
             return _status(CONFLICT_STATUS, flag=flag, contradiction=True)
         if flag is None and blocked(text, True):
-            return _status(UNDECIDED, contradiction=True)
+            return _status(UNDECIDED, blocked=True)
         return _status(DECIDED, direction="out", flag=flag, sign_read=True,
                        basis="explicit_direction" if flag else SIGN_BASIS)
     if blocked(text, False):
-        return _status(UNDECIDED, contradiction=True)
+        return _status(UNDECIDED, blocked=True)
     return _status(UNDECIDED, positive_candidate=True)
 
 
-def classify_columns(*, flag, column, negative):
+def classify_columns(*, flag, column, negative, mark=False):
     """Pass-one status of a row whose amount sits in a 收入 or 支出 column (D4 step 1).
 
     Pass one reads a positive by its column and a negative the other way;
     pass two corrects a column whose majority is negative (sign as notation).
+    mark: the row's 是否冲正 cell marks a reversal; it looks for its original
+    by D6 as in one amount column (M8), then the chain, then 2+1.
     """
     direction = ("in" if column == "income" else "out") if not negative else ("out" if column == "income" else "in")
+    if mark:
+        return _status(UNDECIDED, flag=flag, held=True, column=column)
     if flag and flag != direction:
         return _status(CONFLICT_STATUS, candidates=(flag, direction), flag=flag, contradiction=True, column=column)
     return _status(DECIDED, direction=direction, flag=flag, column=column,
@@ -337,15 +354,35 @@ def chain_direction(fact, group, *, liability=False):
     return None, None
 
 
-def _pairs(facts):
-    """D6: rows of one own ledger and currency, one issued number and absolute amount, opposite signs."""
+def _read(fact, majorities):
+    """The direction a row is read in before D6: its column's reading (the
+    written column, reversed for a sign against the column's majority) or,
+    in one amount column, its written sign."""
+    if fact["column"]:
+        written = "in" if fact["column"] == "income" else "out"
+        majority = majorities.get((fact["path"], fact["header"], fact["column"]))
+        return written if majority in (None, fact["sign"]) else ("out" if written == "in" else "in")
+    return "in" if fact["sign"] == "+" else "out"
+
+
+_PAIRABLE_REASONS = frozenset((None, CONFLICT, "conflicting_direction", "negative_amount", "missing_direction",
+                               "balance_direction_conflict"))
+
+
+def _pairs(facts, majorities):
+    """D6: rows of one own ledger and currency, one issued number and absolute
+    amount, read in opposite directions (M5: by the directions read, so a
+    收入/支出 pair pairs alike whether its expense is written -100 or 100)."""
     groups = defaultdict(list)
     for fact in facts:
-        if fact["number"] and fact["own"] and fact["sign"] in {"+", "-"} and fact["status"] != "other":
-            groups[fact["own"], fact["currency"], fact["number"], fact["amount"]].append(fact)
+        # Only rows whose fields are otherwise valid pair: a row held for an
+        # invalid time or amount never excludes another row's money.
+        if (fact["number"] and fact["own"] and fact["time"] and fact["sign"] in {"+", "-"} and fact["status"] != "other"
+                and fact["reason"] in _PAIRABLE_REASONS):
+            groups[fact["path"], fact["header"], fact["own"], fact["currency"], fact["number"], fact["amount"]].append(fact)
     paired = {}
     for members in groups.values():
-        if len(members) != 2 or {item["sign"] for item in members} != {"+", "-"}:
+        if len(members) != 2 or len({_read(item, majorities) for item in members}) != 2:
             continue
         if any(item["refund"] for item in members):
             continue  # A refund is a real movement, never a reversal pair.
@@ -394,21 +431,9 @@ def _code_meanings(facts, unlocated):
 
 
 def _card_region(members):
-    """F53: header/preamble markers, or action words whose signs follow the
-    card convention only (还款 also names a debit account's card payment, so
-    it counts as neither)."""
-    if any(fact.get("card_ledger") for fact in members):
-        return True
-    card = deposit = 0
-    for fact in members:
-        word = fact.get("action")
-        if not word or fact["flag"] or fact["column"] or fact.get("action_word") == "还款":
-            continue
-        if (word == "out") == (fact["sign"] == "+"):
-            card += 1
-        else:
-            deposit += 1
-    return bool(card) and not deposit
+    """F53 (review B1): a liability book is named only by its header or
+    pre-table markers; action words never make one."""
+    return any(fact.get("card_ledger") for fact in members)
 
 
 def _card_outcome(fact, chain):
@@ -422,21 +447,26 @@ def _card_outcome(fact, chain):
     return ("question", reason)
 
 
-def decide(facts, unlocated, *, pairing_first=False):
+def decide(facts, unlocated):
     """Pass-two decisions from pass one's facts, or None when nothing changes.
 
     A fact: path, header, row, status, direction, basis, candidates, flag,
     held, sign, amount, own, card, currency, number, time, utc, midnight,
     balance, before, witness, sign_read, positive_candidate, contradiction,
-    refund, column, reason, coded. unlocated: (path, header) regions holding
-    a data row pass one could not place by own account, currency and time.
-    pairing_first: a registered archive whose strict reversal pairing
-    handles held and paired rows itself.
+    refund, column, reason, coded, strict, declared. unlocated: (path,
+    header) regions holding a data row pass one could not place by own
+    account, currency and time. strict: a row of a registered 32-column
+    archive member whose strict reversal pairing reads its held rows first;
+    their decisions are returned apart ("fallback") for the rows that
+    pairing leaves unpaired.
     """
-    final, status_final, books = {}, {}, {}
-    paired = {} if pairing_first or not PAIRS else _pairs(facts)
-    codes = _code_meanings(facts, unlocated)
+    final, status_final, fallback = {}, {}, {}
     majorities = _column_majorities(facts)
+    # A registered strict-pairing format pairs its own rows (its D6); a pair it
+    # refuses (an ambiguous or invalid time) is not formed again here, and its
+    # unpaired rows go on to the chain and 2+1.
+    paired = _pairs([fact for fact in facts if not fact.get("strict")], majorities) if PAIRS else {}
+    codes = _code_meanings(facts, unlocated)
     regions = defaultdict(list)
     for fact in facts:
         regions[fact["path"], fact["header"]].append(fact)
@@ -448,13 +478,10 @@ def decide(facts, unlocated, *, pairing_first=False):
                     groups[fact["currency"], fact["own"], fact["card"]].append(fact)
         scope = {fact["row"]: group for group in groups.values() for fact in group}
         card = _card_region(members)
-        if card:
-            books.update({(fact["path"], fact["row"]): LIABILITY_BOOK for fact in members
-                          if not fact.get("card_ledger")})  # Header-marked rows carry it already.
         for fact in members:
             # A registered archive's strict pairing contract requires an
             # explicit success code; the chain does not admit its rows.
-            if fact.get("status_unknown") and not pairing_first:
+            if fact.get("status_unknown") and not fact.get("strict"):
                 # D1/F49: a balance chain that proves the balance moved by the
                 # amount counts the row; an unproved hold is a limit change.
                 moved, _ = chain_direction(fact, scope.get(fact["row"]), liability=card)
@@ -464,20 +491,27 @@ def decide(facts, unlocated, *, pairing_first=False):
                     status_final[fact["path"], fact["row"]] = "void"
         chain = {fact["row"]: chain_direction(fact, scope.get(fact["row"]), liability=card) for fact in members
                  if fact["status"] != "other"}
+
+        def target(fact):
+            """Strict held rows and both rows of their region's pairs wait for the strict pairing."""
+            return fallback if fact.get("strict") and (fact["held"] or fact["coded"]) else final
+
         if card:
             for fact in members:
                 key = fact["path"], fact["row"]
-                if fact["status"] == "other" or pairing_first and (fact["held"] or fact["coded"]):
+                if fact["status"] == "other":
                     continue
                 if key in paired:
-                    final[key] = ("pair", paired[key])
-                elif fact["flag"] or fact["column"] or fact["sign"] not in {"+", "-"}:
-                    continue  # A flag or a 收入/支出 column states the direction as usual.
+                    target(fact)[key] = ("pair", paired[key])
+                elif fact["flag"] or fact["column"] or fact.get("declared") or fact["sign"] not in {"+", "-"}:
+                    continue  # A flag, a 收入/支出 column or a closed declaration states the direction (M7).
                 else:
-                    final[key] = _card_outcome(fact, chain[fact["row"]])
+                    target(fact)[key] = _card_outcome(fact, chain[fact["row"]])
             continue
         evidence = any(fact["sign_read"] and (fact["path"], fact["row"]) not in paired
                        and fact.get("action_word") != "还款" for fact in members)
+        # M9: a row whose wording blocks its own sign reading waits itself; it
+        # does not mark the region as contradicting its signs.
         contradicted = any(fact["contradiction"] for fact in members)
         for fact in members:
             direction = chain.get(fact["row"], (None, None))[0]
@@ -491,31 +525,43 @@ def decide(facts, unlocated, *, pairing_first=False):
             key = fact["path"], fact["row"]
             if fact["status"] == "other":
                 continue
-            if pairing_first and (fact["held"] or fact["coded"]):
-                continue  # The archive's strict pairing reads these rows.
+            outcomes = target(fact)
             if key in paired:
-                final[key] = ("pair", paired[key])
-                continue
-            if fact.get("code") is not None and not fact["column"] and fact["status"] != DECIDED:
-                # F6: a numeric code reads as the whole file proved it.
-                meaning = codes.get(fact["code"])
-                final[key] = (("direction", meaning, CODE_BASIS) if meaning else
-                              ("question", "negative_amount" if fact["sign"] == "-" else "missing_direction"))
+                outcomes[key] = ("pair", paired[key])
                 continue
             direction, basis = chain[fact["row"]]
+            code = fact.get("code")
+            if code is not None and not fact["column"] and not fact["held"]:
+                # F6 with review B2: a code's file-wide meaning reads rows that
+                # have only a code; a written sign is read by step 2, and an
+                # inferred meaning against it is a conflict (chain, then 2+1).
+                meaning = codes.get(code)
+                if fact["status"] != DECIDED:
+                    outcomes[key] = (("direction", meaning, CODE_BASIS) if meaning else
+                                     ("question", "negative_amount" if fact["sign"] == "-" else "missing_direction"))
+                    continue
+                if meaning and meaning != fact["direction"]:
+                    outcomes[key] = ("direction", direction, basis) if direction else ("question", CONFLICT)
+                    continue
             if fact["column"]:
                 majority = majorities.get((fact["path"], fact["header"], fact["column"]))
-                written = "in" if fact["column"] == "income" else "out"
-                reading = (None if majority is None else written if fact["sign"] == majority
-                           else ("out" if written == "in" else "in"))
-                if fact["flag"] and reading and fact["flag"] != reading and not direction:
-                    final[key] = ("question", "conflicting_direction")
+                reading = None if majority is None else _read(fact, majorities)
+                # L1: a row written in its column's usual sign stands, even
+                # against its balances (a breakpoint); the chain decides the
+                # ambiguous rows: a sign against the column's majority, a
+                # column without one, a marked reversal (M8) or a flag conflict.
+                conflict = bool(fact["flag"] and reading and fact["flag"] != reading)
+                ambiguous = majority is None or fact["sign"] != majority or fact["held"] or conflict
+                if not ambiguous:
+                    outcomes[key] = ("direction", reading, "explicit_direction" if fact["flag"] else "split_amount",
+                                     bool(direction and direction != reading))
                 elif direction:
-                    final[key] = ("direction", direction, basis)
-                elif reading:
-                    final[key] = ("direction", reading, "explicit_direction" if fact["flag"] else "split_amount")
+                    outcomes[key] = ("direction", direction, basis)
+                elif reading and not conflict and not fact["held"]:
+                    outcomes[key] = ("direction", reading, "explicit_direction" if fact["flag"] else "split_amount")
                 else:
-                    final[key] = ("question", "negative_amount" if fact["sign"] == "-" else "missing_direction")
+                    outcomes[key] = ("question", "conflicting_direction" if conflict
+                                     else "negative_amount" if fact["sign"] == "-" else "missing_direction")
                 continue
             status, written = fact["status"], fact["direction"]
             if status == UNDECIDED and fact["positive_candidate"] and positive:
@@ -524,25 +570,28 @@ def decide(facts, unlocated, *, pairing_first=False):
                 written_basis = fact["basis"]
             if status == DECIDED:
                 # D4 item 6: a written, consistent direction is never overturned.
-                final[key] = ("direction", written, written_basis, bool(direction and direction != written))
+                outcomes[key] = ("direction", written, written_basis, bool(direction and direction != written))
             elif direction and direction in fact["candidates"]:
-                final[key] = ("direction", direction, basis)
+                outcomes[key] = ("direction", direction, basis)
             else:
-                final[key] = ("question", (fact["reason"] if fact["reason"] in {CONFLICT, "conflicting_direction"} else CONFLICT)
-                              if status == CONFLICT_STATUS
-                              else "negative_amount" if fact["sign"] == "-" else "missing_direction")
-    overrides = {}
-    for fact in facts:
-        key = fact["path"], fact["row"]
-        outcome = final.get(key)
-        if outcome is None:
-            continue
-        if (outcome[0] == "direction" and fact["status"] == DECIDED and fact["direction"] == outcome[1]
-                and fact["basis"] == outcome[2] and not (len(outcome) > 3 and outcome[3])):
-            continue
-        if outcome[0] == "question" and fact["status"] != DECIDED and fact["reason"] == outcome[1]:
-            continue
-        overrides[key] = outcome
-    if not overrides and not status_final and not books:
+                outcomes[key] = ("question", (fact["reason"] if fact["reason"] in {CONFLICT, "conflicting_direction"} else CONFLICT)
+                                 if status == CONFLICT_STATUS
+                                 else "negative_amount" if fact["sign"] == "-" else "missing_direction")
+    by_key = {(fact["path"], fact["row"]): fact for fact in facts}
+
+    def changed(outcomes):
+        result = {}
+        for key, outcome in outcomes.items():
+            fact = by_key[key]
+            if (outcome[0] == "direction" and fact["status"] == DECIDED and fact["direction"] == outcome[1]
+                    and fact["basis"] == outcome[2] and not (len(outcome) > 3 and outcome[3])):
+                continue
+            if outcome[0] == "question" and fact["status"] != DECIDED and fact["reason"] == outcome[1]:
+                continue
+            result[key] = outcome
+        return result
+
+    overrides, fallback = changed(final), changed(fallback)
+    if not overrides and not status_final and not fallback:
         return None
-    return {"direction": overrides, "status": status_final, "book": books}
+    return {"direction": overrides, "status": status_final, "fallback": fallback}

@@ -921,11 +921,36 @@ def direction_question_count(case_id, canvas_id=None, flow_ids=None):
     return len(direction_questions(case_id, ids))
 
 
-def direction_question_export_note(count):
-    return f"另有 {count} 条记录收付方向未能认定（规则与智能判断均未认定），未计入资金统计" if count else ""
+def question_counts(case_id):
+    """Case-wide pending questions of active sources by kind (L2): an own
+    direction, a two-ended orientation, or whether a row moved money."""
+    from .table_amount_sign import QUESTION
+    from .table_cancellation_links import active_support_sql
+    counts = {"direction": 0, "orientation": 0, "status": 0}
+    for row in db.q_raw(f"""
+            select json_extract_string(json_extract_string(r.details_json,'$.{QUESTION}'),'$.field') field,
+                   count(*) n
+            from import_records r join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+            where r.case_id=? and r.disposition='unresolved' and contains(r.details_json,'"{QUESTION}"')
+              and {active_support_sql('p')} group by 1""", [case_id]):
+        if row["field"] in counts:
+            counts[row["field"]] += row["n"]
+    return counts
 
 
-_QUESTION_ROLES = {"amount": "金额格", "income": "收入格", "expense": "支出格", "flag": "标志格",
+def direction_question_export_note(count, counts=None):
+    """count: rows of this export whose own direction waits; counts: the
+    case's two-ended and status questions, stated apart."""
+    parts = [f"{count} 条记录收付方向未能认定"] if count else []
+    counts = counts or {}
+    if counts.get("orientation"):
+        parts.append(f"本案 {counts['orientation']} 条两端式记录付收方向未能认定")
+    if counts.get("status"):
+        parts.append(f"本案 {counts['status']} 条记录是否动账未能认定")
+    return ("另有 " + "，".join(parts) + "，均待判定，未计入资金统计") if parts else ""
+
+
+_QUESTION_ROLES = {"status": "状态格", "amount": "金额格", "income": "收入格", "expense": "支出格", "flag": "标志格",
                    "payer": "付款方格", "payee": "收款方格",
                    "balance_before": "交易前余额格", "balance": "余额格", "summary": "摘要格", "channel": "交易类型格"}
 
@@ -949,7 +974,8 @@ def direction_question_note(case_id, flow_id):
     question = json.loads(details[QUESTION])
     cells = "、".join(f"{_QUESTION_ROLES.get(cell['role'], '原格')}第 {cell['column']} 列「{cell['raw'] or '空'}」"
                      for cell in question["cells"] if cell["role"] != "summary" or cell["raw"])
-    return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。规则未能认定收付方向，已交智能判断（2+1），未能认定；本行未计入资金统计。"
+    subject = "是否动账" if question.get("field") == "status" else "收付方向"
+    return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。规则未能认定{subject}，待判定；本行未计入资金统计。"
 
 
 def attach_graph(case_id, canvas_id, result, view=None):

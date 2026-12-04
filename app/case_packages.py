@@ -1937,12 +1937,23 @@ def _table_cancellation_flow(details, flow, policy):
                        if "cancellation_account_column" in details else policy.ACCOUNT_COLUMNS)
     actual_scopes = {policy.scope_digest(column, account_hash, flow["currency"])
                      for column in account_columns}
+    # A negative the amount-sign reading booked (its signed cell retained) is
+    # observed as written; the flow carries the direction that reading gave.
+    signed_read = details["cancellation_movement"] == "negative" and "source_signed_amount" in details
     if (details["cancellation_time"] != actual_time
-            or details["cancellation_movement"] != "positive"
+            or details["cancellation_movement"] != "positive" and not signed_read
             or details["cancellation_scope_sha256"] not in actual_scopes
             or details["cancellation_reference_sha256"] != primary_reference):
         _invalid("自动表格成员观察与保留流水事实不一致")
     if "cancellation_amount" not in details:
+        return
+    if signed_read:
+        if (details.get("flow_sha256") != table_import.flow_digest(flow)
+                or _feedback_amount(details, "cancellation_amount").copy_abs() != flow["amount"]
+                or _feedback_amount(details, "cancellation_balance") != flow["balance"]
+                or details["cancellation_currency"] != flow["currency"]
+                or details["cancellation_own_account_sha256"] != account_hash):
+            _invalid("自动表格成对效果排除与保留流水事实不一致")
         return
     direction = details["cancellation_direction"]
     side = "payer" if direction == "out" else "payee"

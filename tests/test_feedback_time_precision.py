@@ -327,6 +327,8 @@ def test_invalid_cancellation_time_cannot_exclude_accepted_money(client, make_ca
     assert job["stage"] == "done", job
     page = flows(client, cid)
     assert page["total"] == (3 if route == "table-directory" and invalid != "2026-01-01 10:00:00.1000017" else 2)
+    # Review B3: a reversal the strict pairing could not place (its time) keeps
+    # that finding; the balance chain does not read it either.
     assert page["funds"]["observation_count"] == 2
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
     assert not any(r["disposition"] == "cancelled" for r in records)

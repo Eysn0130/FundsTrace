@@ -15,14 +15,16 @@ CARD, SHOP, DEBIT = "0000CARD1", "0000SHOP1", "0000DEBIT1"
 
 
 def test_x28_a_signed_card_statement_reads_purchases_out_and_returns_in(client, make_case):
+    """Review B1: the book is a card ledger by its pre-table marker only."""
     case_id = make_case("F53 X28")
-    headers = ["交易时间", "本方账号", "对方账号", "带符号交易金额", "币种", "摘要", "交易流水号"]
-    view, job = _import(client, case_id, "x28.csv", _csv(headers, [
-        ["2026-01-05 10:00:00", CARD, SHOP, "+75.00", "CNY", "消费", "SYN-SPENT"],
-        ["2026-01-05 10:01:00", CARD, SHOP, "-15.00", "CNY", "退货退款", "SYN-RETURN"]]))
+    rows = [["贷记卡交易明细（合成）", "", "", "", "", "", ""],
+            ["交易时间", "本方账号", "对方账号", "带符号交易金额", "币种", "摘要", "交易流水号"],
+            ["2026-01-05 10:00:00", CARD, SHOP, "+75.00", "CNY", "消费", "SYN-SPENT"],
+            ["2026-01-05 10:01:00", CARD, SHOP, "-15.00", "CNY", "退货退款", "SYN-RETURN"]]
+    view, job = _import(client, case_id, "x28.csv", _csv(rows[0], rows[1:]))
     assert job["result"]["ok"] == 2
     assert _money_flows(client, case_id) == [(CARD, SHOP, "75.00"), (SHOP, CARD, "15.00")]
-    records = _records(client, case_id, view).values()
+    records = [item for row, item in _records(client, case_id, view).items() if row in (3, 4)]
     assert {item["details"]["direction_basis"] for item in records} == {"source_card_action"}
     # The liability book is marked for the balance chain (deposit books only).
     assert {item["details"].get("source_book_kind") for item in records} == {"liability"}

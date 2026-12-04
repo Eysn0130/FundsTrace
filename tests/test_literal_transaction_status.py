@@ -1,5 +1,6 @@
 """Isolated intake applies the exact source status field without changing history."""
 import csv
+import json
 import io
 import zipfile
 
@@ -115,27 +116,45 @@ def test_mixed_source_status_flow_and_original_survive_cold_read(client, databas
     assert client.get(root + f"/sources/{source_id}/file").content == payload
 
 
-def test_pre_policy_session_replays_frozen_status_treatment(client, database, make_case, monkeypatch,
-                                                           former_amount_sign_reading):
-    # Sessions before the trial policy predate the status reading of 2026-12-04.
+def _prepared_before_the_reading(database, view):
+    """Make a ready look prepared before the amount-sign reading (2026-12-04)."""
+    from app import table_amount_sign
+    stored = json.loads(database.q_raw("select request_json from import_sessions where import_id=?",
+                                       [view["import_id"]])[0]["request_json"])
+    stored.pop(table_amount_sign.SESSION_KEY, None)
+    database.x("update import_sessions set request_json=? where import_id=?",
+               [json.dumps(stored, ensure_ascii=False), view["import_id"]])
+
+
+def test_pre_policy_session_asks_for_a_new_preview_then_reads_statuses_as_tables_do(
+        client, database, make_case, monkeypatch):
+    """Review L4: a ready prepared before the status reading whose rows that
+    reading changes (the failure did not happen, the blank cell counts) is not
+    replayed; it asks for a new preview, which reads the statuses anew."""
     case = make_case("Synthetic historical exact reported status")
     old_view = preview(client, case, _table())
-    assert old_view["table_summary"]["reason_counts"] == {"unknown_status": 4, "repeated_header": 1, "transaction_valid": 2}
+    _prepared_before_the_reading(database, old_view)
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     import_preview_cache.discard(old_view["import_id"])
     with database._lock:
         database._con.close()
         database._con = None
     result = complete(client, case, old_view)
-    assert result["stage"] == "done" and result["result"]["ok"] == 2
-    items = client.get(f"/api/v1/cases/{case}/imports/{old_view['import_id']}/records").json()["items"]
-    assert items[0]["reason_code"] == "unknown_status" and all(_POLICY_FIELD not in item["details"] for item in items)
+    assert result["stage"] == "error" and "amount_sign_repreview" in json.dumps(result, ensure_ascii=False)
+    fresh = preview(client, case, _table())
+    assert fresh["table_summary"]["reason_counts"] == {
+        "failed_transaction": 1, "unknown_status": 2, "repeated_header": 1, "transaction_valid": 3}
+    result = complete(client, case, fresh)
+    assert result["stage"] == "done" and result["result"]["ok"] == 3
+    items = client.get(f"/api/v1/cases/{case}/imports/{fresh['import_id']}/records").json()["items"]
+    assert items[0]["reason_code"] == "failed_transaction" and items[0]["details"][_POLICY_FIELD] == _POLICY
 
 
 def test_failed_row_stays_unlinked_across_old_active_source_and_repeat_upload(
-        client, database, make_case, monkeypatch, former_amount_sign_reading):
-    # The old active source predates the status reading of 2026-12-04, which
-    # reads the failed row the same way the trial policy does.
+        client, database, make_case, monkeypatch):
+    # Review L4: a ready prepared before the status reading of 2026-12-04 asks
+    # for a new preview; the source registered from it reads the failed row
+    # the way the trial policy does.
     case = make_case("Synthetic status support boundaries")
     root = f"/api/v1/cases/{case}"
     header = ["交易时间", "交易流水号", "本方账号", "交易对手账卡号", "收付标志", "交易金额", "交易币种", "交易是否成功"]
@@ -165,9 +184,13 @@ def test_failed_row_stays_unlinked_across_old_active_source_and_repeat_upload(
         assert result.status_code == 200
 
     mixed = payload(attempted, valid)
+    stale = preview(client, case, mixed, "old.csv")
+    _prepared_before_the_reading(database, stale)
+    refused = complete(client, case, stale)
+    assert refused["stage"] == "error" and "amount_sign_repreview" in json.dumps(refused, ensure_ascii=False)
     old = register(mixed, "old.csv")
     assert old["ok"] == 1
-    assert records(old)[0]["reason_code"] == "unknown_status"
+    assert records(old)[0]["reason_code"] == "failed_transaction"
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     new = register(mixed, "repeat.csv")

@@ -26,6 +26,18 @@ from . import db
 # 解析缓存：同批次流水的时间/金额格式高度一致，命中后单行解析只尝试一种格式
 _fmt_cache = {"time": None}
 _re_amt_strip = re.compile(r"[^0-9.\-]")
+# Session-level readings a committed source records (import_sources.readings_json,
+# receipt and records page field "readings"): name -> accepted versioned values.
+SOURCE_READINGS = {"amount_sign": frozenset({"amount-sign-v1"})}
+
+
+def valid_readings(value):
+    """Whether a readings mapping names only registered readings and versions."""
+    return (isinstance(value, dict) and all(isinstance(name, str) and name in SOURCE_READINGS
+                                            and isinstance(version, str) and version in SOURCE_READINGS[name]
+                                            for name, version in value.items()))
+
+
 _CENT = decimal.Decimal("0.01")
 WRITE_CHUNK = 50_000
 PARSER_VERSION = "funds-trace-table-v4"

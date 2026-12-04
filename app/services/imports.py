@@ -1773,7 +1773,7 @@ def _reference_non_number_facts(rows):
 
 def _before_reference_rule(source, session, request, proof):
     baseline = _parse(source, suffix=session["suffix"], table_profile=_table_profile(session),
-                      intake_policy=request.get(_INTAKE_KEY),
+                      intake_policy=request.get(_INTAKE_KEY), amount_sign=_session_reading(request),
                       transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
                       narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
     try:
@@ -1909,7 +1909,8 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 raise ServiceError(409, "subaccount_preview_changed", "已有处置或来源已发生变化")
             if not items:
                 with _source(session, snapshot=True) as previous:
-                    prior = _parse(previous, suffix=session["suffix"], table_profile=profile)
+                    prior = _parse(previous, suffix=session["suffix"], table_profile=profile,
+                                   amount_sign=_session_reading(request))
                 try:
                     items = _intake_materials(prior)
                 finally:
@@ -2232,7 +2233,8 @@ def _receipt(raw):
             "bad_examples": raw.get("bad_examples", []), "self_accounts": raw.get("self_accounts", []),
             "self_accounts_count": raw.get("self_accounts_count", 0), "main_matched": raw.get("main_matched", []),
             "accounts_in_batch": raw.get("accounts_in_batch", 0), "main_detected": raw.get("main_detected", [])}
-    for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections"):
+    for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections",
+                "readings"):
         if key in raw:
             result[key] = raw[key]
     return result
@@ -2274,10 +2276,11 @@ def _run(import_id):
                         parsed = import_preview_cache.take(import_preview_cache.key(session, _table_profile(session), overrides))
                 except (OSError, ValueError):
                     raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
-                if parsed is None:
-                    parsed = _parse(
-                        source, request["mode"] if not is_table or overrides else None,
-                        request["mapping"] if not is_table or overrides else None, suffix=session["suffix"],
+                reparse = None
+                if parsed is None or request.get(table_amount_sign.SESSION_KEY) != table_amount_sign.VERSION:
+                    reparse = dict(
+                        mode=request["mode"] if not is_table or overrides else None,
+                        mapping=request["mapping"] if not is_table or overrides else None, suffix=session["suffix"],
                         feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
                         table_profile=_table_profile(session),
                         reference_policy=request.get("reference_policy") if is_table else None,
@@ -2293,6 +2296,21 @@ def _run(import_id):
                         transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
                         pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
                         narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
+                if parsed is None:
+                    parsed = _parse(source, **reparse)
+                if (request.get(table_amount_sign.SESSION_KEY) != table_amount_sign.VERSION
+                        and parsed[0].attrs.get("table_plan") is not None):
+                    # M4: a ready prepared before the amount-sign reading is read
+                    # both ways; any row it would book differently asks for a
+                    # new preview.
+                    source.seek(0)
+                    former = _parse(source, **reparse, amount_sign=False)
+                    try:
+                        if _reading_signature(former) != _reading_signature(parsed):
+                            raise ServiceError(409, table_amount_sign.REPREVIEW, _errors[table_amount_sign.REPREVIEW])
+                    finally:
+                        _close_staging(former)
+                        source.seek(0)
             evidence_resolution.operation_context(parsed, session["sha256"])
             _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
@@ -2363,12 +2381,6 @@ def _run(import_id):
             from .import_posting_overlap import needs_new_preview
             if needs_new_preview(request, table_plan):
                 raise ServiceError(409, "posting_identity_repreview", _errors["posting_identity_repreview"])
-            # A ready saved before the amount-sign reading: rows its preview
-            # held or booked differently need a new preview (as the currency
-            # and duplicate readings do).
-            if (request.get(table_amount_sign.SESSION_KEY) != table_amount_sign.VERSION
-                    and (table_plan or {}).get(table_amount_sign.AFFECTED)):
-                raise ServiceError(409, table_amount_sign.REPREVIEW, _errors[table_amount_sign.REPREVIEW])
             if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
                 raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
@@ -2430,6 +2442,12 @@ def _run(import_id):
             receipt["source_id"] = import_id
             db.x("insert into import_source_operations(case_id,source_id,batch_id,active) values (?,?,?,true)",
                  [session["case_id"], import_id, receipt["batch_id"]])
+            if table_plan is not None and (readings := source_readings(request)):
+                # The reading that produced these table records outlives the
+                # session (a legacy feedback package records it in its profile).
+                db.x("update import_sources set readings_json=? where case_id=? and source_id=?",
+                     [json.dumps(readings, sort_keys=True), session["case_id"], import_id])
+                receipt["readings"] = readings
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 db.x("insert into evidence_sources(case_id,source_id,batch_id,active) values (?,?,?,true)", [session["case_id"], import_id, receipt["batch_id"]])
             if provenance["parser_version"] in evidence_resolution.OCCURRENCE_PROFILES:
@@ -2575,6 +2593,42 @@ def _previous_ordinary_money(session, stored, profile):
                                                    "reference_policy", _REFERENCE_COLUMNS_TRIAL)))
 
 
+def _reading_signature(parsed):
+    """What a reading decides for each row: its disposition, and for a flow
+    its parties, amount, own account and time."""
+    plan = parsed[0].attrs.get("table_plan") or {}
+    records = sorted((record.get("member_path") or "", record["source_row"], record["disposition"])
+                     for record in plan.get("records", ()))
+    rows = sorted((str(row.get("_record_key") or row.get("_source_row") or ""), row.get("payer_account") or "",
+                   row.get("payee_account") or "", str(row.get("amount")), row.get("self_account") or "",
+                   str(row.get("trade_time"))) for row in parsed[4])
+    return records, rows
+
+
+def source_readings(request):
+    """The registered readings (importer.SOURCE_READINGS) a prepared session
+    carries, for its committed source."""
+    readings = {}
+    if _session_reading(request):
+        readings["amount_sign"] = "amount-sign-v1"
+    return readings
+
+
+def _stored_readings(source):
+    """A committed source's readings, or None when it records none."""
+    try:
+        value = json.loads(source.get("readings_json") or "null")
+    except (TypeError, ValueError):
+        return None
+    return value if value and importer.valid_readings(value) else None
+
+
+def _session_reading(stored):
+    """L8: a re-parse of a prepared session uses the amount-sign reading the
+    session was prepared with, never a reader's default."""
+    return isinstance(stored, dict) and stored.get(table_amount_sign.SESSION_KEY) == table_amount_sign.VERSION
+
+
 def _previous_money_equivalent(session, stored, columns, profile, manifest):
     if (not manifest or session["surface"] != "v1" or profile != table_import.VOUCHER_REFERENCE_PROFILE
             or not _previous_ordinary_money(session, stored, profile)):
@@ -2595,7 +2649,8 @@ def _previous_money_equivalent(session, stored, columns, profile, manifest):
         with _source(session, snapshot=True) as original:
             plan = table_import.parse(original, suffix=session["suffix"], profile=profile,
                                       mode=session["mode"] if overrides else None, mapping=mapping if overrides else None,
-                                      _auto_event_profile=True, _manual_mapping_evidence=overrides, _prove_previous_money=True)
+                                      _auto_event_profile=True, _manual_mapping_evidence=overrides, _prove_previous_money=True,
+                                      _amount_sign=_session_reading(stored))
     except table_import.TableImportError:
         return False
     document = plan["documents"][0] if plan.get("_previous_money_equivalent") else None
@@ -2675,7 +2730,8 @@ def _old_direction_alternatives_changed(session, stored, profile, columns):
     # A later region may declare a role absent from the first saved column list.
     with _source(session, snapshot=True) as original:
         parsed = _parse(original, suffix=session["suffix"], table_profile=profile, direction_alternatives=True,
-                        reference_policy=stored.get("reference_policy"), verified_reference=stored.get(_REFERENCE_COLUMNS_TRIAL))
+                        reference_policy=stored.get("reference_policy"), verified_reference=stored.get(_REFERENCE_COLUMNS_TRIAL),
+                        amount_sign=_session_reading(stored))
     try:
         return _direction_alternatives_present(parsed[0].attrs["table_plan"])
     finally:
@@ -2704,7 +2760,7 @@ def _old_bank_name_ready_changed(session, stored, profile, columns):
                         reference_policy=stored.get("reference_policy"),
                         verified_reference=stored.get(_REFERENCE_COLUMNS_TRIAL),
                         transaction_status_policy=stored.get(_TRANSACTION_STATUS_POLICY),
-                        reported_bank_name_roles=True,
+                        reported_bank_name_roles=True, amount_sign=_session_reading(stored),
                         intake_policy=stored.get(_INTAKE_KEY),
                         pdf_member_observations=stored.get(_PDF_MEMBER_OBSERVATIONS) is True,
                         narrative_decisions=stored.get(_NARRATIVE_DECISIONS) is True)
@@ -2737,7 +2793,8 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
     mode = session["mode"] if overrides else None
     options = dict(suffix=session["suffix"], mode=mode, mapping=mapping,
                    voucher_reference=stored.get("reference_policy") is not None,
-                   reference_policy=stored.get("reference_policy"), _manual_mapping_evidence=overrides)
+                   reference_policy=stored.get("reference_policy"), _manual_mapping_evidence=overrides,
+                   _amount_sign=_session_reading(stored))
     try:
         plans = [table_import.parse(original, profile=version, **options) for version in (profile, updated)]
     except table_import.TableImportError:
@@ -3438,7 +3495,7 @@ def _record_items(cid, source_id, *, disposition=None, member_path=None, source_
 
 def list_records(case_id, source_id, page=1, page_size=100, disposition=None, member_path=None, include_preview=False, source_row=None, *, pdf_page=None):
     with db._lock:
-        cid, _ = _journal_source(case_id, source_id, include_pdf=True)
+        cid, source = _journal_source(case_id, source_id, include_pdf=True)
         condition, params = (" and disposition=?", [disposition]) if disposition is not None else ("", [])
         if member_path is not None:
             condition += " and member_path=?"
@@ -3451,9 +3508,12 @@ def list_records(case_id, source_id, page=1, page_size=100, disposition=None, me
             params.append(str(pdf_page))
         total = db.q_raw(f"select count(*) n from import_records where case_id=? and source_id=?{condition}",
                          [cid, source_id, *params])[0]["n"]
-        return {"case_id": str(cid), "source_id": source_id, "total": total, "page": page, "page_size": page_size,
-                "items": _record_items(cid, source_id, disposition=disposition, member_path=member_path, source_row=source_row, pdf_page=pdf_page, include_preview=include_preview,
-                                       limit=page_size, offset=(page - 1) * page_size)}
+        result = {"case_id": str(cid), "source_id": source_id, "total": total, "page": page, "page_size": page_size,
+                  "items": _record_items(cid, source_id, disposition=disposition, member_path=member_path, source_row=source_row, pdf_page=pdf_page, include_preview=include_preview,
+                                         limit=page_size, offset=(page - 1) * page_size)}
+        if readings := _stored_readings(source):
+            result["readings"] = readings
+        return result
 
 
 def review_records(case_id, source_id, member_path, view='all', page=1, page_size=50, issue_index=None):

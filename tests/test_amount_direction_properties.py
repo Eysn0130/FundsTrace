@@ -4,7 +4,8 @@ Every combination of flag x sign x column x balance x wording below ends in
 exactly one outcome: a direction by a named rule, a reversal pair, or the
 decision channel (2+1, then the yellow dot). The outcome follows the
 precedence D4 fixes (an independent oracle below states it), and it does not
-depend on the order of the rows or on the carrier (CSV or XLSX).
+depend on the order of the rows or on the carrier (CSV, XLSX, a ZIP member
+or a directory upload; review B3).
 
 Each combination is its own own-ledger account: an anchor posting of the same
 account (balance 1000.00) precedes it, so the only balance chain a row has is
@@ -17,11 +18,12 @@ import random
 import pytest
 
 from app import table_contracts
+from test_review_direction_fixes import _directory, _zip
 from test_signed_amount_direction import _csv, _import, _observations, _records, _xlsx
 
 COUNTER = "0000CPTY"
 FLAGS = {"none": "", "out": "出", "in": "进"}
-WORDINGS = {"none": "转账", "reversal": "冲正", "refund": "退款"}
+WORDINGS = {"none": "转账", "reversal": "冲正", "refund": "退款", "interest": "利息", "purchase": "消费"}
 BALANCES = ("none", "in", "out")
 
 
@@ -72,12 +74,17 @@ def _oracle(layout, combo):
     chain = None if balance == "none" else balance
     if layout == "split":
         # Anchors make every column's majority positive: a negative is that
-        # column's reversal. The balance chain takes precedence (step 1).
+        # column's reversal, the ambiguous row the chain decides (step 1); a
+        # row written in the usual sign stands (L1).
         written = "in" if first == "income" else "out"
-        reading = written if sign == "+" else ("out" if written == "in" else "in")
+        if sign == "+":
+            return written, "column"
+        reading = "out" if written == "in" else "in"
         return (chain, "chain") if chain else (reading, "column")
     flag = None if first == "none" else first
-    held = sign == "-" and wording != "none"
+    # Card action words (利息, 消费) never make a debit ledger a card ledger
+    # (review B1); only reversal and refund wording holds a negative.
+    held = sign == "-" and wording in {"reversal", "refund"}
     if sign == "+" and flag:
         return flag, "flag"                       # A written direction stands (step 2, item 6).
     if sign == "-" and not held and flag in (None, "out"):
@@ -97,7 +104,8 @@ def _outcomes(client, case_id, view, rows):
             continue  # The anchor posting.
         if record["disposition"] == "imported":
             flow = flows[record["flow_id"]]
-            outcome = ("out" if flow["payer_account"] == own else "in", flow["amount"],
+            payer = flow.get("raw_payer_account") or flow["payer_account"]
+            outcome = ("out" if payer == own else "in", flow["amount"],
                        record["details"].get("direction_basis"))
         elif record["disposition"] == "unresolved":
             question = json.loads(record["details"]["amount_sign_question"])
@@ -114,10 +122,15 @@ def test_every_combination_has_one_outcome_by_the_d4_order_in_any_order_and_carr
     seen = []
     shuffled = rows[:]
     random.Random(20261204).shuffle(shuffled)
-    for name, table in (("csv", rows), ("xlsx", rows), ("csv", shuffled)):
-        body = _csv(headers, table) if name == "csv" else _xlsx(headers, table, text=True)
+    for name, table in (("csv", rows), ("xlsx", rows), ("csv", shuffled), ("zip", rows), ("directory", rows)):
+        body = _xlsx(headers, table, text=True) if name == "xlsx" else _csv(headers, table)
         case_id = make_case(f"Property {layout} {name} {len(seen)}")
-        view, job = _import(client, case_id, f"property.{name}", body)
+        if name == "directory":
+            view, job = _directory(client, case_id, [("synthetic/property.csv", body)])
+        elif name == "zip":
+            view, job = _import(client, case_id, "property.zip", _zip("property.csv", body))
+        else:
+            view, job = _import(client, case_id, f"property.{name}", body)
         assert job["stage"] == "done"
         outcomes = _outcomes(client, case_id, view, table)
         for own, (combo, amount) in combos.items():
@@ -134,7 +147,7 @@ def test_every_combination_has_one_outcome_by_the_d4_order_in_any_order_and_carr
                 if rule == "chain":
                     assert result[2] in {"same_entry_book_balances", "source_running_balance"}, (combo, result)
         seen.append({own: sorted(map(str, items)) for own, items in outcomes.items()})
-    assert seen[0] == seen[1] == seen[2]
+    assert all(item == seen[0] for item in seen)
 
 
 def test_a_region_without_a_contradiction_reads_a_plus_sign_as_written(client, make_case):
