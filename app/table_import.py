@@ -420,6 +420,12 @@ PROFILE = VOUCHER_REFERENCE_PROFILE
 # their own readings.
 STRUCTURE_PROFILES = frozenset({VOUCHER_REFERENCE_PROFILE, VOUCHER_REFERENCE_XLS_PROFILE, COMPACT_DATED_CLOCK_PROFILE,
                                 DEPOSIT_AMOUNT_PROFILE})
+# A ZIP member or directory file is read like the same table alone: the
+# current archive member profiles take the reading for ordinary members;
+# registered feedback families and frozen archive versions keep theirs.
+ARCHIVE_STRUCTURE_PROFILES = frozenset({BANK_SOURCE_ARCHIVE_PROFILE, BANK_SOURCE_EVIDENCE_ARCHIVE_PROFILE,
+                                        BANK_SOURCE_XLS_ARCHIVE_PROFILE})
+READING_PROFILES = STRUCTURE_PROFILES | ARCHIVE_STRUCTURE_PROFILES
 CURRENCY_REGION_PROFILES = frozenset((*CSV_TAIL_FINANCIAL_PROFILES, *CSV_DIRECT_ORIGINAL_PROFILES, *BANK_FEEDBACK39_WORKBOOK_PROFILES, table_tiered_headers.PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES, AUXILIARY_ROWS_ARCHIVE_PROFILE, UNIFORM37_WORKBOOK_PROFILE, BANK_SOURCE_PROFILE, PREVIOUS_BANK_SOURCE_PROFILE, CLOSED_BANK_PROFILE, *CONFIRMED_LAYOUT_PROFILES, *DEPOSIT_CSV_TRIAL_PROFILES, table_direction_recheck.PROFILE, SOURCE_OBSERVATION_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, NATIVE31_PROFILE, NATIVE31_ARCHIVE_PROFILE, UNORIENTED_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE_OBSERVATION_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_SCOPE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, POSTING_PAIR_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, SOURCE_LEDGER_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, BANK31_VARIANT_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_TEXT_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, CURRENCY_REGION_PROFILE, *STANDALONE_XLS_PROFILES, GUARDED_PROFILE, PRECISE_PROFILE, REFERENCE_ROLE_PROFILE, OPTIONAL_REFERENCE_PROFILE, TIME_ROLE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE,
                                      GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, *EVIDENCE_PROFILES))
 CURRENCY_CODE_ALIAS_PROFILES = CURRENCY_REGION_PROFILES | {ARCHIVE_MEMBER_PROFILE}
@@ -1905,7 +1911,7 @@ def _declared_deposit_column(headers, candidates):
 def _candidates(headers, profile=IDENTITY_PROFILE):
     headers = [_header_value(value, profile) for value in headers]
     found = {}
-    reading = table_structure_reading.active() and profile in STRUCTURE_PROFILES
+    reading = table_structure_reading.active() and profile in READING_PROFILES
     payer_roles = _payer_role_columns(headers) if profile == PAYMENT_SOURCE_PROFILE else {}
     query_owner = (profile in QUERY_OWNER_PROFILES and table_source_roles.classify(
         [_text(header) for header in headers], query_conditions=True)
@@ -2092,7 +2098,7 @@ def _shape(candidates, profile=IDENTITY_PROFILE):
 def _locate_header(raw, profile=IDENTITY_PROFILE):
     time_names = tuple(_ALIASES["trade_time"] | _FINANCIAL_ALIASES.get("trade_time", set())
                        | _CONTRACT_ALIASES.get("trade_time", set()) | _CLOCK_HEADERS
-                       | (_READING_TIME_HEADINGS if table_structure_reading.active() and profile in STRUCTURE_PROFILES
+                       | (_READING_TIME_HEADINGS if table_structure_reading.active() and profile in READING_PROFILES
                           else frozenset())) if type(profile) is str else ()
     for index, row in enumerate(raw):
         # One ordinary cell cannot supply both time and money candidates.
@@ -2192,6 +2198,19 @@ def _footer_total_check(row, candidates, sums):
     for column, (_page, region) in sums.items():
         sums[column] = (Decimal(0), region)
     return differences
+
+
+def _registered_member_family(sheets, profile):
+    """Whether a container member's first header is a registered feedback family."""
+    from . import feedback_import
+    families = (BANK_FEEDBACK_31_COLUMNS, BANK_FEEDBACK_32_COLUMNS, BANK_FEEDBACK_39_COLUMNS,
+                UNIFORM_FEEDBACK_37_COLUMNS, UNIFORM_FEEDBACK_35_COLUMNS, frozenset(feedback_import.COLUMNS))
+    for sheet in sheets:
+        header_no = _locate_header(sheet["rows"], profile)[0]
+        if header_no is not None:
+            names = frozenset(_text(_header_value(cell, profile)) for cell in sheet["rows"][header_no]) - {""}
+            return any(names == family or names == family - {"Unnamed: 35", "Unnamed: 36"} for family in families)
+    return False
 
 
 def _two_row_header(raw, position, rows, profile, located):
@@ -2463,7 +2482,8 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None):
     # closing notes after the last transaction, as no width difference (F2).
     # Such files were rejected by this reader before, so no session of these
     # profiles read them otherwise; the notes' disposition is the session's.
-    structure = profile in STRUCTURE_PROFILES
+    structure = (profile in STRUCTURE_PROFILES
+                 or profile in ARCHIVE_STRUCTURE_PROFILES and table_structure_reading.active())
     middle = structure and table_structure_reading.active()
     chosen_misaligned = []
     for delimiter in (",", "\t", ";", "|"):
@@ -5322,7 +5342,7 @@ def _auxiliary_header(rows, profile, tiers, *, sheet_name="", workbook=False):
     if profile in EVIDENCE_PROFILES:
         from . import evidence_resolution
         role = role or evidence_resolution.classify_auxiliary(names, native_observations=profile in NATIVE_OBSERVATION_PROFILES)
-    if (role is None and table_structure_reading.active() and profile in STRUCTURE_PROFILES
+    if (role is None and table_structure_reading.active() and profile in READING_PROFILES
             and _locate_header(rows, profile)[0] is None):
         # Material that records no transaction (F27): freeze receipts, query
         # notices and a workbook's summary sheet are auxiliary.
@@ -6783,7 +6803,7 @@ def parse(source, *, _structure_reading=False, _source_name="", **options):
     prepared. Trial, confirmed-layout and archive parses keep their own rules.
     """
     profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
-    enabled = _structure_reading and profile in STRUCTURE_PROFILES and not any(options.get(key) for key in (
+    enabled = _structure_reading and profile in READING_PROFILES and not any(options.get(key) for key in (
         "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout"))
     with table_structure_reading.reading(enabled, _source_name):
         return _parse_entry(source, **options)
@@ -7388,9 +7408,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if any(column not in {original_columns[item["index"]] for item in native.get(field, ())}
                    for field, column in mapping.items() if field in ACCOUNT_CARD_FIELDS):
                 raise TableImportError("原表明确区分账号和卡号，不能改作其他端点")
-    if profile not in STRUCTURE_PROFILES:
-        # A selected special layout keeps its own reading for the rest of the
-        # parse, as its saved sessions replay it.
+    if profile not in READING_PROFILES or archive_member and _registered_member_family(sheets, profile):
+        # A selected special layout, or a registered feedback family inside a
+        # container, keeps its own reading for the rest of the parse, as its
+        # saved sessions replay it.
         table_structure_reading.pause()
     # Auto-selection is confined to a fresh ordinary delimited preview. Saved
     # sessions replay the parser profile stored with their original preview.
@@ -7421,8 +7442,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     selected = False
     # The ordinary structure reading (table_structure_reading) of a new
     # preview; confirmed physical layouts and archive members keep theirs.
-    structure = (table_structure_reading.active() and profile in STRUCTURE_PROFILES
-                 and confirmed_layout is None and not archive_member)
+    structure = (table_structure_reading.active() and confirmed_layout is None
+                 and (profile in ARCHIVE_STRUCTURE_PROFILES if archive_member else profile in STRUCTURE_PROFILES))
     structure_used = set()
     # Currency notes are read after this pass, by the rows it actually turned
     # into transactions; a sheet that kept a CNY default under a foreign note
@@ -7460,6 +7481,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             upper_row, upper_labels = _two_row_header(raw, sheets.index(sheet) + 1, raw_rows, profile, header_no)
             if upper_row:
                 header_no = upper_row
+        if structure and header_no is not None:
+            # Read before the loop: container profiles release rows as they go.
+            last_entry["row"] = _last_entry_row(raw_rows, header_no)
         region_mode, region_mapping = mode, mapping
         if sections:
             first = min(sections)

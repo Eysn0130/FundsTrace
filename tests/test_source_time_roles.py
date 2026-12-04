@@ -62,23 +62,18 @@ def test_transaction_time_is_not_conflicted_by_independent_posting_time(client, 
 def test_posting_only_does_not_become_transaction_time(client, make_case, route):
     cid = make_case("Synthetic posting only")
     view = upload(client, cid, payload({"记账时间": "2026-01-03 02:03:04.000005"}), route)
-    # Ruling P1 (table-structure-reading-v1): an ordinary single table whose
-    # only time is a posting time takes its day, never its clock, as the
-    # transaction time. Containers keep their own frozen readings.
-    posted = route == "single"
-    assert view["stats"]["ok"] == (1 if posted else 0)
+    # Ruling P1 (table-structure-reading-v1): an ordinary table whose only
+    # time is a posting time takes its day, never its clock, as the
+    # transaction time; a ZIP member or directory file is read alike.
+    assert view["stats"]["ok"] == 1
     assert complete(client, cid, view)["stage"] == "done"
     flows = client.get(f"/api/v1/cases/{cid}/flows").json()
-    assert flows["total"] == (1 if posted else 0)
-    if posted:
-        assert flows["items"][0]["trade_time"].replace("T", " ")[:19] in ("2026-01-03", "2026-01-03 00:00:00")
+    assert flows["total"] == 1
+    assert flows["items"][0]["trade_time"].replace("T", " ")[:19] in ("2026-01-03", "2026-01-03 00:00:00")
     record = journal(client, cid, view)
-    if posted:
-        assert record["disposition"] == "imported" and record["reason_code"] == "transaction_valid"
-    else:
-        assert record["disposition"] == "unresolved" and record["reason_code"] == "unsupported_time_role"
+    assert record["disposition"] == "imported" and record["reason_code"] == "transaction_valid"
     evidence = json.loads(record["details"]["source_time_evidence"])
-    assert evidence["ordinary_time_role"] == ("unspecified" if posted else None)
+    assert evidence["ordinary_time_role"] == "unspecified"
     assert evidence["values"][0]["role"] == "posting"
     assert evidence["values"][0]["raw"] == "2026-01-03 02:03:04.000005"
 

@@ -10,6 +10,7 @@ import io
 import json
 
 from openpyxl import Workbook
+import pytest
 
 from app import case_packages, table_import, table_structure_reading
 from test_automatic_table_import import preview
@@ -818,3 +819,135 @@ def test_case_packages_restore_grouped_rows(client, database, make_case):
     query = "select source_row,disposition,reason_code,details_json from import_records where case_id=?"
     ordered = lambda rows: sorted(rows, key=lambda row: tuple(map(str, row.values())))
     assert ordered(database.q(query, [restored])) == ordered(database.q(query, [case]))
+
+
+# Carriers ---------------------------------------------------------------
+# A ZIP member, or a file under the directory entry, is read exactly like the
+# same table imported alone (D3 and the carrier rulings).
+
+# A plain ZIP still refuses workbook members (F20, intake group); workbooks
+# compare alone with the directory entry until then.
+WORKBOOK_CARRIERS = ("alone", "directory")
+
+
+def carried(client, make_case, filename, payload, carriers=None):
+    """{carrier: (booked, unresolved, reasons, totals, flows)} after committing each carrier."""
+    import zipfile
+    zipped = io.BytesIO()
+    with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED) as target:
+        target.writestr(filename, payload)
+    results = {}
+    carriers = carriers or (WORKBOOK_CARRIERS if filename.endswith(".xlsx") else ("alone", "zip", "directory"))
+    for carrier in carriers:
+        case = make_case(f"{carrier} {filename}")
+        base = f"/api/v1/cases/{case}/imports"
+        if carrier == "directory":
+            response = client.post(base + "/directory/preview", files=[("files", (filename, payload))])
+        else:
+            upload = (filename, payload) if carrier == "alone" else ("carrier.zip", zipped.getvalue())
+            response = client.post(base + "/preview", files={"file": upload})
+        assert response.status_code == 200, (carrier, response.text)
+        view = response.json()
+        summary = view["stats"]
+        job = complete(client, case, view)
+        assert job["stage"] == "done", (carrier, job)
+        flows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
+        # Container flows may name endpoints by evidence entity; the raw
+        # endpoints are the source's own values.
+        results[carrier] = (summary["ok"], summary.get("unresolved"), summary.get("reason_counts"),
+                            summary.get("currency_totals"),
+                            sorted((row["raw_payer_account"], row["raw_payee_account"], row["amount"],
+                                    row["trade_time"].replace("T", " ")[:19], row["summary"]) for row in flows))
+    return results
+
+
+def assert_same_everywhere(results, accepted):
+    assert results["alone"][0] == accepted, results["alone"]
+    assert all(result == results["alone"] for result in results.values()), results
+
+
+def workbook_bytes(sheets):
+    book = Workbook()
+    book.remove(book.active)
+    for title, rows in sheets:
+        sheet = book.create_sheet(title)
+        for row in rows:
+            sheet.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+    return stream.getvalue()
+
+
+def test_carriers_read_trailing_cells_and_closing_lines_alike(client, make_case):
+    payload = lines(HEAD, *(row + [""] for row in ROWS), ["打印时间：2024-02-01 10:00:00"])
+    assert_same_everywhere(carried(client, make_case, "trailing.csv", payload), 2)
+
+
+def test_carriers_read_an_own_account_above_the_header_alike(client, make_case):
+    payload = lines(["户名：张三", "账号：0000222233334444"], OWN_HEAD, *OWN_ROWS)
+    assert_same_everywhere(carried(client, make_case, "own.csv", payload), 2)
+
+
+def test_carriers_read_split_headings_alike(client, make_case):
+    assert_same_everywhere(carried(client, make_case, "split.csv", split_table("入账金额", "出账金额")), 2)
+    assert_same_everywhere(carried(client, make_case, "tiered.xlsx", tiered_workbook("发生额", "收入", "支出")), 2)
+
+
+def test_carriers_read_footer_lines_alike(client, make_case):
+    total = ["2024-01-07 10:02:00", "SYN-0001", "张三", "", "", "付", "120.00", "CNY", "", "本页合计"]
+    payload = lines(HEAD, *ROWS, total, *footer_rows())
+    assert_same_everywhere(carried(client, make_case, "footer.csv", payload), 2)
+
+
+def test_carriers_read_header_spellings_and_the_posting_day_alike(client, make_case):
+    for number, (column, name) in enumerate(((0, "记账日期"), (0, "受理时间"), (3, "对方账户账号"), (4, "对方账户名"),
+                                             (1, "支付账号"))):
+        head = list(STANDARD)
+        head[column] = name
+        assert_same_everywhere(carried(client, make_case, f"spelling-{number}.csv", lines(head, *STANDARD_ROWS)), 3)
+
+
+def test_carriers_read_a_misaligned_middle_row_alike(client, make_case):
+    rows = ledger_rows()
+    rows[2] = ",".join(rows[2][:7]) + ",货款,首付"
+    assert_same_everywhere(carried(client, make_case, "misaligned.csv", raw_lines(LEDGER, *rows)), 6)
+    head = [name for name in LEDGER if "账面余额" not in name]
+    rows = [[cell for index, cell in enumerate(row) if index not in (5, 6)] for row in ledger_rows()]
+    rows[2] = ",".join(rows[2][:5]) + ",货款,首付"
+    assert_same_everywhere(carried(client, make_case, "held.csv", raw_lines(head, *rows)), 5)
+
+
+def test_carriers_read_an_account_in_the_file_name_alike(client, make_case):
+    payload = lines(OWN_HEAD, *OWN_ROWS)
+    assert_same_everywhere(carried(client, make_case, "0000222233334444_明细.csv", payload), 2)
+
+
+def test_carriers_read_auxiliary_material_alike(client, make_case):
+    freeze = lines(["银行名称", "账号", "冻结措施类型", "冻结金额", "冻结机关", "冻结开始日期", "冻结截止日期", "措施序号", "备注"],
+                   ["合成银行", "SYN-0001", "合成措施", "9999.99", "合成机关", "2025-02-01", "2025-03-01", "SYN-FR-01", "测试"])
+    notice = lines(["查询账号", "查询内容", "查询开始日期", "查询结束日期", "通知书编号"],
+                   ["SYN-0001", "合成查询", "2025-01-01", "2025-02-01", "SYN-NOTICE-01"])
+    summary_book = workbook_bytes([("交易明细", [HEAD, *ROWS]), ("收支汇总", [["类别", "金额"], ["收入", "100.00"]])])
+    for filename, payload, accepted in (("freeze.csv", freeze, 0), ("notice.csv", notice, 0), ("book.xlsx", summary_book, 2)):
+        assert_same_everywhere(carried(client, make_case, filename, payload), accepted)
+
+
+def test_carriers_read_payment_accounts_and_query_conditions_alike(client, make_case):
+    assert_same_everywhere(carried(client, make_case, "wallets.xlsx", payment_account_workbook()), 2)
+    head = ["查询卡号", "交易时间", "交易金额", "收付标志", "交易流水号", "交易币种", "对方账号"]
+    rows = [["SYN-CARD-1", "2025-01-03 10:12:13", "100.10", "入", "SYN-CLR-1", "CNY", "SYN-CREDIT"],
+            ["SYN-CARD-1", "2025-01-03 11:23:24", "25.45", "出", "SYN-CLR-2", "CNY", "SYN-DEBIT"]]
+    assert_same_everywhere(carried(client, make_case, "query.csv", lines(head, *rows)), 2)
+
+
+def test_carriers_read_a_transaction_over_three_rows_alike(client, make_case):
+    assert_same_everywhere(carried(client, make_case, "grouped.xlsx", grouped_workbook(merged=True)), 2)
+    assert_same_everywhere(carried(client, make_case, "keyed.xlsx", grouped_workbook()), 2)
+
+
+@pytest.mark.xfail(strict=True, reason="A plain ZIP refuses workbook members until F20 (intake group) lands")
+def test_carriers_read_a_workbook_member_of_a_zip_alike(client, make_case):
+    results = carried(client, make_case, "tiered.xlsx", tiered_workbook("发生额", "收入", "支出"),
+                      carriers=("alone", "zip", "directory"))
+    assert_same_everywhere(results, 2)
+

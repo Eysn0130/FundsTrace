@@ -431,7 +431,8 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                                               else None),
                                             pdf_member_observations=pdf_member_observations,
                                             _trial_members=trial_members,
-                                            narrative_decisions=narrative_decisions, **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
+                                            narrative_decisions=narrative_decisions, structure_reading=structure_reading,
+                                            **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
                         else table_import.parse(source, suffix=suffix, mode=mode, mapping=mapping,
                                                 profile=table_profile,
                                                 voucher_reference=reference_policy is not None,
