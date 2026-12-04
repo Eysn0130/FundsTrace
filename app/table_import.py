@@ -3585,14 +3585,16 @@ def _day_month_order(proof):
     return "dmy" if first and not second else "mdy" if second and not first else "undecided"
 
 
-def _day_month_candidates(candidates, row, region, orders, proofs):
+def _day_month_candidates(candidates, row, member, headers, orders, proofs):
     """This row's time candidates carrying the day/month order their column of the region proves.
 
-    ``region`` names the table region (member, header row). Every row read in
-    the region adds its d/m/yyyy dates to ``proofs``; ``orders`` holds what a
-    first pass of the whole source proved for each region column (None in
-    that first pass, where every such date is undecided), so the order never
-    depends on where in the region the proving date stands.
+    A proof belongs to the member (sheet), the exact header text of the region
+    and the column: every block of the sheet under the same header text (a
+    page header printed again, one bank's accounts one after another) shares
+    it, and another header text is another proof. Every row read adds its
+    d/m/yyyy dates to ``proofs``; ``orders`` holds what a first pass of the
+    whole source proved (None in that first pass, where every such date is
+    undecided), so the order never depends on where the proving date stands.
     """
     fields = ("trade_time", "time_part")
     shaped = {}
@@ -3602,6 +3604,7 @@ def _day_month_candidates(candidates, row, region, orders, proofs):
                 shaped[item["index"]] = parts
     if not shaped:
         return candidates
+    region = (member, tuple(_text(header) for header in headers))
     for column, (first, second) in shaped.items():
         proof = proofs.setdefault((*region, column), [False, False])
         proof[0] |= first > 12 >= second
@@ -7450,7 +7453,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     movement_units, document["header_rows"][-1], index, row, candidates)
                 if sheet["path"] in workbook_money_issues:
                     money_problem, unit_origin = "unknown_unit", workbook_money_issues[sheet["path"]]
-                row_money_candidates = _day_month_candidates(row_money_candidates, row, (sheet["path"], document["header_rows"][-1]),
+                row_money_candidates = _day_month_candidates(row_money_candidates, row, sheet["path"], headers,
                                                              day_month_orders, day_month_proofs)
                 interpreted = True
                 outcome, row_candidates, row_reference_policy, interpreter, options = _interpret_table_row(
