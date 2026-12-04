@@ -92,10 +92,10 @@ db._con=None
 '''
 
 
-def run(script, runtime, tmp_path, *, crash):
+def run(script, runtime, tmp_path, *, crash, extra=None):
     env = {**os.environ, "FUND_DATA_DIR": str(runtime), "MPLCONFIGDIR": str(tmp_path / "mpl"),
            "FUNDS_TRACE_LICENSE_SECRET": "synthetic-resume-key-not-for-use", "PYTHONDONTWRITEBYTECODE": "1",
-           "PYTHONUTF8": "1", "CSV_ROWS": CSV_ROWS, "CRASH": "1" if crash else "0"}
+           "PYTHONUTF8": "1", "CSV_ROWS": CSV_ROWS, "CRASH": "1" if crash else "0", **(extra or {})}
     root = Path(__file__).resolve().parents[1]
     return subprocess.run([sys.executable, "-c", script], cwd=root, env=env, capture_output=True, text=True,
                           encoding="utf-8", timeout=60)
@@ -119,6 +119,86 @@ def test_a_commit_killed_mid_write_completes_on_the_next_start_exactly_once(tmp_
     again = run(RESTART, runtime, tmp_path, crash=False)
     assert again.returncode == 0, again.stdout + again.stderr
     assert json.loads(again.stdout)["counts"] == {"flows": 3, "batches": 1, "flow_sources": 3, "import_sources": 1}
+
+
+# A start after an update, stopped inside the redo: right after its preview of
+# the original (probe), inside the takeover transaction, or after the takeover
+# committed but before the preview's copy of the original was deleted.
+KILLED_REDO = r"""
+import json,os,time
+from fastapi.testclient import TestClient
+from app import db,license as licensing
+from app.services import imports
+db._start_ckpt=lambda:None
+for row in db.q_raw("select import_id,request_json from import_sessions where stage in ('parsing','importing')"):
+    request={**json.loads(row['request_json']),'_code_identity':'synthetic-earlier-version'}
+    db.x('update import_sessions set request_json=? where import_id=?',[json.dumps(request),row['import_id']])
+point=os.environ['KILL']
+if point=='probe':
+    real_upload=imports._upload_sync
+    def probe(*args,**kwargs):
+        real_upload(*args,**kwargs)
+        os._exit(77)
+    imports._upload_sync=probe
+elif point=='takeover':
+    real_commit=imports._commit
+    def takeover(*args,**kwargs):
+        if (kwargs.get('extra') or {}).get(imports._RESUMED_UPDATED):
+            real_commit(*args,**kwargs)
+            os._exit(77)
+        return real_commit(*args,**kwargs)
+    imports._commit=takeover
+else:
+    real_purge=imports.purge_deleted_case_uploads
+    def purge(*args,**kwargs):
+        if db.q_raw('select count(*) n from import_file_gc')[0]['n']:
+            os._exit(77)
+        return real_purge(*args,**kwargs)
+    imports.purge_deleted_case_uploads=purge
+licensing.machine_code=lambda:'SYNTHETIC-RESUME-TEST'
+licensing.save_key(licensing.issue(licensing.machine_code()))
+from app.main import app
+with TestClient(app) as client:
+    time.sleep(50)
+"""
+
+# The next start, and what it leaves: sessions, files and money.
+LEFT = r"""
+import json,time
+from fastapi.testclient import TestClient
+from app import db,license as licensing
+from app.services import imports
+db._start_ckpt=lambda:None
+state=json.loads((db.DATA_DIR/'control.json').read_text())
+licensing.machine_code=lambda:'SYNTHETIC-RESUME-TEST'
+licensing.save_key(licensing.issue(licensing.machine_code()))
+from app.main import app
+with TestClient(app) as client:
+    time.sleep(0.5)
+    listed=[(row['import_id'],row['stage'],row['error_code']) for row in client.get(f"/api/v1/cases/{state['case_id']}/imports").json()['items']]
+print(json.dumps({'listed':listed,'sessions':[row['import_id'] for row in db.q_raw('select import_id from import_sessions')],
+                  'files':sorted(path.name for path in imports._directory().iterdir()),
+                  'queued':db.q_raw('select count(*) n from import_file_gc')[0]['n'],
+                  'flows':db.q_raw('select count(*) n from flows')[0]['n'],'batches':db.q_raw('select count(*) n from batches')[0]['n']}))
+db._con.close()
+db._con=None
+"""
+
+
+@pytest.mark.parametrize("point", ["probe", "takeover", "after"])
+def test_a_stop_inside_a_redo_after_an_update_leaves_no_session_copy_or_money(tmp_path, point):
+    runtime = tmp_path / f"更新后 {point}"
+    assert run(IMPORT, runtime, tmp_path, crash=True).returncode == 79
+    env = {"KILL": point}
+    killed = run(KILLED_REDO, runtime, tmp_path, crash=False, extra=env)
+    assert killed.returncode == 77, killed.stdout + killed.stderr
+    left = run(LEFT, runtime, tmp_path, crash=False)
+    assert left.returncode == 0, left.stdout + left.stderr
+    state = json.loads((runtime / "control.json").read_text())
+    iid = state["import_id"]
+    assert json.loads(left.stdout) == {
+        "listed": [[iid, "error", "import_interrupted"]], "sessions": [iid], "files": [f"{iid}.csv"], "queued": 0,
+        "flows": 0, "batches": 0}
 
 
 def test_an_interrupted_redo_is_not_redone_again(tmp_path):
@@ -192,6 +272,31 @@ def tamper_identity(database, iid):
     """The interrupted commit was frozen by another version of the program."""
     request = {**frozen(database, iid), "_code_identity": "synthetic-earlier-version"}
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), iid])
+
+
+def test_the_notice_is_given_only_once_the_redo_is_done(database, make_case, monkeypatch):
+    cid = make_case()
+    iid = interrupted_commit(database, monkeypatch, cid)
+    with monkeypatch.context() as patch:
+        patch.setattr(imports.threading, "Thread", lambda **kwargs: type("Idle", (), {"start": lambda self: None})())
+        assert imports.recover_interrupted()["resumed"] == 1
+    job = imports.progress(str(cid), iid)
+    assert (job["stage"], job["resumed_after_restart"], job["resumed_notice"]) == ("parsing", True, None)
+    [item] = imports.list_sessions(str(cid))["items"]
+    assert (item["resumed_after_restart"], item["resumed_notice"]) == (True, None)
+
+
+def test_a_preview_while_a_redo_holds_the_preview_slot_says_so(database, make_case, monkeypatch):
+    cid = make_case()
+    with imports._redo_preview():
+        with pytest.raises(imports.ServiceError) as refused:
+            upload(cid)
+    assert (refused.value.status, refused.value.code) == (409, "preview_busy")
+    assert str(refused.value.message) == "正在自动完成上次中断的导入，请稍后再预览"
+    with imports._preview_lock:
+        with pytest.raises(imports.ServiceError) as busy:
+            upload(cid)
+    assert busy.value.message == "另一个文件正在预览，请等待完成后重试"
 
 
 def test_a_commit_frozen_by_this_version_records_its_code_identity(database, make_case, monkeypatch):

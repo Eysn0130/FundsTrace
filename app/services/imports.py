@@ -4,6 +4,7 @@ The database owns session state; disk filenames never grant access. A completed
 receipt is committed with its flows and remains readable after source cleanup.
 """
 import asyncio
+import contextlib
 from bisect import bisect_right
 import datetime as dt
 import csv
@@ -1509,7 +1510,8 @@ def _upload_size(source):
     return size
 
 
-def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence=False, intake_trial=False, *, trial_members=False):
+def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence=False, intake_trial=False, *, trial_members=False,
+                 redo_probe_of=None):
     cid = _cid(case_id) if case_id is not None else None
     filename = Path((filename or "transactions.csv").replace("\\", "/")).name
     extension = Path(filename).suffix
@@ -1663,6 +1665,9 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                     _remember_history_admission(request, bound_plan)
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
                 request[_INTAKE_ITEMS] = _intake_materials(parsed)
+            if redo_probe_of is not None:
+                # A redo's preview of an interrupted import's original (F45): never the user's upload.
+                request[_REDO_PROBE_OF] = redo_probe_of
             session["request_json"] = _json(request) if request else None
             db.x("""insert into import_sessions(import_id,case_id,surface,filename,suffix,sha256,size_bytes,
                       mode,mapping_json,columns_json,request_json,stage,created_at,updated_at,expires_at,source_state)
@@ -1722,8 +1727,9 @@ def _preview_needs_confirmation(result, request, *, reference_basis=None, refere
 
 async def _upload(case_id, file, surface, *, resolve_evidence=False, intake_trial=False, receive=None):
     pdf = intake_trial and Path(file.filename or "").suffix.lower() == ".pdf"
-    return await _execute_preview(_upload_sync, case_id, file.file, file.filename, surface, resolve_evidence,
-                                  intake_trial, receive=receive if pdf else None)
+    with _naming_redo_preview():
+        return await _execute_preview(_upload_sync, case_id, file.file, file.filename, surface, resolve_evidence,
+                                      intake_trial, receive=receive if pdf else None)
 
 
 async def upload(case_id, file, *, intake_trial=False, receive=None):
@@ -1786,7 +1792,8 @@ def _directory_preview_sync(cancelled, case_id, files, surface, intake_trial=Fal
 
 
 async def upload_directory(case_id, files, *, surface="v1", intake_trial=False):
-    return await _execute_preview(_directory_preview_sync, case_id, files, surface, intake_trial)
+    with _naming_redo_preview():
+        return await _execute_preview(_directory_preview_sync, case_id, files, surface, intake_trial)
 
 
 def _reference_non_number_facts(rows):
@@ -3060,9 +3067,9 @@ def _resumed(session):
 
 
 def _resumed_notice(session):
-    """The one line a redo at start adds to its completion, or None."""
+    """The one line a redo at start adds to its completion, once it is done; otherwise None."""
     request = json.loads(session["request_json"] or "{}")
-    if not request.get(_RESUMED_AFTER_RESTART):
+    if session["stage"] != "done" or not request.get(_RESUMED_AFTER_RESTART):
         return None
     return _RESUMED_UPDATED_NOTICE if request.get(_RESUMED_UPDATED) else _RESUMED_NOTICE
 
@@ -3787,9 +3794,10 @@ def list_sessions(case_id, limit=100, import_id=None):
     cid = _cid(case_id)
     limit = max(1, min(int(limit), 200))
     if import_id is None:
-        rows = db.q_raw("select * from import_sessions where case_id=? order by created_at desc,import_id desc limit ?", [cid, limit])
+        rows = db.q_raw(f"""select * from import_sessions where case_id=? and {_NOT_PROBE}
+                            order by created_at desc,import_id desc limit ?""", [cid, limit])
     else:
-        rows = db.q_raw("select * from import_sessions where case_id=? and import_id=?", [cid, import_id])
+        rows = db.q_raw(f"select * from import_sessions where case_id=? and import_id=? and {_NOT_PROBE}", [cid, import_id])
     items = []
     for row in rows:
         available = _source_available(row)
@@ -3805,16 +3813,6 @@ def list_sessions(case_id, limit=100, import_id=None):
                                  if row["request_json"] and "mode" in json.loads(row["request_json"]) else None,
                       "result": json.loads(row["result_json"]) if row["result_json"] and row["stage"] == "done" else None})
     return {"case_id": str(cid), "items": items}
-
-
-def discard_session(import_id):
-    """Remove a session this process created and never committed, with its retained file."""
-    import_preview_cache.discard(import_id)
-    rows = db.q_raw("select import_id,suffix,result_json from import_sessions where import_id=?", [import_id])
-    if not rows or rows[0]["result_json"]:
-        return
-    db.x("delete from import_sessions where import_id=? and result_json is null", [import_id])
-    _path(import_id, rows[0]["suffix"]).unlink(missing_ok=True)
 
 
 def recover_interrupted():
@@ -3833,6 +3831,9 @@ def recover_interrupted():
     queue = []
     with db.transaction():
         now = _now()
+        # A redo's preview a stop left behind is no upload of the user's.
+        for probe in db.q_raw(f"select import_id from import_sessions where not ({_NOT_PROBE})"):
+            _retire_probe(probe["import_id"])
         # The receipt and its facts committed together; only the completion
         # report was lost. Never replay writes.
         db.x("""update import_sessions set stage='done',updated_at=? where stage='importing' and result_json is not null
@@ -3857,6 +3858,7 @@ def recover_interrupted():
                            updated_at=?,expires_at=? where stage in ('parsing','importing')
                            and (owner_token is null or owner_token<>?) returning import_id""",
                         [now, now + dt.timedelta(days=30), OWNER_TOKEN])
+    purge_deleted_case_uploads()  # also the copies of retired probes, before any new preview
     queued = {item[1] for item in queue}
     for row in interrupted:
         diagnostics.record("import_resumed" if row["import_id"] in queued else "import_interrupted",
@@ -3886,6 +3888,47 @@ class _NotRedone(Exception):
 
 # The name a folder preview gives the original it registers.
 _DIRECTORY_ORIGINAL = "目录原件.zip"
+# The interrupted import a redo's own preview of the retained original belongs to.
+_REDO_PROBE_OF = "_redo_probe_of"
+_NOT_PROBE = "(request_json is null or json_extract_string(request_json,'$._redo_probe_of') is null)"
+_REDO_BUSY = "正在自动完成上次中断的导入，请稍后再预览"
+_redo_previewing = threading.Event()
+
+
+@contextlib.contextmanager
+def _redo_preview():
+    """The single preview slot, held by a redo."""
+    with _preview_lock:
+        _redo_previewing.set()
+        try:
+            yield
+        finally:
+            _redo_previewing.clear()
+
+
+@contextlib.contextmanager
+def _naming_redo_preview():
+    """A preview refused because a redo holds the slot says so."""
+    try:
+        yield
+    except ServiceError as error:
+        if error.code == "preview_busy" and _redo_previewing.is_set():
+            raise ServiceError(409, "preview_busy", _REDO_BUSY) from None
+        raise
+
+
+def _retire_probe(import_id):
+    """Inside a transaction: drop a redo's preview session, queueing its copy of the original
+    for deletion by registration (purge_deleted_case_uploads). True when this call removed it."""
+    import_preview_cache.discard(import_id)
+    rows = db.q_raw(f"""select suffix,sha256 from import_sessions where import_id=? and result_json is null
+                        and not ({_NOT_PROBE})""", [import_id])
+    if not rows:
+        return False
+    db.x("insert or ignore into import_file_gc(import_id,suffix,sha256,delete_after) values (?,?,?,?)",
+         [import_id, rows[0]["suffix"], rows[0]["sha256"], _now()])
+    db.x("delete from import_sessions where import_id=?", [import_id])
+    return True
 
 
 def _fresh_upload_reproduces(session, frozen):
@@ -3918,8 +3961,10 @@ def _commit_after_update(case_id, import_id, surface, frozen):
     _await_first_screen()
     fresh = None
     try:
-        with _source(session, snapshot=True) as original, _preview_lock:
-            preview = _upload_sync(threading.Event(), str(case_id), original, session["filename"], surface)
+        # TODO(F43): join the preview queue once it lands, so a user's preview waits instead of failing.
+        with _source(session, snapshot=True) as original, _redo_preview():
+            preview = _upload_sync(threading.Event(), str(case_id), original, session["filename"], surface,
+                                   redo_probe_of=import_id)
         fresh = preview["import_id"]
         with db.transaction():
             current = db.q_raw("""select s.*,exists(select 1 from cases c where c.id=s.case_id) case_exists
@@ -3939,7 +3984,7 @@ def _commit_after_update(case_id, import_id, surface, frozen):
                       expires_at=? where import_id=?""",
                  [new["mode"], new["mapping_json"], new["columns_json"], new["request_json"], new["expires_at"],
                   import_id])
-            db.x("delete from import_sessions where import_id=? and result_json is null", [fresh])
+            _retire_probe(fresh)
             evidence = preview.get("ready_evidence") or preview.get("layout_review") or {}
             revision = evidence.get("revision") if surface == "v1" else None
             policy = {"reference_policy": frozen["reference_policy"]} if frozen.get("reference_policy") else {}
@@ -3955,9 +4000,10 @@ def _commit_after_update(case_id, import_id, surface, frozen):
         return _leave_interrupted(import_id)
     finally:
         if fresh is not None:
+            # Its copy of the original is deleted by its registration, never directly.
             with db.transaction():
-                discard_session(fresh)
-            _path(fresh, session["suffix"]).unlink(missing_ok=True)
+                _retire_probe(fresh)
+            purge_deleted_case_uploads()
 
 
 def _redo_interrupted(queue):
