@@ -11,6 +11,8 @@ export interface ImportItem {
   referenceReview?: { message: string; positions?: [number, number] };
   materialGroupId?: string;
   sizeBytes?: number; processingMs?: number; loadingMembers?: boolean; queryingOnly?: boolean;
+  /** One batch of an upload over a package limit: already a ready import. */
+  batch?: { index: number; count?: number | null };
   /** Rows the running first preview has read so far, from its progress channel. */
   rowsRead?: number;
 }

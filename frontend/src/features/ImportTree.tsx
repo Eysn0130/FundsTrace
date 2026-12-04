@@ -20,7 +20,9 @@ export function importState(item: ImportItem, node?: ImportTreeNode) {
   if (item.job?.withdrawn) return { label: '已撤回', icon: 'import-circle-minus', tone: 'muted', active: false };
   if (item.phase === 'failed') return { label: '失败', icon: 'import-circle-x', tone: 'danger', active: false };
   if (item.phase === 'unknown' || item.queryingOnly) return { label: '结果待核对', icon: 'import-clock', tone: 'warning', active: false };
-  if (item.phase === 'skipped') return { label: '跳过 · 未上传', icon: 'import-circle-minus', tone: 'muted', active: false };
+  if (item.phase === 'skipped') return item.batch
+    ? { label: `未提交（第${item.batch.index}批${item.batch.count ? `，共${item.batch.count}批` : ''}），可在导入记录中继续`, icon: 'import-circle-minus', tone: 'muted', active: false }
+    : { label: '跳过 · 未上传', icon: 'import-circle-minus', tone: 'muted', active: false };
   if (item.phase === 'done') {
     // The receipt already lists a member that could not be read: never "pending" for it.
     if (node?.failure) return { label: '未导入', icon: 'import-circle-x', tone: 'danger', active: false };

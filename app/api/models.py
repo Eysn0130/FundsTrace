@@ -375,6 +375,8 @@ class TableSummary(ContractModel):
     mapping_evidence: list[dict[str, str]] = Field(default_factory=list)
     column_regions: list[ImportSourceColumnRegion] = Field(default_factory=list, exclude_if=lambda regions: not regions)
     member_failures: list[ImportMemberFailure] = Field(default_factory=list, exclude_if=lambda failures: not failures)
+    # Files not read as transactions but kept as documents (PDFs, letters, other attachments).
+    documents_kept: int = Field(default=0, exclude_if=lambda count: not count)
 
 
 ReadyEvidenceRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]

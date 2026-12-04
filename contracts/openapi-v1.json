@@ -10198,6 +10198,11 @@
             "title": "Documents",
             "type": "array"
           },
+          "documents_kept": {
+            "default": 0,
+            "title": "Documents Kept",
+            "type": "integer"
+          },
           "effective_added": {
             "anyOf": [
               {

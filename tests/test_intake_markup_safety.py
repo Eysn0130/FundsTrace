@@ -129,3 +129,60 @@ def test_the_reading_kind_is_recorded(client, database, make_case, name, raw, re
     view = upload(client, cid, name, raw).json()
     request = json.loads(database.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])[0]["request_json"])
     assert request["_reading"] == reading
+
+
+def page(*tables):
+    cells = lambda row, tag: "".join(f"<{tag}>{value}</{tag}>" for value in row)
+    body = "".join("<table>" + "".join(f"<tr>{cells(row, 'th' if index == 0 and header else 'td')}</tr>"
+                                       for index, row in enumerate(table)) + "</table>" for header, table in tables)
+    return f'<html><head><meta charset="utf-8"></head><body>{body}</body></html>'.encode()
+
+
+def test_every_table_of_a_paged_html_export_is_read(client, make_case):
+    # Review N4: the second page of a paged export was dropped silently.
+    cid = make_case("SYN paged html")
+    raw = page((True, [HEADER, *rows("A", ("10.00", "20.00", "30.00"))]), (True, [HEADER, *rows("B", ("1.00", "2.00", "3.00"))]))
+    view = upload(client, cid, "paged.xls", raw).json()
+    assert view["table_summary"]["accepted"] == 6 and view["table_summary"]["currency_totals"] == {"CNY": "66.00"}
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and committed_total(client, cid) == (6, Decimal("66.00"))
+
+
+def test_every_table_of_a_word_document_is_read(client, make_case):
+    from test_intake_documents import docx_table
+    import io as stdio
+    raw = docx_table("A")
+    with zipfile.ZipFile(stdio.BytesIO(raw)) as package:
+        document = package.read("word/document.xml").decode()
+    body = "".join("<w:tr>" + "".join(f"<w:tc><w:p><w:r><w:t>{value}</w:t></w:r></w:p></w:tc>" for value in row) + "</w:tr>"
+                   for row in [HEADER, *rows("B", ("1.00", "2.00", "3.00"))])
+    raw = docx_with(document.replace("</w:body>", f"<w:tbl>{body}</w:tbl></w:body>"))
+    cid = make_case("SYN two word tables")
+    view = upload(client, cid, "two.docx", raw).json()
+    assert view["table_summary"]["accepted"] == 6 and view["table_summary"]["currency_totals"] == {"CNY": "66.00"}
+
+
+def test_a_table_without_a_recognisable_header_is_listed_not_dropped(client, make_case):
+    cid = make_case("SYN headerless table")
+    notes = [["合成附注甲", "说明文字一"], ["合成附注乙", "说明文字二"], ["合成附注丙", "说明文字三"]]
+    view = upload(client, cid, "mixed.xls", page((True, [HEADER, *rows("A", ("10.00", "20.00", "30.00"))]), (False, notes))).json()
+    assert view["table_summary"]["accepted"] == 3
+    assert [(failure["member_path"], failure["reason"]) for failure in view["table_summary"]["member_failures"]] == [
+        ("worksheets/0002", "表格2：未识别表头")]
+
+
+def test_a_large_html_table_is_read_or_refused_with_the_limit_it_hits(client, make_case):
+    # Review N5: 33 MiB and 900,000 rows; past the cell budget, the message names that budget.
+    line = "<tr><td>2026-01-01 10:00:00</td><td>A-OWN</td><td>A-PEER</td><td>1.00</td><td>出</td><td>CNY</td></tr>"
+    count = 900_000
+    head = "<html><body><table><tr>" + "".join(f"<th>{value}</th>" for value in HEADER) + "</tr>"
+    raw = (head + line * count + "</table></body></html>").encode()
+    assert len(raw) > 33 * 1024 * 1024 and len(raw) < 128 * 1024 * 1024
+    cid = make_case("SYN large html")
+    response = upload(client, cid, "large.xls", raw)
+    if response.status_code == 200:
+        assert response.json()["table_summary"]["accepted"] == count
+    else:
+        message = response.json()["error"]["message"]
+        assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
+        assert "单元格数" in message and "4,000,000" in message, message

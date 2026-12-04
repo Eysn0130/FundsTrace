@@ -12,6 +12,16 @@ from test_intake_formats import biff_bytes, html_table, spreadsheetml, xlsm_byte
 from test_intake_resilience import committed_total, csv_bytes, directory, encrypted, failures, upload, xlsx_bytes, zipped
 
 
+def docx_with_paragraph():
+    stream = io.BytesIO()
+    body = ('<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+            '<w:p><w:r><w:t>合成说明函：本函不含表格。</w:t></w:r></w:p></w:body></w:document>')
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as package:
+        package.writestr("[Content_Types].xml", '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>')
+        package.writestr("word/document.xml", body)
+    return stream.getvalue()
+
+
 def round_trip(client, cid, total):
     package = client.get(f"/api/cases/{cid}/export")
     assert package.status_code == 200, package.text
@@ -108,17 +118,37 @@ def test_nested_safety_rules_still_refuse_the_whole_upload(client, database, mak
 
 
 @pytest.mark.parametrize("members", [
-    [("INN32011588ZM_999999999999901", b"S22 99999991 000000001234\r\n")],
     [("c.csv", b""), (".DS_Store", b"\x00\x00\x00\x01Bud1")],
-    [("statement.pdf", b"%PDF-1.4\nsynthetic page\n%%EOF\n")],
-], ids=["only-unsupported", "only-empty-and-metadata", "only-pdf-without-review"])
-def test_an_upload_without_any_readable_member_is_a_file_failure(client, database, make_case, members):
-    cid = make_case("SYN nothing readable")
+    [("c.csv", b""), ("inner.zip", b"PK\x03\x04synthetic truncated archive")],
+], ids=["only-empty-and-metadata", "only-empty-and-damaged"])
+def test_an_upload_with_nothing_to_keep_is_a_file_failure(client, database, make_case, members):
+    # Review L-e: rejected only when every file is damaged, locked or empty.
+    cid = make_case("SYN nothing to keep")
     response = upload(client, cid, "nothing.zip", zipped(members))
     assert response.status_code == 400, response.text
     assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
     assert members[0][0] in response.json()["error"]["message"]
     assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
+
+
+@pytest.mark.parametrize("members", [
+    [("INN32011588ZM_999999999999901", b"S22 99999991 000000001234\r\n")],
+    [("statement.pdf", b"%PDF-1.4\nsynthetic page\n%%EOF\n")],
+    [("letter.docx", docx_with_paragraph())],
+    [("statement.pdf", b"%PDF-1.4\nsynthetic page\n%%EOF\n"), ("c.csv", b""), (".DS_Store", b"\x00\x00\x00\x01Bud1")],
+], ids=["only-unsupported", "only-pdf", "only-word-letter", "pdf-with-empty-and-metadata"])
+@pytest.mark.parametrize("route", ["zip", "directory"])
+def test_an_upload_of_documents_not_yet_readable_is_kept(client, make_case, members, route):
+    # Review L-e: valid documents that are not yet read as transactions are
+    # kept as attachments, never refused.
+    cid = make_case("SYN documents kept")
+    response = upload(client, cid, "documents.zip", zipped(members)) if route == "zip" else directory(client, cid, members)
+    assert response.status_code == 200, response.text[:300]
+    view = response.json()
+    assert view["table_summary"]["accepted"] == 0 and view["table_summary"]["documents_kept"] == 1
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == 0, job
+    assert committed_total(client, cid) == (0, Decimal("0"))
 
 
 PLAIN = {
@@ -176,3 +206,34 @@ def test_an_unreadable_member_never_counts_as_already_imported(client, database,
     job = complete(client, cid, second)
     assert job["stage"] == "done" and job["result"]["ok"] == 3 and job["result"]["rows_dup"] == 0, job
     assert committed_total(client, cid) == (6, Decimal("120.00"))
+
+
+@pytest.mark.skipif(__import__("sys").platform not in {"darwin", "win32"}, reason="The vendored 7-Zip decoder targets macOS and Windows x64")
+def test_a_nested_seven_zip_over_a_limit_is_refused_not_listed_as_damaged(client, database, make_case, monkeypatch, tmp_path):
+    # Review L-a: a limit is not damage; the upload is refused with the limit's own message.
+    from app import rar_archive
+    from test_intake_formats import seven_zip
+    inner = seven_zip(tmp_path, [(f"m{n}.csv", csv_bytes(f"M{n}", ("1.00",))) for n in range(4)])
+    monkeypatch.setattr(rar_archive, "MAX_MEMBERS", 3)
+    cid = make_case("SYN nested 7z limit")
+    response = upload(client, cid, "outer.zip", zipped([("a.csv", csv_bytes()), ("inner.7z", inner)]))
+    assert response.status_code == 400, response.text
+    assert "成员数超出安全处理范围" in response.json()["error"]["message"]
+    assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
+
+
+@pytest.mark.skipif(__import__("sys").platform not in {"darwin", "win32"}, reason="The vendored 7-Zip decoder targets macOS and Windows x64")
+def test_a_nested_seven_zip_is_decoded_once_per_reading(client, make_case, monkeypatch, tmp_path):
+    # Review L-a: the completeness check and the reading share one decode.
+    from app import rar_archive
+    from test_intake_formats import _count_decoder_runs, seven_zip
+    inner = seven_zip(tmp_path, [("x.csv", csv_bytes("X"))])
+    cid = make_case("SYN nested 7z once")
+    with monkeypatch.context() as patch:
+        runs = _count_decoder_runs(patch)
+        response = upload(client, cid, "outer.zip", zipped([("a.csv", csv_bytes()), ("inner.7z", inner)]))
+    assert response.status_code == 200, response.text[:300]
+    view = response.json()
+    assert view["table_summary"]["accepted"] == 6 and failures(view) == {}
+    # Listing chooses the reading; the reading decodes the nested 7z once.
+    assert runs.count("x") == 1, runs

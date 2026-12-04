@@ -33,7 +33,7 @@ def html_table(encoding="utf-8", prefix="A"):
     return page.encode(encoding)
 
 
-def spreadsheetml(extra_sheet=True, prefix="A"):
+def spreadsheetml(extra_sheet=False, prefix="A"):
     def row(values, types):
         return "<Row>" + "".join(f'<Cell><Data ss:Type="{kind}">{value}</Data></Cell>' for value, kind in zip(values, types)) + "</Row>"
     data = [row(HEADER, ["String"] * 6)]
@@ -132,10 +132,13 @@ def test_gbk_html_table_uses_its_declared_charset(client, make_case):
     assert view["table_summary"]["accepted"] == 3 and view["table_summary"]["currency_totals"] == TOTAL
 
 
-def test_spreadsheetml_reads_only_the_first_worksheet(client, make_case):
-    cid = make_case("SYN xml first sheet")
+def test_spreadsheetml_reads_every_worksheet(client, make_case):
+    # Review N4 (supersedes "first worksheet only"): read as the same workbook saved as .xlsx is.
+    cid = make_case("SYN xml every sheet")
     view = upload(client, cid, "two.xls", spreadsheetml(extra_sheet=True)).json()
-    assert view["table_summary"]["accepted"] == 3 and view["table_summary"]["currency_totals"] == TOTAL
+    assert view["table_summary"]["accepted"] == 4 and view["table_summary"]["currency_totals"] == {"CNY": "1059.00"}
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and committed_total(client, cid) == (4, Decimal("1059.00"))
 
 
 def test_html_without_any_header_table_is_a_classified_file_failure(client, make_case):
@@ -227,7 +230,9 @@ def test_seven_zip_keeps_the_archive_safety_limits(client, database, make_case, 
     cid = make_case("SYN bounded 7z")
     raw = seven_zip(tmp_path, [("a.csv", csv_bytes()), ("b.xlsx", xlsx_bytes())])
     if limit == "member_count":
-        monkeypatch.setattr(table_archive, "EVIDENCE_MAX_MEMBERS", 1)
+        # Over one reading's member budget a 7z is batched (review N3); the
+        # listing cap of the decoder itself still refuses the whole archive.
+        monkeypatch.setattr(rar_archive, "MAX_MEMBERS", 1)
     elif limit == "member_size":
         monkeypatch.setattr(table_archive, "MAX_MEMBER_BYTES", 64)
     else:
@@ -303,6 +308,36 @@ def test_a_seven_zip_with_a_damaged_member_is_refused_whole(client, make_case, t
     response = upload(client, cid, "damaged.7z", bytes(raw))
     assert response.status_code == 400, response.text
     assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file", response.text
+
+
+@needs_decoder
+def test_a_small_seven_zip_cannot_hold_its_expansion_in_memory(tmp_path):
+    # Review N2: members under the per-file spill size piled up in memory.
+    import tracemalloc
+    members = [(f"m{n:03d}.csv", b"0" * (1024 * 1024)) for n in range(200)]
+    raw = seven_zip(tmp_path, members)
+    assert len(raw) < 1024 * 1024
+    tracemalloc.start()
+    try:
+        with rar_archive.open_archive(io.BytesIO(raw)) as archive:
+            first = next(info for info in archive.infolist() if not info.is_dir())
+            with archive.open(first) as leaf:
+                assert leaf.read(4) == b"0000"
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 96 * 1024 * 1024, peak
+
+
+@needs_decoder
+def test_a_seven_zip_over_the_callers_budget_is_refused_before_decoding(monkeypatch, tmp_path):
+    raw = seven_zip(tmp_path, [("a.csv", csv_bytes()), ("b.csv", csv_bytes("B"))])
+    with monkeypatch.context() as patch:
+        runs = _count_decoder_runs(patch)
+        with rar_archive.open_archive(io.BytesIO(raw), decoded_limit=16) as archive:
+            with pytest.raises(rar_archive.ArchiveLimitError):
+                archive.read(archive.infolist()[0])
+        assert "x" not in runs
 
 
 def test_damaged_seven_zip_is_a_classified_file_failure(client, make_case):
