@@ -101,6 +101,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "posting_identity_repreview": "原行判重的读法已更新，旧预览接纳的行现在待核。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
+           long_number_reading.BOTH_REPREVIEW: long_number_reading.BOTH_REPREVIEW_MESSAGE,
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
            "layout_preview_changed": "已确认物理表区的案件来源发生变化，请上传原件重新核对",
            "source_changed": "上传文件校验失败，请重新上传文件",
@@ -2317,7 +2318,17 @@ def _reading_outcome(parsed):
     return records, facts
 
 
-def _refuse_changed_reading(parsed, former):
+def _structure_refusal(request, parsed):
+    """The 409 for a former session the structure reading changed; it names the long-number reading too
+    when that one changed the same session's rows (F12)."""
+    plan = parsed[0].attrs.get("table_plan") if parsed else None
+    code = (long_number_reading.BOTH_REPREVIEW
+            if request.get(long_number_reading.SESSION_KEY) != long_number_reading.VERSION
+            and (plan or {}).get(long_number_reading.AFFECTED) else table_structure_reading.REPREVIEW)
+    return ServiceError(409, code, _errors[code])
+
+
+def _refuse_changed_reading(parsed, former, request):
     """409 table_structure_repreview when the former reading reads the source otherwise (B4).
 
     A session saved before the structure reading was previewed by the former
@@ -2327,10 +2338,10 @@ def _refuse_changed_reading(parsed, former):
     try:
         old = former()
     except ServiceError:
-        raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW]) from None
+        raise _structure_refusal(request, parsed) from None
     try:
         if _reading_outcome(old) != _reading_outcome(parsed):
-            raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW])
+            raise _structure_refusal(request, parsed)
     finally:
         _close_staging(old)
 
@@ -2411,7 +2422,7 @@ def _run(import_id):
                     # A ready saved before the structure reading commits only
                     # what its own reading previewed (B4).
                     source.seek(0)
-                    _refuse_changed_reading(parsed, former)
+                    _refuse_changed_reading(parsed, former, request)
             evidence_resolution.operation_context(parsed, session["sha256"])
             _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
@@ -2486,13 +2497,16 @@ def _run(import_id):
                 raise ServiceError(409, "posting_identity_repreview", _errors["posting_identity_repreview"])
             # A ready saved before the structure reading whose rows it now
             # reads differently needs a new preview (checked after parsing).
-            if (request.get(table_structure_reading.SESSION_KEY) != table_structure_reading.VERSION
-                    and (table_plan or {}).get(table_structure_reading.AFFECTED)):
-                raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW])
-            # Likewise a ready saved before long workbook numbers were read (F12).
-            if (request.get(long_number_reading.SESSION_KEY) != long_number_reading.VERSION
-                    and (table_plan or {}).get(long_number_reading.AFFECTED)):
-                raise ServiceError(409, long_number_reading.REPREVIEW, _errors[long_number_reading.REPREVIEW])
+            # Likewise a ready saved before long workbook numbers were read (F12);
+            # when both readings changed its rows, the answer names both.
+            stale = [code for code, key, version, affected in (
+                (table_structure_reading.REPREVIEW, table_structure_reading.SESSION_KEY, table_structure_reading.VERSION,
+                 table_structure_reading.AFFECTED),
+                (long_number_reading.REPREVIEW, long_number_reading.SESSION_KEY, long_number_reading.VERSION,
+                 long_number_reading.AFFECTED)) if request.get(key) != version and (table_plan or {}).get(affected)]
+            if stale:
+                code = stale[0] if len(stale) == 1 else long_number_reading.BOTH_REPREVIEW
+                raise ServiceError(409, code, _errors[code])
             if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
                 raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
@@ -2526,7 +2540,7 @@ def _run(import_id):
                         *table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)):
                 provenance["readings"] = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY}
             if (request.get(long_number_reading.SESSION_KEY) == long_number_reading.VERSION
-                    and (table_plan or {}).get(long_number_reading.AFFECTED)):
+                    and long_number_reading.applies(table_plan)):
                 provenance.setdefault("readings", {})[long_number_reading.RECEIPT_KEY] = long_number_reading.POLICY
             summary_snapshot = {}
             if provenance["parser_version"] in evidence_resolution.PROFILES:

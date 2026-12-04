@@ -431,6 +431,8 @@ def test_a_decision_found_again_exports_with_its_records_now(client, make_case):
     meta, names = package_meta(content)
     # The package carries the decision (format 8, or a later one when its sources record readings).
     assert meta["format"] >= 8 and "mirror_decisions.parquet" in names
+    # From format 10 a package lists its layers: the decision travels as the mirror layer (review of 6561ebd).
+    assert meta["format"] < 10 or "mirror" in meta["layers"], meta
     assert upper(client, restored) == (2, "200.00", 0) and pending(client, restored)["mirror_pending"] == []
 
 

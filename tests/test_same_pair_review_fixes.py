@@ -285,17 +285,73 @@ def test_a_ready_session_from_before_the_long_number_reading_needs_a_new_preview
     assert restored.status_code == 200, restored.text
 
 
-def test_a_former_session_without_long_numbers_commits(client, database, make_case):
+def _former(database, view, *keys):
+    """The ready session as a build before these readings saved it."""
     import json
+    stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
+                                   [view["import_id"]])[0]["request_json"])
+    for key in keys:
+        stored.pop(key)
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
+
+
+def test_a_workbook_without_long_numbers_records_the_reading_and_a_former_one_commits(client, database, make_case):
+    """Review of 6561ebd (low 1): as the structure reading does, every workbook source of a session prepared
+    under the reading records it, whether or not a long number was met; a former session the reading leaves
+    alike commits, recording nothing."""
     from app import long_number_reading
     from test_automatic_table_import import preview
     from test_feedback_import_api import complete
-    cid = make_case("Synthetic former session short numbers")
     name, blob = _workbook(("2026-01-02 10:00:00", ZHANG, "张三", "6222000033334444", "李四", "借", "7.00", "993.00"))
+    cid = make_case("Synthetic workbook short numbers")
+    job = complete(client, cid, preview(client, cid, blob, name))
+    assert job["stage"] == "done" and job["result"]["readings"][long_number_reading.RECEIPT_KEY] == long_number_reading.POLICY, job
+    cid = make_case("Synthetic former session short numbers")
     view = preview(client, cid, blob, name)
-    stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
-                                   [view["import_id"]])[0]["request_json"])
-    stored.pop(long_number_reading.SESSION_KEY)
-    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
+    _former(database, view, long_number_reading.SESSION_KEY)
     job = complete(client, cid, view)
     assert job["stage"] == "done" and long_number_reading.RECEIPT_KEY not in (job["result"].get("readings") or {}), job
+
+
+def test_a_csv_records_no_long_number_reading(client, make_case):
+    from app import long_number_reading
+    from test_automatic_table_import import preview
+    from test_feedback_import_api import complete
+    cid = make_case("Synthetic csv no long numbers")
+    name, blob = _csv("zhang.csv", f"2026-01-02 10:00:00,{ZHANG},张三,{CARD},李四,借,100.00,900.00")
+    job = complete(client, cid, preview(client, cid, blob, name))
+    assert job["stage"] == "done" and long_number_reading.RECEIPT_KEY not in (job["result"].get("readings") or {}), job
+
+
+def test_a_directory_carries_the_long_number_reading(client, database, make_case):
+    """Review of 6561ebd (medium): the workbook as a member of an uploaded directory. A former session is
+    refused as a single upload is; a new one records the reading with the source. On 6561ebd the directory
+    plan never heard of the reading: the former session booked the row, the source recorded nothing."""
+    from app import long_number_reading
+    from test_folder_evidence import complete, preview
+    name, blob = _workbook(("2026-01-02 10:00:00", ZHANG, "张三", 6222000033334440, "李四", "借", "7.00", "993.00"))
+    members = [("books/" + name, blob)]
+    cid = make_case("Synthetic directory long number")
+    view = preview(client, cid, members, scope_bank=None)
+    _former(database, view, long_number_reading.SESSION_KEY)
+    job = complete(client, cid, view)
+    assert (job["stage"], job["error_code"]) == ("error", long_number_reading.REPREVIEW), job
+    view = preview(client, cid, members, scope_bank=None)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["readings"][long_number_reading.RECEIPT_KEY] == long_number_reading.POLICY, job
+
+
+def test_two_readings_that_changed_a_former_session_are_named_together(client, database, make_case):
+    """Review of 6561ebd (low 2): a workbook with a printed-time footer and a long number. A former session
+    changed by both readings is refused once, naming both."""
+    from app import long_number_reading, table_structure_reading
+    from test_automatic_table_import import preview
+    from test_feedback_import_api import complete
+    name, blob = _workbook(("2026-01-02 10:00:00", ZHANG, "张三", 6222000033334440, "李四", "借", "7.00", "993.00"),
+                           ("打印时间：2026-01-31 10:00:00",))
+    cid = make_case("Synthetic two readings")
+    view = preview(client, cid, blob, name)
+    _former(database, view, long_number_reading.SESSION_KEY, table_structure_reading.SESSION_KEY)
+    job = complete(client, cid, view)
+    assert (job["stage"], job["error_code"]) == ("error", long_number_reading.BOTH_REPREVIEW), job
+    assert "表头、表尾" in job["error"] and "超过 15 位" in job["error"], job
