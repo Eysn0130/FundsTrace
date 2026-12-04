@@ -57,7 +57,8 @@ def reference(cid, group_key, anchor):
     pairs = [(payer, payee) for payer in found.payers for payee in found.payees
              if mirror_pairs._adjacent(payer, payee, found.dated)]
     pairs.sort(key=lambda pair: (anchor not in (pair[0]["id"], pair[1]["id"]), (pair[0]["id"], pair[1]["id"]) not in suggested,
-                                 pair[0]["trade_time"], pair[0]["id"], pair[1]["trade_time"], pair[1]["id"]))
+                                 pair[0]["trade_time"], pair[0].get("_order", ()), pair[0]["id"],
+                                 pair[1]["trade_time"], pair[1].get("_order", ()), pair[1]["id"]))
     return [(str(payer["id"]), str(payee["id"]), (payer["id"], payee["id"]) in suggested,
              "separate" if frozenset((payer["id"], payee["id"])) in found.apart else None) for payer, payee in pairs]
 

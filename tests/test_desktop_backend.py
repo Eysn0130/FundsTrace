@@ -94,6 +94,30 @@ def test_reference_review_scope_requires_private_mac_bootstrap(tmp_path, monkeyp
         parse(modelTrial="{}")
 
 
+def test_source_image_review_never_reaches_a_distributed_or_non_mac_backend(tmp_path, monkeypatch):
+    # 0.2.1 does not ship the image channel. Only a private Mac source trial may name it.
+    data_dir = tmp_path / "funds-trace-model-trial-local" / "data"
+    path = tmp_path / "cell.json"
+    base = {"protocol": 1, "token": TOKEN, "dataDir": str(data_dir), "synthetic": False, "modelTrial": "{}",
+            "officialPdfCellReviewFile": str(path)}
+
+    def parse(**changes):
+        return read_bootstrap(io.StringIO(json.dumps({**base, **changes}) + "\n"))
+
+    monkeypatch.setattr(desktop_backend, "sys", SimpleNamespace(platform="darwin"))
+    assert parse()["officialPdfCellReviewFile"] == str(path)
+    with pytest.raises(ValueError, match="private Mac model trial"):
+        parse(modelTrial=None)
+    with pytest.raises(ValueError, match="private Mac model trial"):
+        parse(synthetic=True)
+    monkeypatch.setattr(desktop_backend, "sys", SimpleNamespace(platform="darwin", frozen=True))
+    with pytest.raises(ValueError, match="isolated source profile"):
+        parse()
+    monkeypatch.setattr(desktop_backend, "sys", SimpleNamespace(platform="win32"))
+    with pytest.raises(ValueError, match="private Mac model trial"):
+        parse()
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS file ACL")
 def test_reference_review_scope_requires_owner_only_access_on_the_open_file(tmp_path):
     path = tmp_path / "scope.json"
