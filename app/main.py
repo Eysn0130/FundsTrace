@@ -1429,6 +1429,9 @@ def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", c
             return value
         card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context,
                                  product=getattr(app.state, "desktop_model_trial", None) is not None)
+        # The current answer of the steps traced from this anchor, with the basis of one that has nothing to decide.
+        from .services import tracing
+        card["review"]["trace_steps"] = tracing.traced_steps(case_id, canvas_id, flow_id)
     scope = getattr(app.state, "desktop_official_trace_scope", None)
     if scope is not None and (trial := scope.run(case_id, canvas_id, flow_id, card)) is not None:
         card["review"]["local_next_outflow_trial"] = trial

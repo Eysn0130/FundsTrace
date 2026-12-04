@@ -417,6 +417,8 @@ def _current(case_id):
 
 def needs_refresh(case_id):
     """Whether the case's traced steps and dots wait for a re-decision (another rule, or one that failed)."""
+    if db.q("select 1 from trace_unfinished where case_id=? limit 1", [case_id]):
+        return True
     row = db.q("select policy,stale from trace_status where case_id=?", [case_id])
     if row:
         return bool(row[0]["stale"]) or row[0]["policy"] != TRACE_POLICY
@@ -424,14 +426,35 @@ def needs_refresh(case_id):
         limit 1""", [case_id, case_id]))
 
 
-def mark_stale(case_id):
-    """A re-decision failed: keep that, so that it is done on the next start or opening."""
+def mark_stale(case_id, batch_id=None, import_id=None, accounts=()):
+    """A re-decision failed: keep that, so that it is done on the next start or opening.
+
+    With ``batch_id``, the import's drawing between main accounts did not
+    complete either: it is kept to be completed then, as the import would have."""
     db.x("""insert into trace_status(case_id,policy,stale) values (?,'',true)
             on conflict (case_id) do update set stale=true""", [case_id])
+    if batch_id is not None:
+        db.x("insert or replace into trace_unfinished(case_id,batch_id,import_id,accounts) values (?,?,?,?)",
+             [case_id, int(batch_id), import_id, json.dumps(sorted(set(filter(None, accounts))))])
+
+
+def _complete_drawing(case_id):
+    """Draw what the imports whose drawing failed would have drawn, in import order (and say what they skipped)."""
+    for row in db.q("select batch_id,import_id,accounts from trace_unfinished where case_id=? order by batch_id", [case_id]):
+        traced = between_mains(case_id, row["batch_id"], json.loads(row["accounts"]))
+        if traced["skipped"] is not None and row["import_id"]:
+            stored = db.q("select result_json from import_sessions where import_id=?", [row["import_id"]])
+            if stored and stored[0]["result_json"]:
+                receipt = json.loads(stored[0]["result_json"])
+                receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": BATCH_STEP_LIMIT}
+                db.x("update import_sessions set result_json=? where import_id=?",
+                     [json.dumps(receipt, ensure_ascii=False, separators=(",", ":")), row["import_id"]])
+        db.x("delete from trace_unfinished where case_id=? and batch_id=?", [case_id, row["batch_id"]])
 
 
 def refresh(case_id):
-    """Decide every dot and traced step of the case again under this rule, then mark it current."""
+    """Complete unfinished drawing, decide every dot and traced step of the case again under this rule, then mark it current."""
+    _complete_drawing(case_id)
     rejudge(case_id, [(row["canvas_id"], row["anchor_id"], row["direction"]) for row in db.q(
         "select canvas_id,anchor_id,direction from trace_pending where case_id=?", [case_id])])
     accounts = {row["account"] for row in db.q("""select case when r.direction='target' then a.payee_account
@@ -453,6 +476,36 @@ def refresh_all():
                     _current(row["id"])
         except Exception as error:
             diagnostics.record("trace_refresh_failed", error=error, case_id=row["id"])
+
+
+def traced_steps(case_id, canvas_id, anchor_id):
+    """The current answer of each step the user traced from this anchor on this canvas, read only.
+
+    A step with nothing to decide (no record of either kind past the anchor)
+    shows no dot; its basis is named so that it never reads as decided."""
+    directions = [row["direction"] for row in db.q(
+        "select direction from trace_requests where case_id=? and canvas_id=? and anchor_id=? order by direction",
+        [case_id, canvas_id, int(anchor_id)])]
+    rows = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows f
+        where f.case_id=? and f.id=?""", [case_id, int(anchor_id)])] if directions else []
+    if not rows:
+        return []
+    mains = {row["account"] for row in db.q("select account from effective_main_accounts where case_id=?", [case_id])}
+    judgments = _judgments(case_id, [anchor_id])
+    found = []
+    for direction in directions:
+        account = rows[0]["payer_account" if direction == "source" else "payee_account"]
+        if account not in mains:
+            continue
+        judgment = judgments.get((int(anchor_id), direction))
+        decision = ({"status": "judged", "rule": "user_judgment"} if judgment and judgment["state"] == "active"
+                    else {"status": "pending", "rule": JUDGMENT_GONE} if judgment
+                    else ledger_navigation.proven(case_id, account, rows[0], direction))
+        step = {"direction": direction, "status": decision["status"], "rule": decision["rule"]}
+        if decision["status"] == "none":
+            step["basis"] = "no_record_before" if direction == "source" else "no_record_after"
+        found.append(step)
+    return found
 
 
 def affirmed(case_id, canvas_id, flow_ids):

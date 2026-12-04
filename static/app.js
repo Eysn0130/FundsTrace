@@ -5941,7 +5941,11 @@ function renderSuggestions(rows) {
         ${fieldCheck}</span></button>
         <p id="${description}" class="sg-judgment" role="status">${esc(scopeNotice)}</p></div>`;
     }).join('');
+    // A traced step with nothing to decide shows no dot; its basis is named here so it never reads as decided.
+    const settled = (selection.data.review.trace_steps || []).find(step => step.direction === role && step.status === 'none');
     const empty = selection.edge && !ref ? '在明细中选择「以此笔追踪」'
+      : settled ? (role === 'source' ? '之前无同类记录：本方账簿在这笔之前既没有转入，也没有上一笔转出，来源无可判定（不打点）。'
+        : '之后无同类记录：本方账簿在这笔之后既没有转出，也没有下一笔转入，去向无可判定（不打点）。')
       : completeWindow && selection.data.review.principal?.[role]?.reasons?.includes('own_ledger_anchor_missing')
         ? `缺少可核实的${role === 'source' ? '付款方' : '收款方'}本方账簿。` : '当前范围没有相应流水。';
     const absence = role === 'target' && !sourceDestination && !recorded && !list && completeWindow && selection.mode !== 'source'

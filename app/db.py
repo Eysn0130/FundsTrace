@@ -291,6 +291,17 @@ create table if not exists trace_status (
     updated_at timestamp default (current_timestamp at time zone 'UTC')
 );
 
+-- An import whose automatic drawing between main accounts did not complete:
+-- it is completed on the next start or opening of the case, as the import
+-- would have drawn it.
+create table if not exists trace_unfinished (
+    case_id integer not null,
+    batch_id bigint not null,
+    import_id varchar,
+    accounts varchar not null default '[]',
+    primary key (case_id, batch_id)
+);
+
 -- A step the user traced (anchor and direction on a canvas) and the records
 -- it last drew: a ledger change (a withdrawal, an import) decides it again.
 create table if not exists trace_requests (

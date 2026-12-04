@@ -2675,7 +2675,8 @@ def _run(import_id):
             # The import stands; its tracing waits for the next start or opening of the case.
             try:
                 with db.transaction():
-                    tracing.mark_stale(session["case_id"])
+                    tracing.mark_stale(session["case_id"], int(receipt["batch_id"]), import_id,
+                                       [item["account"] for item in receipt.get("main_detected", [])])
             except Exception as marking:
                 diagnostics.record("import_trace_mark_failed", error=marking, import_id=import_id)
         # Report completion only after the data commit has returned.
