@@ -1805,9 +1805,11 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     source.seek(0)
     if suffix == ".xml":
         raise ServiceError(400, "unsupported_file_type", "XML 文件不是可读取的电子对账单或 Excel 2003 工作簿，格式尚未适配")
-    if not extension and suffix == ".csv" and not table_xls.delimited_text(head[:4096]):
-        # A name without a suffix is read as CSV only when it has a delimited structure.
-        failure = ServiceError(400, "invalid_table_file", "不是可读取的表格：文件没有扩展名，也没有可识别的分隔结构")
+    if not extension and suffix == ".csv" and not table_xls.tabular_text(head[:4096], whole=len(head) <= 4096):
+        # A name without a suffix is read as CSV only when it has a table's structure;
+        # an empty one is an empty file, as it is inside a folder or archive.
+        failure = ServiceError(400, "invalid_table_file", "空文件" if not head else
+                               "不是可读取的表格：文件没有扩展名，也没有可识别的分隔结构")
         failure.failure_kind = "file"
         raise failure
     if is_pdf and cid is None:

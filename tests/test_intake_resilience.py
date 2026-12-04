@@ -238,24 +238,36 @@ FIXED_WIDTH = ("S22 99999991    99999992    000001 0115100100 999999000000000000
                "S30 99999991    99999992    000002 0115100200 9999990000000000000 000000000234 5999 08\r\n").encode("ascii")
 
 
+SUFFIXLESS_OUT = (b"203201151001000099991,01,99999991,999999999999901,SYNUP0001,0115100100,20320115 10:01:00,+000000001234\r\n"
+                  b"203201151002000099992,04,99999991,999999999999901,SYNUP0002,0115100200,20320115 10:02:00,-000000000234\r\n")
+
+
 @pytest.mark.parametrize("name, raw, table", [
     ("INN32011588ZM_999999999999901", FIXED_WIDTH, False),
     ("README", b"Synthetic notes about this folder.\nNothing tabular here.\n", False),
+    ("README.prose", None, False),
     (".localized", b"", None),
-    ("99999991_999999999999901_out", b"203201151001000099991,01,99999991,999999999999901,SYNUP0001,0115100100,20320115 10:01:00,+000000001234\r\n", True),
-], ids=["fixed-width", "readme", "localized-empty", "comma-delimited"])
-def test_a_member_without_suffix_reads_as_the_same_file_alone(client, make_case, name, raw, table):
-    # Review L-b and ft-u1b L1: with a delimited structure it is read as CSV,
-    # as alone; without one it is kept as an original in a container and
-    # refused alone as not a readable table.
+    ("99999991_999999999999901_out", SUFFIXLESS_OUT, True),
+], ids=["fixed-width", "readme", "readme-with-commas", "localized-empty", "comma-delimited"])
+@pytest.mark.parametrize("route", ["zip", "directory"])
+def test_a_member_without_suffix_reads_as_the_same_file_alone(client, make_case, name, raw, table, route):
+    # Review L-b, ft-u1b L1/L-c/L-d: with a table's structure (two or more lines,
+    # the same number of fields on each) it is read as CSV, as alone; without
+    # one it is kept as an original in a container and refused alone; an empty
+    # one is an empty file in both.
+    if raw is None:
+        # Prose with commas: the lines split into different numbers of fields.
+        name, raw = "README", b"Synthetic notes, written as prose.\nThis line has no comma\nAnd this, one more, with two.\n"
     cid = make_case("SYN suffixless member")
-    response = upload(client, cid, "settlement.zip", zipped([("a.csv", csv_bytes()), (name, raw)]))
+    members = [("a.csv", csv_bytes()), (name, raw)]
+    response = upload(client, cid, "settlement.zip", zipped(members)) if route == "zip" else directory(client, cid, members)
     assert response.status_code == 200, response.text
     view = response.json()
     assert view["table_summary"]["accepted"] == 3
     alone = upload(client, make_case("SYN suffixless alone"), name, raw)
     if table is None:
-        assert failures(view) == {name: "空文件"} and alone.status_code == 400
+        assert failures(view) == {name: "空文件"}
+        assert alone.status_code == 400 and alone.json()["error"]["message"] == "空文件"
     elif table:
         assert failures(view) == {} and alone.status_code == 200
         assert view["table_summary"]["unresolved"] == alone.json()["table_summary"]["unresolved"]

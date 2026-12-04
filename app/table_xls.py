@@ -345,9 +345,34 @@ def detected_suffix(head, suffix, *, whole=False):
 _DELIMITERS = ("\t", ",", ";", "|")
 
 
-def delimited_text(head):
-    """Whether the head is text with one column separator (see _delimited_text)."""
-    return _delimited_text(head)
+def tabular_text(head, *, whole=False):
+    """Whether text without a suffix has a table's structure: at least two lines,
+    one column separator, and the same number (two or more) of fields on every line.
+
+    A few lines of prose that happen to hold a comma are no table. Only the
+    complete lines of the head are judged (all of it when whole).
+    """
+    import codecs
+    import csv
+    import io
+    if not _delimited_text(head):
+        return False
+    if not whole:
+        head = head[:head.rfind(b"\n") + 1] if b"\n" in head else b""
+    for encoding in ("utf-8-sig", "utf-16", "gb18030") if head.startswith((b"\xff\xfe", b"\xfe\xff")) else ("utf-8-sig", "gb18030"):
+        try:
+            text = codecs.getincrementaldecoder(encoding)(errors="strict").decode(head, final=True)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        return False
+    lines = [line for line in text.replace("\r\n", "\n").split("\n") if line.strip()]
+    if len(lines) < 2:
+        return False
+    delimiter = next(mark for mark in _DELIMITERS if mark in lines[0] or any(mark in line for line in lines))
+    widths = {len(row) for row in csv.reader(io.StringIO("\n".join(lines)), delimiter=delimiter)}
+    return len(widths) == 1 and min(widths) >= 2
 
 
 def _delimited_text(head):

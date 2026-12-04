@@ -2486,7 +2486,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                         # Read by its first 4 KiB, as a single file is; the member's length says if that is all.
                         suffix = table_xls.detected_suffix(payload[:4096], suffix, whole=len(payload) <= 4096)
                         if (payload and not PurePosixPath(name).suffix and suffix == ".csv"
-                                and not table_xls.delimited_text(payload[:4096])):
+                                and not table_xls.tabular_text(payload[:4096], whole=len(payload) <= 4096)):
                             # No suffix and no delimited structure (README, .localized): not a
                             # table. Kept as an original, as a single upload of it is refused.
                             suffix = ""
