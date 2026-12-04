@@ -72,6 +72,7 @@ body.analysis-workspace { font: var(--font-size-body)/var(--line-height-body) va
 .analysis-result-heading h2 { font-size: var(--font-size-section-title); line-height: var(--line-height-section-title); font-weight: 600; }
 .analysis-result-heading p { color: var(--muted); font-size: var(--font-size-meta); line-height: var(--line-height-body); }
 .analysis-result-principle { flex: none; color: var(--muted); font-size: var(--font-size-meta); margin: -6px 0 14px; }
+.analysis-subheading { flex: none; font-size: var(--font-size-body); font-weight: 600; margin: 24px 0 12px; }
 .analysis-table-shell { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .analysis-results > .analysis-table-shell { flex: 0 1 auto; }
 .analysis-table-scroll { min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }

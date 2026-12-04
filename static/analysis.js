@@ -324,7 +324,8 @@ function bindResultTables(root = $('#results')) {
 function renderResultTabs() {
   $('#resultTabs').innerHTML = resultOrder.map(name => {
     const included = renderedAlgorithms.includes(name), waiting = analysisPhase === 'running' && $$('.alg').some(input => input.checked && input.value === name);
-    const value = included && renderedResults?.[name] ? count(renderedResults[name].count) : waiting ? '待结果' : '未运行';
+    const possible = included && renderedResults?.[name]?.possible_count ? ` · 可能 ${count(renderedResults[name].possible_count)}` : '';
+    const value = included && renderedResults?.[name] ? count(renderedResults[name].count) + possible : waiting ? '待结果' : '未运行';
     return `<button type="button" id="resultTab-${name}" class="analysis-result-tab" role="tab" data-algorithm="${name}" aria-controls="results" aria-selected="${name === activeResult}" tabindex="${name === activeResult ? '0' : '-1'}"${!included ? ' disabled' : ''}>${analysisMethods[name].label}<span class="analysis-tab-count">${value}</span></button>`;
   }).join('');
   for (const element of $$('[data-alg-count]')) element.textContent = renderedAlgorithms.includes(element.dataset.algCount) && renderedResults?.[element.dataset.algCount] ? count(renderedResults[element.dataset.algCount].count) : '—';
@@ -339,21 +340,31 @@ function renderResultCategory(name) {
   let content = '';
   const deferredNote = value.unassessed_observations ? `${count(value.unassessed_observations)} 条观察缺少本规则所需的有效金额或时间，未参与候选计算。` : '';
   const boundedScope = deferredNote + (value.truncated ? '搜索或显示已达上限；排序仅覆盖本次找到的有界候选，未显示结果不代表不存在。' : '排序仅覆盖本次有界搜索返回的候选。');
-  if (name === 'cycles') content = card(`环路检测 · ${esc(value.window_days ?? 7)} 天内按时序走完${subjects}`, `时序相容的闭环线索：每跳不早于上一跳；回转比例为近似值，时序与比例不证明同一笔本金或异常性质。${boundedScope}`,
-    value.cycles.length ? tbl(['序号', '环路路径', '跳数', '交易边金额合计', '回转比例', '时序（起 → 止）', '明细'], value.cycles.map((item, index) => {
+  if (name === 'cycles') {
+    const days = esc(value.window_days ?? 7), possible = value.possible_cycles || [];
+    const cycleTable = (items, label) => tbl(['序号', '环路路径', '跳数', '交易边金额合计', '回转比例', '时序（起 → 止）', '明细'], items.map((item, index) => {
       const ids = item.edges.map(edge => String(edge.id)).join(',');
       const closed = item.loop_names || [...item.accounts_names, item.accounts_names[0]];
       const ratio = typeof item.return_ratio === 'number' ? `${(item.return_ratio * 100).toFixed(1)}%` : '—';
       const ratioTitle = item.first_outflow != null && item.last_inflow != null
         ? `首笔转出 ${money(item.first_outflow, item.currency)} → 末笔回流 ${money(item.last_inflow, item.currency)}`
         : '';
+      const span = item.span_days != null ? `${esc(item.span_days)} 天`
+        : item.span_days_min != null && item.span_days_max != null ? `${esc(item.span_days_min)}–${esc(item.span_days_max)} 天` : '';
       const timing = item.start_time && item.end_time
-        ? `${esc(item.start_time)} → ${esc(item.end_time)}${item.span_days != null ? `（${esc(item.span_days)} 天）` : ''}`
-        : item.span_days != null ? `${esc(item.span_days)} 天` : '—';
+        ? `${esc(item.start_time)} → ${esc(item.end_time)}${span ? `（${span}）` : ''}`
+        : span || '—';
       const canvasName = `环流 ${closed.join('→')}`.slice(0, 60);
       const firstFlow = String(item.edges?.[0]?.id || '');
       return `<tr data-ids="${esc(ids)}" data-first="${esc(firstFlow)}"><td class="analysis-sequence">${index + 1}</td><td>${esc(closed.join(' → '))}</td><td class="analysis-hops">${esc(item.len)} 跳</td><td class="amt">${fundsMoney(item.funds, item.total, item.currency)}</td><td class="amt" title="${esc(ratioTitle)}">${ratio}</td><td>${timing}${item.temporal_status === 'unknown' ? '（时序未确定）' : ''}</td><td class="analysis-table-action"><button class="btn small btn-detail" type="button" aria-expanded="false">查看明细</button><button class="btn small btn-track" type="button" data-canvas="${esc(canvasName)}" title="把这条闭环的 ${esc(item.len)} 笔流水放到独立画布（不与已有上图混在一起）">一键上图</button></td></tr>`;
-    }).join(''), '环路检测') : '<div class="analysis-empty">当前有界搜索未返回资金闭环线索</div>', value.count);
+    }).join(''), label);
+    const definite = value.cycles.length ? cycleTable(value.cycles, '环路检测')
+      : possible.length ? `<p class="analysis-result-principle">没有确定在 ${days} 天内走完的资金闭环。</p>`
+        : '<div class="analysis-empty">当前有界搜索未返回资金闭环线索</div>';
+    const maybe = possible.length ? `<h3 class="analysis-subheading">可能成环（时刻未知）· ${count(possible.length)} 个</h3><p class="analysis-result-principle">这些闭环里有只写日期或零点的记录，当天几点发生不明，记录跨度可能在 ${days} 天内，也可能超出，不计入上面的环路数。括号内为跨度的最短与最长天数。</p>${cycleTable(possible, '可能成环')}` : '';
+    content = card(`环路检测 · ${days} 天内按时序走完${subjects}`, `时序相容的闭环线索：每跳不早于上一跳；只写日期或零点的记录按当天任何时刻计算跨度；回转比例为近似值，时序与比例不证明同一笔本金或异常性质。${boundedScope}`,
+      definite + maybe, value.count);
+  }
   if (name === 'fast_flows') content = card(`快进快出 · ${esc(value.window_minutes)} 分钟内 ±${esc(percent(value.tolerance))}${subjects}`, `短窗口内按币种配对转入与转出，差额与时间仅作为复核线索。${deferredNote}`,
     value.pairs.length ? tbl(['配对账户', '转入', '短窗内转出', '转出合计 / 差额', '最大延迟', '明细'], value.pairs.map(item => {
       const ids = [item.in_flow.id, ...item.out_flows.map(flow => flow.id)].map(String).join(',');
