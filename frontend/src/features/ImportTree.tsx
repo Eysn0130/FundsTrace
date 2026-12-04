@@ -39,7 +39,8 @@ export function importState(item: ImportItem, node?: ImportTreeNode) {
   }
   if (item.phase === 'ready') return { label: '待确认', icon: 'import-clock', tone: 'accent', active: false };
   if (item.phase === 'queued') return { label: '排队中', icon: 'import-clock', tone: 'muted', active: false };
-  const reading = item.phase === 'uploading' && item.rowsRead ? `识别中 · 已读 ${item.rowsRead.toLocaleString('zh-CN')} 行` : '识别中';
+  const reading = item.phase === 'uploading' && item.rowsRead ? `识别中 · 已读 ${item.rowsRead.toLocaleString('zh-CN')} 行`
+    : item.phase === 'uploading' && item.previewNote ? item.previewNote : '识别中';
   return { label: item.phase === 'uploading' || item.phase === 'previewing' ? reading : item.job?.stage === 'importing' ? '导入中' : '识别中', icon: 'import-loader', tone: 'accent', active: true };
 }
 const metadataHeadings = ['数据大小', '数据行数', '处理摘要', '导入时长'];
