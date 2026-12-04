@@ -1358,7 +1358,8 @@ def _table_mapping(mode, mapping, columns, *, profile, reject_nonposting_amounts
 
 def _feedback_summary(plan):
     stats = plan["stats"]
-    return {"profile": plan["profile"], "record_total": len(plan["records"]),
+    return {"profile": plan["profile"],
+            "record_total": sum(not feedback_import.is_attachment(record) for record in plan["records"]),
             "transaction_total": stats["total"], "accepted": len(plan["rows"]),
             "review": stats["review"], "non_transaction": stats["non_transaction"],
             "non_monetary": stats["non_monetary"], "unresolved": stats["unresolved"],
@@ -1368,7 +1369,8 @@ def _feedback_summary(plan):
             "review_examples": [{k: r[k] for k in ("member_path", "source_row", "reason_code")}
                                 for r in plan["records"] if r["disposition"] == "review"][:10],
             "unresolved_examples": [{k: r[k] for k in ("member_path", "source_row", "reason_code")}
-                                    for r in plan["records"] if r["disposition"] == "unresolved"][:10],
+                                    for r in plan["records"] if r["disposition"] == "unresolved"
+                                    and not feedback_import.is_attachment(r)][:10],
             **({"not_imported": plan["not_imported"]} if plan.get("not_imported") else {})}
 
 

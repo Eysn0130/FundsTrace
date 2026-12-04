@@ -168,3 +168,19 @@ def test_members_not_imported_survive_the_case_package_and_show_in_the_records(c
     assert registered(restored_id, source["source_id"]) == listed
     totals = client.get(f"/api/v1/cases/{restored_id}/stats").json()["amount_totals"]
     assert totals == [{"currency": "CNY", "amount": "12.75"}]
+
+
+def test_members_not_imported_are_counted_apart_from_the_transactions(client):
+    """Review of fa3ce0e (low 1): the registered attachments were counted as
+    transactions in the totals and as skipped rows."""
+    content = _with(archive([ROWS[0]]), {"synthetic/README": "说明".encode(), "synthetic/other.csv": "列一\n甲\n".encode()})
+    plan = feedback_import.parse(io.BytesIO(content))
+    assert [(item["member_path"], item["reason"]) for item in plan["not_imported"]] == [
+        ("synthetic/README", "non_csv_member"), ("synthetic/other.csv", "unknown_schema")]
+    assert (plan["stats"]["total"], plan["stats"]["ok"], plan["stats"]["skipped"], plan["stats"]["unresolved"]) == (1, 1, 0, 0)
+    cid = _case(client, "Synthetic feedback counted apart")
+    view = preview(client, cid, content)
+    assert (view["feedback"]["transaction_total"], view["feedback"]["unresolved"]) == (1, 0)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done"
+    assert (job["result"]["total"], job["result"]["ok"], job["result"]["skipped"]) == (1, 1, 0)

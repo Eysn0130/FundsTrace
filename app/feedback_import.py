@@ -207,6 +207,11 @@ def _refusal(not_imported):
     return codes[0] if codes else "non_csv_member"
 
 
+def is_attachment(record):
+    """A record registering a member v10 did not import; never a transaction record."""
+    return record["details"].get("role") == ATTACHMENT_ROLE
+
+
 def attachment_details(reason):
     metadata = reason == "system_metadata"
     return {"role": ATTACHMENT_ROLE, "financial_effect": "not_a_flow" if metadata else "undetermined",
@@ -629,11 +634,16 @@ def refresh_stats(plan):
                            "non_transaction", "auxiliary", "cancelled"), 0)
     reasons, currency_totals, direction_totals = {}, {}, {}
     by_number = {}
+    attachments = 0
     for record in records:
-        counts[record["disposition"]] += 1
         reason = record["reason_code"]
         reasons[reason] = reasons.get(reason, 0) + 1
         by_number[record["record_no"]] = record
+        if is_attachment(record):
+            # Counted apart from the transaction totals (review of fa3ce0e, low 1).
+            attachments += 1
+            continue
+        counts[record["disposition"]] += 1
     for row in rows:
         currency, amount = row["currency"], row["amount"]
         currency_totals[currency] = _add_money(currency_totals.get(currency, Decimal(0)), amount)
@@ -641,14 +651,15 @@ def refresh_stats(plan):
         direction = {"进": "in", "入": "in", "出": "out"}[source_direction]
         totals = direction_totals.setdefault(currency, {"in": Decimal(0), "out": Decimal(0)})
         totals[direction] = _add_money(totals[direction], amount)
-    stats = {"total": len(records) - counts["auxiliary"], "ok": len(rows),
+    stats = {"total": len(records) - attachments - counts["auxiliary"], "ok": len(rows),
              "skipped": sum(counts[key] for key in ("review", "unresolved", "non_monetary",
                                                      "non_transaction", "cancelled")),
              "bad_examples": [{"source_row": record["record_no"], "reason": record["reason_code"],
                                "member_path": record["member_path"], "member_row": record["source_row"]}
-                              for record in records if record["disposition"] in ("review", "unresolved")][:3],
+                              for record in records if record["disposition"] in ("review", "unresolved")
+                              and not is_attachment(record)][:3],
              **{key: counts[key] for key in ("review", "non_transaction", "auxiliary", "non_monetary", "unresolved")},
-             "record_total": len(records), "members": len(plan["members"]), "reason_counts": reasons,
+             "record_total": len(records) - attachments, "members": len(plan["members"]), "reason_counts": reasons,
              "currency_totals": {key: format(value, ".2f") for key, value in currency_totals.items()},
              "currency_direction_totals": {
                  key: {direction: format(value, ".2f") for direction, value in totals.items()}
@@ -842,13 +853,14 @@ def parse(source, *, profile=PROFILE, transaction_status_policy=None) -> dict:
         row["_record_key"] = record["record_key"]
     bad_examples = [{"source_row": record["record_no"], "reason": record["reason_code"],
                      "member_path": record["member_path"], "member_row": record["source_row"]}
-                    for record in records if record["disposition"] in ("review", "unresolved")][:3]
+                    for record in records if record["disposition"] in ("review", "unresolved")
+                    and not is_attachment(record)][:3]
     stats = {"total": transaction_total, "ok": len(rows),
              "skipped": counts["review"] + counts["unresolved"] + counts["non_monetary"] + counts["non_transaction"],
              "bad_examples": bad_examples, "review": counts["review"],
              "non_transaction": counts["non_transaction"], "auxiliary": counts["auxiliary"],
              "non_monetary": counts["non_monetary"], "unresolved": counts["unresolved"],
-             "record_total": len(records), "members": len(members),
+             "record_total": len(records) - len(not_imported or ()), "members": len(members),
              "reason_counts": reason_counts,
              "currency_totals": {key: format(value, ".2f") for key, value in currency_totals.items()},
              "currency_direction_totals": {
