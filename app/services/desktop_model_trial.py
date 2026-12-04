@@ -28,6 +28,8 @@ _MAX_REFS = 6
 # this boundary do not establish equal source values.
 _REFERENCE_EXCERPT = 120
 _NO_THINK = "<|im_start|>assistant\n<think>\n\n</think>\n\n"
+# The chat template switch that renders the empty think block above.
+_THINKING_OFF = {"enable_thinking": False}
 _DEFER = "DEFER"
 _UNREADABLE = {"import_not_found", "source_missing", "source_changed", "unsafe_upload_storage"}
 
@@ -642,7 +644,7 @@ class _LoopbackProvider:
             return self._request(_RECHECK, route, payload)
 
         rendered = request("/apply-template", {
-            "messages": [{"role": "user", "content": material}], "chat_template_kwargs": {"enable_thinking": False}})
+            "messages": [{"role": "user", "content": material}], "chat_template_kwargs": _THINKING_OFF})
         expected = "<|im_start|>user\n" + material.strip() + "<|im_end|>\n" + _NO_THINK
         if rendered.get("prompt") != expected:
             raise ProviderError("thinking-disabled prompt did not match")
