@@ -555,6 +555,9 @@ create table if not exists case_rereads (
     updated_at_utc timestamp not null, code_identity varchar, review_json varchar,
     tracked_digest varchar, attempts integer not null default 0, forced boolean not null default false
 );
+alter table case_rereads add column if not exists tracked_digest varchar;
+alter table case_rereads add column if not exists attempts integer default 0;
+alter table case_rereads add column if not exists forced boolean default false;
 -- Revision folders no longer needed, deleted after the commit that released
 -- them and again at the next start: never found by scanning.
 create table if not exists reread_folder_gc (
