@@ -1192,6 +1192,11 @@ def _pending_candidates(case_id, used):
         ), fits as (
             select l.id,n.account from loose l join named n on n.own_name=l.counter_name
             union select id,account from digits
+            -- A spelling of the same digits that does not join (split at other
+            -- places, or under another name) may still be the account (F15).
+            union select l.id,m.account from loose l join base b on b.id=l.id
+                join account_spelling_matches m on m.case_id=?
+                    and m.raw=case when l.paying then b.raw_payee_account else b.raw_payer_account end
         ), linked as (
             select l.id,l.paying,min(n.account) link_account from loose l join fits n on n.id=l.id
             where l.counter not in (select account from own) and n.account<>l.counter
@@ -1211,7 +1216,7 @@ def _pending_candidates(case_id, used):
         from keyed b where exists(select 1 from keys k where k.key_payer=coalesce(b.link_payer,b.payer_account)
             and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency)
           or b.id in (select partial_id from opposite) or b.id in (select id from opposite)
-        order by b.trade_time,b.id""", [case_id, case_id, case_id, case_id])
+        order by b.trade_time,b.id""", [case_id, case_id, case_id, case_id, case_id])
     return [row for row in rows if row["id"] not in used]
 
 
@@ -1331,7 +1336,7 @@ def _adjacent(payer, payee, dated):
     return abs(_day(payer) - _day(payee)) <= PENDING_DAYS
 
 
-def _three_day(buckets, rules, boundary):
+def _three_day(buckets, rules, boundary, spans=None):
     """The pairs the three-day rule folds: ``[(payer row, payee row)]``.
 
     ``buckets`` are each key's ``(payers, payees)`` records. A payment folds
@@ -1347,7 +1352,15 @@ def _three_day(buckets, rules, boundary):
     disagree (no rule pairs it), still competes but never folds. A date-only
     record on a boundary day of either ledger (``boundary(row)``) waits, as
     under the same-day rule. A record with more than RULE_SCAN records in
-    its window is read as contested."""
+    its window is read as contested.
+
+    The rule sees only what the ledgers cover (review of b57bdd9, high 1):
+    a pair folds only when each ledger's coverage (``spans``: own account ->
+    first and last day of its records) holds every day from one record to
+    the other, and neither record lies on either ledger's first or last day;
+    otherwise it waits. A candidate the user told apart (``rules.apart``)
+    still competes (medium 3): a pair left unique only because the user
+    said "two payments" about another one waits with a dot."""
     order = lambda node: (_day(node), node.get("_order", ()), node["id"])
     near, meets = defaultdict(set), {}
     for payers, payees in buckets:
@@ -1365,13 +1378,26 @@ def _three_day(buckets, rules, boundary):
                     if rules.allows(payer["id"], payee["id"]):
                         near[node["cls"]].add(other["cls"])
                         meets[node["cls"], other["cls"]] = (payer, payee)
+                    elif frozenset((payer["id"], payee["id"])) in rules.apart:
+                        near[node["cls"]].add(other["cls"])
     pairs = []
     for (first, second), (payer, payee) in sorted(meets.items(), key=lambda item: item[0]):
         if (first == payer["cls"] and near[first] == {second} and near[second] == {first}
                 and payer["basis"] == payee["basis"] and not boundary(payer) and not boundary(payee)
+                and _covered(payer, payee, spans or {})
                 and not any(node["link_payer"] or node["link_payee"] or node["event_conflict"] for node in (payer, payee))):
             pairs.append((payer, payee))
     return pairs
+
+
+def _covered(payer, payee, spans):
+    """Both ledgers cover every day between the two records, beyond either record's own day."""
+    low, high = sorted((payer["trade_time"].date(), payee["trade_time"].date()))
+    for ledger in (payer["self_account"], payee["self_account"]):
+        first, last = spans.get(ledger, (None, None))
+        if first is None or not first < low or not high < last:
+            return False
+    return True
 
 
 class _Rules:
@@ -1819,7 +1845,9 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None):
         return row["id"] in dated and any(row["trade_time"].date() in coverage.get(account, ())
                                           for account in (row["payer_account"], row["payee_account"]))
 
-    pairs = _three_day([sides for sides in by_key.values() if sides[0] and sides[1]], rules, boundary)
+    buckets = [sides for sides in by_key.values() if sides[0] and sides[1]]
+    spans = _coverage(case_id, {row["self_account"] for sides in buckets for row in (*sides[0], *sides[1])})
+    pairs = _three_day(buckets, rules, boundary, spans)
     folds = [("three_day", *((row["cls"], (row["id"] in dated, row["trade_time"])) for row in pair)) for pair in pairs]
     # A payment the rule folded leaves every relation it stands on.
     gone = {row["cls"] for pair in pairs for row in pair}
@@ -1860,16 +1888,63 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None):
 
 
 def _decisions(case_id):
-    """Every recorded decision with its members' sides, by decision id."""
-    rows = db.q_raw("""select d.decision_id,d.seq,d.verdict,d.actor,m.flow_id,m.side
+    """Every recorded decision with its members' sides, by decision id.
+
+    A member names the record it was given on while that record exists. A
+    record withdrawn and added again (in another container, say) is another
+    record: the member is found again through the original row it was read
+    from, by the digest of its member's bytes and its physical row, when
+    exactly one record holds such a row now (review of b57bdd9, as the
+    same-side answers are found again); otherwise it names no record."""
+    rows = db.q_raw("""select d.decision_id,d.seq,d.verdict,d.actor,m.flow_id,m.side,m.source_id,m.source_row,
+            f.id is not null present
         from mirror_decisions d join mirror_decision_members m on m.case_id=d.case_id and m.decision_id=d.decision_id
+        left join flows f on f.case_id=m.case_id and f.id=m.flow_id
         where d.case_id=?""", [case_id])
+    found = _rebound(case_id, {(row["source_id"], int(row["source_row"])) for row in rows
+                               if not row["present"] and row["source_id"]})
     grouped = {}
     for row in rows:
         item = grouped.setdefault(row["decision_id"], {"seq": row["seq"], "verdict": row["verdict"], "actor": row["actor"],
                                                        "sides": {}})
-        item["sides"][int(row["flow_id"])] = row["side"]
+        flow_id = int(row["flow_id"]) if row["present"] else found.get((row["source_id"], int(row["source_row"])))
+        if flow_id is not None:
+            item["sides"][flow_id] = row["side"]
     return grouped
+
+
+def decision_members(case_id, decision_ids):
+    """``[(decision, record, side, source id, source row, digest, parser)]`` for a package: each member of
+    these decisions as the record it names now, with that record's current sources."""
+    decisions = _decisions(case_id)
+    wanted = set(decision_ids)
+    sides = [(decision_id, flow_id, side) for decision_id, item in decisions.items() if decision_id in wanted
+             for flow_id, side in item["sides"].items()]
+    sources = _sources(case_id, {flow_id for _, flow_id, _ in sides})
+    return sorted({(decision_id, flow_id, side, *source) for decision_id, flow_id, side in sides
+                   for source in (sorted(sources.get(flow_id, ())) or [("", 0, "", "")])})
+
+
+def _rebound(case_id, sources):
+    """``{(source id, source row): record}`` for original rows whose record is gone: the one record that
+    now holds a row of the same member bytes and physical row, if exactly one does."""
+    if not sources:
+        return {}
+    wanted = sorted(sources)
+    rows = db.q_raw("""with original as (
+            select k.k_source,k.k_row,m.sha256 member_sha256,r.source_row physical
+            from (select unnest(?::varchar[]) k_source,unnest(?::bigint[]) k_row) k
+            join import_records r on r.case_id=? and r.source_id=k.k_source and r.record_no=k.k_row
+            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        ) select o.k_source,o.k_row,min(fs.flow_id) flow_id,count(distinct fs.flow_id) holders
+        from original o
+        join import_members m on m.case_id=? and m.sha256=o.member_sha256
+        join import_records r on r.case_id=m.case_id and r.source_id=m.source_id and r.member_path=m.member_path
+            and r.source_row=o.physical and r.disposition<>'removed'
+        join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id and op.active
+        join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
+        group by o.k_source,o.k_row""", [[source for source, _ in wanted], [row for _, row in wanted], case_id, case_id])
+    return {(row["k_source"], int(row["k_row"])): int(row["flow_id"]) for row in rows if row["holders"] == 1}
 
 
 def pair_facts(case_id, decisions, rows):
@@ -2162,54 +2237,103 @@ def _card_bindings(case_id, cards):
 
 
 def _same_answers(case_id):
-    """``{(payer, payee): decision_id}`` for the standing "same" facts."""
-    facts, _, decisions = _standing(case_id)
+    """``{(payer, payee): decision_id}`` for the standing "same" facts that can apply now.
+
+    A fact waits while either record is confirmed as an event or out of the
+    two-ledger shape (_applies); what it reads then waits with it (review of
+    b57bdd9). Whether the two records sit on one relation is what the
+    reading itself states, so that is not asked here."""
+    facts, rows, decisions = _standing(case_id)
     same = {}
     for pair, (relation, decision_id) in facts.items():
         sides = decisions.get(decision_id, {}).get("sides", {})
         payer = next((flow_id for flow_id in pair if sides.get(flow_id) == "payer"), None)
         payee = next((flow_id for flow_id in pair if sides.get(flow_id) == "payee"), None)
-        if relation == "same" and payer is not None and payee is not None:
+        if (relation == "same" and payer is not None and payee is not None
+                and not any(rows[flow_id]["confirmed"] or not rows[flow_id]["shaped"] for flow_id in (payer, payee))):
             same[(payer, payee)] = decision_id
     return same
 
 
-def judged_partials(case_id):
-    """``{(record, number): (account, decision_id)}``: a "same" answer about a record written to a masked or
-    scientific-notation number and a receipt or payment on an own account reads that record's number as the
-    account (F15/F12). Only that record: the number may be someone else's on another record."""
-    from . import account_keys
+def judged_readings(case_id):
+    """``{(record, number): (account, decision_id)}``: a "same" answer about a record written to a number no
+    ledger owns (a card, a masked or scientific-notation number) and a receipt or payment on an own account
+    reads that one record's number as the account (F34, F15/F12; review of b57bdd9, high 2). The number may
+    be someone else's on another record: whether it is the account's everywhere is _judged_cards' question."""
     same = _same_answers(case_id)
-    links = {pair: link for pair, link in _card_links(case_id, list(same)).items()
-             if account_keys.partial_number(link[0]) is not None}
+    links = _card_links(case_id, list(same))
     if not links:
         return {}
     ids = sorted({flow_id for pair in links for flow_id in pair})
-    raw = {row["id"]: row for row in db.q_raw("""select id,payer_account,payee_account from flows
-        where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, ids])}
+    raw = {row["id"]: row for row in db.q_raw("""select f.id,f.payer_account,f.payee_account,
+            coalesce(q.account,f.payee_account) spelled_payee
+        from flows f left join account_spellings q on q.case_id=f.case_id and q.raw=f.payee_account
+        where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, ids])}
     found = {}
     for (payer, payee), (number, account) in links.items():
-        flow_id = payer if raw[payer]["payee_account"] == number else payee
-        found[(flow_id, number)] = (account, same[(payer, payee)])
+        # The record written to the number, and the number as that record writes it.
+        if raw[payer]["spelled_payee"] == number:
+            found[(payer, raw[payer]["payee_account"])] = (account, same[(payer, payee)])
+        else:
+            found[(payee, raw[payee]["payer_account"])] = (account, same[(payer, payee)])
     return found
+
+
+def _card_names(case_id, links):
+    """``({own name: {own account}}, {pair: (name the answered record states, {names other records of the
+    number state})})`` for these answered links."""
+    owners = defaultdict(set)
+    if not links:
+        return owners, {}
+    for row in db.q_raw("""select distinct self_account,trim(self_name) own_name from effective_flows
+            where case_id=? and coalesce(trim(self_name),'')<>''""", [case_id]):
+        owners[row["own_name"]].add(row["self_account"])
+    ids = sorted({flow_id for pair in links for flow_id in pair})
+    cards = sorted({card for card, _ in links.values()})
+    spelled = """from flows f left join account_spellings p on p.case_id=f.case_id and p.raw=f.payer_account
+        left join account_spellings q on q.case_id=f.case_id and q.raw=f.payee_account
+        left join account_spellings s on s.case_id=f.case_id and s.raw=f.self_account"""
+    rows = db.q_raw(f"""select f.id,coalesce(p.account,f.payer_account) payer,coalesce(q.account,f.payee_account) payee,
+            coalesce(s.account,f.self_account) own,trim(coalesce(f.payer_name,'')) payer_name,
+            trim(coalesce(f.payee_name,'')) payee_name {spelled}
+        where f.case_id=? and (f.id in (select unnest(?::bigint[])) or coalesce(p.account,f.payer_account) in
+            (select unnest(?::varchar[])) or coalesce(q.account,f.payee_account) in (select unnest(?::varchar[])))""",
+        [case_id, ids, cards, cards])
+    by_id = {row["id"]: row for row in rows}
+    names = defaultdict(set)
+    for row in rows:
+        for side in ("payer", "payee"):
+            if row[side] in cards and row["own"] != row[side] and row[side + "_name"]:
+                names[row[side]].add((row["id"], row[side + "_name"]))
+    stated = {}
+    for (payer, payee), (card, _) in links.items():
+        holder = by_id[payer] if by_id[payer]["payee"] == card else by_id[payee]
+        name = holder["payee_name"] if holder["payee"] == card else holder["payer_name"]
+        stated[(payer, payee)] = (name, {other for flow_id, other in names[card] if flow_id not in (payer, payee)})
+    return owners, stated
 
 
 def _judged_cards(case_id):
     """Store the card-to-account aliases the standing "same" answers state; True when they changed.
 
-    A "same" answer about a payment to a number no ledger owns and the
-    receipt on an own account (a pair linked by name only, _pending_candidates)
-    states that the number is that account's: the alias has the answer as its
-    basis and leaves with it. A number the tables already tie to another
-    account, or to several, is a binding, not an alias (F48): none."""
+    A "same" answer reads its own record's number as the account
+    (judged_readings). It makes the number that account's on the card's other
+    records too only when (review of b57bdd9, high 2): the account is the one
+    own account of the name the answered record states; no other record
+    written to the number names the owner of another own account; and the
+    tables tie the number to no other account (F48). The alias has the
+    answer as its basis and leaves with it. A masked or scientific-notation
+    number is never an alias."""
     from . import account_keys
     same = _same_answers(case_id)
-    # A masked or scientific-notation number is read per record (judged_partials), never as an alias.
     links = {pair: link for pair, link in _card_links(case_id, list(same)).items()
              if account_keys.partial_number(link[0]) is None}
     bound = _card_bindings(case_id, {card for card, _ in links.values()})
+    owners, stated = _card_names(case_id, links)
     found = sorted({(card, account, same[pair]) for pair, (card, account) in links.items()
-                    if bound.get(card, {account}) == {account}})
+                    if bound.get(card, {account}) == {account}
+                    and owners.get(stated[pair][0]) == {account}
+                    and not any(owners.get(name, set()) - {account} for name in stated[pair][1])})
     before = {(row["card"], row["account"], row["decision_id"]) for row in db.q_raw(
         "select card,account,decision_id from mirror_card_aliases where case_id=?", [case_id])}
     if before != set(found):

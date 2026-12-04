@@ -6,12 +6,25 @@ pair there: each has no other candidate on the other ledger within 3 days. Pairs
 within 3 days but with a competing candidate, wait for judgment (a yellow dot). Pairs more than 10 days
 apart are two payments, without a dot. The 120-second rule (with its exact comparison of several
 candidates) and "differing order numbers never fold by rule" stay as they were. A rule fold can be
-answered "two payments". Expected counts are worked by hand from the synthetic rows.
+answered "two payments". The rule sees only what both ledgers cover (review of b57bdd9): each ledger here
+also books 1.00 with an unrelated party on 20 December 2025 and 1 January 2027, so their coverage holds
+every pair; ``_state`` leaves those four payments out. Expected counts are worked by hand from the synthetic
+rows.
 """
 import pytest
 
 from test_cross_source_support import register
 from test_ledger_mirror_pairs import ledger, listing, stats, track_all
+
+
+COVER = ("2025-12-20 09:00:00", "2027-01-01 09:00:00")
+
+
+def _covered(own, flag, rows, summaries=False):
+    """``rows`` with a 1.00 transfer to an unrelated party before and after them, so the ledger's coverage
+    holds every pair the test names."""
+    first, last = (f"{stamp},{own},SYN-Z-0009,{flag},1.00,1.00" + ("," if summaries else "") for stamp in COVER)
+    return [first, *rows, last]
 
 
 def _book(name, own, counter, flag, times, summaries=None):
@@ -21,7 +34,7 @@ def _book(name, own, counter, flag, times, summaries=None):
     for number, stamp in enumerate(times, 1):
         balance = (1000 - 100 * number) if flag == "借" else (500 + 100 * number)
         rows.append(f"{stamp},{own},{counter},{flag},100.00,{balance}.00" + (f",{summaries[number - 1]}" if summaries else ""))
-    return name, (head + "\n" + "\n".join(rows) + "\n").encode()
+    return name, (head + "\n" + "\n".join(_covered(own, flag, rows, bool(summaries))) + "\n").encode()
 
 
 def _case(client, make_case, payer_times, payee_times, *, payee_first=False, payer_notes=None, payee_notes=None):
@@ -38,7 +51,7 @@ def _state(client, cid):
     """(payments counted, records folded by rule, pending groups as (payers, payees))."""
     count, _, folded = stats(client, cid)
     graph = client.get("/api/graph", params={"case_id": cid}).json()
-    return count["upper"], folded, sorted((len(group["payer_ids"]), len(group["payee_ids"])) for group in graph["mirror_pending"])
+    return count["upper"] - 4, folded, sorted((len(group["payer_ids"]), len(group["payee_ids"])) for group in graph["mirror_pending"])
 
 
 @pytest.mark.parametrize("payee_first", [False, True])
@@ -93,8 +106,8 @@ def test_a_three_day_fold_can_be_answered_two_payments_and_back(client, make_cas
     cid = _case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-04 10:00:00"])
     assert _state(client, cid) == (1, 1, [])
     items = listing(client, cid)["items"]
-    payer = next(str(item["id"]) for item in items if item["self_account"] == "SYN-A-0001")
-    payee = next(str(item["id"]) for item in items if item["self_account"] == "SYN-B-0002")
+    payer = next(str(item["id"]) for item in items if item["self_account"] == "SYN-A-0001" and item["amount"] == "100.00")
+    payee = next(str(item["id"]) for item in items if item["self_account"] == "SYN-B-0002" and item["amount"] == "100.00")
 
     def answer(group, verdict):
         revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
@@ -117,12 +130,12 @@ def test_twenty_pairs_of_distinct_amounts_fold_without_a_review(client, make_cas
     cid = make_case("Synthetic twenty pairs")
     payer = [f"2026-01-{day:02d} 10:00:00,SYN-A-0001,SYN-B-0002,借,{100 + day}.00,{9000 - day}.00" for day in range(1, 21)]
     payee = [f"2026-01-{day + 1:02d} 09:00:00,SYN-B-0002,SYN-A-0001,贷,{100 + day}.00,{500 + day}.00" for day in range(1, 21)]
-    register(client, cid, ledger("payer.csv", payer))
-    register(client, cid, ledger("payee.csv", payee))
+    register(client, cid, ledger("payer.csv", _covered("SYN-A-0001", "借", payer)))
+    register(client, cid, ledger("payee.csv", _covered("SYN-B-0002", "贷", payee)))
     track_all(client, cid)
     count, _, folded = stats(client, cid)
     graph = client.get("/api/graph", params={"case_id": cid}).json()
-    assert (count["upper"], folded, graph["mirror_pending"]) == (20, 20, [])
+    assert (count["upper"] - 4, folded, graph["mirror_pending"]) == (20, 20, [])
 
 
 def test_a_large_group_folds_its_unique_pairs_first(client, make_case):
@@ -143,6 +156,8 @@ def test_a_competitor_imported_later_reopens_a_three_day_fold(client, make_case)
     later, two days after the payment, competes: on rebuild the three wait with a dot."""
     cid = _case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-03 10:00:00"])
     assert _state(client, cid) == (1, 1, [])
-    register(client, cid, _book("payee-more.csv", "SYN-B-0002", "SYN-A-0001", "贷", ["2026-01-04 10:00:00"]))
+    more = ("交易时间,本方账号,对方账号,借贷标志,交易金额,余额\n"
+            "2026-01-04 10:00:00,SYN-B-0002,SYN-A-0001,贷,100.00,700.00\n").encode()
+    register(client, cid, ("payee-more.csv", more))
     track_all(client, cid)
     assert _state(client, cid) == (3, 0, [(1, 2)])

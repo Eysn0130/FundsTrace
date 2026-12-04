@@ -1,0 +1,227 @@
+"""Review of b57bdd9 (S2b): the three-day rule, answered card readings, spellings and long numbers.
+
+Each case is worked by hand from synthetic rows; the comment on each test states what b57bdd9 did.
+"""
+import io
+import zipfile
+
+import pytest
+
+from test_card_account_alias import _answer
+from test_cross_source_support import register, withdraw
+from test_ledger_mirror_pairs import track_all
+
+HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额\n"
+ZHANG, CARD = "6217000000000001", "6222000011112222"
+LI1, LI2 = "6230000000000002", "6230000000000003"
+
+
+def _csv(name, *rows):
+    return name, (HEAD + "".join(row + "\n" for row in rows)).encode()
+
+
+def _state(client, cid):
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    return (stats["funds"]["count"]["upper"], [(item["currency"], item["amount"]) for item in stats["amount_totals"]],
+            sorted((edge["source"], edge["target"], edge["cnt"]) for edge in graph["edges"]), len(graph["mirror_pending"]))
+
+
+def _case(client, make_case, *books, title=None):
+    cid = make_case(title or f"Synthetic review {books[0][1][-50:]!r}")
+    for book in books:
+        register(client, cid, book)
+    track_all(client, cid)
+    return cid
+
+
+# High 1: the three-day rule sees only what both ledgers cover --------------
+
+def test_a_pair_beyond_one_ledgers_coverage_waits_with_a_dot(client, make_case):
+    """A's ledger holds 1 January only; B's starts on 3 January. On b57bdd9 the two records of 100 folded:
+    3 payments, 112. Neither ledger covers the days between them: 4 payments, 212, and a dot."""
+    cid = _case(client, make_case,
+                _csv("payer.csv", "2026-01-01 09:00:00,SYN-A-0001,甲,SYN-D-0004,丁,借,5.00,995.00",
+                     "2026-01-01 10:00:00,SYN-A-0001,甲,SYN-B-0002,乙,借,100.00,895.00"),
+                _csv("payee.csv", "2026-01-03 15:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.00,600.00",
+                     "2026-01-10 09:00:00,SYN-B-0002,乙,SYN-E-0005,戊,贷,7.00,607.00"))
+    count, totals, _, dots = _state(client, cid)
+    assert (count, totals, dots) == (4, [("CNY", "212.00")], 1)
+
+
+def test_a_pair_inside_both_coverages_folds(client, make_case):
+    """The same pair with both ledgers covering 30 December to 10 January: folded, 4 payments, 113."""
+    cid = _case(client, make_case,
+                _csv("payer.csv", "2025-12-30 09:00:00,SYN-A-0001,甲,SYN-D-0004,丁,借,5.00,995.00",
+                     "2026-01-01 10:00:00,SYN-A-0001,甲,SYN-B-0002,乙,借,100.00,895.00",
+                     "2026-01-10 10:00:00,SYN-A-0001,甲,SYN-D-0004,丁,借,1.00,894.00"),
+                _csv("payee.csv", "2025-12-31 15:00:00,SYN-B-0002,乙,SYN-E-0005,戊,贷,1.00,501.00",
+                     "2026-01-03 15:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.00,601.00",
+                     "2026-01-10 09:00:00,SYN-B-0002,乙,SYN-E-0005,戊,贷,7.00,608.00"))
+    count, totals, _, dots = _state(client, cid)
+    assert (count, totals, dots) == (5, [("CNY", "114.00")], 0)
+
+
+# Medium 3: a candidate the user told apart still competes ------------------
+
+def _answer_pair(client, cid, group, payer, payee, verdict):
+    revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
+    return client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+        "group_key": group["group_key"], "member_ids": [str(payer), str(payee)], "verdict": verdict,
+        "analysis_revision": revision, "scope": "pair"})
+
+
+def test_a_pair_left_unique_by_two_payments_waits(client, make_case):
+    """P (2 Jan) with Q1 (3 Jan) and Q2 (4 Jan), both ledgers covering 25 December to 10 January. The user
+    says P and Q2 are two payments: on b57bdd9 P and Q1 then folded by the three-day rule. They wait."""
+    cid = _case(client, make_case,
+                _csv("payer.csv", "2025-12-25 09:00:00,SYN-A-0001,甲,SYN-D-0004,丁,借,1.00,999.00",
+                     "2026-01-02 10:00:00,SYN-A-0001,甲,SYN-B-0002,乙,借,100.00,899.00",
+                     "2026-01-10 09:00:00,SYN-A-0001,甲,SYN-D-0004,丁,借,1.00,898.00"),
+                _csv("payee.csv", "2025-12-25 09:00:00,SYN-B-0002,乙,SYN-E-0005,戊,贷,1.00,501.00",
+                     "2026-01-03 10:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.00,601.00",
+                     "2026-01-04 10:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.00,701.00",
+                     "2026-01-10 09:00:00,SYN-B-0002,乙,SYN-E-0005,戊,贷,1.00,702.00"))
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    items = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
+    hundred = {item["trade_time"][:10]: item["id"] for item in items if item["amount"] == "100.00"}
+    assert _answer_pair(client, cid, group, hundred["2026-01-02"], hundred["2026-01-04"], "separate").status_code == 200
+    count, _, _, dots = _state(client, cid)
+    assert (count, dots) == (7, 1)
+
+
+# High 2: a "same" answer reads its one record; an alias needs more ---------
+
+def test_a_same_answer_reads_its_record_and_leaves_the_cards_other_payment(client, make_case):
+    """Zhang San pays Li Si's card 100 (2 Jan) and 200 (20 Jan); Li Si has two own ledgers, ...0002 with the
+    100 and ...0003 with the 200. "Same" on the 100: on b57bdd9 the card became ...0002 everywhere, the 200
+    counted twice on two edges without a dot. Now only the answered record reads as ...0002; the 200 keeps
+    the card and waits with ...0003's receipt, with a dot."""
+    cid = _case(client, make_case,
+                _csv("zhang.csv", f"2026-01-02 10:00:00,{ZHANG},张三,{CARD},李四,借,100.00,900.00",
+                     f"2026-01-20 10:00:00,{ZHANG},张三,{CARD},李四,借,200.00,700.00"),
+                _csv("li1.csv", f"2026-01-02 10:00:30,{LI1},李四,{ZHANG},张三,贷,100.00,600.00"),
+                _csv("li2.csv", f"2026-01-20 10:00:30,{LI2},李四,{ZHANG},张三,贷,200.00,800.00"))
+    groups = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    [hundred] = [group for group in groups if group["facts"]["amount"] == "100.00"]
+    assert _answer(client, cid, "same", hundred).status_code == 200
+    count, totals, edges, dots = _state(client, cid)
+    assert (count, totals, edges, dots) == (3, [("CNY", "500.00")], [(ZHANG, CARD, 1), (ZHANG, LI1, 1), (ZHANG, LI2, 1)], 1)
+
+
+# Low b: a reading follows whether its answer applies -----------------------
+
+def test_a_reading_leaves_while_its_answer_does_not_apply(client, database, make_case):
+    from app import mirror_pairs
+    from test_card_account_alias import PAYER, _payee
+    cid = _case(client, make_case, PAYER, _payee(card=False), title="Synthetic dormant answer")
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert _answer(client, cid, "same", group).status_code == 200
+    assert database.q_raw("select count(*) n from account_partials where case_id=?", [cid])[0]["n"] == 1
+    payer = next(int(flow_id) for flow_id in group["member_ids"] if flow_id in group["payer_ids"])
+    database.x("insert into event_members(case_id,flow_id,event_id,status,reason) values (?,?,'synthetic','confirmed','synthetic')",
+               [cid, payer])
+    with database.transaction():
+        mirror_pairs.rebuild(cid)
+    assert database.q_raw("select count(*) n from account_partials where case_id=?", [cid])[0]["n"] == 0
+    assert database.q_raw("select count(*) n from mirror_card_aliases where case_id=?", [cid])[0]["n"] == 0
+
+
+# Low c: an answer finds its rows again in another container ----------------
+
+def test_an_answer_returns_with_its_rows_in_another_container(client, make_case):
+    """Li Si's ledger withdrawn after "same" and its bytes added again as the one member of a ZIP: on
+    b57bdd9 the answer and its reading were lost (two payments and a dot). One payment, no dot."""
+    from test_card_account_alias import LI, PAYER, _payee
+    cid = make_case("Synthetic answer across containers")
+    register(client, cid, PAYER)
+    name, blob = _payee(card=False)
+    upload = register(client, cid, (name, blob))
+    track_all(client, cid)
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert _answer(client, cid, "same", group).status_code == 200
+    assert withdraw(client, cid, upload) == 200
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(zipfile.ZipInfo(name, date_time=(2026, 1, 28, 9, 0, 0)), blob)
+    register(client, cid, ("li.zip", out.getvalue()))
+    track_all(client, cid)
+    count, _, edges, dots = _state(client, cid)
+    assert (count, edges, dots) == (1, [(ZHANG, LI, 1)], 0)
+
+
+# Medium 4: spellings join only when their separators agree -----------------
+
+def test_spellings_split_at_different_places_stay_two_accounts(client, make_case):
+    """SYN-A1-23 (甲) and SYN-A12-3 (乙): on b57bdd9 one node SYNA123."""
+    cid = _case(client, make_case, _csv("zhang.csv", f"2026-01-02 10:00:00,{ZHANG},张三,SYN-A1-23,甲,借,7.00,993.00",
+                                        f"2026-01-03 10:00:00,{ZHANG},张三,SYN-A12-3,乙,借,9.00,984.00"))
+    assert _state(client, cid)[2] == [(ZHANG, "SYN-A1-23", 1), (ZHANG, "SYN-A12-3", 1)]
+
+
+@pytest.mark.parametrize("own,expected", [
+    # The same places: one account, one payment.
+    ("6222 0000 1111 22", (1, 1, 0)),
+    # 6222-0000-1111-2-2 against 6222-0000-1111-22: maybe one, a dot (on b57bdd9 merged, one payment).
+    ("6222-0000-1111-22", (2, 2, 1)),
+])
+def test_a_spelling_joins_only_a_spelling_split_at_the_same_places(client, make_case, own, expected):
+    paid = "6222-0000-1111-2-2" if own == "6222-0000-1111-22" else "6222-0000-1111-22"
+    cid = _case(client, make_case, _csv("zhang.csv", f"2026-01-02 10:00:00,{ZHANG},张三,{paid},李四,借,100.00,900.00"),
+                _csv("li.csv", f"2026-01-02 10:00:30,{own},李四,{ZHANG},张三,贷,100.00,600.00"))
+    count, _, edges, dots = _state(client, cid)
+    assert (count, len(edges), dots) == expected
+
+
+def test_spellings_under_conflicting_names_stay_apart_with_a_dot(client, make_case):
+    """6222 0000 3333 4444 written for 王五 and Li Si's own ledger 6222000033334444: maybe one, a dot."""
+    li = "6222000033334444"
+    cid = _case(client, make_case, _csv("zhang.csv", f"2026-01-02 10:00:00,{ZHANG},张三,6222 0000 3333 4444,王五,借,100.00,900.00"),
+                _csv("li.csv", f"2026-01-02 10:00:30,{li},李四,{ZHANG},张三,贷,100.00,600.00"))
+    count, _, edges, dots = _state(client, cid)
+    assert (count, edges, dots) == (2, [(ZHANG, "6222 0000 3333 4444", 1), (ZHANG, li, 1)], 1)
+
+
+# Medium 5: an exact workbook number is a full number -----------------------
+
+def _workbook(*rows):
+    from openpyxl import Workbook
+    book = Workbook()
+    book.active.append(HEAD.strip().split(","))
+    for row in rows:
+        book.active.append(list(row))
+    stream = io.BytesIO()
+    book.save(stream)
+    book.close()
+    return ("zhang.xlsx", stream.getvalue())
+
+
+def test_exact_sixteen_digit_workbook_numbers_are_full_numbers(client, make_case):
+    """Two cards of one name written as exact 16-digit numbers: two nodes. On b57bdd9 both became
+    6.22200003333444E+15 and one node."""
+    cid = _case(client, make_case, _workbook(("2026-01-02 10:00:00", ZHANG, "张三", 6222000033334444, "李四", "借", "7.00", "993.00"),
+                                             ("2026-01-03 10:00:00", ZHANG, "张三", 6222000033334445, "李四", "借", "9.00", "984.00")))
+    assert _state(client, cid)[2] == [(ZHANG, "6222000033334444", 1), (ZHANG, "6222000033334445", 1)]
+
+
+@pytest.mark.parametrize("number,read", [(6222000033334440, "6.22200003333444E+15"),
+                                         (9007199254740993, "9.00719925474099E+15"),
+                                         (123456789012345, "123456789012345")])
+def test_a_workbook_number_ending_in_zero_or_beyond_float_precision_is_partial(client, make_case, number, read):
+    cid = _case(client, make_case, _workbook(("2026-01-02 10:00:00", ZHANG, "张三", number, "李四", "借", "7.00", "993.00")))
+    [item] = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
+    assert item["raw_payee_account"] == read
+
+
+# Low a: a partial number's own node does not depend on its container -------
+
+def test_a_partial_numbers_node_is_the_same_in_any_container(client, make_case):
+    book = _csv("zhang.csv", f"2026-01-02 10:00:00,{ZHANG},张三,6.22202E+15,李四,借,100.00,900.00")
+    plain = _case(client, make_case, book, title="Synthetic partial plain")
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr(zipfile.ZipInfo("nested/zhang.csv", date_time=(2026, 1, 28, 9, 0, 0)), book[1])
+    zipped = _case(client, make_case, ("books.zip", out.getvalue()), title="Synthetic partial zipped")
+    assert _state(client, plain)[2] == _state(client, zipped)[2]
+    [(_, node, _)] = _state(client, plain)[2]
+    assert node.startswith("6.22202E+15·李四·") and "zhang.csv" not in node

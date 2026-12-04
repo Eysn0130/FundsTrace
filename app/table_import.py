@@ -3162,10 +3162,14 @@ def _field(row, candidates, name, issues, *, normalize=None):
                         issues.append("unsafe_account_number")
                     elif len(str(integer)) > 15:
                         # F12: a spreadsheet keeps 15 significant digits of a
-                        # long number stored as a number. The row still counts;
-                        # the number is written as scientific notation, which
-                        # no reader takes for a full number (account_keys).
-                        value = format(raw, ".14E")
+                        # number it was typed as, so a long one ends in 0. An
+                        # exact whole number below 2**53 not ending in 0 was
+                        # written by a program: read as written. Otherwise the
+                        # row still counts and the number is written as
+                        # scientific notation, which no reader takes for a
+                        # full number (account_keys).
+                        value = (str(integer) if integer < 2 ** 53 and integer % 10
+                                 else format(raw, ".14E"))
                     elif value.number_format not in {"General", "0", "@"}:
                         if re.fullmatch(r"0+", value.number_format):
                             value = str(integer).zfill(len(value.number_format))

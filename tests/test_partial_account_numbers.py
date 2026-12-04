@@ -22,6 +22,12 @@ def _payer(*rows):
                                          for day, number, name, amount in rows)).encode())
 
 
+def _digest(book):
+    """The node suffix of a partial number from this one-member upload: its bytes' digest."""
+    import hashlib
+    return hashlib.sha256(book[1]).hexdigest()[:12]
+
+
 def _graph(client, cid):
     graph = client.get("/api/graph", params={"case_id": cid}).json()
     return (client.get(f"/api/v1/cases/{cid}/stats").json()["funds"]["count"]["upper"],
@@ -39,8 +45,10 @@ def _case(client, make_case, *books):
 
 def test_one_scientific_number_under_two_names_is_two_nodes(client, make_case):
     """F12: on a837b9e both rows were drawn to one node 6.22202E+15."""
-    cid = _case(client, make_case, _payer((2, "6.22202E+15", "李四", "100.00"), (3, "6.22202E+15", "赵六", "7.00")))
-    assert _graph(client, cid) == (2, [(ZHANG, "6.22202E+15·李四·zhang.csv", 1), (ZHANG, "6.22202E+15·赵六·zhang.csv", 1)], 0)
+    book = _payer((2, "6.22202E+15", "李四", "100.00"), (3, "6.22202E+15", "赵六", "7.00"))
+    cid = _case(client, make_case, book)
+    assert _graph(client, cid) == (2, [(ZHANG, f"6.22202E+15·李四·{_digest(book)}", 1),
+                                       (ZHANG, f"6.22202E+15·赵六·{_digest(book)}", 1)], 0)
 
 
 @pytest.mark.parametrize("number", ["6.22200E+15", "6.22200003333444E+15"])
@@ -60,8 +68,9 @@ def test_a_scientific_number_that_fits_one_account_of_that_name_is_that_account(
 
 def test_a_fit_under_another_name_waits_with_a_dot_and_an_answer_settles_it(client, make_case):
     from test_card_account_alias import _answer
-    cid = _case(client, make_case, _payer((2, "6.22200E+15", "王五", "100.00")), PAYEE)
-    node = "6.22200E+15·王五·zhang.csv"
+    book = _payer((2, "6.22200E+15", "王五", "100.00"))
+    cid = _case(client, make_case, book, PAYEE)
+    node = f"6.22200E+15·王五·{_digest(book)}"
     assert _graph(client, cid) == (2, [(ZHANG, node, 1), (ZHANG, LI, 1)], 1)
     [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
     assert _answer(client, cid, "same", group).status_code == 200
@@ -87,15 +96,18 @@ def _workbook(number, name):
 
 def test_a_long_number_a_workbook_stored_as_a_number_counts_and_is_read_on_its_account(client, make_case):
     """F12: on a837b9e the row was held as unsafe_account_number; only Li Si's record of it was there."""
-    cid = _case(client, make_case, _workbook(int(LI), "李四"), PAYEE)
+    # Typed into a spreadsheet, the 16-digit number keeps 15 digits and ends in 0.
+    cid = _case(client, make_case, _workbook(int(LI[:-1] + "0"), "李四"), PAYEE)
     records = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
     assert sorted(item["payee_display_account"] for item in records) == ["6.22200003333444E+15", LI]
     assert _graph(client, cid) == (1, [(ZHANG, LI, 1)], 0)
 
 
 def test_a_long_number_a_workbook_stored_under_another_name_counts_on_its_own_node(client, make_case):
-    cid = _case(client, make_case, _workbook(int(LI), "王五"), PAYEE)
-    assert _graph(client, cid) == (2, [(ZHANG, "6.22200003333444E+15·王五·zhang.xlsx", 1), (ZHANG, LI, 1)], 1)
+    cid = _case(client, make_case, _workbook(int(LI[:-1] + "0"), "王五"), PAYEE)
+    count, edges, dots = _graph(client, cid)
+    assert (count, dots, edges[1]) == (2, 1, (ZHANG, LI, 1)) and edges[0][2] == 1
+    assert edges[0][1].startswith("6.22200003333444E+15·王五·") and len(edges[0][1].rsplit("·", 1)[1]) == 12
 
 
 AMBIGUOUS = "6.22200E+15 不是完整号：可能对应多个本方账户（6222000033334444、6222001234567890），不折叠也不配对，单独成点"
@@ -108,8 +120,9 @@ def test_digits_that_fit_two_own_accounts_wait_unpaired_with_a_dot(client, make_
     only one holding a receipt, with that pair suggested."""
     from test_card_account_alias import _answer
     other = ("other.csv", (HEAD + f"2026-01-05 09:00:00,{OTHER},李四,6299000000000009,王五,贷,7.00,7.00\n").encode())
-    cid = _case(client, make_case, _payer((2, "6.22200E+15", "李四", "100.00")), PAYEE, other)
-    node = "6.22200E+15·李四·zhang.csv"
+    book = _payer((2, "6.22200E+15", "李四", "100.00"))
+    cid = _case(client, make_case, book, PAYEE, other)
+    node = f"6.22200E+15·李四·{_digest(book)}"
     count, edges, dots = _graph(client, cid)
     assert (count, dots) == (3, 1) and (ZHANG, node, 1) in edges and (ZHANG, LI, 1) in edges
     [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
@@ -129,8 +142,9 @@ def test_digits_that_fit_two_own_accounts_wait_unpaired_with_a_dot(client, make_
 def test_digits_that_fit_two_own_accounts_each_with_a_receipt_wait_together(client, make_case):
     """Both own ledgers hold a receipt of 100 from Zhang San: the record waits with both, paired with neither."""
     other = ("other.csv", (HEAD + f"2026-01-03 09:00:00,{OTHER},李四,{ZHANG},张三,贷,100.00,100.00\n").encode())
-    cid = _case(client, make_case, _payer((2, "6.22200E+15", "李四", "100.00")), PAYEE, other)
-    assert _graph(client, cid) == (3, sorted([(ZHANG, "6.22200E+15·李四·zhang.csv", 1), (ZHANG, LI, 1), (ZHANG, OTHER, 1)]), 1)
+    book = _payer((2, "6.22200E+15", "李四", "100.00"))
+    cid = _case(client, make_case, book, PAYEE, other)
+    assert _graph(client, cid) == (3, sorted([(ZHANG, f"6.22200E+15·李四·{_digest(book)}", 1), (ZHANG, LI, 1), (ZHANG, OTHER, 1)]), 1)
     [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
     assert (group["facts"]["payer_count"], group["facts"]["payee_count"], group["facts"]["pair_count"]) == (1, 2, 0)
     assert group["facts"]["ambiguous_accounts"] is True

@@ -260,10 +260,10 @@ def test_xls_identifiers_preserve_long_text_cards_leading_zero_formats_and_safe_
         ["2026-03-07", Cell(12345, "0.00E+00"), "", "SYN-NO", "out", "7.89"],
     ])])
     view, job, records = committed_xls(client, cid, data)
-    # F12: a 16-digit number stored as a number counts, kept as the scientific notation of what it holds.
+    # F12: an exact 16-digit number below 2**53 not ending in 0 counts, read as written (review of b57bdd9).
     assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (6, 1)
     assert [row["payer_account"] for row in facts(database, cid)] == [
-        "00012345678901234567", "00012345", "12345", "=SYN-ACCOUNT", "00011112222333344445", "1.23456789012346E+15"]
+        "00012345678901234567", "00012345", "12345", "=SYN-ACCOUNT", "00011112222333344445", "1234567890123456"]
     assert [record["reason_code"] for record in records[-1:]] == ["unsupported_identity_format"]
     assert records[-1]["flow_id"] is None
 

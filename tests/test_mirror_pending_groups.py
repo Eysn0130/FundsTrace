@@ -187,17 +187,19 @@ def test_imbalanced_groups_across_bases_or_dates_reach_the_maximum_matching():
     assert time.perf_counter() - start < 5
 
 
-def test_withdrawing_a_side_invalidates_the_decision(client, make_case):
+def test_withdrawing_a_side_and_adding_it_again_keeps_the_decision(client, make_case):
+    """Review of b57bdd9 (low): the answer names its original rows. Withdrawn, the side's record is gone and
+    the answer with it; the same bytes imported again hold that row, so the answer applies again (as the
+    same-side answers do). Before, the question was open again."""
     cid, sources = setup(client, make_case, "Synthetic decision withdrawal", ["2026-01-02 10:00:00"], [LATER])
     [group] = pending(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "separate").status_code == 200
     assert upper(client, cid)[0] == 2
     assert withdraw(client, cid, sources[1]) == 200
     assert upper(client, cid)[0] == 1
-    # Re-import the same side: the decision bound the old records and sources.
     register(client, cid, payee(LATER))
     assert upper(client, cid) == (2, "200.00", 0)
-    assert len(pending(client, cid)["mirror_pending"]) == 1
+    assert pending(client, cid)["mirror_pending"] == []
 
 
 def test_requests_for_another_group_or_case_are_refused(client, make_case):
@@ -408,11 +410,26 @@ def test_a_case_whose_decision_lost_its_sources_exports_without_it(client, make_
     [group] = pending(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "separate").status_code == 200
     assert withdraw(client, cid, sources[1]) == 200
-    register(client, cid, payee(LATER))
+    # The other side is imported anew with different bytes: no record holds the answered row.
+    register(client, cid, ("payee-other.csv", payee(LATER)[1].replace(b"501.00", b"501.0")))
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
     assert meta["format"] != 8 and not any(name.startswith("mirror_") for name in names)
     assert upper(client, restored) == (2, "200.00", 0)
+
+
+def test_a_decision_found_again_exports_with_its_records_now(client, make_case):
+    """The same side's bytes imported again after the withdrawal (review of b57bdd9, low): the package carries
+    the answer on the record holding that row now, and the restored case reads it."""
+    cid, sources = setup(client, make_case, "Synthetic decision found again", ["2026-01-02 10:00:00"], [LATER])
+    [group] = pending(client, cid)["mirror_pending"]
+    assert decide(client, cid, group, "separate").status_code == 200
+    assert withdraw(client, cid, sources[1]) == 200
+    register(client, cid, payee(LATER))
+    content, restored = export_import(client, cid)
+    meta, names = package_meta(content)
+    assert meta["format"] == 8 and "mirror_decisions.parquet" in names
+    assert upper(client, restored) == (2, "200.00", 0) and pending(client, restored)["mirror_pending"] == []
 
 
 def test_a_source_pair_reaching_outside_a_pending_group_still_deducts(client, make_case, monkeypatch):

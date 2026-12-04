@@ -121,6 +121,30 @@ def test_a_same_amount_neighbour_cannot_fold_records_judged_separate(client, mak
     assert decisions(cid) == [("separate", "user")]
 
 
+@pytest.mark.parametrize("side", ["incoming", "outgoing"])
+def test_a_neighbour_within_three_days_of_a_pair_told_apart_still_waits(client, make_case, side):
+    """The two neighbour tests above, with the equal record a day after the pair instead (review of b57bdd9,
+    medium 3): the pair told apart leaves the neighbour and the record of the other side as each other's
+    only candidate, but only because of that answer. They wait; on b57bdd9 the three-day rule folded them."""
+    cid = make_case(f"Synthetic told apart then a near {side} neighbour")
+    register(client, cid, out("payer.csv", ("2026-01-01 09:00:00", "1.00", "999.00"), ("2026-01-03", "100.00", "899.00")))
+    register(client, cid, into("payee.csv", ("2026-01-01 09:30:00", "2.00", "502.00"), ("2026-01-03 15:00:00", "100.00", "602.00")))
+    ids = [int(item["id"]) for item in listing(client, cid)["items"]]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert decide(client, cid, group, "separate").status_code == 200
+    # Both ledgers now cover 1 to 10 January.
+    register(client, cid, out("payer-later.csv", ("2026-01-10 10:00:00", "3.00", "896.00")))
+    register(client, cid, into("payee-later.csv", ("2026-01-10 11:00:00", "4.00", "606.00")))
+    if side == "incoming":
+        register(client, cid, into("payee-neighbour.csv", ("2026-01-04 11:00:00", "100.00", "706.00")))
+    else:
+        register(client, cid, out("payer-neighbour.csv", ("2026-01-04 10:00:00", "100.00", "796.00")))
+    # 1 + 2 + 100 + 100 + 3 + 4 + 100, none folded; one question open.
+    assert case_counted(client, cid) == (7, "310.00", 0)
+    assert mirror_pairs.undecided_count(cid) == 1
+
+
 def test_the_equal_neighbour_on_the_outgoing_side_changes_nothing_either(client, make_case):
     cid = make_case("Synthetic separate verdict with an equal outgoing record")
     register(client, cid, out("payer.csv", ("2026-01-01 09:00:00", "1.00", "999.00"), ("2026-01-03", "100.00", "899.00")))
@@ -407,7 +431,7 @@ def test_pairs_told_apart_one_by_one_are_merged_exactly_as_shown(client, make_ca
     assert decisions(cid) == [("separate", "user"), ("same", "user"), ("separate", "user"), ("same", "user")]
 
 
-def test_a_reimported_side_is_a_new_record_and_follows_the_rules(client, make_case):
+def test_a_reimported_side_keeps_the_answer_given_on_its_row(client, make_case):
     cid = make_case("Synthetic re-imported side")
     register(client, cid, out("payer.csv", ("2026-01-02 10:00:00", "100.00", "900.00")))
     # Five days on: past the three-day rule (F35), so the user answers.
@@ -416,13 +440,14 @@ def test_a_reimported_side_is_a_new_record_and_follows_the_rules(client, make_ca
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     answer(client, cid, "same")
     assert case_counted(client, cid) == (1, "100.00", 1)
-    # Withdrawn and imported again, the incoming row is a new record: the old
-    # statement named a record that is gone, so the question is open again.
+    # Withdrawn and imported again, the incoming row is a new record holding the
+    # row the answer was given on (member digest and physical row): the answer
+    # applies again (review of b57bdd9, low; before, the question was open again).
     assert withdraw(client, cid, payee_source) == 200
+    assert case_counted(client, cid) == (1, "100.00", 0)
     register(client, cid, into("payee.csv", ("2026-01-07 10:10:00", "100.00", "600.00")))
-    assert case_counted(client, cid) == (2, "200.00", 0)
-    assert mirror_pairs.groups_for_rows(cid, [int(item["id"]) for item in listing(client, cid)["items"]])[0]["verdict"] is None
-    assert mirror_pairs.valid_decision_ids(cid) == []
+    assert case_counted(client, cid) == (1, "100.00", 1)
+    assert len(mirror_pairs.valid_decision_ids(cid)) == 1
 
 
 def said(seq, verdict, payers, payees):

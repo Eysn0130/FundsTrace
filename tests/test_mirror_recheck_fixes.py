@@ -287,6 +287,28 @@ def test_a_rule_pair_can_also_be_named_as_a_pair(client, make_case):
 
 # 4. A visible pair already told apart needs no dot and no export note -------
 
+def test_a_pair_left_unique_by_an_answer_keeps_its_dot(client, make_case):
+    """The case below with Q the next day and both ledgers covering 25 December to 10 January (review of
+    b57bdd9, medium 3): told apart from P1, Q is P2's only candidate within 3 days only because of that
+    answer. P2 and Q wait with a dot on the canvas; on b57bdd9 the three-day rule folded them."""
+    cid = make_case("Synthetic visible pair told apart then near")
+    register(client, cid, book("payer.csv", A, B, "借", [("2025-12-25 09:00:00", "1.00", "999.00", "手续费"),
+                                                          ("2026-01-02 10:00:00", "100.00", "899.00", "转账"),
+                                                          ("2026-01-02 10:30:00", "100.00", "799.00", "转账"),
+                                                          ("2026-01-10 09:00:00", "2.00", "797.00", "手续费")]))
+    register(client, cid, book("payee.csv", B, A, "贷", [("2025-12-25 09:00:00", "3.00", "503.00", "利息"),
+                                                          ("2026-01-03 11:00:00", "100.00", "603.00", "转账"),
+                                                          ("2026-01-10 09:00:00", "4.00", "607.00", "利息")]))
+    from test_mirror_pair_naming import name_pair
+    by_time = {item["trade_time"]: item["id"] for item in listing(client, cid)["items"] if item["amount"] == "100.00"}
+    p1, p2, q = by_time["2026-01-02 10:00:00"], by_time["2026-01-02 10:30:00"], by_time["2026-01-03 11:00:00"]
+    track_all(client, cid)
+    [group] = graph(client, cid)["mirror_pending"]
+    assert name_pair(client, cid, group, p1, q, "separate").status_code == 200
+    [again] = graph(client, cid)["mirror_pending"]
+    assert again["open_pairs"] == [[p2, q]]
+
+
 def test_a_visible_pair_already_told_apart_is_not_reported_undecided(client, make_case):
     import io
     import openpyxl

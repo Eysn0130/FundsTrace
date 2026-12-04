@@ -113,6 +113,30 @@ def voucher_case(client, make_case):
     return cid, graph, by_summary
 
 
+def test_the_pair_left_after_naming_another_one_apart_still_waits(client, make_case):
+    """voucher_case with the receipt the next day and both ledgers covering 25 December to 10 January
+    (review of b57bdd9, medium 3): the user says 采购物料 and the receipt are two payments. 设备检修 and the
+    receipt are then each other's only candidate within 3 days, but only because of that answer: they wait,
+    with a dot. On b57bdd9 the three-day rule folded them."""
+    cid = make_case("Synthetic review 7 named apart then near")
+    register(client, cid, book("payer.csv", A, B, "借", [("2025-12-25 09:00:00", "1.00", "999.00", "手续费"),
+                                                          ("2026-01-02 09:00:00", "100.00", "899.00", "采购物料"),
+                                                          ("2026-01-02 09:30:00", "100.00", "799.00", "设备检修"),
+                                                          ("2026-01-10 09:00:00", "2.00", "797.00", "手续费")]))
+    register(client, cid, book("payee.csv", B, A, "贷", [("2025-12-25 09:00:00", "3.00", "503.00", "利息"),
+                                                          ("2026-01-03 10:00:00", "100.00", "603.00", "设备检修"),
+                                                          ("2026-01-10 09:00:00", "4.00", "607.00", "利息")]))
+    graph = tracked(client, cid)
+    [group] = graph["mirror_pending"]
+    items = listing(client, cid)["items"]
+    payee = next(item["id"] for item in items if item["summary"] == "设备检修" and item["self_account"] == B)
+    payer = next(item["id"] for item in items if item["summary"] == "采购物料")
+    assert name_pair(client, cid, group, payer, payee, "separate").status_code == 200
+    after = client.get("/api/graph", params={"case_id": cid}).json()
+    assert [item["mirror_role"] for item in listing(client, cid)["items"] if item["amount"] == "100.00"] == [None, None, None]
+    assert len(after["mirror_pending"]) == 1
+
+
 def test_review_7_the_user_names_the_pair_the_voucher_supports(client, make_case):
     cid, graph, rows = voucher_case(client, make_case)
     purchase, repair_out, repair_in = rows[("采购物料", "09:00:00")], rows[("设备检修", "09:30:00")], rows[("设备检修", "10:00:00")]

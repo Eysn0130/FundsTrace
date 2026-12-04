@@ -10,6 +10,13 @@ spellings of one key occur, each is read as the key (``account_spellings``),
 so nodes, pairs and traces see one account. A spelling alone keeps its own
 form, so an ordinary number is never rewritten. The table is derived from the
 flows and card columns of the case and is rebuilt with the mirror pairs.
+
+Two spellings join only when they split the number at the same places, or
+one of them is not split at all, and the names written with them do not
+conflict (review of b57bdd9): SYN-A1-23 and SYN-A12-3, or 6222-0000-1111-22
+and 6222-0000-1111-2-2, stay two accounts. Spellings of one key that do not
+join may still be one account: ``account_spelling_matches`` links each to the
+others, so a payment and a receipt written that way wait with a yellow dot.
 """
 import re
 import unicodedata
@@ -23,42 +30,96 @@ _DECORATION = re.compile(r"[\s\-']")
 _KEY = re.compile(r"[0-9A-Za-z]*[0-9][0-9A-Za-z]*")
 
 
+def _unwrapped(value):
+    text = unicodedata.normalize("NFKC", value).strip()
+    wrapped = _WRAPPED.match(text)
+    return (wrapped.group(1) if wrapped else text).strip().strip("'")
+
+
 def spelling_key(value):
     """The letters-and-digits key of an account spelling, or None when it is not a plain number."""
     if not isinstance(value, str):
         return None
-    text = unicodedata.normalize("NFKC", value).strip()
-    wrapped = _WRAPPED.match(text)
-    if wrapped:
-        text = wrapped.group(1)
-    key = _DECORATION.sub("", text)
+    key = _DECORATION.sub("", _unwrapped(value))
     return key if key and _KEY.fullmatch(key) else None
 
 
+def _splits(value):
+    """Where a spelling splits its number: the count of letters and digits before each separator."""
+    places, count = set(), 0
+    for character in _unwrapped(value):
+        if _DECORATION.fullmatch(character):
+            places.add(count)
+        else:
+            count += 1
+    return tuple(sorted(places))
+
+
 def _spellings(case_id):
-    rows = db.q_raw("""select distinct a raw from (
-            select payer_account a from flows where case_id=?
-            union all select payee_account from flows where case_id=?
-            union all select self_account from flows where case_id=?
-            union all select own_card from flow_source_cards where case_id=?
-            union all select own_account from flow_source_cards where case_id=?)
-        where coalesce(a,'')<>''""", [case_id] * 5)
-    return {row["raw"] for row in rows}
+    """``{spelling: {name written with it}}`` for the account and card spellings of the case."""
+    rows = db.q_raw("""select a raw,list(distinct n) filter (where coalesce(n,'')<>'') stated from (
+            select payer_account a,trim(payer_name) n from flows where case_id=?
+            union all select payee_account,trim(payee_name) from flows where case_id=?
+            union all select self_account,trim(self_name) from flows where case_id=?
+            union all select own_card,null from flow_source_cards where case_id=?
+            union all select own_account,null from flow_source_cards where case_id=?)
+        where coalesce(a,'')<>'' group by a""", [case_id] * 5)
+    return {row["raw"]: set(row["stated"] or ()) for row in rows}
+
+
+def _clusters(spellings):
+    """The spellings of one key that join: ``[[spelling]]``, each list one account."""
+    def fits(raw, cluster):
+        return all(not names[raw] or not names[other] or names[raw] & names[other] for other in cluster)
+
+    names = spellings
+    split = defaultdict(list)
+    for raw in sorted(names):
+        split[_splits(raw)].append(raw)
+    clusters = []
+    for places in sorted(split):
+        if places:
+            mine = []
+            for raw in split[places]:
+                target = next((cluster for cluster in mine if fits(raw, cluster)), None)
+                target.append(raw) if target is not None else mine.append([raw])
+            clusters.extend(mine)
+    plain = []
+    for raw in split.get((), ()):
+        targets = clusters if len(clusters) == 1 else []
+        target = next((cluster for cluster in [*targets, *plain] if fits(raw, cluster)), None)
+        target.append(raw) if target is not None else plain.append([raw])
+    return clusters + [cluster for cluster in plain if cluster not in clusters]
+
+
+def _spelling_readings(case_id):
+    """``({spelling: account}, {(spelling, account it may be)})``: the spellings read as another, and the
+    spellings of one key that do not join, each with the accounts of the others."""
+    spellings = _spellings(case_id)
+    groups = defaultdict(dict)
+    for raw, names in spellings.items():
+        key = spelling_key(raw)
+        if key is not None:
+            groups[key][raw] = names
+    found, maybe = {}, set()
+    for key, members in groups.items():
+        if len(members) < 2:
+            continue
+        clusters = _clusters(members)
+        accounts = []
+        for cluster in clusters:
+            account = key if len(clusters) == 1 or key in cluster else min(cluster)
+            account = account if len(cluster) > 1 else cluster[0]
+            found.update((raw, account) for raw in cluster if raw != account)
+            accounts.append(account)
+        for cluster, account in zip(clusters, accounts):
+            maybe.update((raw, other) for raw in cluster for other in accounts if other != account)
+    return found, maybe
 
 
 def mapping(case_id):
-    """``{spelling: key}`` for every spelling that shares its key with another spelling of the case."""
-    raws = _spellings(case_id)
-    groups = {}
-    for raw in raws:
-        key = spelling_key(raw)
-        if key is not None and key != raw:
-            groups.setdefault(key, set()).add(raw)
-    found = {}
-    for key, spelled in groups.items():
-        if len(spelled) + (key in raws) > 1:
-            found.update((raw, key) for raw in spelled)
-    return found
+    """``{spelling: account}`` for every spelling read as another spelling of the case."""
+    return _spelling_readings(case_id)[0]
 
 
 def refresh(case_id):
@@ -67,16 +128,23 @@ def refresh(case_id):
 
 
 def _refresh_spellings(case_id):
-    found = mapping(case_id)
+    found, maybe = _spelling_readings(case_id)
     before = {row["raw"]: row["account"] for row in db.q_raw(
         "select raw,account from account_spellings where case_id=?", [case_id])}
-    if before == found:
+    held = {(row["raw"], row["account"]) for row in db.q_raw(
+        "select raw,account from account_spelling_matches where case_id=?", [case_id])}
+    if before == found and held == maybe:
         return False
     db.x("delete from account_spellings where case_id=?", [case_id])
+    db.x("delete from account_spelling_matches where case_id=?", [case_id])
     if found:
         raws = sorted(found)
         db.x("""insert into account_spellings(case_id,raw,account)
                 select ?,unnest(?::varchar[]),unnest(?::varchar[])""", [case_id, raws, [found[raw] for raw in raws]])
+    if maybe:
+        pairs = sorted(maybe)
+        db.x("""insert into account_spelling_matches(case_id,raw,account)
+                select ?,unnest(?::varchar[]),unnest(?::varchar[])""", [case_id, *map(list, zip(*pairs))])
     return True
 
 
@@ -85,7 +153,7 @@ def _refresh_spellings(case_id):
 # the full number and neither may join two people's records: the record is read
 # on the one full number of the case its visible digits fit when that
 # account's name is the name the record states (a rule, with its basis), else
-# on its own node, one per name, partial number and source file. A unique fit
+# on its own node, one per name, partial number and source member (by its digest). A unique fit
 # under another name still links the record to that account's ledger for
 # judgment (a yellow dot), never folded by a rule; a fit with several own
 # accounts is ambiguous and waits with all their opposite records, unpaired.
@@ -130,8 +198,11 @@ def partial_number(value):
 
 
 def _partials(case_id):
-    """``{(flow_id, raw): (account, basis, matches)}`` for the partial numbers of the case's records."""
+    """``{(flow_id, raw): (account, basis, matches)}`` for the partial numbers of the case's records, and for
+    each record a "same" answer reads on an own account (mirror_pairs.judged_readings)."""
     import bisect
+    from . import mirror_pairs
+    judged = mirror_pairs.judged_readings(case_id)
 
     rows = db.q_raw("""select f.id,f.payer_account,f.payee_account,f.self_account,
             trim(coalesce(f.payer_name,'')) payer_name,trim(coalesce(f.payee_name,'')) payee_name,
@@ -149,8 +220,10 @@ def _partials(case_id):
             own = row["self_account"] == raw
             name = row["self_name"] if own and row["self_name"] else row[role + "_name"]
             wanted[(row["id"], raw)] = (found, name)
+    answered = {key: (account, f"按用户认定同一笔，{key[1]} 认定为账号 {account}（认定）", [])
+                for key, (account, _) in judged.items() if key not in wanted}
     if not wanted:
-        return {}
+        return answered
     spelled = mapping(case_id)
     names = defaultdict(set)
     for row in db.q_raw("""select a,trim(n) n from (
@@ -164,10 +237,8 @@ def _partials(case_id):
     full = sorted(names)
     own = {spelled.get(row["a"], row["a"]) for row in db.q_raw(
         "select distinct self_account a from flows where case_id=? and coalesce(self_account,'')<>''", [case_id])}
-    from . import mirror_pairs
     sources = _source_files(case_id, sorted({flow_id for flow_id, _ in wanted}))
-    judged = mirror_pairs.judged_partials(case_id)
-    found = {}
+    found = dict(answered)
     for (flow_id, raw), ((kind, prefixes, fits, shown), name) in wanted.items():
         matches = set()
         for prefix in ([prefixes] if kind == "masked" else sorted(prefixes)):
@@ -200,25 +271,16 @@ def _partials(case_id):
     return found
 
 
-_SHEET = re.compile(r"(?:^|/)worksheets/[0-9]{4}$")
-
-
 def _source_files(case_id, flow_ids):
-    """Each record's source file, from the source the trace review opens first (mirror_pairs._pair_sources):
-    a single upload by its name, a member of a folder or archive by its path, a worksheet by its workbook."""
-    found = {}
-    for row in db.q_raw("""select fs.flow_id,s.filename,r.member_path
+    """Each record's source member, by the digest of its bytes (first 12 hex digits), so the same file
+    names the same node whatever container carried it (review of b57bdd9): the least digest among the
+    members that hold the record."""
+    return {row["flow_id"]: row["sha"][:12] for row in db.q_raw("""select fs.flow_id,min(m.sha256) sha
             from flow_sources fs
-            join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
             join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-            left join import_sessions session on session.case_id=s.case_id and session.import_id=s.source_id
+            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
             where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
-            qualify row_number() over (partition by fs.flow_id order by
-                (session.suffix is not null) desc,(r.disposition='imported') desc,s.source_id,r.record_no)=1""",
-            [case_id, flow_ids]):
-        path = _SHEET.sub("", row["member_path"] or "")
-        found[row["flow_id"]] = row["filename"] if path in ("", "table.csv") else path
-    return found
+            group by fs.flow_id""", [case_id, flow_ids]) if row["sha"]}
 
 
 def readings(case_id, flow_ids):

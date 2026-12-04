@@ -405,6 +405,12 @@ create table if not exists account_spellings (
     case_id integer not null, raw varchar not null, account varchar not null,
     primary key (case_id, raw)
 );
+-- Spellings of one key that do not join (split at other places, or under
+-- conflicting names): each with the accounts the others are read as. Derived.
+create table if not exists account_spelling_matches (
+    case_id integer not null, raw varchar not null, account varchar not null,
+    primary key (case_id, raw, account)
+);
 -- A record's masked or scientific-notation number (F15/F12, account_keys):
 -- the account it is read on, the rule's basis when it is a full number of the
 -- case, and every full number its visible digits fit. Derived, never packaged.
