@@ -84,6 +84,17 @@ def _share_rule(batch_id: int, case_id: int, total=None):
     return {**mark_automatic(case_id, cand["acct"], cand["nm"]), "flows": cand["c"], "total": total, "basis": basis}
 
 
+def detect_without_own_column(case_id: int, batch_id: int):
+    """The share rule for a committed batch whose rows declare no own account (F29).
+
+    A batch with an own column follows the import's own choice (``mark_accounts``)
+    and is never marked here. Callers own the import transaction."""
+    if db.q("select 1 from flows where case_id=? and batch_id=? and coalesce(trim(self_account),'')<>'' limit 1",
+            [case_id, batch_id]):
+        return None
+    return _share_rule(batch_id, case_id)
+
+
 def _endpoint_columns(batch_id, case_id, sides):
     """The original headings the batch's endpoint roles were read from; the role names otherwise."""
     headings = {}
@@ -120,7 +131,7 @@ _CASE_ACCOUNTS_SQL = """
 
 def auto_detect_all(case_id: int):
     """扫描当前案件的全部批次，自动识别主账号（存量数据一键识别）：单账户（模式B）批次先按
-    本方声明再按占比；双边表等其他批次只按占比（F28）。"""
+    本方声明再按占比；双边表等其他批次只按占比（F28），与导入提交时的识别（F29）相同。"""
     batches = db.q("select id, filename, mode from batches where case_id = ? order by id", [case_id])
     detected, seen = [], set()
     for b in batches:

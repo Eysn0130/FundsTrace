@@ -30,7 +30,7 @@ from app import diagnostics, import_preview_cache, pdf_import, pdf_text_import, 
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_ready_evidence
-from .main_accounts import mark_automatic
+from .main_accounts import detect_without_own_column, mark_automatic
 
 
 OWNER_TOKEN = uuid.uuid4().hex
@@ -2213,6 +2213,11 @@ def _mark_mains(cid, receipt, request):
     for account, name in mains.items():
         marked = mark_automatic(cid, account, name)
         receipt["main_detected"].append({"account": marked["account"], "name": marked["name"]})
+    # A batch with no own column (a two-ended table among them) names its main
+    # account by the share rule on commit; the button only runs it again (F29).
+    if found := detect_without_own_column(cid, int(receipt["batch_id"])):
+        if found["account"] not in {item["account"] for item in receipt["main_detected"]}:
+            receipt["main_detected"].append({"account": found["account"], "name": found["name"], "basis": found["basis"]})
 
 
 def _receipt(raw):

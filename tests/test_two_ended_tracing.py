@@ -93,3 +93,26 @@ def test_a_trace_that_picks_nothing_says_why(client, make_case):
     [detail] = traced.json()["detail"]
     assert (detail["picked"], detail["reason"]) == (0, "not_main")
 
+
+def test_commit_names_the_main_account_of_a_table_without_an_own_column(client, make_case):
+    """F29: the share rule runs on commit; the button only runs it again."""
+    cid = make_case("SYN main account on commit")
+    rows = [(f"2026-04-02 {hour:02d}:00:00", *((B, "乙", C, "丙") if hour % 2 else (A, "甲", B, "乙")), "10.00")
+            for hour in range(19)]
+    rows.append(("2026-04-02 20:00:00", D, "丁", E, "戊", "1.00"))
+    job = imported(client, cid, two_ended(rows))
+    basis = {"rule": "endpoint_share", "rows": 19, "total": 20, "columns": ["付款方账号", "收款方账号"]}
+    assert job["result"]["main_detected"] == [{"account": B, "name": "乙", "basis": basis}]
+    assert [row["account"] for row in client.get("/api/main-accounts", params={"case_id": cid}).json()] == [B]
+
+
+def test_commit_keeps_the_own_column_choice_of_the_preview(client, make_case):
+    """A table with an own column follows the preview's choice; declining marks nothing."""
+    from test_counterparty_terminals import HEADER as OWN_HEADER
+    cid = make_case("SYN declined own account")
+    content = (OWN_HEADER + "\n" + "\n".join(
+        f"2026-04-03 0{hour}:00:00,{B},乙,{C},丙,出,10.00,CNY,转账" for hour in range(1, 5)) + "\n").encode()
+    view = preview(client, cid, content, "own.csv")
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["main_detected"] == []
+    assert client.get("/api/main-accounts", params={"case_id": cid}).json() == []

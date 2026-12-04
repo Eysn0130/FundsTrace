@@ -278,6 +278,18 @@ class AccountCandidate(AccountIdentity):
     count: int
 
 
+class MainAccountBasis(ContractModel):
+    """Why a batch without an own column names this main account (endpoint share, F28/F29)."""
+    rule: Literal["endpoint_share"]
+    rows: int
+    total: int
+    columns: list[str]
+
+
+class DetectedMainAccount(AccountIdentity):
+    basis: MainAccountBasis | None = Field(default=None, exclude_if=lambda basis: basis is None)
+
+
 class BadExample(ContractModel):
     row: str
     reason: str
@@ -862,7 +874,7 @@ class ImportResult(ContractModel):
     self_accounts_count: int
     main_matched: list[str]
     accounts_in_batch: int
-    main_detected: list[AccountIdentity]
+    main_detected: list[DetectedMainAccount]
     source_id: str | None = None
     feedback: FeedbackSummary | None = None
     table_summary: TableSummary | None = None

@@ -805,6 +805,35 @@
         "title": "CurrencyAmount",
         "type": "object"
       },
+      "DetectedMainAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MainAccountBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account",
+          "name"
+        ],
+        "title": "DetectedMainAccount",
+        "type": "object"
+      },
       "EventSummary": {
         "additionalProperties": false,
         "properties": {
@@ -5798,7 +5827,7 @@
           },
           "main_detected": {
             "items": {
-              "$ref": "#/components/schemas/AccountIdentity"
+              "$ref": "#/components/schemas/DetectedMainAccount"
             },
             "title": "Main Detected",
             "type": "array"
@@ -8278,6 +8307,40 @@
           "items"
         ],
         "title": "IntakeReceipt",
+        "type": "object"
+      },
+      "MainAccountBasis": {
+        "additionalProperties": false,
+        "description": "Why a batch without an own column names this main account (endpoint share, F28/F29).",
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "rule": {
+            "const": "endpoint_share",
+            "title": "Rule",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rule",
+          "rows",
+          "total",
+          "columns"
+        ],
+        "title": "MainAccountBasis",
         "type": "object"
       },
       "MirrorDecisionRequest": {
