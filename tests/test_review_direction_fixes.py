@@ -170,6 +170,32 @@ def test_b3_a_strict_archive_row_left_unpaired_goes_on_to_the_chain(client, make
     assert _money_flows(client, restored) == _money_flows(client, case_id)
 
 
+def test_b3_a_pair_the_strict_pairing_refuses_is_not_paired_again_by_d6(client, make_case):
+    """Weaker evidence never overturns a stronger refusal (ruling of
+    2026-12-04): the original and its reversal share one clock, so the strict
+    pairing cannot prove the order and refuses the pair. D6 would pair the
+    same rows in an ordinary table (same number, amount, opposite signs);
+    inside the 32-column archive it does not: the original stays counted and
+    the reversal waits (the chain has no unique earlier balance either)."""
+    from test_table_cancellations import COLUMNS, source, transaction
+    rows = [transaction(),
+            transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00",
+                           "交易流水号": "SYN-PAIR"}),
+            transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "-10.00", "摘要说明": "冲正",
+                           "交易余额": "100.00", "交易流水号": "SYN-PAIR"})]
+    case_id = make_case("B3 refused pair")
+    view, job = _import(client, case_id, "synthetic.zip", source(rows, path="table.csv")[1])
+    records = _records(client, case_id, view)
+    assert "reversal_pair" not in {item["reason_code"] for item in records.values()}
+    assert records[3]["disposition"] == "imported" and records[4]["disposition"] == "unresolved"
+    assert ("SYN-OWN", "SYN-COUNTER", "10.00") in _money_flows(client, case_id)
+    # The same rows uploaded as an ordinary table pair by D6.
+    plain = make_case("B3 refused pair as a plain table")
+    view, job = _import(client, plain, "synthetic.csv", source(rows, path="table.csv")[0])
+    records = _records(client, plain, view)
+    assert {records[row]["reason_code"] for row in (3, 4)} == {"reversal_pair"}
+
+
 # M4: a ready prepared before the reading is read both ways.
 
 def test_m4_p12_split_columns_with_same_entry_balances_ask_for_a_new_preview(client, database, make_case):

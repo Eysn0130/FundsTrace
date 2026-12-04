@@ -351,3 +351,19 @@ npm --prefix desktop test
 银行过账证明使用 `db.raw_rows` 分批消费同一事务或既有私有快照中的输入，先校验完整来源，再仅保留证明所需字段。原始记录和显示字段仍完整留存在来源日志中；历史竞争、无定位上下文、缺失链接和整本余额依据不因精简临时表示而删去。消费者必须在读取上下文内完成纯 Python 处理，退出后才执行下一条数据库语句，避免覆盖借用连接上的活动结果；提前退出释放结果，不关闭共享连接。相关回归见 `tests/test_db_raw_rows.py` 和 `tests/test_bank_pair_scope_payload.py`。
 
 导入进度读取使用既有已提交只读快照，写事务进行中可以返回上一个完整进度；不会暴露未提交的半批来源或提前宣告完成。DuckDB 的 `disabled_optimizers` 是实例级全局设置，导入的临时切换及恢复必须与私有读连接从打开至关闭的完整生命周期互斥。导入主体不占用此门，进度仍可并发读取；初始化、只读语法降级及缺少分析修订的降级路径，均不得持读准入门等待写锁。相关公共行为回归见 `tests/test_optimizer_read_fence.py`、`tests/test_import_progress_snapshot.py`、`tests/test_funds_page_payload.py`、`tests/test_db_thread_budget.py`、`tests/test_import_history_noop.py`、`tests/test_import_staging_release.py`、`tests/test_source_ledger_commit_snapshot.py`、`tests/test_source_ledger_scope_plan.py` 和 `tests/test_archive_fresh_history.py`。这些正确性回归不替代负载对应的独立性能观察；本轮未引入 Rust 扩展或新的原生构建依赖。
+
+## 2026-12-04：金额正负号读法的第二遍解析（已知缺口）
+
+金额正负号读法（`app/table_amount_sign.py`）先完整解析一遍收集每行事实，再由 `decide` 定出改判；有改判时整份文件按改判再解析一遍。下表是对这第二遍的单次诊断，不是 `scripts/benchmark.py` 的合格样本：
+
+- 负载：合成 20 万行单文件 CSV，一个带符号的金额列，另有交易时间、本方账号、256 个对手账号、余额、币种、流水号，正负各半，金额由行号的整数运算生成；另测同样数据加收付标志列的一份。
+- 测量：同一 Python 进程直接调用 `table_import.parse(..., _amount_sign=True)`，用 `time.process_time` 分别计第一遍、`decide` 和第二遍的 CPU 时间，各跑一次。
+- 环境：本机，测量期间其他组的测试在同机运行，墙钟时间（无标志 138 秒、有标志 69 秒）受干扰，不作依据；CPU 时间只作量级参考。
+
+| 账本 | 第一遍 CPU | `decide` | 第二遍 CPU | 相对第一遍的额外开销 |
+| --- | --- | --- | --- | --- |
+| 无收付标志（正数要等第二遍按 D4 第 2 步认定） | 29.6 秒 | 1.0 秒 | 32.7 秒（10 万行有改判） | 约 110% |
+| 有收付标志（无改判，不触发第二遍） | 34.8 秒 | 1.0 秒 | 0.3 秒 | 约 3% |
+
+无标志的单表区账本超过约 20% 的门槛。只重读受影响的表区对这种账本没有帮助（整份就是一个表区），因此记为已知缺口，未改。改进方向：第二遍只重新解析有改判的行，其余行沿用第一遍的结果，并在原位置替换记录、流水和统计。
+
