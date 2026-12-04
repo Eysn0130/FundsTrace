@@ -1566,7 +1566,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 parsed = _parse(source, suffix=suffix, table_profile=table_import.VOUCHER_REFERENCE_PROFILE,
                                 reference_policy=table_import.TRANSACTION_REFERENCE_POLICY,
                                 intake_policy=_INTAKE_POLICY, narrative_decisions=True, transaction_status_policy=status_policy,
-                                reported_bank_name_roles=True)
+                                reported_bank_name_roles=True, source_name=filename)
         if cancelled.is_set():
             raise _PreviewCancelled()
         import_id = uuid.uuid4().hex
@@ -1767,8 +1767,15 @@ def _reference_non_number_facts(rows):
     return {row["_source_row"]: import_validation._facts({**row, "trade_no": ""}) for row in rows}
 
 
+def _reading_options(session, request):
+    """Read a saved session's source as its preview did: by its file name and its reading (L9)."""
+    return {"source_name": session["filename"],
+            "structure_reading": request.get(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION}
+
+
 def _before_reference_rule(source, session, request, proof):
     baseline = _parse(source, suffix=session["suffix"], table_profile=_table_profile(session),
+                      **_reading_options(session, request),
                       intake_policy=request.get(_INTAKE_KEY),
                       transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
                       narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
@@ -1905,7 +1912,8 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 raise ServiceError(409, "subaccount_preview_changed", "已有处置或来源已发生变化")
             if not items:
                 with _source(session, snapshot=True) as previous:
-                    prior = _parse(previous, suffix=session["suffix"], table_profile=profile)
+                    prior = _parse(previous, suffix=session["suffix"], table_profile=profile,
+                                   **_reading_options(session, request))
                 try:
                     items = _intake_materials(prior)
                 finally:
@@ -2235,6 +2243,44 @@ def _receipt(raw):
     return result
 
 
+_READING_FACTS = ("self_account", "self_name", "trade_time", "amount", "currency", "payer_account", "payee_account",
+                  "payer_name", "payee_name", "trade_no")
+
+
+def _structure_reading_profile(parsed):
+    plan = parsed[0].attrs.get("table_plan") or {}
+    return plan.get("profile") in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)
+
+
+def _reading_outcome(parsed):
+    """Each record's disposition and each written row's facts, in source order."""
+    frame, _sheet, _mode, _mapping, rows, _stats = parsed
+    plan = frame.attrs.get("table_plan") or {}
+    records = sorted((record["member_path"], record["source_row"], record["disposition"], record["reason_code"])
+                     for record in plan.get("records", ()))
+    facts = sorted(tuple(str(row.get(field) or "") for field in ("_source_sheet", "_source_row", *_READING_FACTS))
+                   for row in rows)
+    return records, facts
+
+
+def _refuse_changed_reading(parsed, former):
+    """409 table_structure_repreview when the former reading reads the source otherwise (B4).
+
+    A session saved before the structure reading was previewed by the former
+    reading; any record or written fact the current reading changes, or a
+    former reading that no longer reads the source, needs a new preview.
+    """
+    try:
+        old = former()
+    except ServiceError:
+        raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW]) from None
+    try:
+        if _reading_outcome(old) != _reading_outcome(parsed):
+            raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW])
+    finally:
+        _close_staging(old)
+
+
 def _run(import_id):
     journal_records = None
     parsed = None
@@ -2266,31 +2312,39 @@ def _run(import_id):
             elif is_pdf_review:
                 parsed = _pdf_parsed(session, request.get("_pdf_plan"))
             else:
+                run_options = dict(
+                    suffix=session["suffix"], source_name=session["filename"],
+                    feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
+                    table_profile=_table_profile(session),
+                    reference_policy=request.get("reference_policy") if is_table else None,
+                    verified_reference=request.get(_REFERENCE_COLUMNS_TRIAL),
+                    manual_mapping_evidence=bool(request.get("_manual_mapping_evidence_v1")), confirmed_layout=layout,
+                    reported_bank_name_roles=_stored_bank_name_policy(request),
+                    direction_alternatives=_stored_direction_alternatives(request),
+                    reported_direction_codes=request.get(retained_directions.ORDINARY_CODES_KEY) is True,
+                    source_column_edits=request.get(source_column_use.CHOICES),
+                    transaction_text_columns=request.get(source_column_use.TEXT_POLICY) is True,
+                    posting_selection=financial_scope,
+                    intake_policy=request.get(_INTAKE_KEY),
+                    transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
+                    pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
+                    narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
+                run_mode = request["mode"] if not is_table or overrides else None
+                run_mapping = request["mapping"] if not is_table or overrides else None
                 try:
                     if not financial_scope and layout is None and _REFERENCE_COLUMNS_TRIAL not in request:
                         parsed = import_preview_cache.take(import_preview_cache.key(session, _table_profile(session), overrides))
                 except (OSError, ValueError):
                     raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
                 if parsed is None:
-                    parsed = _parse(
-                        source, request["mode"] if not is_table or overrides else None,
-                        request["mapping"] if not is_table or overrides else None, suffix=session["suffix"],
-                        source_name=session["filename"],
-                        feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
-                        table_profile=_table_profile(session),
-                        reference_policy=request.get("reference_policy") if is_table else None,
-                        verified_reference=request.get(_REFERENCE_COLUMNS_TRIAL),
-                        manual_mapping_evidence=bool(request.get("_manual_mapping_evidence_v1")), confirmed_layout=layout,
-                        reported_bank_name_roles=_stored_bank_name_policy(request),
-                        direction_alternatives=_stored_direction_alternatives(request),
-                        reported_direction_codes=request.get(retained_directions.ORDINARY_CODES_KEY) is True,
-                        source_column_edits=request.get(source_column_use.CHOICES),
-                        transaction_text_columns=request.get(source_column_use.TEXT_POLICY) is True,
-                        posting_selection=financial_scope,
-                        intake_policy=request.get(_INTAKE_KEY),
-                        transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
-                        pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
-                        narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
+                    parsed = _parse(source, run_mode, run_mapping, **run_options)
+                if (is_table and request.get(table_structure_reading.SESSION_KEY) != table_structure_reading.VERSION
+                        and _structure_reading_profile(parsed)):
+                    # A ready saved before the structure reading commits only
+                    # what its own reading previewed (B4).
+                    source.seek(0)
+                    _refuse_changed_reading(parsed, lambda: _parse(source, run_mode, run_mapping,
+                                                                   **{**run_options, "structure_reading": False}))
             evidence_resolution.operation_context(parsed, session["sha256"])
             _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
@@ -2361,9 +2415,8 @@ def _run(import_id):
             from .import_posting_overlap import needs_new_preview
             if needs_new_preview(request, table_plan):
                 raise ServiceError(409, "posting_identity_repreview", _errors["posting_identity_repreview"])
-            # A ready saved before the structure reading: rows it now reads
-            # differently (closing notes, own account above the header, split
-            # headings) need a new preview, as the readings above do.
+            # A ready saved before the structure reading whose rows it now
+            # reads differently needs a new preview (checked after parsing).
             if (request.get(table_structure_reading.SESSION_KEY) != table_structure_reading.VERSION
                     and (table_plan or {}).get(table_structure_reading.AFFECTED)):
                 raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW])
@@ -2673,6 +2726,7 @@ def _old_direction_alternatives_changed(session, stored, profile, columns):
     # A later region may declare a role absent from the first saved column list.
     with _source(session, snapshot=True) as original:
         parsed = _parse(original, suffix=session["suffix"], table_profile=profile, direction_alternatives=True,
+                        **_reading_options(session, stored),
                         reference_policy=stored.get("reference_policy"), verified_reference=stored.get(_REFERENCE_COLUMNS_TRIAL))
     try:
         return _direction_alternatives_present(parsed[0].attrs["table_plan"])
@@ -2699,6 +2753,7 @@ def _old_bank_name_ready_changed(session, stored, profile, columns):
     # be readable through its intake reader.
     with _source(session, snapshot=True) as original:
         parsed = _parse(original, suffix=session["suffix"], table_profile=profile,
+                        **_reading_options(session, stored),
                         reference_policy=stored.get("reference_policy"),
                         verified_reference=stored.get(_REFERENCE_COLUMNS_TRIAL),
                         transaction_status_policy=stored.get(_TRANSACTION_STATUS_POLICY),

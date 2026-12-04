@@ -1168,3 +1168,51 @@ def test_l10_a_debit_or_credit_total_with_a_time_stays_a_transaction(client, mak
         results = carried(client, make_case, f"{word}.csv", lines(HEAD, *rows))
         assert_same_everywhere(results, 3)
         assert results["alone"][3] == {"CNY": "100.00"}, word
+
+
+# B4 sessions saved before the structure reading ------------------------
+
+def former_ready(client, database, case, filename, payload, carrier):
+    """A ready preview whose saved session predates the structure reading."""
+    if carrier == "zip":
+        import zipfile
+        zipped = io.BytesIO()
+        with zipfile.ZipFile(zipped, "w", zipfile.ZIP_DEFLATED) as target:
+            target.writestr(filename, payload)
+        filename, payload = "carrier.zip", zipped.getvalue()
+    view = preview(client, case, payload, filename)
+    stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
+                                   [view["import_id"]])[0]["request_json"])
+    assert stored.pop(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
+    return view
+
+
+def renamed(column, name):
+    head = list(STANDARD)
+    head[column] = name
+    return lines(head, *STANDARD_ROWS)
+
+
+@pytest.mark.parametrize("carrier", ["alone", "zip"])
+def test_b4_a_former_session_the_reading_reads_otherwise_needs_a_new_preview(client, database, make_case, carrier):
+    payment = lines(["支付账号", "卡号", "交易时间", "交易金额", "收付标志", "交易流水号", "交易币种", "商户名称", "对方账号"],
+                    ["SYN-WALLET-1", "SYN-CARD", "2025-01-03 10:12:13", "100.10", "入", "SYN-CLR-1", "CNY", "合成甲户", "SYN-CREDIT"],
+                    ["SYN-WALLET-2", "SYN-CARD", "2025-01-03 11:23:24", "25.45", "出", "SYN-CLR-2", "CNY", "合成乙户", "SYN-DEBIT"])
+    for filename, payload in (("posted.csv", renamed(0, "记账日期")), ("synonym.csv", renamed(1, "主账号")),
+                              ("payment.csv", payment)):
+        case = make_case(f"{carrier} {filename}")
+        view = former_ready(client, database, case, filename, payload, carrier)
+        assert view["stats"]["ok"] >= 2, (filename, view["stats"])
+        job = complete(client, case, view)
+        assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", table_structure_reading.REPREVIEW, True), (
+            filename, job)
+        assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0, filename
+
+
+@pytest.mark.parametrize("carrier", ["alone", "zip"])
+def test_b4_a_former_session_read_alike_by_both_readings_commits(client, database, make_case, carrier):
+    case = make_case()
+    view = former_ready(client, database, case, "plain.csv", lines(STANDARD, *STANDARD_ROWS), carrier)
+    job = complete(client, case, view)
+    assert (job["stage"], job["result"]["ok"]) == ("done", 3), job
