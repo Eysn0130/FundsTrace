@@ -269,5 +269,6 @@ def test_an_upload_whose_only_member_cannot_be_decoded_is_a_file_failure(client,
     raw = "交易时间,本方账号,交易对手账卡号,交易金额,收付标志,交易币种\n".encode("utf-8") + b"\xff\xfe\x81\x20\n"
     response = directory(client, cid, [("only.csv", raw)])
     assert response.status_code == 400, response.text[:300]
-    assert "only.csv" in response.json()["error"]["message"]
+    message = response.json()["error"]["message"]
+    assert "only.csv" in message and "损坏、加密、为空或文字编码无法识别" in message, message
     assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
