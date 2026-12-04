@@ -172,6 +172,9 @@ def main():
 
     from app.main import app
     from app import db
+    from app.services import imports as import_service
+    # An import redone at start writes after this window's first screen (P6).
+    import_service.expect_first_screen()
     if sys.platform == "darwin" and not bootstrap["synthetic"] and "modelTrial" not in bootstrap:
         from app.services import ordinary_book_review
         ordinary_book_review.active = ordinary_book_review.BookReview(directory, _read_private_review_file)

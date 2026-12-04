@@ -31,7 +31,7 @@ FILES = {
 }
 # Evidence first (E has the smaller ID) and plain first (P has).
 ORDERS = ["EPQC", "PEQC"]
-# The record kept for E≡P follows the original rows (source digest first), not
+# The record kept for E≡P follows the original rows (member digest first), not
 # the import order. These bytes of P keep P; with a blank CRLF line appended,
 # E is kept, so both records carry the payment in one case each.
 KEPT = {"plain": b"", "evidence": b"\r\n"}
@@ -405,13 +405,14 @@ def _recurring(days, tie=None):
 
 def _keeping(blob, kept):
     """Trailing blank lines for the payer's plain file whose digest sorts first ("plain": its record is
-    kept) or last ("evidence"): the record kept follows the original rows' digests, not the import order.
+    kept) or last ("evidence"): the record kept follows the original rows' member digests, not the import
+    order nor the container. Two leading hex digits keep it clear of the evidence member's digest.
     ``_kept`` checks the outcome, so a digest that does not sort as meant fails loudly."""
     import hashlib
     for count in range(4096):
         tail = b"\n" * (count % 64) + b"\r\n" * (count // 64)
         digest = hashlib.sha256(blob + tail).hexdigest()
-        if digest < "1" if kept == "plain" else digest > "f":
+        if digest < "01" if kept == "plain" else digest > "ff":
             return tail
     raise AssertionError("no tail found")
 
