@@ -70,6 +70,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "preview_history_changed": "本案其他来源已变化，可入账的原行与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览接纳的行现在待核。请按同一原件重新预览后确认。",
+           "cell_reading_repreview": "原表金额、币种或时间写法的读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
            "layout_preview_changed": "已确认物理表区的案件来源发生变化，请上传原件重新核对",
            "source_changed": "上传文件校验失败，请重新上传文件",
@@ -1598,7 +1599,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
             request = {"_table_profile": plan["profile"],
                        SOURCE_CURRENCY_INTERPRETATION_KEY: SOURCE_CURRENCY_INTERPRETATION_VERSION,
-                       POSTING_IDENTITY_KEY: POSTING_IDENTITY_VERSION}
+                       POSTING_IDENTITY_KEY: POSTING_IDENTITY_VERSION,
+                       table_import.CELL_READING_KEY: table_import.CELL_READING_VERSION}
             _remember_bank_name_policy(request, plan)
             _remember_direction_policies(request, plan)
             _remember_source_posting_holds(request, plan)
@@ -2092,6 +2094,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = SOURCE_CURRENCY_INTERPRETATION_VERSION
                 from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
                 request[POSTING_IDENTITY_KEY] = POSTING_IDENTITY_VERSION
+                request[table_import.CELL_READING_KEY] = table_import.CELL_READING_VERSION
                 if table_plan := parsed[0].attrs.get("table_plan"):
                     _remember_bank_name_policy(request, table_plan)
                     _remember_direction_policies(request, table_plan)
@@ -2352,6 +2355,10 @@ def _run(import_id):
             from .import_posting_overlap import needs_new_preview
             if needs_new_preview(request, table_plan):
                 raise ServiceError(409, "posting_identity_repreview", _errors["posting_identity_repreview"])
+            # A ready saved before a cell spelling was read (amounts, currencies,
+            # times): rows that reading changes need a new preview.
+            if (table_plan or {}).get(table_import.CELL_READING_USED, 0) > (request.get(table_import.CELL_READING_KEY) or 0):
+                raise ServiceError(409, "cell_reading_repreview", _errors["cell_reading_repreview"])
             if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
                 raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
@@ -2933,6 +2940,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                 request[_HISTORY_ADMISSION] = stored[_HISTORY_ADMISSION]
             if SOURCE_CURRENCY_INTERPRETATION_KEY in stored:
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = stored[SOURCE_CURRENCY_INTERPRETATION_KEY]
+            if table_import.CELL_READING_KEY in stored:
+                request[table_import.CELL_READING_KEY] = stored[table_import.CELL_READING_KEY]
             if _stored_bank_name_policy(stored):
                 request[table_import.COUNTER_BANK_NAME_POLICY_KEY] = stored[table_import.COUNTER_BANK_NAME_POLICY_KEY]
             if _stored_direction_alternatives(stored):

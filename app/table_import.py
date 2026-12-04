@@ -8,10 +8,12 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import Counter
+import contextvars
 import csv
 import datetime as dt
 from dataclasses import dataclass
 from decimal import Decimal, DecimalException, localcontext
+import functools
 from functools import lru_cache
 import hashlib
 import io
@@ -1268,7 +1270,16 @@ def _enum(value):
 def _unit_token(value):
     # Unit values are financial enums, not header names. Keep all signs and
     # punctuation; whitespace alone may separate the known English words.
-    return re.sub(r"\s+", "", _enum(value))
+    token = re.sub(r"\s+", "", _enum(value))
+    if token in _CNY_UNIT_NAMES:
+        _read_spelling(1)
+        return _CNY_UNIT_NAMES[token]
+    return token
+
+
+# The CNY written as the unit of an amount (金额（RMB）, 金额（人民币）) is the
+# yuan unit that already declares the column CNY (maintainer list F8).
+_CNY_UNIT_NAMES = {"rmb": "cny", "人民币": "人民币元"}
 
 
 _EXTRA = {
@@ -3035,7 +3046,92 @@ def _excel(raw, suffix, *, mark_errors=False):
         raise TableImportError("Excel工作簿损坏、加密或格式不受支持") from None
 
 
+# Ordinary cell spellings read since a session reading version (maintainer
+# list 2026-12-04: F8 amounts). A plan records the newest version whose
+# spelling changed how one of its cells reads; a ready saved under an earlier
+# version is asked for a new preview instead of booking such rows unseen.
+# Parser versions are unchanged; stored receipts are not reinterpreted.
+CELL_READING_KEY = "_cell_reading_interpretation"
+CELL_READING_VERSION = 1
+CELL_READING_USED = "_cell_reading_used"
+_CELL_READING = contextvars.ContextVar("funds_trace_cell_reading", default=None)
+
+
+def _read_spelling(version):
+    holder = _CELL_READING.get()
+    if holder is not None and holder[0] < version:
+        holder[0] = version
+
+
+def recording_cell_readings(reader):
+    """Wrap a plan reader so its plan records the newest cell spelling it read.
+
+    A nested reader (an archive member) also reports to the reader around it.
+    """
+    @functools.wraps(reader)
+    def read(*args, **kwargs):
+        outer, holder = _CELL_READING.get(), [0]
+        token = _CELL_READING.set(holder)
+        try:
+            plan = reader(*args, **kwargs)
+        finally:
+            _CELL_READING.reset(token)
+            if outer is not None and outer[0] < holder[0]:
+                outer[0] = holder[0]
+        if holder[0]:
+            plan[CELL_READING_USED] = holder[0]
+        return plan
+    return read
+
+
+# Full-width ASCII forms (１００．００, －, （）, ，, ￥), the ideographic and
+# no-break spaces and the minus sign U+2212 written as their plain forms.
+_PLAIN_FORMS = {**{code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}, 0xFFE5: 0xA5,
+                0x3000: 0x20, 0x00A0: 0x20, 0x202F: 0x20, 0x2212: 0x2D}
+# One currency mark around the whole number: ¥, RMB or CNY before it (after a
+# sign) or after it, or the unit 元 after it. The rest holds no other mark.
+_AMOUNT_MARK = re.compile(r"(?P<sign>[+-]?)\s*(?P<lead>¥|rmb|cny)\s*(?P<number>[^\s¥元a-z][^¥元a-z]*)"
+                          r"|(?P<body>[^¥元a-z]*[^\s¥元a-z])\s*(?P<trail>¥|元|rmb|cny)", re.I)
+# Thousands separated by single spaces (1 000.00, 12 345 678.90); 1 00.00 is not.
+_SPACE_GROUPS = re.compile(r"[+-]?\d{1,3}(?: \d{3})+(?:\.\d+)?")
+
+
+def _plain_amount(written):
+    """An ordinary amount spelling in the historical grammar, or None when nothing changes (F8).
+
+    Full-width forms read as plain ones, a trailing minus as a leading one, a
+    currency mark around the number is dropped and space thousands separators
+    are removed when they group by three. Anything else is left as written.
+    """
+    raw = written.translate(_PLAIN_FORMS).strip()
+    if raw.endswith("-") and not raw.startswith(("+", "-", "(")):
+        raw = "-" + raw[:-1].rstrip()
+    if mark := _AMOUNT_MARK.fullmatch(raw):
+        raw = mark["sign"] + mark["number"] if mark["lead"] else mark["body"]
+    if _SPACE_GROUPS.fullmatch(raw):
+        raw = raw.replace(" ", "")
+    return None if raw == written else raw
+
+
+def _written_cny(value):
+    """Whether an amount cell names CNY by an RMB or CNY mark around its number (RMB100.00, 100.00 CNY)."""
+    raw = _text(value).translate(_PLAIN_FORMS).strip().removesuffix("-").rstrip()
+    mark = _AMOUNT_MARK.fullmatch(raw)
+    return mark is not None and (mark["lead"] or mark["trail"]).lower() in {"rmb", "cny"}
+
+
 def _money(value, candidate):
+    """Read an amount cell exactly; an ordinary spelling the historical grammar rejects is read in it."""
+    amount, error = _historical_money(value, candidate)
+    if error != "invalid_amount" or (plain := _plain_amount(_text(value))) is None:
+        return amount, error
+    amount, error = _historical_money(plain, candidate)
+    if error != "invalid_amount":
+        _read_spelling(1)
+    return amount, error
+
+
+def _historical_money(value, candidate):
     raw = _text(value)
     if not raw or raw.lower() in {"null", "none", "nan", "--", "-"}:
         return None, None
@@ -3897,7 +3993,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             required_currency or amount is not None and amount != 0 and not observation_only):
         issues.append("invalid_currency")
     currency = currencies[0] if currencies else ("CNY" if default_cny or blank_cny else "")
-    unit_currencies = {candidate.get("unit_currency") for name in (*table_financial.MONEY_FIELDS, *(table_contracts.MONEY_FIELDS if source_contract else ())) for candidate in candidates.get(name, []) if candidate.get("unit_currency") and _text(_value(row, candidate))}
+    # A money cell written with an RMB or CNY mark states CNY like such a heading (F8).
+    unit_currencies = {candidate.get("unit_currency") or "CNY" for name in (*table_financial.MONEY_FIELDS, *(table_contracts.MONEY_FIELDS if source_contract else ())) for candidate in candidates.get(name, []) if _text(_value(row, candidate)) and (candidate.get("unit_currency") or _written_cny(_value(row, candidate)))}
     if unit_currencies and unit_currencies != {currency}:
         issues.append("currency_unit_conflict")
     # Keep the conflict and unit checks above on their established inputs.
@@ -6279,6 +6376,7 @@ def confirmed_plan_sha256(plan):
 SOURCE_POSTING_HOLDS_KEY = "_source_posting_holds_v1"
 
 
+@recording_cell_readings
 def parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, voucher_reference=False,
           profile=None, _details_pool=None,
           _defer_occurrence_binding=False, _retain_csv_format=False, _auto_event_profile=False, _decoded_csv=None,
