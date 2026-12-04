@@ -45,8 +45,12 @@ class _ReviewExchange:
     # The host's profile decides which registered name it offers the model.
     tool_names = wire.TOOL_NAMES
 
-    def __init__(self, provider, prompt, offers, read, before_request, binding, tool_budget=1, *,
+    def __init__(self, provider, prompt, offers, read, before_request, binding, tool_budget=None, *,
                  answer_schema=None):
+        # Unless the calling domain grants otherwise, each registered page may be
+        # read once and one page read again.
+        if tool_budget is None:
+            tool_budget = len(offers) + 1
         if type(tool_budget) is not int or tool_budget < 1:
             raise ValueError("Invalid review tool budget")
         if answer_schema is not None and type(answer_schema) is not dict:
@@ -142,10 +146,12 @@ class _ReviewExchange:
         if isinstance(result, wire.WitnessCall):
             if self.pages and result.name != self.tool:
                 self._refuse("native_stream_rejected", "Review tool under a name this review did not offer")
-            if len(self.rounds) + (self.call is not None) >= self.tool_budget:
-                self._refuse("tool_budget_exceeded", "Review tool outside its budget")
+            # Scope first: a page outside the registered ones is refused as such
+            # even when the call is also beyond the budget.
             if result.page not in self.pages or self.read is None:
                 raise ValueError("Review tool outside its original scope")
+            if len(self.rounds) + (self.call is not None) >= self.tool_budget:
+                self._refuse("tool_budget_exceeded", "Review tool outside its budget")
             if self.call is not None:
                 self.rounds.append((self.call, self.witness, self.tool_receipt))
             self.call, self.witness, self.read_attempted, self.tool_receipt = result, None, False, None
@@ -328,8 +334,9 @@ class OfficialReviewProvider(models._LoopbackProvider):
         return self._review(material + "\n请按上面字段原样给一个JSON对象。", {}, None, before_request, None,
                             answer_schema=schema)
 
-    def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=1, answer_schema=None):
-        """`tool_budget` is the calling domain's grant of source reads for this one review.
+    def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None):
+        """`tool_budget` is the calling domain's grant of source reads for this one review,
+        by default the number of registered pages plus one.
 
         `answer_schema`, when the domain has one, constrains the answer of a review that offers no tool.
         """
@@ -338,7 +345,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
 
     exchange_type = _ReviewExchange
 
-    def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=1, answer_schema=None):
+    def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None):
         self.official_review_receipt = None
         self.last_review_stage = "review_unavailable"
         session = self.exchange_type(self, prompt, offers, read, fresh, binding, tool_budget,

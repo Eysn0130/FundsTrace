@@ -27,6 +27,9 @@ DESCRIPTION = "Read one registered column page of the active source when more ev
 PROMPT = "合成复审：两份首答对“对方账号”所在列有分歧，请核对原列后作答。"
 USER = {"role": "user", "content": [{"type": "text", "text": PROMPT}]}
 RESPONSES_USER = {"role": "user", "content": [{"type": "input_text", "text": PROMPT}]}
+# Page names here look like column numbers. A real model may then ask for the
+# "next" page (P18 after P17), which the gate refuses as out of scope. Product
+# callers all register one page named P1.
 OFFERS = {"P17": [17, 18], "P33": [33, 34]}
 BINDING = {"case_id": 7, "import_id": "a" * 32, "revision": "synthetic-revision-1", "sha256": "b" * 64,
            "member_path": "table.csv", "header_row": 1}
@@ -341,7 +344,8 @@ def test_review_decides_directly_without_reading_the_source():
 
     assert (done.answer, done.stage, done.reads) == (ANSWER, "terminal_matched", [])
     assert done.seen == [_sent(_native_request([USER]))]
-    assert (done.receipt["tool_count"], done.receipt["tool_budget"]) == (0, 1)
+    # Two registered pages: each may be read and one re-read.
+    assert (done.receipt["tool_count"], done.receipt["tool_budget"]) == (0, 3)
     assert "witness" not in done.receipt
     assert done.receipt["mcp_methods"] == {
         "server/discover": 1, "initialize": 1, "notifications/initialized": 1, "tools/list": 1}
@@ -374,7 +378,35 @@ def test_review_reads_one_registered_page_through_mcp_then_decides():
     assert done.receipt["mcp_methods"]["tools/call"] == 1
 
 
-def test_second_tool_request_of_the_model_exceeds_the_default_budget():
+@pytest.mark.parametrize("offers", [{"P17": [17, 18]}, OFFERS], ids=["one_page", "two_pages"])
+def test_default_budget_is_the_registered_pages_plus_one(offers):
+    pages = list(offers)
+    within = [*pages, pages[0]]
+    replies = [asks(page, f"call_{number}") for number, page in enumerate(within, 1)]
+
+    done = _review([*replies, says(ANSWER)], offers=offers)
+
+    assert (done.answer, done.stage, done.reads) == (ANSWER, "terminal_matched", within)
+    assert (done.receipt["tool_count"], done.receipt["tool_budget"]) == (len(pages) + 1, len(pages) + 1)
+
+    beyond = _review([*replies, asks(pages[-1], "call_9")], offers=offers)
+
+    assert (beyond.answer, beyond.receipt, beyond.stage) == (None, None, "tool_budget_exceeded")
+    assert beyond.reads == within
+
+
+@pytest.mark.parametrize("budget", [1, None])
+def test_out_of_scope_call_reports_the_scope_refusal_before_the_budget(budget):
+    # The model reads P17, then asks for the unregistered P18. With a grant of
+    # one read the call is also over budget; the scope refusal is reported.
+    options = {} if budget is None else {"tool_budget": budget}
+
+    done = _review([asks("P17"), asks("P18", "call_2")], offers={"P17": [17, 18]}, **options)
+
+    assert (done.answer, done.receipt, done.stage, done.reads) == (None, None, "review_unavailable", ["P17"])
+
+
+def test_call_beyond_an_explicit_grant_closes_the_review():
     statuses = []
 
     def script(session):
@@ -390,7 +422,7 @@ def test_second_tool_request_of_the_model_exceeds_the_default_budget():
         statuses.append(session.send("/mcp", {"jsonrpc": "2.0", "method": "server/discover"})[0])
         return ""
 
-    done = _review([asks("P17"), asks("P33", "call_2")], script)
+    done = _review([asks("P17"), asks("P33", "call_2")], script, tool_budget=1)
 
     assert statuses == [200, 409, 409, 409, 409, 409]
     assert (done.answer, done.receipt, done.stage) == (None, None, "tool_budget_exceeded")
@@ -859,7 +891,8 @@ def test_plugin_tool_name_is_still_accepted_during_the_transition():
         "source_sha256": "b" * 64, "revision_sha256": _digest("synthetic-revision-1")}
     assert "mcp_methods" not in done.receipt
 
-    twice = _review([asks("P17", name=PLUGIN_TOOL), asks("P33", "call_2", PLUGIN_TOOL)], _plugin_review)
+    twice = _review([asks("P17", name=PLUGIN_TOOL), asks("P33", "call_2", PLUGIN_TOOL)], _plugin_review,
+                    tool_budget=1)
 
     assert (twice.answer, twice.stage, twice.reads) == (None, "tool_budget_exceeded", ["P17"])
 
@@ -1001,7 +1034,7 @@ def _image_review(replies, script):
                                                  wire.CHAT, "e" * 48)
         try:
             answer = provider._review(IMAGE_QUESTION, ["P1"], lambda page: (PNG, (40, 12)), lambda: None,
-                                      SimpleNamespace(pixel_hash="f" * 64))
+                                      SimpleNamespace(pixel_hash="f" * 64), tool_budget=1)
         except models.ProviderError:
             answer = None
     return answer, provider, seen

@@ -282,7 +282,9 @@ class ApprovedCell:
         self.scope.claim_once(self.claimed_directory)
         try:
             provider = self.provider_for_action()
-            answer = provider._review(self.scope.question, [LABEL], self.scope.pixels, self.fresh, self.scope)
+            # The image exchange answers exactly one read.
+            answer = provider._review(self.scope.question, [LABEL], self.scope.pixels, self.fresh, self.scope,
+                                      tool_budget=1)
         except models.ProviderError:
             self.fresh()
             raise ServiceError(502, "pdf_cell_observation_unavailable", "本机图文提案未完成") from None
