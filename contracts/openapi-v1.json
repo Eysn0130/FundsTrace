@@ -1713,6 +1713,13 @@
       "FlowSourceList": {
         "additionalProperties": false,
         "properties": {
+          "account_readings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Account Readings",
+            "type": "array"
+          },
           "case_id": {
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",

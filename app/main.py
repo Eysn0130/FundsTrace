@@ -810,6 +810,11 @@ def _graph(case_id: int, canvas_id: int, view=None):
         # Keep those accounts visible in details; identity and totals stay per account.
         node["shared_accounts"] = sorted({account for card in node.get("cards") or []
                                           for account in shared.get(card, set())} - {node["account"]})[:20]
+    # Why records written to a masked, scientific-notation or differently spelled number are read on a node (F15/F12).
+    from . import account_keys
+    readings = account_keys.node_readings(case_id, sorted({node["account"] for node in nodes}))
+    for node in nodes:
+        node["identity_basis"] = readings.get(node["account"], [])
     event_resolution.decorate_edges(case_id, edges)
     current_resolution = evidence_resolution.summary(case_id)
     from . import source_ledger

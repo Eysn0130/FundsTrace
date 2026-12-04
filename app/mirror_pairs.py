@@ -1139,7 +1139,12 @@ def _pending_candidates(case_id, used):
     states, and exactly one such ledger holds an opposite record of this
     amount and currency with the same other party, the record waits under
     that ledger's key (``link_payer`` / ``link_payee``), never folded by a
-    rule: nothing but the name ties the two accounts."""
+    rule: nothing but the name ties the two accounts.
+
+    A masked or scientific-notation number whose visible digits fit several
+    own accounts (F15/F12) is ambiguous: the record and every opposite record
+    on those accounts come back with ``ambiguous_partners`` (the ambiguous
+    records each opposite record may answer), for one group with no pairing."""
     rows = db.q_raw(f"""with base as (
             select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
                 f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.payer_name,f.payee_name,
@@ -1169,16 +1174,28 @@ def _pending_candidates(case_id, used):
                 case when b.self_account=b.payer_account then b.payee_account else b.payer_account end counter,
                 trim(case when b.self_account=b.payer_account then b.payee_name else b.payer_name end) counter_name
             from base b
-        ), fits as (
-            select l.id,n.account from loose l join named n on n.own_name=l.counter_name
+        ), digits as (
             -- A masked or scientific-notation number whose visible digits fit
             -- an own account links to it by the digits (F15/F12), whatever the name.
-            union select l.id,m.account from loose l join base b on b.id=l.id
+            select l.id,m.account from loose l join base b on b.id=l.id
                 join account_partial_matches m on m.case_id=? and m.flow_id=l.id
                     and m.raw=case when l.paying then b.raw_payee_account else b.raw_payer_account end
+            where m.account in (select account from own) and l.counter not in (select account from own)
+        ), ambiguous as (
+            select id from digits group by id having count(distinct account)>1
+        ), opposite as (
+            select l.id partial_id,o.id from loose l join digits d on d.id=l.id join base o on o.self_account=d.account
+                and o.amount=l.amount and o.currency=l.currency
+                and case when l.paying then o.payer_account=l.payer_account and o.payee_account=d.account
+                         else o.payee_account=l.payee_account and o.payer_account=d.account end
+            where l.id in (select id from ambiguous)
+        ), fits as (
+            select l.id,n.account from loose l join named n on n.own_name=l.counter_name
+            union select id,account from digits
         ), linked as (
             select l.id,l.paying,min(n.account) link_account from loose l join fits n on n.id=l.id
             where l.counter not in (select account from own) and n.account<>l.counter
+              and l.id not in (select id from ambiguous)
               and exists (select 1 from base o where o.self_account=n.account and o.amount=l.amount and o.currency=l.currency
                   and case when l.paying then o.payer_account=l.payer_account and o.payee_account=n.account
                            else o.payee_account=l.payee_account and o.payer_account=n.account end)
@@ -1189,8 +1206,11 @@ def _pending_candidates(case_id, used):
         ), keys as (
             select coalesce(link_payer,payer_account) key_payer,coalesce(link_payee,payee_account) key_payee,amount,currency
             from keyed group by all having count(distinct self_account)>1
-        ) select b.* from keyed b join keys k on k.key_payer=coalesce(b.link_payer,b.payer_account)
-            and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency
+        ) select b.*,(select list(o.partial_id order by o.partial_id) from opposite o where o.id=b.id) ambiguous_partners,
+            b.id in (select partial_id from opposite) ambiguous
+        from keyed b where exists(select 1 from keys k where k.key_payer=coalesce(b.link_payer,b.payer_account)
+            and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency)
+          or b.id in (select partial_id from opposite) or b.id in (select id from opposite)
         order by b.trade_time,b.id""", [case_id, case_id, case_id, case_id])
     return [row for row in rows if row["id"] not in used]
 
@@ -1630,7 +1650,7 @@ def _adjacent_contradiction(left_rows, right_rows, dated, numbers):
                for payer in payers for run, low, high in ranges(payer) for position in range(low, high))
 
 
-def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, orders=None, keys=None):
+def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, orders=None, keys=None, unpaired=False):
     """One judgment group (payer rows, payee rows) with its maximum matching.
 
     The matching is what a "same" answer states pair by pair, so it skips
@@ -1639,7 +1659,9 @@ def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, ord
     Members it leaves unmatched are stated nothing about. ``keys``
     (``same_side_pairs.stable_keys``) orders records of one time, and so
     which of a pair is shown kept, by their original rows' content rather
-    than their IDs (recheck of 99d0198, item 7 follow-up B)."""
+    than their IDs (recheck of 99d0198, item 7 follow-up B). An ``unpaired``
+    group (a record that may be any of several own accounts', F15/F12) gets
+    no matching: only the user pairs its records."""
     keys = keys or {}
     for row in (*left_rows, *right_rows):
         row["_order"] = keys.get(row["id"], row.get("_order", ()))
@@ -1683,6 +1705,8 @@ def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, ord
             preferred = maximum(apart | found["order_conflict"])
             if len(preferred) == len(matching):
                 matching = preferred
+    if unpaired:
+        matching = {}
     matched = []
     for left_id, right_id in sorted(matching.items(), key=lambda item: order(rows_by_id[item[0]])):
         left, right = rows_by_id[left_id], rows_by_id[right_id]
@@ -1720,6 +1744,39 @@ def _judged_apart(left_rows, right_rows, dated, apart):
                 if frozenset((payer["id"], run.items[position]["id"])) not in apart:
                     return False
     return True
+
+
+def _ambiguous_parts(parts, rows, dated):
+    """Join to each group a record whose masked or scientific-notation number fits several own
+    accounts (F15/F12) and the opposite records on those accounts within PENDING_DAYS of it:
+    ``(parts, ambiguous record ids)``. Such a record waits with all of them, paired with none."""
+    by_id = {row["id"]: row for row in rows}
+    links = []
+    for row in rows:
+        for partial in row.get("ambiguous_partners") or ():
+            mate = by_id.get(partial)
+            if mate is not None:
+                payer, payee = (mate, row) if mate["self_account"] == mate["payer_account"] else (row, mate)
+                if _adjacent(payer, payee, dated):
+                    links.append((mate, row))
+    if not links:
+        return parts, set()
+    parts = [(list(left), list(right)) for left, right in parts]
+    part_of = {row["id"]: index for index, (left, right) in enumerate(parts) for row in (*left, *right)}
+    for pair in links:
+        for row in pair:
+            if row["id"] not in part_of:
+                part_of[row["id"]] = len(parts)
+                parts.append(([row], []) if row["self_account"] == row["payer_account"] else ([], [row]))
+    joined = _Union(range(len(parts)))
+    for mate, row in links:
+        joined.union(part_of[mate["id"]], part_of[row["id"]])
+    merged = defaultdict(lambda: ([], []))
+    for index, (left, right) in enumerate(parts):
+        root = merged[joined.find(index)]
+        root[0].extend(left)
+        root[1].extend(right)
+    return [part for part in merged.values() if part[0] and part[1]], {mate["id"] for mate, _ in links}
 
 
 def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None):
@@ -1766,32 +1823,39 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None):
     folds = [("three_day", *((row["cls"], (row["id"] in dated, row["trade_time"])) for row in pair)) for pair in pairs]
     # A payment the rule folded leaves every relation it stands on.
     gone = {row["cls"] for pair in pairs for row in pair}
-    groups = []
+    parts = []
     for payers, payees in by_key.values():
         payers, payees = [row for row in payers if row["cls"] not in gone], [row for row in payees if row["cls"] not in gone]
-        if not payers or not payees:
-            continue
-        for left_rows, right_rows in _components(payers, payees, dated):
-            members = {row["id"] for row in (*left_rows, *right_rows)}
-            own = frozenset(pair for flow_id in members if flow_id in judged for pair in judged[flow_id] if pair <= members)
-            # Every adjacent payer/payee pair of this connected group already
-            # carries a standing "separate" fact (whichever answers gave them):
-            # nothing is left to ask, the group shows as answered "separate".
-            answered = bool(own) and all(flow_id in judged for flow_id in members) and _judged_apart(left_rows, right_rows, dated, own)
-            # Such a group is shown with its full matching: every pair that a
-            # "same" answer would then turn over is one the user told apart
-            # personally, and only the user's own "same" on this group does it.
-            # In any other group the matching skips the pairs told apart.
-            group = _group(left_rows, right_rows, dated, frozenset() if answered else own, references, orders, keys)
-            for flag, numbers in (("reference_conflict", references), ("order_conflict", orders)):
-                if (group["facts"].get(flag) and not group["pairs"]
-                        or any(_numbers_contradict(numbers, kept, folded) for kept, folded in group["pairs"])):
-                    # Two numbers of one numbering scope, or two order numbers
-                    # of one shape: unlikely one transfer.
-                    group["score"] = min(group["score"], 15)
-                    group["facts"][flag] = True
-            group["verdict"] = "separate" if answered else None
-            groups.append(group)
+        if payers and payees:
+            parts.extend((list(left), list(right)) for left, right in _components(payers, payees, dated))
+    parts, ambiguous = _ambiguous_parts(parts, [row for row in rows if row["cls"] not in gone], dated)
+    groups = []
+    for left_rows, right_rows in parts:
+        members = {row["id"] for row in (*left_rows, *right_rows)}
+        own = frozenset(pair for flow_id in members if flow_id in judged for pair in judged[flow_id] if pair <= members)
+        # Every adjacent payer/payee pair of this connected group already
+        # carries a standing "separate" fact (whichever answers gave them):
+        # nothing is left to ask, the group shows as answered "separate".
+        answered = bool(own) and all(flow_id in judged for flow_id in members) and _judged_apart(left_rows, right_rows, dated, own)
+        # Such a group is shown with its full matching: every pair that a
+        # "same" answer would then turn over is one the user told apart
+        # personally, and only the user's own "same" on this group does it.
+        # In any other group the matching skips the pairs told apart.
+        unpaired = bool(members & ambiguous)
+        group = _group(left_rows, right_rows, dated, frozenset() if answered else own, references, orders, keys, unpaired)
+        if unpaired:
+            # The record may be any of several own accounts' (F15/F12): a yellow dot, never a pairing.
+            group["facts"]["ambiguous_accounts"] = True
+            group["score"] = min(group["score"], 15)
+        for flag, numbers in (("reference_conflict", references), ("order_conflict", orders)):
+            if (group["facts"].get(flag) and not group["pairs"]
+                    or any(_numbers_contradict(numbers, kept, folded) for kept, folded in group["pairs"])):
+                # Two numbers of one numbering scope, or two order numbers
+                # of one shape: unlikely one transfer.
+                group["score"] = min(group["score"], 15)
+                group["facts"][flag] = True
+        group["verdict"] = "separate" if answered else None
+        groups.append(group)
     return folds, groups
 
 
@@ -2293,7 +2357,8 @@ class _GroupPairs:
     groups of at most SUGGEST_LIMIT members; ``judged`` a standing "separate"
     fact about the pair."""
 
-    def __init__(self, case_id, sides):
+    def __init__(self, case_id, sides, unpaired=False):
+        self.unpaired = unpaired
         self.rows = rows = {row["id"]: row for row in db.q_raw(_ROW_SQL, [case_id, sorted(sides)])}
         # Records of one time or day are ordered by their original rows, as _pending orders them.
         from . import same_side_pairs
@@ -2316,7 +2381,8 @@ class _GroupPairs:
         """The suggested pairs as {(payer id, payee id)}."""
         if self._suggested is None:
             self._suggested = set()
-            if self.payers and self.payees and len(self.payers) + len(self.payees) <= SUGGEST_LIMIT:
+            # A group with a record that may be any of several own accounts' suggests nothing (F15/F12).
+            if not self.unpaired and self.payers and self.payees and len(self.payers) + len(self.payees) <= SUGGEST_LIMIT:
                 group = _group(self.payers, self.payees, self.dated, self.apart, self.references, self.orders, self.keys)
                 self._suggested = {(kept, folded) if kept in self.payer_ids else (folded, kept) for kept, folded in group["pairs"]
                                    if frozenset((kept, folded)) not in self.apart}
@@ -2387,7 +2453,11 @@ def _group_pairs(case_id, group_key):
     group is stored."""
     sides = {int(row["flow_id"]): row["side"] for row in db.q_raw(
         "select flow_id,side from mirror_group_members where case_id=? and group_key=?", [case_id, group_key])}
-    return _GroupPairs(case_id, sides) if sides else None
+    if not sides:
+        return None
+    facts = db.q_raw("select facts_json from mirror_groups where case_id=? and group_key=?", [case_id, group_key])
+    unpaired = bool(facts and json.loads(facts[0]["facts_json"] or "{}").get("ambiguous_accounts"))
+    return _GroupPairs(case_id, sides, unpaired)
 
 
 def _pair_sources(case_id, flow_ids):

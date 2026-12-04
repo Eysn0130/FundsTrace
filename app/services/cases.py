@@ -233,4 +233,8 @@ def flow_sources(case_id, flow_id, page=1, page_size=50):
                                  **({"current_event_state": "unknown", "current_event_reason": "time_basis_incomparable"}
                                     if row["current_event_reason"] == "time_basis_incomparable" else
                                     {"current_event_state": "conflict"} if row["current_event_state"] == "conflict" else {})})
-    return {"case_id": case_id, "flow_id": flow_id, "items": items, "total": total, "page": page, "page_size": page_size}
+        from .. import account_keys
+        observed = [row["flow_id"] for row in raw_query(selected + "select flow_id from observed_ids", scope[:5])]
+        readings = account_keys.readings(cid, observed)
+    return {"case_id": case_id, "flow_id": flow_id, "items": items, "total": total, "page": page, "page_size": page_size,
+            "account_readings": readings}

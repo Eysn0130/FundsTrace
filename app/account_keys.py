@@ -87,16 +87,19 @@ def _refresh_spellings(case_id):
 # account's name is the name the record states (a rule, with its basis), else
 # on its own node, one per name, partial number and source file. A unique fit
 # under another name still links the record to that account's ledger for
-# judgment (a yellow dot), never folded by a rule.
+# judgment (a yellow dot), never folded by a rule; a fit with several own
+# accounts is ambiguous and waits with all their opposite records, unpaired.
+# Every reading states its basis as one sentence (``readings``).
 _MASK = re.compile(r"([0-9]*)\*{2,}([0-9]*)")
 _SCIENTIFIC = re.compile(r"([0-9])(?:\.([0-9]+))?E\+?([0-9]+)", re.I)
 _FULL = re.compile(r"[0-9]{10,}")
 
 
 def partial_number(value):
-    """``(kind, fits)`` for a masked or scientific-notation number, else None.
+    """``(kind, prefixes, fits, shown)`` for a masked or scientific-notation number, else None.
 
-    ``fits(full)`` says whether a full number of digits could be the one written."""
+    ``fits(full)`` says whether a full number of digits could be the one written;
+    ``shown`` names the digits it keeps."""
     if not isinstance(value, str):
         return None
     text = _DECORATION.sub("", unicodedata.normalize("NFKC", value))
@@ -106,7 +109,7 @@ def partial_number(value):
         if len(head) + len(tail) < 4:
             return None
         return "masked", head, lambda full: (len(full) >= len(head) + len(tail) + 2
-                                            and full.startswith(head) and full.endswith(tail))
+                                            and full.startswith(head) and full.endswith(tail)), f"{head}…{tail}"
     damaged = _SCIENTIFIC.fullmatch(text)
     if damaged:
         lead, fraction, exponent = damaged.groups()
@@ -122,7 +125,7 @@ def partial_number(value):
             rounded = int(kept) + (int(full[len(digits)]) >= 5 if len(full) > len(digits) else 0)
             return kept == digits or str(rounded) == digits
         prefixes = {digits, str(int(digits) - 1).zfill(len(digits))}
-        return "damaged", prefixes, fits
+        return "damaged", prefixes, fits, f"{digits}（共 {length} 位）"
     return None
 
 
@@ -159,11 +162,13 @@ def _partials(case_id):
         if _FULL.fullmatch(account):
             names[account].update({row["n"]} if row["n"] else set())
     full = sorted(names)
+    own = {spelled.get(row["a"], row["a"]) for row in db.q_raw(
+        "select distinct self_account a from flows where case_id=? and coalesce(self_account,'')<>''", [case_id])}
     from . import mirror_pairs
     sources = _source_files(case_id, sorted({flow_id for flow_id, _ in wanted}))
     judged = mirror_pairs.judged_partials(case_id)
     found = {}
-    for (flow_id, raw), ((kind, prefixes, fits), name) in wanted.items():
+    for (flow_id, raw), ((kind, prefixes, fits, shown), name) in wanted.items():
         matches = set()
         for prefix in ([prefixes] if kind == "masked" else sorted(prefixes)):
             start = bisect.bisect_left(full, prefix)
@@ -172,16 +177,25 @@ def _partials(case_id):
                     break
                 if fits(account):
                     matches.add(account)
+        label = f"可见位 {shown} " if kind == "masked" else f"损坏号 {raw} 的有效数字 {shown}"
+        mine = sorted(matches & own)
         if (flow_id, raw) in judged:
-            account, decision_id = judged[(flow_id, raw)]
-            basis = f"用户认定同一笔（{decision_id}）"
+            account, _ = judged[(flow_id, raw)]
+            basis = f"按用户认定同一笔，{raw} 认定为账号 {account}（认定）"
         elif len(matches) == 1 and name and name in names[next(iter(matches))]:
             account = next(iter(matches))
-            basis = ("遮蔽号前后可见位与案件中唯一完整号相符且户名一致" if kind == "masked"
-                     else "损坏号的有效数字与案件中唯一完整号相符且户名一致")
+            basis = f"按{label}与户名{name}，认定为账号 {account}（规则）"
         else:
             account = "·".join((raw, name or "未具名", sources.get(flow_id, "")))
-            basis = ""
+            if len(mine) > 1:
+                why = "可能对应多个本方账户（" + "、".join(mine[:5]) + ("等" if len(mine) > 5 else "") + "），不折叠也不配对"
+            elif len(matches) > 1:
+                why = f"{label}与案件中 {len(matches)} 个完整号相符"
+            elif matches:
+                why = f"{label}与账号 {next(iter(matches))} 相符，但户名{name or '未提供'}不是该账号的户名"
+            else:
+                why = f"{label}与案件中任何完整号都不相符"
+            basis = f"{raw} 不是完整号：{why}，单独成点"
         found[(flow_id, raw)] = (account, basis, sorted(matches))
     return found
 
@@ -205,6 +219,30 @@ def _source_files(case_id, flow_ids):
         path = _SHEET.sub("", row["member_path"] or "")
         found[row["flow_id"]] = row["filename"] if path in ("", "table.csv") else path
     return found
+
+
+def readings(case_id, flow_ids):
+    """The sentences that say on what account these records' numbers are read, and why."""
+    if not flow_ids:
+        return []
+    rows = db.q_raw("""select basis from account_partials where case_id=? and flow_id in (select unnest(?::bigint[]))
+        union select '写法“' || s.raw || '”按字母数字比较键读作账号 ' || s.account || '（规则）' from account_spellings s
+        join flows f on f.case_id=s.case_id and s.raw in (f.payer_account,f.payee_account,f.self_account)
+        where s.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, flow_ids, case_id, flow_ids])
+    return sorted(row["basis"] for row in rows if row["basis"])
+
+
+def node_readings(case_id, accounts):
+    """``{account: [sentence]}``: why records written to partial numbers or other spellings are read on
+    these nodes (at most 20 sentences each)."""
+    found = defaultdict(set)
+    if accounts:
+        for row in db.q_raw("""select account,basis from account_partials where case_id=? and account in (select unnest(?::varchar[]))
+                union select account,'写法“' || raw || '”按字母数字比较键读作此账号（规则）' from account_spellings
+                where case_id=? and account in (select unnest(?::varchar[]))""", [case_id, accounts, case_id, accounts]):
+            if row["basis"]:
+                found[row["account"]].add(row["basis"])
+    return {account: sorted(sentences)[:20] for account, sentences in found.items()}
 
 
 def _refresh_partials(case_id):
