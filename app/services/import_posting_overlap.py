@@ -555,17 +555,32 @@ def _reference_token(numbers):
                                      separators=(",", ":")).encode()).hexdigest()
 
 
-def _balance_proves_one_posting(item):
-    """Whether a running balance proves two fact-equal rows of one file one posting (ruling D3).
+def _balance_proves_one_posting(plan, rows, first, second):
+    """Whether the running balance proves row ``second`` a reprint of row ``first`` (ruling D3).
 
-    The one place an import reads a balance as that proof: the rows state the
-    same balance after a movement (the balance is one of their equal facts),
-    and a second posting would have moved it, so the second row is a repeated
-    print. Until the shared balance chain (F16) lands, this stand-in does not
-    check that the chain admits a single posting there; the chain replaces
-    this body. A differing or possibly differing issued number outweighs it
-    (the movements between two rows may restore a balance).
+    The adapter to the shared balance chain (F16): the only place an import
+    reads a balance as proof that two fact-equal rows of one file are one
+    posting, reached through one call (``held_rows``' ``reprint``). ``first``
+    and ``second`` (``first < second``) are plan positions of two such rows of
+    one member; ``plan["records"]`` holds every physical record of the upload
+    (member path, physical row, disposition) and ``rows`` the accepted rows by
+    plan position, everything the chain needs to build the member's ledger
+    stream: one own account and currency in physical order, with each data row
+    that did not become a transaction as a breakpoint.
+
+    The chain (``app.balance_chain`` API v2, ft-t3 6b34b92) is not merged into
+    this branch, so this body is the stand-in: the rows state one balance
+    after a movement (the balance is one of their equal facts), which a second
+    posting would have moved. With the chain the rule is (coordinator,
+    2026-12-04): one posting only when the chain shows the second row a
+    reprint, that is the balance does not move between the two rows (the link
+    into ``second`` closes in neither direction, ``Chain.breaks``) and, with
+    ``second`` dropped from the stream, ``Chain.closes`` holds at ``first``;
+    two rows whose movements both close are two postings, and so is a row of
+    no own account (no stream). Only this body changes then. A differing or
+    possibly differing issued number is decided before and outweighs it.
     """
+    item = rows[first]
     return item.get("balance") not in (None, "") and bool(Decimal(item["amount"]))
 
 
@@ -581,12 +596,15 @@ def _unmapped_relation(item, original, other, mapped):
     numbers, columns)``), unless they are proved one: they state an issued
     number (an unmapped one or the mapped transaction number) and differ in
     nothing else or in their row ordinal (序号, 行号 ...) alone, or a running
-    balance proves a repeated print (``_balance_proves_one_posting``).
-    ``None``: one posting; also when either row cannot be read (the former
-    merge is kept). ``("unknown", columns)``: rows under one issued number
-    whose other cells of no established role differ, without a balance:
-    neither proved one nor shown two, the row stays pending. ``numbers`` is
-    ``(issued numbers, row ordinals)`` of the first row.
+    balance proves a repeated print. ``None``: one posting; also when either
+    row cannot be read (the former merge is kept). ``("unknown", columns)``:
+    rows under one issued number whose other cells of no established role
+    differ: neither proved one nor shown two, the row stays pending.
+    ``("balance", numbers, columns, otherwise)``: rows stating a balance that
+    may prove a repeated print; the caller asks the balance
+    (``_balance_proves_one_posting``) and reads ``otherwise`` (``"unknown"``
+    or ``"apart"``) when it does not. ``numbers`` is ``(issued numbers, row
+    ordinals)`` of the first row.
     """
     left = _unmapped_cells(original, mapped)
     right = _unmapped_cells(other, mapped)
@@ -610,8 +628,10 @@ def _unmapped_relation(item, original, other, mapped):
     listed = len(ordinals) == len(differing) and all(
         name in left and name in right and _usable_reference(left[name][1]) and _usable_reference(right[name][1])
         for name in ordinals)
-    if numbered and listed or _balance_proves_one_posting(item):
+    if numbered and listed:
         return None
+    if item.get("balance") not in (None, ""):
+        return "balance", numbers, cited, "unknown" if numbered else "apart"
     if numbered:
         return "unknown", cited
     return "apart", numbers, cited
@@ -622,10 +642,10 @@ def _regions_relation(item, original, other, mapped, other_mapped):
 
     Their other columns need not match, so only issued numbers are compared:
     ``distinct`` or ``possible`` as in one region; equal numbers are one
-    posting when the rows state one (or the mapped transaction number) or a
-    balance proves a repeated print (a page of an export repeating the last
-    row of the page before), otherwise ``apart``. None when a row cannot be
-    read.
+    posting when the rows state one (or the mapped transaction number);
+    rows stating a balance are ``("balance", numbers, [], "apart")`` (a page
+    of an export repeating the last row of the page before may be a reprint);
+    otherwise ``apart``. None when a row cannot be read.
     """
     left = _unmapped_cells(original, mapped)
     right = _unmapped_cells(other, other_mapped)
@@ -637,8 +657,10 @@ def _regions_relation(item, original, other, mapped, other_mapped):
         names = sorted(name for name in left.keys() | right.keys() if _issued(name)
                        and not _same_number(name, left.get(name, (None, ""))[1], right.get(name, (None, ""))[1]))
         return issued, numbers, [(name, (left.get(name) or right[name])[0] + 1) for name in names]
-    if numbers[0] or item.get("trade_no") or _balance_proves_one_posting(item):
+    if numbers[0] or item.get("trade_no"):
         return None
+    if item.get("balance") not in (None, ""):
+        return "balance", numbers, [], "apart"
     return "apart", numbers, []
 
 
@@ -957,7 +979,7 @@ def _same_facts(left, right):
             and all((left.get(name) or "") == (right.get(name) or "") for name in ("self_account", "self_name")))
 
 
-def _one_posting(item, peer, original, other, same_region, evidence, container, twins):
+def _one_posting(item, peer, original, other, same_region, evidence, container, twins, reprint):
     """Two rows of this upload with equal facts that are recorded as one posting.
 
     The writer folds them: one occurrence identity, one source-posting key of
@@ -969,6 +991,7 @@ def _one_posting(item, peer, original, other, same_region, evidence, container, 
     number shared with a reversal or another leg proves nothing. A standalone
     table asks this only when its unmapped cells do not tell the rows apart:
     a differing issued number or row ordinal outweighs one running balance.
+    ``reprint()`` asks the balance (``_balance_proves_one_posting``).
     """
     if evidence:
         folded = (item.get("_occurrence_key") and item["_occurrence_key"] == peer.get("_occurrence_key")
@@ -982,8 +1005,8 @@ def _one_posting(item, peer, original, other, same_region, evidence, container, 
         return False
     if original and other and original[2] is not None and original[2] == other[2]:
         return True
-    if (not item.get("trade_no") or not _balance_proves_one_posting(item)
-            or not original or len(original) < 10 or original[9] is None):
+    if (not item.get("trade_no") or not original or len(original) < 10 or original[9] is None
+            or not reprint()):
         return False
     region, column, literal = original[9]
     return literal == item["trade_no"] and set(region.positions.get((column, literal), ())) <= twins()
@@ -1331,6 +1354,20 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         for member_row in plan["members"]:
             first_copy.setdefault(member_row["sha256"], member_row["member_path"])
 
+    by_position = {row["_source_row"]: row for row in rows}
+
+    def reprint(first, second):
+        """The one call of the balance proof (D3): row ``second`` a reprint of row ``first``."""
+        return _balance_proves_one_posting(plan, by_position, min(first, second), max(first, second))
+
+    def settled(relation, pos, peer_pos):
+        """A within-file relation with its balance question answered: None (one posting) or the fallback."""
+        if relation is None or relation[0] != "balance":
+            return relation
+        if reprint(pos, peer_pos):
+            return None
+        return ("unknown", relation[2]) if relation[3] == "unknown" else ("apart", relation[1], relation[2])
+
     def foldable(item, fid):
         # A standalone table folds a row without a number into a flow that
         # holds a verified voucher only when the row is verified the same way.
@@ -1546,11 +1583,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 for index, (pos, item, member, number, original) in enumerate(rows_here):
                     for peer_pos, _, _, _, other in rows_here:
                         if peer_pos != pos:
-                            relations[pos, peer_pos] = (
+                            relations[pos, peer_pos] = settled(
                                 _unmapped_relation(item, original, other, region_mapped(member, original))
                                 if original[0] == other[0] else
                                 _regions_relation(item, original, other, region_mapped(member, original),
-                                                  region_mapped(member, other)))
+                                                  region_mapped(member, other)), pos, peer_pos)
                 for pos, item, member, number, original in rows_here:
                     found = [(peer_pos, relations[pos, peer_pos]) for peer_pos, *_ in rows_here if peer_pos != pos]
                     unknown = next((relation for _, relation in found if relation is not None and relation[0] == "unknown"), None)
@@ -1626,7 +1663,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 for record in records:
                     mine = postings[record[2]]
                     if (mine and occurrence_row(record[0]) and occurrence_row(mine[0][0][0])
-                            and (record[5] or record[1].get("trade_no") or _balance_proves_one_posting(record[1]))):
+                            and (record[5] or record[1].get("trade_no") or reprint(mine[0][0][0], record[0]))):
                         mine[0].append(record)
                     else:
                         mine.append([record])
@@ -1728,8 +1765,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 relation = None
                 if (folding and peer is not item and original and other and member == peer_member
                         and facts(item) == facts(peer)):
-                    relation = (_unmapped_relation(item, original, other, mapped) if original[0] == other[0] else
-                                _regions_relation(item, original, other, mapped, region_mapped(peer_member, other)))
+                    relation = settled(
+                        _unmapped_relation(item, original, other, mapped) if original[0] == other[0] else
+                        _regions_relation(item, original, other, mapped, region_mapped(peer_member, other)),
+                        pos, peer["_source_row"])
                     if (relation is None and _unmapped_cells(original, mapped) is not None
                             and _unmapped_cells(other, region_mapped(peer_member, other)) is not None):
                         one.union(pos, peer["_source_row"])
@@ -1775,7 +1814,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 if relation is None and facts(item) == facts(peer) and _one_posting(
                         item, peer, original, other,
                         bool(original and other and member == peer_member and original[0] == other[0]),
-                        evidence, container, lambda: twins(item, member)):
+                        evidence, container, lambda: twins(item, member),
+                        lambda: reprint(pos, peer["_source_row"])):
                     continue
                 if relation is not None:
                     cells = "、".join(f"R{number}C{column}「{name}」" for name, column in relation[1][:8])
@@ -2071,7 +2111,6 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             for pos, fid, _, _ in members:
                 _support(plan, held, pos, fid)
     # The rows of a repeated member go where the first copy's rows went.
-    by_position = {row["_source_row"]: row for row in rows}
     for pos, leader in sorted(all_copies.items()):
         if leader in held:
             held.add(pos)
