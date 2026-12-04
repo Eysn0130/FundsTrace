@@ -1056,9 +1056,11 @@ class SameSideRecord(ContractModel):
 class SameSidePairCandidate(ContractModel):
     left: SameSideRecord
     right: SameSideRecord
-    # same-side-pending-v6 (ruling D3): numbers that may be one, or a row
-    # beside one whose cells can no longer be read.
-    relation: Literal["possible"]
+    # same-side-pending-v7: numbers that may be one, or a row beside one
+    # whose cells can no longer be read ("possible", ruling D3); a row's
+    # related number naming the other's own number while the other facts
+    # match only in part ("related", F47).
+    relation: Literal["possible", "related"]
     # "excluded": one record is already judged the same payment as a record
     # whose number differs from the other's part by part.
     judged: Literal["same", "separate", "excluded"] | None

@@ -1310,7 +1310,9 @@ def test_two_equal_rows_an_archive_kept_apart_before_read_as_such_and_stay_judge
         same_side_pairs.rebuild(case_id)
     first, second = (("T.zip/T.csv", 2),), (("T.zip/T.csv", 3),)
     assert _state(client, case_id) == (2, "200.00", [first, second], [])
-    assert set(same_side_pairs.RELATIONS) == {"possible"} and "旧版导入时各自成笔" not in same_side_pairs.note(1)
+    # F47 (same-side policy v7) adds "related" (a related number naming another row's own number, the
+    # other facts matching in part); "historical" stays gone.
+    assert set(same_side_pairs.RELATIONS) == {"possible", "related"} and "旧版导入时各自成笔" not in same_side_pairs.note(1)
     view, receipt = _upload(client, case_id, "T.zip", out.getvalue())
     assert (receipt["ok"], receipt["rows_dup"]) == (0, 2)
     assert _state(client, case_id) == (2, "200.00", [first, second], [])
