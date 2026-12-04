@@ -439,6 +439,14 @@ create table if not exists source_number_members (
     case_id integer not null, source_id varchar not null, member_path varchar not null,
     primary key (case_id, source_id, member_path)
 );
+-- Members whose cells under no heading were read too (review of df74368,
+-- H1): a member completed before (by a build that marked a table without
+-- number columns complete unread) states unknown unnamed text unless its
+-- header names every column. Not packaged yet (the unnamed_numbers layer).
+create table if not exists source_number_unnamed (
+    case_id integer not null, source_id varchar not null, member_path varchar not null,
+    primary key (case_id, source_id, member_path)
+);
 -- Same-side pending groups and folds (app/same_side_pairs.py): derived with
 -- events and mirror folds, never packaged.
 create table if not exists same_side_state (

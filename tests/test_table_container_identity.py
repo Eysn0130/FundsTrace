@@ -136,7 +136,7 @@ def test_exact_bytes_container_orders_and_replays_do_not_readd_money(
     assert int(source_records(client, cid, second["import_id"])[0]["flow_id"]) == before[0]["id"]
 
 
-def test_folded_csv_physical_rows_replay_once_in_an_archive_and_the_repetition_stays_pending(
+def test_folded_csv_physical_rows_each_replay_their_flow_in_an_archive(
         client, database, make_case):
     cid = make_case("Synthetic folded standalone physical rows")
     row = transaction("SYN-TWICE", "SYN-TWICE", "1.23")
@@ -147,18 +147,18 @@ def test_folded_csv_physical_rows_replay_once_in_an_archive_and_the_repetition_s
     frozen = source_snapshot(database, cid, first["import_id"])
     content = archive_bytes([("bank/two-physical-rows.csv", payload)], nested=True)
     second, replayed = ingest(client, cid, content, "synthetic.zip")
-    # The same bytes in another carrier replay the registered flow once. The
-    # repeated row reports the same balance after the same debit: promoting it
-    # would add 1.23 the original itself does not show (see the balance test).
-    assert (replayed["result"]["ok"], replayed["result"]["rows_dup"]) == (0, 1)
+    # The same bytes in another carrier replay each registered physical row:
+    # the repeated row is registered on the one flow too, so it is that row
+    # again, a duplicate, never a second 1.23 (review of df74368, L3;
+    # formerly held as pending).
+    assert (replayed["result"]["ok"], replayed["result"]["rows_dup"]) == (0, 2)
     assert case_flows(database, cid) == before
     assert sum(row["amount"] for row in before) == Decimal("1.23")
     records = source_records(client, cid, second["import_id"])
     assert [record["source_row"] for record in records] == [2, 3]
-    assert [record["disposition"] for record in records] == ["duplicate", "unresolved"]
-    assert int(records[0]["flow_id"]) == before[0]["id"]
-    assert_pending(records[1])
-    for data, filename, expected in [(payload, "repeat.csv", (0, 2)), (content, "repeat.zip", (0, 1))]:
+    assert [record["disposition"] for record in records] == ["duplicate", "duplicate"]
+    assert [int(record["flow_id"]) for record in records] == [before[0]["id"]] * 2
+    for data, filename, expected in [(payload, "repeat.csv", (0, 2)), (content, "repeat.zip", (0, 2))]:
         _, repeated = ingest(client, cid, data, filename)
         assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == expected
     assert case_flows(database, cid) == before
@@ -194,11 +194,13 @@ def test_archive_never_adds_money_that_the_balance_column_of_the_same_rows_refut
     records = source_records(client, cid, view["import_id"])
     assert [record["source_row"] for record in records] == [2, 3, 4]
     if standalone_first:
-        assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 2)
-        assert [record["disposition"] for record in records] == ["duplicate", "unresolved", "duplicate"]
+        # Review of df74368, L3: the archive is the same bytes, so the reprint row replays the flow it
+        # is registered on as a copy, as every other row does (formerly held as pending).
+        assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 3)
+        assert [record["disposition"] for record in records] == ["duplicate", "duplicate", "duplicate"]
         assert [int(records[index]["flow_id"]) for index in (0, 2)] == [row["id"] for row in before]
+        assert records[1]["flow_id"] == records[0]["flow_id"]
         assert case_flows(database, cid) == before
-        assert_pending(records[1])
     else:
         # Ruling D3: the same balance after the movement proves the second row a reprint, one 1.23,
         # as the standalone table reads it (above). Review of 3beacb1 (H-a): the former guard on
@@ -568,13 +570,14 @@ def test_standalone_fallback_allocates_shared_old_flow_in_current_member_order(
     content = archive_bytes([("bank/B.csv", payload_b), ("bank/A.csv", payload_a)])
     view, job = ingest(client, cid, content, "ordered.zip")
     # The two standalone files were one flow. Their archive copies are still
-    # one posting: the later member is not a second 1.23.
-    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 1)
+    # one posting: each member is the same bytes as a registered file, so its
+    # row replays the flow that file's row is registered on, and the later
+    # member is not a second 1.23 (review of df74368, L3; formerly pending).
+    assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 2)
     records = source_records(client, cid, view["import_id"])
     assert [record["member_path"] for record in records] == ["bank/B.csv", "bank/A.csv"]
-    assert [record["disposition"] for record in records] == ["duplicate", "unresolved"]
-    assert int(records[0]["flow_id"]) == old["id"]
-    assert_pending(records[1])
+    assert [record["disposition"] for record in records] == ["duplicate", "duplicate"]
+    assert [int(record["flow_id"]) for record in records] == [old["id"]] * 2
     assert case_flows(database, cid) == [old]
     assert source_snapshot(database, cid, source_a["import_id"]) == frozen_a
     assert source_snapshot(database, cid, source_b["import_id"]) == frozen_b
@@ -723,21 +726,22 @@ with TestClient(app) as client:
     assert db.q_raw('select * from flows')==[]
     # "before" replays the restored standalone CSV by its bytes, "after" the
     # restored archive member by its exact path. Neither promotes the
-    # repeated physical row into a second 1.23.
+    # repeated physical row into a second 1.23: it replays the one flow too
+    # (review of df74368, L3).
     for key in ('before','after'):
         package=base64.b64decode(data[key])
         response=client.post('/api/cases/import',files={'file':('synthetic.fundcase',package)})
         assert response.status_code==200,response.text
         cid=response.json()['case_id']
         assert db.q_raw('select * from import_sessions where case_id=?',[cid])==[]
-        for content,filename,expected in [(data['archive'],'restored.zip',(0,1)),(data['csv'],'repeat.csv',(0,2)),
-                                          (data['archive'],'repeat.zip',(0,1))]:
+        for content,filename,expected in [(data['archive'],'restored.zip',(0,2)),(data['csv'],'repeat.csv',(0,2)),
+                                          (data['archive'],'repeat.zip',(0,2))]:
             view,job=ingest(client,cid,base64.b64decode(content),filename)
             assert (job['result']['ok'],job['result']['rows_dup'])==expected
             if filename!='repeat.csv':
                 records=client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/report").json()['items']
-                assert [(row['source_row'],row['disposition']) for row in records]==[(2,'duplicate'),(3,'unresolved')]
-                assert records[1]['flow_id'] is None and records[1]['details']['counterparty_basis']==data['basis']
+                assert [(row['source_row'],row['disposition']) for row in records]==[(2,'duplicate'),(3,'duplicate')]
+                assert records[1]['flow_id']==records[0]['flow_id']
         assert facts(client,cid)==data['expected']
         stats=client.get(f'/api/v1/cases/{cid}/stats').json()
         assert (stats['flows'],stats['amount_total']) == (1,'1.23')
@@ -761,7 +765,8 @@ def test_container_identity_survives_format4_restore_in_new_process_and_clean_da
     before_package = case_packages.export_package(cid)[0]
     content = archive_bytes([("bank/portable.csv", payload)], nested=True)
     _, replayed = ingest(client, cid, content, "synthetic.zip")
-    assert (replayed["result"]["ok"], replayed["result"]["rows_dup"]) == (0, 1)
+    # Review of df74368, L3: both physical rows of the same bytes replay the one flow.
+    assert (replayed["result"]["ok"], replayed["result"]["rows_dup"]) == (0, 2)
     after_package = case_packages.export_package(cid)[0]
     fields = (*table_import.FLOW_FIELDS, "self_account", "self_name")
     flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]

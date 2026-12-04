@@ -56,7 +56,7 @@ from .services.import_posting_overlap import vector_relation
 POLICY = "same-side-pending-v8"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
-NUMBERS_VERSION = "2"
+NUMBERS_VERSION = "3"
 GROUP_LIMIT = 64
 OPEN_PAIR_LIMIT = 4096
 VERDICTS = ("same", "separate", "open")
@@ -172,6 +172,17 @@ def _rows(case_id, flow_ids):
             where n.case_id=? and m.sha256 in (select unnest(?::varchar[]))""", [case_id, shas]):
         complete.add((row["source_id"], row["member_path"]))
         complete_bytes.add(row["sha256"])
+    # Members whose unnamed cells were read (H1, review of df74368): a member a
+    # former build marked complete unread states unknown unnamed text.
+    read_unnamed, read_unnamed_bytes = set(), set()
+    for row in db.q_raw("""select u.source_id,u.member_path,m.sha256 from (
+                select source_id,member_path from source_number_unnamed where case_id=?
+                union select distinct source_id,member_path from source_number_cells where case_id=? and kind=?) u
+            join import_members m on m.case_id=? and m.source_id=u.source_id and m.member_path=u.member_path
+            where m.sha256 in (select unnest(?::varchar[]))""",
+                        [case_id, case_id, import_posting_overlap.UNNAMED, case_id, shas]):
+        read_unnamed.add((row["source_id"], row["member_path"]))
+        read_unnamed_bytes.add(row["sha256"])
     for rows in found.values():
         for row in rows:
             entry = (by_source.get((row["source_id"], row["member_path"], row["source_row"]))
@@ -187,8 +198,12 @@ def _rows(case_id, flow_ids):
             row["ordinals"] = None if row["cells"] is None else {
                 name: import_posting_overlap._number_reading(literal)
                 for name, (kind, literal, _) in row["cells"].items() if kind == "ordinal"}
-            # What the cells no heading names state, in column order (H-b).
-            row["unnamed"] = None if row["cells"] is None else tuple(
+            # What the cells no heading names state, in column order (H-b);
+            # None when unknown: unread cells, or a member completed before its
+            # unnamed cells were read (H1, review of df74368).
+            unnamed_known = ((row["source_id"], row["member_path"]) in read_unnamed
+                             or row["member_sha256"] in read_unnamed_bytes)
+            row["unnamed"] = None if row["cells"] is None or not unnamed_known else tuple(
                 literal for _, literal in sorted((column, literal) for kind, literal, column in row["cells"].values()
                                                  if kind == import_posting_overlap.UNNAMED))
     return found
@@ -334,6 +349,8 @@ def _row_relation(left, right):
             # Cells no heading names state different text (review of 3beacb1,
             # H-b): in one file two payments by rule (H3), across files rows
             # that may hold one number. A number of their own decides (M-b).
+            # Unknown text (None, H1 of df74368) beside known text may be any
+            # text: possible, never the same.
             if left["member_sha256"] == right["member_sha256"]:
                 return None
             relation = "possible"
@@ -881,11 +898,27 @@ def backfill(case_id):
     candidates = _candidates(case_id)
     if candidates:
         rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids])
-        wanted = defaultdict(dict)
+        wanted, unknown = defaultdict(dict), defaultdict(set)
         for found in rows.values():
             for row in found:
                 if row["cells"] is None:
                     wanted[row["source_id"]][row["member_path"]] = row["member_sha256"]
+                elif row["unnamed"] is None:
+                    unknown[row["source_id"]].add(row["member_path"])
+        # Version 3 (H1, review of df74368): a member a former build marked
+        # complete unread is known to state no unnamed text when its receipt's
+        # header names every column once; otherwise its unnamed text stays
+        # unknown (possible beside known text) until the original is read again.
+        for source_id, members in sorted(unknown.items()):
+            saved = db.q_raw("select result_json from import_sessions where case_id=? and import_id=? and stage='done'",
+                             [case_id, source_id])
+            receipt = json.loads(saved[0]["result_json"] or "{}") if saved else {}
+            documents = {d["member_path"]: d for d in (receipt.get("table_summary") or {}).get("documents", ())}
+            named = sorted(path for path in members if path in documents
+                           and not import_posting_overlap.blank_or_repeated(documents[path].get("columns") or ()))
+            if named:
+                db.x("""insert or ignore into source_number_unnamed(case_id,source_id,member_path)
+                        select ?,?,unnest(?::varchar[])""", [case_id, source_id, named])
         for source_id, members in sorted(wanted.items()):
             saved = db.q_raw("""select s.*,p.parser_version from import_sessions s
                 join import_sources p on p.case_id=s.case_id and p.source_id=s.import_id
@@ -903,10 +936,10 @@ def backfill(case_id):
                                                           saved[0]["parser_version"], imports._source)
             cells, counted = {}, defaultdict(int)
             for (path, number), original in found.items():
-                if (read := import_posting_overlap._unmapped_cells(original, frozenset())) is None:
+                if (read := import_posting_overlap._named_cells(original, frozenset())) is None:
                     continue
                 counted[path] += 1
-                if numbers := import_posting_overlap.number_cells(read):
+                if numbers := import_posting_overlap.number_cells(*read):
                     cells[import_posting_overlap.number_key(source_id, path, number)] = [
                         original[0], len(original[2][0]), [list(cell) for cell in numbers]]
             import_posting_overlap.record_number_cells(case_id, source_id, {

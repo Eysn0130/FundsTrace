@@ -427,13 +427,17 @@ def _heading_plan(headings, skip):
     named, ambiguous, seen = [], [], set()
     for index, heading in enumerate(headings):
         name = table._norm(heading)
+        if name and name in seen:
+            # A later column of a repeated name is unnamed, in every carrier
+            # alike, even when a field may read it (two 备注, both candidates
+            # of the summary; H-a, review of 3beacb1, and M2/L1 of df74368).
+            ambiguous.append(index)
+            continue
         if index in skip:
-            # A mapped column still names its heading: a later column of
-            # that name is a repeated name (H-a, review of 3beacb1), in every
-            # carrier alike.
+            # A mapped column still names its heading.
             seen.add(name)
             continue
-        if not name or name.lower().startswith("unnamed") or name in seen:
+        if not name or name.lower().startswith("unnamed"):
             ambiguous.append(index)
             continue
         seen.add(name)
@@ -755,14 +759,17 @@ def _balance_proves_one_posting(plan, rows, first, second):
     The chain (``app.balance_chain`` API v2, ft-t3 6b34b92) is not merged into
     this branch, so this body is the stand-in: the rows state one balance
     after a movement (the balance is one of their equal facts), which a second
-    posting would have moved. With the chain the rule is (coordinator,
-    2026-12-04): one posting only when the chain shows the second row a
-    reprint, that is the balance does not move between the two rows (the link
-    into ``second`` closes in neither direction, ``Chain.breaks``) and, with
-    ``second`` dropped from the stream, ``Chain.closes`` holds at ``first``;
-    two rows whose movements both close are two postings, and so is a row of
-    no own account (no stream). Only this body changes then. A differing or
-    possibly differing issued number is decided before and outweighs it.
+    posting would have moved. With the chain the rule is (T3 semantics, review
+    of df74368, M1): one posting only when the chain breaks between the two
+    rows (the link into ``second`` closes in neither direction) and, with
+    ``second`` dropped from the stream, the movement of the row after
+    ``first`` is proved (it closes from ``first``) and lies in ``first``'s
+    segment (one own account and currency, no breakpoint between). A reprint
+    at the end of the stream (no row after ``first``) proves nothing: the
+    rows are held for review, never folded. Two rows whose movements both
+    close are two postings, and so is a row of no own account (no stream).
+    Only this body changes then. A differing or possibly differing issued
+    number is decided before and outweighs it.
     """
     item = rows[first]
     return item.get("balance") not in (None, "") and bool(Decimal(item["amount"]))
@@ -879,15 +886,19 @@ def _respelled_differences(original, registered_row, mapped):
 
     None when either original cannot be read (a restored package keeps no
     originals): what its other cells say is unknown, never the same (Codex
-    recheck of 99d0198, item 6).
+    recheck of 99d0198, item 6). Cells no heading names are compared by
+    their text ("无列名" when it differs; review of df74368, L1), never read
+    as cells that cannot be checked.
     """
-    left = _unmapped_cells(original, mapped)
-    right = _unmapped_cells(registered_row, frozenset())
+    left = _named_cells(original, mapped)
+    right = _named_cells(registered_row, frozenset())
     if left is None or right is None:
         return None
-    return sorted(name for name in left.keys() & right.keys()
-                  if not _same_number(name, left[name][1], right[name][1]) and not _REMARK_HEADING.search(name)
-                  and not (_REQUEST_NUMBER.search(name) and _ISSUED_NUMBER.search(name)))
+    (left, left_unnamed), (right, right_unnamed) = left, right
+    return sorted([name for name in left.keys() & right.keys()
+                   if not _same_number(name, left[name][1], right[name][1]) and not _REMARK_HEADING.search(name)
+                   and not (_REQUEST_NUMBER.search(name) and _ISSUED_NUMBER.search(name))]
+                  + (["无列名"] if _unnamed_texts(left_unnamed) != _unnamed_texts(right_unnamed) else []))
 
 
 def _shared_relation(left, right):
@@ -1170,7 +1181,11 @@ def _registered_replays(present, entries, members, journal, ordinary, rank, cont
         if item["_source_row"] in replays:
             continue
         for fid, prior, src, old_member, sha, old_number, _ in entries:
-            if (fid not in taken and (sha, old_number) == (members.get(member), number)
+            # The exact physical row of registered bytes replays the flow it
+            # is registered on, even one another of its rows replays (a
+            # reprint the balance folded onto it; review of df74368, L3):
+            # every other row of the archive reuses a flow once.
+            if ((sha, old_number) == (members.get(member), number)
                     and (src in ordinary and journal.get((src, old_member, old_number))
                          == table.record_key("table.csv", sha, old_number) or src in archived)
                     and unchanged(item, prior)):
@@ -1292,14 +1307,8 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
     (``record_number_cells``) and its package.
     """
     docs = {d["member_path"]: d for d in plan["documents"]}
-    def unnamed(columns):
-        """A blank or repeated heading: a cell under it may state a number no heading names (H3)."""
-        names = [table._norm(name) for name in columns]
-        return (any(not name or name.lower().startswith("unnamed") or re.fullmatch(r"未命名列\d+", name) for name in names)
-                or len(set(names)) < len(names))
-
     wanted_members = {path for path, d in docs.items()
-                      if len(d.get("header_rows") or ()) > 1 or unnamed(d.get("columns") or ())
+                      if len(d.get("header_rows") or ()) > 1 or blank_or_repeated(d.get("columns") or ())
                       or any(_issued(name) or name in _ROW_ORDINAL for name in map(table._norm, d.get("columns") or ()))}
     # A one-region table with no such heading states no number on any row.
     complete = {path for path, d in docs.items() if path not in wanted_members and len(d.get("header_rows") or ()) == 1}
@@ -1355,12 +1364,16 @@ def _stored_numbers(case, keys):
     complete = {(row["source_id"], row["member_path"]) for row in db.q_raw(
         """select source_id,member_path from source_number_members where case_id=?
            and source_id in (select unnest(?::varchar[]))""", [case, sorted({key[0] for key in keys})])}
+    # A member completed without its unnamed cells read (H1, review of
+    # df74368) states unknown unnamed text: None, never "none".
+    known = unnamed_read_members(case, {key[0] for key in keys})
     found = {}
     for key in keys:
         if key in headers:
-            found[key] = (headers[key], *stored_numbers(cells[key]), stored_unnamed(unnamed[key]))
+            found[key] = (headers[key], *stored_numbers(cells[key]),
+                          stored_unnamed(unnamed[key]) if key[:2] in known else None)
         elif key[:2] in complete:
-            found[key] = (None, {}, {}, ())
+            found[key] = (None, {}, {}, () if key[:2] in known else None)
     return found
 
 
@@ -1787,9 +1800,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         def registered_numbers(entry):
             """``(header row, issued readings, ordinal readings, unnamed literals)`` of a registered row, None when unknown."""
             _, _, src, old_member, _, old_number, _ = entry
-            if (src, old_member, old_number) in stored:
-                return stored[src, old_member, old_number]
             row = old.get(src, {}).get((old_member, old_number))
+            if (src, old_member, old_number) in stored:
+                found = stored[src, old_member, old_number]
+                if found[3] is None and (named := _named_cells(row, frozenset())) is not None:
+                    # Unnamed cells a former build never read: the retained
+                    # original states them (H1, review of df74368).
+                    found = (*found[:3], _unnamed_texts(named[1]))
+                return found
             named = _named_cells(row, frozenset())
             if named is None:
                 return None
@@ -1831,8 +1849,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 own_serial = trade_role(item.get("trade_no"), numbers, None) == OWN
                 # Cells no heading names state the same text on both, unless
                 # the record's own number decides (H-b, M-b).
+                own_numbered = states_own_number(item.get("trade_no"), numbers, _trade_heading(item, original, mapped_here))
                 if all(own_serial if numbers_read is None else vector_relation(numbers, numbers_read[1]) == "same"
-                       and (own_serial or numbers_read[3] == unnamed)
+                       and (own_numbered or numbers_read[3] == unnamed)
                        for numbers_read in found):
                     # A time written otherwise is one reading only for a copy:
                     # any other cell both name differing, or unreadable, holds
@@ -1856,6 +1875,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         member_twin = {}
         item_of = {item["_source_row"]: item for item, _, _, _ in present}
         place_of = {item["_source_row"]: (item, member, number) for item, member, number, _ in present}
+        original_of = {item["_source_row"]: original for item, _, _, original in present}
 
         from app import event_resolution
 
@@ -1865,7 +1885,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         # Pairs of one member's rows the block below decides by ruling D3: the
         # former guard on alternate column readings no longer holds them
         # (H-a, review of 3beacb1), as it never holds a single table's.
-        decided_here = set()
+        decided_here, aligned_here = set(), set()
         if record_b1 and container:
             regions = defaultdict(list)
             for item, member, number, original in present:
@@ -1948,11 +1968,16 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 pos = item["_source_row"]
                 named = _named_cells(original, region_mapped(member, original)) if original else None
                 cells, unnamed = named if named is not None else (None, ())
+                if cells is not None and pos not in held and pos not in bound and pos not in copies:
+                    aligned_here.add(pos)
                 if (cells is None or pos in held or pos in bound or pos in member_twin or pos in copies
                         or table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][pos - 1]["details"]):
                     continue
                 scope = item.get("_occurrence_scope")
-                alike[facts(item), tuple(sorted(_issued_numbers(cells).items())), _unnamed_texts(unnamed),
+                # A number of the record's own decides before unnamed cells (M-b).
+                texts = () if states_own_number(item.get("trade_no"), _issued_numbers(cells), _trade_heading(
+                    item, original, region_mapped(member, original))) else _unnamed_texts(unnamed)
+                alike[facts(item), tuple(sorted(_issued_numbers(cells).items())), texts,
                       scope if _declared(scope) else None].append(
                     (pos, item, member, number, original, _issued_numbers(cells), scope, _unnamed_texts(unnamed)))
             for records in alike.values():
@@ -2023,6 +2048,19 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                                 held.add(record[0])
                             continue
                         slot = next((slot for slot in [("flow", fid) for fid in targets] + new_slots if slot not in used), None)
+                        if slot is not None and slot[0] == "new":
+                            # Another member's posting of this upload: a time written
+                            # otherwise is one reading only for a copy, as beside a
+                            # registered row (item 6; M2, review of df74368).
+                            first = place_of[slot[1]][0]
+                            if ((leader[1].get("trade_time_original") or "") != (first.get("trade_time_original") or "")
+                                    and (cells := _respelled_differences(
+                                        leader[4], original_of[slot[1]], region_mapped(leader[2], leader[4]))) != []):
+                                for record in posting:
+                                    plan.setdefault("_card_conflict_notes", {})[record[0]] = _respelled_note(cells)
+                                    plan.setdefault(_REFERENCE_HOLDS, {})[record[0]] = True
+                                    held.add(record[0])
+                                continue
                         if slot is None:
                             slot = ("new", leader[0])
                             new_slots.append(slot)
@@ -2090,6 +2128,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                     continue
                 if (peer is item or anchor is not None and membership.get(peer["_source_row"])==anchor
                         or (pos, peer["_source_row"]) in decided_here
+                        # Records the archive alignment reads (D3, B1), as a
+                        # standalone table's rows are read (M2, review of df74368).
+                        or container and pos in aligned_here and peer["_source_row"] in aligned_here
                         or (relation is None and not compare_originals and not unreadable_member
                             and not _alternate(original, other))
                         or _distinct(item, original, peer, other)):
@@ -2166,6 +2207,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 own_bytes = (members.get(member), number)
                 # The stored transaction number, when it is this row's own (F47).
                 own_serial = trade_role(item.get("trade_no"), own_numbers, _trade_heading(item, original, mapped)) == OWN
+                own_numbered = states_own_number(item.get("trade_no"), own_numbers, _trade_heading(item, original, mapped))
 
                 def state(entries):
                     """How this row reads against one registered flow; None when only rows of
@@ -2184,7 +2226,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                         # names one posting, which no original is needed to read.
                         relation = (("same" if own_serial else "possible") if numbers is None
                                     else vector_relation(own_numbers, numbers[1]))
-                        if (relation == "same" and not own_serial and numbers is not None
+                        # A number of the row's own decides before unnamed cells
+                        # (M-b); otherwise their text, known or not, must agree.
+                        if (relation == "same" and not own_numbered and numbers is not None
                                 and _unnamed_texts(own_unnamed) != numbers[3]):
                             relation = "possible"
                         found.add(relation)
@@ -2555,7 +2599,28 @@ def record_number_cells(case, source_id, plan):
     if complete:
         db.x("""insert or ignore into source_number_members(case_id,source_id,member_path)
                 select ?,?,unnest(?::varchar[])""", [case, source_id, complete])
+        # Read with their unnamed cells (``_named_cells``), or named whole.
+        db.x("""insert or ignore into source_number_unnamed(case_id,source_id,member_path)
+                select ?,?,unnest(?::varchar[])""", [case, source_id, complete])
     return len(values)
+
+
+def unnamed_read_members(case, sources):
+    """``{(source, member)}`` whose unnamed cells are known: marked when read, or holding a stored one."""
+    if not sources:
+        return set()
+    return {(row["source_id"], row["member_path"]) for row in db.q_raw(
+        """select source_id,member_path from source_number_unnamed where case_id=? and source_id in (select unnest(?::varchar[]))
+           union select distinct source_id,member_path from source_number_cells
+           where case_id=? and source_id in (select unnest(?::varchar[])) and kind=?""",
+        [case, sorted(sources), case, sorted(sources), UNNAMED])}
+
+
+def blank_or_repeated(columns):
+    """A blank or repeated heading: a cell under it may state a number no heading names (H3)."""
+    names = [table._norm(name) for name in columns]
+    return (any(not name or name.lower().startswith("unnamed") or re.fullmatch(r"未命名列\d+", name) for name in names)
+            or len(set(names)) < len(names))
 
 
 def correct_former_folds(case, source_id, positions):

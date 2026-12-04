@@ -139,6 +139,64 @@ def test_overlapping_exports_without_the_unnamed_column_align_as_before(client, 
     assert _paid(client, case_id) == (2, "170.00", [])
 
 
+# Review of df74368, M2: one payment's time with +08:00 written with T in one file and a space in the
+# other, two columns named 备注, the rows otherwise equal: a copy of the first row in every carrier
+# (df74368: 1 as two tables, both rows held in a ZIP or the directory entry, 0).
+RESPELL_HEAD = [*PAYMENT_HEAD, "交易流水号", "备注", "备注"]
+
+
+def _respelled_remark(separator, remark):
+    return _table([RESPELL_HEAD, ["2026-11-28" + separator + "09:33:21+08:00", *PAYMENT_ROW[1:], "SYN-100", "合成", remark]],
+                  "csv")
+
+
+def _load(client, case_id, carrier, files):
+    if carrier == "zip":
+        _upload(client, case_id, "SYN.zip", _zip(files))
+    elif carrier == "directory":
+        accepted(client, case_id, files, scope_bank=None)
+    else:
+        for name, blob in files:
+            _upload(client, case_id, name, blob)
+
+
+@pytest.mark.parametrize("carrier", ["table", "zip", "directory"])
+def test_a_respelled_time_beside_a_repeated_remark_reads_alike_in_every_carrier(client, make_case, carrier):
+    """A table reads no summary from two columns of one name, an archive member reads both into it
+    (a reading difference, F62): rows whose second 备注 differs are two facts there, so only equal
+    rows are compared across carriers here."""
+    case_id = make_case(f"Synthetic respelled remark {carrier}")
+    _load(client, case_id, carrier, [("SYN-T.csv", _respelled_remark("T", "SYN-a")),
+                                     ("SYN-S.csv", _respelled_remark(" ", "SYN-a"))])
+    assert (_paid(client, case_id), database_held(client, case_id)) == ((1, "100.00", []), 0)
+
+
+# Review of df74368, L1: the same respelling beside a column with no heading. Its text is compared:
+# the same text is a copy (df74368: held as cells that cannot be checked), other text is held as a
+# respelled row whose other cells differ; a table, a ZIP and the directory entry alike.
+UNNAMED_HEAD = [*PAYMENT_HEAD, "交易流水号", ""]
+
+
+def _respelled_unnamed(separator, text):
+    return _table([UNNAMED_HEAD, ["2026-11-28" + separator + "09:33:21+08:00", *PAYMENT_ROW[1:], "SYN-100", text]], "csv")
+
+
+@pytest.mark.parametrize("carrier", ["table", "zip", "directory"])
+@pytest.mark.parametrize("text,held", [("x", 0), ("y", 1)], ids=["same-text", "other-text"])
+def test_a_respelled_time_beside_an_unnamed_cell_compares_its_text(client, make_case, carrier, text, held):
+    case_id = make_case(f"Synthetic respelled unnamed {carrier} {text}")
+    _load(client, case_id, carrier, [("SYN-T.csv", _respelled_unnamed("T", "x")),
+                                     ("SYN-S.csv", _respelled_unnamed(" ", text))])
+    assert (_paid(client, case_id), database_held(client, case_id)) == ((1, "100.00", []), held)
+
+
+def database_held(client, case_id):
+    """Rows held for review in this case (the respelled row whose other cells differ)."""
+    from app import db
+    return db.q_raw("""select count(*) n from import_records where case_id=?
+        and disposition not in ('imported','duplicate') and reason_code='conflicting_field'""", [case_id])[0]["n"]
+
+
 # H4: rows naming payer and payee without accounts (27b3468: folded by the writer, one payment).
 NAMES = ["交易时间", "付款方名称", "收款方名称", "交易金额", "交易币种"]
 NAMED_ROW = ["2026-03-04 09:10:11", "合成付款人", "合成收款人", "100.00", "CNY"]
@@ -286,3 +344,38 @@ def test_a_related_pair_of_different_amounts_names_the_amount_that_counts(client
     assert _decide(client, case_id, [("SYN-BIZ.csv", 2), ("SYN-FUND.csv", 2)], "same").status_code == 200
     assert _paid(client, case_id) == (1, kept, [])
     assert pair() == ("related", kept, "0.04")
+
+
+# Review of df74368, M1: the balance proves a reprint only with T3's chain semantics. Three cases of
+# one own account, no issued number (the record's own numbers left blank), built here because the
+# reviewer's A/B/C were not forwarded: A, a reprint in the middle whose next row's movement closes
+# from the kept row (one payment, the stand-in agrees); B, a reprint at the end of the stream (nothing
+# proves it: held, not folded); C, the next row in another segment (another own account: nothing
+# proves it). B and C fail strictly until ``_balance_proves_one_posting`` reads the balance chain.
+def _ledger(*rows):
+    from test_archive_profile_upgrade import transaction
+    from test_table_container_identity import csv_bytes
+    blank = {"交易流水号": "", "凭证号": "", "传票号": "", "日志号": ""}
+    return csv_bytes([transaction(amount=amount, **blank, **{"交易余额": balance, "交易时间": when, **changes})
+                      for amount, balance, when, changes in rows])
+
+
+REPRINT = ("1.23", "98.77", "2026-01-01 10:00:00", {})
+BALANCE_CASES = {
+    "A-middle": (_ledger(REPRINT, REPRINT, ("1.00", "97.77", "2026-01-01 10:05:00", {})), (2, 1, 0)),
+    "B-end": (_ledger(("2.00", "100.00", "2026-01-01 09:55:00", {}), REPRINT, REPRINT), (2, 0, 1)),
+    "C-other-segment": (_ledger(REPRINT, REPRINT, ("1.00", "49.00", "2026-01-01 10:05:00", {"交易账号": "SYN-OWN-2"})),
+                        (2, 0, 1)),
+}
+
+
+@pytest.mark.parametrize("case", [
+    "A-middle",
+    pytest.param("B-end", marks=pytest.mark.xfail(strict=True, reason="stand-in folds rows of one balance (T3 pending)")),
+    pytest.param("C-other-segment", marks=pytest.mark.xfail(strict=True, reason="stand-in folds rows of one balance (T3 pending)")),
+])
+def test_the_balance_proves_a_reprint_only_through_the_next_rows_movement(client, make_case, case):
+    blob, expected = BALANCE_CASES[case]
+    case_id = make_case(f"Synthetic balance {case}")
+    _, receipt = _upload(client, case_id, "SYN-ledger.csv", blob)
+    assert (receipt["ok"], receipt["rows_dup"], database_held(client, case_id)) == expected
