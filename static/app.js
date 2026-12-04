@@ -637,12 +637,15 @@ function activateCanvas(id) {
   state.canvasId = id; state.canvasGeneration += 1; bindFeedback(); resetGraphView(); revokePhotoCrop(true);
   updateHeader(); updateGraphViewStatus();
 }
-function updateGraphLedgerSummary(summary, observationNote) {
+function updateGraphLedgerSummary(summary, observationNote, undrawn) {
   const node = $('#graphLedgerSummary');
   if (!node) return;
   const count = summary?.count;
-  const text = count != null ? `账面往来 ${fmtCount(count)} 笔 · ${totalLabel(summary.amount_totals).replaceAll('\n', ' / ')}（${fmtCount(summary.observation_count)} 条原行）`
+  const ledger = count != null ? `账面往来 ${fmtCount(count)} 笔 · ${totalLabel(summary.amount_totals).replaceAll('\n', ' / ')}（${fmtCount(summary.observation_count)} 条原行）`
     : '';
+  // Tracked records with no account to draw (placeholders at both ends) are counted, not lost.
+  const missing = undrawn?.count ? `未绘制 ${fmtCount(undrawn.count)} 笔 · ${totalLabel(undrawn.amount_totals).replaceAll('\n', ' / ')}（无可显示账号）` : '';
+  const text = [ledger, missing].filter(Boolean).join(' · ');
   if (node.textContent !== text) node.textContent = text;
 }
 function graphMetric(phase, extra = {}) {
@@ -1734,6 +1737,13 @@ function initGraph() {
     if (!layoutJob && !state.graphLoading && !window.FundsCanvasEditor?.history.status().busy) {
       closeDrawer(false); selectItem(ev.item);
     }
+  });
+  graph.on('node:click', ev => {
+    // A subtotal line's dot opens the trace review at its anchor (Mid 4).
+    if(!TRACE_NODE_DOT_SHAPES.includes(ev.target?.get?.('name')))return;
+    if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
+    const model=ev.item.getModel(), line=(model.data?.terminal_subtotals||[])[traceNodeDotLine(model)];
+    if(line)void openContext(String(line.trace_anchors[0])).catch(() => {});
   });
   graph.on('edge:click', ev => {
     if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
@@ -2999,7 +3009,39 @@ function syncGraphDisplayDecorations() {
     }
     next[kind]=ids;
   }
+  const dotted=view.traceDotNodes||new Set();
+  for(const id of new Set([...dotted,...previous.traceDots||[]])) {
+    const item=view.nodeItems.get(id);if(item&&!item.destroyed)syncTraceNodeDot(item);
+  }
+  next.traceDots=dotted;
   view.displayDecorations=next;
+}
+/* Mid 4: an undecided traced anchor with no counterparty has no edge; its dot
+ * sits at the right end of its own node's subtotal line and opens the trace
+ * review at that anchor. Display only, like the edge dot: never in the label
+ * text, saved canvas or image exports. A hidden label shows no dot. */
+const TRACE_NODE_DOT_SHAPES=['funds-trace-node-dot-target','funds-trace-node-dot'];
+function traceNodeDotLine(model) {
+  return (model?.data?.terminal_subtotals||[]).findIndex(line=>line.trace_anchors?.length);
+}
+function syncTraceNodeDot(item) {
+  const model=item.getModel(), group=item.getContainer?.(), children=group?.get?.('children')||[];
+  const existing=TRACE_NODE_DOT_SHAPES.map(name=>children.find(shape=>shape.get('name')===name));
+  const remove=()=>existing.forEach(shape=>shape?.remove?.(true));
+  const subtotals=model.data?.terminal_subtotals||[], row=traceNodeDotLine(model);
+  const text=children.find(shape=>shape.get('name')==='text-shape'), box=text?.getBBox?.();
+  if(row<0||!state.graphView.traceDotNodes?.has(model.id)||state.graphView.exportDepth||model.label===undefined||!text
+    ||text.get?.('visible')===false||!box||![box.minX,box.maxX,box.minY,box.maxY].every(Number.isFinite)) return remove();
+  const lines=String(text.attr('text')??model.label).split('\n'), index=lines.length-subtotals.length+row;
+  if(index<0||index>=lines.length) return remove();
+  const height=(box.maxY-box.minY)/lines.length;
+  const width=Math.max(0,graphTextSize(lines[index],effectiveGraphLabelStyle('node',model.id)).width-12);
+  const x=(box.minX+box.maxX)/2+width/2+5, y=box.minY+height*(index+.5);
+  const attrs=[{x,y,r:7,fill:'rgba(0,0,0,0)',cursor:'pointer'},{x,y,r:2.5,fill:'#ffb81c',stroke:'#7a4b00',lineWidth:.8,cursor:'pointer'}];
+  TRACE_NODE_DOT_SHAPES.forEach((name,i)=>{
+    if(existing[i]){existing[i].attr(attrs[i]);existing[i].show?.();}
+    else group?.addShape?.('circle',{name,capture:true,attrs:attrs[i]});
+  });
 }
 
 // Commands retain their opening selection and reject callbacks from an old canvas.
@@ -3191,7 +3233,8 @@ function renderGraph(rebinding = null) {
   const g = window.FundsInvestigation?.scopeGraph?.(filtered, projected) || filtered;
   view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending),
     sameSideDotEdgeHits(g.edges, full.same_side_pending), traceDotEdgeHits(g.edges, full.trace_pending));
-  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice));
+  view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length)).map(n => n.account));
+  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), full.undrawn);
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
     : (view.fullIndex || FundsGraphView.createIndex(g));
   view.amountWidths = typeof FundsGraphRelations !== 'undefined' && state.presentation.amountWidth.enabled
@@ -7690,11 +7733,17 @@ function bindUI() {
       const dirLabel = dir === 'source' ? '来源' : '去向';
       const notMain = (r.skipped_not_main || []).length;
       const zero = (r.detail || []).filter(d => d.picked === 0 && d.is_main && d.reason !== 'pending').length;
-      const pending = (r.detail || []).filter(d => d.reason === 'pending').length;
+      const pendingRows = (r.detail || []).filter(d => d.reason === 'pending'), pending = pendingRows.length;
+      // Where each dot is: the record's edge, or its own node's subtotal line
+      // when it has no counterparty (Mid 4).
+      const onLines = pendingRows.filter(d => d.dot?.on === 'subtotal'), onEdges = pending - onLines.length;
+      const lineNames = [...new Set(onLines.map(d => `「${d.dot.label}」`))].join('、');
+      const dotPlace = onLines.length && onEdges ? `该记录连线（${onEdges} 条）和本方账户节点的${lineNames}小计行（${onLines.length} 条）`
+        : onLines.length ? `本方账户节点的${lineNames}小计行` : '该记录连线';
       let msg = `批量追踪完成：${r.anchors} 条起点记录及其${dirLabel}记录共上图 ${r.tracked} 条`;
       if (notMain) msg += `；${notMain} 条起点记录被跳过（${dirLabel === '来源' ? '付款' : '收款'}方不是主账号，无法追踪）`;
       if (zero) msg += `；${zero} 条起点记录在本方账单中无${dirLabel}流水（仅上图了该记录）`;
-      if (pending) msg += `；${pending} 条起点记录的${dirLabel}未能唯一认定，未上图，已在该记录连线标出小黄点`;
+      if (pending) msg += `；${pending} 条起点记录的${dirLabel}未能唯一认定，未上图，已在${dotPlace}标出小黄点`;
       if (r.recorded_destination) msg += '。已找到共同下游原行，可在画布追踪核对查看资金上限。';
       toast(msg);
       state.forceFit = false;

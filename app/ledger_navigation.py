@@ -2,7 +2,7 @@
 from datetime import datetime, time, timedelta
 from itertools import groupby
 
-from . import db, event_resolution, principal_ledger, transaction_time
+from . import db, event_resolution, principal_ledger, time_precision, transaction_time
 import re
 
 MAX_NEIGHBORS = 4096
@@ -287,69 +287,207 @@ def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
 
 
 EXACT_SUM_LIMIT = 5
+PROOF_WINDOW = 200
 
 
-def proven(case_id, account, anchor, direction, navigation):
-    """The anchor's destinations (sources) the rule proves among the nearest candidates (F31, P4).
+def proven(case_id, account, anchor, direction):
+    """The anchor's destinations (sources) the rule proves (F31, P4), whatever N the user shows.
 
-    ``navigation`` is ``neighbors()``'s answer, nearest first, all of the
-    anchor's currency on the account's own ledger, at most the user's N. Proved:
+    The rule reads a fixed window of the account's own ledger in the anchor's
+    currency: from the anchor up to the next record of its kind (the next
+    inflow, for a destination; the previous outflow, for a source), at most
+    PROOF_WINDOW records, nearest first. Proved:
 
-    * ``exact_amount``: exactly one candidate of exactly the anchor's amount;
-    * ``exact_sum`` (整进散出: 连续、紧随、合计恰等于入账): none is, and the
-      candidates right after the anchor (before it, for a source), at most
-      EXACT_SUM_LIMIT of them, add up to exactly its amount; no other record
-      of the anchor's kind lies between; and no other unbroken run of the
-      candidates adds up to exactly that amount.
+    * ``exact_amount``: exactly one record of the window has exactly the
+      anchor's amount;
+    * ``exact_sum`` (整进散出: 连续、紧随、合计恰等于入账): none has, and the
+      records right after the anchor (before it, for a source), at most
+      EXACT_SUM_LIMIT of them, add up to exactly its amount; no record of
+      another currency lies among them; and no other unbroken run of the
+      window adds up to exactly that amount.
 
-    Several equal amounts (``several_exact_amounts``), anything else
-    (``no_exact_amount``) or an order the ledger cannot prove
-    (``order_unknown``) leave the step undecided: nothing is drawn and the
-    anchor is marked for review. No candidate at all is nothing to decide.
+    Both need uniqueness the other way too: no other record of the anchor's
+    kind that could equally have funded (spent) the step has the same amount
+    (``reverse_ambiguous``). When records of one time whose order the
+    sources do not state could make or break a run in some order (a run
+    through part of them), or the clocks do not place a window boundary, the
+    step is ``order_unknown``: import IDs never settle a tie. A run that takes
+    all of such records holds in every order. Several equal amounts
+    (``several_exact_amounts``), a record of the anchor's kind arriving before
+    any candidate (``window_empty``), a window past its bound
+    (``window_limit``) or anything else (``no_exact_amount``) leave the step
+    undecided. No candidate at all is nothing to decide. ``candidates`` are
+    the records the rule considered.
     """
     from .money import money_decimal
-    rows = navigation["rows"]
-    if not rows:
-        return {"status": "none", "rule": None, "rows": []}
-    if navigation["status"] != "ok":
-        return {"status": "pending", "rule": "order_unknown", "rows": []}
-    amount = money_decimal(anchor["amount"])
-    amounts = [money_decimal(row["amount"]) for row in rows]
-    exact = [row for row, value in zip(rows, amounts) if value == amount]
-    if len(exact) == 1:
-        return {"status": "proven", "rule": "exact_amount", "rows": exact}
-    if exact:
-        return {"status": "pending", "rule": "several_exact_amounts", "rows": []}
-    runs = [(start, end) for start in range(len(rows))
-            for end in range(start + 2, min(len(rows), start + EXACT_SUM_LIMIT) + 1)
-            if sum(amounts[start:end]) == amount]
-    # One run only, and it starts right at the anchor.
-    if len(runs) == 1 and runs[0][0] == 0:
-        end = runs[0][1]
-        if not _same_kind_between(case_id, account, anchor, rows[end - 1], direction):
-            return {"status": "proven", "rule": "exact_sum", "rows": rows[:end]}
-    return {"status": "pending", "rule": "no_exact_amount", "rows": []}
 
-
-def _same_kind_between(case_id, account, anchor, last, direction):
-    """Whether another record of the anchor's kind lies between the anchor and ``last``, ends included.
-
-    The anchor's own other records (its two-ledger mirror, its confirmed
-    event) are the anchor, not another record."""
+    def pending(rule, candidates=()):
+        return {"status": "pending", "rule": rule, "rows": [], "candidates": list(candidates)}
     before = direction == "source"
-    endpoint = "payer_account" if before else "payee_account"
-    ends = sorted(transaction_time.text(transaction_time.clock(row)) for row in (anchor, last))
-    return bool(_query(f"""select f.id from effective_flows f where case_id=? and (self_account=? or coalesce(self_account,'')='')
-        and {endpoint}=? and currency=? and payer_account is distinct from payee_account
-        and trade_time>=cast(? as timestamp) and trade_time<=cast(? as timestamp) and f.id<>?
-        and f.id not in (select m.flow_id from fact_fold_members m join fact_fold_members a
-                           on a.case_id=m.case_id and a.kept_id=m.kept_id where a.case_id=? and a.flow_id=?)
-        and f.id not in (select m.flow_id from event_members m join event_members a
-                           on a.case_id=m.case_id and a.event_id=m.event_id
-                         where a.case_id=? and a.flow_id=? and a.status='confirmed' and m.status='confirmed')
-        limit 1""",
-        [case_id, account, account, anchor.get("currency") or "", *ends, anchor["id"],
-         case_id, anchor["id"], case_id, anchor["id"]]))
+    navigation = neighbors(case_id, account, anchor, direction, PROOF_WINDOW + 1)
+    rows = navigation["rows"]
+    if navigation["status"] == "unknown":
+        return pending("order_unknown")
+    if navigation["status"] == "limited":
+        return pending("window_limit")
+    if not rows:
+        return {"status": "none", "rule": None, "rows": [], "candidates": []}
+    if "posting_order_unknown" in navigation["reasons"]:
+        return pending("order_unknown", rows)
+    anchor = {**anchor, "trade_time": transaction_time.text(transaction_time.clock(anchor))}
+    at = transaction_time.clock(anchor)
+    same = "out" if before else "in"
+    # The next record of the anchor's kind closes the window; one at the anchor's own time is unplaced.
+    boundary = _ledger_records(case_id, account, anchor, same, "<=" if before else ">=", at,
+                               order="desc" if before else "asc", limit=1)
+    window = []
+    if boundary:
+        edge = transaction_time.clock(boundary[0])
+        if edge == at:
+            return pending("order_unknown", rows)
+        day_only = boundary[0].get("trade_time_utc") is None and bool(time_precision.day_only(
+            case_id, {int(boundary[0]["id"]): transaction_time.text(edge)}))
+    for row in rows:
+        clock = transaction_time.clock(row)
+        if boundary:
+            if clock == edge or day_only and clock.date() == edge.date():
+                return pending("order_unknown", rows)
+            if (clock < edge) if before else (clock > edge):
+                break
+        window.append(row)
+    if len(window) > PROOF_WINDOW or len(window) == len(rows) and "neighbor_boundary_order_unknown" in navigation["reasons"]:
+        return pending("window_limit", rows)
+    if not window:
+        return pending("window_empty", rows)
+    amount = money_decimal(anchor["amount"])
+    amounts = [money_decimal(row["amount"]) for row in window]
+    exact = [row for row, value in zip(window, amounts) if value == amount]
+    if len(exact) > 1:
+        return pending("several_exact_amounts", window)
+    if exact:
+        chosen, rule = exact, "exact_amount"
+    else:
+        runs, split = _exact_runs(_blocks(case_id, window), amounts, amount)
+        if split:
+            return pending("order_unknown", window)
+        if len(runs) != 1 or runs[0][0] != 0:
+            return pending("no_exact_amount", window)
+        chosen, rule = window[:runs[0][1]], "exact_sum"
+        last = transaction_time.clock(chosen[-1])
+        low, high = (last, at) if before else (at, last)
+        if _ledger_records(case_id, account, anchor, "any", ">=", low, until=high, other_currency=True):
+            return pending("no_exact_amount", window)
+    if _reverse_competitors(case_id, account, anchor, before, at, amount):
+        return pending("reverse_ambiguous", window)
+    return {"status": "proven", "rule": rule, "rows": chosen, "candidates": window}
+
+
+def _blocks(case_id, window):
+    """The window's positions in blocks: a same-time group whose sources state
+    no order is one block of unknown inner order, every other record its own."""
+    metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in window])
+    blocks = []
+    for _, group in groupby(enumerate(window), key=lambda item: transaction_time.clock(item[1])):
+        group = list(group)
+        if len(group) > 1 and principal_ledger.source_order(
+                [{**row, "id": str(row["id"])} for _, row in group], metadata) is None:
+            blocks.append([index for index, _ in group])
+        else:
+            blocks.extend([index] for index, _ in group)
+    return blocks
+
+
+_BLOCK_LIMIT = 12
+
+
+def _exact_runs(blocks, amounts, amount):
+    """Unbroken runs of 2 to EXACT_SUM_LIMIT records adding up to ``amount``, whatever the unknown orders.
+
+    A run meets a block of unknown order in any of its members (a suffix of
+    the first block it meets, a prefix of the last, in some order of each).
+    Returns ``(runs, split)``: the runs of whole blocks as ``(start, stop)``
+    positions, the same in every order, and whether some order of a block
+    makes a run through part of it, so that the answer depends on an order
+    nobody stated (B2). A block too large to enumerate counts as such."""
+    from itertools import combinations
+    if any(len(block) > _BLOCK_LIMIT for block in blocks):
+        return [], True
+    sums = [{(size, sum(amounts[index] for index in chosen))
+             for size in range(1, min(len(block), EXACT_SUM_LIMIT) + 1) for chosen in combinations(block, size)}
+            for block in blocks]
+    runs, split = [], False
+    for first in range(len(blocks)):
+        for size, total in sums[first]:
+            if size >= 2 and total == amount:
+                if size == len(blocks[first]):
+                    runs.append((blocks[first][0], blocks[first][-1] + 1))
+                else:
+                    split = True
+        middle_size, middle_total = 0, 0
+        for last in range(first + 1, len(blocks)):
+            for head_size, head in sums[first]:
+                for tail_size, tail in sums[last]:
+                    if (head_size + middle_size + tail_size <= EXACT_SUM_LIMIT
+                            and head + middle_total + tail == amount):
+                        if head_size == len(blocks[first]) and tail_size == len(blocks[last]):
+                            runs.append((blocks[first][0], blocks[last][-1] + 1))
+                        else:
+                            split = True
+            middle_size += len(blocks[last])
+            middle_total += sum(amounts[index] for index in blocks[last])
+            if middle_size >= EXACT_SUM_LIMIT - 1:
+                break
+    return sorted(set(runs)), split
+
+
+def _reverse_competitors(case_id, account, anchor, before, at, amount):
+    """Other records of the anchor's kind that could equally have funded (spent) its step with its amount.
+
+    A destination's competitors are the inflows since the last outflow before
+    the anchor; a source's, the outflows until the next inflow after it.
+    Records at a boundary's own time count: their order is not proved."""
+    from .money import money_decimal
+    other = "in" if before else "out"
+    edge = _ledger_records(case_id, account, anchor, other, ">" if before else "<", at,
+                           order="asc" if before else "desc", limit=1)
+    low, high = (at, transaction_time.clock(edge[0]) if edge else None) if before else (
+        transaction_time.clock(edge[0]) if edge else None, at)
+    same = "out" if before else "in"
+    rows = _ledger_records(case_id, account, anchor, same, ">=", low, until=high)
+    return [row for row in rows if money_decimal(row["amount"]) == amount]
+
+
+_NOT_THE_ANCHOR = """f.id<>? and f.id not in (select m.flow_id from fact_fold_members m join fact_fold_members a
+        on a.case_id=m.case_id and a.kept_id=m.kept_id where a.case_id=? and a.flow_id=?)
+    and f.id not in (select m.flow_id from event_members m join event_members a on a.case_id=m.case_id
+        and a.event_id=m.event_id where a.case_id=? and a.flow_id=? and a.status='confirmed' and m.status='confirmed')"""
+
+
+def _ledger_records(case_id, account, anchor, kind, comparison, at, *, until=None, order="asc", limit=None,
+                    other_currency=False):
+    """The account's own-ledger records of one kind on one side of ``at`` (up to ``until``), not the anchor's own.
+
+    ``kind`` is ``in`` (the account receives), ``out`` (it pays) or ``any``;
+    the anchor's currency, or with ``other_currency`` every other one."""
+    endpoint = {"in": "payee_account=?", "out": "payer_account=?", "any": "(payer_account=? or payee_account=?)"}[kind]
+    params = [case_id, account, *([account] * (2 if kind == "any" else 1)), anchor.get("currency") or ""]
+    clauses = []
+    if at is not None:
+        clauses.append(f"trade_time {comparison} cast(? as timestamp)")
+        params.append(transaction_time.text(at))
+    if until is not None:
+        clauses.append(f"trade_time {'<=' if comparison.startswith('>') else '>='} cast(? as timestamp)")
+        params.append(transaction_time.text(until))
+    rows = _query(f"""select f.id,f.amount,f.currency,f.trade_time_utc,cast(trade_time as varchar) _clock
+        from effective_flows f where case_id=? and (self_account=? or coalesce(self_account,'')='') and {endpoint}
+          and {"currency is distinct from ?" if other_currency else "currency=?"}
+          and payer_account is distinct from payee_account and trade_time is not null
+          {''.join(' and ' + clause for clause in clauses)} and {_NOT_THE_ANCHOR}
+        order by trade_time {order},id {order} {f'limit {int(limit)}' if limit else ''}""",
+        [*params, anchor["id"], case_id, anchor["id"], case_id, anchor["id"]])
+    for row in rows:
+        row["trade_time"] = row.pop("_clock")
+    return rows
 
 
 def _query(sql, params=None):

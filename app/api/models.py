@@ -862,6 +862,12 @@ class ImportSourceCorrection(ContractModel):
     to_flow_id: Identifier
 
 
+class TraceSkipped(ContractModel):
+    """A batch whose steps between main accounts exceed the limit is not drawn automatically."""
+    steps: int
+    limit: int
+
+
 class ImportResult(ContractModel):
     resolution: ResolutionSummary | None = None
     total: int
@@ -881,6 +887,7 @@ class ImportResult(ContractModel):
     layout_decision: ImportLayoutDecision | None = Field(default=None, exclude_if=lambda decision: decision is None)
     rows_corrected: int = Field(default=0, exclude_if=lambda count: not count)
     source_corrections: list[ImportSourceCorrection] = Field(default_factory=list, exclude_if=lambda items: not items)
+    trace_skipped: TraceSkipped | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ImportMemberResult(ContractModel):

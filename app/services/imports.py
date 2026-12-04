@@ -2226,7 +2226,8 @@ def _receipt(raw):
             "bad_examples": raw.get("bad_examples", []), "self_accounts": raw.get("self_accounts", []),
             "self_accounts_count": raw.get("self_accounts_count", 0), "main_matched": raw.get("main_matched", []),
             "accounts_in_batch": raw.get("accounts_in_batch", 0), "main_detected": raw.get("main_detected", [])}
-    for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections"):
+    for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections",
+                "trace_skipped"):
         if key in raw:
             result[key] = raw[key]
     return result
@@ -2515,10 +2516,17 @@ def _run(import_id):
             _unreported[import_id] = threading.current_thread()
         # Destinations between main accounts the rule proves are drawn without a
         # click (F31). Its own transaction: a failure never undoes the import.
+        # Only this batch's steps are considered, and a record the user removed
+        # from the canvas is never put back. A batch past the step limit draws
+        # nothing and its receipt says so.
         try:
             from . import tracing
             with db.transaction():
-                tracing.between_mains(session["case_id"])
+                traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]))
+                if traced["skipped"] is not None:
+                    receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": tracing.BATCH_STEP_LIMIT}
+                    db.x("update import_sessions set result_json=? where import_id=? and owner_token=?",
+                         [_json(receipt), import_id, OWNER_TOKEN])
         except Exception as error:
             diagnostics.record("import_trace_failed", error=error, import_id=import_id)
         # Report completion only after the data commit has returned.
@@ -3182,6 +3190,7 @@ def _withdraw_batch(case_id, batch_id):
     # batch_id is retained storage ownership, not the historical receipt.
     # Unlinked legacy imports keep their existing deletion behavior; never
     # infer another operation from filenames or resurrect removed facts.
+    removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
     db.x("delete from tracked_flows where case_id=? and flow_id in "
          "(select id from flows where batch_id=? and case_id=?)", [case_id, batch_id, case_id])
     from app import source_ledger
@@ -3205,6 +3214,10 @@ def _withdraw_batch(case_id, batch_id):
     from app import event_resolution, analysis_snapshot
     event_resolution.rebuild(case_id, changed_sources=changed_sources)
     analysis_snapshot.invalidate(case_id)
+    # The dots and receipts that name a withdrawn record go with it; the
+    # anchors they left are decided again on the remaining ledger (F31, F32).
+    from . import tracing
+    tracing.forget_flows(case_id, removed)
 
 
 def get_source_file(case_id, source_id):

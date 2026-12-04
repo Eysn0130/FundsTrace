@@ -59,7 +59,10 @@ def subtotal_lines(node):
             for item in node.get("terminal_subtotals", [])}
 
 
-@pytest.mark.parametrize("placeholder", ["--", "/", "无", "0000000000"])
+# The ruled vocabulary: nothing, only zeros, or a listed word once whitespace,
+# separators and brackets are gone. 张三 and 李四 never meet through one.
+@pytest.mark.parametrize("placeholder", ["--", "/", "无", "0000000000", "0.00", "000-000-000", "暂无", "不详",
+                                         "（无）", "N/A"])
 def test_placeholder_counterparty_is_no_node_and_no_path(client, database, make_case, flow_row, placeholder):
     cid = make_case("SYN placeholder counterparty")
     # 王五 withdraws cash; 张三 deposits cash. Both ledgers print the placeholder.
@@ -154,3 +157,92 @@ def test_trace_from_an_inflow_reaches_cash_name_and_account_terminals(client, ma
     assert paths.status_code == 200, paths.text
     [path] = paths.json()["paths"]
     assert [(step["from"], step["to"]) for step in path["path"]] == [(WANG, ZHANG), (ZHANG, leaf["account"])]
+
+
+def test_a_flow_with_no_displayable_endpoint_is_refused_and_counted_when_tracked(client, database, make_case, flow_row):
+    """B1: placeholders at both ends leave nothing to draw; tracking refuses them, the graph counts any already on it."""
+    cid = make_case("SYN undrawn placeholders")
+    kept = [insert_flow(database, cid, flow_row, trade_no=f"SYN-K{amount}", payer_account=ZHANG, payer_name="张三",
+                        payee_account=LI, payee_name="李四", self_account=ZHANG, amount=amount)
+            for amount in ("100.00", "30.00")]
+    hidden = [insert_flow(database, cid, flow_row, trade_no=no, payer_account=payer, payer_name="", payee_account=payee,
+                          payee_name="", self_account="", self_name="", amount=amount)
+              for no, payer, payee, amount in (("SYN-H1", "--", "--", "12.00"), ("SYN-H2", "/", "无", "4.00"))]
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert stats["amount_totals"] == [{"currency": "CNY", "amount": "146.00"}]
+    for flow_id in hidden:
+        refused = client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [flow_id]})
+        assert refused.status_code == 422, refused.text
+    assert client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": kept}).status_code == 200
+    # Records put on the canvas before this check are still counted, not silently lost.
+    for flow_id in hidden:
+        database.x("insert into tracked_flows(case_id,flow_id,canvas_id) values (?,?,0)", [cid, flow_id])
+    value = graph(client, cid)
+    assert sum(map(edge_money, value["edges"])) == Decimal("130.00")
+    assert value["undrawn"] == {"count": 2, "amount_totals": [{"currency": "CNY", "amount": "16.00"}]}
+
+
+def test_a_two_ended_table_with_placeholder_ends_is_refused_on_the_canvas(client, make_case):
+    """B1 through a real two-ended import: the placeholder rows stay in the statistics, never on the canvas."""
+    cid = make_case("SYN two-ended placeholders")
+    content = ("交易时间,付款方账号,付款方户名,收款方账号,收款方户名,交易金额,交易币种,摘要\n"
+               f"2026-03-04 09:00:00,{ZHANG},张三,{LI},李四,100.00,CNY,转账\n"
+               "2026-03-04 10:00:00,--,,--,,12.00,CNY,现金\n"
+               "2026-03-04 11:00:00,/,,无,,4.00,CNY,现金\n").encode()
+    imported(client, cid, content, "two-ended.csv")
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": "116.00"}]
+    rows = {row["amount"]: int(row["id"]) for row in flows(client, cid)}
+    for amount in ("12.00", "4.00"):
+        refused = client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [rows[amount]]})
+        assert refused.status_code == 422, refused.text
+    assert client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [rows["100.00"]]}).status_code == 200
+    value = graph(client, cid)
+    assert [edge_money(edge) for edge in value["edges"]] == [Decimal("100.00")]
+    assert value["undrawn"] == {"count": 0, "amount_totals": []}
+
+
+def test_an_undecided_cash_deposit_carries_its_dot_on_its_own_subtotal_line(client, make_case):
+    """Mid 4: a record with no counterparty has no edge to carry a dot. An
+    undecided step from it marks its own node's subtotal line, and the
+    tracking reply names that line."""
+    cid = make_case("SYN dot on a subtotal line")
+    imported(client, cid, statement(
+        ["2026-03-04 09:00:00", ZHANG, "张三", "", "", "进", "100.00", "CNY", "现金存入"],
+        ["2026-03-04 10:00:00", ZHANG, "张三", LI, "李四", "出", "100.00", "CNY", "转账"],
+        ["2026-03-04 11:00:00", ZHANG, "张三", WANG, "王五", "出", "100.00", "CNY", "转账"],
+    ))
+    marked = client.post("/api/main-accounts", json={"case_id": cid, "account": ZHANG})
+    assert marked.status_code == 200, marked.text
+    [deposit] = [row for row in flows(client, cid) if not row["raw_payer_account"]]
+    anchor = deposit["id"]
+    traced = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor)], "direction": "target", "x": 5})
+    assert traced.status_code == 200, traced.text
+    [detail] = traced.json()["detail"]
+    assert (detail["picked_ids"], detail["reason"]) == ([], "pending")
+    assert detail["decision"] == {"status": "pending", "rule": "several_exact_amounts"}
+    assert detail["dot"] == {"on": "subtotal", "account": ZHANG, "label": "存现"}
+    value = graph(client, cid)
+    assert value["trace_pending"] == [{"anchor_id": anchor, "direction": "target", "reason": "several_exact_amounts",
+                                       "subtotal": {"account": ZHANG, "label": "存现"}}]
+    nodes = {node["account"]: node for node in value["nodes"]}
+    [line] = nodes[ZHANG]["terminal_subtotals"]
+    assert (line["label"], line["trace_anchors"]) == ("存现", [anchor])
+    assert value["edges"] == []
+
+
+def test_an_undecided_transfer_carries_its_dot_on_its_edge(client, make_case):
+    cid = make_case("SYN dot on an edge")
+    imported(client, cid, statement(
+        ["2026-03-05 09:00:00", ZHANG, "张三", WU, "吴六", "进", "100.00", "CNY", "转入"],
+        ["2026-03-05 10:00:00", ZHANG, "张三", LI, "李四", "出", "100.00", "CNY", "转账"],
+        ["2026-03-05 11:00:00", ZHANG, "张三", WANG, "王五", "出", "100.00", "CNY", "转账"],
+    ))
+    marked = client.post("/api/main-accounts", json={"case_id": cid, "account": ZHANG})
+    assert marked.status_code == 200, marked.text
+    [inflow] = [row for row in flows(client, cid) if row["raw_payer_account"] == WU]
+    traced = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(inflow["id"])], "direction": "target", "x": 5})
+    assert traced.status_code == 200, traced.text
+    [detail] = traced.json()["detail"]
+    assert detail["dot"] == {"on": "edge"}
+    nodes = {node["account"]: node for node in graph(client, cid)["nodes"]}
+    assert not nodes[ZHANG].get("terminal_subtotals")

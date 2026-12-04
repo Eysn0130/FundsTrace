@@ -130,7 +130,9 @@ def test_payee_context_and_default_bulk_keep_independent_lookups(client, book, o
     actual = result["detail"][0]["principal"]
     key = "source_candidates" if direction == "source" else "targets"
     assert actual[key] == value["principal"][key]
-    assert own_calls == [(cid, account, anchor["id"], anchor["id"])] * 2
+    # Three independent lookups: the listed neighbours, the proof window (which
+    # does not depend on N, F31 review Mid 1) and the conditional principal.
+    assert own_calls == [(cid, account, anchor["id"], anchor["id"])] * 3
 
 
 def test_none_is_reused_but_next_context_rechecks_after_conflict_and_withdrawal(client, database, make_case, own_calls):

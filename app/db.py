@@ -272,8 +272,18 @@ create table if not exists trace_pending (
     primary key (case_id, canvas_id, anchor_id, direction)
 );
 
+-- A record the user removed from a canvas: automatic tracing never puts it back.
+create table if not exists untracked_flows (
+    case_id integer not null,
+    canvas_id bigint not null,
+    flow_id bigint not null,
+    removed_at timestamp default (current_timestamp at time zone 'UTC'),
+    primary key (case_id, canvas_id, flow_id)
+);
+
 -- The original-row check of a record's counterparty, written back to the
--- record (F32), valid for the analysis revision it was made at.
+-- record (F32), valid while the record keeps the original row it read (the
+-- receipt's record identity), or else for the revision it was made at.
 create table if not exists trace_verifications (
     case_id integer not null,
     flow_id bigint not null,

@@ -5908,6 +5908,16 @@
           "total": {
             "title": "Total",
             "type": "integer"
+          },
+          "trace_skipped": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TraceSkipped"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -10257,6 +10267,26 @@
           "members"
         ],
         "title": "TableSummary",
+        "type": "object"
+      },
+      "TraceSkipped": {
+        "additionalProperties": false,
+        "description": "A batch whose steps between main accounts exceed the limit is not drawn automatically.",
+        "properties": {
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "steps": {
+            "title": "Steps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "steps",
+          "limit"
+        ],
+        "title": "TraceSkipped",
         "type": "object"
       },
       "TrialBusinessReceipt": {

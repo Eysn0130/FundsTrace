@@ -3,11 +3,16 @@
 ``ledger_navigation.proven`` decides each step. A step it cannot decide draws
 nothing; its anchor is kept in ``trace_pending`` for the canvas and carries a
 dot that opens the trace review, until the anchor leaves the canvas or one of
-its candidates is put on it. Callers own the case transaction.
+its candidates is put on it. A record the user removed from a canvas is kept
+in ``untracked_flows`` and never put back by an automatic step. Callers own
+the case transaction.
 """
 import json
 
-from app import db, ledger_navigation
+from app import counterparty, db, ledger_navigation
+
+# A batch whose steps between main accounts exceed this is not drawn at all.
+BATCH_STEP_LIMIT = 200
 
 
 def adopt(case_id, decisions, anchors, *, originals=True):
@@ -23,21 +28,24 @@ def adopt(case_id, decisions, anchors, *, originals=True):
     steps = {int(row["id"]): int(anchor) for decision, anchor in zip(decisions, anchors, strict=True)
              if decision["status"] == "proven" for row in decision["rows"]}
     receipts = (auto_verify if originals else carried_verifications)(case_id, list(steps), steps)
-    return [{"status": "pending", "rule": "original_refuted", "rows": []}
+    return [{**decision, "status": "pending", "rule": "original_refuted", "rows": []}
             if decision["status"] == "proven" and any(receipts[int(row["id"])]["evidence_status"] == "refuted"
                                                      for row in decision["rows"]) else decision
             for decision in decisions]
 
 
-def record(case_id, canvas_id, anchor_id, direction, decision, candidates):
-    """Keep an undecided step for the canvas; a decided or empty step clears it."""
+def record(case_id, canvas_id, anchor_id, direction, decision, shown=()):
+    """Keep an undecided step for the canvas; a decided or empty step clears it.
+
+    Its candidates are the records the rule considered and those the review
+    shows (``shown``): putting any of them on the canvas settles the dot."""
     db.x("delete from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
          [case_id, canvas_id, anchor_id, direction])
     if decision["status"] == "pending":
+        candidates = {int(row["id"]) for row in [*decision.get("candidates", ()), *shown]}
         db.x("""insert into trace_pending(case_id,canvas_id,anchor_id,direction,reason,candidate_ids)
                 values (?,?,?,?,?,?)""",
-             [case_id, canvas_id, anchor_id, direction, decision["rule"],
-              json.dumps(sorted(int(row["id"]) for row in candidates))])
+             [case_id, canvas_id, anchor_id, direction, decision["rule"], json.dumps(sorted(candidates))])
 
 
 def pending_on_canvas(case_id, canvas_id):
@@ -52,84 +60,193 @@ def pending_on_canvas(case_id, canvas_id):
     return result
 
 
+def removed(case_id, canvas_id, flow_ids):
+    """The user took these records off the canvas: no automatic step puts them back."""
+    if flow_ids:
+        db.x("""insert or ignore into untracked_flows(case_id,canvas_id,flow_id)
+                select ?,?,unnest(?::bigint[])""", [case_id, canvas_id, sorted(set(map(int, flow_ids)))])
+
+
+def restored(case_id, canvas_id, flow_ids):
+    """The user put these records on the canvas again."""
+    if flow_ids:
+        db.x("delete from untracked_flows where case_id=? and canvas_id=? and flow_id in (select unnest(?::bigint[]))",
+             [case_id, canvas_id, sorted(set(map(int, flow_ids)))])
+
+
+def _fold_mates(case_id, ids):
+    """The records and every record folded with one of them (a two-ledger mirror, a same-side fold)."""
+    ids = sorted(set(map(int, ids)))
+    mates = {row["flow_id"] for row in db.q("""select m.flow_id from fact_fold_members m join fact_fold_members a
+            on a.case_id=m.case_id and a.kept_id=m.kept_id where a.case_id=? and a.flow_id in (select unnest(?::bigint[]))""",
+                                             [case_id, ids])} if ids else set()
+    return set(ids) | mates
+
+
 def _anchor(row):
     precise = row.pop("_precise_time")
     row["trade_time"] = row.get("trade_time_original") or precise
     return row
 
 
-def between_mains(case_id, *, count=5, limit=200, originals=True):
-    """After an import, draw on the default canvas the proven steps between main accounts.
+def between_mains(case_id, batch_id):
+    """After an import, draw on the default canvas the proven steps between main accounts that touch the batch.
 
-    A main account's outflow to another main account is drawn with the inflow
-    it is proved to carry on (the same rule as a user's trace, over the same
-    nearest ``count`` records). Destinations to other accounts wait for the
-    user's trace. Returns the IDs added.
+    A step is an inflow of a main account and its proven destinations, all of
+    them paid to main accounts, the inflow or a destination being a record of
+    the batch (or folded with one). Destinations to other accounts wait for
+    the user's trace; a record the user removed from the default canvas is
+    never put back. A batch with more than BATCH_STEP_LIMIT inflows to decide
+    draws nothing, and says how many (its result is then not order-dependent).
+    Returns ``{"added": [ids], "skipped": count or None}``.
     """
     mains = sorted(row["account"] for row in db.q(
         "select account from effective_main_accounts where case_id=?", [case_id]))
     if len(mains) < 2:
-        return []
-    debits = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows f
-        where case_id=? and payer_account in (select unnest(?::varchar[])) and payee_account in (select unnest(?::varchar[]))
-          and payer_account<>payee_account and (self_account=payer_account or coalesce(self_account,'')='')
-        order by id limit ?""", [case_id, mains, mains, limit])]
+        return {"added": [], "skipped": None}
+    batch = _fold_mates(case_id, [row["id"] for row in db.q(
+        "select id from flows where case_id=? and batch_id=?", [case_id, batch_id])])
+    if not batch:
+        return {"added": [], "skipped": None}
+    related = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows f
+        where f.case_id=? and f.id in (select unnest(?::bigint[])) and f.payee_account in (select unnest(?::varchar[]))
+          and f.payer_account is distinct from f.payee_account""", [case_id, sorted(batch), mains])]
+    credits = {}
+    for row in related:
+        if row["payer_account"] in mains and (row["self_account"] == row["payer_account"] or not row["self_account"]):
+            # A payment between main accounts: the step that may carry it starts at the payer's last inflow.
+            earlier = ledger_navigation.neighbors(case_id, row["payer_account"], row, "source", 1)
+            if earlier["status"] == "ok" and earlier["rows"]:
+                credits.setdefault(int(earlier["rows"][0]["id"]), earlier["rows"][0])
+        if row["self_account"] == row["payee_account"] or not row["self_account"]:
+            credits.setdefault(int(row["id"]), row)
+    if len(credits) > BATCH_STEP_LIMIT:
+        return {"added": [], "skipped": len(credits)}
+    removed_ids = {row["flow_id"] for row in db.q(
+        "select flow_id from untracked_flows where case_id=? and canvas_id=0", [case_id])}
     main_set, found = set(mains), []
-    for debit in debits:
-        account = debit["payer_account"]
-        for credit in ledger_navigation.neighbors(case_id, account, debit, "source", count)["rows"]:
-            decision = ledger_navigation.proven(
-                case_id, account, credit, "target", ledger_navigation.neighbors(case_id, account, credit, "target", count))
-            steps = decision["rows"]
-            if (decision["status"] == "proven" and any(row["id"] == debit["id"] for row in steps)
-                    and all(row["payee_account"] in main_set for row in steps)):
-                found.append((credit, decision))
+    # Content order, never import IDs: every step is decided on its own anyway.
+    for credit in sorted(credits.values(), key=lambda row: (
+            str(row["trade_time"]), str(row["amount"]), row["payer_account"] or "", row["payee_account"] or "",
+            row.get("trade_no") or "")):
+        decision = ledger_navigation.proven(case_id, credit["payee_account"], credit, "target")
+        steps = decision["rows"]
+        ids = {int(credit["id"]), *(int(row["id"]) for row in steps)}
+        if (decision["status"] == "proven" and all(row["payee_account"] in main_set for row in steps)
+                and ids & batch and not _fold_mates(case_id, ids) & removed_ids):
+            found.append((credit, decision))
     added = set()
-    adopted = adopt(case_id, [decision for _, decision in found], [credit["id"] for credit, _ in found], originals=originals)
+    adopted = adopt(case_id, [decision for _, decision in found], [credit["id"] for credit, _ in found])
     for (credit, _), decision in zip(found, adopted):
         if decision["status"] == "proven":
-            added.update([credit["id"], *(row["id"] for row in decision["rows"])])
+            added.update([int(credit["id"]), *(int(row["id"]) for row in decision["rows"])])
     if added:
-        db.x("""insert or ignore into tracked_flows(case_id,flow_id,canvas_id)
-                select ?,id,0 from effective_visible_flows where case_id=? and id in (select unnest(?::bigint[]))""",
+        db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id)
+                select ?,f.id,0 from effective_visible_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))
+                  and {counterparty.SQL_DRAWABLE}""",
              [case_id, case_id, sorted(added)])
-    return sorted(added)
+    return {"added": sorted(added), "skipped": None}
 
 
-def after_restore(case_id, *, count=5, limit=500):
-    """Derive again after a restore what can be derived without the originals.
+def rejudge(case_id, anchors):
+    """Decide again the dots of ``(canvas, anchor, direction)`` whose recorded step lost its footing.
 
-    ``trace_pending`` is derived and stays out of .fundcase; verification
-    receipts travel in it (format 10) and were admitted by the restore. The
-    same rules run as after an import: the proven steps between main accounts
-    (``between_mains``), then, on each canvas, every tracked inflow a main
-    account receives from outside the main accounts (at most ``limit``) is
-    decided again over the nearest ``count`` records. A drawn proven step
-    keeps its carried receipt, or reads pending (``original_unavailable``)
-    without one; nothing is read from an original the package does not hold.
-    An undecided step none of whose candidates is on the canvas gets its dot
-    back. Callers own the transaction.
-    """
-    between_mains(case_id, count=count, originals=False)
-    mains = sorted(row["account"] for row in db.q(
-        "select account from effective_main_accounts where case_id=?", [case_id]))
-    if not mains:
-        return
-    for canvas in [row["canvas_id"] for row in db.q(
-            "select distinct canvas_id from tracked_flows where case_id=? order by canvas_id", [case_id])]:
+    Nothing is drawn: an anchor still on its canvas keeps a dot only while its
+    step stays undecided and none of its candidates is on the canvas."""
+    for canvas_id, anchor_id, direction in sorted(set(anchors)):
+        db.x("delete from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
+             [case_id, canvas_id, anchor_id, direction])
+        rows = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows f
+            join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
+            where f.case_id=? and t.canvas_id=? and f.id=?""", [case_id, canvas_id, anchor_id])]
+        if not rows:
+            continue
+        anchor = rows[0]
+        account = anchor["payer_account" if direction == "source" else "payee_account"]
+        if not account or not db.q("select 1 from effective_main_accounts where case_id=? and account=?", [case_id, account]):
+            continue
+        decision = ledger_navigation.proven(case_id, account, anchor, direction)
         tracked = {row["flow_id"] for row in db.q(
-            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas])}
-        anchors = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time
-            from effective_flows f join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
-            where f.case_id=? and t.canvas_id=? and f.payee_account in (select unnest(?::varchar[]))
-              and coalesce(f.payer_account,'') not in (select unnest(?::varchar[]))
-            order by f.id limit ?""", [case_id, canvas, mains, mains, limit])]
-        drawn = []
-        for anchor in anchors:
-            navigation = ledger_navigation.neighbors(case_id, anchor["payee_account"], anchor, "target", count)
-            decision = ledger_navigation.proven(case_id, anchor["payee_account"], anchor, "target", navigation)
-            if decision["status"] == "proven" and all(row["id"] in tracked for row in decision["rows"]):
-                drawn.append((anchor["id"], decision))
-            elif decision["status"] == "pending" and not tracked.intersection(row["id"] for row in navigation["rows"]):
-                record(case_id, canvas, anchor["id"], "target", decision, navigation["rows"])
-        adopt(case_id, [decision for _, decision in drawn], [anchor for anchor, _ in drawn], originals=False)
+            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
+        if decision["status"] == "pending" and not tracked & {int(row["id"]) for row in decision["candidates"]}:
+            record(case_id, canvas_id, anchor_id, direction, decision)
+
+
+def forget_flows(case_id, flow_ids):
+    """A withdrawal removed these records: drop the dots and receipts that name them, then re-decide.
+
+    Called inside the withdrawal's transaction, after the records are gone."""
+    gone = set(map(int, flow_ids))
+    if not gone:
+        return
+    affected = []
+    for row in db.q("select canvas_id,anchor_id,direction,candidate_ids from trace_pending where case_id=?", [case_id]):
+        if row["anchor_id"] in gone or gone & set(json.loads(row["candidate_ids"])):
+            db.x("delete from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
+                 [case_id, row["canvas_id"], row["anchor_id"], row["direction"]])
+            if row["anchor_id"] not in gone:
+                affected.append((row["canvas_id"], row["anchor_id"], row["direction"]))
+    db.x("""delete from trace_verifications where case_id=? and (flow_id in (select unnest(?::bigint[]))
+            or try_cast(json_extract_string(receipt_json,'$.anchor_id') as bigint) in (select unnest(?::bigint[])))""",
+         [case_id, sorted(gone), sorted(gone)])
+    db.x("delete from untracked_flows where case_id=? and flow_id in (select unnest(?::bigint[]))", [case_id, sorted(gone)])
+    rejudge(case_id, affected)
+
+
+# ---------------- tracing state in a case package (format 10) ----------------
+
+def packaged_pending(case_id):
+    """The dots a package carries, each bound to the original rows of its anchor and candidates.
+
+    A dot whose records have no registered original row cannot be bound and
+    is derived again on restore."""
+    rows = db.q("select canvas_id,anchor_id,direction,reason,candidate_ids from trace_pending where case_id=? "
+                "order by canvas_id,anchor_id,direction", [case_id])
+    from .trace_review import flow_identities
+    identities = flow_identities(case_id, {flow for row in rows for flow in (row["anchor_id"], *json.loads(row["candidate_ids"]))})
+    return [{"canvas_id": row["canvas_id"], "anchor_id": row["anchor_id"], "direction": row["direction"],
+             "reason": row["reason"], "candidate_ids": row["candidate_ids"],
+             "identities": json.dumps({str(flow): list(identities[flow])
+                                       for flow in (row["anchor_id"], *json.loads(row["candidate_ids"])) if flow in identities})}
+            for row in rows]
+
+
+def restore_pending(con, case_id, path, flow_mapping, canvas_mapping):
+    """Admit carried dots whose anchor and candidates the restored case holds with the same original rows.
+
+    Any other dot is decided again from the restored ledger, nothing drawn."""
+    from .trace_review import holds_identity
+    rows = con.execute(f"""select coalesce(c.new_id,0) canvas_id,p.canvas_id old_canvas,p.anchor_id,a.new_id,p.direction,
+            p.reason,p.candidate_ids,p.identities from read_parquet(?) p left join {flow_mapping} a on a.old_id=p.anchor_id
+        left join {canvas_mapping} c on c.old_id=p.canvas_id order by p.canvas_id,p.anchor_id""", [str(path)]).fetchall()
+    mapping = dict(con.execute(f"select old_id,new_id from {flow_mapping}").fetchall())
+    rejudged = []
+    for canvas_id, old_canvas, old_anchor, anchor_id, direction, reason, candidates, identities in rows:
+        if anchor_id is None or old_canvas and not canvas_id:
+            continue
+        try:
+            old_ids = [int(flow) for flow in json.loads(candidates)]
+            bound = json.loads(identities)
+            trusted = (direction in {"source", "target"} and all(old in mapping for old in old_ids)
+                       and all(str(old) in bound and holds_identity(case_id, mapping[old], bound[str(old)])
+                               for old in (old_anchor, *old_ids)))
+        except (TypeError, ValueError, KeyError):
+            trusted = False
+        if trusted:
+            db.x("""insert or replace into trace_pending(case_id,canvas_id,anchor_id,direction,reason,candidate_ids)
+                    values (?,?,?,?,?,?)""",
+                 [case_id, canvas_id, anchor_id, direction, reason, json.dumps(sorted(mapping[old] for old in old_ids))])
+        elif direction in {"source", "target"}:
+            rejudged.append((canvas_id, anchor_id, direction))
+    rejudge(case_id, rejudged)
+
+
+def packaged_removals(case_id):
+    return db.q("select canvas_id,flow_id from untracked_flows where case_id=? order by canvas_id,flow_id", [case_id])
+
+
+def restore_removals(con, case_id, path, flow_mapping, canvas_mapping):
+    con.execute(f"""insert or ignore into untracked_flows(case_id,canvas_id,flow_id)
+        select ?,case when p.canvas_id=0 then 0 else c.new_id end,f.new_id from read_parquet(?) p
+        join {flow_mapping} f on f.old_id=p.flow_id left join {canvas_mapping} c on c.old_id=p.canvas_id
+        where p.canvas_id=0 or c.new_id is not null""", [case_id, str(path)])
