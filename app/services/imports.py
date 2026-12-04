@@ -50,6 +50,11 @@ _PDF_MEMBER_OBSERVATIONS = "_pdf_member_observations_v1"
 _NARRATIVE_DECISIONS = "_narrative_decisions_v1"
 # Set on a frozen commit request when startup redoes it once (maintainer decision P6).
 _RESUMED_AFTER_RESTART = "_resumed_after_restart"
+# The interpretation generation a commit read its original with, and the mark of a
+# session that re-reads a registered original after an upgrade (upgrade_reread, P5).
+GENERATION_KEY = "_interpretation_generation"
+UPGRADE_REREAD_KEY = "_upgrade_reread"
+UPGRADE_REVERTED_KEY = "_upgrade_reverted"
 _ACCOUNT_USE_CODE_TRIAL = "_account_use_code_trial_v1"
 _REFERENCE_COLUMNS_TRIAL = "_verified_reference_columns_v1"
 _TRANSACTION_STATUS_POLICY = "_transaction_status_policy"
@@ -2229,9 +2234,58 @@ def _receipt(raw):
     return result
 
 
-def _run(import_id):
-    journal_records = None
+def _parse_committed(session, request):
+    """Read a committed session's retained original as its frozen request states."""
+    from . import ordinary_posting_review as posting_owner
+    financial_scope = request.get(posting_owner.KEY)
+    layout = request.get(_CONFIRMED_LAYOUT)
+    profile = _table_profile(session)
+    is_pdf_review = profile == pdf_import.PROFILE
+    is_table = profile in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES)
+    overrides = _table_overrides(session)
     parsed = None
+    with _source(session, snapshot=True) as source:
+        if profile in _PDF_TEXT_READERS:
+            parsed = _pdf_text_parsed(_read_pdf_text(source, session["size_bytes"], session["sha256"], profile), profile)
+        elif is_pdf_review:
+            parsed = _pdf_parsed(session, request.get("_pdf_plan"))
+        else:
+            try:
+                if not financial_scope and layout is None and _REFERENCE_COLUMNS_TRIAL not in request:
+                    parsed = import_preview_cache.take(import_preview_cache.key(session, _table_profile(session), overrides))
+            except (OSError, ValueError):
+                raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
+            if parsed is None:
+                parsed = _parse(
+                    source, request["mode"] if not is_table or overrides else None,
+                    request["mapping"] if not is_table or overrides else None, suffix=session["suffix"],
+                    feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
+                    table_profile=_table_profile(session),
+                    reference_policy=request.get("reference_policy") if is_table else None,
+                    verified_reference=request.get(_REFERENCE_COLUMNS_TRIAL),
+                    manual_mapping_evidence=bool(request.get("_manual_mapping_evidence_v1")), confirmed_layout=layout,
+                    reported_bank_name_roles=_stored_bank_name_policy(request),
+                    direction_alternatives=_stored_direction_alternatives(request),
+                    reported_direction_codes=request.get(retained_directions.ORDINARY_CODES_KEY) is True,
+                    source_column_edits=request.get(source_column_use.CHOICES),
+                    transaction_text_columns=request.get(source_column_use.TEXT_POLICY) is True,
+                    posting_selection=financial_scope,
+                    intake_policy=request.get(_INTAKE_KEY),
+                    transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
+                    pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
+                    narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
+        evidence_resolution.operation_context(parsed, session["sha256"])
+    return parsed
+
+
+def _run(import_id, prepared=None):
+    """Commit a session in ``parsing``; ``prepared`` is its already read original.
+
+    Inside an enclosing transaction (upgrade_reread) the writes join it, and a
+    failure makes that whole transaction roll back.
+    """
+    journal_records = None
+    parsed = prepared
     # Holds the write lock from the data commit through the completion report.
     completing = ExitStack()
     try:
@@ -2253,39 +2307,9 @@ def _run(import_id):
         is_pdf = profile in _PDF_PROFILES
         pdf_source_only = is_pdf and not is_pdf_text
         is_table = profile in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES)
-        overrides = _table_overrides(session)
-        with _source(session, snapshot=True) as source:
-            if profile in _PDF_TEXT_READERS:
-                parsed = _pdf_text_parsed(_read_pdf_text(source, session["size_bytes"], session["sha256"], profile), profile)
-            elif is_pdf_review:
-                parsed = _pdf_parsed(session, request.get("_pdf_plan"))
-            else:
-                try:
-                    if not financial_scope and layout is None and _REFERENCE_COLUMNS_TRIAL not in request:
-                        parsed = import_preview_cache.take(import_preview_cache.key(session, _table_profile(session), overrides))
-                except (OSError, ValueError):
-                    raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
-                if parsed is None:
-                    parsed = _parse(
-                        source, request["mode"] if not is_table or overrides else None,
-                        request["mapping"] if not is_table or overrides else None, suffix=session["suffix"],
-                        feedback_profile=_feedback_profile(session) if session["suffix"] == ".zip" else None,
-                        table_profile=_table_profile(session),
-                        reference_policy=request.get("reference_policy") if is_table else None,
-                        verified_reference=request.get(_REFERENCE_COLUMNS_TRIAL),
-                        manual_mapping_evidence=bool(request.get("_manual_mapping_evidence_v1")), confirmed_layout=layout,
-                        reported_bank_name_roles=_stored_bank_name_policy(request),
-                        direction_alternatives=_stored_direction_alternatives(request),
-                        reported_direction_codes=request.get(retained_directions.ORDINARY_CODES_KEY) is True,
-                        source_column_edits=request.get(source_column_use.CHOICES),
-                        transaction_text_columns=request.get(source_column_use.TEXT_POLICY) is True,
-                        posting_selection=financial_scope,
-                        intake_policy=request.get(_INTAKE_KEY),
-                        transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
-                        pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
-                        narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
-            evidence_resolution.operation_context(parsed, session["sha256"])
-            _frame, sheet, mode, mapping, rows, stats = parsed
+        if parsed is None:
+            parsed = _parse_committed(session, request)
+        _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
         table_plan = _frame.attrs.get("table_plan")
         if financial_scope and financial_scope["outcomes"]!=(table_plan or {}).get("_posting_selected_results"):
@@ -2337,7 +2361,9 @@ def _run(import_id):
             # decided when it was previewed. One that is released or decided
             # differently now is written only after a new preview shows it.
             # Rows first held by this recheck keep booking nothing, as before.
-            if (plan or table_plan) is not None and not is_pdf:
+            # An upgrade re-read has no user confirmation to keep: it takes what
+            # the case's sources decide now, its earlier reading withdrawn.
+            if (plan or table_plan) is not None and not is_pdf and not request.get(UPGRADE_REREAD_KEY):
                 confirmed = request.get(_HISTORY_ADMISSION)
                 if confirmed is None:
                     # A ready session from before this binding, or a preview
@@ -2786,7 +2812,7 @@ def _needs_currency_repreview(session, stored, columns, profile, manifest):
     return False
 
 
-def _commit(case_id, import_id, body, surface, *, trial_roles=False):
+def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True, extra=None):
     _report_committed()
     with db.transaction():
         session = _session(case_id, import_id, surface, bind=True)
@@ -2988,11 +3014,14 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                     request[_CONFIRMED_LAYOUT] = layout
                     if _TRIAL_LAYOUT_DECISION in stored:
                         request[_TRIAL_LAYOUT_DECISION] = stored[_TRIAL_LAYOUT_DECISION]
+            from . import upgrade_reread
+            request[GENERATION_KEY] = upgrade_reread.REREAD_GENERATION
+            request.update(extra or {})
             db.x("""update import_sessions set mode=?,mapping_json=?,request_json=?,stage='parsing',done=0,total=0,
                       result_json=null,error_code=null,attempt=attempt+1,owner_token=?,updated_at=?
                       where import_id=?""", [body.mode, _json(mapping), _json(request), OWNER_TOKEN, _now(), import_id])
             result = {"import_id": import_id, "started": True}
-    if result["started"]:
+    if result["started"] and start:
         try:
             threading.Thread(target=_run, args=(import_id,), daemon=True, name=f"import-{import_id[:8]}").start()
         except Exception:
@@ -3748,6 +3777,9 @@ def list_sessions(case_id, limit=100, import_id=None):
         rows = db.q_raw("select * from import_sessions where case_id=? and import_id=?", [cid, import_id])
     items = []
     for row in rows:
+        request = json.loads(row["request_json"] or "{}")
+        if request.get(UPGRADE_REREAD_KEY) and row["stage"] != "done":
+            continue  # its case-level re-read status shows the progress
         available = _source_available(row)
         items.append({"case_id": str(cid), "import_id": row["import_id"], "surface": row["surface"],
                       "filename": row["filename"], "mode": row["mode"], "mapping": json.loads(row["mapping_json"]),
@@ -3757,10 +3789,22 @@ def list_sessions(case_id, limit=100, import_id=None):
                       "error_code": row["error_code"], "attempt": row["attempt"],
                       "source_available": available, "recoverable": row["stage"] == "error" and available,
                       "resumed_after_restart": _resumed(row),
+                      "upgrade_reread": bool(request.get(UPGRADE_REREAD_KEY)),
+                      "upgrade_reverted": bool(request.get(UPGRADE_REVERTED_KEY)),
                       "request": {k: v for k, v in json.loads(row["request_json"]).items() if not k.startswith("_")}
                                  if row["request_json"] and "mode" in json.loads(row["request_json"]) else None,
                       "result": json.loads(row["result_json"]) if row["result_json"] and row["stage"] == "done" else None})
     return {"case_id": str(cid), "items": items}
+
+
+def discard_session(import_id):
+    """Remove a session this process created and never committed, with its retained file."""
+    import_preview_cache.discard(import_id)
+    rows = db.q_raw("select import_id,suffix,result_json from import_sessions where import_id=?", [import_id])
+    if not rows or rows[0]["result_json"]:
+        return
+    db.x("delete from import_sessions where import_id=? and result_json is null", [import_id])
+    _path(import_id, rows[0]["suffix"]).unlink(missing_ok=True)
 
 
 def recover_interrupted():
@@ -3785,8 +3829,8 @@ def recover_interrupted():
                                   and (s.owner_token is null or s.owner_token<>?)""", [OWNER_TOKEN])
         for row in interrupted:
             request = json.loads(row["request_json"] or "{}")
-            if ("mode" not in request or request.get(_RESUMED_AFTER_RESTART) or not row["case_exists"]
-                    or not _source_available(row)):
+            if ("mode" not in request or request.get(_RESUMED_AFTER_RESTART) or request.get(UPGRADE_REREAD_KEY)
+                    or not row["case_exists"] or not _source_available(row)):
                 continue
             db.x("""update import_sessions set request_json=?,stage='parsing',done=0,total=0,result_json=null,
                       error_code=null,attempt=attempt+1,owner_token=?,updated_at=? where import_id=?""",

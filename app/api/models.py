@@ -913,8 +913,70 @@ class ImportSession(ContractModel):
     source_available: bool
     recoverable: bool
     resumed_after_restart: bool = False
+    upgrade_reread: bool = False
+    upgrade_reverted: bool = False
     request: ImportSavedRequest | None
     result: ImportResult | None
+
+
+class RereadFact(ContractModel):
+    amount: str
+    currency: str | None
+    payer_account: str | None
+    payee_account: str | None
+
+
+class RereadRow(ContractModel):
+    member_path: str
+    source_row: int
+    change: Literal["added", "removed", "changed"]
+    before: RereadFact | None
+    after: RereadFact | None
+
+
+class RereadCurrency(ContractModel):
+    currency: str
+    added: int
+    removed: int
+    changed: int
+    added_amount: str
+    removed_amount: str
+
+
+class RereadSkippedSource(ContractModel):
+    source_id: str
+    filename: str
+    reason: str
+
+
+class RereadSummary(ContractModel):
+    added: int
+    removed: int
+    changed: int
+    total: int
+    verdicts_to_confirm: int
+    by_currency: list[RereadCurrency]
+    rows: list[RereadRow]
+    skipped_sources: list[RereadSkippedSource]
+    generation: int
+    completed_at_utc: str
+
+
+class RereadProgress(ContractModel):
+    done: int
+    total: int
+
+
+class RereadStatus(ContractModel):
+    """Re-reading retained originals after an interpretation upgrade (P5)."""
+    case_id: Identifier
+    generation: int
+    state: Literal["none", "pending", "running", "current", "reverted", "failed"]
+    progress: RereadProgress | None
+    summary: RereadSummary | None
+    message: str | None
+    revert_available: bool
+    revert_blocked: str | None
 
 
 class ImportSessionList(ContractModel):

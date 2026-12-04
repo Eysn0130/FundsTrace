@@ -2488,6 +2488,8 @@ def delete_package_case(case_id):
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 trial_review_receipts.delete_case(case_id)
+                from .services import upgrade_reread
+                snapshots = upgrade_reread.forget_case(case_id)
                 con.execute("delete from cases where id=?", [case_id])
         except BaseException:
             if had_photos:
@@ -2501,6 +2503,7 @@ def delete_package_case(case_id):
             imports.purge_deleted_case_uploads()
         except Exception:
             pass
+        upgrade_reread.remove_folders(snapshots)
     return {"ok": True, "deleted_flows": deleted}
 
 

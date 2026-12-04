@@ -531,6 +531,16 @@ create table if not exists import_file_gc (
     sha256 varchar not null,
     delete_after timestamp not null
 );
+-- Re-reading registered originals after an interpretation upgrade (P5,
+-- app/services/upgrade_reread.py), one row per case. snapshot_dir holds the
+-- previous revision a revert restores, staging_dir an attempt not yet
+-- committed, removed at the next start. Local undo history, never packaged.
+create table if not exists case_rereads (
+    case_id integer primary key, generation integer not null, declined_generation integer not null,
+    state varchar not null, snapshot_dir varchar, staging_dir varchar, write_revision varchar,
+    summary_json varchar, progress_done integer not null, progress_total integer not null,
+    updated_at_utc timestamp not null
+);
 """
 
 # 索引须在旧库迁移（补 case_id 列）之后创建。

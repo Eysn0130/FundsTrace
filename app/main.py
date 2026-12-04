@@ -55,6 +55,10 @@ async def application_lifespan(application):
         # The startup failure otherwise reaches only stderr, which the desktop discards.
         diagnostics.record("startup_failed", error=error)
         raise
+    # After the interrupted imports above (F45): re-read originals an upgrade reads
+    # differently (P5), in the background, skipping cases with an import in flight.
+    from .services import upgrade_reread
+    upgrade_reread.start_background()
     yield
 
 
