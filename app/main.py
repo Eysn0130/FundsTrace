@@ -1238,7 +1238,7 @@ def track_bulk(body: BulkTrackIn):
                 navigation = ledger_navigation.neighbors(body.case_id, acct, f, body.direction, x)
                 steps[f["id"]] = (navigation, ledger_navigation.proven(body.case_id, acct, f, body.direction, navigation))
         steps = {key: (navigation, decision) for (key, (navigation, _)), decision
-                 in zip(steps.items(), tracing.adopt(body.case_id, [decision for _, decision in steps.values()]))}
+                 in zip(steps.items(), tracing.adopt(body.case_id, [decision for _, decision in steps.values()], list(steps)))}
         for f in anchors:
             if body.direction == "source":
                 # 资金来源：付款方（必须是主账号）在锚点【之前】收到的钱

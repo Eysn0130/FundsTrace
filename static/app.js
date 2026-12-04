@@ -6702,7 +6702,7 @@ function contextFieldReviewLabel(receipt) {
   if (receipt.evidence_status === 'supported') {
     const kind = receipt.candidate === 'account' ? '账号' : '卡号';
     return receipt.business_status === 'verified'
-      ? `原第 ${source_row} 行第 ${column} 列的对手${kind}与本笔一致，已核。`
+      ? `原第 ${source_row} 行第 ${column} 列的对手${kind}与本笔一致，已核${receipt.restored_from_package ? '（导出前核证，随案件包带入）' : ''}。`
       : `核证时的修订支持原第 ${source_row} 行第 ${column} 列为对手${kind}来源。业务判断待核。`;
   }
   return receipt.evidence_status === 'refuted' ? '核证时的修订拒绝所引原列。业务判断待核。' : '原列证据不足，业务判断待核。';

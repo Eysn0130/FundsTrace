@@ -6,6 +6,10 @@ result is written back to the record: when the original supports it the
 record is verified, with no request from the review. The manual check stays
 for viewing and gives the same answer.
 """
+from contextlib import contextmanager
+from pathlib import Path
+import tempfile
+
 from test_counterparty_terminals import LI, WANG, ZHANG, statement as terminal_statement
 from test_counterparty_terminals import imported as terminal_imported
 from test_proven_destinations import A, B, C, D, imported, rows_by, statement, trace
@@ -65,10 +69,10 @@ def test_a_terminal_without_a_counterparty_column_stays_pending(client, make_cas
     assert account["business_status"] == "verified"
 
 
-def test_a_package_round_trip_derives_the_same_dots_and_marks(client, make_case):
-    """The two derived tables stay out of .fundcase; a restore derives them again (ruling 5)."""
-    from test_proven_destinations import E, graph
-    cid = make_case("SYN derived tracing state")
+def traced_case(client, make_case, name):
+    """A proven destination (verified on adoption) and an undecided step (a dot) on the default canvas."""
+    from test_proven_destinations import E
+    cid = make_case(name)
     imported(client, cid, statement(A, ("2026-05-10 09:00:00", B, "进", "100.00"),
                                     ("2026-05-10 10:00:00", D, "出", "100.00"),
                                     ("2026-05-10 11:00:00", E, "进", "50.00"),
@@ -76,39 +80,159 @@ def test_a_package_round_trip_derives_the_same_dots_and_marks(client, make_case)
                                     ("2026-05-10 13:00:00", D, "出", "50.00")), "a.csv")
     client.post("/api/main-accounts", json={"case_id": cid, "account": A})
     ids = rows_by(client, cid)
-    proven_anchor, open_anchor = ids[(B, A, "100.00")], ids[(E, A, "50.00")]
-    traced = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(proven_anchor), int(open_anchor)],
+    traced = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(ids[(B, A, "100.00")]), int(ids[(E, A, "50.00")])],
                                                    "direction": "target", "x": 5})
     assert traced.status_code == 200, traced.text
+    return cid
 
-    def state(case):
-        rows = {key: value for key, value in rows_by(client, case).items()}
-        names = {value: key for key, value in rows.items()}
-        value = graph(client, case)
-        dots = sorted(names[item["anchor_id"]] for item in value["trace_pending"])
-        anchor = rows[(B, A, "100.00")]
-        marks = {}
-        for flow_id in map(str, value["tracked_ids"]):
-            if flow_id != anchor:
-                written = record(client, case, anchor, flow_id)[0].get("verification")
-                marks[names[flow_id]] = written and written["business_status"]
-        return sorted(names[str(key)] for key in value["tracked_ids"]), dots, marks
 
-    before = state(cid)
+def state(client, case):
+    """Canvas membership, dots and the marks of the drawn records, by original facts rather than IDs."""
+    from test_proven_destinations import graph
+    rows = rows_by(client, case)
+    names = {value: key for key, value in rows.items()}
+    value = graph(client, case)
+    dots = sorted(names[item["anchor_id"]] for item in value["trace_pending"])
+    anchor = rows[(B, A, "100.00")]
+    marks = {}
+    for flow_id in map(str, value["tracked_ids"]):
+        if flow_id != anchor:
+            written = record(client, case, anchor, flow_id)[0].get("verification")
+            marks[names[flow_id]] = written and (written["business_status"], written["evidence_status"], written["reason"])
+    return sorted(names[str(key)] for key in value["tracked_ids"]), dots, marks
+
+
+def restore(client, content):
+    response = client.post("/api/cases/import", files={"file": ("derived.fundcase", content)})
+    assert response.status_code == 200, response.text
+    return response.json()["case_id"]
+
+
+def rewrite(content, change):
+    import io
+    import zipfile
+    source, target = zipfile.ZipFile(io.BytesIO(content)), io.BytesIO()
+    with zipfile.ZipFile(target, "w") as archive:
+        for item in source.infolist():
+            data = change(item.filename, source.read(item.filename))
+            if data is not None:
+                archive.writestr(item.filename, data)
+    return target.getvalue()
+
+
+def receipts(content):
+    """The carried receipts of a package, without the case's own IDs."""
+    import io
+    import json
+    import zipfile
+    import duckdb
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        meta = json.loads(archive.read("meta.json"))
+        if "trace_verifications.parquet" not in archive.namelist():
+            return meta, []
+        data = archive.read("trace_verifications.parquet")
+    with _spill(data) as path, duckdb.connect() as con:
+        rows = con.execute("select verifier,source_sha256,member_path,member_sha256,source_row,receipt_json "
+                           "from read_parquet(?)", [path]).fetchall()
+    return meta, sorted((verifier, sha, member, member_sha, row, json.loads(text)["evidence_status"],
+                         json.loads(text)["candidate"], json.loads(text)["citation"]["column"])
+                        for verifier, sha, member, member_sha, row, text in rows)
+
+
+@contextmanager
+def _spill(data):
+    """A package member as a temporary Parquet file, removed afterwards."""
+    with tempfile.TemporaryDirectory(prefix="syn-receipts-") as directory:
+        path = Path(directory) / "member.parquet"
+        path.write_bytes(data)
+        yield str(path)
+
+
+VERIFIED = ("verified", "supported", "registered_counterparty_column")
+UNAVAILABLE = ("pending", "insufficient", "original_unavailable")
+
+
+def test_a_package_round_trip_keeps_dots_marks_and_membership(client, make_case):
+    """Verification evidence travels in the package (format 10); the dot is derived again."""
+    from test_proven_destinations import E
+    cid = traced_case(client, make_case, "SYN carried verification")
+    before = state(client, cid)
     assert before == (sorted([(B, A, "100.00"), (A, D, "100.00"), (E, A, "50.00")]), [(E, A, "50.00")],
-                      {(A, D, "100.00"): "verified", (E, A, "50.00"): None})
-    package = client.get(f"/api/cases/{cid}/export")
-    assert package.status_code == 200
-    restored = client.post("/api/cases/import", files={"file": ("derived.fundcase", package.content)})
-    assert restored.status_code == 200, restored.text
-    tracked, dots, marks = state(restored.json()["case_id"])
-    # Membership and the undecided step's dot are derived again without a trace.
+                      {(A, D, "100.00"): VERIFIED, (E, A, "50.00"): None})
+    package = client.get(f"/api/cases/{cid}/export").content
+    meta, carried = receipts(package)
+    assert meta["format"] == 10 and meta["base_format"] in range(2, 8) and len(carried) == 1
+    restored = restore(client, package)
+    assert state(client, restored) == before
+    restored_ids = rows_by(client, restored)
+    written = record(client, restored, restored_ids[(B, A, "100.00")], restored_ids[(A, D, "100.00")])[0]["verification"]
+    assert written["restored_from_package"] is True and written["anchor_id"] == restored_ids[(B, A, "100.00")]
+    # Export -> restore -> export carries the same evidence again.
+    again = client.get(f"/api/cases/{restored}/export").content
+    assert receipts(again) == (receipts(again)[0], carried) and receipts(again)[0]["format"] == 10
+    assert state(client, restore(client, again)) == before
+
+
+def test_an_older_package_restores_as_before(client, make_case):
+    """A package from before format 10 has no receipts: the drawn record reads pending."""
+    import json
+    cid = traced_case(client, make_case, "SYN older package")
+    before = state(client, cid)
+
+    def older(name, data):
+        if name == "trace_verifications.parquet":
+            return None
+        if name == "meta.json":
+            meta = json.loads(data)
+            meta["format"] = meta.pop("base_format")
+            return json.dumps(meta).encode()
+        return data
+    restored = restore(client, rewrite(client.get(f"/api/cases/{cid}/export").content, older))
+    tracked, dots, marks = state(client, restored)
     assert (tracked, dots) == before[:2]
-    # The mark is checked again too, but a package carries no original bytes
-    # ("source_files": "not_included"), so the restored record cannot be
-    # verified against its original: it reads pending, never a copied verdict.
-    assert marks == {**before[2], (A, D, "100.00"): "pending"}
-    restored_ids = rows_by(client, restored.json()["case_id"])
-    written = record(client, restored.json()["case_id"], restored_ids[(B, A, "100.00")],
-                     restored_ids[(A, D, "100.00")])[0]["verification"]
-    assert (written["evidence_status"], written["reason"]) == ("insufficient", "original_unavailable")
+    assert marks == {**before[2], (A, D, "100.00"): UNAVAILABLE}
+
+
+def test_a_tampered_receipt_is_not_trusted(client, make_case, database):
+    """A receipt whose original row identity no longer matches reads pending; the restore still succeeds."""
+    import duckdb
+    cid = traced_case(client, make_case, "SYN tampered receipt")
+    before = state(client, cid)
+
+    def tampered(name, data):
+        if name != "trace_verifications.parquet":
+            return data
+        with _spill(data) as source, duckdb.connect() as con:
+            target = source + ".out.parquet"
+            # The receipt now claims another physical row of the same original.
+            con.execute(f"copy (select * replace (source_row + 1 as source_row) from read_parquet('{source}')) to '{target}' (format parquet)")
+            return Path(target).read_bytes()
+    cases = database.q_raw("select count(*) n from cases")[0]["n"]
+    restored = restore(client, rewrite(client.get(f"/api/cases/{cid}/export").content, tampered))
+    assert database.q_raw("select count(*) n from cases")[0]["n"] == cases + 1
+    tracked, dots, marks = state(client, restored)
+    assert (tracked, dots) == before[:2]
+    assert marks == {**before[2], (A, D, "100.00"): UNAVAILABLE}
+
+
+def test_receipts_belong_to_format_ten_only(client, make_case, database):
+    import json
+    cid = traced_case(client, make_case, "SYN receipt format")
+    package = client.get(f"/api/cases/{cid}/export").content
+
+    def as_format(number):
+        def change(name, data):
+            if name != "meta.json":
+                return data
+            meta = json.loads(data)
+            meta["format"] = number
+            return json.dumps(meta).encode()
+        return change
+
+    def without_receipts(name, data):
+        return None if name == "trace_verifications.parquet" else data
+    cases = database.q_raw("select count(*) n from cases")[0]["n"]
+    for broken in (rewrite(package, as_format(9)), rewrite(package, without_receipts)):
+        response = client.post("/api/cases/import", files={"file": ("broken.fundcase", broken)})
+        assert response.status_code == 400, response.text
+    assert database.q_raw("select count(*) n from cases")[0]["n"] == cases

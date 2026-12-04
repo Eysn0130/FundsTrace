@@ -10,15 +10,19 @@ import json
 from app import db, ledger_navigation
 
 
-def adopt(case_id, decisions):
+def adopt(case_id, decisions, anchors, *, originals=True):
     """Check the proven destinations of all ``decisions`` against their originals before any is drawn (F32).
 
     One batched check writes each result back to its record (verified when
-    the original supports its counterparty column). A step an original
-    contradicts is returned undecided instead of drawn."""
-    from .trace_review import auto_verify
-    receipts = auto_verify(case_id, [row["id"] for decision in decisions if decision["status"] == "proven"
-                                     for row in decision["rows"]])
+    the original supports its counterparty column), naming the anchor of its
+    decision (``anchors``, in the same order). A step an original contradicts
+    is returned undecided instead of drawn. A restored case has no originals
+    (``originals=False``): it keeps the receipts its package carried and reads
+    nothing again."""
+    from .trace_review import auto_verify, carried_verifications
+    steps = {int(row["id"]): int(anchor) for decision, anchor in zip(decisions, anchors, strict=True)
+             if decision["status"] == "proven" for row in decision["rows"]}
+    receipts = (auto_verify if originals else carried_verifications)(case_id, list(steps), steps)
     return [{"status": "pending", "rule": "original_refuted", "rows": []}
             if decision["status"] == "proven" and any(receipts[int(row["id"])]["evidence_status"] == "refuted"
                                                      for row in decision["rows"]) else decision
@@ -54,7 +58,7 @@ def _anchor(row):
     return row
 
 
-def between_mains(case_id, *, count=5, limit=200):
+def between_mains(case_id, *, count=5, limit=200, originals=True):
     """After an import, draw on the default canvas the proven steps between main accounts.
 
     A main account's outflow to another main account is drawn with the inflow
@@ -81,7 +85,8 @@ def between_mains(case_id, *, count=5, limit=200):
                     and all(row["payee_account"] in main_set for row in steps)):
                 found.append((credit, decision))
     added = set()
-    for (credit, _), decision in zip(found, adopt(case_id, [decision for _, decision in found])):
+    adopted = adopt(case_id, [decision for _, decision in found], [credit["id"] for credit, _ in found], originals=originals)
+    for (credit, _), decision in zip(found, adopted):
         if decision["status"] == "proven":
             added.update([credit["id"], *(row["id"] for row in decision["rows"])])
     if added:
@@ -92,18 +97,20 @@ def between_mains(case_id, *, count=5, limit=200):
 
 
 def after_restore(case_id, *, count=5, limit=500):
-    """Derive again what a case package does not carry (ruling 5 on F31/F32).
+    """Derive again after a restore what can be derived without the originals.
 
-    ``trace_pending`` and ``trace_verifications`` are derived and stay out of
-    .fundcase. After a restore the same rules run as after an import: the
-    proven steps between main accounts (``between_mains``), then, on each
-    canvas, every tracked inflow a main account receives from outside the
-    main accounts (at most ``limit``) is decided again over the nearest
-    ``count`` records. A step whose proven records are all on that canvas is
-    verified against the original again; an undecided step none of whose
-    candidates is on it gets its dot back. Callers own the transaction.
+    ``trace_pending`` is derived and stays out of .fundcase; verification
+    receipts travel in it (format 10) and were admitted by the restore. The
+    same rules run as after an import: the proven steps between main accounts
+    (``between_mains``), then, on each canvas, every tracked inflow a main
+    account receives from outside the main accounts (at most ``limit``) is
+    decided again over the nearest ``count`` records. A drawn proven step
+    keeps its carried receipt, or reads pending (``original_unavailable``)
+    without one; nothing is read from an original the package does not hold.
+    An undecided step none of whose candidates is on the canvas gets its dot
+    back. Callers own the transaction.
     """
-    between_mains(case_id, count=count)
+    between_mains(case_id, count=count, originals=False)
     mains = sorted(row["account"] for row in db.q(
         "select account from effective_main_accounts where case_id=?", [case_id]))
     if not mains:
@@ -122,7 +129,7 @@ def after_restore(case_id, *, count=5, limit=500):
             navigation = ledger_navigation.neighbors(case_id, anchor["payee_account"], anchor, "target", count)
             decision = ledger_navigation.proven(case_id, anchor["payee_account"], anchor, "target", navigation)
             if decision["status"] == "proven" and all(row["id"] in tracked for row in decision["rows"]):
-                drawn.append(decision)
+                drawn.append((anchor["id"], decision))
             elif decision["status"] == "pending" and not tracked.intersection(row["id"] for row in navigation["rows"]):
                 record(case_id, canvas, anchor["id"], "target", decision, navigation["rows"])
-        adopt(case_id, drawn)
+        adopt(case_id, [decision for _, decision in drawn], [anchor for anchor, _ in drawn], originals=False)

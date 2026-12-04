@@ -59,11 +59,18 @@ SAME_SIDE_PKG_COLS = {
     "same_side_decisions": "decision_id, seq, verdict, actor, policy, created_at_utc, supersedes, scope",
     "same_side_decision_members": "decision_id, side, source_sha256, source_size, member_path, member_sha256, source_row, flow_id",
 }
+# Verification evidence (F32): a fact read from an original row while it was
+# available, bound to that row's identity, its record and anchor flows and the
+# verifier. Present only in format 10, which records the ordinary ladder's
+# format as base_format and may carry format 8 and 9 tables.
+TRACE_PKG_COLS = {
+    "trace_verifications": "flow_id, anchor_id, verifier, source_sha256, member_path, member_sha256, source_row, receipt_json",
+}
 _ALL_PKG_COLS = {**CASE_PKG_COLS, **PROVENANCE_PKG_COLS, **JOURNAL_PKG_COLS, **EVIDENCE_PKG_COLS, **OPERATION_PKG_COLS,
-                 **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS}
+                 **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS, **TRACE_PKG_COLS}
 _PHOTO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpg|jpeg|png|webp|bmp)", re.I)
 _TYPES = {
-    "id": "bigint", "flow_id": "bigint", "batch_id": "bigint", "canvas_id": "bigint",
+    "id": "bigint", "flow_id": "bigint", "anchor_id": "bigint", "batch_id": "bigint", "canvas_id": "bigint",
     "trade_time_utc": "timestamp", "trade_time": "timestamp", "tracked_at": "timestamp", "imported_at": "timestamp",
     "updated_at": "timestamp", "marked_at": "timestamp", "amount": "decimal(18,2)",
     "balance": "decimal(18,2)", "rows_total": "bigint", "rows_imported": "bigint",
@@ -137,12 +144,16 @@ def export_package(case_id):
             has_cells = any(con.execute(f"select 1 from {table} where case_id=? limit 1", [case_id]).fetchone()
                             for table in ("source_number_cells", "same_side_groups"))
             base_format = 7 if has_zoned else 6 if has_operations else 5 if has_resolution else 4 if has_table_records else 3 if has_cancellation_rules else 2
+            # Verification receipts read from originals the package does not
+            # carry (format 10); a restored case could not read them again.
+            from .services import trace_review
+            verifications = trace_review.packaged_verifications(case_id)
             metadata={
                 "name": case_name, "exported_at": datetime.datetime.now().isoformat(),
-                "format": 9 if same_side or has_cells else 8 if decisions else base_format,
+                "format": 10 if verifications else 9 if same_side or has_cells else 8 if decisions else base_format,
                 "source_files": "not_included",
             }
-            if decisions or same_side or has_cells:
+            if decisions or same_side or has_cells or verifications:
                 metadata["base_format"] = base_format
             from .services import materials
             material_metadata=materials.package_metadata(case_id)
@@ -182,8 +193,17 @@ def export_package(case_id):
                 if table.startswith("source_") and table in SAME_SIDE_PKG_COLS and not has_cells \
                         or table.startswith("same_side_") and not same_side:
                     continue
+                if table in TRACE_PKG_COLS and not verifications:
+                    continue
                 path = Path(tmp) / f"{table}.parquet"
-                if table == "mirror_decisions":
+                if table == "trace_verifications":
+                    con.sql("""select unnest(?::bigint[]) flow_id,unnest(?::bigint[]) anchor_id,unnest(?::varchar[]) verifier,
+                            unnest(?::varchar[]) source_sha256,unnest(?::varchar[]) member_path,unnest(?::varchar[]) member_sha256,
+                            unnest(?::bigint[]) source_row,unnest(?::varchar[]) receipt_json""",
+                            params=[[item[key] for item in verifications] for key in (
+                                "flow_id", "anchor_id", "verifier", "source_sha256", "member_path", "member_sha256",
+                                "source_row", "receipt_json")]).write_parquet(str(path))
+                elif table == "mirror_decisions":
                     con.sql("""select decision_id, seq, verdict, actor, score_same, basis_json, policy, created_at_utc,
                             case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes
                         from mirror_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
@@ -1963,24 +1983,28 @@ def _validate_package(content, directory):
                 _invalid("缺少 meta.json / flows.parquet")
             with archive.open("meta.json") as member:
                 meta = json.loads(member.read(MAX_PACKAGE_META_BYTES + 1).decode("utf-8"))
-            if not isinstance(meta, dict) or type(meta.get("format")) is not int or meta["format"] not in (1, 2, 3, 4, 5, 6, 7, 8, 9):
+            if not isinstance(meta, dict) or type(meta.get("format")) is not int or meta["format"] not in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
                 _invalid("不支持的格式版本")
             mirror_members = {f"{table}.parquet" for table in MIRROR_PKG_COLS} & set(names)
             same_side_members = {f"{table}.parquet" for table in SAME_SIDE_PKG_COLS} & set(names)
-            if meta["format"] in (8, 9):
-                # Same-pair (8) and same-side (9) data over an ordinary base
-                # format; every other rule below reads the base format unchanged.
+            trace_members = {f"{table}.parquet" for table in TRACE_PKG_COLS} & set(names)
+            if meta["format"] in (8, 9, 10):
+                # Same-pair (8), same-side (9) and verification (10) data over an
+                # ordinary base format; every other rule below reads the base
+                # format unchanged. A higher format may carry a lower one's tables.
                 if type(meta.get("base_format")) is not int or meta["base_format"] not in (2, 3, 4, 5, 6, 7):
                     _invalid(f"格式 {meta['format']} 缺少有效的基础格式")
                 if len(mirror_members) not in ((2,) if meta["format"] == 8 else (0, 2)):
                     _invalid("同笔认定表必须成对提供")
                 decided = {f"{table}.parquet" for table in ("same_side_decisions", "same_side_decision_members")} & set(names)
-                if meta["format"] == 8 and same_side_members or meta["format"] == 9 and (
-                        not same_side_members or len(decided) == 1):
-                    _invalid("同侧待核数据只属于格式 9，认定表须成对提供")
+                if meta["format"] == 8 and same_side_members or meta["format"] == 9 and not same_side_members \
+                        or len(decided) == 1:
+                    _invalid("同侧待核数据只属于格式 9 及以上，认定表须成对提供")
+                if bool(trace_members) != (meta["format"] == 10):
+                    _invalid("核证回执只属于格式 10")
                 meta["format"] = meta["base_format"]
-            elif mirror_members or same_side_members or "base_format" in meta:
-                _invalid("同笔认定表只属于格式 8，同侧待核数据只属于格式 9")
+            elif mirror_members or same_side_members or trace_members or "base_format" in meta:
+                _invalid("同笔认定表只属于格式 8，同侧待核数据只属于格式 9，核证回执只属于格式 10")
             source_members = {f"{table}.parquet" for table in PROVENANCE_PKG_COLS} & set(names)
             if source_members and (meta["format"] not in (2, 3, 4, 5, 6, 7) or len(source_members) != 2):
                 _invalid("来源追溯表必须在格式 2、3、4 中成对提供")
@@ -2047,7 +2071,7 @@ def _validate_package(content, directory):
                        else "source_id,member_path,source_row,column_index" if table == "source_number_cells"
                        else "source_id,member_path" if table == "source_number_members"
                        else "decision_id,side,source_sha256,source_size,member_path,member_sha256,source_row"
-                       if table == "same_side_decision_members" else "account")
+                       if table == "same_side_decision_members" else "flow_id" if table == "trace_verifications" else "account")
                 if check.execute(f"select 1 from {table} group by {key} having count(*) > 1 limit 1").fetchone():
                     _invalid(f"{table} 标识重复")
                 required = key.split(",")
@@ -2447,6 +2471,11 @@ def import_package(content):
                     event_resolution.rebuild(new_cid)
                     from . import analysis_snapshot
                     analysis_snapshot.invalidate(new_cid)
+                    if "trace_verifications" in paths:
+                        # Receipts are admitted only for records the restored
+                        # case holds with the same original row (format 10).
+                        from .services import trace_review
+                        trace_review.restore_verifications(con, new_cid, paths["trace_verifications"], mappings["flows"])
                     for mapping in mappings.values():
                         con.execute(f"drop table {mapping}")
                     destination = photo_root / f"c{new_cid}"
