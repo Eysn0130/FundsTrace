@@ -86,3 +86,31 @@ def test_a_pending_pair_shows_the_same_kept_record_in_either_import_order(client
         [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
         assert [(own[pair["kept"]], own[pair["folded"]]) for pair in group["facts"]["pairs"]] == [
             (first, next(account for account in BOOKS if account != first))], order
+
+
+ROW = "交易时间,本方账号,对方账号,借贷标志,交易金额,余额\n"
+SINGLE = {"p1": ("p1.csv", (ROW + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,900.00\n").encode()),
+          "p2": ("p2.csv", (ROW + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,700.00\n").encode()),
+          "q1": ("q1.csv", (ROW + "2026-01-02 10:03:00,SYN-B-0002,SYN-A-0001,贷,100.00,600.00\n").encode()),
+          "q2": ("q2.csv", (ROW + "2026-01-02 10:03:00,SYN-B-0002,SYN-A-0001,贷,100.00,800.00\n").encode())}
+
+
+def _suggested(client, cid):
+    from test_identity_dedup_p0 import _sources
+    name = {str(item["id"]): _sources(client, cid, item["id"])[0]["filename"] for item in _observations(client, cid)}
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    return sorted((name[pair["kept"]], name[pair["folded"]]) for pair in group["facts"]["pairs"])
+
+
+def test_the_suggested_pairs_of_a_pending_group_follow_the_rows_not_the_import_order(client, make_case):
+    """Two payments at 10:00:00 and two receipts at 10:03:00 (past 120 seconds): either pairing is as good, and
+    the one suggested is the same in every import order. On e1ad329 the matching broke the tie by record ID:
+    p1,q2,p2,q1 suggested p1-q2 and p2-q1, p1,p2,q1,q2 suggested p1-q1 and p2-q2."""
+    found = []
+    for order in (("p1", "q2", "p2", "q1"), ("p1", "p2", "q1", "q2"), ("q2", "q1", "p2", "p1")):
+        cid = make_case(f"Synthetic suggestion order {'-'.join(order)}")
+        for name in order:
+            register(client, cid, SINGLE[name])
+        _track(client, cid)
+        found.append(_suggested(client, cid))
+    assert found[0] == found[1] == found[2] and len(found[0]) == 2, found

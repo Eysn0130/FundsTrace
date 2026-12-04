@@ -1168,10 +1168,12 @@ class _Run:
     """A sorted run of payees with a skip-pointer chain.
 
     Components link consecutive members at most once; matching removes members
-    as they are reached. Both walk the chain to the next unmarked index."""
+    as they are reached. Both walk the chain to the next unmarked index. Equal
+    values keep the order of the records' original rows (``_order``, set by
+    _group), else of their IDs."""
 
     def __init__(self, items, value):
-        self.items = sorted(items, key=lambda node: (value(node), node["id"]))
+        self.items = sorted(items, key=lambda node: (value(node), node.get("_order", ()), node["id"]))
         self.values = [value(node) for node in self.items]
         self.position = {node["id"]: index for index, node in enumerate(self.items)}
         self.skip = list(range(len(self.items) + 1))
@@ -1471,9 +1473,10 @@ def _matching(payers, payees, dated, rules=None):
     for node in payees:
         if node["id"] not in dated and plain(node["id"]):
             by_basis[node["basis"]][1].append(node)
+    # Records of one clock keep the order of their original rows (``_order``), never their IDs alone.
     for left, right in by_basis.values():
-        left.sort(key=lambda node: (_clock(node), node["id"]))
-        right.sort(key=lambda node: (_clock(node), node["id"]))
+        left.sort(key=lambda node: (_clock(node), node.get("_order", ()), node["id"]))
+        right.sort(key=lambda node: (_clock(node), node.get("_order", ()), node["id"]))
         start, queue = 0, deque()
         for payee in right:
             clock = _clock(payee)
@@ -1528,7 +1531,7 @@ def _matching_apart(left_rows, right_rows, dated, apart):
     time order, for a group of any size (an oversized one too, so its
     suggested pairs skip the same pairs)."""
     ranges, _ = _index(right_rows, dated)
-    order = {row["id"]: (row["trade_time"], row["id"]) for row in right_rows}
+    order = {row["id"]: (row["trade_time"], row.get("_order", ()), row["id"]) for row in right_rows}
     adjacent = {payer["id"]: sorted({run.items[position]["id"] for run, low, high in ranges(payer) for position in range(low, high)
                                      if frozenset((payer["id"], run.items[position]["id"])) not in apart}, key=order.get)
                 for payer in left_rows}
@@ -1569,7 +1572,9 @@ def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, ord
     which of a pair is shown kept, by their original rows' content rather
     than their IDs (recheck of 99d0198, item 7 follow-up B)."""
     keys = keys or {}
-    order = lambda row: (row["trade_time"], keys.get(row["id"], ()), row["id"])
+    for row in (*left_rows, *right_rows):
+        row["_order"] = keys.get(row["id"], ())
+    order = lambda row: (row["trade_time"], row["_order"], row["id"])
     left_rows, right_rows = sorted(left_rows, key=order), sorted(right_rows, key=order)
     members = [row["id"] for row in (*left_rows, *right_rows)]
     rows_by_id = {row["id"]: row for row in (*left_rows, *right_rows)}

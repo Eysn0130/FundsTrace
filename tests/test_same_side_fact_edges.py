@@ -293,3 +293,53 @@ def test_a_verdict_on_a_table_applies_to_the_same_bytes_in_another_container(cli
     folds = database.q_raw("select flow_id,kept_id from same_side_folds where case_id=? and flow_id<>kept_id", [cid])
     assert sorted(named[str(value)] for row in folds for value in (row["flow_id"], row["kept_id"])) == [
         "ledger.csv#2", "payer.csv#2"], folds
+
+
+# Review of e1ad329, follow-up C blocker: one ZIP holds byte-identical SYN-A.csv and SYN-B.csv, each with
+# two rows that differ only in their ordinals 1 and 2: four payments of 100 in one group of six pairs. A
+# verdict names the rows it was given on; their byte copies in the other member are other rows, never the
+# same ones, so an answer applies to the rows named and is refused when it cannot apply.
+def _copies(client, make_case, label):
+    from test_identity_dedup_p0 import _import
+    from test_same_side_pending import _listed, _state
+    blob = _listed([("SYN-P1", "1"), ("SYN-P1", "2")])
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("SYN-A.csv", blob)
+        archive.writestr("SYN-B.csv", blob)
+    cid = make_case(f"Synthetic byte copies {label}")
+    _import(client, cid, "both.zip", out.getvalue())
+    count, total, rows, pending = _state(client, cid)
+    assert (count, total, [len(group) for group in pending]) == (4, "400.00", [6])
+    named = {f"{member[0].split('/')[-1][4]}{member[1]}": flow for flow, member in
+             ((flow, rows_[0]) for flow, rows_ in _row_names(client, cid).items())}
+    return cid, named
+
+
+def _row_names(client, cid):
+    from test_identity_dedup_p0 import _flows, _sources
+    from test_same_side_pending import _named
+    return {str(item["id"]): sorted(_named(source) for source in _sources(client, cid, item["id"])) for item in _flows(client, cid)}
+
+
+def _answer(client, cid, left, right, verdict):
+    from test_same_side_pending import _group
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    return client.post(f"/api/v1/cases/{cid}/same-side-decisions", json={
+        "group_key": _group(client, cid, left)["group_key"], "verdict": verdict,
+        "analysis_revision": graph["analysis_revision"], "member_ids": [left, right]})
+
+
+@pytest.mark.parametrize("answers,expected", [
+    ([("A2", "A3", "separate"), ("A2", "B2", "same"), ("A3", "B3", "same")], ([200, 200, 200], "200.00")),
+    ([("A2", "B2", "same")], ([200], "300.00")),
+    ([("A2", "B2", "separate"), ("A2", "A3", "same")], ([200, 200], "300.00")),
+    ([("A2", "B2", "separate"), ("A2", "B2", "separate")], ([200, 409], "400.00")),
+], ids=["two-pairs", "one-pair", "separate-then-same", "twice"])
+def test_a_verdict_names_its_rows_not_their_byte_copies(client, make_case, answers, expected):
+    """On e1ad329 a verdict also matched the byte copies of its rows: (a) stayed 400, (b) 400, (c) merged
+    the rows told apart into 100, (d) accepted the same answer twice."""
+    from test_same_side_pending import _state
+    cid, named = _copies(client, make_case, "-".join(verdict for *_, verdict in answers))
+    statuses = [_answer(client, cid, named[left], named[right], verdict).status_code for left, right, verdict in answers]
+    assert (statuses, _state(client, cid)[1]) == expected
