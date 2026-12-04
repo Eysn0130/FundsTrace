@@ -2239,9 +2239,11 @@ def plain_member_reason(reason):
 
 
 # Plain reasons that mean nothing of the file can be kept: it is damaged,
-# locked or empty. Any other unread file is a document kept as an attachment.
+# locked, empty, or text in an encoding that cannot be told (unreadable).
+# Any other unread file is a document kept as an attachment.
 FAILED_MEMBER_REASONS = frozenset((EMPTY_MEMBER_REASON, DAMAGED_CONTAINER_REASON, ENCRYPTED_MEMBER_REASON,
-                                   "文件损坏、加密或不是能识别的表格", "文件已加密，需要密码", "文件损坏或不完整，无法读取"))
+                                   "文件损坏、加密或不是能识别的表格", "文件已加密，需要密码", "文件损坏或不完整，无法读取",
+                                   "文字编码无法识别"))
 SYSTEM_METADATA_REASON = "系统元数据文件"
 
 

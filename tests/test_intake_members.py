@@ -261,3 +261,13 @@ def test_a_nested_archive_over_the_member_budget_is_refused_before_any_buffer(cl
     response = upload(client, cid, "outer.zip", zipped([("a.csv", csv_bytes()), ("inner.zip", inner)]))
     assert response.status_code == 400, response.text[:300]
     assert buffers == []
+
+
+def test_an_upload_whose_only_member_cannot_be_decoded_is_a_file_failure(client, database, make_case):
+    # Text in an encoding that cannot be told is unreadable, not a document to keep.
+    cid = make_case("SYN undecodable only")
+    raw = "交易时间,本方账号,交易对手账卡号,交易金额,收付标志,交易币种\n".encode("utf-8") + b"\xff\xfe\x81\x20\n"
+    response = directory(client, cid, [("only.csv", raw)])
+    assert response.status_code == 400, response.text[:300]
+    assert "only.csv" in response.json()["error"]["message"]
+    assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
