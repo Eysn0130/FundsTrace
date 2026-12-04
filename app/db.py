@@ -393,6 +393,12 @@ create table if not exists mirror_pairs (
 create table if not exists mirror_state (
     case_id integer primary key, policy varchar not null
 );
+-- Card-to-account aliases the user's "same" answers state (F34): derived
+-- with mirror_pairs from the standing decisions, never packaged.
+create table if not exists mirror_card_aliases (
+    case_id integer not null, card varchar not null, account varchar not null, decision_id varchar not null,
+    primary key (case_id, card, decision_id)
+);
 -- Pending judgment groups (ticket P0-2): derived with mirror_pairs, never
 -- packaged. Members count as recorded until a decision (P0-3).
 create table if not exists mirror_groups (

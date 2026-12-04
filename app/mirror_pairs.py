@@ -2042,11 +2042,86 @@ def _applies(pair, fact, rows, decisions, classes=None):
     return None
 
 
+def _card_links(case_id, pairs):
+    """``{pair: (card, account)}``: the alias a "same" answer about each (payer, payee) pair would state.
+
+    The payment names, on one side, a number no ledger of the case owns (a
+    card, say) where the receipt's own ledger names its own account, the two
+    records otherwise alike and both read from tables without typed
+    endpoints (F34, ruling of 2026-12-04)."""
+    ids = sorted({flow_id for pair in pairs for flow_id in pair})
+    if not ids:
+        return {}
+    raw = {row["id"]: row for row in db.q_raw("""select f.id,f.payer_account,f.payee_account,f.self_account,
+            exists(select 1 from resolved_endpoints e where e.case_id=f.case_id and e.flow_id=f.id) typed
+        from flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, ids])}
+    candidates = {}
+    for payer_id, payee_id in pairs:
+        payer, payee = raw.get(payer_id), raw.get(payee_id)
+        if (payer is None or payee is None or payer["typed"] or payee["typed"]
+                or payer["self_account"] != payer["payer_account"] or payee["self_account"] != payee["payee_account"]):
+            continue
+        if payer["payer_account"] == payee["payer_account"] and payer["payee_account"] != payee["payee_account"]:
+            candidates[(payer_id, payee_id)] = (payer["payee_account"], payee["self_account"])
+        elif payer["payee_account"] == payee["payee_account"] and payer["payer_account"] != payee["payer_account"]:
+            candidates[(payer_id, payee_id)] = (payee["payer_account"], payer["self_account"])
+    if not candidates:
+        return {}
+    owned = {row["account"] for row in db.q_raw("""select distinct raw_self_account account from effective_flows
+        where case_id=? and raw_self_account in (select unnest(?::varchar[]))""",
+        [case_id, sorted({card for card, _ in candidates.values()})])}
+    return {pair: link for pair, link in candidates.items() if link[0] not in owned}
+
+
+def _card_bindings(case_id, cards):
+    """``{card: {account}}`` the tables of the case state beside each of these numbers."""
+    bound = defaultdict(set)
+    if cards:
+        for row in db.q_raw("""select card,account from card_account_bindings
+                where case_id=? and card in (select unnest(?::varchar[]))""", [case_id, sorted(cards)]):
+            bound[row["card"]].add(row["account"])
+    return bound
+
+
+def _judged_cards(case_id):
+    """Store the card-to-account aliases the standing "same" answers state; True when they changed.
+
+    A "same" answer about a payment to a number no ledger owns and the
+    receipt on an own account (a pair linked by name only, _pending_candidates)
+    states that the number is that account's: the alias has the answer as its
+    basis and leaves with it. A number the tables already tie to another
+    account, or to several, is a binding, not an alias (F48): none."""
+    facts, _, decisions = _standing(case_id)
+    same = {}
+    for pair, (relation, decision_id) in facts.items():
+        sides = decisions.get(decision_id, {}).get("sides", {})
+        payer = next((flow_id for flow_id in pair if sides.get(flow_id) == "payer"), None)
+        payee = next((flow_id for flow_id in pair if sides.get(flow_id) == "payee"), None)
+        if relation == "same" and payer is not None and payee is not None:
+            same[(payer, payee)] = decision_id
+    links = _card_links(case_id, list(same))
+    bound = _card_bindings(case_id, {card for card, _ in links.values()})
+    found = sorted({(card, account, same[pair]) for pair, (card, account) in links.items()
+                    if bound.get(card, {account}) == {account}})
+    before = {(row["card"], row["account"], row["decision_id"]) for row in db.q_raw(
+        "select card,account,decision_id from mirror_card_aliases where case_id=?", [case_id])}
+    if before != set(found):
+        db.x("delete from mirror_card_aliases where case_id=?", [case_id])
+        if found:
+            db.x("""insert into mirror_card_aliases(case_id,card,account,decision_id)
+                    select ?,unnest(?::varchar[]),unnest(?::varchar[]),unnest(?::varchar[])""",
+                 [case_id, *map(list, zip(*found))])
+    return before != set(found)
+
+
 def rebuild(case_id):
     """Replace this case's pairs and pending groups inside the caller's transaction.
 
     Returns True when the stored pairs or group verdicts changed.
     """
+    # The card aliases the user's answers state come first: they decide on
+    # which relation the records of those answers now stand.
+    aliased = _judged_cards(case_id)
     # The user's facts about pairs of records apply before the rules, for as
     # long as both records of a pair are present, whatever is imported or
     # withdrawn around them (a later import can make a rule applicable to
@@ -2126,7 +2201,7 @@ def rebuild(case_id):
              [case_id, *map(list, zip(*values))])
     db.x("insert into mirror_state(case_id,policy) values (?,?) on conflict(case_id) do update set policy=excluded.policy",
          [case_id, POLICY])
-    return before != after or changed_groups
+    return before != after or changed_groups or aliased
 
 
 def ensure():
@@ -2418,6 +2493,14 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                                    f"建议配对不能配齐全部成员（两侧条数不同或有记录配不上），不能整组认定为同一批；{pair_hint}")
             # Record IDs are renumbered across case packages; keep only facts.
             facts["pairs"] = [{"gap_seconds": pair["gap_seconds"], "dates": pair["dates"]} for pair in facts.get("pairs", ())]
+        if verdict == "same":
+            # A number the tables tie to another account, or to several, is a binding (F48): the
+            # answer cannot make it this account's.
+            oriented = [tuple(sorted(pair, key=lambda flow_id: members[flow_id] != "payer")) for pair in stated]
+            links = _card_links(case_id, oriented)
+            bound = _card_bindings(case_id, {card for card, _ in links.values()})
+            if any(bound.get(card, {account}) != {account} for card, account in links.values()):
+                raise ServiceError(409, "mirror_card_bound", "这张卡号已对应其他账户（一卡绑定多个账户），不能凭户名认定为同一笔")
         sources = _sources(case_id, {flow_id for pair in stated for flow_id in pair})
         seq = db.q_raw("select coalesce(max(seq),0)+1 n from mirror_decisions where case_id=?", [case_id])[0]["n"]
         basis = json.dumps({"facts": facts, "score_same": rows[0]["score_same"]}, ensure_ascii=False)

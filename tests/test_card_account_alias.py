@@ -81,3 +81,52 @@ def test_one_card_bound_to_two_wallets_is_no_alias(client, database, make_case):
     for start, end in (("SYN-PERSON-A", "SYN-PERSON-B"), (wallet_a, wallet_b), ("SYN-OTHER", wallet_a)):
         paths = client.post("/api/analysis/paths", json={"case_id": cid, "src": start, "dst": end})
         assert paths.status_code == 200 and paths.json()["count"] == 0, (start, end, paths.text)
+
+
+def _answer(client, cid, verdict, group):
+    """Answer the user's "same" or "two payments" on Zhang San's payment and Li Si's receipt (one pair)."""
+    payer = next(flow for flow in group["member_ids"] if flow in group["payer_ids"])
+    payee = next(flow for flow in group["member_ids"] if flow in group["payee_ids"])
+    revision = client.get("/api/graph", params={"case_id": cid}).json()["analysis_revision"]
+    return client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={
+        "group_key": group["group_key"], "member_ids": [payer, payee], "verdict": verdict,
+        "analysis_revision": revision, "scope": "pair"})
+
+
+def test_a_same_answer_on_a_name_only_pair_makes_the_card_the_accounts(client, make_case):
+    """Ruling of 2026-12-04 on F34: the user's "same" registers the card as Li Si's account, with the answer
+    as its basis: one payment, one Li Si node, no dot. Answering "two payments" removes the alias again."""
+    from app import mirror_pairs
+    cid = make_case("Synthetic card alias by answer")
+    register(client, cid, PAYER)
+    register(client, cid, _payee(card=False))
+    track_all(client, cid)
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    response = _answer(client, cid, "same", group)
+    assert response.status_code == 200, response.text
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    assert ([(edge["source"], edge["target"], edge["cnt"]) for edge in graph["edges"]], graph["mirror_pending"]) == (
+        [(ZHANG, LI, 1)], [])
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["funds"]["count"]["upper"] == 1
+    ids = [int(value) for value in group["member_ids"]]
+    [answered] = mirror_pairs.fact_groups(cid, ids)
+    assert _answer(client, cid, "separate", {**answered, "member_ids": group["member_ids"],
+                                             "payer_ids": group["payer_ids"], "payee_ids": group["payee_ids"]}).status_code == 200
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    assert (sorted((edge["source"], edge["target"], edge["cnt"]) for edge in graph["edges"]), graph["mirror_pending"]) == (
+        [(ZHANG, CARD, 1), (ZHANG, LI, 1)], [])
+
+
+def test_a_same_answer_cannot_make_a_bound_card_an_accounts(client, make_case):
+    """F48 guard: Li Si's ledger states the card beside two of her accounts. The name-only pair still waits
+    with a dot; "same" is refused (409) and changes nothing."""
+    cid = make_case("Synthetic bound card answer")
+    register(client, cid, PAYER)
+    register(client, cid, _payee(cards=(CARD, CARD)))
+    track_all(client, cid)
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    response = _answer(client, cid, "same", group)
+    assert response.status_code == 409 and response.json()["error"]["code"] == "mirror_card_bound", response.text
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    assert len(graph["mirror_pending"]) == 1
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["funds"]["count"]["upper"] == 3

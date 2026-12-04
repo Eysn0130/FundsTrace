@@ -218,12 +218,19 @@ def install_source_views(connection):
     # the account. A card stated beside two accounts names neither (a binding,
     # F48). Sources with typed endpoints keep their own card relations
     # (evidence_resolution), so their rows state no alias here.
-    connection.execute("""create or replace view card_account_aliases as
-        select c.case_id,c.own_card card,min(c.own_account) account
+    # A user's "same" answer about a payment to such a number and the receipt
+    # on an own account states the alias too (mirror_card_aliases, F34 ruling
+    # of 2026-12-04); with the answer withdrawn or replaced, it is gone.
+    connection.execute("""create or replace view card_account_bindings as
+        select distinct c.case_id,c.own_card card,c.own_account account
         from flow_source_cards c join flows f on f.case_id=c.case_id and f.id=c.flow_id
         where c.own_card<>c.own_account and c.own_account=f.self_account
-          and not exists(select 1 from resolved_endpoints e where e.case_id=c.case_id and e.flow_id=c.flow_id)
-        group by c.case_id,c.own_card having count(distinct c.own_account)=1""")
+          and not exists(select 1 from resolved_endpoints e where e.case_id=c.case_id and e.flow_id=c.flow_id)""")
+    connection.execute("""create or replace view card_account_aliases as
+        select case_id,card,min(account) account from (
+            select case_id,card,account from card_account_bindings
+            union all select case_id,card,account from mirror_card_aliases)
+        group by case_id,card having count(distinct account)=1""")
     # Aggregate before joining a flow reader: aliases must not multiply money
     # rows. Multiple cards for one posting/owner have no preferred card.
     connection.execute("""create or replace view flow_source_card_projection as

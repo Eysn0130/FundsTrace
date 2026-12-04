@@ -136,3 +136,13 @@ def test_a_large_group_folds_its_unique_pairs_first(client, make_case):
     payee.append(f"{start + timedelta(days=5 * 20 - 1)} 09:00:00")
     cid = _case(client, make_case, payer, sorted(payee))
     assert _state(client, cid) == (42, 39, [(1, 2)])
+
+
+def test_a_competitor_imported_later_reopens_a_three_day_fold(client, make_case):
+    """Ruling of 2026-12-04: the rule sees only the imported coverage. A unique pair folds; a receipt imported
+    later, two days after the payment, competes: on rebuild the three wait with a dot."""
+    cid = _case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-03 10:00:00"])
+    assert _state(client, cid) == (1, 1, [])
+    register(client, cid, _book("payee-more.csv", "SYN-B-0002", "SYN-A-0001", "贷", ["2026-01-04 10:00:00"]))
+    track_all(client, cid)
+    assert _state(client, cid) == (3, 0, [(1, 2)])
