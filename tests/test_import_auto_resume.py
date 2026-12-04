@@ -576,3 +576,16 @@ def test_after_an_update_the_new_preview_does_not_hold_the_write_lock(client, da
     finally:
         release.set()
     assert poll(cid, iid)["stage"] == "done"
+
+
+def test_a_staged_upload_this_version_cannot_name_does_not_stop_the_start(database):
+    """A later version's suffix (or a foreign ID) left by a stopped upload, then a downgrade: on 04291c8
+    recover_staged_uploads raised ServiceError on the startup path and the application did not open."""
+    with database.transaction():
+        database.x("insert into import_upload_staging(import_id,suffix,run_id,created_at) values (?,?,?,?)",
+                   ["a" * 32, ".xlsm", "earlier-run", imports._now()])
+        database.x("insert into import_upload_staging(import_id,suffix,run_id,created_at) values (?,?,?,?)",
+                   ["../outside", ".csv", "earlier-run", imports._now()])
+    imports.recover_interrupted()
+    assert database.q("select count(*) n from import_upload_staging")[0]["n"] == 2  # kept, never acted on
+    assert database.q("select count(*) n from import_file_gc")[0]["n"] == 0

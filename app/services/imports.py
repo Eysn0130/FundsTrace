@@ -3971,12 +3971,14 @@ def recover_staged_uploads():
             with db.transaction():
                 db.x("delete from import_upload_staging where import_id=? and run_id<>?", [import_id, OWNER_TOKEN])
             continue
-        path = _path(import_id, suffix)
         try:
+            # A row this version cannot name (a suffix of a later version, a
+            # foreign ID) stays registered: startup never fails on it.
+            path = _path(import_id, suffix)
             metadata = path.lstat()
         except FileNotFoundError:
             metadata = None
-        except OSError:
+        except (OSError, ServiceError):
             continue
         if metadata is not None and not stat.S_ISREG(metadata.st_mode):
             continue
