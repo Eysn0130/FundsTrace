@@ -14,6 +14,7 @@ import io
 import json
 import re
 import stat
+import struct
 import threading
 import zipfile
 import zlib
@@ -189,6 +190,55 @@ def system_metadata(path):
 # unsafe, encrypted or dishonest entries still refuse the whole package.
 _MEMBER_READ_ERRORS = frozenset(("non_csv_member", "invalid_encoding", "binary_member", "invalid_csv", "field_size",
                                  "missing_header", "duplicate_header", "unknown_schema", "csv_width"))
+# v10 registers every member it does not import as an "attachment" member with
+# one record: system metadata as auxiliary, any other as unresolved with its
+# reason ("invalid_archive": its data failed the CRC or decompression).
+ATTACHMENT_ROLE = "attachment"
+NOT_IMPORTED_REASONS = frozenset({"system_metadata", "invalid_archive", *_MEMBER_READ_ERRORS})
+
+
+class _DamagedMember(zipfile.BadZipFile):
+    """A member whose headers opened but whose data failed its CRC or decompression."""
+
+
+def _refusal(not_imported):
+    """The code refusing a v10 package that has no member left to import."""
+    codes = [code for _, _, code in sorted(not_imported) if code != "system_metadata"]
+    return codes[0] if codes else "non_csv_member"
+
+
+def attachment_details(reason):
+    metadata = reason == "system_metadata"
+    return {"role": ATTACHMENT_ROLE, "financial_effect": "not_a_flow" if metadata else "undetermined",
+            **({} if metadata else {"validation_issues": reason})}
+
+
+def _stored_digest(archive, info):
+    """SHA-256 of a member's bytes as the package stores them.
+
+    A member that is not imported is identified without being read through,
+    so one whose data fails its CRC still has a stable digest. Its local
+    header must name the same file as the central directory: a disagreement
+    is a structural error refusing the whole package.
+    """
+    stream = archive.fp
+    stream.seek(info.header_offset)
+    header = stream.read(30)
+    if len(header) != 30 or header[:4] != b"PK\x03\x04":
+        raise zipfile.BadZipFile("bad local header")
+    name_length, extra_length = struct.unpack("<2H", header[26:30])
+    name = stream.read(name_length)
+    if name != info.orig_filename.encode("utf-8" if info.flag_bits & 0x800 else "cp437"):
+        raise zipfile.BadZipFile("local header names another member")
+    stream.seek(extra_length, 1)
+    digest, remaining = hashlib.sha256(), info.compress_size
+    while remaining:
+        chunk = stream.read(min(remaining, 1024 * 1024))
+        if not chunk:
+            raise zipfile.BadZipFile("truncated member")
+        digest.update(chunk)
+        remaining -= len(chunk)
+    return digest.hexdigest()
 
 
 def _validate_members(archive, profile=PROFILE, *, not_imported=None):
@@ -228,6 +278,7 @@ def _validate_members(archive, profile=PROFILE, *, not_imported=None):
             _read_member(archive, info, 0)
             continue
         if not_imported is not None and system_metadata(name):
+            not_imported.append((len(seen), name, "system_metadata"))
             continue
         if not name.lower().endswith(".csv"):
             if not_imported is None:
@@ -241,7 +292,7 @@ def _validate_members(archive, profile=PROFILE, *, not_imported=None):
             raise FeedbackImportError("expanded_size")
         data_infos.append(info)
     if not data_infos:
-        raise FeedbackImportError(not_imported[0][2] if not_imported else "non_csv_member")
+        raise FeedbackImportError(_refusal(not_imported) if not_imported else "non_csv_member")
     return data_infos
 
 
@@ -249,11 +300,17 @@ def _read_member(archive, info, expanded, profile=PROFILE):
     member_bytes = EVIDENCE_MAX_MEMBER_BYTES if profile in EVIDENCE_PROFILES else MAX_MEMBER_BYTES
     expanded_limit = EVIDENCE_MAX_EXPANDED_BYTES if profile in EVIDENCE_PROFILES else MAX_EXPANDED_BYTES
     chunks, size = [], 0
+    # Opening checks the local header against the central directory; an
+    # error there refuses the package. Only a failure reading the data marks
+    # this member as damaged (_DamagedMember).
     with archive.open(info, "r") as member:
         while True:
             # Reading through EOF checks ZIP CRC; the extra byte detects a
             # dishonest size or a resource-bound overrun before further work.
-            chunk = member.read(min(1024 * 1024, member_bytes - size + 1))
+            try:
+                chunk = member.read(min(1024 * 1024, member_bytes - size + 1))
+            except (zipfile.BadZipFile, zlib.error) as error:
+                raise _DamagedMember(str(error)) from None
             if not chunk:
                 break
             size += len(chunk)
@@ -681,7 +738,7 @@ def parse(source, *, profile=PROFILE, transaction_status_policy=None) -> dict:
                         raise
                     not_imported.append((positions[info.filename], info.filename, error.code))
                     continue
-                except (zipfile.BadZipFile, zlib.error):
+                except _DamagedMember:
                     if not isolate:
                         raise
                     # Damaged compressed data (a CRC mismatch) of this member alone.
@@ -738,13 +795,26 @@ def parse(source, *, profile=PROFILE, transaction_status_policy=None) -> dict:
                         by_direction[context[2]] = _add_money(by_direction[context[2]], row["amount"])
                 # Do not retain previous members' raw payloads or cell rows.
                 del payload, text, table
+            if isolate:
+                if not members:
+                    raise FeedbackImportError(_refusal(not_imported))
+                for _, path, reason in sorted(not_imported):
+                    if len(records) + 1 > record_limit:
+                        raise FeedbackImportError("record_count")
+                    info = archive.getinfo(path)
+                    digest = _stored_digest(archive, info)
+                    members.append({"member_path": path, "role": ATTACHMENT_ROLE, "sha256": digest,
+                                    "size_bytes": info.file_size, "encoding": "binary", "row_count": 1})
+                    records.append({"record_no": len(records) + 1, "member_path": path, "source_row": 1,
+                                    "record_key": record_key(path, digest, 1),
+                                    "disposition": "auxiliary" if reason == "system_metadata" else "unresolved",
+                                    "reason_code": reason, "details": attachment_details(reason)})
+                    reason_counts[reason] = reason_counts.get(reason, 0) + 1
     except FeedbackImportError:
         raise
     except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, OSError,
             RuntimeError, NotImplementedError, ValueError, TypeError, AttributeError, zlib.error):
         raise FeedbackImportError("invalid_archive") from None
-    if isolate and not members:
-        raise FeedbackImportError(sorted(not_imported)[0][2])
 
     member_hashes = {member["member_path"]: member["sha256"] for member in members}
     for record in records:

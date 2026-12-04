@@ -6,6 +6,12 @@ intake's member isolation, bank-feedback-v10 skips operating-system metadata,
 lists each member it cannot read as not imported and imports the rest.
 Earlier reader versions keep refusing such a package, and a package with no
 readable member or an unsafe or encrypted member is still refused whole.
+
+Review of 6a27b30 (medium 2): system metadata is listed as not imported too
+(system_metadata); every member not imported is registered as an attachment
+member with one record, so it survives a case package and shows in the
+import details; a package whose ZIP headers disagree (an open-stage error)
+is refused whole, while only data failing its CRC isolates a member.
 """
 import io
 import zipfile
@@ -49,9 +55,9 @@ def test_system_metadata_is_skipped_and_the_package_imports(client):
     view = preview(client, cid, _with(archive(ROWS), METADATA))
     feedback = view["feedback"]
     assert feedback["profile"] == feedback_import.PROFILE == "funds-trace-bank-feedback-v10"
-    assert [member["member_path"] for member in feedback["members"]] == [
+    assert [member["member_path"] for member in feedback["members"] if member["role"] != "attachment"] == [
         "synthetic/transactions.csv", "synthetic/accounts.csv"]
-    assert feedback.get("not_imported", []) == []
+    assert feedback["not_imported"] == [{"member_path": path, "reason": "system_metadata"} for path in METADATA]
     assert feedback["currency_totals"] == {"CNY": "12.75"}
     job = complete(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == 2
@@ -63,9 +69,10 @@ def test_unreadable_members_are_listed_as_not_imported_and_the_rest_imports(clie
     cid = _case(client, "Synthetic feedback with unreadable members")
     view = preview(client, cid, _with(archive(ROWS), {**METADATA, **UNREADABLE}))
     feedback = view["feedback"]
-    assert [member["member_path"] for member in feedback["members"]] == [
+    assert [member["member_path"] for member in feedback["members"] if member["role"] != "attachment"] == [
         "synthetic/transactions.csv", "synthetic/accounts.csv"]
     assert feedback["not_imported"] == [
+        *({"member_path": path, "reason": "system_metadata"} for path in METADATA),
         {"member_path": "synthetic/README", "reason": "non_csv_member"},
         {"member_path": "synthetic/notes", "reason": "non_csv_member"},
         {"member_path": "synthetic/other.csv", "reason": "unknown_schema"}]
@@ -111,5 +118,53 @@ def test_a_member_with_damaged_data_is_listed_and_the_rest_imports():
     damaged[damaged.index(b"SYN-C1")] = ord("X")  # the stored CRC no longer matches
     plan = feedback_import.parse(io.BytesIO(bytes(damaged)))
     assert plan["not_imported"] == [{"member_path": "synthetic/copy.csv", "reason": "invalid_archive"}]
-    assert [member["member_path"] for member in plan["members"]] == ["synthetic/transactions.csv", "synthetic/accounts.csv"]
+    assert [(member["member_path"], member["role"]) for member in plan["members"]] == [
+        ("synthetic/transactions.csv", "transaction"), ("synthetic/accounts.csv", "account"),
+        ("synthetic/copy.csv", "attachment")]
     assert plan["stats"]["currency_totals"] == {"CNY": "12.75"}
+
+
+def test_a_member_whose_zip_headers_disagree_refuses_the_whole_package():
+    """An open-stage structural error (the local header names another file
+    than the central directory) is no damaged member: the package is refused."""
+    package = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(archive(ROWS))) as source, zipfile.ZipFile(package, "w", zipfile.ZIP_STORED) as target:
+        for info in source.infolist():
+            target.writestr(info.filename, source.read(info))
+        target.writestr("synthetic/copy.csv", source.read("synthetic/transactions.csv"))
+    content = bytearray(package.getvalue())
+    name_at = content.index(b"synthetic/copy.csv")  # local headers precede the central directory
+    assert bytes(content[name_at - 30:name_at - 26]) == b"PK\x03\x04"
+    content[name_at + 14] = ord("x")  # the local header now names synthetic/copx.csv
+    with pytest.raises(feedback_import.FeedbackImportError, match="invalid_archive"):
+        feedback_import.parse(io.BytesIO(bytes(content)))
+
+
+def test_members_not_imported_survive_the_case_package_and_show_in_the_records(client):
+    cid = _case(client, "Synthetic feedback not imported round trip")
+    view = preview(client, cid, _with(archive(ROWS), {**METADATA, **UNREADABLE}))
+    expected = [(item["member_path"], item["reason"]) for item in view["feedback"]["not_imported"]]
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == 2
+
+    def registered(case_id, source_id):
+        response = client.get(f"/api/v1/cases/{case_id}/imports/{source_id}/records", params={"page_size": 100})
+        assert response.status_code == 200, response.text
+        records = response.json()["items"]
+        return [(record["member_path"], record["reason_code"], record["disposition"]) for record in records
+                if record["details"].get("role") == "attachment"]
+
+    listed = registered(cid, view["import_id"])
+    assert [(path, reason) for path, reason, _ in listed] == expected
+    assert {disposition for path, reason, disposition in listed if reason == "system_metadata"} == {"auxiliary"}
+    assert {disposition for path, reason, disposition in listed if reason != "system_metadata"} == {"unresolved"}
+    package = client.get(f"/api/cases/{cid}/export")
+    assert package.status_code == 200, package.text
+    restored = client.post("/api/cases/import", files={"file": ("feedback.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    restored_id = restored.json()["case_id"]
+    from app import db
+    [source] = db.q_raw("select source_id from import_sources where case_id=?", [restored_id])
+    assert registered(restored_id, source["source_id"]) == listed
+    totals = client.get(f"/api/v1/cases/{restored_id}/stats").json()["amount_totals"]
+    assert totals == [{"currency": "CNY", "amount": "12.75"}]

@@ -357,21 +357,25 @@ def _feedback_journals(check, paths):
     records = check.execute("select r.source_id,r.record_no,r.member_path,r.source_row,r.record_key,r.disposition,r.reason_code,r.details_json from import_records r join import_sources s on s.source_id=r.source_id where s.row_kind='archive_record' order by r.source_id,r.record_no").fetchall()
     by_source, member_rows, seen_paths = {}, {}, {}
     for source_id, path, role, sha256, size, encoding, count in members:
+        # v10 registers a member it did not import as an attachment with one
+        # record; it is outside the data budgets the reader applies.
+        attachment = role == feedback_import.ATTACHMENT_ROLE and archives.get(source_id) in feedback_import.ISOLATION_PROFILES
         if (source_id not in archives or not isinstance(path, str) or not path
                 or len(path) > 65535 or "\\" in path or ":" in path
                 or any(ord(char) < 32 or ord(char) == 127 for char in path)
                 or any(part in ("", ".", "..") for part in path.split("/"))
-                or Path(path).suffix.lower() != ".csv"
-                or role not in feedback_import.ROLES
+                or not attachment and Path(path).suffix.lower() != ".csv"
+                or not attachment and role not in feedback_import.ROLES
                 or not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256)
-                or size is None or not 0 <= size <= (feedback_import.EVIDENCE_MAX_MEMBER_BYTES if archives[source_id] in feedback_import.EVIDENCE_PROFILES else feedback_import.MAX_MEMBER_BYTES)
+                or size is None or size < 0 or not attachment and size > (feedback_import.EVIDENCE_MAX_MEMBER_BYTES if archives[source_id] in feedback_import.EVIDENCE_PROFILES else feedback_import.MAX_MEMBER_BYTES)
                 or count is None or not 0 <= count <= feedback_import.max_records(archives[source_id])
-                or encoding not in ("utf-8-sig", "gb18030")):
+                or attachment and count != 1
+                or encoding not in (("binary",) if attachment else ("utf-8-sig", "gb18030"))):
             _invalid("反馈包成员元数据无效")
         if path in seen_paths.setdefault(source_id, set()):
             _invalid("反馈包成员路径重复")
         seen_paths[source_id].add(path)
-        by_source.setdefault(source_id, []).append((path, size, count))
+        by_source.setdefault(source_id, []).append((path, 0 if attachment else size, 0 if attachment else count))
         member_rows[(source_id, path)] = (role, sha256, count)
     if set(by_source) != set(archives):
         _invalid("反馈包来源与成员不一致")
@@ -397,6 +401,18 @@ def _feedback_journals(check, paths):
         if member is None:
             _invalid("反馈包记录引用了不存在的成员")
         role, member_hash, row_count = member
+        if role == feedback_import.ATTACHMENT_ROLE:
+            # A member v10 did not import: one record naming its reason.
+            details = json.loads(details_json) if isinstance(details_json, str) and len(details_json) <= 1024 else None
+            if (number is None or number != sequences.get(source_id, 0) + 1 or source_row != 1
+                    or reason not in feedback_import.NOT_IMPORTED_REASONS
+                    or disposition != ("auxiliary" if reason == "system_metadata" else "unresolved")
+                    or details != feedback_import.attachment_details(reason)
+                    or key != feedback_import.record_key(path, member_hash, 1)):
+                _invalid("反馈包未导入成员记录无效")
+            positions.setdefault((source_id, path), set()).add(source_row)
+            sequences[source_id] = number
+            continue
         legacy = archives[source_id] == feedback_import.IDENTITY_PROFILE
         currency_rule = archives[source_id] in feedback_import.CURRENCY_PROFILES
         cancellation_rule = archives[source_id] in feedback_import.CANCELLATION_PROFILES
