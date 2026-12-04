@@ -271,8 +271,10 @@ def _prepare(case_id, old):
     if not imports._fresh_upload_reproduces(old, frozen):
         raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
     surface = old["surface"]
-    with imports._source(old, snapshot=True) as stream, imports._preview_lock:
-        preview = imports._upload_sync(threading.Event(), case_id, stream, old["filename"], surface)
+    # Marked when inserted: a stop before its commit leaves no upload of the user's (F45).
+    with imports._source(old, snapshot=True) as stream, imports._redo_preview():
+        preview = imports._upload_sync(threading.Event(), case_id, stream, old["filename"], surface,
+                                       redo_probe_of=old["import_id"])
     new_id = preview["import_id"]
     try:
         if (preview.get("automatic") is not True or preview.get("mode") != frozen.get("mode")
@@ -291,13 +293,27 @@ def _prepare(case_id, old):
         return new_id, imports._parse_committed(session, json.loads(session["request_json"]))
     except BaseException:
         with db.transaction():
-            imports.discard_session(new_id)
+            _retire(new_id)
+        imports.purge_deleted_case_uploads()
         raise
 
 
 def _remove(path):
     if path:
         shutil.rmtree(path, ignore_errors=True)
+
+
+def _retire(import_id):
+    """Inside a transaction: drop a re-read session that never completed. Its copy of the
+    original is deleted by registration after commit (imports.purge_deleted_case_uploads)."""
+    from . import imports
+    imports.import_preview_cache.discard(import_id)
+    rows = db.q_raw("select suffix,sha256 from import_sessions where import_id=? and result_json is null and stage<>'done'",
+                    [import_id])
+    if rows:
+        db.x("insert or ignore into import_file_gc(import_id,suffix,sha256,delete_after) values (?,?,?,?)",
+             [import_id, rows[0]["suffix"], rows[0]["sha256"], _now()])
+        db.x("delete from import_sessions where import_id=?", [import_id])
 
 
 def reread_case(case_id):
@@ -397,7 +413,8 @@ def _discard(prepared, staging):
     from . import imports
     with db.transaction():
         for _, new_id, _ in prepared:
-            imports.discard_session(new_id)
+            _retire(new_id)
+    imports.purge_deleted_case_uploads()
     for _, _, parsed in prepared:
         imports._close_staging(parsed)
     _remove(staging)
@@ -412,7 +429,8 @@ def cleanup():
             _set(row["case_id"], staging_dir=None, state="pending" if row["state"] == "running" else row["state"])
         for session in db.q_raw("select import_id,request_json from import_sessions where stage<>'done'"):
             if json.loads(session["request_json"] or "{}").get(imports.UPGRADE_REREAD_KEY):
-                imports.discard_session(session["import_id"])
+                _retire(session["import_id"])
+    imports.purge_deleted_case_uploads()
 
 
 def run_pending():
@@ -441,7 +459,8 @@ def _start(target, *args):
 
 
 def start_background():
-    """Called after startup recovery; returns at once."""
+    """Called after startup recovery: removes what a stopped re-read left, then returns at once."""
+    cleanup()
     if REREAD_GENERATION <= 0:
         return False
     return _start(run_pending)
