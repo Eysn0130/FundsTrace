@@ -206,6 +206,24 @@ def test_a_column_that_does_not_prove_its_order_keeps_every_row_pending(client, 
                        3: "原表第 2 列日期的日、月顺序不能由整列确定，待决。"}
 
 
+def test_each_table_region_of_a_sheet_proves_its_own_order(client):
+    # Three header blocks of one sheet, as from three exports: d/m, m/d, unproved.
+    cid = _case(client, "Synthetic day month per region")
+    text = (DAY_MONTH + "SYN-1,05/01/2024,SYN-A,SYN-B,1.00\nSYN-2,13/01/2024,SYN-A,SYN-B,2.00\n"
+            + DAY_MONTH + "SYN-3,01/05/2024,SYN-A,SYN-B,3.00\nSYN-4,01/13/2024,SYN-A,SYN-B,4.00\n"
+            + DAY_MONTH + "SYN-5,03/04/2024,SYN-A,SYN-B,5.00\n")
+    view = _preview(client, cid, text)
+    assert view["stats"]["reason_counts"] == {"transaction_valid": 4, "repeated_header": 2, "invalid_time": 1}, view["stats"]
+    job = _commit(client, cid, view)
+    flows = _flows(client, cid)
+    assert {key: flows[key]["trade_time"] for key in flows} == {
+        "SYN-1": "2024-01-05 00:00:00", "SYN-2": "2024-01-13 00:00:00",
+        "SYN-3": "2024-01-05 00:00:00", "SYN-4": "2024-01-13 00:00:00"}
+    record = _records(client, cid, job)[8]
+    assert (record["reason_code"], record["details"]["reason"]) == (
+        "invalid_time", "原表第 2 列日期的日、月顺序不能由整列确定，待决。")
+
+
 def test_a_proof_in_another_column_does_not_decide_this_one(client):
     cid = _case(client, "Synthetic day month per column")
     text = ("交易流水号,交易日期,记账日期,付款账号,收款账号,交易金额\n"

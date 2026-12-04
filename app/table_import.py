@@ -3577,35 +3577,39 @@ def _plain_clock(raw):
     return clock
 
 
-def _day_month_order(values):
-    """The order the d/m/yyyy dates of one column prove (F10): 'dmy' when one
-    value's first part exceeds 12, 'mdy' when one value's second part does,
-    'undecided' when none does or both orders are proved by different values."""
-    first = second = False
-    for value in values:
-        if parts := table_time_formats.day_month_parts(_text(value)):
-            first |= parts[0] > 12 >= parts[1]
-            second |= parts[1] > 12 >= parts[0]
+def _day_month_order(proof):
+    """The order one column of one table region proves (F10): 'dmy' when one of
+    its d/m/yyyy dates has a first part over 12, 'mdy' when one has a second
+    part over 12, 'undecided' when none does or both orders are proved."""
+    first, second = proof
     return "dmy" if first and not second else "mdy" if second and not first else "undecided"
 
 
-def _day_month_candidates(candidates, row, rows, index, orders):
-    """This row's time candidates carrying the day/month order their whole column proves.
+def _day_month_candidates(candidates, row, region, orders, proofs):
+    """This row's time candidates carrying the day/month order their column of the region proves.
 
-    ``orders`` caches each column of the sheet, read once from this row, the
-    first holding such a date, to the sheet's end (rows of a consumed sheet
-    before it are already released).
+    ``region`` names the table region (member, header row). Every row read in
+    the region adds its d/m/yyyy dates to ``proofs``; ``orders`` holds what a
+    first pass of the whole source proved for each region column (None in
+    that first pass, where every such date is undecided), so the order never
+    depends on where in the region the proving date stands.
     """
     fields = ("trade_time", "time_part")
-    shaped = {item["index"] for field in fields for item in candidates.get(field, ())
-              if table_time_formats.day_month_parts(_text(_value(row, item)))}
+    shaped = {}
+    for field in fields:
+        for item in candidates.get(field, ()):
+            if parts := table_time_formats.day_month_parts(_text(_value(row, item))):
+                shaped[item["index"]] = parts
     if not shaped:
         return candidates
-    for column in shaped - orders.keys():
-        orders[column] = _day_month_order(cells[column] for cells in chain((row,), rows[index:])
-                                          if cells is not None and column < len(cells))
-    return {field: [{**item, "day_month": orders[item["index"]]} if field in fields and item["index"] in shaped
-                    else item for item in items] for field, items in candidates.items()}
+    for column, (first, second) in shaped.items():
+        proof = proofs.setdefault((*region, column), [False, False])
+        proof[0] |= first > 12 >= second
+        proof[1] |= second > 12 >= first
+    known = orders or {}
+    return {field: [{**item, "day_month": known.get((*region, item["index"]), "undecided")}
+                    if field in fields and item["index"] in shaped else item for item in items]
+            for field, items in candidates.items()}
 
 
 def _undecided_day_month(row_candidates):
@@ -6759,7 +6763,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
            prove_previous_money=False, reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, ordinary_source_posting=False,
            posting_selection=None, transaction_text_columns=False, foreign_elsewhere=None,
-          withhold_sheets=None, report_currency_notes=False, withhold_yen=None):
+          withhold_sheets=None, report_currency_notes=False, withhold_yen=None, day_month_orders=None):
     """Interpret every source record and return a write-free versioned plan.
 
     foreign_elsewhere names another member of the same upload that states a
@@ -6769,6 +6773,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     the ¥ currency cells of sheets whose notes name the yen (see _yen_note_row).
     """
     arguments = dict(locals())
+    day_month_proofs = {}
     suffix = suffix.lower()
     archive_member = ((profile in {ARCHIVE_MEMBER_PROFILE, GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE31_ARCHIVE_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES} and suffix == ".csv"
                        or profile in EVIDENCE_ARCHIVE_PROFILES and suffix in {".csv", ".txt", ".tsv", ".xlsx"}
@@ -7266,7 +7271,6 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         plan["documents"].append(document)
         member_count = 0
         ambiguous_layouts = {}
-        day_month_orders = {}
         pending_leaf = None
         tier_binding = None
         included = sheet.get("included_positions")
@@ -7439,7 +7443,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     movement_units, document["header_rows"][-1], index, row, candidates)
                 if sheet["path"] in workbook_money_issues:
                     money_problem, unit_origin = "unknown_unit", workbook_money_issues[sheet["path"]]
-                row_money_candidates = _day_month_candidates(row_money_candidates, row, raw_rows, index, day_month_orders)
+                row_money_candidates = _day_month_candidates(row_money_candidates, row, (sheet["path"], document["header_rows"][-1]),
+                                                             day_month_orders, day_month_proofs)
                 interpreted = True
                 outcome, row_candidates, row_reference_policy, interpreter, options = _interpret_table_row(
                     row, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
@@ -7780,6 +7785,18 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     if use_tiers and not recorded_tier:
         raise TableImportError("分层规则无法重放已登记的表头边界")
     notes = {path: currency_note_row(kept, note_transactions[path]) for path, kept in note_rows.items()}
+    proven = {key: order for key, proof in day_month_proofs.items() if (order := _day_month_order(proof)) != "undecided"}
+    if day_month_orders is None and proven:
+        # A region column proved its day/month order: read the source again
+        # with each region's order (F10). The first pass held such dates.
+        plan["rows"].clear()
+        plan["records"].clear()
+        note_rows.clear()
+        for sheet in sheets:
+            sheet["rows"] = []
+        decoded = (None if arguments["decoded_csv"] is None
+                   else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
+        return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "day_month_orders": proven})
     if withhold_sheets is None and (defaulted or yen_signed):
         names = {sheet["path"]: sheet["name"] or sheet["path"] for sheet in sheets}
         needed = {}
