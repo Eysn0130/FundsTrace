@@ -1016,6 +1016,10 @@ to {
   overflow-wrap: anywhere
 }
 
+:where(.funds-trace) .upgrade-reread > button {
+  justify-self: start
+}
+
 :where(.funds-trace) .upgrade-reread h3 {
   margin: 0;
   font-size: var(--font-size-meta);
