@@ -87,6 +87,25 @@ export function createImportWorkflow(options) {
       signal.addEventListener('abort', finish, { once: true });
     });
   }
+  // While a first preview runs, its progress channel reports the rows read.
+  function watchPreview(item, token, previewId) {
+    const controller = new AbortController(), stop = () => controller.abort();
+    lifetime.signal.addEventListener('abort', stop, { once: true });
+    void (async () => {
+      while (!controller.signal.aborted && current(item, token)) {
+        await pause(controller.signal);
+        if (controller.signal.aborted) break;
+        try {
+          const job = await options.client.job(previewId, controller.signal);
+          if (!controller.signal.aborted && current(item, token) && job.stage === 'previewing'
+            && job.import_id === previewId && job.case_id === options.target.caseId && job.done > (item.rowsRead ?? 0)) {
+            item.rowsRead = job.done; publish();
+          }
+        } catch { /* Not reading yet, or already finished: the preview itself reports. */ }
+      }
+    })();
+    return () => { stop(); lifetime.signal.removeEventListener('abort', stop); };
+  }
   async function poll(item, token, queryingOnly, signal) {
     update(item, { phase: 'polling', error: '', loadingMembers: false, queryingOnly });
     try {
@@ -169,10 +188,16 @@ export function createImportWorkflow(options) {
         const item = items.find(row => row.phase === 'queued');
         if (!item) break;
         const token = ++item.request, selected = item.files, prepared = item.prepared; item.files = []; item.prepared = undefined;
-        update(item, { phase: 'uploading' });
+        update(item, { phase: 'uploading', rowsRead: undefined });
+        const previewId = !prepared && options.client.reportsPreviewProgress ? crypto.randomUUID().replaceAll('-', '') : undefined;
+        const unwatch = previewId ? watchPreview(item, token, previewId) : () => {};
         try {
-          const value = prepared ?? (item.directory ? await options.client.previewDirectory(selected, lifetime.signal)
-            : await options.client.preview(selected[0], lifetime.signal));
+          let value;
+          try {
+            const progress = previewId ? [previewId] : [];
+            value = prepared ?? (item.directory ? await options.client.previewDirectory(selected, lifetime.signal, ...progress)
+              : await options.client.preview(selected[0], lifetime.signal, ...progress));
+          } finally { unwatch(); }
           if (!current(item, token)) return;
           accept(item, value);
           // Only a fresh upload can authorize automatic submission. Repreview,

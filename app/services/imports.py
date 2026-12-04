@@ -26,7 +26,7 @@ from urllib.parse import urlencode
 import anyio
 
 from app import db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
-from app import diagnostics, import_preview_cache, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
+from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_ready_evidence
@@ -68,6 +68,9 @@ _preview_lock = threading.Lock()
 # First previews waiting for the one admitted slot, in arrival order.
 _preview_queue = []
 _preview_queue_lock = threading.Lock()
+# Rows read by running first previews, by the client's preview id and case.
+_preview_progress = {}
+_preview_progress_lock = threading.Lock()
 JOURNAL_CHUNK_RECORDS = 5_000
 JOURNAL_CHUNK_BYTES = 8 * 1024 * 1024
 _active_stages = ("parsing", "importing")
@@ -1492,7 +1495,42 @@ async def _admit_preview(waiting):
                 await asyncio.gather(watcher, return_exceptions=True)
 
 
-async def _execute_preview(operation, *args, receive=None, waiting=None):
+def _register_preview(progress):
+    """Open a progress entry for a client-chosen preview id, unless a running preview has it."""
+    if progress is None:
+        return None
+    case_id, preview_id = progress
+    if not isinstance(preview_id, str) or not re.fullmatch(r"[0-9a-f]{32}", preview_id):
+        return None
+    # Never an import id: the progress read prefers a real import of that id.
+    with _preview_progress_lock:
+        if preview_id in _preview_progress:
+            return None
+        _preview_progress[preview_id] = {"case_id": str(case_id), "rows": import_progress.Rows()}
+    return preview_id
+
+
+def _reporting(operation, preview_id):
+    if preview_id is None:
+        return operation
+
+    def run(*args):
+        with import_progress.reporting(_preview_progress[preview_id]["rows"]):
+            return operation(*args)
+    return run
+
+
+async def _execute_preview(operation, *args, receive=None, waiting=None, progress=None):
+    preview_id = _register_preview(progress)
+    try:
+        return await _execute_admitted(_reporting(operation, preview_id), *args, receive=receive, waiting=waiting)
+    finally:
+        if preview_id is not None:
+            with _preview_progress_lock:
+                _preview_progress.pop(preview_id, None)
+
+
+async def _execute_admitted(operation, *args, receive=None, waiting=None):
     # One admitted preview at a time; later ones wait their turn (cancellable)
     # rather than holding more parser plans or ZIP copies at once. This also
     # covers directory construction; it must not re-enter admission.
@@ -1851,14 +1889,15 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
         _close_staging(parsed)
 
 
-async def _upload(case_id, file, surface, *, resolve_evidence=False, intake_trial=False, receive=None):
+async def _upload(case_id, file, surface, *, resolve_evidence=False, intake_trial=False, receive=None, preview_id=None):
     pdf = intake_trial and Path(file.filename or "").suffix.lower() == ".pdf"
     return await _execute_preview(_upload_sync, case_id, file.file, file.filename, surface, resolve_evidence,
-                                  intake_trial, receive=receive if pdf else None, waiting=receive)
+                                  intake_trial, receive=receive if pdf else None, waiting=receive,
+                                  progress=(case_id, preview_id) if preview_id else None)
 
 
-async def upload(case_id, file, *, intake_trial=False, receive=None):
-    return await _upload(case_id, file, "v1", intake_trial=intake_trial, receive=receive)
+async def upload(case_id, file, *, intake_trial=False, receive=None, preview_id=None):
+    return await _upload(case_id, file, "v1", intake_trial=intake_trial, receive=receive, preview_id=preview_id)
 
 
 async def legacy_upload(file, case_id=None):
@@ -1916,8 +1955,9 @@ def _directory_preview_sync(cancelled, case_id, files, surface, intake_trial=Fal
         return _upload_sync(cancelled, case_id, source, "目录原件.zip", surface, True, intake_trial, trial_members=intake_trial)
 
 
-async def upload_directory(case_id, files, *, surface="v1", intake_trial=False, receive=None):
-    return await _execute_preview(_directory_preview_sync, case_id, files, surface, intake_trial, waiting=receive)
+async def upload_directory(case_id, files, *, surface="v1", intake_trial=False, receive=None, preview_id=None):
+    return await _execute_preview(_directory_preview_sync, case_id, files, surface, intake_trial, waiting=receive,
+                                  progress=(case_id, preview_id) if preview_id else None)
 
 
 def _reference_non_number_facts(rows):
@@ -3219,7 +3259,18 @@ def _progress(case_id, import_id, surface):
 def progress(case_id, import_id):
     _report_committed(wait=False)
     with db.read_snapshot():
-        return _progress(case_id, import_id, "v1")
+        try:
+            return _progress(case_id, import_id, "v1")
+        except ServiceError as error:
+            # A first preview has no import yet; it reports the rows read so far.
+            cid = str(_cid(case_id))
+            with _preview_progress_lock:
+                entry = _preview_progress.get(import_id)
+                rows = entry["rows"].total if entry is not None and entry["case_id"] == cid else None
+            if error.code != "import_not_found" or rows is None:
+                raise
+            return {"case_id": cid, "import_id": import_id, "stage": "previewing", "done": rows, "total": 0,
+                    "message": "正在识别文件…", "result": None, "error": None}
 
 
 def legacy_progress(import_id, case_id=None):

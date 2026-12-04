@@ -14,7 +14,7 @@ from pathlib import PurePosixPath
 import stat
 import zipfile
 
-from . import feedback_import, table_import, table_cancellations, import_attachments, pdf_text_observations, rar_archive, table_xls
+from . import feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_text_observations, rar_archive, table_xls
 
 
 IDENTITY_PROFILE = "funds-trace-table-archive-v1"
@@ -2317,6 +2317,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     # The complete, size-checked payload owns these bytes now.
                     # Keep no second chunk buffer through member interpretation.
                     chunks.clear()
+                    import_progress.next_member()
                     if member_isolation and not metadata:
                         # A workbook is read by its leading bytes; the name stays the member path.
                         suffix = table_xls.detected_suffix(payload, suffix)

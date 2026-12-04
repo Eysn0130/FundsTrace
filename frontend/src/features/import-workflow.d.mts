@@ -11,6 +11,8 @@ export interface ImportItem {
   referenceReview?: { message: string; positions?: [number, number] };
   materialGroupId?: string;
   sizeBytes?: number; processingMs?: number; loadingMembers?: boolean; queryingOnly?: boolean;
+  /** Rows the running first preview has read so far, from its progress channel. */
+  rowsRead?: number;
 }
 export interface ImportState { items: ImportItem[]; selectedId: string | null; reading: boolean; running: boolean; stopped: boolean; error: string; withdrawing: boolean; dataVersion: number }
 export function hasFixedPdfLayout(preview: ImportPreview | null | undefined): boolean;

@@ -304,3 +304,24 @@ test('a folder over the request limits is uploaded as folder batches of whole fi
   assert.deepEqual(sent.flat().map(file => file.name).sort(), folder.map(file => file.name).sort());
   assert.ok(h.queue.snapshot().items.every(item => item.directory && item.phase === 'done'));
 });
+
+test('a running first preview shows the rows its progress channel has read', async () => {
+  const gate = deferred(), seen = [];
+  let previewId, rows = 0;
+  const h = harness({ reportsPreviewProgress: true,
+    preview: async (file, signal, id) => { previewId = id; h.calls.push(file.name); await gate.promise; return preview(file.name); },
+    job: async id => {
+      if (id === previewId) { rows += 4096; return { case_id: '1', import_id: id, stage: 'previewing', done: rows, total: 0, result: null }; }
+      return complete(id);
+    } });
+  h.queue.subscribe(() => { const item = h.queue.snapshot().items[0]; if (item?.rowsRead) seen.push(item.rowsRead); });
+  const pending = h.queue.upload(() => files().slice(0, 1));
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  assert.match(previewId, /^[a-f0-9]{32}$/);
+  assert.ok(seen.length >= 2 && seen.every((value, index) => index === 0 || value > seen[index - 1]), String(seen));
+  gate.resolve(); await pending;
+  const settled = rows;
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal(rows, settled, 'the channel is no longer read once the preview has returned');
+  assert.equal(h.queue.snapshot().items[0].phase, 'done');
+});

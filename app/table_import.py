@@ -2201,11 +2201,15 @@ def _check_row(row, count):
 
 
 def _collect_rows(iterator, *, previous_count=0):
+    from . import import_progress
     rows = []
     for row in iterator:
         row = list(row)
         _check_row(row, previous_count + len(rows) + 1)
         rows.append(row)
+        if not len(rows) % 4096:
+            import_progress.rows_read(previous_count + len(rows))
+    import_progress.rows_read(previous_count + len(rows))
     return rows
 
 

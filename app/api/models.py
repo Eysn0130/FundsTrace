@@ -897,7 +897,8 @@ class ImportMemberResult(ContractModel):
 class ImportJob(ContractModel):
     case_id: Identifier
     import_id: str
-    stage: Literal["parsing", "importing", "done", "error"]
+    # "previewing": a first preview still reading; done counts rows read, total is 0.
+    stage: Literal["previewing", "parsing", "importing", "done", "error"]
     done: int
     total: int
     message: str

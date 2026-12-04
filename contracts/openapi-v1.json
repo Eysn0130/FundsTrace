@@ -2716,6 +2716,7 @@
           },
           "stage": {
             "enum": [
+              "previewing",
               "parsing",
               "importing",
               "done",
