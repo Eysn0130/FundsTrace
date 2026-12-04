@@ -1722,6 +1722,7 @@ def _table_journals(check, paths):
                     or role == "table" and reason == "auxiliary_table"
                     or role == "auxiliary" and not field_description and details.get("source_role") not in (
                         "account", "client", "manifest", "subaccount", "freeze",
+                        *table_import.table_structure_reading.AUXILIARY_ROLES,
                         *(("reported_party_fields",) if grouped_report else ()),
                         *((table_archive.RESIDENTIAL_FEEDBACK_ROLE,) if source_profiles[source_id] in table_import.STANDALONE_ADDRESS_FEEDBACK_PROFILES else ()),
                         *(("description",) if intake_role in {"description", *trial_delayed_pair.DELAYED_ROLES,

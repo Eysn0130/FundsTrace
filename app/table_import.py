@@ -5233,7 +5233,7 @@ def _row_time_declaration(row, candidates):
     return selected
 
 
-def _auxiliary_header(rows, profile, tiers):
+def _auxiliary_header(rows, profile, tiers, *, sheet_name="", workbook=False):
     header_no = next((index for index, row in enumerate(rows) if any(_cell_present(value) for value in row)), None)
     if header_no is None:
         return None
@@ -5245,7 +5245,12 @@ def _auxiliary_header(rows, profile, tiers):
     if profile in EVIDENCE_PROFILES:
         from . import evidence_resolution
         role = role or evidence_resolution.classify_auxiliary(names, native_observations=profile in NATIVE_OBSERVATION_PROFILES)
-    if role not in {"account", "client", "subaccount", "account_inquiry"}:
+    if (role is None and table_structure_reading.active() and profile in STRUCTURE_PROFILES
+            and _locate_header(rows, profile)[0] is None):
+        # Material that records no transaction (F27): freeze receipts, query
+        # notices and a workbook's summary sheet are auxiliary.
+        role = table_structure_reading.auxiliary_role(names, sheet_name, workbook)
+    if role not in {"account", "client", "subaccount", "account_inquiry", *table_structure_reading.AUXILIARY_ROLES}:
         return None
     # A later transaction region must go through the ordinary complete parser.
     if any(parent > header_no + 1 for parent in tiers) or _locate_header(rows[header_no + 1:], profile)[0] is not None:
@@ -5260,7 +5265,8 @@ def _append_auxiliary_sheet(plan, sheet, *, details_pool=None, tiers=(), confirm
     if account_columns:
         header = (0, "account")
     else:
-        header = (0, "field_description") if confirmed_field_description else _auxiliary_header(rows, plan["profile"], tiers)
+        header = (0, "field_description") if confirmed_field_description else _auxiliary_header(
+            rows, plan["profile"], tiers, sheet_name=sheet["name"], workbook=sheet.get("encoding") in {"xlsx", "xls"})
     if header is None:
         return False
     header_no, role = header
@@ -7363,6 +7369,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         misaligned_rows = sheet.get("misaligned_rows", {}) if structure else {}
         last_entry, page_sums = {}, {}
         if profile in SOURCE_ROLE_PROFILES and _append_auxiliary_sheet(plan, sheet, details_pool=details_pool, tiers=tiers):
+            if plan["documents"][-1].get("source_role") in table_structure_reading.AUXILIARY_ROLES:
+                structure_used.add("auxiliary_sheet")
             # An auxiliary sheet (account list, notes) is read whole for currency notes.
             kept_notes.update((number, kept) for number, row in enumerate(raw_rows, 1)
                               if (kept := _note_row(row)) is not None)

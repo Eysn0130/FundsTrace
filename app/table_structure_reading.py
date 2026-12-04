@@ -24,6 +24,9 @@ decision and is never shown as a pending layout.
   number (12-19 digits) in the sheet name, else in the file name, is the own
   account unless it is a counterparty number of the table; several numbers
   leave the own-account mapping cell for a decision.
+- F27: a sheet or file that only records a freeze (冻结回执), a query notice
+  (协助查询通知要素, 查询说明) or, in a workbook, a summary sheet (named
+  汇总/统计/合计) with no transaction time column is auxiliary material.
 - F19: a footer line (合计, 本页合计, 以下空白, 打印时间 ...) is a note when no
   transaction time is written in its time columns. A stated total is compared
   with the rows it closes; a difference is only recorded.
@@ -174,6 +177,32 @@ def named_accounts(name):
             if 12 <= len(number) <= 19 and number not in found:
                 found.append(number)
     return found
+
+
+_FREEZE_FIELDS = frozenset(("银行名称", "账号", "冻结措施类型", "冻结措施类型名称", "冻结金额", "冻结机关", "冻结开始日期",
+                            "冻结截止日期", "措施序号", "备注", "任务流水号", "查控主体类别"))
+_QUERY_FIELDS = frozenset(("查询账号", "查询帐号", "查询卡号", "查询对象", "查询内容", "查询开始日期", "查询结束日期",
+                           "查询起始日期", "查询截止日期", "通知书编号", "文书编号", "报文类型", "查询类型", "查询类型说明",
+                           "明细查询操作的传入参数"))
+_SUMMARY_NAME = re.compile("汇总|统计|合计")
+AUXILIARY_ROLES = frozenset(("freeze", "query_notice", "summary"))
+
+
+def auxiliary_role(headings, sheet_name, workbook):
+    """The auxiliary role of a sheet whose header row holds ``headings`` (F27), else None.
+
+    A freeze receipt has 冻结金额 among only freeze fields; a query notice has
+    only query fields. A summary sheet is a sheet of a workbook named
+    汇总/统计/合计; the caller has found no transaction header in it.
+    """
+    names = {plain(heading) for heading in headings} - {""}
+    if names and "冻结金额" in names and names <= _FREEZE_FIELDS:
+        return "freeze"
+    if len(names) >= 2 and names <= _QUERY_FIELDS and any(name.startswith("查询") for name in names):
+        return "query_notice"
+    if workbook and _SUMMARY_NAME.search(sheet_name or ""):
+        return "summary"
+    return None
 
 
 def cited(cell):

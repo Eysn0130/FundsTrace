@@ -673,3 +673,68 @@ def test_a_counterparty_number_in_the_file_name_is_not_the_own_account(client, m
     rows[0][1] = "0000222233334444"
     summary = preview(client, case, lines(head, *rows), "0000222233334444.csv")["table_summary"]
     assert summary["accepted"] == 0
+
+
+# F27 --------------------------------------------------------------------
+
+def test_a_summary_sheet_beside_the_details_is_not_pending(client, make_case):
+    book = Workbook()
+    book.active.title = "交易明细"
+    for row in (HEAD, *ROWS):
+        book.active.append(row)
+    summary_sheet = book.create_sheet("收支汇总")
+    for row in (["类别", "笔数", "金额"], ["收入", "1", "100.00"], ["支出", "1", "20.00"]):
+        summary_sheet.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+    case = make_case()
+    summary = preview(client, case, stream.getvalue(), "book.xlsx")["table_summary"]
+    assert (summary["accepted"], summary["unresolved"]) == (2, 0)
+    assert summary["currency_totals"] == {"CNY": "120.00"}
+    assert summary["reason_counts"] == {"transaction_valid": 2, "auxiliary_table": 2}
+
+
+def test_a_standalone_freeze_receipt_and_a_query_notice_are_auxiliary(client, make_case):
+    freeze = lines(["银行名称", "账号", "冻结措施类型", "冻结金额", "冻结机关", "冻结开始日期", "冻结截止日期", "措施序号", "备注"],
+                   ["合成银行", "SYN-0001", "合成措施", "9999.99", "合成机关", "2025-02-01", "2025-03-01", "SYN-FR-01", "测试"])
+    book = Workbook()
+    book.active.title = "查询事项"
+    for row in (["查询账号", "查询内容", "查询开始日期", "查询结束日期", "通知书编号"],
+                ["SYN-0001", "合成查询账户交易明细", "2025-01-01", "2025-02-01", "SYN-NOTICE-01"]):
+        book.active.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+    for payload, filename in ((freeze, "freeze.csv"), (stream.getvalue(), "notice.xlsx")):
+        case = make_case(filename)
+        summary = preview(client, case, payload, filename)["table_summary"]
+        assert (summary["accepted"], summary["unresolved"], summary["auxiliary"]) == (0, 0, 1), (filename, summary)
+        assert summary["currency_totals"] == {}
+
+
+def test_the_query_sheet_of_a_bound_card_statement_is_not_pending(client, make_case):
+    case = make_case()
+    summary = preview(client, case, payment_account_workbook(), "wallets.xlsx")["table_summary"]
+    assert (summary["accepted"], summary["unresolved"]) == (2, 0)
+
+
+def test_case_packages_restore_auxiliary_material_read_by_this_reading(client, database, make_case):
+    case = make_case()
+    book = Workbook()
+    book.active.title = "交易明细"
+    for row in (HEAD, *ROWS):
+        book.active.append(row)
+    totals = book.create_sheet("收支汇总")
+    for row in (["类别", "金额"], ["收入", "100.00"]):
+        totals.append(row)
+    stream = io.BytesIO()
+    book.save(stream)
+    notice = lines(["查询账号", "查询内容", "查询开始日期", "查询结束日期", "通知书编号"],
+                   ["SYN-0001", "合成查询", "2025-01-01", "2025-02-01", "SYN-NOTICE-01"])
+    for payload, filename, booked in ((stream.getvalue(), "book.xlsx", 2), (notice, "notice.csv", 0)):
+        job = complete(client, case, preview(client, case, payload, filename))
+        assert job["stage"] == "done" and job["result"]["ok"] == booked, job
+    restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
+    query = "select source_row,disposition,reason_code,details_json from import_records where case_id=?"
+    ordered = lambda rows: sorted(rows, key=lambda row: tuple(map(str, row.values())))
+    assert ordered(database.q(query, [restored])) == ordered(database.q(query, [case]))
+    assert {row["disposition"] for row in database.q(query, [restored])} == {"imported", "auxiliary"}
