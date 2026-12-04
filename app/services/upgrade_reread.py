@@ -215,13 +215,13 @@ def _hold(case_id, replacing):
     _capture("reread_before", case_id, "old_source")
     db.x("create temp table reread_tracked as select flow_id,canvas_id,tracked_at from tracked_flows where case_id=?",
          [case_id])
-    db.x("create temp table reread_elsewhere as select 'b' side, * from (" + _ELSEWHERE + ")", [case_id, case_id])
+    db.x("create temp table reread_elsewhere as select 'b' side, (" + _ELSEWHERE + ") n", [case_id, case_id])
 
 
 def _follow(case_id):
     """After the new readings are written: the flow each original row now uses."""
     _capture("reread_after", case_id, "new_source")
-    db.x("insert into reread_elsewhere select 'a' side, * from (" + _ELSEWHERE + ")", [case_id, case_id])
+    db.x("insert into reread_elsewhere select 'a' side, (" + _ELSEWHERE + ") n", [case_id, case_id])
     for side, source in (("b", "reread_before"), ("a", "reread_after")):
         db.x(f"""create temp table reread_{side}flows as
             select {_K}, flow_id, bool_or(counted) counted, any_value(fact_digest) fact_digest,
@@ -232,12 +232,13 @@ def _follow(case_id):
     _pair_flows()
 
 
-# Number cells other registrations gained or lost: an upload stores those of
-# registered rows it read under their own source (import_posting_overlap).
-_ELSEWHERE = """select source_id, member_path, source_row from source_number_cells
-    where case_id=? and source_id not in (select old_source from reread_sources union select new_source from reread_sources)
-    union select source_id, member_path, null from source_number_members
-    where case_id=? and source_id not in (select old_source from reread_sources union select new_source from reread_sources)"""
+# Number cells other registrations gained: an upload stores those of registered
+# rows it read under their own source (import_posting_overlap), insert only, so
+# the rows gained are the difference of the counts.
+_ELSEWHERE = """select (select count(*) from source_number_cells where case_id=? and source_id not in (select old_source
+        from reread_sources union select new_source from reread_sources))
+    + (select count(*) from source_number_members where case_id=? and source_id not in (select old_source
+        from reread_sources union select new_source from reread_sources))"""
 
 
 def _capture(name, case_id, side):
@@ -358,12 +359,8 @@ def _diff():
             count(distinct flow_id) filter (where kind='removed' and side='b') removed,
             count(distinct flow_id) filter (where kind='changed' and side='a') changed from reread_unmatched""")[0]
     rows = db.q_raw("select count(*) filter (where kind='display') display, count(*) filter (where kind='other') other from reread_keys")[0]
-    elsewhere = db.q_raw("""select count(*) n from (
-        (select source_id, member_path, source_row from reread_elsewhere where side='a'
-         except all select source_id, member_path, source_row from reread_elsewhere where side='b')
-        union all
-        (select source_id, member_path, source_row from reread_elsewhere where side='b'
-         except all select source_id, member_path, source_row from reread_elsewhere where side='a'))""")[0]["n"]
+    elsewhere = abs(db.q_raw("""select coalesce(sum(case side when 'a' then n else -n end), 0) n
+        from reread_elsewhere""")[0]["n"])
     sources = db.q_raw("""select count(*) n from reread_sources p
         left join reread_before_src b on b.source_id=p.old_source left join reread_after_src a on a.source_id=p.new_source
         where b.digest is distinct from a.digest""")[0]["n"]
