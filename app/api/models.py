@@ -346,6 +346,12 @@ class ImportSourceColumnRegion(ContractModel):
     aligned_count: int
 
 
+class ImportMemberFailure(ContractModel):
+    """A directory or archive member that was retained but could not be read."""
+    member_path: str
+    reason: str
+
+
 class TableSummary(ContractModel):
     unsupported_attachments: int = 0
     non_business_attachments: int = 0
@@ -366,6 +372,7 @@ class TableSummary(ContractModel):
     documents: list[dict[str, Any]] = Field(default_factory=list)
     mapping_evidence: list[dict[str, str]] = Field(default_factory=list)
     column_regions: list[ImportSourceColumnRegion] = Field(default_factory=list, exclude_if=lambda regions: not regions)
+    member_failures: list[ImportMemberFailure] = Field(default_factory=list, exclude_if=lambda failures: not failures)
 
 
 ReadyEvidenceRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]

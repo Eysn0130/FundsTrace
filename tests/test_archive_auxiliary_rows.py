@@ -214,9 +214,16 @@ def test_public_financial_damage_is_atomic(client, database, make_case):
     raw = archive([("freeze.csv", csv_bytes([FREEZE_HEADER, FREEZE_ROW[:-1]])),
                    ("ledger.csv", csv_bytes([TX_HEADER, TX_ROWS[0][:-1]]))])
     response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("synthetic.zip", raw)})
-    assert response.status_code == 400 and "CSV已识别表头与数据列数不一致" in response.text
-    for table in ("flows", "batches", "import_sources", "import_members", "import_records", "import_sessions"):
+    # Member isolation lists the damaged ledger as not imported (previously
+    # the whole package got HTTP 400); nothing is written before commit.
+    assert response.status_code == 200, response.text
+    failures = response.json()["table_summary"]["member_failures"]
+    assert [failure["member_path"] for failure in failures] == ["ledger.csv"]
+    assert "CSV已识别表头与数据列数不一致" in failures[0]["reason"]
+    assert response.json()["table_summary"]["accepted"] == 0
+    for table in ("flows", "batches", "import_sources", "import_members", "import_records"):
         assert database.q_raw(f"select count(*) n from {table} where case_id=?", [cid]) == [{"n": 0}]
+    assert database.q_raw("select stage from import_sessions where case_id=?", [cid]) == [{"stage": "ready"}]
 
 
 def test_auxiliary_unresolved_rows_reopen_package_repeat_withdraw_and_rollback(client, database, make_case, monkeypatch):

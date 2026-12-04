@@ -92,3 +92,21 @@ it('pauses uncertain tree progress without exposing the last observed percentage
   expect(screen.getByRole('progressbar',{name:'book.xlsx处理进度'}).hasAttribute('value')).toBe(false);
   expect(document.querySelector('.ft-tree-row .is-spinning')).toBeNull();
 });
+
+it('names an unreadable folder member as not imported with its reason, never as pending review', () => {
+  const item = workbook(true), summary = item.preview!.table_summary!;
+  summary.members = [{ member_path: 'folder/a.csv', role: 'table', sha256: '', size_bytes: 1, encoding: 'utf-8', row_count: 3 },
+    { member_path: 'folder/b.xls', role: 'attachment', sha256: '', size_bytes: 1, encoding: 'binary', row_count: 1 }];
+  summary.documents = []; summary.member_failures = [{ member_path: 'folder/b.xls', reason: 'XLS工作簿损坏、加密或格式不受支持' }];
+  item.phase = 'done';
+  item.job = { case_id: '1', import_id: 'synthetic', stage: 'done', done: 4, total: 4, message: '完成', error: null,
+    member_results: [{ member_path: 'folder/a.csv', dispositions: { imported: 3 } }, { member_path: 'folder/b.xls', dispositions: { unresolved: 1 } }],
+    result: { total: 4, ok: 3, skipped: 1, rows_dup: 0, batch_id: '1', bad_examples: [], self_accounts: [], self_accounts_count: 0, main_matched: [], accounts_in_batch: 0, main_detected: [], table_summary: summary } };
+  const [root] = buildImportTree([item]);
+  const failed = root.children[0].children.find(node => node.name === 'b.xls')!;
+  expect(failed.failure).toBe('XLS工作簿损坏、加密或格式不受支持');
+  render(createElement(ImportTree, { roots: [root], items: [item], onOpen: () => {}, showMetadata: true }));
+  const row = screen.getAllByRole('treeitem').find(element => element.textContent?.includes('b.xls'))!;
+  expect(row.textContent).toContain('未导入');
+  expect(row.textContent).not.toContain('待核');
+});

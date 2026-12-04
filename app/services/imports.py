@@ -47,6 +47,7 @@ _INTAKE_POLICY = "intake-v1"
 _INTAKE_KEY = "_intake_policy"
 _INTAKE_ITEMS = "_intake_items_v1"
 _PDF_MEMBER_OBSERVATIONS = "_pdf_member_observations_v1"
+_MEMBER_ISOLATION = "_member_isolation"
 _NARRATIVE_DECISIONS = "_narrative_decisions_v1"
 _ACCOUNT_USE_CODE_TRIAL = "_account_use_code_trial_v1"
 _REFERENCE_COLUMNS_TRIAL = "_verified_reference_columns_v1"
@@ -203,8 +204,13 @@ def _invalid_file():
 
 def _known_file_failure(error):
     """Trust only explicit format errors and their complete format-only chain."""
+    import xlrd
+    from olefile.olefile import OleFileError
+    from xlrd.compdoc import CompDocError
+    # olefile/xlrd raise these for bytes that are not a readable BIFF workbook
+    # (HTML or text saved as .xls, truncated containers); still the file's format.
     known = (table_import.TableImportError, feedback_import.FeedbackImportError,
-             csv.Error, UnicodeError, zipfile.BadZipFile)
+             csv.Error, UnicodeError, zipfile.BadZipFile, OleFileError, xlrd.XLRDError, CompDocError)
     visiting, checked = set(), set()
 
     def visit(value):
@@ -349,7 +355,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
            transaction_status_policy=None, subaccount_choice=None, recognize_material_feedback=False,
            reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
-           transaction_text_columns=False):
+           transaction_text_columns=False, member_isolation=None):
     # Never retain a previous large preview beside a newly parsed plan.
     import_preview_cache.discard()
     status_option = {"transaction_status_policy": transaction_status_policy} if transaction_status_policy else {}
@@ -428,7 +434,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                                               if intake_policy == _INTAKE_POLICY and table_profile in table_archive.EVIDENCE_PROFILES
                                                               else None),
                                             pdf_member_observations=pdf_member_observations,
-                                            _trial_members=trial_members,
+                                            _trial_members=trial_members, member_isolation=member_isolation,
                                             narrative_decisions=narrative_decisions, **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
                         else table_import.parse(source, suffix=suffix, mode=mode, mapping=mapping,
                                                 profile=table_profile,
@@ -1154,6 +1160,15 @@ def _table_summary(plan):
                   else (record for record in records if record["disposition"] == "unresolved"))
     if scope := plan.get("_posting_selected_results"):
         unresolved = (rec for rec in unresolved if str(rec["source_row"]) in scope)
+    # Retained members that were not read: unreadable ones with their own
+    # reason, and those of a format not yet supported.
+    attachments = {member["member_path"] for member in plan["members"] if member["role"] == "attachment"}
+    failures = [{"member_path": record["member_path"],
+                 "reason": record["details"]["reason"] if record["reason_code"] == table_archive.UNREADABLE_REASON else "格式尚未适配，原件已保留"}
+                for record in (plan["records"].select(disposition="unresolved") if isinstance(plan["records"], StagedSequence)
+                               else plan["records"])
+                if record["member_path"] in attachments
+                and record["reason_code"] in {table_archive.UNREADABLE_REASON, "unsupported_attachment"}] if attachments else []
     return {"profile": plan["profile"], "record_total": len(plan["records"]),
             "accepted": len(plan["rows"]),
             "cancelled": stats.get("cancelled", 0), "excluded_flows": 0, "effective_added": None,
@@ -1162,6 +1177,7 @@ def _table_summary(plan):
             # Absent when there is none, as in the v1 receipt, so the stored
             # legacy receipt and its v1 reading stay the same document.
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
+            **({"member_failures": failures} if failures else {}),
             "mapping_evidence": [{key: str(value) for key, value in entry.items()}
                                  for entry in plan["mapping_evidence"]],
             "unsupported_attachments": stats["reason_counts"].get("unsupported_attachment", 0),
@@ -1511,9 +1527,13 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                        if surface=="v1" and not intake_trial and posting_owner.active else None)
     if expected_size > _max_upload:
         raise ServiceError(400, "file_too_large", "文件超过 300MB，请拆分后重新上传")
+    if suffix == ".zip" and table_archive.encrypted(source):
+        failure = ServiceError(400, "encrypted_archive", table_archive.ENCRYPTED_ARCHIVE_MESSAGE)
+        failure.failure_kind = "file"
+        raise failure
     # The request owns this seekable spool until the worker has returned.
     # Failed parsing never creates a retained original.
-    parsed, created, reference_basis = None, False, None
+    parsed, created, reference_basis, member_isolation = None, False, None, None
     status_policy = table_import.TRANSACTION_STATUS_POLICY if surface == "v1" and intake_trial and not is_pdf else None
     try:
         if cancelled.is_set():
@@ -1535,15 +1555,21 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 resolve_evidence = (resolve_evidence or intake_trial or evidence_resolution.complete_family(source)
                                     or evidence_resolution.declared_auxiliary_family(source))
                 archive_profile = table_archive.evidence_profile(source)
-            table_profile = (((archive_profile if resolve_evidence or archive_profile in table_archive.XLS_EVIDENCE_PROFILES else table_archive.PROFILE)
+            # A table archive with members beyond the CSV-only reading (XLS,
+            # XLSX, text, attachments) is read like a directory.
+            table_profile = (((archive_profile if resolve_evidence or archive_profile in table_archive.XLS_EVIDENCE_PROFILES
+                               or table_archive.needs_directory_rules(source) else table_archive.PROFILE)
                               if books or suffix == ".rar" or table_archive.should_parse(source, native_observations=True, retain_opaque=intake_trial) else None)
                              if suffix in {".zip", ".rar"} else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
+            if suffix in {".zip", ".rar"} and table_profile in table_archive.SUPPORTED_PROFILES and not books:
+                member_isolation = table_archive.MEMBER_ISOLATION_POLICY
             parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
                             feedback_profile=feedback_import.MICROSECOND_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
                             _auto_event_profile=table_profile in table_import.CLOSED_BANK_SUCCESSORS,
                             intake_policy=_INTAKE_POLICY if intake_trial else None,
                             pdf_member_observations=pdf_member_observations, narrative_decisions=intake_trial,
                             trial_members=trial_members, transaction_status_policy=status_policy,
+                            member_isolation=member_isolation,
                             recognize_material_feedback=surface == "v1", reported_bank_name_roles=True,
                             retain_physical_csv=surface == "v1" and not intake_trial,
                             direction_alternatives=surface == "v1" and not intake_trial,
@@ -1621,6 +1647,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             request[_TRANSACTION_STATUS_POLICY] = status_policy
         if pdf_member_observations:
             request[_PDF_MEMBER_OBSERVATIONS] = True
+        if member_isolation:
+            request[_MEMBER_ISOLATION] = member_isolation
         evidence_resolution.operation_context(parsed, session["sha256"])
         pure_stamp = None if is_pdf else import_preview_cache.stamp(parsed)
         with db.transaction():
@@ -2049,6 +2077,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                             retain_physical_csv=refresh_direct_endpoints,
                             transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
                             pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
+                            member_isolation=request.get(_MEMBER_ISOLATION),
                             narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
         try:
             if (reference_trial is not None and not (reference_rule and expected_numbers is not None)
@@ -2281,6 +2310,7 @@ def _run(import_id):
                         intake_policy=request.get(_INTAKE_KEY),
                         transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
                         pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
+                        member_isolation=request.get(_MEMBER_ISOLATION),
                         narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
             evidence_resolution.operation_context(parsed, session["sha256"])
             _frame, sheet, mode, mapping, rows, stats = parsed
@@ -2658,7 +2688,8 @@ def _old_direction_alternatives_changed(session, stored, profile, columns):
     # A later region may declare a role absent from the first saved column list.
     with _source(session, snapshot=True) as original:
         parsed = _parse(original, suffix=session["suffix"], table_profile=profile, direction_alternatives=True,
-                        reference_policy=stored.get("reference_policy"), verified_reference=stored.get(_REFERENCE_COLUMNS_TRIAL))
+                        reference_policy=stored.get("reference_policy"), verified_reference=stored.get(_REFERENCE_COLUMNS_TRIAL),
+                        member_isolation=stored.get(_MEMBER_ISOLATION))
     try:
         return _direction_alternatives_present(parsed[0].attrs["table_plan"])
     finally:
@@ -2690,6 +2721,7 @@ def _old_bank_name_ready_changed(session, stored, profile, columns):
                         reported_bank_name_roles=True,
                         intake_policy=stored.get(_INTAKE_KEY),
                         pdf_member_observations=stored.get(_PDF_MEMBER_OBSERVATIONS) is True,
+                        member_isolation=stored.get(_MEMBER_ISOLATION),
                         narrative_decisions=stored.get(_NARRATIVE_DECISIONS) is True)
     try:
         return _bank_name_mapping_present(parsed[0].attrs["table_plan"])
@@ -2949,6 +2981,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                         request[key] = source_roles
             if stored.get(_PDF_MEMBER_OBSERVATIONS) is True:
                 request[_PDF_MEMBER_OBSERVATIONS] = True
+            if _MEMBER_ISOLATION in stored:
+                request[_MEMBER_ISOLATION] = stored[_MEMBER_ISOLATION]
             if stored.get(_NARRATIVE_DECISIONS) is True:
                 request[_NARRATIVE_DECISIONS] = True
             if stored.get(_ACCOUNT_USE_CODE_TRIAL) is True:

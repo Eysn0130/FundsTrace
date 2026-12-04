@@ -1697,10 +1697,13 @@ def _table_journals(check, paths):
                 if wrong_scope is None:
                     field_description_members.add((source_id, path))
             if role == "attachment":
-                expected = "non_business_attachment" if details.get("attachment_kind") == "finder_metadata" else "unsupported_attachment"
+                expected = ("non_business_attachment" if details.get("attachment_kind") == "finder_metadata"
+                            or details.get("attachment_kind") == "system_metadata" and source_profiles[source_id] in table_archive.SUPPORTED_PROFILES
+                            else "unsupported_attachment")
                 if reason == table_archive.UNREADABLE_REASON:
-                    if (source_profiles[source_id] not in table_archive.EVIDENCE_PROFILES
-                            or details.get(table_archive.RETENTION_DETAIL) != table_archive.MEMBER_RETENTION_POLICY
+                    policy = details.get(table_archive.RETENTION_DETAIL)
+                    if (not (policy == table_archive.MEMBER_RETENTION_POLICY and source_profiles[source_id] in table_archive.EVIDENCE_PROFILES
+                             or policy == table_archive.MEMBER_ISOLATION_POLICY and source_profiles[source_id] in table_archive.SUPPORTED_PROFILES)
                             or details.get("attachment_kind") not in (".csv", ".tsv", ".txt", ".xls", ".xlsx")):
                         _invalid("不可读成员处置与来源版本不一致")
                     expected = table_archive.UNREADABLE_REASON

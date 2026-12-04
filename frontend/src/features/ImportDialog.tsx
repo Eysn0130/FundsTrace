@@ -413,7 +413,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
                 第 {currentIssue.notes.map(note => note.source_row).join('、')} 行</>}）</>}
           </p> : preview?.layout_model_trial_conflict ? <p>本方字段存在冲突。调整映射后重新预览。</p>
             : <p>原列、说明原行和全表流水已核证。可开始导入。</p>}</div>}
-          {attachment && <p role="note">{attachmentReason ? feedbackReason(attachmentReason) : '附件内容暂不可预览。'}</p>}
+          {attachment && <p role="note">{selected?.failure ? `未导入：${selected.failure}` : attachmentReason ? feedbackReason(attachmentReason) : '附件内容暂不可预览。'}</p>}
 
           {item.error && <div className={unknown || complete || item.phase === 'skipped' ? 'warning-banner' : 'error-banner'} role="alert"><span>{item.error}</span>{unknown && <p>导入结果暂无法确认，请重新查询进度，确认前不会再次提交。</p>}{unknown && item.importId && <button className="button secondary" onClick={() => void flow?.query(item.id)}>重新查询进度</button>}{item.phase === 'failed' && item.importId && (item.preview || item.resume?.source_available) && item.job?.recoverable !== false && <button className="button secondary" onClick={() => void flow?.repreview(item.id)}>{item.preview ? '重新预览后重试' : '重试恢复预览'}</button>}</div>}
 

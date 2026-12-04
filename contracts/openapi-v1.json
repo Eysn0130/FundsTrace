@@ -3223,6 +3223,26 @@
         "title": "ImportLayoutWindow",
         "type": "object"
       },
+      "ImportMemberFailure": {
+        "additionalProperties": false,
+        "description": "A directory or archive member that was retained but could not be read.",
+        "properties": {
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_path",
+          "reason"
+        ],
+        "title": "ImportMemberFailure",
+        "type": "object"
+      },
       "ImportMemberResult": {
         "additionalProperties": false,
         "properties": {
@@ -10127,6 +10147,13 @@
               "type": "object"
             },
             "title": "Mapping Evidence",
+            "type": "array"
+          },
+          "member_failures": {
+            "items": {
+              "$ref": "#/components/schemas/ImportMemberFailure"
+            },
+            "title": "Member Failures",
             "type": "array"
           },
           "members": {

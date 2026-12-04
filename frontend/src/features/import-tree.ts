@@ -4,6 +4,8 @@ export interface ImportTreeNode {
   id: string; itemId: string; name: string; path: string; kind: 'file' | 'folder' | 'archive' | 'sheet';
   children: ImportTreeNode[]; memberPaths: string[]; fileCount: number; dispositions: Record<string, number>;
   attachment?: boolean;
+  /** The member could not be read; it was retained and not imported. */
+  failure?: string;
   containsAttachments?: boolean;
   sizeBytes?: number;
   dataRows?: number;
@@ -27,6 +29,7 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
     const lookup = new Map<string, ImportTreeNode>([['', root]]);
     const members = summary?.members ?? [];
     const membersByPath = new Map(members.map(member => [member.member_path, member]));
+    const failures = new Map((tableSummary?.member_failures ?? []).map(failure => [failure.member_path, failure.reason]));
     for (const member of members) {
       const parts = root.kind === 'file' && ['table.csv', item.filename].includes(member.member_path) ? [] : member.member_path.split('/');
       if (root.kind === 'folder' && parts[0] === root.name) parts.shift();
@@ -55,6 +58,7 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
       if (!node.children.length && soleMember?.role === 'attachment') {
         node.kind = 'file';
         node.attachment = true;
+        node.failure = failures.get(soleMember.member_path);
       }
       const descendants = node.children.reduce((total, child) => total + finish(child), 0);
       node.fileCount = node.kind === 'file' ? 1 : node.children.length ? descendants : node.kind === 'sheet' ? 1 : 0;
@@ -62,7 +66,9 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
         const member = membersByPath.get(path);
         if (member?.role === 'attachment') node.containsAttachments = true;
         else if (member) node.dataRows = (node.dataRows ?? 0) + member.row_count;
-        for (const [key, count] of Object.entries(outcomes.get(path) ?? {})) {
+        for (const [disposition, count] of Object.entries(outcomes.get(path) ?? {})) {
+          // A member that could not be read is not imported; it is not a row awaiting review.
+          const key = failures.has(path) && disposition === 'unresolved' ? 'not_imported' : disposition;
           node.dispositions[key] = (node.dispositions[key] ?? 0) + count;
         }
       }

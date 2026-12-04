@@ -45,3 +45,10 @@ it('distinguishes confirmed failure and stop and never replays completion motion
   view.rerender(<ImportStepper items={[item('done',result)]} processing={false} total={1} confirmed={1} animateCompletion={false} />);
   expect(screen.getByText('导入完成')).toBeTruthy();expect(document.querySelector('[data-animate-completion="true"]')).toBeNull();expect(document.querySelector('.ft-progress.is-complete')).toBeNull();
 });
+it('reports members that could not be read as not imported, never as records to review',()=>{
+  const failures={...tableSummary,unresolved:1,non_monetary:0,member_failures:[{member_path:'folder/b.xls',reason:'XLS工作簿损坏、加密或格式不受支持'}]};
+  const view=render(<ImportStepper items={[item('done',{...result,skipped:1,table_summary:failures})]} processing={false} total={1} confirmed={1} />);
+  expect(screen.getByText('完成，部分文件未导入')).toBeTruthy();expect(screen.queryByText('完成，待核对')).toBeNull();
+  view.rerender(<ImportStepper items={[item('done',{...result,skipped:2,table_summary:{...failures,unresolved:2}})]} processing={false} total={1} confirmed={1} />);
+  expect(screen.getByText('完成，待核对')).toBeTruthy();
+});
