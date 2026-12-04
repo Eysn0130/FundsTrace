@@ -1,8 +1,9 @@
 """Pending same-pair groups (ticket P0-2; counting changed by P0-3).
 
-Two own-ledger records of one key that the 120-second and same-day rules did
-not fold are registered as a group when within 24 hours (or same/adjacent wall
-date when a side has date precision or the time bases differ). Until a user
+Two own-ledger records of one key that the 120-second, same-day and three-day
+rules did not fold are registered as a group when within 10 natural days (F35,
+ruling P2; within 24 hours, or the same or adjacent date, before). The single
+pairs below lie 5 days apart, past the three-day rule. Until a user
 decides, every record counts as recorded (maintainer decision 2026-12-02: the
 canvas shows what the records say and marks the edge); "same" folds the pairs
 as light linked rows, "separate" counts every record.
@@ -10,6 +11,9 @@ as light linked rows, "separate" counts every record.
 from app import mirror_pairs
 from test_cross_source_support import register, withdraw
 from test_ledger_mirror_pairs import ledger, listing, stats, track_all
+
+# Five days after 2026-01-02 10:00:00: past the three-day rule, still pending (F35).
+LATER = "2026-01-07 10:10:00"
 
 
 def payer(*times, amount="100.00"):
@@ -63,15 +67,15 @@ def name_pairs(client, cid, pairs, verdict="same"):
         assert response.status_code == 200, response.text
 
 
-def test_a_ten_minute_pair_counts_as_recorded_until_judged_and_can_be_changed(client, make_case):
-    cid, _ = setup(client, make_case, "Synthetic ten minute pair", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+def test_a_five_day_pair_counts_as_recorded_until_judged_and_can_be_changed(client, make_case):
+    cid, _ = setup(client, make_case, "Synthetic five day pair", ["2026-01-02 10:00:00"], [LATER])
     assert upper(client, cid) == (2, "200.00", 0)
     # Pending rows are listed plainly: no light row, no link.
     assert [item["mirror_role"] for item in listing(client, cid)["items"]] == [None, None]
     graph = pending(client, cid)
     [group] = graph["mirror_pending"]
-    assert (group["payer_ids"].__len__(), group["payee_ids"].__len__(), group["score_same"]) == (1, 1, 85)
-    assert group["facts"]["pairs"][0]["gap_seconds"] == 600
+    assert (group["payer_ids"].__len__(), group["payee_ids"].__len__(), group["score_same"]) == (1, 1, 60)
+    assert group["facts"]["pairs"][0]["gap_seconds"] == 5 * 86400 + 600
     assert graph["edges"][0]["cnt"] == 2 and graph["edges"][0]["total"] == "200.00"
 
     separate = decide(client, cid, group, "separate")
@@ -108,14 +112,16 @@ def test_three_against_two_beyond_tolerance_counts_five_until_judged(client, mak
     assert upper(client, cid) == (3, "300.00", 2)
 
 
-def test_a_date_only_side_registers_with_the_next_morning(client, make_case):
-    cid = make_case("Synthetic date only next morning")
+def test_a_date_only_side_registers_five_days_on(client, make_case):
+    """A date-only payment and a receipt 5 days later wait (F35); the next morning folds by the three-day
+    rule (test_mirror_three_day_window)."""
+    cid = make_case("Synthetic date only five days on")
     register(client, cid, ledger("payer.csv", ["2026-01-01,SYN-A-0001,SYN-B-0002,借,1.00,999.00",
                                                "2026-01-03,SYN-A-0001,SYN-B-0002,借,100.00,899.00",
                                                "2026-01-06,SYN-A-0001,SYN-B-0002,借,2.00,897.00"]))
     register(client, cid, ledger("payee.csv", ["2026-01-01 08:00:00,SYN-B-0002,SYN-A-0001,贷,3.00,503.00",
-                                               "2026-01-04 08:00:00,SYN-B-0002,SYN-A-0001,贷,100.00,603.00",
-                                               "2026-01-06 08:00:00,SYN-B-0002,SYN-A-0001,贷,4.00,607.00"]))
+                                               "2026-01-08 08:00:00,SYN-B-0002,SYN-A-0001,贷,100.00,603.00",
+                                               "2026-01-09 08:00:00,SYN-B-0002,SYN-A-0001,贷,4.00,607.00"]))
     hundred = [item for item in listing(client, cid)["items"] if item["amount"] == "100.00"]
     assert len(hundred) == 2
     groups = mirror_pairs.groups_for_rows(cid, [int(item["id"]) for item in hundred])
@@ -182,21 +188,21 @@ def test_imbalanced_groups_across_bases_or_dates_reach_the_maximum_matching():
 
 
 def test_withdrawing_a_side_invalidates_the_decision(client, make_case):
-    cid, sources = setup(client, make_case, "Synthetic decision withdrawal", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    cid, sources = setup(client, make_case, "Synthetic decision withdrawal", ["2026-01-02 10:00:00"], [LATER])
     [group] = pending(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "separate").status_code == 200
     assert upper(client, cid)[0] == 2
     assert withdraw(client, cid, sources[1]) == 200
     assert upper(client, cid)[0] == 1
     # Re-import the same side: the decision bound the old records and sources.
-    register(client, cid, payee("2026-01-02 10:10:00"))
+    register(client, cid, payee(LATER))
     assert upper(client, cid) == (2, "200.00", 0)
     assert len(pending(client, cid)["mirror_pending"]) == 1
 
 
 def test_requests_for_another_group_or_case_are_refused(client, make_case):
-    cid, _ = setup(client, make_case, "Synthetic refused decision", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
-    other, _ = setup(client, make_case, "Synthetic other decision", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    cid, _ = setup(client, make_case, "Synthetic refused decision", ["2026-01-02 10:00:00"], [LATER])
+    other, _ = setup(client, make_case, "Synthetic other decision", ["2026-01-02 10:00:00"], [LATER])
     [group] = pending(client, cid)["mirror_pending"]
     revision = client.get("/api/graph", params={"case_id": other}).json()["analysis_revision"]
     response = client.post(f"/api/v1/cases/{other}/mirror-decisions", json={
@@ -222,7 +228,7 @@ def package_meta(content):
 
 def test_decisions_survive_package_round_trips_and_repeated_imports(client, make_case):
     for verdict, expected in (("separate", (2, "200.00", 0)), ("same", (1, "100.00", 1))):
-        cid, _ = setup(client, make_case, f"Synthetic packaged {verdict}", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+        cid, _ = setup(client, make_case, f"Synthetic packaged {verdict}", ["2026-01-02 10:00:00"], [LATER])
         [group] = pending(client, cid)["mirror_pending"]
         assert decide(client, cid, group, verdict).status_code == 200
         content, restored = export_import(client, cid)
@@ -236,7 +242,7 @@ def test_decisions_survive_package_round_trips_and_repeated_imports(client, make
 
 
 def test_a_case_without_decisions_keeps_its_ordinary_format(client, make_case):
-    cid, _ = setup(client, make_case, "Synthetic undecided package", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    cid, _ = setup(client, make_case, "Synthetic undecided package", ["2026-01-02 10:00:00"], [LATER])
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
     assert meta["format"] in range(2, 8) and "base_format" not in meta
@@ -246,7 +252,7 @@ def test_a_case_without_decisions_keeps_its_ordinary_format(client, make_case):
 
 def test_a_format_eight_package_without_base_or_with_bad_references_is_refused(client, database, make_case):
     import io, json, zipfile
-    cid, _ = setup(client, make_case, "Synthetic broken package", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    cid, _ = setup(client, make_case, "Synthetic broken package", ["2026-01-02 10:00:00"], [LATER])
     [group] = pending(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "same").status_code == 200
     content = client.get(f"/api/cases/{cid}/export").content
@@ -281,7 +287,7 @@ def test_a_format_eight_package_without_base_or_with_bad_references_is_refused(c
 
 
 def test_deleting_the_case_leaves_no_group_or_decision_rows(client, database, make_case):
-    cid, _ = setup(client, make_case, "Synthetic delete decisions", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    cid, _ = setup(client, make_case, "Synthetic delete decisions", ["2026-01-02 10:00:00"], [LATER])
     [group] = pending(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "same").status_code == 200
     assert client.delete(f"/api/cases/{cid}").status_code == 200
@@ -293,9 +299,10 @@ def test_a_sourceless_base_format_two_case_keeps_its_decision(client, database, 
     from datetime import datetime
     from decimal import Decimal
     cid = make_case("Synthetic sourceless decision")
-    for minute, own in ((0, "SYN-A"), (10, "SYN-B")):
+    # Five days apart: past the three-day rule (F35), so the pair waits.
+    for day, minute, own in ((2, 0, "SYN-A"), (7, 10, "SYN-B")):
         database.q("""insert into flows(case_id,trade_time,payer_account,payee_account,amount,currency,self_account)
-            values (?,?,?,?,?,?,?) returning id""", [cid, datetime(2026, 1, 2, 10, minute), "SYN-A", "SYN-B",
+            values (?,?,?,?,?,?,?) returning id""", [cid, datetime(2026, 1, day, 10, minute), "SYN-A", "SYN-B",
                                                        Decimal("100.00"), "CNY", own])
     with database.transaction():
         mirror_pairs.rebuild(cid)
@@ -311,7 +318,7 @@ def test_a_sourceless_base_format_two_case_keeps_its_decision(client, database, 
 def test_exports_state_undecided_groups_only_when_present(client, make_case):
     import io
     import openpyxl
-    cid, _ = setup(client, make_case, "Synthetic export note", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    cid, _ = setup(client, make_case, "Synthetic export note", ["2026-01-02 10:00:00"], [LATER])
     graph = pending(client, cid)
     revision = graph["analysis_revision"]
     note = "1 组可能为同一笔的两侧记录尚未认定，暂按原始记录分别计"
@@ -360,7 +367,7 @@ def test_a_source_pair_inside_a_pending_group_is_not_deducted_and_counts_two_whe
     from decimal import Decimal
     from app import funds_projection
     from app.services import trial_pair_comparison
-    cid, _ = setup(client, make_case, "Synthetic pending with source pair", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    cid, _ = setup(client, make_case, "Synthetic pending with source pair", ["2026-01-02 10:00:00"], [LATER])
     ids = sorted(int(item["id"]) for item in listing(client, cid)["items"])
     monkeypatch.setattr(trial_pair_comparison, "canvas_ledger_pairs", lambda *args, **kwargs: [
         {"flow_ids": ids, "currency": "CNY", "amount": Decimal("100.00")}])
@@ -374,20 +381,20 @@ def test_a_source_pair_inside_a_pending_group_is_not_deducted_and_counts_two_whe
 
 
 def test_adding_a_repeated_original_keeps_the_decision(client, make_case):
-    cid, _ = setup(client, make_case, "Synthetic repeated original", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    cid, _ = setup(client, make_case, "Synthetic repeated original", ["2026-01-02 10:00:00"], [LATER])
     [group] = pending(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "separate").status_code == 200
     assert upper(client, cid)[0] == 2
     # The same payee file again adds a source to the existing record. The
     # verdict is about the two records, which are both still there.
-    register(client, cid, payee("2026-01-02 10:10:00"))
+    register(client, cid, payee(LATER))
     assert upper(client, cid) == (2, "200.00", 0)
     assert pending(client, cid)["mirror_pending"] == []
 
 
 def test_a_zoned_base_format_seven_case_keeps_its_decision(client, make_case):
     cid, _ = setup(client, make_case, "Synthetic zoned decision",
-                   ["2026-01-02T10:00:00+08:00"], ["2026-01-02T10:10:00+08:00"])
+                   ["2026-01-02T10:00:00+08:00"], ["2026-01-07T10:10:00+08:00"])
     [group] = pending(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "separate").status_code == 200
     content, restored = export_import(client, cid)
@@ -397,11 +404,11 @@ def test_a_zoned_base_format_seven_case_keeps_its_decision(client, make_case):
 
 
 def test_a_case_whose_decision_lost_its_sources_exports_without_it(client, make_case):
-    cid, sources = setup(client, make_case, "Synthetic dead decision", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    cid, sources = setup(client, make_case, "Synthetic dead decision", ["2026-01-02 10:00:00"], [LATER])
     [group] = pending(client, cid)["mirror_pending"]
     assert decide(client, cid, group, "separate").status_code == 200
     assert withdraw(client, cid, sources[1]) == 200
-    register(client, cid, payee("2026-01-02 10:10:00"))
+    register(client, cid, payee(LATER))
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
     assert meta["format"] != 8 and not any(name.startswith("mirror_") for name in names)
@@ -414,7 +421,7 @@ def test_a_source_pair_reaching_outside_a_pending_group_still_deducts(client, ma
     from app import funds_projection
     from app.services import trial_pair_comparison
     cid, _ = setup(client, make_case, "Synthetic pending with outside pair",
-                   ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00", "2026-01-05 10:00:00"])
+                   ["2026-01-02 10:00:00"], [LATER, "2026-01-20 10:00:00"])
     items = listing(client, cid)["items"]
     ids = {int(item["id"]) for item in items}
     [group] = pending(client, cid)["mirror_pending"]

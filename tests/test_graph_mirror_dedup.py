@@ -20,13 +20,26 @@ ISO = {"CNY", "USD"}
 
 
 def fold_oracle(rows):
-    """Return the IDs the 120-second rule folds.
+    """Return the IDs the 120-second and three-day rules fold.
 
-    Records it leaves, of one key on opposite own ledgers within 24 hours, form
-    pending groups that count as recorded until judged (P0-3, maintainer
-    decision 2026-12-02), so they fold nothing here.
+    Of the records the 120-second rule leaves, a payer's and a payee's record of
+    one key, of one time basis, within 3 natural days of each other and each the
+    other's only such record, fold too (F35, ruling P2; the later one is folded).
+    Others of one key on opposite own ledgers within 10 days form pending groups
+    that count as recorded until judged (P0-3, maintainer decision 2026-12-02),
+    so they fold nothing here.
     """
-    folded, _ = _rule_folds(rows)
+    folded, paired = _rule_folds(rows)
+    left = [row for row in rows if row["id"] not in paired and row["trade_time"] is not None and _own_side(row)]
+    near = lambda one, other: (_own_side(one) != _own_side(other)
+                               and (one["payer_account"], one["payee_account"], one["amount"], one["currency"])
+                               == (other["payer_account"], other["payee_account"], other["amount"], other["currency"])
+                               and abs((one["trade_time"].date() - other["trade_time"].date()).days) <= 3)
+    for row in left:
+        [other, *more] = [other for other in left if near(row, other)] or [None]
+        if (other is not None and not more and [item for item in left if near(other, item)] == [row]
+                and (row.get("trade_time_utc") is None) == (other.get("trade_time_utc") is None)):
+            folded.add(max((row, other), key=lambda item: (item["trade_time"], item["id"]))["id"])
     return folded
 
 
@@ -216,9 +229,9 @@ def test_pairing_uses_time_then_id_and_oldest_unmatched_record(client, database,
     assert sum(row["amount"] for row in candidates) == Decimal("200.00")
 
 
-# 121 s is beyond the rule: the pair is a pending group (P0-2) that counts as
-# recorded until judged (P0-3, maintainer decision 2026-12-02), not a fold.
-@pytest.mark.parametrize("seconds,rules,counted", [(120, {"120s"}, 1), (120.9, {"120s"}, 1), (121, set(), 2)])
+# 121 s is beyond the 120-second rule; the only pair within 3 days, it folds by the
+# three-day rule (F35, ruling P2). Before F35 it was a pending group (P0-2).
+@pytest.mark.parametrize("seconds,rules,counted", [(120, {"120s"}, 1), (120.9, {"120s"}, 1), (121, {"three_day"}, 1)])
 def test_existing_120_second_boundary_is_preserved(client, database, make_case, seconds, rules, counted):
     graph, candidates = seed_graph(client, database, make_case, [
         {"self_account": "SYN-A", "second": 0},
@@ -227,7 +240,7 @@ def test_existing_120_second_boundary_is_preserved(client, database, make_case, 
     assert len(candidates) == counted
     case_id = database.q_raw("select case_id from flows order by id desc limit 1")[0]["case_id"]
     assert {row["rule"] for row in database.q_raw("select rule from mirror_pairs where case_id=?", [case_id])} == rules
-    assert len(database.q_raw("select 1 from mirror_groups where case_id=? and verdict is null", [case_id])) == int(not rules)
+    assert len(database.q_raw("select 1 from mirror_groups where case_id=? and verdict is null", [case_id])) == 0
 
 
 # v0.1.14 also paired two blank currencies; P0-1 folds only ISO currencies, so

@@ -213,6 +213,14 @@ def install_source_views(connection):
         left join resolved_endpoints e on e.case_id=c.case_id and e.flow_id=c.flow_id and e.role=c.role
         where c.own_card<>c.own_account and c.own_account=case c.role
             when 'payer' then f.payer_account when 'payee' then f.payee_account when 'self' then f.self_account end""")
+    # A card a source states beside its own account, and beside no other
+    # account, is that account's card (F34): flows naming the card are read on
+    # the account. A card stated beside two accounts names neither.
+    connection.execute("""create or replace view card_account_aliases as
+        select c.case_id,c.own_card card,min(c.own_account) account
+        from flow_source_cards c join flows f on f.case_id=c.case_id and f.id=c.flow_id
+        where c.own_card<>c.own_account and c.own_account=f.self_account
+        group by c.case_id,c.own_card having count(distinct c.own_account)=1""")
     # Aggregate before joining a flow reader: aliases must not multiply money
     # rows. Multiple cards for one posting/owner have no preferred card.
     connection.execute("""create or replace view flow_source_card_projection as

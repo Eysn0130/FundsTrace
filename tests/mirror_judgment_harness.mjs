@@ -458,6 +458,21 @@ test('the dot needs an open pair on the edge, not just a member of each side', (
   assert.deepEqual(JSON.parse(JSON.stringify(hits)), [[{ group_key: 'g', anchor: '2' }]], 'opened at the open pair');
 });
 
+// F34: a payment written to a card on one ledger and booked on its owner's
+// account on the other, linked by name only, sits on two edges: both carry the
+// dot, each opening at its own record. A pair whose other record is off the
+// canvas marks nothing.
+test('an open pair across two edges marks both', () => {
+  const h = harness([]);
+  const linked = { group_key: 'n', payer_ids: ['1'], payee_ids: ['2'], member_ids: ['1', '2'],
+    facts: { pairs: [] }, open_pairs: [['1', '2']] };
+  const edges = [{ source: 'A', target: 'CARD', ids: [1] }, { source: 'A', target: 'ACCOUNT', ids: [2] }];
+  assert.deepEqual(h.dots(edges, [linked]), ['A=>CARD', 'A=>ACCOUNT']);
+  const hits = h.run(`[...mirrorDotEdgeHits(${JSON.stringify(edges)}, ${JSON.stringify([linked])}).values()]`);
+  assert.deepEqual(JSON.parse(JSON.stringify(hits)), [[{ group_key: 'n', anchor: '1' }], [{ group_key: 'n', anchor: '2' }]]);
+  assert.deepEqual(h.dots(edges.slice(0, 1), [linked]), [], 'the other record is not on the canvas');
+});
+
 // Second recheck, item 6: a listed pair names each original row by its local
 // serial, balance and source line, so a voucher can be matched to it.
 test('each listed pair shows the serial, balance and source line of its two rows', () => {

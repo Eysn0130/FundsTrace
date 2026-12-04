@@ -21,6 +21,10 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
 3. Remaining records pair on the same source date when at least one side has
    date precision only, unless that date is the first or last day of either
    ledger's coverage. The timed record is kept.
+3a. Remaining records within 3 natural days of each other fold when each is
+   the other's only candidate there, by the same time basis (the three-day
+   rule, F35 ruling P2; see _three_day). Records within 10 natural days are
+   otherwise registered for judgment; further apart they are two payments.
 4. Within each rule the pairs are a maximum matching of the records the rule
    allows to pair (v8): a contradicting pair never takes a record that another
    pair needs. Among maximum matchings, pairs naming one number come first,
@@ -57,9 +61,14 @@ import unicodedata
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v15"
+POLICY = "ledger-mirror-pairs-v16"
 TOLERANCE = timedelta(seconds=120)
-PENDING_WINDOW = timedelta(hours=24)
+# The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
+# only pair folds by rule (_three_day); within PENDING_DAYS the records wait
+# for judgment; further apart they are two payments.
+RULE_DAYS, PENDING_DAYS = timedelta(days=3), timedelta(days=10)
+# Candidates of one record past which the three-day rule reads competition.
+RULE_SCAN = 64
 GROUP_LIMIT = 64
 DAY = timedelta(days=1)
 _CURRENCIES_SQL = "(" + ",".join("'" + value + "'" for value in sorted(_ISO_CURRENCIES)) + ")"
@@ -115,7 +124,7 @@ def _precision(case_id, rows):
         key = (row["payer_account"], row["payee_account"], row["amount"], row["currency"],
                row["self_account"] != row["payer_account"])
         day = row["trade_time"].date()
-        return any(_shift(day, DAY * delta) in days.get(key, ()) for delta in (-1, 0, 1))
+        return any(_shift(day, DAY * delta) in days.get(key, ()) for delta in range(-PENDING_DAYS.days, PENDING_DAYS.days + 1))
 
     midnight = [row["id"] for row in rows if row["trade_time"] is not None
                 and row["trade_time"].hour == row["trade_time"].minute == row["trade_time"].second == 0
@@ -878,7 +887,9 @@ def _rule_key(row):
 
 
 def _pending_key(row):
-    return row["payer_account"], row["payee_account"], row["amount"], row["currency"]
+    """The key a record waits under: its own, or the one its counterparty's name links it to."""
+    return (row["link_payer"] or row["payer_account"], row["link_payee"] or row["payee_account"],
+            row["amount"], row["currency"])
 
 
 def _key_order(item):
@@ -1120,13 +1131,23 @@ def _keeping(found, classes):
 
 
 def _pending_candidates(case_id, used):
-    """Opposite own-ledger records of one key left unfolded by the rules."""
+    """Opposite own-ledger records of one key left unfolded by the rules.
+
+    A record whose counterparty has no own ledger in the case (a card number,
+    say, while the owner's ledger books by account) is linked by name alone
+    (F34): when the counterparty name it states is the own name one ledger
+    states, and exactly one such ledger holds an opposite record of this
+    amount and currency with the same other party, the record waits under
+    that ledger's key (``link_payer`` / ``link_payee``), never folded by a
+    rule: nothing but the name ties the two accounts."""
     rows = db.q_raw(f"""with base as (
             select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
-                f.trade_time,f.trade_time_utc,f.summary,f.trade_no,
+                f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.payer_name,f.payee_name,
                 f.raw_payer_account,f.raw_payee_account,f.raw_self_account,f.payer_card,f.payee_card,f.self_card,
                 f.self_source_card,f.payer_display_account,f.payee_display_account,f.self_display_account,
-                case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis
+                case when f.trade_time_utc is not null then 'utc' else 'unqualified' end basis,
+                exists(select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
+                       and m.status='conflict') event_conflict
             from effective_flows f
             where f.case_id=? and f.amount>0 and f.currency in {_CURRENCIES_SQL}
               and coalesce(f.payer_account,'')<>'' and coalesce(f.payee_account,'')<>''
@@ -1138,11 +1159,32 @@ def _pending_candidates(case_id, used):
               -- rule pair, but the user may still judge them.
               and not exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                               and (m.status='confirmed' or m.status='conflict' and m.reason<>'conflicting_event_facts'))
+        ), own as (
+            select distinct self_account account from effective_flows where case_id=? and coalesce(self_account,'')<>''
+        ), named as (
+            select distinct self_account account,trim(self_name) own_name from effective_flows
+            where case_id=? and coalesce(trim(self_name),'')<>''
+        ), loose as (
+            select b.id,b.self_account=b.payer_account paying,b.payer_account,b.payee_account,b.amount,b.currency,
+                case when b.self_account=b.payer_account then b.payee_account else b.payer_account end counter,
+                trim(case when b.self_account=b.payer_account then b.payee_name else b.payer_name end) counter_name
+            from base b
+        ), linked as (
+            select l.id,l.paying,min(n.account) link_account from loose l join named n on n.own_name=l.counter_name
+            where l.counter not in (select account from own) and n.account<>l.counter
+              and exists (select 1 from base o where o.self_account=n.account and o.amount=l.amount and o.currency=l.currency
+                  and case when l.paying then o.payer_account=l.payer_account and o.payee_account=n.account
+                           else o.payee_account=l.payee_account and o.payer_account=n.account end)
+            group by l.id,l.paying having count(distinct n.account)=1
+        ), keyed as (
+            select b.*,case when not k.paying then k.link_account end link_payer,case when k.paying then k.link_account end link_payee
+            from base b left join linked k on k.id=b.id
         ), keys as (
-            select payer_account,payee_account,amount,currency from base
-            group by all having count(distinct self_account)>1
-        ) select b.* from base b join keys k using (payer_account,payee_account,amount,currency)
-        order by b.trade_time,b.id""", [case_id])
+            select coalesce(link_payer,payer_account) key_payer,coalesce(link_payee,payee_account) key_payee,amount,currency
+            from keyed group by all having count(distinct self_account)>1
+        ) select b.* from keyed b join keys k on k.key_payer=coalesce(b.link_payer,b.payer_account)
+            and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency
+        order by b.trade_time,b.id""", [case_id, case_id, case_id])
     return [row for row in rows if row["id"] not in used]
 
 
@@ -1168,10 +1210,12 @@ class _Run:
     """A sorted run of payees with a skip-pointer chain.
 
     Components link consecutive members at most once; matching removes members
-    as they are reached. Both walk the chain to the next unmarked index."""
+    as they are reached. Both walk the chain to the next unmarked index. Equal
+    values keep the order of the records' original rows (``_order``, set by
+    _pending and _GroupPairs), else of their IDs."""
 
     def __init__(self, items, value):
-        self.items = sorted(items, key=lambda node: (value(node), node["id"]))
+        self.items = sorted(items, key=lambda node: (value(node), node.get("_order", ()), node["id"]))
         self.values = [value(node) for node in self.items]
         self.position = {node["id"]: index for index, node in enumerate(self.items)}
         self.skip = list(range(len(self.items) + 1))
@@ -1220,31 +1264,15 @@ def _day(node):
 def _index(payees, dated):
     """Payee runs, and each payer's adjacent payees as (run, low, high) ranges.
 
-    Same-basis timed records are adjacent within 24 hours; any other pair
-    (a date-only side, or different time bases) on the same or adjacent day."""
-    timed = defaultdict(list)
-    for node in payees:
-        if node["id"] not in dated:
-            timed[node["basis"]].append(node)
-    clock = {basis: _Run(nodes, _clock) for basis, nodes in timed.items()}
-    by_day = {basis: _Run(nodes, _day) for basis, nodes in timed.items()}
+    Records are adjacent within PENDING_DAYS natural days of their source
+    dates, whatever their time basis or precision (F35, ruling P2)."""
     every_day = _Run(payees, _day)
-    dated_day = _Run([node for node in payees if node["id"] in dated], _day)
 
     def ranges(payer):
         day = _day(payer)
-        if payer["id"] in dated:
-            yield (every_day, *every_day.range(_shift(day, -DAY), _shift(day, DAY)))
-            return
-        same = clock.get(payer["basis"])
-        if same is not None:
-            yield (same, *same.range(_shift(_clock(payer), -PENDING_WINDOW), _shift(_clock(payer), PENDING_WINDOW)))
-        yield (dated_day, *dated_day.range(_shift(day, -DAY), _shift(day, DAY)))
-        for basis, other in by_day.items():
-            if basis != payer["basis"]:
-                yield (other, *other.range(_shift(day, -DAY), _shift(day, DAY)))
+        yield (every_day, *every_day.range(_shift(day, -PENDING_DAYS), _shift(day, PENDING_DAYS)))
 
-    return ranges, [*clock.values(), *by_day.values(), every_day, dated_day]
+    return ranges, [every_day]
 
 
 def _components(payers, payees, dated):
@@ -1273,9 +1301,50 @@ def _components(payers, payees, dated):
 
 def _adjacent(payer, payee, dated):
     """The pending relation of _index for one pair."""
-    if payer["id"] in dated or payee["id"] in dated or payer["basis"] != payee["basis"]:
-        return abs((_day(payer) - _day(payee)).days) <= 1
-    return abs(_clock(payer) - _clock(payee)) <= PENDING_WINDOW
+    return abs(_day(payer) - _day(payee)) <= PENDING_DAYS
+
+
+def _three_day(buckets, rules, boundary):
+    """The pairs the three-day rule folds: ``[(payer row, payee row)]``.
+
+    ``buckets`` are each key's ``(payers, payees)`` records. A payment folds
+    with a record of the other ledger when each is the other's only
+    candidate within RULE_DAYS natural days (F35, ruling P2), read through
+    every relation a payment's records stand on (a same-side payment judged
+    one meets the other ledger on each, so a counterpart on two of them is
+    two candidates). A pair ``rules`` forbids (told apart, or naming
+    different numbers of one scope or shape) is no candidate, so such a pair
+    never folds here either. The two records share a time basis; a record
+    linked to the other ledger by its counterparty's name only
+    (_pending_candidates), or one sharing a scoped reference whose facts
+    disagree (no rule pairs it), still competes but never folds. A date-only
+    record on a boundary day of either ledger (``boundary(row)``) waits, as
+    under the same-day rule. A record with more than RULE_SCAN records in
+    its window is read as contested."""
+    order = lambda node: (_day(node), node.get("_order", ()), node["id"])
+    near, meets = defaultdict(set), {}
+    for payers, payees in buckets:
+        for own, others, paying in ((payers, payees, True), (payees, payers, False)):
+            others = sorted(others, key=order)
+            days = [_day(node) for node in others]
+            for node in own:
+                low = bisect_left(days, _shift(_day(node), -RULE_DAYS))
+                high = bisect_right(days, _shift(_day(node), RULE_DAYS))
+                if high - low > RULE_SCAN:
+                    near[node["cls"]].add(None)
+                    continue
+                for other in others[low:high]:
+                    payer, payee = (node, other) if paying else (other, node)
+                    if rules.allows(payer["id"], payee["id"]):
+                        near[node["cls"]].add(other["cls"])
+                        meets[node["cls"], other["cls"]] = (payer, payee)
+    pairs = []
+    for (first, second), (payer, payee) in sorted(meets.items(), key=lambda item: item[0]):
+        if (first == payer["cls"] and near[first] == {second} and near[second] == {first}
+                and payer["basis"] == payee["basis"] and not boundary(payer) and not boundary(payee)
+                and not any(node["link_payer"] or node["link_payee"] or node["event_conflict"] for node in (payer, payee))):
+            pairs.append((payer, payee))
+    return pairs
 
 
 class _Rules:
@@ -1460,30 +1529,25 @@ def _matching(payers, payees, dated, rules=None):
     """Maximum matching (payer id -> payee id) of the pending relation,
     skipping the pairs ``rules`` forbids.
 
-    Glover's greedy seeds each basis's equal clock windows with records no
-    rule concerns; Hopcroft-Karp then completes it (see _augment)."""
+    Glover's greedy seeds the equal day windows with records no rule
+    concerns, in time order and, within one time, by their original rows
+    (``_order``), never their IDs alone; Hopcroft-Karp then completes it (see
+    _augment)."""
     match_payer = {}
-    by_basis = defaultdict(lambda: ([], []))
     plain = (lambda flow_id: True) if not rules else rules.plain
-    for node in payers:
-        if node["id"] not in dated and plain(node["id"]):
-            by_basis[node["basis"]][0].append(node)
-    for node in payees:
-        if node["id"] not in dated and plain(node["id"]):
-            by_basis[node["basis"]][1].append(node)
-    for left, right in by_basis.values():
-        left.sort(key=lambda node: (_clock(node), node["id"]))
-        right.sort(key=lambda node: (_clock(node), node["id"]))
-        start, queue = 0, deque()
-        for payee in right:
-            clock = _clock(payee)
-            while start < len(left) and _clock(left[start]) <= _shift(clock, PENDING_WINDOW):
-                queue.append(left[start])
-                start += 1
-            while queue and _clock(queue[0]) < _shift(clock, -PENDING_WINDOW):
-                queue.popleft()
-            if queue:
-                match_payer[queue.popleft()["id"]] = payee["id"]
+    order = lambda node: (_day(node), _clock(node), node.get("_order", ()), node["id"])
+    left = sorted((node for node in payers if plain(node["id"])), key=order)
+    right = sorted((node for node in payees if plain(node["id"])), key=order)
+    start, queue = 0, deque()
+    for payee in right:
+        day = _day(payee)
+        while start < len(left) and _day(left[start]) <= _shift(day, PENDING_DAYS):
+            queue.append(left[start])
+            start += 1
+        while queue and _day(queue[0]) < _shift(day, -PENDING_DAYS):
+            queue.popleft()
+        if queue:
+            match_payer[queue.popleft()["id"]] = payee["id"]
     return _augment(payers, payees, lambda nodes: _Pool(nodes, lambda part: _index(part, dated),
                                                         lambda payer, payee: _adjacent(payer, payee, dated), rules),
                     match_payer)
@@ -1525,10 +1589,11 @@ def _matching_apart(left_rows, right_rows, dated, apart):
     told apart, or whose scoped references contradict.
 
     Augmenting paths over the explicit adjacent pairs, payers and payees in
-    time order, for a group of any size (an oversized one too, so its
-    suggested pairs skip the same pairs)."""
+    time order (records of one time by their original rows, ``_order``), for
+    a group of any size (an oversized one too, so its suggested pairs skip
+    the same pairs)."""
     ranges, _ = _index(right_rows, dated)
-    order = {row["id"]: (row["trade_time"], row["id"]) for row in right_rows}
+    order = {row["id"]: (row["trade_time"], row.get("_order", ()), row["id"]) for row in right_rows}
     adjacent = {payer["id"]: sorted({run.items[position]["id"] for run, low, high in ranges(payer) for position in range(low, high)
                                      if frozenset((payer["id"], run.items[position]["id"])) not in apart}, key=order.get)
                 for payer in left_rows}
@@ -1612,8 +1677,7 @@ def _group(left_rows, right_rows, dated, apart=frozenset(), references=None, ord
     matched = []
     for left_id, right_id in sorted(matching.items(), key=lambda item: order(rows_by_id[item[0]])):
         left, right = rows_by_id[left_id], rows_by_id[right_id]
-        timed = (left["id"] not in dated and right["id"] not in dated and left["basis"] == right["basis"]
-                 and abs(_clock(left) - _clock(right)) <= PENDING_WINDOW)
+        timed = left["id"] not in dated and right["id"] not in dated and left["basis"] == right["basis"]
         gap = int(abs((_clock(left) - _clock(right)).total_seconds())) if timed else None
         days = abs((left["trade_time"].date() - right["trade_time"].date()).days)
         candidates = [row for row in (left, right) if row["id"] not in dated]
@@ -1650,12 +1714,16 @@ def _judged_apart(left_rows, right_rows, dated, apart):
 
 
 def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None):
-    """Register pending judgment groups; return (pairs, groups).
+    """The three-day rule's folds and the pending judgment groups: ``(pairs, groups)``.
 
-    A group all of whose adjacent pairs the user already judged separate has
-    nothing left to ask and carries the verdict "separate". A same-side
-    payment judged one is asked about through one record on each of its
-    relations; ``used`` and ``apart`` name kept records."""
+    ``pairs`` are given as _keeping takes them. The pairs _three_day folds
+    leave first (a large set folds its unique pairs before anything is
+    asked, F36); the connected sets of the rest within PENDING_DAYS are
+    registered as groups. A group all of whose adjacent pairs the
+    user already judged separate has nothing left to ask and carries the
+    verdict "separate". A same-side payment judged one is asked about
+    through one record on each of its relations; ``used`` and ``apart`` name
+    kept records."""
     classes = classes or _Classes(case_id)
     rows = [row for row in classes.distinct(_pending_candidates(case_id, set()), _pending_key) if row["cls"] not in used]
     apart = classes.expand(apart)
@@ -1672,14 +1740,26 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None):
             judged[flow_id].add(pair)
     by_key = defaultdict(lambda: ([], []))
     for row in rows:
-        by_key[(row["payer_account"], row["payee_account"], row["amount"], row["currency"])][
-            0 if row["self_account"] == row["payer_account"] else 1].append(row)
-    # Records of one time are ordered by their original rows' content (_group).
-    times = Counter((key, row["trade_time"]) for key, sides in by_key.items() for row in (*sides[0], *sides[1]))
-    keys = classes.stable({row["id"] for key, sides in by_key.items() for row in (*sides[0], *sides[1])
-                           if times[key, row["trade_time"]] > 1})
+        by_key[_pending_key(row)][0 if row["self_account"] == row["payer_account"] else 1].append(row)
+    # Records of one time or day are ordered by their original rows' content.
+    keys = classes.stable({row["id"] for sides in by_key.values() if sides[0] and sides[1] for row in (*sides[0], *sides[1])})
+    for row in rows:
+        row["_order"] = keys.get(row["id"], ())
+    rules = _Rules((references, orders), apart)
+    coverage = _coverage(case_id, {row[side] for row in rows if row["id"] in dated for side in ("payer_account", "payee_account")})
+
+    def boundary(row):
+        """A date-only record on the first or last day of either ledger's coverage."""
+        return row["id"] in dated and any(row["trade_time"].date() in coverage.get(account, ())
+                                          for account in (row["payer_account"], row["payee_account"]))
+
+    pairs = _three_day([sides for sides in by_key.values() if sides[0] and sides[1]], rules, boundary)
+    folds = [("three_day", *((row["cls"], (row["id"] in dated, row["trade_time"])) for row in pair)) for pair in pairs]
+    # A payment the rule folded leaves every relation it stands on.
+    gone = {row["cls"] for pair in pairs for row in pair}
     groups = []
     for payers, payees in by_key.values():
+        payers, payees = [row for row in payers if row["cls"] not in gone], [row for row in payees if row["cls"] not in gone]
         if not payers or not payees:
             continue
         for left_rows, right_rows in _components(payers, payees, dated):
@@ -1703,7 +1783,7 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None):
                     group["facts"][flag] = True
             group["verdict"] = "separate" if answered else None
             groups.append(group)
-    return [], groups
+    return folds, groups
 
 
 def _decisions(case_id):
@@ -2001,12 +2081,12 @@ def rebuild(case_id):
                    for two in group["pairs"]]
     found = pairs(case_id, frozenset(held), frozenset(apart), classes)
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
-    _, groups = _pending(case_id, used | held, set(), frozenset(apart), classes)
+    three, groups = _pending(case_id, used | held, set(), frozenset(apart), classes)
     groups += locked
     sources = _sources(case_id, {member for group in groups for member in group["members"]})
     # Until judged, a possible same transfer stays as the records show it
-    # (each side counts); only a "same" decision folds it (P0-3, v4).
-    found += _keeping(judged, classes)
+    # (each side counts); only a "same" decision or a rule folds it (P0-3, v4).
+    found += _keeping(three + judged, classes)
     stored_groups = {(row["group_key"], row["verdict"]) for row in db.q_raw(
         "select group_key,verdict from mirror_groups where case_id=?", [case_id])}
     db.x("delete from mirror_groups where case_id=?", [case_id])
@@ -2078,7 +2158,7 @@ SUGGEST_LIMIT = 4096
 
 
 def _by_time(row):
-    return row["trade_time"], row["id"]
+    return row["trade_time"], row.get("_order", ()), row["id"]
 
 
 class _GroupPairs:
@@ -2092,6 +2172,11 @@ class _GroupPairs:
 
     def __init__(self, case_id, sides):
         self.rows = rows = {row["id"]: row for row in db.q_raw(_ROW_SQL, [case_id, sorted(sides)])}
+        # Records of one time or day are ordered by their original rows, as _pending orders them.
+        from . import same_side_pairs
+        self.keys = same_side_pairs.stable_keys(case_id, list(rows))
+        for key, row in rows.items():
+            row["_order"] = self.keys.get(key, ())
         self.payers = sorted((rows[key] for key, side in sides.items() if side == "payer" and key in rows), key=_by_time)
         self.payees = sorted((rows[key] for key, side in sides.items() if side == "payee" and key in rows), key=_by_time)
         self.payer_ids, self.payee_ids = {row["id"] for row in self.payers}, {row["id"] for row in self.payees}
@@ -2102,10 +2187,6 @@ class _GroupPairs:
         self.orders = _order_numbers(list(rows.values()))
         standing, _ = _standing_facts(case_id)
         self.apart = frozenset(pair for pair, (relation, _) in standing.items() if relation == "separate" and pair <= set(rows))
-        # Records of one time ordered as the stored group orders them (_pending).
-        times = Counter(row["trade_time"] for row in rows.values())
-        from . import same_side_pairs
-        self.keys = same_side_pairs.stable_keys(case_id, [key for key, row in rows.items() if times[row["trade_time"]] > 1])
         self._suggested = None
 
     def suggested(self):
@@ -2459,7 +2540,7 @@ def groups_for_rows(case_id, flow_ids):
 
 
 def rule_groups(case_id, flow_ids):
-    """Pairs the 120-second or same-day rule folded that hold these records,
+    """Pairs the 120-second, same-day or three-day rule folded that hold these records,
     each shown as an answered group of its two records (second recheck,
     item 2): verdict "same", the rule in its facts. The user may answer it
     "separate": that is stored as a fact about the pair, which the rules never
@@ -2468,7 +2549,7 @@ def rule_groups(case_id, flow_ids):
         return []
     named = sorted({int(value) for value in flow_ids})
     found = db.q_raw("""select kept_id,peer_id,rule from mirror_pairs where case_id=? and flow_id=kept_id
-        and rule in ('120s','same_day') and (kept_id in (select unnest(?::bigint[])) or peer_id in (select unnest(?::bigint[])))
+        and rule in ('120s','same_day','three_day') and (kept_id in (select unnest(?::bigint[])) or peer_id in (select unnest(?::bigint[])))
         order by kept_id""", [case_id, named, named])
     if not found:
         return []

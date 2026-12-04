@@ -4927,7 +4927,10 @@ const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current
  * row the modal opens at: a suggested pair whole on the edge and still open,
  * else the payer of the first open pair shown. A window showing one side
  * only has no dot. A group listed without open pairs (past the server's
- * limit) is marked by a member of each side on the edge. */
+ * limit) is marked by a member of each side on the edge. An open pair whose
+ * two records sit on two edges (a counterparty's card on one ledger, its
+ * owner's account on the other, linked by name only: F34) marks both, each
+ * opening at its own record. */
 function mirrorDotEdgeHits(edges, pending) {
   const groups = [], hits = new Map();
   for (const group of pending || []) {
@@ -4940,12 +4943,22 @@ function mirrorDotEdgeHits(edges, pending) {
     groups.push({ group_key: group.group_key, payers, payees, pairs, open });
   }
   if (!groups.length) return hits;
+  const drawn = new Set();
+  for (const edge of edges || []) {
+    if (edge && edge.kind !== 'source_ledger') for (const id of edge.ids || []) drawn.add(String(id));
+  }
   for (const edge of edges || []) {
     if (!edge || edge.kind === 'source_ledger') continue;
     const ids = (edge.ids || []).map(String), shown = new Set(ids), found = [];
     for (const group of groups) {
       const whole = ([left, right]) => shown.has(left) && shown.has(right);
       const open = group.open ? group.open.filter(whole) : null;
+      const across = open && !open.length
+        ? group.open.find(pair => pair.some(id => shown.has(id)) && pair.every(id => drawn.has(id))) : null;
+      if (across) {
+        found.push({ group_key: group.group_key, anchor: across.find(id => shown.has(id)) });
+        continue;
+      }
       const payer = open ? open[0]?.[0] : ids.find(id => group.payers.has(id));
       if (payer == null || !open && !ids.some(id => group.payees.has(id))) continue;
       const pair = group.pairs.find(item => whole(item)

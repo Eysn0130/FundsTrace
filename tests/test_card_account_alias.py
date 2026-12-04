@@ -1,0 +1,83 @@
+"""A card and its account are one account when a source shows them together (F34).
+
+Zhang San's ledger (account 6217000000000001) pays 100 to Li Si's card 6222000011112222. Li Si's own
+ledger books the receipt on her account 6230000000000002, 30 seconds later. When that ledger also states
+her own card beside her own account, the card belongs to the account: the payment pairs with the receipt
+(one payment) and the canvas draws one Li Si node. Without that column nothing ties the card to the
+account but the name: the two records count as recorded and wait for judgment with a yellow dot,
+instead of silently counting twice. A card a source ties to two accounts ties it to neither. All numbers
+and names are synthetic.
+"""
+import pytest
+
+from test_cross_source_support import register
+from test_ledger_mirror_pairs import track_all
+
+ZHANG, CARD, LI = "6217000000000001", "6222000011112222", "6230000000000002"
+PAYER = ("zhang.csv", ("交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额\n"
+                       f"2026-01-02 10:00:00,{ZHANG},张三,{CARD},李四,借,100.00,900.00\n").encode())
+
+
+def _payee(card=True, cards=(CARD,), name="李四"):
+    """Li Si's ledger: the receipt, and one more posting per extra card (each on its own account)."""
+    head = "交易时间,本方账号," + ("本方卡号," if card else "") + "本方户名,对方账号,对方户名,借贷标志,交易金额,余额\n"
+    rows = [f"2026-01-02 10:00:30,{LI}," + (f"{cards[0]}," if card else "") + f"{name},{ZHANG},张三,贷,100.00,600.00\n"]
+    for number, extra in enumerate(cards[1:], 1):
+        rows.append(f"2026-01-0{2 + number} 09:00:00,623000000000000{2 + number},{extra},{name},6299000000000009,王五,贷,7.00,{600 + 7 * number}.00\n")
+    return ("li.csv", (head + "".join(rows)).encode())
+
+
+def _case(client, make_case, payee, payee_first=False):
+    cid = make_case(f"Synthetic card alias {payee_first} {payee[1][:40]!r}")
+    for book in ((payee, PAYER) if payee_first else (PAYER, payee)):
+        register(client, cid, book)
+    track_all(client, cid)
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    edges = sorted((edge["source"], edge["target"], edge["cnt"]) for edge in graph["edges"])
+    dots = [sorted(group["member_ids"]) for group in graph["mirror_pending"]]
+    return stats["funds"]["count"]["upper"], edges, len(dots)
+
+
+@pytest.mark.parametrize("payee_first", [False, True])
+def test_a_card_stated_beside_its_account_pairs_and_draws_one_node(client, make_case, payee_first):
+    """On 99d0198: two payments, two edges (to the card and to the account), no dot."""
+    assert _case(client, make_case, _payee(), payee_first) == (1, [(ZHANG, LI, 1)], 0)
+
+
+@pytest.mark.parametrize("payee_first", [False, True])
+def test_the_same_name_without_the_card_column_waits_with_a_dot(client, make_case, payee_first):
+    """On 99d0198: two payments and no dot."""
+    assert _case(client, make_case, _payee(card=False), payee_first) == (2, [(ZHANG, CARD, 1), (ZHANG, LI, 1)], 1)
+
+
+def test_another_name_without_the_card_column_is_two_payments(client, make_case):
+    assert _case(client, make_case, _payee(card=False, name="王五")) == (2, [(ZHANG, CARD, 1), (ZHANG, LI, 1)], 0)
+
+
+def test_a_card_a_source_ties_to_two_accounts_ties_it_to_neither(client, make_case):
+    """Li Si's ledger states the card on two of her accounts: the card stays its own node, and the
+    payment waits with the receipt by name."""
+    count, edges, dots = _case(client, make_case, _payee(cards=(CARD, CARD)))
+    assert (count, dots) == (3, 1) and (ZHANG, CARD, 1) in edges and (ZHANG, LI, 1) in edges
+
+
+def test_one_card_bound_to_two_wallets_is_no_alias(client, database, make_case):
+    """F48 counter-example: card K bound to wallet 甲 and wallet 乙 (each wallet's ledger states K beside its
+    own account). That is a binding, not an alias: no alias, no merged node, and no path 甲 → K → 乙. A third
+    ledger paying K keeps K its own node."""
+    card, wallet_a, wallet_b = "6222000099990000", "SYN-WALLET-A", "SYN-WALLET-B"
+    head = "交易时间,本方账号,本方卡号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额\n"
+    cid = make_case("Synthetic card bound to two wallets")
+    register(client, cid, ("wallet-a.csv", (head + f"2026-01-02 10:00:00,{wallet_a},{card},钱包甲,SYN-PERSON-A,甲,贷,100.10,100.10\n").encode()))
+    register(client, cid, ("wallet-b.csv", (head + f"2026-01-03 10:00:00,{wallet_b},{card},钱包乙,SYN-PERSON-B,乙,借,25.45,74.55\n").encode()))
+    register(client, cid, ("other.csv", ("交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额\n"
+                                         f"2026-01-04 10:00:00,SYN-OTHER,丙,{card},钱包,借,7.00,93.00\n").encode()))
+    track_all(client, cid)
+    assert database.q_raw("select * from card_account_aliases where case_id=?", [cid]) == []
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    assert sorted((edge["source"], edge["target"]) for edge in graph["edges"]) == [
+        ("SYN-OTHER", card), ("SYN-PERSON-A", wallet_a), (wallet_b, "SYN-PERSON-B")]
+    for start, end in (("SYN-PERSON-A", "SYN-PERSON-B"), (wallet_a, wallet_b), ("SYN-OTHER", wallet_a)):
+        paths = client.post("/api/analysis/paths", json={"case_id": cid, "src": start, "dst": end})
+        assert paths.status_code == 200 and paths.json()["count"] == 0, (start, end, paths.text)

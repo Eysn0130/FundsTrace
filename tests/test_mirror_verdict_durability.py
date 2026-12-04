@@ -103,9 +103,10 @@ def test_a_same_amount_neighbour_cannot_fold_records_judged_separate(client, mak
     assert decide(client, cid, group, "separate").status_code == 200
     assert canvas(client, cid) == (4, "203.00", 0)
     # Untracked later rows: 3 January is now inside both coverages, and the
-    # incoming ledger gains another 100.00 the day after the date-only one.
+    # incoming ledger gains another 100.00 four days after the date-only one
+    # (past the three-day rule, within the 10-day window: F35).
     register(client, cid, out("payer-later.csv", ("2026-01-04 10:00:00", "3.00", "896.00")))
-    register(client, cid, into("payee-later.csv", ("2026-01-04 11:00:00", "100.00", "702.00")))
+    register(client, cid, into("payee-later.csv", ("2026-01-07 11:00:00", "100.00", "702.00")))
     # The two judged records are never folded with each other. Their
     # neighbourhood now holds a third record, so the question is open again
     # for the case: every record counts as recorded. The canvas shows only the
@@ -128,7 +129,8 @@ def test_the_equal_neighbour_on_the_outgoing_side_changes_nothing_either(client,
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
     assert decide(client, cid, group, "separate").status_code == 200
-    register(client, cid, out("payer-later.csv", ("2026-01-04 10:00:00", "100.00", "799.00")))
+    # Four days after the receipt: past the three-day rule, within the 10-day window (F35).
+    register(client, cid, out("payer-later.csv", ("2026-01-07 10:00:00", "100.00", "799.00")))
     register(client, cid, into("payee-later.csv", ("2026-01-04 11:00:00", "4.00", "606.00")))
     # Open for the case, not on the canvas: its only pair was told apart.
     assert canvas(client, cid) == (4, "203.00", 0)
@@ -139,28 +141,28 @@ def test_the_equal_neighbour_on_the_outgoing_side_changes_nothing_either(client,
 
 def test_a_rule_may_pair_a_judged_separate_record_with_another_record(client, make_case):
     cid = judged_pair(client, make_case, "Synthetic separate verdict and a 120-second partner", "separate",
-                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-02 10:10:00", "100.00", "600.00"))
+                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-07 10:10:00", "100.00", "600.00"))
     assert canvas(client, cid) == (2, "200.00", 0)
     # A second incoming record 30 seconds after the outgoing one, not tracked.
-    # The verdict only keeps 10:00:00 and 10:10:00 apart; the 120-second rule
+    # The verdict only keeps 10:00:00 and 5 days later apart; the 120-second rule
     # pairs 10:00:00 with 10:00:30 as for any unjudged record.
     register(client, cid, into("payee-more.csv", ("2026-01-02 10:00:30", "100.00", "700.00")))
     roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"]}
-    assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-02 10:00:30": "folded", "2026-01-02 10:10:00": None}
+    assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-02 10:00:30": "folded", "2026-01-07 10:10:00": None}
     assert case_counted(client, cid) == (2, "200.00", 1)
-    # The canvas holds 10:00:00 and 10:10:00 only: two transfers, nothing to ask.
+    # The canvas holds the two judged records only: two transfers, nothing to ask.
     assert canvas(client, cid) == (2, "200.00", 0)
 
 
 def test_a_same_verdict_keeps_its_pair_when_a_closer_record_arrives(client, make_case):
     cid = judged_pair(client, make_case, "Synthetic same verdict and a closer record", "same",
-                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-02 10:10:00", "100.00", "600.00"))
+                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-07 10:10:00", "100.00", "600.00"))
     assert canvas(client, cid) == (1, "100.00", 0)
     # 30 seconds after the outgoing record, not tracked. The judged pair stays
     # locked; the new record finds no unjudged partner and counts on its own.
     register(client, cid, into("payee-more.csv", ("2026-01-02 10:00:30", "100.00", "700.00")))
     roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"]}
-    assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-02 10:10:00": "folded", "2026-01-02 10:00:30": None}
+    assert roles == {"2026-01-02 10:00:00": "kept", "2026-01-07 10:10:00": "folded", "2026-01-02 10:00:30": None}
     assert canvas(client, cid) == (1, "100.00", 0)       # the judged transfer, counted once
     assert case_counted(client, cid) == (2, "200.00", 1)  # plus the new record
     assert decisions(cid) == [("same", "user")]
@@ -210,12 +212,13 @@ def test_longer_overlapping_statements_do_not_fold_records_judged_separate(clien
 
 def neighbour_case(client, make_case, name):
     """The judged-separate pair, coverage extended on both sides by separate
-    files, and one more incoming 100.00 on 4 January in a file of its own."""
+    files, and one more incoming 100.00 on 7 January in a file of its own (four
+    days after the date-only record: past the three-day rule, F35)."""
     cid = boundary_day_case(client, make_case, name)
     register(client, cid, out("payer-later.csv", ("2026-01-05 10:00:00", "3.00", "896.00")))
     register(client, cid, into("payee-later.csv", ("2026-01-05 11:00:00", "4.00", "606.00")))
     assert canvas(client, cid) == (4, "203.00", 0)
-    neighbour = register(client, cid, into("payee-neighbour.csv", ("2026-01-04 11:00:00", "100.00", "702.00")))
+    neighbour = register(client, cid, into("payee-neighbour.csv", ("2026-01-07 11:00:00", "100.00", "702.00")))
     # The third record reopens the question for the case; the canvas, which
     # shows only the pair told apart, has no dot (second recheck, item 4).
     assert canvas(client, cid) == (4, "203.00", 0)
@@ -270,16 +273,16 @@ def test_a_same_batch_answer_does_not_pair_records_already_told_apart(client, ma
     hundred = {item["id"]: item["trade_time"] for item in listing(client, cid)["items"] if item["amount"] == "100.00"}
     # One outgoing (3 January, date only) against two incoming. The pair shown
     # for "same batch" is not the one the user told apart (3 January 15:00):
-    # it is the 4 January record.
+    # it is the 7 January record.
     [shown] = group["facts"]["pairs"]
-    assert sorted(hundred[key] for key in (shown["kept"], shown["folded"])) == ["2026-01-03 00:00:00", "2026-01-04 11:00:00"]
+    assert sorted(hundred[key] for key in (shown["kept"], shown["folded"])) == ["2026-01-03 00:00:00", "2026-01-07 11:00:00"]
     # One against two leaves an incoming record unpaired: the user names the pair.
     refused_whole_same(decide(client, cid, group, "same"))
     name_pairs(client, cid, [shown])
     roles = {item["trade_time"]: item["mirror_role"] for item in listing(client, cid)["items"] if item["amount"] == "100.00"}
     assert roles["2026-01-03 15:00:00"] is None
-    assert {roles["2026-01-03 00:00:00"], roles["2026-01-04 11:00:00"]} == {"kept", "folded"}
-    # 1 + 2 + 100 (outgoing with the 4 January incoming) + 100 (3 January 15:00) + 3 + 4.
+    assert {roles["2026-01-03 00:00:00"], roles["2026-01-07 11:00:00"]} == {"kept", "folded"}
+    # 1 + 2 + 100 (outgoing with the 7 January incoming) + 100 (3 January 15:00) + 3 + 4.
     assert case_counted(client, cid) == (6, "210.00", 1)
     # The canvas holds the outgoing record and the 15:00 one: still two transfers, nothing asked.
     assert canvas(client, cid) == (4, "203.00", 0)
@@ -288,7 +291,7 @@ def test_a_same_batch_answer_does_not_pair_records_already_told_apart(client, ma
 
 def test_a_one_to_one_same_answer_is_the_users_own_change_of_mind(client, make_case):
     cid = judged_pair(client, make_case, "Synthetic changed mind", "separate",
-                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-02 10:10:00", "100.00", "600.00"))
+                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-07 10:10:00", "100.00", "600.00"))
     [group] = mirror_pairs.groups_for_rows(cid, [int(item["id"]) for item in listing(client, cid)["items"]])
     assert group["verdict"] == "separate" and len(group["facts"]["pairs"]) == 1
     assert decide(client, cid, group, "same").status_code == 200
@@ -372,8 +375,9 @@ def test_the_rest_of_an_independent_batch_can_still_be_answered_same(client, mak
 
 def test_pairs_told_apart_one_by_one_are_merged_exactly_as_shown(client, make_case):
     cid = judged_pair(client, make_case, "Synthetic accumulated separate answers", "separate",
-                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-02 10:10:00", "100.00", "600.00"))
-    register(client, cid, into("payee-more.csv", ("2026-01-02 10:20:00", "100.00", "700.00")))
+                      ("2026-01-02 10:00:00", "100.00", "900.00"), ("2026-01-07 10:10:00", "100.00", "600.00"))
+    # Five and six days after the payment (past the three-day rule, F35): all three wait together.
+    register(client, cid, into("payee-more.csv", ("2026-01-08 10:20:00", "100.00", "700.00")))
     clock = lambda: {item["id"]: item["trade_time"][11:16] for item in listing(client, cid)["items"]}
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [int(key) for key in clock()]}).status_code == 200
     shown = lambda group: sorted(sorted(clock()[pair[side]] for side in ("kept", "folded")) for pair in group["facts"]["pairs"])
@@ -406,7 +410,8 @@ def test_pairs_told_apart_one_by_one_are_merged_exactly_as_shown(client, make_ca
 def test_a_reimported_side_is_a_new_record_and_follows_the_rules(client, make_case):
     cid = make_case("Synthetic re-imported side")
     register(client, cid, out("payer.csv", ("2026-01-02 10:00:00", "100.00", "900.00")))
-    payee_source = register(client, cid, into("payee.csv", ("2026-01-02 10:10:00", "100.00", "600.00")))
+    # Five days on: past the three-day rule (F35), so the user answers.
+    payee_source = register(client, cid, into("payee.csv", ("2026-01-07 10:10:00", "100.00", "600.00")))
     ids = [int(item["id"]) for item in listing(client, cid)["items"]]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     answer(client, cid, "same")
@@ -414,7 +419,7 @@ def test_a_reimported_side_is_a_new_record_and_follows_the_rules(client, make_ca
     # Withdrawn and imported again, the incoming row is a new record: the old
     # statement named a record that is gone, so the question is open again.
     assert withdraw(client, cid, payee_source) == 200
-    register(client, cid, into("payee.csv", ("2026-01-02 10:10:00", "100.00", "600.00")))
+    register(client, cid, into("payee.csv", ("2026-01-07 10:10:00", "100.00", "600.00")))
     assert case_counted(client, cid) == (2, "200.00", 0)
     assert mirror_pairs.groups_for_rows(cid, [int(item["id"]) for item in listing(client, cid)["items"]])[0]["verdict"] is None
     assert mirror_pairs.valid_decision_ids(cid) == []
@@ -458,8 +463,10 @@ def test_an_extreme_accepted_date_does_not_block_the_other_ledger(client, make_c
     assert client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"] == []
 
 
-@pytest.mark.parametrize("extreme,near", [("9999-12-31 10:00:00", "9999-12-31 08:00:00"), ("9999-12-31", "9999-12-30 08:00:00"),
-                                          ("0001-01-01 10:00:00", "0001-01-01 12:00:00"), ("0001-01-01", "0001-01-02 12:00:00")])
+# A timed pair lies 5 days apart (past the three-day rule, F35); a date-only record on a
+# ledger's only day waits anyway.
+@pytest.mark.parametrize("extreme,near", [("9999-12-31 10:00:00", "9999-12-26 08:00:00"), ("9999-12-31", "9999-12-30 08:00:00"),
+                                          ("0001-01-01 10:00:00", "0001-01-06 12:00:00"), ("0001-01-01", "0001-01-02 12:00:00")])
 def test_records_next_to_an_extreme_date_still_register_for_judgment(client, make_case, extreme, near):
     cid = make_case("Synthetic extreme neighbours")
     register(client, cid, out("payer.csv", (extreme, "100.00", "900.00")))

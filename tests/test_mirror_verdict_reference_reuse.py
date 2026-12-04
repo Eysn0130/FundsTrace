@@ -111,7 +111,8 @@ def account_joined_case(client, make_case):
     out = feedback(**{"交易账号": "SYN-A", "交易卡号": "SYN-CA", "交易对手账卡号": "SYN-CB", "对手开户银行": "Synthetic bank B",
                       "交易金额": "100.00", "交易时间": "2026-01-01 10:00:00"})
     into = feedback(**{"交易账号": "SYN-B", "交易卡号": "SYN-CB", "交易对手账卡号": "SYN-CA", "对手开户银行": "Synthetic bank A",
-                       "收付标志": "入", "交易流水号": "SYN-T2", "交易金额": "100.00", "交易时间": "2026-01-01 10:10:00"})
+                       "收付标志": "入", "交易流水号": "SYN-T2", "交易金额": "100.00", "交易时间": "2026-01-06 10:10:00"})
+    # Five days on: past the three-day rule (F35), so the pair waits for the user.
     manifest = ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank A"},
                                                {"请求单号": "SYN-REQUEST", "银行名称": "Synthetic bank B"}]))
     accepted(client, cid, [("SYN-REQUEST/Synthetic bank A交易明细信息.csv", table("transaction", [out])),

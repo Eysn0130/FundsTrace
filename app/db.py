@@ -746,9 +746,9 @@ def con():
                     )""")
                 effective_projection = """
                     select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
-                      coalesce(pe.entity_id,f.payer_account) payer_account,
-                      coalesce(qe.entity_id,f.payee_account) payee_account,
-                      coalesce(se.entity_id,f.self_account) self_account,
+                      coalesce(pe.entity_id,pa.account,f.payer_account) payer_account,
+                      coalesce(qe.entity_id,qa.account,f.payee_account) payee_account,
+                      coalesce(se.entity_id,sa.account,f.self_account) self_account,
                       coalesce(nullif(p.bank,''),f.payer_bank) payer_bank,
                       coalesce(nullif(q.bank,''),f.payee_bank) payee_bank,
                       f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account,
@@ -773,7 +773,10 @@ def con():
                     left join resolved_endpoints se on se.case_id=f.case_id and se.flow_id=f.id and se.role='self'
                     left join resolution_entities p on p.case_id=f.case_id and p.entity_id=pe.entity_id
                     left join resolution_entities q on q.case_id=f.case_id and q.entity_id=qe.entity_id
-                    left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id"""
+                    left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id
+                    left join card_account_aliases pa on pe.entity_id is null and pa.case_id=f.case_id and pa.card=f.payer_account
+                    left join card_account_aliases qa on qe.entity_id is null and qa.case_id=f.case_id and qa.card=f.payee_account
+                    left join card_account_aliases sa on se.entity_id is null and sa.case_id=f.case_id and sa.card=f.self_account"""
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 source_ledger.install_visible_view(candidate, effective_projection)
                 candidate.execute("""create or replace view effective_account_subjects as
@@ -785,6 +788,7 @@ def con():
                       union select distinct f.case_id,f.self_account,e.entity_id
                         from flows f join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='self'
                       union select case_id,raw_account,account from resolution_subject_aliases
+                      union select case_id,card,account from card_account_aliases
                     ), unique_aliases as (
                       select case_id,raw_account,min(entity_id) entity_id from aliases
                         where coalesce(raw_account,'')<>'' and coalesce(entity_id,'')<>''
