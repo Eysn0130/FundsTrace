@@ -547,7 +547,10 @@
         const lineNames = [...new Set(onLines.map(item => `「${item.dot.label}」`))].join('、');
         const dotPlace = onLines.length && onEdges ? `锚点连线（${onEdges} 项）和本方账户节点的${lineNames}小计行（${onLines.length} 项）`
           : onLines.length ? `本方账户节点的${lineNames}小计行` : '锚点连线';
-        const uncertain = (result.detail || []).filter(item => item.ordering?.reasons?.length && item.reason !== 'pending').length;
+        // The listed records' ordering notes concern only anchors the rule left without an answer;
+        // a proven or judged step read its own window (L4 of the re-review).
+        const uncertain = (result.detail || []).filter(item => item.ordering?.reasons?.length && item.reason !== 'pending'
+          && !['proven', 'judged'].includes(item.decision?.status)).length;
         const zero = (result.detail || []).filter(item => item.picked === 0 && item.is_main && !item.ordering?.reasons?.length && item.reason !== 'pending').length;
         let message = `${dirLabel}追踪完成：已处理 ${result.anchors ?? ids.length} 条原始锚点记录`;
         if (result.undrawable?.count) message += `；${result.undrawable.count} 条两端都没有可显示的账号，未追踪`;

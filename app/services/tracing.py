@@ -315,8 +315,8 @@ def _last_inflows(case_id, payments):
 def _possible_steps(case_id, credits, mains):
     """The inflows that could start a step between main accounts (M3).
 
-    An inflow can when its account pays another main account before its next
-    inflow arrives. Records of one time are not ordered here: an outflow at
+    An inflow can when its account pays another main account in its currency
+    before its next inflow of that currency arrives. Records of one time are not ordered here: an outflow at
     the inflow's time counts, an inflow at it does not close the search."""
     from bisect import bisect_left
     from collections import defaultdict
@@ -326,20 +326,21 @@ def _possible_steps(case_id, credits, mains):
         by_account[row["payee_account"]].append((key, row))
     found = set()
     for account, items in by_account.items():
-        ledger = ledger_navigation._query("""select f.id,f.payer_account,f.trade_time_utc,cast(trade_time as varchar) _clock
+        ledger = ledger_navigation._query("""select f.id,f.payer_account,f.currency,f.trade_time_utc,cast(trade_time as varchar) _clock
             from effective_flows f where case_id=? and (self_account=? or coalesce(self_account,'')='')
               and (payee_account=? or payer_account=? and payee_account in (select unnest(?::varchar[])) and payee_account<>?)
               and payer_account is distinct from payee_account and trade_time is not null
             order by trade_time,id""", [case_id, account, account, account, mains, account])
-        events = [(transaction_time.clock({**row, "trade_time": row["_clock"]}), row["payer_account"] == account, row["id"])
-                  for row in ledger]
+        events = [(transaction_time.clock({**row, "trade_time": row["_clock"]}), row["payer_account"] == account, row["id"],
+                   row["currency"]) for row in ledger]
         clocks = [event[0] for event in events]
         for key, credit in items:
             at = transaction_time.clock(credit)
             if at is None:
                 continue
-            for clock, outflow, flow_id in events[bisect_left(clocks, at):]:
-                if flow_id == key:
+            # Only records of the credit's currency bear on its step (L1).
+            for clock, outflow, flow_id, currency in events[bisect_left(clocks, at):]:
+                if flow_id == key or currency != credit.get("currency"):
                     continue
                 if outflow:
                     found.add(key)
@@ -377,13 +378,44 @@ def rejudge(case_id, anchors):
 
 
 def requested(case_id, canvas_id, anchor_id, direction, decision):
-    """The user traced this step: kept, with what it drew, so that a ledger change decides it again (M1)."""
+    """The user traced this step: kept with the records its decision drew, so that a ledger change decides it again (M1).
+
+    The records the decision draws that were not already on the canvas by the
+    user's hand are its own (``drawn_ids``). When it no longer draws one of
+    them, that record leaves the canvas, unless another traced step on the
+    canvas draws it or it is the anchor of one: the canvas is the current
+    decisions plus what the user did, whatever the order of events (Mid 2).
+    Call it before drawing the decision's records."""
     before = db.q("select drawn_ids from trace_requests where case_id=? and canvas_id=? and anchor_id=? and direction=?",
                   [case_id, canvas_id, int(anchor_id), direction])
-    drawn = ([int(row["id"]) for row in decision["rows"]] if decision["status"] in ("proven", "judged")
-             else json.loads(before[0]["drawn_ids"]) if before else [])
+    old = set(json.loads(before[0]["drawn_ids"])) if before else set()
+    tracked = {row["flow_id"] for row in db.q(
+        "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
+    rows = {int(row["id"]) for row in decision["rows"]} if decision["status"] in ("proven", "judged") else set()
+    drawn = {flow for flow in rows if flow not in tracked or flow in old}
+    others = db.q("""select anchor_id,drawn_ids from trace_requests where case_id=? and canvas_id=?
+        and not (anchor_id=? and direction=?)""", [case_id, canvas_id, int(anchor_id), direction])
+    keep = {int(anchor_id)} | {row["anchor_id"] for row in others} | {
+        flow for row in others for flow in json.loads(row["drawn_ids"])}
+    retract = sorted(old - drawn - keep)
+    if retract:
+        db.x("delete from tracked_flows where case_id=? and canvas_id=? and flow_id in (select unnest(?::bigint[]))",
+             [case_id, canvas_id, retract])
     db.x("""insert or replace into trace_requests(case_id,canvas_id,anchor_id,direction,drawn_ids) values (?,?,?,?,?)""",
-         [case_id, canvas_id, int(anchor_id), direction, json.dumps(sorted(set(drawn)))])
+         [case_id, canvas_id, int(anchor_id), direction, json.dumps(sorted(drawn))])
+
+
+def affirmed(case_id, canvas_id, flow_ids):
+    """The user put these records on the canvas by hand: no traced step takes them off again (Mid 2)."""
+    added = set(map(int, flow_ids))
+    if not added:
+        return
+    for row in db.q("select anchor_id,direction,drawn_ids from trace_requests where case_id=? and canvas_id=?",
+                    [case_id, canvas_id]):
+        drawn = set(json.loads(row["drawn_ids"]))
+        if drawn & added:
+            db.x("update trace_requests set drawn_ids=? where case_id=? and canvas_id=? and anchor_id=? and direction=?",
+                 [json.dumps(sorted(drawn - added)), case_id, canvas_id, row["anchor_id"], row["direction"]])
 
 
 def rederive(case_id, accounts, gone=()):
@@ -413,6 +445,10 @@ def rederive(case_id, accounts, gone=()):
         if not db.q("select 1 from effective_main_accounts where case_id=? and account=?", [case_id, account]):
             continue
         [decision] = adopt(case_id, [decide(case_id, account, anchor, direction)], [anchor_id])
+        if decision["status"] == "none" and gone & set(json.loads(request["drawn_ids"])):
+            decision = {"status": "pending", "rule": "destination_withdrawn", "rows": [], "candidates": []}
+        # What it no longer draws leaves the canvas first (Mid 2); then what it draws is drawn.
+        requested(case_id, canvas_id, anchor_id, direction, decision)
         if decision["status"] in ("proven", "judged"):
             removed = {row["flow_id"] for row in db.q(
                 "select flow_id from untracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
@@ -420,10 +456,7 @@ def rederive(case_id, accounts, gone=()):
             db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id)
                     select ?,f.id,? from effective_visible_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))
                       and {counterparty.SQL_DRAWABLE}""", [case_id, canvas_id, case_id, draw])
-        elif decision["status"] == "none" and gone & set(json.loads(request["drawn_ids"])):
-            decision = {"status": "pending", "rule": "destination_withdrawn", "rows": [], "candidates": []}
         record(case_id, canvas_id, anchor_id, direction, decision)
-        requested(case_id, canvas_id, anchor_id, direction, decision)
 
 
 def after_import(case_id, batch_id):

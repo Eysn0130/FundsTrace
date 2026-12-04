@@ -374,16 +374,19 @@ def proven(case_id, account, anchor, direction):
     if exact:
         chosen, rule = exact, "exact_amount"
     else:
-        runs, split = _exact_runs(_blocks(case_id, window, dated), amounts, amount)
-        if split is None:
+        verdict = _sum_verdict(case_id, window, amounts, amount, dated)
+        if verdict is None:
             # Too many unordered records to weigh every order (L4).
             return {**pending("order_unknown", window), "note": "tie_budget_exceeded"}
-        if split:
+        if verdict == "order_unknown":
             return pending("order_unknown", window)
-        if len(runs) != 1 or runs[0][0] != 0:
+        if verdict == "none":
             return pending("no_exact_amount", window)
-        chosen, rule = window[:runs[0][1]], "exact_sum"
-        last = transaction_time.clock(chosen[-1])
+        chosen, rule = [window[index] for index in verdict], "exact_sum"
+        # A date-only record of the run may stand anywhere in its day.
+        reach = [transaction_time.clock(row) + (timedelta() if before or int(row["id"]) not in dated
+                                                 else timedelta(days=1, microseconds=-1)) for row in chosen]
+        last = min(reach) if before else max(reach)
         low, high = (last, at) if before else (at, last)
         if _ledger_records(case_id, account, anchor, "any", ">=", low, until=high, other_currency=True):
             return pending("no_exact_amount", window)
@@ -392,37 +395,96 @@ def proven(case_id, account, anchor, direction):
     return {"status": "proven", "rule": rule, "rows": chosen, "candidates": window}
 
 
-def _blocks(case_id, window, dated=frozenset()):
-    """The window's positions in blocks of unknown inner order.
-
-    A same-time group whose sources state no order is one block; a record
-    that states only its date (``dated``) may fall anywhere in its day, so it
-    and every record of that day form one block (H1). Every other record is
-    its own block."""
+def _unordered_groups(case_id, window):
+    """Positions of each same-time group of the window whose sources state no order (B2)."""
     metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in window])
-    blocks = []
+    groups = []
     for _, group in groupby(enumerate(window), key=lambda item: transaction_time.clock(item[1])):
         group = list(group)
         if len(group) > 1 and principal_ledger.source_order(
                 [{**row, "id": str(row["id"])} for _, row in group], metadata) is None:
-            blocks.append([index for index, _ in group])
-        else:
-            blocks.extend([index] for index, _ in group)
-    dated_days = {transaction_time.clock(row).date() for row in window if int(row["id"]) in dated}
-    if not dated_days:
-        return blocks
-    merged = []
-    for block in blocks:
-        day = transaction_time.clock(window[block[0]]).date()
-        if day in dated_days and merged and transaction_time.clock(window[merged[-1][0]]).date() == day:
-            merged[-1] = merged[-1] + block
-        else:
-            merged.append(list(block))
-    return merged
+            groups.append([index for index, _ in group])
+    return groups
 
 
-# The work weighing every order of the unordered blocks may take (L4).
+# The orders of date-only records, and the work weighing every order of the
+# unordered blocks, a step may take (L4).
+_PLACEMENT_BUDGET = 512
 _TIE_BUDGET = 100_000
+
+
+def _placements(window, dated):
+    """Every order of the window its unknown parts allow (Mid 1).
+
+    Records with a time keep their order; a record that states only its date
+    may stand anywhere among the records of its day, and several such records
+    of a day in any order. None past _PLACEMENT_BUDGET."""
+    floating = [index for index, row in enumerate(window) if int(row["id"]) in dated]
+    order = [index for index in range(len(window)) if index not in set(floating)]
+    if not floating:
+        return [order]
+    days = [transaction_time.clock(row).date() for row in window]
+    rising = len(window) < 2 or days[0] <= days[-1]
+    found = []
+
+    def place(sequence, rest):
+        if len(found) > _PLACEMENT_BUDGET:
+            return
+        if not rest:
+            found.append(sequence)
+            return
+        index, rest = rest[0], rest[1:]
+        for position in range(len(sequence) + 1):
+            before = days[sequence[position - 1]] if position else None
+            after = days[sequence[position]] if position < len(sequence) else None
+            fits = ((before is None or (before <= days[index] if rising else before >= days[index]))
+                    and (after is None or (days[index] <= after if rising else days[index] >= after)))
+            if fits:
+                place(sequence[:position] + [index] + sequence[position:], rest)
+    place(order, floating)
+    return found if len(found) <= _PLACEMENT_BUDGET else None
+
+
+def _sum_verdict(case_id, window, amounts, amount, dated):
+    """The run that makes the anchor's amount (整进散出), the same in every order the window allows.
+
+    Returns the run's positions, ``"none"`` when no single run from the
+    anchor makes it, ``"order_unknown"`` when the answer depends on an order
+    nobody stated (B2, Mid 1), or None past a budget (L4)."""
+    timed = [index for index, row in enumerate(window) if int(row["id"]) not in dated]
+    groups = _unordered_groups(case_id, [window[index] for index in timed])
+    group_of = {timed[position]: number for number, group in enumerate(groups) for position in group}
+    timed_set = set(timed)
+    orders = _placements(window, dated)
+    if orders is None:
+        return None
+    verdicts = set()
+    for order in orders:
+        # Consecutive members of one unordered group form a block; a date-only
+        # record placed among them joins it, its order there being unknown too.
+        blocks, open_group = [], None
+        for position, index in enumerate(order):
+            if index in group_of:
+                if open_group == group_of[index]:
+                    blocks[-1].append(index)
+                else:
+                    blocks.append([index])
+                open_group = group_of[index]
+            elif open_group is not None and next((group_of.get(item) for item in order[position + 1:]
+                                                  if item in timed_set), None) == open_group:
+                blocks[-1].append(index)
+            else:
+                blocks.append([index])
+                open_group = None
+        runs, split = _exact_runs(blocks, amounts, amount)
+        if split is None:
+            return None
+        if split:
+            return "order_unknown"
+        verdicts.add(tuple(sorted(runs[0][1])) if len(runs) == 1 and runs[0][0] == 0 else "none")
+        if len(verdicts) > 1:
+            return "order_unknown"
+    return verdicts.pop()
 
 
 def _exact_runs(blocks, amounts, amount):
@@ -430,11 +492,11 @@ def _exact_runs(blocks, amounts, amount):
 
     A run meets a block of unknown order in any of its members (a suffix of
     the first block it meets, a prefix of the last, in some order of each).
-    Returns ``(runs, split)``: the runs of whole blocks as ``(start, stop)``
-    positions, the same in every order, and whether some order of a block
-    makes a run through part of it, so that the answer depends on an order
-    nobody stated (B2). When weighing every order would exceed _TIE_BUDGET,
-    ``split`` is None: undecided, and said so (L4)."""
+    Returns ``(runs, split)``: the runs of whole blocks as ``(first block,
+    positions)``, the same in every order of the blocks, and whether some
+    order of a block makes a run through part of it, so that the answer
+    depends on an order nobody stated (B2). When weighing every order would
+    exceed _TIE_BUDGET, ``split`` is None: undecided, and said so (L4)."""
     from itertools import combinations
     from math import comb
     counts = [sum(comb(len(block), size) for size in range(1, min(len(block), EXACT_SUM_LIMIT) + 1)) for block in blocks]
@@ -448,7 +510,7 @@ def _exact_runs(blocks, amounts, amount):
         for size, total in sums[first]:
             if size >= 2 and total == amount:
                 if size == len(blocks[first]):
-                    runs.append((blocks[first][0], blocks[first][-1] + 1))
+                    runs.append((first, tuple(blocks[first])))
                 else:
                     split = True
         middle_size, middle_total = 0, 0
@@ -458,7 +520,7 @@ def _exact_runs(blocks, amounts, amount):
                     if (head_size + middle_size + tail_size <= EXACT_SUM_LIMIT
                             and head + middle_total + tail == amount):
                         if head_size == len(blocks[first]) and tail_size == len(blocks[last]):
-                            runs.append((blocks[first][0], blocks[last][-1] + 1))
+                            runs.append((first, tuple(index for block in blocks[first:last + 1] for index in block)))
                         else:
                             split = True
             middle_size += len(blocks[last])

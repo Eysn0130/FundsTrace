@@ -97,8 +97,7 @@ def test_bulk_does_not_split_an_unordered_nearest_boundary_by_import_id(client, 
         result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])],
                                                     "direction": "target", "x": count}).json()
         assert result["detail"][0]["picked"] == 2
-        # The cut through the N listed records does not bear on the proof (L5).
-        assert result["detail"][0]["ordering"] == {"status": "ok", "reasons": []}
+        assert result["detail"][0]["ordering"]["reasons"] == (["neighbor_boundary_order_unknown"] if count == 1 else [])
 
 
 @pytest.mark.parametrize("direction", ["source", "target"])

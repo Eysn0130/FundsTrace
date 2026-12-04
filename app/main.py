@@ -1167,6 +1167,7 @@ def track(body: TrackIn):
                  [body.case_id, body.canvas_id, body.case_id, *ids])
             from .services import tracing
             tracing.restored(body.case_id, body.canvas_id, ids)
+            tracing.affirmed(body.case_id, body.canvas_id, ids)
             tracing.reconsider(body.case_id, body.canvas_id, ids)
             after = db.q("select count(*) n from tracked_flows where case_id=? and canvas_id=?", [body.case_id, body.canvas_id])[0]["n"]
             return {"ok": True, "added": after - before, **_undrawable_note(len(undrawable))}
@@ -1224,6 +1225,7 @@ def restore_track_state(body: TrackStateIn):
         from .services import tracing
         tracing.removed(body.case_id, body.canvas_id, removed)
         tracing.restored(body.case_id, body.canvas_id, added)
+        tracing.affirmed(body.case_id, body.canvas_id, added)
         # Records chosen in the review opened at an anchor are the user's
         # judgment on its step; other records only have steps decided again.
         if review is not None:
@@ -1252,18 +1254,6 @@ class BulkTrackIn(BaseModel):
     x: int = 5              # 每笔锚点取最近 X 笔
     canvas_id: int = 0
     expected_ids: Optional[List[int]] = None
-
-
-def _ordering(navigation, decision):
-    """The ledger's ordering notes on the listed nearest records.
-
-    With a decision the rule read its own window, so a cut through the N
-    listed records says nothing about it and is not reported (L5)."""
-    reasons = list(navigation["reasons"])
-    if decision is None or "neighbor_boundary_order_unknown" not in reasons:
-        return {"status": navigation["status"], "reasons": reasons}
-    reasons.remove("neighbor_boundary_order_unknown")
-    return {"status": navigation["status"] if reasons or navigation["status"] != "partial" else "ok", "reasons": reasons}
 
 
 @app.post("/api/track/bulk")
@@ -1365,7 +1355,7 @@ def track_bulk(body: BulkTrackIn):
                 "picked": picked,
                 "picked_ids": [str(row["id"]) for row in rows],
                 "is_main": acct in mains,
-                "ordering": _ordering(navigation, decision),
+                "ordering": {key: navigation[key] for key in ("status", "reasons")},
             })
             if decision is not None:
                 # The nearest candidates the ledger orders, and the rule's answer on them.
