@@ -360,7 +360,7 @@ def write_batch(source, names, target):
     """Copy the named top-level members, bytes and paths unchanged, into a new ZIP."""
     source.seek(0)
     try:
-        with rar_archive.open_archive(source) as archive, \
+        with rar_archive.open_archive(source, decoded_limit=MAX_BATCHED_EXPANDED_BYTES) as archive, \
                 zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as output:
             members = {info.orig_filename: info for info in archive.infolist()}
             for name in names:
@@ -384,39 +384,29 @@ def write_batch(source, names, target):
     target.seek(0)
 
 
-def _container_problem(payload):
-    """Why a nested archive cannot be read completely, or None.
+_LIMIT_MESSAGES = {"members": "反馈包成员数超出安全处理范围", "member": "反馈包单成员超出安全处理大小",
+                   "expanded": "反馈包累计展开量超出安全处理范围"}
 
-    Every member is decoded once with its size and checksum verified, before
-    anything of it is merged. Size limits are not reported here: the reading
-    itself refuses those for the whole upload.
+
+def _open_nested(payload, decoded_limit):
+    """A nested archive decoded once and verified: (reason it cannot be read, None) or (None, archive).
+
+    Damage and encryption are reasons to list it; a size or member limit, or
+    running out of time, is not: those refuse the upload with their own message.
     """
-    budget = 0
     try:
-        with rar_archive.open_archive(io.BytesIO(payload)) as archive:
-            for info in archive.infolist():
-                if info.flag_bits & 1:
-                    return ENCRYPTED_MEMBER_REASON
-                if info.is_dir():
-                    continue
-                if not 0 <= info.file_size <= MAX_MEMBER_BYTES or budget + info.file_size > EVIDENCE_MAX_EXPANDED_BYTES:
-                    return None
-                size = 0
-                with archive.open(info) as leaf:
-                    while block := leaf.read(min(1024 * 1024, MAX_MEMBER_BYTES - size + 1)):
-                        size += len(block)
-                        if size > MAX_MEMBER_BYTES:
-                            return None
-                if size != info.file_size:
-                    return DAMAGED_CONTAINER_REASON
-                budget += size
+        return None, rar_archive.SpooledArchive(io.BytesIO(payload), decoded_limit=decoded_limit,
+                                                member_limit=MAX_MEMBER_BYTES)
     except rar_archive.EncryptedArchive:
-        return ENCRYPTED_MEMBER_REASON
+        return ENCRYPTED_MEMBER_REASON, None
+    except rar_archive.ArchiveLimitError as error:
+        raise table_import.TableImportError(_LIMIT_MESSAGES[error.kind]) from None
+    except rar_archive.ArchiveTimeout as error:
+        raise table_import.TableImportError(str(error)) from None
     except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, OSError, RuntimeError, ValueError) as error:
         if isinstance(error, table_import.TableImportError):
             raise
-        return DAMAGED_CONTAINER_REASON
-    return None
+        return DAMAGED_CONTAINER_REASON, None
 
 
 class _ProfileLimit(ValueError):
@@ -466,6 +456,8 @@ def _leaf_suffixes(stream, depth=0, budget=None, *, peek=False):
                 except (zipfile.BadZipFile, ValueError, OSError, RuntimeError):
                     yield suffix  # A damaged or locked container is listed as one unreadable member.
                     continue
+                if suffix == ".7z":
+                    yield suffix  # Only the directory reading opens a nested 7z.
                 yield from nested
             elif peek and suffix in table_xls.READING_NAMES:
                 with archive.open(info) as leaf:
@@ -2380,7 +2372,9 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
 
     def visit(stream, prefix="", depth=0):
         try:
-            with rar_archive.open_archive(stream) as archive:
+            # A nested archive arrives already decoded and verified (SpooledArchive).
+            with (stream if isinstance(stream, rar_archive.SpooledArchive)
+                  else rar_archive.open_archive(stream, decoded_limit=max(expanded_limit - budget["bytes"], 0))) as archive:
                 local = set()
                 for info in archive.infolist():
                     budget["members"] += 1
@@ -2438,12 +2432,18 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                           or member_isolation and suffix == ".7z" and rar_archive.is_7z(io.BytesIO(payload))):
                         if depth >= MAX_DEPTH:
                             raise table_import.TableImportError("反馈包嵌套层数超出安全处理范围")
-                        if member_isolation and (problem := _container_problem(payload)):
-                            # Nothing of it was merged: retained and listed, the rest imports.
-                            retained[path] = problem
-                            merge(_unreadable_member(payload, path, reason=problem, policy=member_isolation), path, prefix)
-                        else:
-                            visit(io.BytesIO(payload), path, depth + 1)
+                        nested = io.BytesIO(payload)
+                        if member_isolation:
+                            # Decoded once and verified before anything of it is
+                            # merged; read from those buffers. A damaged or locked
+                            # one is retained and listed, the rest imports.
+                            problem, nested = _open_nested(payload, max(expanded_limit - budget["bytes"], 0))
+                            if problem:
+                                retained[path] = problem
+                                merge(_unreadable_member(payload, path, reason=problem, policy=member_isolation), path, prefix)
+                                nested = None
+                        if nested is not None:
+                            visit(nested, path, depth + 1)
                     elif suffix == ".pdf" and pdf_member_observations and member_retention == MEMBER_RETENTION_POLICY:
                         part = pdf_text_observations.archive_plan(payload, path) or import_attachments.plan(payload, path)
                         merge(part, path, prefix)
@@ -2559,6 +2559,11 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     payload = None
         except rar_archive.EncryptedArchive:
             raise table_import.TableImportError(ENCRYPTED_ARCHIVE_MESSAGE) from None
+        except rar_archive.ArchiveLimitError as error:
+            # The same limit messages as the reading's own checks (batching keys on them).
+            raise table_import.TableImportError(_LIMIT_MESSAGES[error.kind]) from None
+        except rar_archive.ArchiveTimeout as error:
+            raise table_import.TableImportError(str(error)) from None
         except (zipfile.BadZipFile, RuntimeError, OSError, ValueError) as error:
             if isinstance(error, table_import.TableImportError):
                 raise

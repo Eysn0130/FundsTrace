@@ -17,8 +17,13 @@ MAX_MEMBERS = 2048
 MAX_SOURCE_BYTES = 300 * 1024 * 1024
 DECODE_SECONDS = 30
 # A 7z is decoded once into operation-private spools; this matches the largest
-# upload the table layer will split into batches.
+# upload the table layer will split into batches. Callers pass their own,
+# usually smaller, expansion budget.
 MAX_DECODED_BYTES = 4 * 1024 * 1024 * 1024
+DEFAULT_DECODED_LIMIT = 1024 * 1024 * 1024
+# Decoded members held in memory, all buffers of one archive together; the
+# rest is written to the operation's temporary directory.
+MAX_IN_MEMORY_BYTES = 64 * 1024 * 1024
 SEVEN_ZIP_MAGIC = b"7z\xbc\xaf\x27\x1c"
 
 
@@ -28,6 +33,18 @@ class ArchiveFormatError(ValueError):
 
 class EncryptedArchive(ArchiveFormatError):
     """The archive needs a password; only the user can supply an unlocked copy."""
+
+
+class ArchiveLimitError(ArchiveFormatError):
+    """The archive is beyond a safety limit: kind is "members", "member" or "expanded"."""
+
+    def __init__(self, message, kind):
+        super().__init__(message)
+        self.kind = kind
+
+
+class ArchiveTimeout(ValueError):
+    """Decoding ran past its time limit; not a property of the file itself."""
 RESOURCE_ROOT = Path(__file__).resolve().parents[1] / "resources" / "rar-decoder"
 
 
@@ -195,8 +212,9 @@ class _SevenZipArchive(_RarArchive):
     """
     suffix, options = ".7z", ("-t7z", "-p")
 
-    def __init__(self, source):
+    def __init__(self, source, decoded_limit=DEFAULT_DECODED_LIMIT):
         self.source, self.temporary, self._payloads = source, None, None
+        self.decoded_limit = min(decoded_limit, MAX_DECODED_BYTES)
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         try:
             process = subprocess.Popen(
@@ -210,7 +228,7 @@ class _SevenZipArchive(_RarArchive):
                     if line.startswith(b"Path = "):
                         entries += 1
                         if entries > MAX_MEMBERS:
-                            raise ArchiveFormatError("7z成员数超出安全处理范围，整包未接纳")
+                            raise ArchiveLimitError("7z成员数超出安全处理范围，整包未接纳", "members")
                     lines.append(line)
                 error = process.stderr.read()
                 code = process.wait(timeout=DECODE_SECONDS)
@@ -230,7 +248,7 @@ class _SevenZipArchive(_RarArchive):
             self.members = self._members(b"".join(lines).decode("utf-8"))
         except subprocess.TimeoutExpired as error:
             self.__exit__()
-            raise ValueError("7z读取超出安全处理时间，整包未接纳") from error
+            raise ArchiveTimeout("7z读取超出安全处理时间，整包未接纳") from error
         except UnicodeDecodeError:
             self.__exit__()
             raise ArchiveFormatError("7z成员名称编码无法识别，整包未接纳") from None
@@ -265,7 +283,7 @@ class _SevenZipArchive(_RarArchive):
                                            (stat.S_IFLNK if mode.startswith("l") else stat.S_IFDIR if directory else stat.S_IFREG) << 16,
                                            native))
             if len(members) > MAX_MEMBERS:
-                raise ArchiveFormatError("7z成员数超出安全处理范围，整包未接纳")
+                raise ArchiveLimitError("7z成员数超出安全处理范围，整包未接纳", "members")
         return members
 
     def _decode_all(self):
@@ -275,17 +293,18 @@ class _SevenZipArchive(_RarArchive):
         files = [member for member in self.members if not member.is_dir()]
         if any(member.flag_bits & 1 for member in files):
             raise EncryptedArchive("7z归档已加密，需要密码")
-        if sum(member.file_size for member in files) > MAX_DECODED_BYTES:
-            raise ArchiveFormatError("7z累计展开量超出安全处理范围，整包未接纳")
+        if sum(member.file_size for member in files) > self.decoded_limit:
+            # Checked against the caller's budget before anything is decoded.
+            raise ArchiveLimitError("7z累计展开量超出安全处理范围，整包未接纳", "expanded")
         process = subprocess.Popen(
             [str(_decoder()), "x", "-so", "-bd", "-bb0", "-y", "-spd", "-ssc", *self.options, "--", str(self._source_path())],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=self.temporary.name,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
         timer = _deadline(process, DECODE_SECONDS * 10)
-        payloads = {}
+        payloads, in_memory = {}, 0
         try:
             for member in files:
-                spool = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024, mode="w+b", dir=self.temporary.name)
+                spool, in_memory = _spool(member.file_size, in_memory, self.temporary.name)
                 payloads[id(member)] = spool
                 remaining = member.file_size
                 while remaining:
@@ -299,12 +318,12 @@ class _SevenZipArchive(_RarArchive):
         except subprocess.TimeoutExpired as error:
             for spool in payloads.values():
                 spool.close()
-            raise ValueError("7z解码超出安全处理时间，整包未接纳") from error
+            raise ArchiveTimeout("7z解码超出安全处理时间，整包未接纳") from error
         except BaseException:
             for spool in payloads.values():
                 spool.close()
             if timer.expired.is_set():
-                raise ValueError("7z解码超出安全处理时间，整包未接纳") from None
+                raise ArchiveTimeout("7z解码超出安全处理时间，整包未接纳") from None
             raise
         finally:
             timer.cancel()
@@ -329,6 +348,97 @@ class _SevenZipArchive(_RarArchive):
         if self.temporary is not None:
             self.temporary.cleanup()
             self.temporary = None
+
+
+def _spool(size, in_memory, directory):
+    """A buffer for one decoded member: in memory while all buffers stay under the cap, else on disk."""
+    if in_memory + size <= MAX_IN_MEMORY_BYTES:
+        return tempfile.SpooledTemporaryFile(max_size=size + 1, mode="w+b", dir=directory), in_memory + size
+    return tempfile.TemporaryFile(mode="w+b", dir=directory), in_memory
+
+
+class SpooledArchive:
+    """Every member of an archive decoded once, sizes and checksums verified, kept to be read again.
+
+    A nested archive is checked completely before anything of it is used, and
+    then read from these buffers instead of being decoded a second time.
+    """
+
+    def __init__(self, source, *, decoded_limit, member_limit):
+        self.temporary, self._spools, self._inner, in_memory = None, {}, None, 0
+        try:
+            # A 7z already decodes once into its own buffers; use them directly.
+            archive = self._inner = _SevenZipArchive(source, decoded_limit) if is_7z(source) else None
+            archive = archive or open_archive(source, decoded_limit=decoded_limit)
+            with archive if self._inner is None else _Kept(archive):
+                self.members = list(archive.infolist())
+                files = [member for member in self.members if not member.is_dir()
+                         and stat.S_IFMT(member.external_attr >> 16) != stat.S_IFLNK]
+                if any(member.flag_bits & 1 for member in files):
+                    raise EncryptedArchive("压缩包已加密，需要密码")
+                if any(not 0 <= member.file_size <= member_limit for member in files):
+                    raise ArchiveLimitError("压缩包单成员超出安全处理大小", "member")
+                if sum(member.file_size for member in files) > decoded_limit:
+                    raise ArchiveLimitError("压缩包累计展开量超出安全处理范围", "expanded")
+                if self._inner is not None:
+                    self._inner._decode_all()  # Exit status and every declared size verified.
+                    return
+                self.temporary = tempfile.TemporaryDirectory(prefix="funds-trace-archive-")
+                for member in files:
+                    spool, in_memory = _spool(member.file_size, in_memory, self.temporary.name)
+                    self._spools[id(member)] = spool
+                    size = 0
+                    with archive.open(member) as leaf:
+                        while block := leaf.read(min(1024 * 1024, member.file_size - size + 1)):
+                            size += len(block)
+                            if size > member.file_size:
+                                break
+                            spool.write(block)
+                    if size != member.file_size:
+                        raise ArchiveFormatError("压缩包成员大小校验失败")
+        except BaseException:
+            self.__exit__()
+            raise
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        for spool in self._spools.values():
+            spool.close()
+        self._spools = {}
+        if self._inner is not None:
+            self._inner.__exit__()
+            self._inner = None
+        if self.temporary is not None:
+            self.temporary.cleanup()
+            self.temporary = None
+
+    def infolist(self):
+        return self.members
+
+    @contextmanager
+    def open(self, member):
+        if self._inner is not None:
+            with self._inner.open(member) as stream:
+                yield stream
+            return
+        spool = self._spools[id(member)]
+        spool.seek(0)
+        yield spool
+
+
+class _Kept:
+    """Use an archive in a with block without closing it."""
+
+    def __init__(self, archive):
+        self.archive = archive
+
+    def __enter__(self):
+        return self.archive
+
+    def __exit__(self, *_):
+        return False
 
 
 def _deadline(process, seconds):
@@ -372,5 +482,7 @@ def is_rar(source):
     return magic.startswith(b"Rar!\x1a\x07\x00") or magic == b"Rar!\x1a\x07\x01\x00"
 
 
-def open_archive(source):
-    return _RarArchive(source) if is_rar(source) else _SevenZipArchive(source) if is_7z(source) else zipfile.ZipFile(source)
+def open_archive(source, *, decoded_limit=DEFAULT_DECODED_LIMIT):
+    """A RAR, 7z or ZIP reader; a 7z refuses to decode more than decoded_limit bytes."""
+    return (_RarArchive(source) if is_rar(source) else _SevenZipArchive(source, decoded_limit) if is_7z(source)
+            else zipfile.ZipFile(source))

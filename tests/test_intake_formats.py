@@ -305,6 +305,36 @@ def test_a_seven_zip_with_a_damaged_member_is_refused_whole(client, make_case, t
     assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file", response.text
 
 
+@needs_decoder
+def test_a_small_seven_zip_cannot_hold_its_expansion_in_memory(tmp_path):
+    # Review N2: members under the per-file spill size piled up in memory.
+    import tracemalloc
+    members = [(f"m{n:03d}.csv", b"0" * (1024 * 1024)) for n in range(200)]
+    raw = seven_zip(tmp_path, members)
+    assert len(raw) < 1024 * 1024
+    tracemalloc.start()
+    try:
+        with rar_archive.open_archive(io.BytesIO(raw)) as archive:
+            first = next(info for info in archive.infolist() if not info.is_dir())
+            with archive.open(first) as leaf:
+                assert leaf.read(4) == b"0000"
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 96 * 1024 * 1024, peak
+
+
+@needs_decoder
+def test_a_seven_zip_over_the_callers_budget_is_refused_before_decoding(monkeypatch, tmp_path):
+    raw = seven_zip(tmp_path, [("a.csv", csv_bytes()), ("b.csv", csv_bytes("B"))])
+    with monkeypatch.context() as patch:
+        runs = _count_decoder_runs(patch)
+        with rar_archive.open_archive(io.BytesIO(raw), decoded_limit=16) as archive:
+            with pytest.raises(rar_archive.ArchiveLimitError):
+                archive.read(archive.infolist()[0])
+        assert "x" not in runs
+
+
 def test_damaged_seven_zip_is_a_classified_file_failure(client, make_case):
     cid = make_case("SYN damaged 7z")
     response = upload(client, cid, "damaged.7z", b"7z\xbc\xaf\x27\x1c" + b"\x00" * 64)

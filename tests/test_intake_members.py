@@ -175,3 +175,34 @@ def test_an_unreadable_member_never_counts_as_already_imported(client, database,
     job = complete(client, cid, second)
     assert job["stage"] == "done" and job["result"]["ok"] == 3 and job["result"]["rows_dup"] == 0, job
     assert committed_total(client, cid) == (6, Decimal("120.00"))
+
+
+@pytest.mark.skipif(__import__("sys").platform not in {"darwin", "win32"}, reason="The vendored 7-Zip decoder targets macOS and Windows x64")
+def test_a_nested_seven_zip_over_a_limit_is_refused_not_listed_as_damaged(client, database, make_case, monkeypatch, tmp_path):
+    # Review L-a: a limit is not damage; the upload is refused with the limit's own message.
+    from app import rar_archive
+    from test_intake_formats import seven_zip
+    inner = seven_zip(tmp_path, [(f"m{n}.csv", csv_bytes(f"M{n}", ("1.00",))) for n in range(4)])
+    monkeypatch.setattr(rar_archive, "MAX_MEMBERS", 3)
+    cid = make_case("SYN nested 7z limit")
+    response = upload(client, cid, "outer.zip", zipped([("a.csv", csv_bytes()), ("inner.7z", inner)]))
+    assert response.status_code == 400, response.text
+    assert "成员数超出安全处理范围" in response.json()["error"]["message"]
+    assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
+
+
+@pytest.mark.skipif(__import__("sys").platform not in {"darwin", "win32"}, reason="The vendored 7-Zip decoder targets macOS and Windows x64")
+def test_a_nested_seven_zip_is_decoded_once_per_reading(client, make_case, monkeypatch, tmp_path):
+    # Review L-a: the completeness check and the reading share one decode.
+    from app import rar_archive
+    from test_intake_formats import _count_decoder_runs, seven_zip
+    inner = seven_zip(tmp_path, [("x.csv", csv_bytes("X"))])
+    cid = make_case("SYN nested 7z once")
+    with monkeypatch.context() as patch:
+        runs = _count_decoder_runs(patch)
+        response = upload(client, cid, "outer.zip", zipped([("a.csv", csv_bytes()), ("inner.7z", inner)]))
+    assert response.status_code == 200, response.text[:300]
+    view = response.json()
+    assert view["table_summary"]["accepted"] == 6 and failures(view) == {}
+    # Listing chooses the reading; the reading decodes the nested 7z once.
+    assert runs.count("x") == 1, runs
