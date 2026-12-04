@@ -141,6 +141,56 @@ def test_a_ready_saved_before_formula_results_were_read_asks_for_a_new_preview(c
     assert _flows(client, cid) == {}
 
 
+@pytest.mark.parametrize("stored", [None, 3, 4])
+def test_each_committed_source_records_its_cell_reading_through_a_package(client, stored):
+    """Review of 6a27b30 (medium 5): the cell reading a session was prepared
+    under is recorded with the committed source, in the receipt and in
+    import_sources.readings_json, and survives the session and a package."""
+    rows = [HEAD, ["SYN-1", "2024-01-05 09:00:00", "SYN-A", "SYN-B", "120.00", "1000.00"]]
+    cid = _case(client, f"Synthetic reading receipt {stored}")
+    view = _preview(client, cid, _workbook(rows))
+    if stored is not None:
+        # A ready from before this file needed any newer reading.
+        [session] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
+        request = json.loads(session["request_json"])
+        request[table_import.CELL_READING_KEY] = stored
+        db.x("update import_sessions set request_json=? where import_id=?",
+             [json.dumps(request, ensure_ascii=False), view["import_id"]])
+    job = _commit(client, cid, view)
+    if stored == 4:
+        # An interim build's reading is never committed: preview again.
+        assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
+        return
+    expected = {"cell_reading": f"cell-reading-v{stored or table_import.CELL_READING_VERSION}"}
+    assert job["stage"] == "done" and job["result"]["readings"] == expected, job
+    records = f"/api/v1/cases/{cid}/imports/{view['import_id']}/records"
+    assert client.get(records).json()["readings"] == expected
+    # The session expiring leaves the source's own record.
+    db.x("delete from import_sessions where import_id=?", [view["import_id"]])
+    assert client.get(records).json()["readings"] == expected
+    package = client.get(f"/api/cases/{cid}/export")
+    assert package.status_code == 200, package.text
+    with zipfile.ZipFile(io.BytesIO(package.content)) as archive:
+        assert json.loads(archive.read("meta.json"))["format"] == 10
+    restored = client.post("/api/cases/import", files={"file": ("reading.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    [source] = db.q_raw("select source_id, readings_json from import_sources where case_id=?", [restored.json()["case_id"]])
+    assert json.loads(source["readings_json"]) == expected
+    page = client.get(f"/api/v1/cases/{restored.json()['case_id']}/imports/{source['source_id']}/records").json()
+    assert page["readings"] == expected and page["total"] == 1
+
+
+def test_a_package_with_an_unknown_source_reading_is_refused(client, tmp_path):
+    from test_feedback_package import _archive, _members, _mutate
+    rows = [HEAD, ["SYN-1", "2024-01-05 09:00:00", "SYN-A", "SYN-B", "120.00", "1000.00"]]
+    cid = _case(client, "Synthetic unknown reading")
+    assert _commit(client, cid, _preview(client, cid, _workbook(rows)))["stage"] == "done"
+    members = _members(client.get(f"/api/cases/{cid}/export").content)
+    _mutate(members, "import_sources", """update entries set readings_json='{"cell_reading":"cell-reading-v4"}'""", tmp_path)
+    response = client.post("/api/cases/import", files={"file": ("reading.fundcase", _archive(members))})
+    assert response.status_code == 400, response.text
+
+
 XLS_HEADERS = ["date", "payer_account", "payee_account", "amount", "currency"]
 
 

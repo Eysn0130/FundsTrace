@@ -3166,6 +3166,15 @@ class _StoredResults:
 # saved under them is asked again.
 CELL_READING_KEY = "_cell_reading_interpretation"
 CELL_READING_VERSION = 6
+# Interim builds of this reading; a session saved under one is previewed again.
+RETIRED_CELL_READINGS = frozenset({4, 5})
+# The name and version a committed source records for its cell reading
+# (importer.SOURCE_READINGS), e.g. {"cell_reading": "cell-reading-v6"}.
+CELL_READING_RECEIPT_KEY = "cell_reading"
+
+
+def cell_reading_policy(version):
+    return f"cell-reading-v{version}"
 CELL_READING_USED = "_cell_reading_used"
 _CELL_READING = contextvars.ContextVar("funds_trace_cell_reading", default=None)
 

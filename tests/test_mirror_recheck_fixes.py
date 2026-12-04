@@ -270,7 +270,7 @@ def test_a_split_rule_pair_travels_in_the_case_package(client, make_case):
     assert decide(client, cid, group, "separate").status_code == 200
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
-    assert meta["format"] == 8 and "mirror_decisions.parquet" in names
+    assert meta["format"] == 10 and meta["base_format"] in range(2, 8) and "mirror_decisions.parquet" in names
     assert edges(track_all(client, restored)) == [(2, "200.00")]
 
 
@@ -405,7 +405,7 @@ def test_a_package_exported_while_the_records_read_as_own_transfers_keeps_the_ve
     assert sum(edge["cnt"] for edge in looped["edges"]) == 2
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
-    assert meta["format"] == 8 and "mirror_decisions.parquet" in names
+    assert meta["format"] == 10 and meta["base_format"] in range(2, 8) and "mirror_decisions.parquet" in names
     track_all(client, restored)
     # In both cases the swap is withdrawn and the original list imported again.
     for case in (cid, restored):

@@ -766,9 +766,31 @@ def _ledger_key(books, r, default_currency=""):
     return "ledger", facts, own
 
 
+# Session-level readings a committed source records with its provenance:
+# {name: the versions it may state}. A reading not named here is never stored.
+# "cell_reading": the cell reading (amount, currency, time spellings, formula
+# results and joined summaries) of table_import.CELL_READING_KEY; versions 4
+# and 5 were interim builds and are never committed.
+SOURCE_READINGS = {"cell_reading": frozenset({"cell-reading-v1", "cell-reading-v2", "cell-reading-v3", "cell-reading-v6"})}
+
+
+def valid_readings(readings):
+    """Whether a source's recorded readings are known names and versions."""
+    return (isinstance(readings, dict) and bool(readings)
+            and all(isinstance(value, str) and value in SOURCE_READINGS.get(name, ()) for name, value in readings.items()))
+
+
+def readings_json(source):
+    """The stored form of a source's readings, or None when it records none."""
+    readings = source.get("readings")
+    return json.dumps(readings, ensure_ascii=False, sort_keys=True, separators=(",", ":")) if readings else None
+
+
 def _provenance_metadata(provenance, filename, mode, rows, *, _row_refs=None):
     """Validate trusted parser metadata before any persistent write."""
     source = dict(provenance)
+    if source.get("readings") is not None and not valid_readings(source["readings"]):
+        raise ImportError("来源读法版本无效")
     from . import pdf_import, pdf_text_import, pdf_text_observations, table_import, table_archive
     table_source = (source.get("row_kind") == table_import.ROW_KIND
                     and source.get("parser_version") in (*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES))
@@ -1223,9 +1245,10 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
             del position, key, disposition
         del existing, final_ids, seen, books
         if source:
-            con.execute("insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,row_kind,origin,imported_at) values (?,?,?,?,?,?,?,?,?,?,'upload',current_timestamp at time zone 'UTC')",
+            con.execute("insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,row_kind,origin,imported_at,readings_json) values (?,?,?,?,?,?,?,?,?,?,'upload',current_timestamp at time zone 'UTC',?)",
                         [source["source_id"], case_id, filename, source["sha256"], source["size_bytes"], mode,
-                         json.dumps(source["mapping"], ensure_ascii=False, sort_keys=True), source["sheet"], source["parser_version"], source["row_kind"]])
+                         json.dumps(source["mapping"], ensure_ascii=False, sort_keys=True), source["sheet"], source["parser_version"], source["row_kind"],
+                         readings_json(source)])
 
         batch_id = db.q("select nextval('batch_seq') id")[0]["id"]
         db.x("insert into batches(id, case_id, filename, mode, rows_total, rows_imported, rows_skipped, rows_dup) values (?,?,?,?,?,?,?,?)",
@@ -1413,9 +1436,10 @@ def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, s
                     if ambiguous is None:
                         ambiguous = rows.store.mapping()
                     ambiguous.add(key)
-        con.execute("insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,row_kind,origin,imported_at) values (?,?,?,?,?,?,?,?,?,?,'upload',current_timestamp at time zone 'UTC')",
+        con.execute("insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,row_kind,origin,imported_at,readings_json) values (?,?,?,?,?,?,?,?,?,?,'upload',current_timestamp at time zone 'UTC',?)",
                     [source["source_id"], case_id, filename, source["sha256"], source["size_bytes"], mode,
-                     json.dumps(source["mapping"], ensure_ascii=False, sort_keys=True), source["sheet"], source["parser_version"], source["row_kind"]])
+                     json.dumps(source["mapping"], ensure_ascii=False, sort_keys=True), source["sheet"], source["parser_version"], source["row_kind"],
+                         readings_json(source)])
         batch_id = con.execute("select nextval('batch_seq')").fetchone()[0]
         con.execute("insert into batches(id,case_id,filename,mode,rows_total,rows_imported,rows_skipped,rows_dup) values (?,?,?,?,?,0,?,0)",
                     [batch_id, case_id, filename, mode, (stats or {}).get("total", len(rows)), (stats or {}).get("skipped", 0)])

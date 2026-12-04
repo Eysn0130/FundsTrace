@@ -299,7 +299,7 @@ def test_real_biff28_public_profile_and_portable_precision(client, make_case, mo
     package = client.get(f"/api/cases/{cid}/export")
     with zipfile.ZipFile(io.BytesIO(package.content)) as packed:
         meta = json.loads(packed.read("meta.json"))
-        assert meta["format"] == 6 and meta["source_files"] == "not_included"
+        assert meta["format"] == 10 and meta["base_format"] == 6 and meta["source_files"] == "not_included"
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
     assert flows(client, restored.json()["case_id"])["funds"] == page["funds"]

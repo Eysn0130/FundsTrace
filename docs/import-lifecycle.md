@@ -59,7 +59,7 @@
 | 对象 | 职责 |
 | --- | --- |
 | `import_sessions` | 案件／surface 绑定、文件摘要、映射、冻结请求、状态、尝试次数、到期时间与回执 |
-| `import_sources` | 文件名、SHA-256、大小、模式／映射、工作表、解析器版本、行号口径、导入时间与来源类型 |
+| `import_sources` | 文件名、SHA-256、大小、模式／映射、工作表、解析器版本、行号口径、导入时间与来源类型；按会话级读法读取的来源另记 `readings_json`（读法名到版本，如 `{"cell_reading":"cell-reading-v6"}`，只收 `importer.SOURCE_READINGS` 登记的名称和版本） |
 | `import_source_operations` | 与解析器身份规则独立的来源—批次及有效状态；与成功回执同事务保存 |
 | `flow_sources` | 本案流水与源记录位置的关联，区分 `imported`／`duplicate` |
 | `import_file_gc` | 注册上传的持久删除队列，带摘要；删除失败可再次处理 |

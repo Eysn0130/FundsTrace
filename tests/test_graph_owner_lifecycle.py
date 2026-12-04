@@ -139,7 +139,8 @@ def test_unknown_owner_import_append_and_restore_preserve_original_facts_and_sou
     assert before["stats"]["amount_totals"] == [{"currency": "CNY", "amount": '300.00'}]
     assert before["stats"]["funds"] == unresolved_funds(4, ("CNY", "300.00"), folded=1)
     content = exported(client, case_id)
-    assert json.loads(members(content)["meta.json"])["format"] == 6
+    # The table source records its cell reading: format 10 over base 6.
+    assert (meta := json.loads(members(content)["meta.json"]))["format"] == 10 and meta["base_format"] == 6
     restored = import_package(client, content)
     assert restored.status_code == 200, restored.text
     restored_id = restored.json()["case_id"]
@@ -186,10 +187,11 @@ def test_historical_package_recomputes_unknown_owner_graph_without_rewriting_his
     entries = members(content)
     meta = json.loads(entries["meta.json"])
     if format_version in (3, 4):
-        assert meta["format"] == 6
+        from test_public_csv_support import as_prior_format
+        # A table source records its cell reading: format 10 over base 6.
+        assert (meta["format"], meta.get("base_format")) == ((10, 6) if format_version == 4 else (6, None))
         entries.pop("import_source_operations.parquet")
-        meta["format"] = format_version
-        entries["meta.json"] = json.dumps(meta).encode()
+        meta = json.loads(as_prior_format(entries, format_version)["meta.json"])
         content = archive_of(entries)
     if format_version == 1:
         assert meta["format"] == 2

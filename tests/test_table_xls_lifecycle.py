@@ -628,7 +628,7 @@ def test_xls_v18_format4_public_export_restores_to_clean_database_and_replay_add
     assert response.status_code == 200
     package = response.content
     members = _members(package)
-    assert json.loads(members["meta.json"])["format"] == 6
+    assert (meta := json.loads(members["meta.json"]))["format"] == 10 and meta["base_format"] == 6
     assert json.loads(members["meta.json"])["source_files"] == "not_included"
     assert not any(name.endswith(".xls") for name in members)
     with database._lock:
@@ -737,11 +737,12 @@ def test_new_xls_support_keeps_each_existing_package_format_readable(
     expected = facts(database, cid)
     members = _members(case_packages.export_package(cid)[0])
     if format_version in (3, 4):
+        from test_public_csv_support import as_prior_format
         meta = json.loads(members["meta.json"])
-        assert meta["format"] == 6
+        # A table source records its cell reading: format 10 over base 6.
+        assert (meta["format"], meta.get("base_format")) == ((10, 6) if format_version == 4 else (6, None))
         members.pop("import_source_operations.parquet")
-        meta["format"] = format_version
-        members["meta.json"] = json.dumps(meta).encode()
+        as_prior_format(members, format_version)
     if format_version == 1:
         meta = json.loads(members["meta.json"])
         assert meta["format"] == 2

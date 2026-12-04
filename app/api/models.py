@@ -876,6 +876,8 @@ class ImportResult(ContractModel):
     layout_decision: ImportLayoutDecision | None = Field(default=None, exclude_if=lambda decision: decision is None)
     rows_corrected: int = Field(default=0, exclude_if=lambda count: not count)
     source_corrections: list[ImportSourceCorrection] = Field(default_factory=list, exclude_if=lambda items: not items)
+    readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings,
+                                     description="Session-level readings this source was read by, name to version.")
 
 
 class ImportMemberResult(ContractModel):
@@ -1158,6 +1160,8 @@ class ImportRecordPage(ContractModel):
     total: int
     page: int
     page_size: int
+    readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings,
+                                     description="Session-level readings this source was read by, name to version.")
 
 
 class ImportOriginalCell(ContractModel):

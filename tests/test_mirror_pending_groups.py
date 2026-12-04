@@ -227,7 +227,8 @@ def test_decisions_survive_package_round_trips_and_repeated_imports(client, make
         assert decide(client, cid, group, verdict).status_code == 200
         content, restored = export_import(client, cid)
         meta, names = package_meta(content)
-        assert meta["format"] == 8 and meta["base_format"] in range(2, 8)
+        # Format 10: the decisions over table sources that record their cell reading.
+        assert meta["format"] == 10 and meta["base_format"] in range(2, 8)
         assert {"mirror_decisions.parquet", "mirror_decision_members.parquet"} <= names
         assert upper(client, restored) == expected
         # The same package imports again as another independent case.
@@ -239,7 +240,8 @@ def test_a_case_without_decisions_keeps_its_ordinary_format(client, make_case):
     cid, _ = setup(client, make_case, "Synthetic undecided package", ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
-    assert meta["format"] in range(2, 8) and "base_format" not in meta
+    # The ordinary base format; format 10 only because the table sources record their cell reading.
+    assert meta["format"] == 10 and meta["base_format"] in range(2, 8)
     assert not any(name.startswith("mirror_") for name in names)
     assert upper(client, restored) == (2, "200.00", 0)
 
@@ -392,7 +394,7 @@ def test_a_zoned_base_format_seven_case_keeps_its_decision(client, make_case):
     assert decide(client, cid, group, "separate").status_code == 200
     content, restored = export_import(client, cid)
     meta, _ = package_meta(content)
-    assert (meta["format"], meta["base_format"]) == (8, 7)
+    assert (meta["format"], meta["base_format"]) == (10, 7)
     assert upper(client, restored) == (2, "200.00", 0)
 
 

@@ -167,7 +167,10 @@ def inspect_package(package):
         if any(entry.file_size > 32 * 1024 * 1024 for entry in archive.infolist()):
             raise ValueError('Oversized synthetic package')
         meta = json.loads(archive.read('meta.json'))
-        if meta.get('format') != 6 or meta.get('source_files') != 'not_included':
+        # Format 6, or format 10 over base 6 when the sources record their readings
+        # (import_sources then carries readings_json).
+        if ((meta.get('format'), meta.get('base_format')) not in ((6, None), (10, 6))
+                or meta.get('source_files') != 'not_included'):
             raise ValueError('Expected public format-6 export')
         tables = {}
         # Only fixed literal basenames are written; no archive extraction/path use.
