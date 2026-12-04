@@ -531,6 +531,15 @@ create table if not exists import_file_gc (
     sha256 varchar not null,
     delete_after timestamp not null
 );
+-- An upload's original being written before its session exists (registered
+-- and committed first, removed with the session insert). run_id is the
+-- writing process, and only a later start deletes what an earlier run left.
+create table if not exists import_upload_staging (
+    import_id varchar primary key,
+    suffix varchar not null,
+    run_id varchar not null,
+    created_at timestamp not null
+);
 -- Re-reading registered originals after an interpretation upgrade (P5,
 -- app/services/upgrade_reread.py), one row per case. snapshot_dir holds the
 -- previous revision a revert restores, staging_dir an attempt not yet

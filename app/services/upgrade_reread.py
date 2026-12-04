@@ -287,7 +287,15 @@ def _prepare(case_id, old):
                              self_accounts=frozen.get("self_accounts") or [],
                              **({"ready_revision": revision} if revision else {}),
                              **({"reference_policy": frozen["reference_policy"]} if frozen.get("reference_policy") else {}))
-        imports._commit(case_id, new_id, body, surface, start=False, extra={imports.UPGRADE_REREAD_KEY: old["import_id"]})
+        with db.transaction():
+            # No longer a probe once committed as the re-read's own session, in one step.
+            stored = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
+                                         [new_id])[0]["request_json"] or "{}")
+            stored.pop(imports._REDO_PROBE_OF, None)
+            db.x("update import_sessions set request_json=? where import_id=?",
+                 [imports._json(stored) if stored else None, new_id])
+            imports._commit(case_id, new_id, body, surface, start=False,
+                            extra={imports.UPGRADE_REREAD_KEY: old["import_id"]})
         with db._lock:
             session = db.q_raw("select * from import_sessions where import_id=?", [new_id])[0]
         return new_id, imports._parse_committed(session, json.loads(session["request_json"]))

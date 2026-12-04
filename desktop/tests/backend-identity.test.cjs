@@ -8,8 +8,11 @@ const test = require('node:test');
 const { verifyBackendIdentity } = require('./backend-identity.cjs');
 
 const identity = { sources: 'a'.repeat(64), version: '0.1.99' };
+const roots = [];
+test.after(() => { for (const root of roots) fs.rmSync(root, { recursive: true, force: true }); });
 function backend({ manifest = identity, bundled = identity } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fundstrace-backend-identity-'));
+  roots.push(root);
   fs.mkdirSync(path.join(root, '_internal'));
   fs.writeFileSync(path.join(root, 'build-manifest.json'), JSON.stringify({ protocol: 1, codeIdentity: manifest }));
   if (bundled !== null) fs.writeFileSync(path.join(root, '_internal', 'code-identity.json'), JSON.stringify(bundled));
