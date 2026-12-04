@@ -2272,24 +2272,53 @@ def _merged_row_balance_closes(row, candidates):
     return bool(before and after) and all(_money(_value(row, item), item)[0] is not None for item in (*before, *after))
 
 
-def _own_account_named(sheet_name, rows, header_no, candidates, profile):
-    """(own account, pending note) a sheet or file name states (F25), as _own_account_above."""
+_PARTY_FIELDS = ("counter_account", "counter_card", "counter_name", "payer_account", "payer_name",
+                 "payee_account", "payee_name")
+
+
+def _dated_party_rows(rows, header_no, profile):
+    """Whether rows below a header hold a time, an amount and a counterparty together.
+
+    Without a header, a row holding a time, an amount and other text counts.
+    """
+    if header_no is None:
+        return any(any(_time(cell) is not None for cell in row or ()) and any(_money_cell(cell) for cell in row or ())
+                   and sum(bool(_text(cell)) and _time(cell) is None and not _money_cell(cell) for cell in row or ()) >= 1
+                   for row in rows)
+    found = _candidates(rows[header_no], profile)
+    times = found.get("trade_time", ())
+    money = [item for field in ("amount", "income_amt", "expense_amt") for item in found.get(field, ())]
+    parties = [item for field in _PARTY_FIELDS for item in found.get(field, ())]
+    return any(any(_time(_value(row, item)) is not None for item in times)
+               and any(_money_cell(_value(row, item)) for item in money)
+               and any(_text(_value(row, item)) for item in parties)
+               for row in rows[header_no + 1:] if row)
+
+
+def _own_account_named(sheet_name, rows, header_no, candidates, profile, headers):
+    """(own account, pending note) a sheet or file name states (F25), as _own_account_above.
+
+    A payment platform's bill never takes it (F52 reads those templates).
+    """
     if (candidates.get("self_account") or candidates.get("self_card")
-            or _shape({**candidates, "self_account": [{}]}, profile) != "B"):
+            or _shape({**candidates, "self_account": [{}]}, profile) != "B"
+            or table_structure_reading.third_party_bill([_text(header) for header in headers],
+                                                        table_structure_reading.source_name())):
         return None, None
-    counters = {re.sub(r"[ _\-]", "", _text(_value(row, item))) for row in rows[header_no + 1:] if row
+    counters = {_text(_value(row, item)) for row in rows[header_no + 1:] if row
                 for item in candidates.get("counter_account", ())}
     for source, name in (("工作表名", sheet_name), ("文件名", table_structure_reading.source_name())):
         numbers = table_structure_reading.named_accounts(name)
-        if len(numbers) > 1 or len(numbers) == 1 and numbers[0] in counters:
+        if len(numbers) > 1 or numbers and (numbers[0]["masked"] or numbers[0]["value"] in counters):
             return None, {"field": "self_account", "reason": table_structure_reading.PENDING_OWN_ACCOUNT,
-                          "cells": [{"source": source, "value": number} for number in numbers]}
+                          "cells": [{"source": source, "value": number["value"]} for number in numbers]}
         if numbers:
-            cell = {"source": source, "value": numbers[0]}
+            value = numbers[0]["value"]
+            cell = {"source": source, "value": value, "basis": f"本方账号取自{source}"}
             return {"candidates": {"self_account": [{
                 "index": None, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False, "unit_currency": "",
                 "basis": table_structure_reading.NAMED_ACCOUNT_BASIS, "source_name": source,
-                "source_component": numbers[0], "identity_kind": "account"}]},
+                "source_component": value, "identity_kind": "account"}]},
                 "source": source, "cell": cell}, None
     return None, None
 
@@ -5348,11 +5377,18 @@ def _auxiliary_header(rows, profile, tiers, *, sheet_name="", workbook=False):
     if profile in EVIDENCE_PROFILES:
         from . import evidence_resolution
         role = role or evidence_resolution.classify_auxiliary(names, native_observations=profile in NATIVE_OBSERVATION_PROFILES)
-    if (role is None and table_structure_reading.active() and profile in READING_PROFILES
-            and _locate_header(rows, profile)[0] is None):
+    if role is None and table_structure_reading.active() and profile in READING_PROFILES:
         # Material that records no transaction (F27): freeze receipts, query
-        # notices and a workbook's summary sheet are auxiliary.
-        role = table_structure_reading.auxiliary_role(names, sheet_name, workbook)
+        # notices and a workbook's summary sheet are auxiliary. A summary
+        # sheet whose rows carry a time, an amount and a counterparty stays an
+        # ordinary table, pending without an own account (B5).
+        located = _locate_header(rows, profile)[0]
+        if located is None:
+            role = table_structure_reading.auxiliary_role(names, sheet_name, workbook)
+            if role == "summary" and _dated_party_rows(rows, None, profile):
+                role = None
+        elif workbook and table_structure_reading.summary_sheet(sheet_name) and not _dated_party_rows(rows, located, profile):
+            return located, "summary"
     if role not in {"account", "client", "subaccount", "account_inquiry", *table_structure_reading.AUXILIARY_ROLES}:
         return None
     # A later transaction region must go through the ordinary complete parser.
@@ -7521,12 +7557,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
         preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
         own_account, own_pending = None, None
-        if structure and preamble_end and not sections:
+        # A summary sheet never inherits an own account (B3).
+        inherits = structure and not table_structure_reading.summary_sheet(sheet["name"])
+        if inherits and preamble_end and not sections:
             own_account, own_pending = _own_account_above(raw_rows[:preamble_end], candidates, profile, headers)
             if own_account:
                 actual_mode = "B"
-        if structure and header_no is not None and not sections and not own_account and not own_pending:
-            own_account, own_pending = _own_account_named(sheet["name"], raw_rows, header_no, candidates, profile)
+        if inherits and header_no is not None and not sections and not own_account and not own_pending:
+            own_account, own_pending = _own_account_named(sheet["name"], raw_rows, header_no, candidates, profile,
+                                                          headers)
             if own_account:
                 actual_mode = "B"
         if structure and header_no is not None and not sections and (queried := _query_owner_values(
@@ -7605,6 +7644,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                    if structure and header_no is not None and not sections else ({}, {}))
         if own_pending:
             document[table_structure_reading.PENDING_FIELD] = [own_pending]
+        if own_account and "basis" in own_account["cell"]:
+            document["own_account_basis"] = own_account["cell"]["basis"]
         if upper_row:
             document["upper_header_row"] = upper_row
         plan["documents"].append(document)

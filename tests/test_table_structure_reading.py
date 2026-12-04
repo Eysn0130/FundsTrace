@@ -1021,3 +1021,69 @@ def test_l8_registered_28_and_32_column_layouts_read_alike_alone_and_in_containe
             assert_same_everywhere(results, 2)
             assert results["alone"][2].get(table_structure_reading.FOOTER_REASON) == (1 if footer else None), label
             assert results["alone"][3] == {"CNY": "120.00"}
+
+
+WECHAT_HEAD = ["交易时间", "交易类型", "交易对方", "商品", "收/支", "金额(元)", "支付方式", "当前状态", "交易单号", "商户单号", "备注"]
+WECHAT_ROWS = [["2024-01-05 09:00:00", "转账", "李四", "/", "收入", "¥100.00", "零钱", "已存入零钱", "SYN-W1", "", "/"],
+               ["2024-01-06 09:00:00", "商户消费", "合成商户", "合成商品", "支出", "¥20.00", "零钱", "支付成功", "SYN-W2", "SYN-M2", "/"],
+               ["2024-01-07 09:00:00", "商户消费", "合成商户", "合成商品", "支出", "¥61.15", "零钱", "交易关闭", "SYN-W3", "SYN-M3", "/"]]
+
+
+def test_b2_numbers_in_a_file_name_that_are_no_account_are_not_taken(client, make_case):
+    for name in ("20240101-20240131_明细.csv", "明细_202401011200.csv", "导出20240105093015.csv",
+                 "110101199001011234_流水.csv", "11010119900101123X_流水.csv", "0000 2222 3333 4444_明细.csv",
+                 "流水2024010120240131.csv"):
+        case = make_case(name)
+        summary = preview(client, case, lines(OWN_HEAD, *OWN_ROWS), name)["table_summary"]
+        # No own account: the rows stay outside the money, as without a name.
+        assert (summary["accepted"], summary["currency_totals"]) == (0, {}), (name, summary)
+        assert not any(document.get(table_structure_reading.PENDING_FIELD) for document in summary["documents"]), name
+
+
+def test_b2_a_third_party_bill_never_takes_its_own_account_from_the_file_name(client, make_case):
+    for name in ("微信支付账单(20240101-20240131).csv", "0000222233334444.csv"):
+        results = carried(client, make_case, name, lines(WECHAT_HEAD, *WECHAT_ROWS))
+        assert_same_everywhere(results, 0)
+        assert "61.15" not in json.dumps(results, ensure_ascii=False)
+
+
+def test_b2_an_account_in_the_file_name_is_cited_as_such(client, make_case):
+    name = "0000222233334444_明细.csv"
+    results = carried(client, make_case, name, lines(OWN_HEAD, *OWN_ROWS))
+    assert_same_everywhere(results, 2)
+    case = make_case("cited")
+    view = preview(client, case, lines(OWN_HEAD, *OWN_ROWS), name)
+    assert view["table_summary"]["documents"][0]["own_account_basis"] == "本方账号取自文件名"
+    committed(client, case, view)
+    assert basis(records(client, case, view)[0])["own_account"]["basis"] == "本方账号取自文件名"
+    masked = preview(client, make_case("masked"), lines(OWN_HEAD, *OWN_ROWS), "0000********4444_明细.csv")["table_summary"]
+    assert masked["accepted"] == 0 and masked["documents"][0][table_structure_reading.PENDING_FIELD]
+
+
+# B3 / B5 summary sheets ------------------------------------------------
+
+DAILY = [["日期", "收入", "支出"], ["2024-01-05", "100.00", ""], ["2024-01-06", "", "20.00"]]
+
+
+def test_b3_a_summary_sheet_never_inherits_the_file_name_account(client, make_case):
+    book = workbook_bytes([("明细", [OWN_HEAD, *OWN_ROWS]), ("每日汇总", DAILY)])
+    results = carried(client, make_case, "0000222233334444.xlsx", book)
+    assert_same_everywhere(results, 2)
+    assert results["alone"][3] == {"CNY": "120.00"} and results["alone"][1] == 0
+    noted = workbook_bytes([("明细", [OWN_HEAD, *OWN_ROWS]), ("每日汇总", [["账号：0000999988887777"], *DAILY])])
+    results = carried(client, make_case, "0000222233334444-noted.xlsx", noted)
+    assert_same_everywhere(results, 2)
+    assert results["alone"][3] == {"CNY": "120.00"} and results["alone"][1] == 0
+
+
+def test_b5_a_statistics_sheet_with_real_rows_stays_pending(client, make_case):
+    book = workbook_bytes([("明细", [OWN_HEAD, *OWN_ROWS]), ("资金统计", [OWN_HEAD, *OWN_ROWS])])
+    results = carried(client, make_case, "0000222233334444.xlsx", book)
+    assert_same_everywhere(results, 2)
+    assert results["alone"][1:3] == (2, {"transaction_valid": 2, "unknown_table": 2})
+    lone = workbook_bytes([("流水统计", [OWN_HEAD, *OWN_ROWS])])
+    results = carried(client, make_case, "0000222233334444-lone.xlsx", lone)
+    assert_same_everywhere(results, 0)
+    assert results["alone"][1:3] == (2, {"unknown_table": 2})
+    control = workbook_bytes([("明细", [OWN_HEAD, *OWN_ROWS]), ("Sheet2", [OWN_HEAD, *OWN_ROWS])])
+    assert_same_everywhere(carried(client, make_case, "0000222233334444-control.xlsx", control), 4)

@@ -168,19 +168,63 @@ def own_account(rows, text):
             "name": names[0] if len({cell["value"] for cell in names}) == 1 else None}
 
 
-_NAMED_NUMBER = re.compile(r"(?<![0-9])[0-9](?:[0-9]|[ _\-](?=[0-9])){10,40}[0-9](?![0-9])")
+# One contiguous run of digits, possibly masked, bounded by neither a digit,
+# a mask nor a letter (an ID number cut at its X is no account).
+_NAMED_RUN = re.compile(r"(?<![0-9A-Za-z*])[0-9*]+(?![0-9A-Za-z*])")
+_THIRD_PARTY_NAMES = re.compile("微信|支付宝|财付通|云闪付|alipay|wechat|tenpay", re.IGNORECASE)
+_THIRD_PARTY_FIELDS = frozenset(("支付方式", "当前状态", "商户单号", "商家订单号", "交易订单号", "交易状态", "交易创建时间",
+                                 "商品", "商品名称", "交易对方", "交易来源地", "服务费(元)"))
+
+
+def _calendar(digits):
+    """Whether digits read as a date, a date and time, or a date range."""
+    import datetime as dt
+    def day(text):
+        try:
+            return 1990 <= int(text[:4]) <= 2100 and bool(dt.date(int(text[:4]), int(text[4:6]), int(text[6:8])))
+        except ValueError:
+            return False
+    if len(digits) == 16:
+        return day(digits[:8]) and day(digits[8:])
+    if len(digits) in (10, 12, 14, 17) and day(digits[:8]):
+        clock = digits[8:14]
+        return all(int(clock[index:index + 2]) < limit for index, limit in ((0, 24), (2, 60), (4, 60))
+                   if len(clock) > index)
+    return False
 
 
 def named_accounts(name):
-    """The distinct account-shaped numbers (12-19 digits, common separators) a file or sheet name holds (F25)."""
+    """The account-shaped numbers a file or sheet name holds (F25), each {"value", "masked"}.
+
+    A candidate is one contiguous run of 10-25 digits, possibly masked; a
+    date, a date and time, a date range, an ID-number shape (18 digits) and a
+    run joined to letters are no accounts.
+    """
     found = []
-    for match in _NAMED_NUMBER.finditer(unicodedata.normalize("NFKC", name or "")):
-        digits = re.sub(r"[ _\-]", "", match[0])
-        # A longer run joined by separators holds several numbers.
-        for number in [digits] if len(digits) <= 19 else re.split(r"[ _\-]", match[0]):
-            if 12 <= len(number) <= 19 and number not in found:
-                found.append(number)
+    for match in _NAMED_RUN.finditer(unicodedata.normalize("NFKC", name or "")):
+        value = match[0]
+        digits = value.replace("*", "")
+        if not 10 <= len(value) <= 25 or len(digits) < 4 or not value[0].isdigit() or not value[-1].isdigit():
+            continue
+        if "*" not in value and (len(digits) == 18 or _calendar(digits)):
+            continue
+        if all(value != item["value"] for item in found):
+            found.append({"value": value, "masked": "*" in value})
     return found
+
+
+def third_party_bill(headings, name=""):
+    """Whether a table is a payment platform's bill (F52 reads those templates later)."""
+    names = {plain(heading) for heading in headings}
+    return bool(_THIRD_PARTY_NAMES.search(name or "")) or ("收/支" in names and len(names & _THIRD_PARTY_FIELDS) >= 2)
+
+
+SUMMARY_SHEET = re.compile("汇总|统计|合计|报表")
+
+
+def summary_sheet(name):
+    """A sheet named as a summary never inherits an own account (B3)."""
+    return bool(SUMMARY_SHEET.search(name or ""))
 
 
 _FREEZE_FIELDS = frozenset(("银行名称", "账号", "冻结措施类型", "冻结措施类型名称", "冻结金额", "冻结机关", "冻结开始日期",
@@ -188,7 +232,7 @@ _FREEZE_FIELDS = frozenset(("银行名称", "账号", "冻结措施类型", "冻
 _QUERY_FIELDS = frozenset(("查询账号", "查询帐号", "查询卡号", "查询对象", "查询内容", "查询开始日期", "查询结束日期",
                            "查询起始日期", "查询截止日期", "通知书编号", "文书编号", "报文类型", "查询类型", "查询类型说明",
                            "明细查询操作的传入参数"))
-_SUMMARY_NAME = re.compile("汇总|统计|合计")
+_SUMMARY_NAME = SUMMARY_SHEET
 AUXILIARY_ROLES = frozenset(("freeze", "query_notice", "summary"))
 
 
