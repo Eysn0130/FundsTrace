@@ -140,7 +140,7 @@ UPLOAD_KEPT_KEY = "_upload_kept"
 
 def nothing_kept_message(unread):
     listed = "；".join(f"{path}（{reason}）" for path, reason in unread[:5])
-    return f"压缩包或文件夹中的文件都已损坏、加密或为空，没有可以收下的资料：{listed}"
+    return f"压缩包或文件夹中的文件都已损坏、加密、为空或文字编码无法识别，没有可以收下的资料：{listed}"
 # Package limits an upload may exceed as a whole and still be imported in
 # batches of whole members, each batch keeping every limit.
 BATCH_LIMIT_ERRORS = frozenset(("反馈包成员数超出安全处理范围", "反馈包累计展开量超出安全处理范围", "反馈包记录数超出安全处理范围"))
