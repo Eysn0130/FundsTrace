@@ -1,7 +1,7 @@
 """Case-bound review of postings, candidate provenance and manual selection."""
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import time
+from datetime import time, timedelta
 from decimal import Decimal
 from hashlib import file_digest
 import csv
@@ -658,16 +658,17 @@ def _reported_debit(case_id, own, locator, physical, candidates, postings, rows,
     """Read the next original debit in a proved single-table source scope."""
     position = locator["source_row"]
     source_anchor = source_navigation and bool(own.get("source_ledger"))
-    since = postings[position][0].replace(microsecond=0)
-    debits = [(stamp.replace(microsecond=0), number) for number, (stamp, side) in postings.items()
-              if side == "out" and stamp.replace(microsecond=0) >= since]
+    since, until = _reported_span(postings[position][0])
+    debits = sorted((*_reported_span(stamp), number) for number, (stamp, side) in postings.items()
+                    if side == "out" and _reported_span(stamp)[1] > since)
     if not debits:
         return None
-    when, target = min(debits)
-    if when == since or sum(stamp == when for stamp, _ in debits) != 1:
+    when, ends, target = debits[0]
+    # A debit within the anchor's second or day, or within the first debit's, has no proved order.
+    if when < until or sum(start < ends for start, _, _ in debits) != 1:
         return None
     if source_navigation and _unresolved_source_postings(case_id, locator,
-            (number for number, (stamp, _) in postings.items() if since <= stamp.replace(microsecond=0) <= when)):
+            (number for number, (stamp, _) in postings.items() if since <= stamp.replace(microsecond=0) < ends)):
         return None
     target_cells = {cell["column"]: cell for cell in physical[target]}
     counterparties = candidates.get("counter_account", ())
@@ -683,7 +684,7 @@ def _reported_debit(case_id, own, locator, physical, candidates, postings, rows,
     names = candidates.get("counter_name", ())
     name = target_cells.get(names[0]["index"] + 1) if len(names) == 1 else None
     other = [] if source_navigation else [number for number, (stamp, side) in postings.items() if number != position and side == "in"
-             and since <= stamp.replace(microsecond=0) <= when]
+             and since <= stamp.replace(microsecond=0) < ends]
     needed = {position, target, *other}
     by_position = _bound_reported_rows(case_id, own, locator, postings, needed, source_anchor=source_anchor)
     if by_position is None:
@@ -734,6 +735,13 @@ def _reported_debit(case_id, own, locator, physical, candidates, postings, rows,
 
 # The exact standalone bank feedback layout can be read without a cell grid.
 _BANK_CSV_TRACE_FIELDS = ("self_account", "trade_time", "direction", "counter_account", "currency", "status")
+_SECOND, _DAY = timedelta(seconds=1), timedelta(days=1)
+
+
+def _reported_span(stamp):
+    """[start, end) of a reported clock read to the second; a no-offset midnight spans its day."""
+    start = stamp.replace(microsecond=0)
+    return start, start + (_DAY if stamp.time() == time.min else _SECOND)
 
 
 def _bank_csv_verified_zero(ledger_evidence, original_amount, account, currency, side, stamp):
@@ -793,9 +801,11 @@ def _scan_bank_csv_destination(stream, locator, document, dispositions, columns,
         posting_columns = [headings.index(label) for label in feedback_import.COLUMNS]
     book_col, clock_col, dir_col, peer_col, currency_col, status_col = (
         columns[field] for field in _BANK_CSV_TRACE_FIELDS)
-    # Do not recover an order within one originally reported second.
-    since = anchor_clock.replace(microsecond=0)
-    uncertain, nearest = [], []
+    # Do not recover an order within one originally reported second. A midnight
+    # without an offset may be a dropped time of day (time_precision.of): such a
+    # record spans its day and orders against no other record of it.
+    since, until = _reported_span(anchor_clock)
+    uncertain, nearest, later, day_tied = [], [], [], []
     zero_rows, nearest_rows = {}, {}
     earliest, matched, anchor_row = None, 0, None
 
@@ -827,8 +837,8 @@ def _scan_bank_csv_destination(stream, locator, document, dispositions, columns,
             if stamp is None:
                 uncertain.append((None, number))
                 continue
-            ordered_clock = stamp.replace(microsecond=0)
-            if ordered_clock < since:
+            ordered_clock, ends = _reported_span(stamp)
+            if ends <= since:
                 continue
             side = bank._feedback_direction(row[dir_col])
             if (in_scope and number != position and (zero := zero_evidence.get(number))
@@ -846,6 +856,10 @@ def _scan_bank_csv_destination(stream, locator, document, dispositions, columns,
                 anchor_row = row
             if side != "out":
                 continue
+            if ordered_clock < until and _DAY in (ends - ordered_clock, until - since):
+                day_tied.append((number, ends - ordered_clock))
+                continue
+            later.append((ordered_clock, ends, number))
             if earliest is None or ordered_clock < earliest:
                 earliest, nearest, nearest_rows = ordered_clock, [], {}
             if ordered_clock == earliest:
@@ -854,13 +868,21 @@ def _scan_bank_csv_destination(stream, locator, document, dispositions, columns,
 
     if number != last or anchor_row is None:
         return None
-    blockers = [n for clock, n in uncertain if clock is None or earliest is None or clock <= earliest]
-    relevant_zeros = {n: row for n, (clock, row) in zero_rows.items() if earliest is None or clock <= earliest}
+    # The first later outflow ends with its second, or with its day when it has no proved time of day.
+    first_end = max((ends for clock, ends, _ in later if clock == earliest), default=None)
+    tied = [n for clock, _, n in later if first_end - earliest == _DAY and clock < first_end] if later else []
+    tied = tied if len(tied) > 1 else []
+    blockers = [n for clock, n in uncertain if clock is None or earliest is None or clock < first_end]
+    relevant_zeros = {n: row for n, (clock, row) in zero_rows.items() if earliest is None or clock < first_end}
     blockers.extend(_bank_csv_zero_scale_conflicts(
         stream, locator, document, relevant_zeros, {position: anchor_row, **nearest_rows}))
     if earliest == since:
         blockers.append(position)
-    return matched, nearest, blockers
+    spans = {n: ends - clock for clock, ends, n in later} | dict(day_tied)
+    unordered = [*(n for n, _ in day_tied), *tied]
+    days = {"only": bool(unordered) and not blockers, "rows": sorted(n for n in unordered if spans[n] == _DAY),
+            "anchor": until - since == _DAY and bool(day_tied)}
+    return matched, nearest, [*blockers, *unordered], days
 
 
 def _bank_csv_source_destination(case_id, own, locator, rows):
@@ -940,7 +962,7 @@ def _bank_csv_source_destination(case_id, own, locator, rows):
     if found is None:
         return None
 
-    matched, nearest, blockers = found
+    matched, nearest, blockers, days = found
     position = locator["source_row"]
     scope = {
         "member_path": locator["member_path"], "first_row": 2, "last_row": last,
@@ -952,16 +974,19 @@ def _bank_csv_source_destination(case_id, own, locator, rows):
     supports_allowed = not archive and book_scope.active is None
     preferred = tuple(number for number, *_ in nearest)
 
-    def pending(positions):
+    def pending(positions, days=None):
         if not supports_allowed:
             return None
         positions = sorted(set(positions))
+        details = {} if days is None else {"time_of_day_unknown_rows": days["rows"][:bank._REFERENCE_EXAMPLES],
+                                           "anchor_time_of_day_unknown": days["anchor"]}
         return {"source_recorded_destination_pending": {
-            **scope, "reason": "clock_or_source_role_competition", "full_coverage_verified": True,
-            "physical_source_rows": positions[:bank._REFERENCE_EXAMPLES], "position_count": len(positions)}}
+            **scope, "reason": "time_of_day_order_unknown" if days and days["only"] else "clock_or_source_role_competition",
+            "full_coverage_verified": True,
+            "physical_source_rows": positions[:bank._REFERENCE_EXAMPLES], "position_count": len(positions), **details}}
 
     if blockers:
-        return pending([*blockers, *preferred])
+        return pending([*blockers, *preferred], days)
     if not nearest:
         return None
 
@@ -1156,10 +1181,10 @@ def _recorded_destination_in_source(case_id, own, rows, *, allow_absence, source
             return {field: {**scope, **reported}}
     if not allow_absence:
         return {}
-    # A debit within the anchor's reported second may have finer timing
-    # than the source states. This card needs a strict earlier boundary.
-    same_or_later = {number: side for number, (stamp, side) in postings.items()
-                     if stamp.replace(microsecond=0) >= anchor_clock.replace(microsecond=0)}
+    # A debit within the anchor's reported second, or within a day either has
+    # without a proved time of day, may follow it. This card needs a strict earlier boundary.
+    since = _reported_span(anchor_clock)[0]
+    same_or_later = {number: side for number, (stamp, side) in postings.items() if _reported_span(stamp)[1] > since}
     if "out" in same_or_later.values():
         return {}
     # The workbook journal can carry a conflict the literal direction cell

@@ -25,7 +25,8 @@ MONEY_CONTRACT = {
     "totals": "evidence-bounded sum of distinct transaction events; unresolved observations are ranges, not conserved principal",
     "temporal_basis": "explicit UTC and unqualified wall clocks are separate domains; consecutive legs compare the shared account's own credit and debit entries, or a fact's single record with its ledger named in time_source; equal instants and a date-only entry within its day require a shared own-ledger posting order; date-only entries otherwise order only against other days; rule candidates, not real-world attribution",
     "avg_amount": "decimal mean rounded to cents using ROUND_HALF_EVEN",
-    "approximate_metrics": ["z", "sigma", "span_days", "max_delay_min", "tolerance", "return_ratio"],
+    "approximate_metrics": ["z", "sigma", "span_days", "span_days_min", "span_days_max", "max_delay_min", "tolerance",
+                            "return_ratio"],
 }
 
 
@@ -347,7 +348,7 @@ def _project_results(rows, result_key, group):
 
     group["funds"] = project(rows)
     group["statistics_policy"] = funds_projection.POLICY
-    for item in group[result_key]:
+    for item in group[result_key] + group.get(_SET_APART.get(result_key), []):
         if result_key in {"paths", "cycles"}:
             legs = item["path" if result_key == "paths" else "edges"]
             selected = [by_id[key] for key in dict.fromkeys(str(value["id"]) for value in legs)]
@@ -380,6 +381,10 @@ def _project_results(rows, result_key, group):
                 item["value"] = None
 
 
+# Results listed apart from the counted ones: cycles that only possibly fit the window.
+_SET_APART = {"cycles": "possible_cycles"}
+
+
 def _grouped(flows, algorithm, result_key, **options):
     """Maintain legacy arrays, with currency-tagged rows and independent groups.
 
@@ -391,6 +396,7 @@ def _grouped(flows, algorithm, result_key, **options):
         groups[(flow.get("currency") or "", transaction_time.basis(flow) if result_key in {"cycles", "pairs"} else "all")].append(flow)
     by_currency = []
     combined = []
+    apart, combined_apart = _SET_APART.get(result_key), []
     # DECIMAL(18,2) rows can produce larger totals; do not inherit a small
     # process-wide Decimal precision when summing or calculating means.
     with localcontext() as context:
@@ -403,12 +409,13 @@ def _grouped(flows, algorithm, result_key, **options):
             group["unassessed_observations"] = sum(row.get("observation_count", 1) for row in rows
                                                    if row["id"] not in candidate_ids)
             _project_results(rows, result_key, group)
-            for result in group[result_key]:
+            for result in group[result_key] + group.get(apart, []):
                 result["currency"] = currency
             group["currency"] = currency
             group["time_basis"] = time_basis
             by_currency.append(group)
             combined.extend(group[result_key])
+            combined_apart.extend(group.get(apart, []))
     base = dict(next((group for group in by_currency if group[result_key]),
                      by_currency[0] if by_currency else algorithm([], **options)))
     base.pop("currency", None)
@@ -421,6 +428,7 @@ def _grouped(flows, algorithm, result_key, **options):
                           for key in searches[0]}
         base["truncated"] = any(group["truncated"] for group in by_currency)
     result = {**base, result_key: combined, "count": len(combined),
+              **({apart: combined_apart, "possible_count": len(combined_apart)} if apart else {}),
               "by_currency": by_currency, "money_contract": MONEY_CONTRACT,
               "unassessed_observations": sum(group.get("unassessed_observations", 0) for group in by_currency)}
     if not flows or all("fact_status" in row for row in flows):
@@ -678,15 +686,42 @@ def _find_cycles(flows, max_len, max_cycles, min_total, window_days, budget, sta
     outgoing = {account: [edge for edge in adj[account] if edge[0] in eligible] for account in eligible}
 
     # Bound retained memory by the display limit. A later transaction sequence
-    # can replace an earlier representative of the same account cycle.
-    best = {}
-    ranks = {}
-    parsed_times = {}
+    # can replace an earlier representative of the same account cycle. A cycle
+    # whose span may exceed the window only because a record proves no time of
+    # day is kept apart and never counted as one (ruling of 2026-12-04).
+    best, ranks = {}, {}
+    possible, possible_ranks = {}, {}
+    window = timedelta(days=window_days)
+    intervals = {}
 
-    def parsed_time(value):
-        if value not in parsed_times:
-            parsed_times[value] = _pt(value)
-        return parsed_times[value]
+    def interval(flow):
+        """When the record lies: its instant, or its day when the source proves only the date (time_precision.day_only)."""
+        if flow["id"] not in intervals:
+            start = _pt(flow["trade_time"])
+            intervals[flow["id"]] = start, start + timedelta(days=1) if flow.get("_day_only") else start
+        return intervals[flow["id"]]
+
+    def widen(bounds, flow):
+        """Add a record to (latest start, earliest end, earliest start, latest end) of a sequence."""
+        start, end = interval(flow)
+        if bounds is None:
+            return start, end, start, end
+        return max(bounds[0], start), min(bounds[1], end), min(bounds[2], start), max(bounds[3], end)
+
+    def keep(store, store_ranks, key, cycle, rank):
+        if key in store:
+            if rank < store_ranks[key]:
+                store[key], store_ranks[key] = cycle, rank
+        elif max_cycles > 0:
+            if len(store) >= max_cycles:
+                search["result_limited"] = True
+                worst = max(store_ranks, key=store_ranks.get)
+                if rank >= store_ranks[worst]:
+                    return
+                del store[worst], store_ranks[worst]
+            store[key], store_ranks[key] = cycle, rank
+        else:
+            search["result_limited"] = True
 
     def canon(nodes_seq):
         """环规范化：以最小账户名为起点的旋转"""
@@ -701,7 +736,7 @@ def _find_cycles(flows, max_len, max_cycles, min_total, window_days, budget, sta
         return (0 if first else 1, distance, -cycle["total"],
                 tuple(edge["id"] for edge in cycle["edges"]))
 
-    def dfs(start, node, nodes_seq, edges_seq, depth, total):
+    def dfs(start, node, nodes_seq, edges_seq, depth, total, bounds=None):
         if selected is not None and not selected.intersection(nodes_seq) and to_subject[node] > max_len - depth:
             return
         for nxt, amt, f in outgoing.get(node, []):
@@ -713,7 +748,9 @@ def _find_cycles(flows, max_len, max_cycles, min_total, window_days, budget, sta
             # 按时间走完的资金链上，直接跳过（比事后拒绝整个环快得多）。
             if edges_seq and _time_relation(by_id[edges_seq[-1]["id"]], f, node) == 1:
                 continue
-            if edges_seq and (parsed_time(f["trade_time"]) - parsed_time(edges_seq[0]["time"])).total_seconds() > window_days * 86400:
+            # 记录跨度至少超出 window_days 时剪枝；只写日期或零点的记录可在当日任何时刻。
+            joined = widen(bounds, f)
+            if joined[0] - joined[1] > window:
                 continue
             if nxt == start and depth >= 2:
                 if selected is not None and not selected.intersection(nodes_seq):
@@ -723,8 +760,9 @@ def _find_cycles(flows, max_len, max_cycles, min_total, window_days, budget, sta
                 total_c = total + amt
                 if total_c < min_total:
                     continue
-                # 时间跨度仍须落在 window_days 内；单调性已由遍历顺序保证。
-                span_days = (parsed_time(f["trade_time"]) - parsed_time(edges_seq[0]["time"])).total_seconds() / 86400
+                # 跨度上界不超过 window_days 才确定成环；上下界跨过窗口的单列为可能成环。
+                shortest, longest = max(joined[0] - joined[1], timedelta(0)), joined[3] - joined[2]
+                within = longest <= window
                 key = canon(nodes_seq)
                 # accounts follows the chronological traversal (the accepted start),
                 # so the displayed path matches start_time → end_time. canon() is
@@ -734,33 +772,28 @@ def _find_cycles(flows, max_len, max_cycles, min_total, window_days, budget, sta
                     {"id": f["id"], "from": node, "to": nxt, "amount": amt, "time": f["trade_time"], "currency": f["currency"]}],
                     "total": total_c, "len": len(edges_seq) + 1,
                     "start_time": edges_seq[0]["time"], "end_time": f["trade_time"],
-                    "span_days": round(span_days, 1),
+                    "span_days": round(longest / timedelta(days=1), 1) if shortest == longest else None,
+                    "span_days_min": round(shortest / timedelta(days=1), 1),
+                    "span_days_max": round(longest / timedelta(days=1), 1),
+                    "window_fit": "within" if within else "possible",
                     # 回转比例 = 最后一笔回流 / 第一笔转出（近似值，见 money_contract）。
                     # 1.0 表示原样回流，最像对敲；首笔为 0 时无从比较，返回 None。
                     "first_outflow": first_out, "last_inflow": amt,
                     "return_ratio": round(float(amt / first_out), 4) if first_out else None,
                     **_sequence_timing([by_id[edge["id"]] for edge in edges_seq] + [f])}
                 search["matches_considered"] += 1
-                rank = closeness(cycle)
-                if key in best:
-                    if rank < ranks[key]:
-                        best[key], ranks[key] = cycle, rank
-                elif max_cycles > 0:
-                    if len(best) >= max_cycles:
-                        search["result_limited"] = True
-                        worst = max(ranks, key=ranks.get)
-                        if rank >= ranks[worst]:
-                            continue
-                        del best[worst], ranks[worst]
-                    best[key], ranks[key] = cycle, rank
-                else:
-                    search["result_limited"] = True
+                if within:
+                    possible.pop(key, None)
+                    possible_ranks.pop(key, None)
+                    keep(best, ranks, key, cycle, closeness(cycle))
+                elif key not in best:
+                    keep(possible, possible_ranks, key, cycle, closeness(cycle))
                 continue
             if nxt in nodes_seq or nxt not in eligible or depth + 1 > max_len:
                 continue
             dfs(start, nxt, nodes_seq + [nxt], edges_seq + [
                 {"id": f["id"], "from": node, "to": nxt, "amount": amt, "time": f["trade_time"], "currency": f["currency"]}],
-                depth + 1, total + amt)
+                depth + 1, total + amt, joined)
             if search["budget_exhausted"]:
                 return
 
@@ -769,12 +802,14 @@ def _find_cycles(flows, max_len, max_cycles, min_total, window_days, budget, sta
         if search["budget_exhausted"]:
             break
     cycles = sorted(best.values(), key=closeness)
-    for c in cycles:
+    maybe = sorted(possible.values(), key=closeness)
+    for c in cycles + maybe:
         c["accounts_names"] = [names.get(a, a) for a in c["accounts"]]
         # 闭环展示：末尾重复起点，读起来才是"出去又回来"。
         c["loop_names"] = c["accounts_names"] + c["accounts_names"][:1]
     search["complete"] = not (search["budget_exhausted"] or search["start_pruned"])
     return {"count": len(cycles), "max_len": max_len, "window_days": window_days, "cycles": cycles,
+            "possible_count": len(maybe), "possible_cycles": maybe,
             "search": search, "truncated": not search["complete"] or search["result_limited"]}
 
 

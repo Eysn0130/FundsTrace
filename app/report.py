@@ -103,6 +103,15 @@ def _search_note(result):
     return "结果按币种分别排序，顺序限于本次有界搜索候选。" + "；".join(limits) + ("。" if limits else "")
 
 
+def _span_days(cycle):
+    """A cycle's span; a record with only its day known gives the shortest–longest days."""
+    if cycle.get("span_days") is not None:
+        return f"{cycle['span_days']} 天"
+    if cycle.get("span_days_min") is not None:
+        return f"{cycle['span_days_min']}–{cycle['span_days_max']} 天"
+    return "— 天"
+
+
 _TIME_SOURCES = {"counterparty_ledger": "时间取自对方账簿", "unattributed": "时间所属账簿未标明"}
 _HOP_ORDERS = {"credit_first": "先入后出", "debit_first": "先出后入", "unknown": "先后未定"}
 
@@ -250,23 +259,35 @@ def build_report(case_id, results, case_info):
 
     # ---------- 环路 ----------
     cyc = cases.get("cycles", {})
-    if "cycles" in algorithms and cyc.get("count"):
-        rows = "".join(
+    possible = cyc.get("possible_cycles") or []
+
+    def cycle_rows(items):
+        return "".join(
             f"<tr><td>{k + 1}</td><td>{' → '.join(c.get('loop_names') or c['accounts_names'] + c['accounts_names'][:1])}</td>"
             f"<td>{c['len']} 跳</td><td>{_funds_money(c.get('funds'), c['total'], c.get('currency'))}</td>"
             f"<td>{'—' if c.get('return_ratio') is None else format(c['return_ratio'] * 100, '.1f') + '%'}</td>"
-            f"<td>{c.get('start_time', '—')} → {c.get('end_time', '—')}（{c.get('span_days', '—')} 天）"
+            f"<td>{c.get('start_time', '—')} → {c.get('end_time', '—')}（{_span_days(c)}）"
             f"{'（时序未确定）' if c.get('continuous') is None else ''}</td></tr>"
-            for k, c in enumerate(cyc["cycles"]))
+            for k, c in enumerate(items))
+    cycle_head = "<tr><th>#</th><th>资金闭环路径</th><th>跳数</th><th>环路金额合计</th><th>回转比例</th><th>时序（起 → 止）</th></tr>"
+    if "cycles" in algorithms and (cyc.get("count") or possible):
+        rows = cycle_rows(cyc["cycles"])
         sub_txt = "、".join(cases.get("subjects") or []) or "全案件"
         add(f"""<h3>资金回流环路检测（{cyc.get('window_days', 7)} 天内的时序相容线索）—— 分析对象：{sub_txt}</h3>
         <p>原理：交易方向构成<b>回到起点</b>的闭环，记录时间跨度在时限内，且未发现已确证的逆序。
+        只写日期或零点的记录当天几点发生不明，跨度按它可能落在当天的任何时刻计算，最长跨度也在时限内才计入环路。
         分析对象筛选包含该账户的闭环；有明确先后时展示从实际时序起点开始。同一账户环保留本次候选中回转比例最接近 100% 的交易组合。
         同刻交易缺少共同账簿的明确顺序时标为时序未确定，不认定已按该顺序流转。
         <b>回转比例（近似值）</b> = 最后一笔回流 ÷ 第一笔转出，结果按该比例接近 100% 的程度排序。
         时序和比例仅作为复核线索，不证明同一笔本金流转或交易异常性质。
-        本次返回 <b>{cyc['count']} 个环路</b>。{_search_note(cyc)}</p>
-        <table><tr><th>#</th><th>资金闭环路径</th><th>跳数</th><th>环路金额合计</th><th>回转比例</th><th>时序（起 → 止）</th></tr>{rows}</table>""")
+        本次返回 <b>{cyc['count']} 个环路</b>。{_search_note(cyc)}</p>""")
+        add(f"<table>{cycle_head}{rows}</table>" if rows else
+            f"<p>没有确定在 {cyc.get('window_days', 7)} 天内走完的资金闭环。</p>")
+        if possible:
+            add(f"""<h4>可能成环（时刻未知）：{len(possible)} 个</h4>
+            <p>这些闭环里有只写日期或零点的记录，当天几点发生不明，记录跨度可能在 {cyc.get('window_days', 7)} 天内，也可能超出，
+            不计入上面的环路数。括号内为跨度的最短与最长天数。</p>
+            <table>{cycle_head}{cycle_rows(possible)}</table>""")
     elif "cycles" in algorithms:
         add(f"<h3>资金回流环路检测</h3><p>本次搜索未发现符合环路参数的资金闭环。{_search_note(cyc)}</p>")
 
@@ -315,6 +336,8 @@ def build_report(case_id, results, case_info):
         summary.append(f"找到 {paths['count']} 条同币种资金路径")
     if "cycles" in algorithms and cyc.get("count"):
         summary.append(f"发现 {cyc['count']} 个资金回流环路")
+    if "cycles" in algorithms and possible:
+        summary.append(f"{'另有 ' if cyc.get('count') else ''}{len(possible)} 个可能成环（时刻未知）的资金闭环")
     if "fast_flows" in algorithms and ff.get("count"):
         summary.append(f"{ff['count']} 组符合金额容差的快进快出配对")
     if "outliers" in algorithms and ol.get("count"):
