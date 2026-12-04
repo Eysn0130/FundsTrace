@@ -61,13 +61,23 @@ def test_rows_on_the_sheets_of_one_workbook_are_rows_of_one_file(client, make_ca
 # merge, one payment). Across files the unknown cell may hold a number: two payments and a dot.
 UNNAMED = _table([[*PAYMENT_HEAD, ""], [*PAYMENT_ROW, "SYN-a"], [*PAYMENT_ROW, "SYN-b"]], "csv")
 REPEATED = _table([[*PAYMENT_HEAD, "柜员代码", "柜员代码"], [*PAYMENT_ROW, "T01", "SYN-a"], [*PAYMENT_ROW, "T01", "SYN-b"]], "csv")
+# Review of 3beacb1, H-a: two columns named 备注, the first read as the summary, the second holding
+# text; the two rows are equal cell for cell (3beacb1: 2 in a table and the legacy route, both rows
+# held in a ZIP member and the directory entry, 0), and the second remark differing.
+REMARKS = _table([[*PAYMENT_HEAD, "备注", "备注"], [*PAYMENT_ROW, "合成", "SYN-a"], [*PAYMENT_ROW, "合成", "SYN-a"]], "csv")
+REMARKS_APART = _table([[*PAYMENT_HEAD, "备注", "备注"], [*PAYMENT_ROW, "合成", "SYN-a"], [*PAYMENT_ROW, "合成", "SYN-b"]],
+                       "csv")
 
 
-@pytest.mark.parametrize("carrier", ["table", "zip", "directory"])
-@pytest.mark.parametrize("blob", [UNNAMED, REPEATED], ids=["unnamed", "repeated-name"])
+@pytest.mark.parametrize("carrier", ["table", "zip", "directory", "legacy"])
+@pytest.mark.parametrize("blob", [UNNAMED, REPEATED, REMARKS, REMARKS_APART],
+                         ids=["unnamed", "repeated-name", "repeated-remark", "repeated-remark-apart"])
 def test_an_unnamed_cell_that_differs_makes_two_payments_inside_a_file(client, make_case, carrier, blob):
+    from test_recheck_routes import _legacy
     case_id = make_case(f"Synthetic unnamed {carrier} {len(blob)}")
-    if carrier == "zip":
+    if carrier == "legacy":
+        _legacy(client, case_id, "SYN-U.csv", blob)
+    elif carrier == "zip":
         _upload(client, case_id, "SYN-U.zip", _zip([("SYN-U.csv", blob)]))
     elif carrier == "directory":
         accepted(client, case_id, [("SYN-U.csv", blob)], scope_bank=None)
@@ -83,6 +93,52 @@ def test_an_unnamed_cell_beside_a_registered_row_is_possibly_one_number(client, 
     assert _paid(client, case_id) == (2, "200.00", [1])
 
 
+# Review of 3beacb1, H-b: two exports of one format, each with an unnamed last column, overlap. Both
+# originals are readable, so the unnamed cells are compared as text: the same text is one kind of row
+# (the multiset alignment), other text may be one number (a dot). 3beacb1: 3 payments, 270, no dot.
+OTHER_ROW = ["2026-03-04 10:00:00", *PAYMENT_ROW[1:3], "70.00", *PAYMENT_ROW[4:]]
+
+
+@pytest.mark.parametrize("carrier", ["table", "zip"])
+@pytest.mark.parametrize("x_again,expected", [("x", (2, "170.00", [])), ("z", (3, "270.00", [1]))],
+                         ids=["same-unnamed-text", "other-unnamed-text"])
+@pytest.mark.parametrize("jan_first", [True, False], ids=["jan-first", "janfeb-first"])
+def test_overlapping_exports_with_an_unnamed_column_align_by_its_text(client, make_case, carrier, x_again, expected,
+                                                                      jan_first):
+    case_id = make_case(f"Synthetic unnamed overlap {carrier} {x_again} {jan_first}")
+    head = [*PAYMENT_HEAD, ""]
+    files = [("SYN-jan.csv", _table([head, [*PAYMENT_ROW, "x"]], "csv")),
+             ("SYN-janfeb.csv", _table([head, [*PAYMENT_ROW, x_again], [*OTHER_ROW, "y"]], "csv"))]
+    for name, blob in files if jan_first else files[::-1]:
+        if carrier == "zip":
+            _upload(client, case_id, name.replace(".csv", ".zip"), _zip([(name, blob)]))
+        else:
+            _upload(client, case_id, name, blob)
+    assert _paid(client, case_id) == expected
+
+
+def test_unnamed_cells_survive_a_package_round_trip(client, make_case):
+    """H-b: the unnamed cells are stored with the number cells (kind ``unnamed``) and travel in the
+    package, so the restored case keeps the pending pair and a later copy still aligns."""
+    from test_mirror_pending_groups import export_import
+    case_id = make_case("Synthetic unnamed package")
+    head = [*PAYMENT_HEAD, ""]
+    _upload(client, case_id, "SYN-jan.csv", _table([head, [*PAYMENT_ROW, "x"]], "csv"))
+    _upload(client, case_id, "SYN-janfeb.csv", _table([head, [*PAYMENT_ROW, "z"], [*OTHER_ROW, "y"]], "csv"))
+    _, restored = export_import(client, case_id)
+    assert _paid(client, restored) == (3, "270.00", [1])
+    _upload(client, restored, "SYN-jan-again.csv", _table([head, [*OTHER_ROW, "y"]], "csv"))
+    assert _paid(client, restored) == (3, "270.00", [1])
+
+
+def test_overlapping_exports_without_the_unnamed_column_align_as_before(client, make_case):
+    """Control: the same two exports without the unnamed column, 2 payments, 170 (on 3beacb1 too)."""
+    case_id = make_case("Synthetic overlap control")
+    _upload(client, case_id, "SYN-jan.csv", _table([PAYMENT_HEAD, PAYMENT_ROW], "csv"))
+    _upload(client, case_id, "SYN-janfeb.csv", _table([PAYMENT_HEAD, PAYMENT_ROW, OTHER_ROW], "csv"))
+    assert _paid(client, case_id) == (2, "170.00", [])
+
+
 # H4: rows naming payer and payee without accounts (27b3468: folded by the writer, one payment).
 NAMES = ["交易时间", "付款方名称", "收款方名称", "交易金额", "交易币种"]
 NAMED_ROW = ["2026-03-04 09:10:11", "合成付款人", "合成收款人", "100.00", "CNY"]
@@ -94,6 +150,20 @@ def test_two_equal_rows_naming_parties_without_accounts_are_two_payments(client,
     assert (receipt["ok"], receipt["rows_dup"]) == (2, 0)
     _, again = _upload(client, case_id, "SYN-N.csv", _table([NAMES, NAMED_ROW, NAMED_ROW], "csv"))
     assert (again["ok"], again["rows_dup"]) == (0, 2)
+
+
+# M-b (review of 3beacb1): one number of the record's own goes before an unnamed cell. SYN-P1 on two
+# rows whose unnamed cell reads x and y is one payment; the explanation names the unnamed column
+# (3beacb1: two payments).
+@pytest.mark.parametrize("carrier", ["table", "zip"])
+def test_one_own_number_beside_unnamed_cells_that_differ_is_one_payment(client, make_case, carrier):
+    case_id = make_case(f"Synthetic own number unnamed {carrier}")
+    blob = _table([[*PAYMENT_HEAD, "支付唯一编号", ""], [*PAYMENT_ROW, "SYN-P1", "x"], [*PAYMENT_ROW, "SYN-P1", "y"]], "csv")
+    view, receipt = (_upload(client, case_id, "SYN-P.zip", _zip([("SYN-P.csv", blob)])) if carrier == "zip"
+                     else _upload(client, case_id, "SYN-P.csv", blob))
+    assert (receipt["ok"], receipt["rows_dup"]) == (1, 1)
+    notes = [record["details"].get("reason", "") for record in _records(client, case_id, view)]
+    assert "无列名" in notes[1] and "按同一编号记为一笔" in notes[1], notes
 
 
 # M1: one number of the record's own with other columns differing is one payment, and the explanation
@@ -116,6 +186,15 @@ def test_a_shared_parent_or_merchant_order_number_never_folds_two_rows(client, m
     blob = _table([[*PAYMENT_HEAD, heading], [*PAYMENT_ROW, "SYN-ORDER-1"], [*PAYMENT_ROW, "SYN-ORDER-1"]], "csv")
     _, receipt = _upload(client, case_id, "SYN-P.csv", blob)
     assert (receipt["ok"], receipt["rows_dup"]) == (2, 0)
+
+
+# Review of 3beacb1, low: a sub-merchant order number is the record's own number (3beacb1: a parent
+# number, two payments).
+def test_a_shared_sub_merchant_order_number_is_one_payment(client, make_case):
+    case_id = make_case("Synthetic sub-merchant order")
+    blob = _table([[*PAYMENT_HEAD, "子商户订单号"], [*PAYMENT_ROW, "SYN-SUB-1"], [*PAYMENT_ROW, "SYN-SUB-1"]], "csv")
+    _, receipt = _upload(client, case_id, "SYN-S.csv", blob)
+    assert (receipt["ok"], receipt["rows_dup"]) == (1, 1)
 
 
 # M5: the stored fields decide without the original. After a format-6 package (no originals, no

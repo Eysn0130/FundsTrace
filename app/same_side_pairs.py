@@ -164,7 +164,7 @@ def _rows(case_id, flow_ids):
             entry = target.setdefault(key, {"header": cell["header_row"], "cells": {}})
             # The kind is read from the heading, never from what was stored.
             entry["cells"][cell["heading"]] = (
-                "issued" if import_posting_overlap._issued(cell["heading"]) else "ordinal", cell["literal"], cell["column_index"])
+                import_posting_overlap.cell_kind(cell["heading"]), cell["literal"], cell["column_index"])
     shas = sorted({sha for sha, _ in wanted})
     complete, complete_bytes = set(), set()
     for row in db.q_raw("""select n.source_id,n.member_path,m.sha256 from source_number_members n
@@ -187,6 +187,10 @@ def _rows(case_id, flow_ids):
             row["ordinals"] = None if row["cells"] is None else {
                 name: import_posting_overlap._number_reading(literal)
                 for name, (kind, literal, _) in row["cells"].items() if kind == "ordinal"}
+            # What the cells no heading names state, in column order (H-b).
+            row["unnamed"] = None if row["cells"] is None else tuple(
+                literal for _, literal in sorted((column, literal) for kind, literal, column in row["cells"].values()
+                                                 if kind == import_posting_overlap.UNNAMED))
     return found
 
 
@@ -325,6 +329,14 @@ def _row_relation(left, right):
         relation = vector_relation(left["issued"], right["issued"])
         if relation == "distinct":
             return "distinct"
+        if (relation == "same" and left["unnamed"] != right["unnamed"]
+                and not import_posting_overlap.own_readings(left["issued"])):
+            # Cells no heading names state different text (review of 3beacb1,
+            # H-b): in one file two payments by rule (H3), across files rows
+            # that may hold one number. A number of their own decides (M-b).
+            if left["member_sha256"] == right["member_sha256"]:
+                return None
+            relation = "possible"
     if (not left["kind"] or not right["kind"] or left["verified"] or right["verified"]
             or left["scope"] and right["scope"] and left["scope"] != right["scope"]):
         return None
@@ -356,7 +368,8 @@ def _bucket(row):
     if row["issued"] is None:
         return ("unread", row["identity"])
     return ("cells", row["region"], tuple(sorted(row["issued"].items())), row["kind"],
-            row["verified"], row["scope"], row["member_sha256"] if row["kind"] == "special" else None)
+            row["verified"], row["scope"], row["member_sha256"] if row["kind"] == "special" or row["unnamed"] else None,
+            row["unnamed"])
 
 
 def _number_key(reading):
@@ -1070,7 +1083,8 @@ def _records(case_id, flow_ids, rows=None):
             "balance": format(flow["balance"], ".2f") if flow["balance"] is not None else None,
             "source_file": first["filename"] if first else None, "source_sheet": (first["sheet"] or None) if first else None,
             "source_row": int(first["source_row"]) if first else None,
-            "number_cells": [{"heading": name, "column": column, "value": literal, "kind": kind}
+            "number_cells": [{"heading": "无列名" if kind == import_posting_overlap.UNNAMED else name, "column": column,
+                              "value": literal, "kind": kind}
                              for name, (kind, literal, column) in cells]}
     return records
 

@@ -5284,7 +5284,10 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
     const wholeActions = (group.open ? whole('separate', '其余全部不是同一笔') : '')
       + (latest ? whole('open', '撤回整组认定') : '');
     const wholeNote = latest ? `<p class="sg-judgment">${esc(`整组认定（第 ${latest.seq} 项，${latest.created_at} UTC）：组内各笔互不相同`)}</p>` : '';
-    return `<div class="sg-entry" data-same-side-group="${key}"><p class="sg-pairs-head">同一账本、同时同额同对手的 ${
+    /* A related pair matches the other facts only in part (F47): its amounts
+     * or times may differ, so the group is not one of equal time and amount. */
+    const facts = (page?.items || []).some(item => item.relation === 'related') ? '同对手' : '同时同额同对手';
+    return `<div class="sg-entry" data-same-side-group="${key}"><p class="sg-pairs-head">同一账本、${facts}的 ${
       fmtCount(group.member_ids.length)} 条记录，规则无法证明是否同一笔，暂按原始记录分别计 · ${fmtCount(total)} 对${
       group.open ? '' : ' · 均已认定'}</p>
       ${wholeActions ? `<span class="sg-pair-actions sg-group-actions">${wholeActions}</span>` : ''}${wholeNote}

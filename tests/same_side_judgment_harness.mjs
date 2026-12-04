@@ -187,10 +187,13 @@ test('a pair whose amounts differ says which amount counts once judged one payme
   const open = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: row('2', '90.00'), relation: 'related',
     judged: null, kept: 'right', amount_difference: '10.00' }]));
   assert.match(open, /两条金额不同，相差 CNY 10\.00；认定同一笔时计“二”的 CNY 90\.00（按原行稳定顺序保留），另一条不计/);
+  assert.match(open, /同一账本、同对手的 2 条记录/, 'a related pair is not one of equal amounts');
+  assert.doesNotMatch(open, /同时同额/);
   const third = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: row('2', '90.00'), relation: 'related',
     judged: 'same', kept: 'other', amount_difference: '10.00' }]));
   assert.match(third, /已认定同一笔，计组内另一条保留记录的金额，这两条均不计/);
   const equal = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: row('2', '100.00'), relation: 'possible',
     judged: null, kept: null, amount_difference: null }]));
   assert.doesNotMatch(equal, /sg-pair-amounts/, 'equal amounts: no line');
+  assert.match(equal, /同一账本、同时同额同对手的 2 条记录/);
 });

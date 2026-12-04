@@ -1042,7 +1042,8 @@ class SameSideNumberCell(ContractModel):
     heading: str
     column: int
     value: str
-    kind: Literal["issued", "ordinal"]
+    # "unnamed": a cell no heading names (review of 3beacb1, H-b), heading "无列名".
+    kind: Literal["issued", "ordinal", "unnamed"]
 
 
 class SameSideRecord(ContractModel):

@@ -9571,7 +9571,8 @@
           "kind": {
             "enum": [
               "issued",
-              "ordinal"
+              "ordinal",
+              "unnamed"
             ],
             "title": "Kind",
             "type": "string"

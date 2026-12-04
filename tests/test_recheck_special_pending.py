@@ -63,3 +63,62 @@ def test_a_special_source_uploaded_again_stays_one_payment_without_a_dot(client,
     _import(client, case_id, *special)
     _import(client, case_id, *special)
     assert _outcome(database, case_id) == (1, 0, 0)
+
+
+# Review of 3beacb1, B1: once the pair is pending, the same bytes of either file again are copies of
+# their own rows, through any carrier: nothing new, the one dot stays (3beacb1: 300, then 400). A
+# carrier that refuses or reads the file otherwise adds nothing either (F62: a direct CSV is read as a
+# plain table, 0 rows, outside the v1 single upload; a bank workbook is refused in a ZIP; the directory
+# entry refuses an original a case already holds a source range of).
+REFUSED = {"invalid_table_file", "evidence_context_overlap", "historical_evidence_overlap"}
+
+
+def _again(client, case_id, carrier, name, blob):
+    from test_folder_evidence import complete, preview
+    from test_recheck_carriers import _zip
+    from test_recheck_routes import _legacy
+    if carrier == "table":
+        return _import(client, case_id, name, blob)
+    if carrier == "legacy":
+        return _legacy(client, case_id, name, blob)
+    if carrier == "zip":
+        response = client.post(f"/api/v1/cases/{case_id}/imports/preview",
+                               files={"file": ("SYN-again.zip", _zip([(name, blob)]))})
+        if response.status_code != 200:
+            assert response.json()["error"]["code"] in REFUSED, response.text
+            return None
+        from test_identity_dedup_p0 import _commit
+        return _commit(client, case_id, response.json())
+    try:
+        return complete(client, case_id, preview(client, case_id, [(name, blob)], scope_bank=None))
+    except AssertionError as error:
+        assert any(code in str(error) for code in REFUSED), str(error)[:400]
+        return None
+
+
+@pytest.mark.parametrize("carrier", ["table", "zip", "directory", "legacy"])
+@pytest.mark.parametrize("special_first", [True, False], ids=["special-first", "table-first"])
+@pytest.mark.parametrize("kind", ["direct", "bank39"])
+def test_the_same_bytes_of_a_pending_pair_again_add_nothing_through_any_carrier(
+        client, database, make_case, kind, special_first, carrier):
+    case_id = make_case(f"Synthetic special again {kind} {special_first} {carrier}")
+    special, table = _by_original("direct" if kind == "direct" else "bank39", "same")
+    files = [special, table] if special_first else [table, special]
+    for name, blob in files:
+        _import(client, case_id, name, blob)
+    assert _outcome(database, case_id) == (2, 1, 0)
+    for name, blob in files:
+        _again(client, case_id, carrier, name, blob)
+        assert _outcome(database, case_id) == (2, 1, 0), (carrier, name)
+
+
+def test_a_bank_workbook_through_the_directory_then_alone_adds_nothing(client, database, make_case):
+    """B1: the same bytes through the directory entry, which resolves the accounts (F62), then as a
+    single upload: one physical row of one original, never two payments (3beacb1: 2, no dot). The two
+    readings differ, so the later row cannot be written as the other's duplicate: it is held."""
+    from test_folder_evidence import accepted
+    case_id = make_case("Synthetic bank workbook directory then alone")
+    special, _ = _by_original("bank39", "same")
+    accepted(client, case_id, [special], scope_bank=None)
+    _import(client, case_id, *special)
+    assert _outcome(database, case_id) == (1, 0, 1)

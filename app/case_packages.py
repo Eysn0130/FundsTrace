@@ -2087,11 +2087,13 @@ def _validate_package(content, directory):
                     _invalid(f"{table} 含空值")
             if "source_number_cells" in paths:
                 # The kind of a cell is read from its heading on restore; a
-                # heading outside the closed lists is no number cell.
+                # heading outside the closed lists is no number cell, unless
+                # it names an unnamed column (review of 3beacb1, H-b).
                 from .services import import_posting_overlap
                 headings = [row[0] for row in check.execute("select distinct heading from source_number_cells").fetchall()]
                 if any(not isinstance(name, str) or not (import_posting_overlap._issued(name)
-                                                         or name in import_posting_overlap._ROW_ORDINAL)
+                                                         or name in import_posting_overlap._ROW_ORDINAL
+                                                         or re.fullmatch(r"（无列名）C[1-9][0-9]{0,4}", name))
                        for name in headings):
                     _invalid("同侧编号原格表头无效")
                 if check.execute("""select 1 from source_number_cells c
@@ -2423,7 +2425,7 @@ def import_package(content):
                                     unnest(?::bigint[]),unnest(?::integer[]),unnest(?::varchar[]),unnest(?::varchar[]),
                                     unnest(?::varchar[])""",
                                 [new_cid, *map(list, zip(*rows)),
-                                 ["issued" if import_posting_overlap._issued(row[6]) else "ordinal" for row in rows]])
+                                 [import_posting_overlap.cell_kind(row[6]) for row in rows]])
                     if "source_number_members" in paths:
                         con.execute(f"""insert into source_number_members(case_id,source_id,member_path)
                             select ?,s.new_id,p.member_path from read_parquet(?) p

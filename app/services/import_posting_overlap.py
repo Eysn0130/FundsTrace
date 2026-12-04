@@ -24,6 +24,10 @@ SUPPORT_NOTE = ("同案已有同一账面观察。本行原格与已登记来源
 # same upload, under another path: the same original uploaded again (Codex
 # recheck of 99d0198, item 3). Its rows replay their physical rows and say so.
 COPY_NOTE = "本行所在文件与已登记来源或本次上传的另一成员字节相同，是同一原件再上传：按物理行复用那一行的流水，不新增资金。"
+# The same physical row of the same bytes registered through an entry that
+# reads it otherwise (F62): never a second payment, held until one reading.
+SAME_ORIGINAL_NOTE = ("本行与已登记来源的同一物理行字节相同，是同一原件经另一入口再上传；两个入口对它的读法不同（F62），"
+                      "不能记为那一行的重复，暂不新增资金，待核。")
 _TABLE_SUFFIXES = {".csv", ".tsv", ".txt", ".xls", ".xlsx"}
 _ZIP = ".zip"
 SUFFIXES = _TABLE_SUFFIXES | {_ZIP}
@@ -393,7 +397,10 @@ _ISSUED_NUMBER = re.compile(r"(?:流水号|流水编号|流水单号|凭证号|�
 # ...). Only own numbers prove two rows one payment; a related number equal
 # to another row's own number links two observations (``app.same_side_pairs``).
 OWN, PARENT, RELATED = "own", "parent", "related"
-_PARENT_NUMBER = re.compile(r"(?:(?:原始?|父|上级)[㐀-鿿]{0,4}订单|商户订单)(?:号|编号)$")
+# A merchant order number (商户订单号) is the merchant's order, shared by its
+# refunds (M2); a sub-merchant order number (子商户订单号) is the sub-merchant
+# system's own number for this one transaction (review of 3beacb1, low).
+_PARENT_NUMBER = re.compile(r"(?:(?:原始?|父|上级)[㐀-鿿]{0,4}订单|(?<!子)商户订单)(?:号|编号)$")
 _RELATED_NUMBER = re.compile(r"(?:业务单号|业务凭证号|业务凭证编号"
                              r"|原始?(?:交易|支付)?(?:交易号|交易单号|交易编号|流水号|流水编号|流水单号|凭证号|凭证编号))$")
 # Generic headings: a cell under one takes the role of the column of its row
@@ -419,9 +426,13 @@ def _heading_plan(headings, skip):
     """
     named, ambiguous, seen = [], [], set()
     for index, heading in enumerate(headings):
-        if index in skip:
-            continue
         name = table._norm(heading)
+        if index in skip:
+            # A mapped column still names its heading: a later column of
+            # that name is a repeated name (H-a, review of 3beacb1), in every
+            # carrier alike.
+            seen.add(name)
+            continue
         if not name or name.lower().startswith("unnamed") or name in seen:
             ambiguous.append(index)
             continue
@@ -450,18 +461,31 @@ def _unmapped_cells(original, mapped):
 
 
 def _named_cells(original, mapped):
-    """``(named cells, unnamed literals)`` of a readable original row, None when the row cannot be read.
+    """``(named cells, unnamed cells)`` of a readable original row, None when the row cannot be read.
 
     ``_unmapped_cells`` for rows whose unnamed columns (or later columns of a
-    repeated name) hold text: those literals are kept apart, in column order,
-    so two rows of one file can still be compared (H3).
+    repeated name) hold text: those cells are kept apart as ``(column index,
+    literal)`` in column order, so two rows can still be compared (H3).
     """
     if not original or original[2] is None or len(original) < 11:
         return None
     headings, literals = original[2]
     named, ambiguous = _heading_plan(headings, original[10] | mapped)
     return ({name: (index, _cell_literal(literals[index]) if index < len(literals) else "") for index, name in named},
-            tuple(_cell_literal(literals[index]) if index < len(literals) else "" for index in ambiguous))
+            tuple((index, _cell_literal(literals[index]) if index < len(literals) else "") for index in ambiguous))
+
+
+def _unnamed_texts(cells):
+    """The literals of unnamed cells, blanks left out: what two rows' unnamed cells state."""
+    return tuple(text for _, text in cells if text)
+
+
+def _unnamed_differences(left, right):
+    """``[("无列名", column)]`` of the unnamed cells of one region that differ."""
+    found = dict(left)
+    found.update((index, None) for index, _ in right if index not in found)
+    other = dict(right)
+    return [("无列名", index + 1) for index in sorted(found) if found[index] != other.get(index)]
 
 
 @lru_cache(maxsize=4096)
@@ -668,10 +692,40 @@ def vector_relation(left, right):
     return found
 
 
-def number_cells(cells):
-    """``[(column, heading, literal, kind)]`` of the issued numbers and row ordinals among unmapped cells."""
-    return sorted((index + 1, name, text, "issued" if _issued(name) else "ordinal")
-                  for name, (index, text) in cells.items() if text and (_issued(name) or name in _ROW_ORDINAL))
+def number_cells(cells, unnamed=()):
+    """``[(column, heading, literal, kind)]`` of the issued numbers and row ordinals among unmapped cells.
+
+    ``unnamed``: the ``(column index, literal)`` cells no heading names (H3),
+    stored as kind ``unnamed`` under ``unnamed_heading`` so a later file can
+    compare what they state (review of 3beacb1, H-b).
+    """
+    return sorted([(index + 1, name, text, "issued" if _issued(name) else "ordinal")
+                   for name, (index, text) in cells.items() if text and (_issued(name) or name in _ROW_ORDINAL)]
+                  + [(index + 1, unnamed_heading(index + 1), text, UNNAMED) for index, text in unnamed if text])
+
+
+# A stored cell no heading names (H-b): its heading names its column, so two
+# such cells of one row stay apart; never a heading of a real column.
+UNNAMED = "unnamed"
+_UNNAMED_PREFIX = "（无列名）"
+
+
+def unnamed_heading(column):
+    return f"{_UNNAMED_PREFIX}C{column}"
+
+
+def is_unnamed_heading(name):
+    return isinstance(name, str) and name.startswith(_UNNAMED_PREFIX)
+
+
+def cell_kind(heading):
+    """The kind of a stored number cell, read from its heading (never from what was stored)."""
+    return UNNAMED if is_unnamed_heading(heading) else "issued" if _issued(heading) else "ordinal"
+
+
+def stored_unnamed(cells):
+    """The literals of stored unnamed cells ``{heading: (column, literal)}`` in column order."""
+    return tuple(literal for _, literal in sorted(value for name, value in cells.items() if is_unnamed_heading(name)))
 
 
 def stored_numbers(cells):
@@ -761,10 +815,6 @@ def _unmapped_relation(item, original, other, mapped):
         names = sorted(name for name in left.keys() | right.keys() if _issued(name)
                        and not _same_number(name, left.get(name, (None, ""))[1], right.get(name, (None, ""))[1]))
         return issued, numbers, [(name, (left.get(name) or right[name])[0] + 1) for name in names]
-    if left_unnamed != right_unnamed:
-        # A cell no heading names differs: what it states is unknown, so the
-        # rows are two postings (H3).
-        return "apart", numbers, []
     differing = sorted(name for name in left.keys() | right.keys()
                        if not _issued(name)
                        and not _same_number(name, left.get(name, (None, ""))[1], right.get(name, (None, ""))[1])
@@ -778,8 +828,16 @@ def _unmapped_relation(item, original, other, mapped):
         # One number of their own and equal facts: one posting, whatever other
         # unfamiliar or blank cells differ (M1); the explanation names them
         # (a differing row ordinal is what two printed rows show anyway).
+        # Their own number goes first: a cell no heading names that differs is
+        # named in the explanation only (M-b, review of 3beacb1).
         noted = [cell for cell in cited if cell[0] not in _ROW_ORDINAL]
+        if left_unnamed != right_unnamed:
+            noted += _unnamed_differences(left_unnamed, right_unnamed)
         return ("one", noted) if noted else None
+    if left_unnamed != right_unnamed:
+        # A cell no heading names differs: what it states is unknown, so the
+        # rows are two postings (H3).
+        return "apart", numbers, []
     if item.get("balance") not in (None, ""):
         return "balance", numbers, cited, "apart"
     return "apart", numbers, cited
@@ -807,10 +865,10 @@ def _regions_relation(item, original, other, mapped, other_mapped):
         names = sorted(name for name in left.keys() | right.keys() if _issued(name)
                        and not _same_number(name, left.get(name, (None, ""))[1], right.get(name, (None, ""))[1]))
         return issued, numbers, [(name, (left.get(name) or right[name])[0] + 1) for name in names]
-    if [text for text in left_unnamed if text] != [text for text in right_unnamed if text]:
-        return "apart", numbers, []
     if states_own_number(item.get("trade_no"), numbers[0], _trade_heading(item, original, mapped)):
         return None
+    if _unnamed_texts(left_unnamed) != _unnamed_texts(right_unnamed):
+        return "apart", numbers, []
     if item.get("balance") not in (None, ""):
         return "balance", numbers, [], "apart"
     return "apart", numbers, []
@@ -1259,11 +1317,13 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
         roles[column["member_path"], column["header_row"]].add(column["column_index"] - 1)
     read, counted = {}, Counter()
     for (path, number), original in found.items():
-        cells = _unmapped_cells(original, frozenset(roles.get((path, original[0]), ())))
-        if cells is None:
+        # Named cells and the cells no heading names (H-b): a row with text
+        # under a blank or repeated heading is read too, its member complete.
+        named = _named_cells(original, frozenset(roles.get((path, original[0]), ())))
+        if named is None:
             continue
         counted[path] += 1
-        if numbers := number_cells(cells):
+        if numbers := number_cells(*named):
             read[number_key(None, path, number)] = [original[0], len(original[2][0]), [list(cell) for cell in numbers]]
     complete.update(path for path, rows in wanted.items() if counted[path] == len(rows))
     plan[NUMBER_MEMBERS] = sorted(complete)
@@ -1271,31 +1331,36 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
 
 
 def _stored_numbers(case, keys):
-    """``{(source, member, physical row): (header row, issued readings, ordinal readings)}`` stored for these rows.
+    """``{(source, member, physical row): (header row, issued readings, ordinal readings, unnamed literals)}`` stored.
 
-    A row of a complete member without stored cells states no number
-    (``(None, {}, {})``); a row of another member is left out (unknown).
+    A row of a complete member without stored cells states no number and no
+    unnamed text (``(None, {}, {}, ())``); a row of another member is left
+    out (unknown). A member completed before unnamed cells were stored had
+    none with text (its rows were not counted otherwise).
     """
     keys = sorted(set(keys))
     if not keys:
         return {}
-    cells, headers = defaultdict(dict), {}
-    for row in db.q_raw("""select c.source_id,c.member_path,c.source_row,c.header_row,c.heading,c.literal
+    cells, unnamed, headers = defaultdict(dict), defaultdict(dict), {}
+    for row in db.q_raw("""select c.source_id,c.member_path,c.source_row,c.header_row,c.column_index,c.heading,c.literal
             from source_number_cells c join (select unnest(?::varchar[]) s,unnest(?::varchar[]) m,unnest(?::bigint[]) r) k
               on c.source_id=k.s and c.member_path=k.m and c.source_row=k.r
             where c.case_id=?""", [*map(list, zip(*keys)), case]):
         key = (row["source_id"], row["member_path"], row["source_row"])
-        cells[key][row["heading"]] = row["literal"]
+        if is_unnamed_heading(row["heading"]):
+            unnamed[key][row["heading"]] = (row["column_index"], row["literal"])
+        else:
+            cells[key][row["heading"]] = row["literal"]
         headers[key] = row["header_row"]
     complete = {(row["source_id"], row["member_path"]) for row in db.q_raw(
         """select source_id,member_path from source_number_members where case_id=?
            and source_id in (select unnest(?::varchar[]))""", [case, sorted({key[0] for key in keys})])}
     found = {}
     for key in keys:
-        if key in cells:
-            found[key] = (headers[key], *stored_numbers(cells[key]))
+        if key in headers:
+            found[key] = (headers[key], *stored_numbers(cells[key]), stored_unnamed(unnamed[key]))
         elif key[:2] in complete:
-            found[key] = (None, {}, {})
+            found[key] = (None, {}, {}, ())
     return found
 
 
@@ -1720,19 +1785,22 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             return frozenset().union(*roles.get((member, original[0]), {}).values())
 
         def registered_numbers(entry):
-            """``(header row, issued readings, ordinal readings)`` of a registered row, None when unknown."""
+            """``(header row, issued readings, ordinal readings, unnamed literals)`` of a registered row, None when unknown."""
             _, _, src, old_member, _, old_number, _ = entry
             if (src, old_member, old_number) in stored:
                 return stored[src, old_member, old_number]
             row = old.get(src, {}).get((old_member, old_number))
-            cells = _unmapped_cells(row, frozenset())
-            return None if cells is None else (row[0], _issued_numbers(cells), _row_ordinals(cells))
+            named = _named_cells(row, frozenset())
+            if named is None:
+                return None
+            cells, unnamed = named
+            return row[0], _issued_numbers(cells), _row_ordinals(cells), _unnamed_texts(unnamed)
 
         def by_original(entry):
             """Whether a registered row's source decides its duplicates by comparing originals."""
             return previous[entry[2]][2] in table.CSV_DIRECT_ORIGINAL_PROFILES | table.BANK_FEEDBACK39_WORKBOOK_PROFILES
 
-        def archive_targets(item, member, number, original, numbers, scope):
+        def archive_targets(item, member, number, original, numbers, scope, unnamed=()):
             """The registered flows a record of this upload may join (B1), in their stable order.
 
             Every row of such a flow reads as the record number for number, no
@@ -1761,7 +1829,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 # Unknown registered cells decide nothing, unless the stored
                 # transaction number is the record's own (M5).
                 own_serial = trade_role(item.get("trade_no"), numbers, None) == OWN
+                # Cells no heading names state the same text on both, unless
+                # the record's own number decides (H-b, M-b).
                 if all(own_serial if numbers_read is None else vector_relation(numbers, numbers_read[1]) == "same"
+                       and (own_serial or numbers_read[3] == unnamed)
                        for numbers_read in found):
                     # A time written otherwise is one reading only for a copy:
                     # any other cell both name differing, or unreadable, holds
@@ -1791,6 +1862,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         def occurrence_row(pos):
             return not container or event_resolution.DETAIL_FIELD in plan["records"][pos - 1]["details"]
 
+        # Pairs of one member's rows the block below decides by ruling D3: the
+        # former guard on alternate column readings no longer holds them
+        # (H-a, review of 3beacb1), as it never holds a single table's.
+        decided_here = set()
         if record_b1 and container:
             regions = defaultdict(list)
             for item, member, number, original in present:
@@ -1807,6 +1882,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 for index, (pos, item, member, number, original) in enumerate(rows_here):
                     for peer_pos, _, peer_member, _, other in rows_here:
                         if peer_pos != pos:
+                            decided_here.add((pos, peer_pos))
                             relations[pos, peer_pos] = settled(
                                 _unmapped_relation(item, original, other, region_mapped(member, original))
                                 if member == peer_member and original[0] == other[0] else
@@ -1870,13 +1946,15 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
 
             for item, member, number, original in present:
                 pos = item["_source_row"]
-                cells = _unmapped_cells(original, region_mapped(member, original)) if original else None
+                named = _named_cells(original, region_mapped(member, original)) if original else None
+                cells, unnamed = named if named is not None else (None, ())
                 if (cells is None or pos in held or pos in bound or pos in member_twin or pos in copies
                         or table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][pos - 1]["details"]):
                     continue
                 scope = item.get("_occurrence_scope")
-                alike[facts(item), tuple(sorted(_issued_numbers(cells).items())), scope if _declared(scope) else None].append(
-                    (pos, item, member, number, original, _issued_numbers(cells), scope))
+                alike[facts(item), tuple(sorted(_issued_numbers(cells).items())), _unnamed_texts(unnamed),
+                      scope if _declared(scope) else None].append(
+                    (pos, item, member, number, original, _issued_numbers(cells), scope, _unnamed_texts(unnamed)))
             for records in alike.values():
                 records.sort(key=lambda record: record[0])
                 # The postings of each member: occurrences of one evidence
@@ -2011,6 +2089,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                     separated(pos, relation[1], relation[2], "同表", basis="apart")
                     continue
                 if (peer is item or anchor is not None and membership.get(peer["_source_row"])==anchor
+                        or (pos, peer["_source_row"]) in decided_here
                         or (relation is None and not compare_originals and not unreadable_member
                             and not _alternate(original, other))
                         or _distinct(item, original, peer, other)):
@@ -2063,7 +2142,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             if item["_source_row"] in held:
                 continue
             own = (identity, item.get("self_account") or "", item.get("self_name") or "")
-            own_cells = _unmapped_cells(original, mapped) if folding and original else None
+            # Named cells, and apart the cells no heading names (H-b): two files'
+            # rows whose numbers read alike are one kind only when those state
+            # the same text too; otherwise they may hold one number.
+            named_here = _named_cells(original, mapped) if folding and original else None
+            own_cells, own_unnamed = named_here if named_here is not None else (None, ())
             if own_cells is not None and pos not in bound:
                 # B1 (ruling 2026-12-03): the row joins a registered flow of its
                 # facts only when it reads as every row of that flow, number for
@@ -2099,8 +2182,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                         # fields decide (M5): the facts both rows share include
                         # the transaction number, and as this row's own number it
                         # names one posting, which no original is needed to read.
-                        found.add(("same" if own_serial else "possible") if numbers is None
-                                  else vector_relation(own_numbers, numbers[1]))
+                        relation = (("same" if own_serial else "possible") if numbers is None
+                                    else vector_relation(own_numbers, numbers[1]))
+                        if (relation == "same" and not own_serial and numbers is not None
+                                and _unnamed_texts(own_unnamed) != numbers[3]):
+                            relation = "possible"
+                        found.add(relation)
                     if not found:
                         return None
                     if "distinct" in found:
@@ -2172,7 +2259,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 reading[pos] = (replays.get(pos), [], len(theirs))
                 if theirs - {replays.get(pos)} and replays.get(pos) is None:
                     separated(pos, ({}, {}), [], "本案已登记来源", note=(
-                        f"本行有无法读取或无列名的原格，编号无从比较：本案已登记来源另有规范字段相同的原行，"
+                        f"本行原格无法读取，编号无从比较：本案已登记来源另有规范字段相同的原行，"
                         f"本行按原行另行登记并待核（{SOURCE_REFERENCE_POLICY}）。"))
             if (within and not folding and pos not in bound and pos not in held and original
                     and original[2] is not None):
@@ -2247,6 +2334,21 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                            and original[2] is not None and original[2] == other[2]):
                     continue
                 special_pair = special_here or previous[src][2] in _BY_ORIGINALS
+                if special_pair and (pos in replays or pos in reading and (
+                        reading[pos][0] is not None or reading[pos][1])):
+                    # A row that replays its registered physical row, or that
+                    # its file proves a copy of a registered row of its kind,
+                    # is that row again: a duplicate there, never a payment
+                    # pending beside another flow (review of 3beacb1, B1).
+                    continue
+                if special_pair and (sha, old_number) == (members.get(member), number):
+                    # The same physical row of the same bytes, registered
+                    # through an entry that reads it otherwise (a directory
+                    # resolves its accounts, F62): a copy, never a new payment.
+                    # Held until one reading serves both entries.
+                    plan.setdefault("_card_conflict_notes", {})[pos] = SAME_ORIGINAL_NOTE
+                    held.add(item["_source_row"])
+                    break
                 if special_pair and _shared_relation(
                         own_all, (registered_numbers((fid, prior, src, old_member, sha, old_number, alternate))
                                   or (None, None))[1]) != "same":

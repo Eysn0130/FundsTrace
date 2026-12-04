@@ -198,13 +198,15 @@ def test_archive_never_adds_money_that_the_balance_column_of_the_same_rows_refut
         assert [record["disposition"] for record in records] == ["duplicate", "unresolved", "duplicate"]
         assert [int(records[index]["flow_id"]) for index in (0, 2)] == [row["id"] for row in before]
         assert case_flows(database, cid) == before
+        assert_pending(records[1])
     else:
-        # Without a registered row neither copy is proved: both stay pending.
-        assert (job["result"]["ok"], job["result"]["rows_dup"]) == (1, 0)
-        assert [record["disposition"] for record in records] == ["unresolved", "unresolved", "imported"]
-        assert_pending(records[0])
-        assert [row["amount"] for row in case_flows(database, cid)] == [Decimal("1.00")]
-    assert_pending(records[1])
+        # Ruling D3: the same balance after the movement proves the second row a reprint, one 1.23,
+        # as the standalone table reads it (above). Review of 3beacb1 (H-a): the former guard on
+        # alternate column readings no longer holds two rows of one member D3 decides, so the
+        # archive counts what the table counts (formerly both rows pending, only the 1.00).
+        assert (job["result"]["ok"], job["result"]["rows_dup"]) == (2, 1)
+        assert [record["disposition"] for record in records] == ["imported", "duplicate", "imported"]
+        assert sorted(row["amount"] for row in case_flows(database, cid)) == [Decimal("1.00"), Decimal("1.23")]
     assert sum(row["amount"] for row in case_flows(database, cid)) <= proved
 
 

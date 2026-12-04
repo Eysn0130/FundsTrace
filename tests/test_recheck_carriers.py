@@ -173,5 +173,10 @@ def test_a_special_table_beside_two_plain_payments_counts_alike_in_either_order(
         steps = [lambda: _load_special(client, case_id, kind, special, monkeypatch), lambda: _upload(client, case_id, *plain)]
         for step in steps if special_first else steps[::-1]:
             step()
-        counts.append(_paid(client, case_id)[:2])
-    assert counts == [(payments, f"{payments}00.00")] * 2
+        counts.append(_paid(client, case_id))
+    # One-matches: the special row and the plain row of its number are one unproved pair, one dot
+    # (review of 3beacb1, B1); different numbers carry none.
+    dots = [1] if variant == "one-matches" else []
+    assert [count[:2] for count in counts] == [(payments, f"{payments}00.00")] * 2
+    if variant == "one-matches":
+        assert [count[2] for count in counts] == [dots] * 2
