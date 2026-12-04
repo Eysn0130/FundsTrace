@@ -337,20 +337,27 @@ def proven(case_id, account, anchor, direction):
     anchor = {**anchor, "trade_time": transaction_time.text(transaction_time.clock(anchor))}
     at = transaction_time.clock(anchor)
     same = "out" if before else "in"
-    # The next record of the anchor's kind closes the window; one at the anchor's own time is unplaced.
+    # A record that states only its date may fall anywhere in that day (H1).
+    day = datetime.combine(at.date(), time.min)
+    same_day = _ledger_records(case_id, account, anchor, same, ">=", day, until=day + timedelta(days=1, microseconds=-1))
     boundary = _ledger_records(case_id, account, anchor, same, "<=" if before else ">=", at,
                                order="desc" if before else "asc", limit=1)
+    dated = _dated(case_id, [anchor, *rows, *boundary, *same_day])
+    anchor_dated = int(anchor["id"]) in dated
+    # A record of the anchor's kind that may come on either side of it leaves the window unplaced.
+    if any(anchor_dated or int(row["id"]) in dated for row in same_day):
+        return pending("order_unknown", rows)
     window = []
     if boundary:
         edge = transaction_time.clock(boundary[0])
+        edge_dated = int(boundary[0]["id"]) in dated
+        # The next record of the anchor's kind closes the window; one at the anchor's own time is unplaced.
         if edge == at:
             return pending("order_unknown", rows)
-        day_only = boundary[0].get("trade_time_utc") is None and bool(time_precision.day_only(
-            case_id, {int(boundary[0]["id"]): transaction_time.text(edge)}))
     for row in rows:
         clock = transaction_time.clock(row)
         if boundary:
-            if clock == edge or day_only and clock.date() == edge.date():
+            if clock == edge or (edge_dated or int(row["id"]) in dated) and clock.date() == edge.date():
                 return pending("order_unknown", rows)
             if (clock < edge) if before else (clock > edge):
                 break
@@ -377,7 +384,7 @@ def proven(case_id, account, anchor, direction):
         low, high = (last, at) if before else (at, last)
         if _ledger_records(case_id, account, anchor, "any", ">=", low, until=high, other_currency=True):
             return pending("no_exact_amount", window)
-    if _reverse_competitors(case_id, account, anchor, before, at, amount):
+    if _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_dated):
         return pending("reverse_ambiguous", window)
     return {"status": "proven", "rule": rule, "rows": chosen, "candidates": window}
 
@@ -440,21 +447,54 @@ def _exact_runs(blocks, amounts, amount):
     return sorted(set(runs)), split
 
 
-def _reverse_competitors(case_id, account, anchor, before, at, amount):
+def _dated(case_id, rows):
+    """IDs of the records that state no time of day (a bare midnight its source does not prove)."""
+    stamps = {int(row["id"]): transaction_time.text(transaction_time.clock(row)) for row in rows
+              if row.get("trade_time_utc") is None and transaction_time.clock(row) is not None}
+    return {int(key) for key in time_precision.day_only(case_id, stamps)} if stamps else set()
+
+
+def _possibly_before(x, x_dated, y, y_dated):
+    """Whether a record at ``x`` may come before (or with) one at ``y``: a date-only one may be anywhere in its day."""
+    return x <= y or (x_dated or y_dated) and x.date() == y.date()
+
+
+def _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_dated=False):
     """Other records of the anchor's kind that could equally have funded (spent) its step with its amount.
 
-    A destination's competitors are the inflows since the last outflow before
-    the anchor; a source's, the outflows until the next inflow after it.
-    Records at a boundary's own time count: their order is not proved."""
+    A destination's competitors are the inflows since the last outflow
+    certainly before the anchor; a source's, the outflows until the next
+    inflow certainly after it. A record whose order against a bound is not
+    proved (the same time, or a date-only record on its day) counts (H1)."""
     from .money import money_decimal
     other = "in" if before else "out"
+    same = "out" if before else "in"
+    day = datetime.combine(at.date(), time.min)
     edge = _ledger_records(case_id, account, anchor, other, ">" if before else "<", at,
                            order="asc" if before else "desc", limit=1)
-    low, high = (at, transaction_time.clock(edge[0]) if edge else None) if before else (
-        transaction_time.clock(edge[0]) if edge else None, at)
-    same = "out" if before else "in"
+    dated = _dated(case_id, edge)
+    if edge and (anchor_dated or int(edge[0]["id"]) in dated) and transaction_time.clock(edge[0]).date() == at.date():
+        # Not certainly beyond the anchor: the bound is the nearest one on another day.
+        edge = _ledger_records(case_id, account, anchor, other, ">=" if before else "<",
+                               day + timedelta(days=1) if before else day, order="asc" if before else "desc", limit=1)
+        dated = _dated(case_id, edge)
+    bound = transaction_time.clock(edge[0]) if edge else None
+    bound_dated = bool(edge) and int(edge[0]["id"]) in dated
+    far = datetime.combine(bound.date(), time.min) + (timedelta(days=1, microseconds=-1) if before else timedelta()) if edge else None
+    near = day if before else day + timedelta(days=1, microseconds=-1)
+    low, high = (near, far) if before else (far, near)
     rows = _ledger_records(case_id, account, anchor, same, ">=", low, until=high)
-    return [row for row in rows if money_decimal(row["amount"]) == amount]
+    rows = [row for row in rows if money_decimal(row["amount"]) == amount]
+    dated |= _dated(case_id, rows)
+
+    def competes(row):
+        clock, row_dated = transaction_time.clock(row), int(row["id"]) in dated
+        if before:
+            return (_possibly_before(at, anchor_dated, clock, row_dated)
+                    and (bound is None or _possibly_before(clock, row_dated, bound, bound_dated)))
+        return (_possibly_before(clock, row_dated, at, anchor_dated)
+                and (bound is None or _possibly_before(bound, bound_dated, clock, row_dated)))
+    return [row for row in rows if competes(row)]
 
 
 _NOT_THE_ANCHOR = """f.id<>? and f.id not in (select m.flow_id from fact_fold_members m join fact_fold_members a

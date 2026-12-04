@@ -424,3 +424,48 @@ def test_a_judgment_whose_choice_was_withdrawn_sleeps_visibly(client, make_case)
     # A new judgment answers it again.
     judge(client, cid, anchor, rows_by(client, cid)[(A, D, "100.00")])
     assert graph(client, cid)["trace_pending"] == []
+
+
+def dated_statement(own, *rows):
+    """A statement that states only the date of each record."""
+    lines = [HEADER.replace("交易时间", "交易日期")]
+    for day, counter, direction, amount in rows:
+        lines.append(",".join([day, own, NAMES[own], counter, NAMES.get(counter, ""), direction, amount, "CNY", "转账"]))
+    return ("\n".join(lines) + "\n").encode()
+
+
+@pytest.mark.parametrize("dated_side", ["candidate", "boundary"])
+def test_a_record_dated_on_the_boundary_day_is_never_placed_before_it(client, make_case, dated_side):
+    """H1: a date-only record on the day of the window boundary may come before or after it."""
+    cid = make_case(f"SYN dated {dated_side}")
+    if dated_side == "candidate":
+        imported(client, cid, statement(A, ("2026-04-30 10:00:00", B, "进", "100.00"),
+                                        ("2026-05-01 10:00:00", E, "进", "50.00")), "timed.csv")
+        imported(client, cid, dated_statement(A, ("2026-05-01", D, "出", "100.00")), "dated.csv")
+    else:
+        imported(client, cid, statement(A, ("2026-04-30 10:00:00", B, "进", "100.00"),
+                                        ("2026-05-01 10:00:00", D, "出", "100.00")), "timed.csv")
+        imported(client, cid, dated_statement(A, ("2026-05-01", E, "进", "50.00")), "dated.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    detail = trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])
+    assert (detail["picked_ids"], detail["decision"]) == ([], {"status": "pending", "rule": "order_unknown"})
+
+
+@pytest.mark.parametrize("dated_side", ["competitor", "edge"])
+def test_a_dated_competitor_on_the_edge_day_counts_against_the_proof(client, make_case, dated_side):
+    """H1, the reverse bound: an inflow that may follow the last outflow competes for the step."""
+    cid = make_case(f"SYN dated reverse {dated_side}")
+    if dated_side == "competitor":
+        imported(client, cid, statement(A, ("2026-05-02 10:00:00", C, "出", "5.00"),
+                                        ("2026-05-02 12:00:00", B, "进", "100.00"),
+                                        ("2026-05-02 13:00:00", D, "出", "100.00")), "timed.csv")
+        imported(client, cid, dated_statement(A, ("2026-05-02", E, "进", "100.00")), "dated.csv")
+    else:
+        imported(client, cid, statement(A, ("2026-05-02 09:00:00", E, "进", "100.00"),
+                                        ("2026-05-02 12:00:00", B, "进", "100.00"),
+                                        ("2026-05-02 13:00:00", D, "出", "100.00")), "timed.csv")
+        imported(client, cid, dated_statement(A, ("2026-05-02", C, "出", "5.00")), "dated.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    detail = trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])
+    assert detail["picked_ids"] == []
+    assert detail["decision"]["status"] == "pending"
