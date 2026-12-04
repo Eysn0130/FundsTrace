@@ -209,7 +209,9 @@ def test_ready_predecessor_session_keeps_frozen_repreview_commit_and_receipt(cli
     assert database.q_raw("select parser_version from import_sources where case_id=?", [cid]) == [{"parser_version": old}]
 
 
-def test_public_financial_damage_is_atomic(client, database, make_case):
+def test_damaged_financial_members_are_listed_and_written_only_on_commit(client, database, make_case):
+    # Review L7: formerly "..._is_atomic"; the package is no longer refused
+    # whole, so assert what is written, and when.
     cid = make_case("Synthetic financial width rejection")
     raw = archive([("freeze.csv", csv_bytes([FREEZE_HEADER, FREEZE_ROW[:-1]])),
                    ("ledger.csv", csv_bytes([TX_HEADER, TX_ROWS[0][:-1]]))])
@@ -225,6 +227,18 @@ def test_public_financial_damage_is_atomic(client, database, make_case):
     for table in ("flows", "batches", "import_sources", "import_members", "import_records"):
         assert database.q_raw(f"select count(*) n from {table} where case_id=?", [cid]) == [{"n": 0}]
     assert database.q_raw("select stage from import_sessions where case_id=?", [cid]) == [{"stage": "ready"}]
+    job = complete(client, cid, response.json())
+    assert job["stage"] == "done" and (job["result"]["ok"], job["result"]["skipped"]) == (0, 2), job
+    # One source with both originals; no money, two records held for review.
+    assert database.q_raw("select count(*) n from flows where case_id=?", [cid]) == [{"n": 0}]
+    assert database.q_raw("select count(*) n from import_sources where case_id=?", [cid]) == [{"n": 1}]
+    assert database.q_raw("select member_path,role,encoding,row_count from import_members where case_id=? order by member_path", [cid]) == [
+        {"member_path": "freeze.csv", "role": "auxiliary", "encoding": "utf-8-sig", "row_count": 1},
+        {"member_path": "ledger.csv", "role": "attachment", "encoding": "binary", "row_count": 1}]
+    assert database.q_raw("""select member_path,source_row,disposition,reason_code from import_records
+        where case_id=? order by member_path,source_row""", [cid]) == [
+        {"member_path": "freeze.csv", "source_row": 2, "disposition": "unresolved", "reason_code": "column_count_mismatch"},
+        {"member_path": "ledger.csv", "source_row": 1, "disposition": "unresolved", "reason_code": "intake_member_unreadable"}]
 
 
 def test_auxiliary_unresolved_rows_reopen_package_repeat_withdraw_and_rollback(client, database, make_case, monkeypatch):
