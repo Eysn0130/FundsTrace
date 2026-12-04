@@ -213,9 +213,10 @@ def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
         return {"rows": [], "status": "unknown", "reasons": ["anchor_time_unknown"]}
     before = direction == "source"
     endpoint, comparison, order = ("payee_account", "<=", "desc") if before else ("payer_account", ">=", "asc")
+    # A record with no counterparty (cash, fees, interest) or a name only is a
+    # terminal of the own account, never skipped (F37); the own side must be named.
     source = f"""from effective_flows f where case_id=? and self_account=? and {endpoint}=?
-          and currency=? and coalesce(payer_account,'')<>'' and coalesce(payee_account,'')<>''
-          and payer_account<>payee_account"""
+          and currency=? and payer_account is distinct from payee_account"""
     params = [case_id, account, account, currency]
     # On the anchor's day a record with no proved time of day, or any record for such an anchor,
     # is a tie placed only by posting order. That day is read whole; the ranks cover the other days.

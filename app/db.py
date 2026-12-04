@@ -672,7 +672,7 @@ def con():
                 # Materialize each lookup before joining the next table: new
                 # rows in this transaction can have zero cardinality estimates,
                 # otherwise the optimizer joins every flow by case first.
-                from . import table_cancellation_links, table_archive, source_ledger
+                from . import table_cancellation_links, table_archive, source_ledger, counterparty
                 source_ledger.install_source_views(candidate)
                 candidate.execute(f"""create or replace view source_effective_flows as
                     with recursive {table_cancellation_links.ctes()},
@@ -744,10 +744,16 @@ def con():
                     ) and not exists (
                       select 1 from table_cancelled_flows c where c.case_id=f.case_id and c.flow_id=f.id
                     )""")
-                effective_projection = """
+                # A placeholder counterparty (counterparty.py) names no account:
+                # the key is blank, the original cell stays in raw_* and display.
+                effective_projection = f"""
                     select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
-                      coalesce(pe.entity_id,f.payer_account) payer_account,
-                      coalesce(qe.entity_id,f.payee_account) payee_account,
+                      case when pe.entity_id is null and f.payer_account is distinct from f.self_account
+                        and {counterparty.sql_is_placeholder('f.payer_account')} then ''
+                        else coalesce(pe.entity_id,f.payer_account) end payer_account,
+                      case when qe.entity_id is null and f.payee_account is distinct from f.self_account
+                        and {counterparty.sql_is_placeholder('f.payee_account')} then ''
+                        else coalesce(qe.entity_id,f.payee_account) end payee_account,
                       coalesce(se.entity_id,f.self_account) self_account,
                       coalesce(nullif(p.bank,''),f.payer_bank) payer_bank,
                       coalesce(nullif(q.bank,''),f.payee_bank) payee_bank,

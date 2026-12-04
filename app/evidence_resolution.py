@@ -16,11 +16,11 @@ from pathlib import Path
 import tempfile
 import unicodedata
 
-from . import db, table_direction_recheck, table_tiered_headers
+from . import counterparty, db, table_direction_recheck, table_tiered_headers
 from .table_import import PAYMENT_SOURCE_PROFILE, CSV_TAIL_FINANCIAL_PROFILES, DEPOSIT_CSV_TRIAL_PROFILES, TRIAL_MEMBER_ARCHIVE_PROFILE, TRIAL_TABLE_PROFILES
 
 POLICY = "typed-account-evidence-v1"
-CARD_PROJECTION = "endpoint-cards-v4-scoped-order"
+CARD_PROJECTION = "endpoint-cards-v5-placeholders"
 _SCOPED_EQUAL_REASON = "scoped_equal_account_card_declaration"
 DETAIL_FIELD = "resolution_evidence"
 TRIAL_LEAF_OCCURRENCE_PREFIX = "trial-leaf:"
@@ -64,13 +64,14 @@ def _text(value):
 
 
 def _projection_evidence(data):
-    """Missing markers remain literal source facts, never typed identifiers."""
+    """Missing markers remain literal source facts, never typed identifiers.
+
+    The markers are the shared placeholder list (counterparty.py, F14)."""
     values = data["endpoints"].values() if data["role"] == "transaction" else (data,)
     for item in values:
         for key in ("account", "card", "parent", "bank"):
             value = item.get(key)
-            if isinstance(value, str) and (value.casefold() in {"null", "none", "nan", "n/a"}
-                                           or value and not any(character.isalnum() for character in value)):
+            if isinstance(value, str) and value and not counterparty.given(value):
                 item[key] = ""
     return data
 

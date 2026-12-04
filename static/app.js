@@ -2969,8 +2969,9 @@ async function loadGraph(retry = true, context = caseContext()) {
 function nodeStyle(n) {
   const outgoing=n.out_observation_count ?? n.out_cnt ?? 0, incoming=n.in_observation_count ?? n.in_cnt ?? 0;
   const role=outgoing>0&&incoming>0?'mid':outgoing>0?'src':'sink';
-  const fill=n.source_ledger?.count && !outgoing && !incoming ? '#8d9ba6' : {src:'#d77d79',mid:'#63b69d',sink:'#7ca6d5'}[role];
-  const stroke=n.is_main===1?'#e8c46a':n.is_same_name===1?'#a79be0':{src:'#e7a19a',mid:'#9bd6bf',sink:'#b0c8e5'}[role];
+  // A counterparty known by name only is a grey leaf of its own account (F37).
+  const fill=n.name_leaf || n.source_ledger?.count && !outgoing && !incoming ? '#8d9ba6' : {src:'#d77d79',mid:'#63b69d',sink:'#7ca6d5'}[role];
+  const stroke=n.is_main===1?'#e8c46a':n.is_same_name===1?'#a79be0':n.name_leaf?'#b9c2ca':{src:'#e7a19a',mid:'#9bd6bf',sink:'#b0c8e5'}[role];
   const {shape,icon,...custom}=state.presentation.nodeStyles?.[n.account]||{};
   return {fill,stroke,lineWidth:n.is_main===1?2.8:1.5,shadowColor:'rgba(0,0,0,.22)',shadowBlur:5,
     ...custom};
@@ -3103,8 +3104,11 @@ function nodeLabel(n) {
   const star = n.is_main === 1 ? '★ ' : (n.is_same_name === 1 ? '◆ ' : '');
   const name = Array.from(n.name || '(未知)').reduce((text,char,i)=>text+(i&&i%14===0?'\n':'')+char,'');
   const number = n.display_account || n.account_number || (String(n.account || '').startsWith('fte_') ? '—' : n.account || '');
-  let t = `${star}${name}\n${number}`;   // 户名 / 卡号或账号，内部实体标识不作号码展示。
+  // A name leaf has no number; its key is a display key only (F37).
+  let t = n.name_leaf ? `${star}${name}` : `${star}${name}\n${number}`;   // 户名 / 卡号或账号，内部实体标识不作号码展示。
   if (state.showIds && n.id_no) t += `\n证件 ${n.id_no}`;   // 身份证号（可在工具栏开关）
+  // Records with no counterparty: exact subtotals of this account, one line each (F37).
+  for (const line of n.terminal_subtotals || []) t += `\n${line.label} ${FundsMoney.count(line.cnt)}笔·${totalLabel(line.amount_totals, line.total)}`;
   return t;
 }
 
@@ -5219,7 +5223,7 @@ const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', same_number:
 function graphRelationText(source, target) {
   const graph = typeof state !== 'undefined' ? state.lastGraph : null;
   const name = account => { const node = (graph?.nodes || []).find(item => String(item.account ?? item.id) === String(account));
-    const number = node?.display_account || node?.account_number || (String(account).startsWith('fte_') ? '' : String(account));
+    const number = node?.display_account || node?.account_number || (node?.name_leaf || String(account).startsWith('fte_') ? '' : String(account));
     return [node?.name, number].filter(Boolean).join(' ') || '—'; };
   const resolved = [source, target].some(account => String(account).startsWith('fte_'));
   return `${name(source)} → ${name(target)}，${resolved ? '证据解析的账户' : '原始账号'}`;

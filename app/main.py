@@ -663,11 +663,72 @@ def graph_view(body: canvas_investigation.TimeInvestigationIn):
         return _graph(body.case_id, body.canvas_id, body)
 
 
+def _name_leaf_source(source):
+    """The graph's rows with a name-only counterparty keyed by its leaf (own account + name)."""
+    from . import counterparty
+
+    def side(blank, own, name):
+        return (f"case when coalesce(f.{blank},'')='' and coalesce(f.{own},'')<>'' and {counterparty.sql_given('f.' + name)}"
+                f" then {counterparty.sql_leaf_key('f.' + own, 'f.' + name)} else f.{blank} end as {blank}")
+    return (f"select f.* replace({side('payer_account', 'payee_account', 'payer_name')},"
+            f"{side('payee_account', 'payer_account', 'payee_name')}) from ({source}) f")
+
+
+def _decorate_name_leaves(nodes, source, params):
+    """Mark the leaf nodes: no account number, the own account they hang from."""
+    from . import counterparty
+    leaves = {}
+    for row in db.q(f"""select distinct coalesce(nullif(f.payer_account,''),f.payee_account) as own_account,
+            trim(case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end) as leaf_name
+            from ({source}) f where (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
+              and {counterparty.sql_given("case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end")}""",
+                    params):
+        leaves[counterparty.leaf_key(row["own_account"], row["leaf_name"])] = row
+    for node in nodes:
+        if (leaf := leaves.get(node["account"])) is not None:
+            node.update(name=leaf["leaf_name"], display_account="", account_number="", is_same_name=0,
+                        name_leaf={"own_account": leaf["own_account"]})
+
+
+# Subtotal lines on an own node, in display order (F37).
+_TERMINAL_LABELS = {("cash", "out"): "取现", ("cash", "in"): "存现", ("fee", "out"): "费用", ("fee", "in"): "费用退回",
+                    ("interest", "in"): "利息", ("interest", "out"): "利息支出",
+                    ("other", "out"): "其他支出", ("other", "in"): "其他收入"}
+
+
+def _decorate_terminals(nodes, source, params):
+    """Records with no counterparty at all: exact subtotals on their own node, no node of their own."""
+    from . import counterparty, funds_projection
+    absent = "case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end"
+    terminals = f"""select f.*,coalesce(nullif(f.payer_account,''),f.payee_account) _terminal_own,
+            case when coalesce(f.payer_account,'')<>'' then 'out' else 'in' end _terminal_direction,
+            {counterparty.sql_terminal_kind('f.summary', 'f.channel')} _terminal_kind
+        from ({source}) f where (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
+          and not {counterparty.sql_given(absent)}"""
+    keys = ("_terminal_own", "_terminal_direction", "_terminal_kind")
+    groups = defaultdict(list)
+    for row in db.q_raw(funds_projection.source_summary_query(terminals, keys, canonical=True), params):
+        groups[tuple(row[key] for key in keys)].append(row)
+    lines = defaultdict(list)
+    for (own, direction, kind), rows in groups.items():
+        lines[own].append({"kind": kind, "direction": direction, "label": _TERMINAL_LABELS[(kind, direction)],
+                           **funds_projection.decode_source_summary(rows)})
+    order = list(_TERMINAL_LABELS)
+    for node in nodes:
+        if node["account"] in lines:
+            node["terminal_subtotals"] = sorted(lines[node["account"]],
+                                                key=lambda item: order.index((item["kind"], item["direction"])))
+
+
 def _graph(case_id: int, canvas_id: int, view=None):
     from . import funds_projection, event_resolution, analysis_snapshot
-    source = """select f.* from effective_flows f join tracked_flows t
+    canvas_source = """select f.* from effective_flows f join tracked_flows t
         on t.case_id=f.case_id and t.flow_id=f.id
         where f.case_id=? and t.canvas_id=?"""
+    # A counterparty known by name only ends at a grey leaf under its own
+    # account (F37): the leaf key stands for the empty side in the drawing and
+    # in a view's relation filter, never in the facts.
+    source = f"select f.* from ({_name_leaf_source(canvas_source)}) f where true"
     params = [case_id, canvas_id]
     if view is not None:
         if view.scope == "visible":
@@ -790,12 +851,14 @@ def _graph(case_id: int, canvas_id: int, view=None):
     for node in nodes:
         node.update(_funds_directional(rollups.get((2, None, node["account"]), empty), rollups.get((1, node["account"], None), empty)))
         node.update(funds_projection.source_directional_fields(sources.get((2, None, node["account"]), source_empty), sources.get((1, node["account"], None), source_empty)))
+    _decorate_terminals(nodes, source, params)
     tracked = [r["flow_id"] for r in db.q(
         "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])]
     mains = [r["account"] for r in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
     focus = [{"account": r["account"], "scale": r.get("scale") or 1.6}
              for r in db.q("select account,scale from focus_nodes where case_id=?", [case_id])]
     evidence_resolution.decorate_accounts(case_id, nodes, source_sql=source, params=params)
+    _decorate_name_leaves(nodes, canvas_source, [case_id, canvas_id])
     cards = sorted({card for node in nodes for card in (node.get("cards") or []) if card})
     shared = {}
     if cards:
@@ -2223,7 +2286,12 @@ def _html_node_label(row):
     account = row.get("account")
     number = row.get("display_account") or row.get("account_number") or (
         "—" if str(account or "").startswith("fte_") else account or "")
-    return f"{mark}{name}\n{number}"
+    label = f"{mark}{name}" if row.get("name_leaf") else f"{mark}{name}\n{number}"
+    for line in row.get("terminal_subtotals") or []:
+        totals = line.get("amount_totals") or []
+        money = "\n".join(_html_money(item.get("amount"), item.get("currency", "CNY")) for item in totals) or "—"
+        label += f"\n{line.get('label', '')} {line.get('cnt', '—')}笔·{money}"
+    return label
 
 
 def _html_node_size(row):
@@ -2242,7 +2310,8 @@ def _html_relation_text(source, target, nodes):
         node = nodes.get(str(account), {})
         data = node.get("data") if isinstance(node.get("data"), dict) else {}
         number = (node.get("display_account") or node.get("account_number") or data.get("display_account")
-                  or data.get("account_number") or ("" if str(account).startswith("fte_") else str(account)))
+                  or data.get("account_number") or ("" if str(account).startswith("fte_")
+                                                    or node.get("name_leaf") or data.get("name_leaf") else str(account)))
         return " ".join(str(part) for part in (node.get("name"), number) if part) or "—"
     resolved = any(str(account).startswith("fte_") for account in (source, target))
     return f"{end(source)} → {end(target)}，{'证据解析的账户' if resolved else '原始账号'}"
