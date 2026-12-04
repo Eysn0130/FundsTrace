@@ -1494,6 +1494,22 @@ def _text(value):
     return str(value).strip()
 
 
+def _text_field_cell(value):
+    """A summary or channel cell's text, or None when it cannot be read.
+
+    Both commit routes read these cells alike. A formula reads by the result
+    the workbook stored, as transaction fields do (F24); a formula without a
+    stored result, an Excel error or an invalid typed cell adds no text.
+    """
+    if isinstance(value, (_XlsxError, _WorkbookValue)) and (
+            isinstance(value, _XlsxError) or value.formula or value.invalid_type):
+        _read_spelling(6)  # the former reading took such a cell's text as written
+        if not isinstance(value, _WorkbookValue) or not value.formula or value.stored is None:
+            return None
+        value = value.stored
+    return _text(value)
+
+
 def _cell_present(value):
     return (isinstance(value, _WorkbookValue) and (value.formula or value.invalid_type)) or bool(_text(value))
 
@@ -3987,11 +4003,15 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         source_summary = [item for item in candidates.get(field, []) if item.get("source_text_role") == "summary"]
         if field == "summary" and source_summary:
             _field(row, {field: source_summary}, field, issues)
-            value = _raw(_value(row, source_summary[0]))
+            cell = _value(row, source_summary[0])
+            value = _raw(cell)
+            if isinstance(cell, (_XlsxError, _WorkbookValue)) and (
+                    isinstance(cell, _XlsxError) or cell.formula or cell.invalid_type):
+                value = _text_field_cell(cell) or ""
             fields[field] = value if isinstance(value, str) else _text(value)
         else:
-            fragments = list(dict.fromkeys(_text(_value(row, item)) for item in candidates.get(field, []) if _text(_value(row, item))))
-            fields[field] = "；".join(fragments)
+            texts = (_text_field_cell(_value(row, item)) for item in candidates.get(field, []))
+            fields[field] = "；".join(dict.fromkeys(text for text in texts if text))
     if not coded_account and not fields["self_account"] and candidates.get("self_card") and candidates.get("self_account"):
         # This fallback is bounded to the explicit source pair, not arbitrary cards.
         account_columns = candidates["self_account"]

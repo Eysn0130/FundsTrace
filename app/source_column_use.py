@@ -12,7 +12,10 @@ SCOPE = "source_use_region"
 TEXT_POLICY = "_transaction_text_columns_v1"
 TEXT_DETAIL = "source_text_bindings"
 TEXT_FIELDS = ("summary", "channel")
-TEXT_STATES = {"rule", "manual", "retained", "excluded", "pending", "corroborating"}
+# "joined": a further summary or channel column whose text follows the first
+# one ("rule"/"manual") in column order, joined by JOIN_SEPARATOR (F54).
+TEXT_STATES = {"rule", "manual", "joined", "retained", "excluded", "pending", "corroborating"}
+JOIN_SEPARATOR = "；"
 TEXT_DETAIL_LIMIT = 8192
 
 
@@ -45,26 +48,42 @@ class TransactionTextColumns:
         for field, group in region["groups"].items():
             columns, primary, edits = group
             eligible = [n for n in columns if not (n in edits and not edits[n]["fields"])]
-            available = {n: parser._text(row[n - 1]) for n in eligible
-                         if parser._literal_tier_cell(row[n - 1]) is not None and parser._text(row[n - 1])}
-            unknown = any(isinstance(row[n - 1], (parser._XlsxError, parser._WorkbookValue))
-                          and parser._literal_tier_cell(row[n - 1]) is None for n in eligible)
-            if field == "summary" and primary is None:
-                # Every summary column (摘要, 备注, 附言, 用途 ...) joins the summary
-                # in column order, as a commit without the layout revision always
-                # read them, each still bound to its own column (maintainer list
-                # F54); only an unreadable cell leaves it pending.
-                conflict = unknown
-                chosen = () if conflict else tuple(available)
-                values[field] = "；".join(dict.fromkeys(available[n] for n in chosen))
-                if len(set(available.values())) > 1 and not conflict:
+            if primary is None:
+                # Every summary or channel column joins its field in column
+                # order, as a commit without the layout revision reads them
+                # (maintainer list F54): the first text "rule", each further
+                # text "joined", a repeated text "corroborating", an unreadable
+                # cell (an error, a formula without a stored result) "pending".
+                texts = {n: parser._text_field_cell(row[n - 1]) for n in eligible}
+                joined = list(dict.fromkeys(text for text in texts.values() if text))
+                values[field] = JOIN_SEPARATOR.join(joined)
+                if len(joined) > 1:
                     parser._read_spelling(6)  # these columns were held as a conflict before
-            else:
-                conflict = primary not in available and (unknown or len(set(available.values())) > 1)
-                chosen = ()
-                if not conflict:
-                    chosen = (primary,) if primary in available else tuple(available)[:1]
-                values[field] = available.get(chosen[0], "") if chosen else ""
+                bindings[field], first = [], {}
+                for n in columns:
+                    text = texts.get(n)
+                    if n not in eligible:
+                        state = "excluded"
+                    elif text is None:
+                        state = "pending"
+                        region["columns"][n - 1]["status"] = "conflict"
+                    elif not text:
+                        state = "retained"
+                    elif text in first:
+                        state = "corroborating"
+                    else:
+                        state = ("manual" if n in edits or len(eligible) != len(columns) else "rule") if not first else "joined"
+                        first[text] = n
+                    bindings[field].append([n, state])
+                continue
+            texts = {n: parser._text_field_cell(row[n - 1]) for n in eligible}
+            available = {n: text for n, text in texts.items() if text}
+            unknown = None in texts.values()
+            conflict = primary not in available and (unknown or len(set(available.values())) > 1)
+            chosen = ()
+            if not conflict:
+                chosen = (primary,) if primary in available else tuple(available)[:1]
+            values[field] = available.get(chosen[0], "") if chosen else ""
             bindings[field] = []
             for n in columns:
                 if n not in eligible:
@@ -82,8 +101,10 @@ class TransactionTextColumns:
         if result is not None:
             result.update(values)
             details["flow_sha256"] = parser.flow_digest(result)
-        details[TEXT_DETAIL] = json.dumps({"header_row": header_row, "fields": bindings},
-                                         separators=(",", ":"))
+        metadata = {"header_row": header_row, "fields": bindings}
+        if any(state == "joined" for group in bindings.values() for _, state in group):
+            metadata["separator"] = JOIN_SEPARATOR
+        details[TEXT_DETAIL] = json.dumps(metadata, ensure_ascii=False, separators=(",", ":"))
         if ledger := details.get("source_ledger_evidence"):
             entry = json.loads(ledger)
             entry["row"].update(values)
@@ -145,11 +166,11 @@ def read_text_detail(value, source_row):
         raise ValueError("说明原列证据超出范围")
     metadata = json.loads(value)
     head, fields = metadata["header_row"], metadata["fields"]
-    if (set(metadata) != {"header_row", "fields"}
+    if (set(metadata) - {"separator"} != {"header_row", "fields"}
             or type(head) is not int or not 1 <= head < source_row
             or type(fields) is not dict or not fields or not fields.keys() <= set(TEXT_FIELDS)):
         raise ValueError("说明原列证据与记录不符")
-    seen = set()
+    seen, joins = set(), False
     for group in fields.values():
         chosen = 0
         if type(group) is not list or not 2 <= len(group) <= parser.MAX_COLUMNS:
@@ -160,8 +181,15 @@ def read_text_detail(value, source_row):
                 raise ValueError("说明原列证据位置不符")
             seen.add(column)
             chosen += state in {"rule", "manual"}
+            if state == "joined":
+                # A joined column follows the one adopted first, in column order.
+                if chosen != 1:
+                    raise ValueError("拼接的说明原格须接在首个采用的原格之后")
+                joins = True
         if chosen > 1:
             raise ValueError("说明字段只能采用一个原格")
+    if joins != ("separator" in metadata) or metadata.get("separator", JOIN_SEPARATOR) != JOIN_SEPARATOR:
+        raise ValueError("说明原列的拼接依据不符")
     return head, fields
 
 
