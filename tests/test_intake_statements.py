@@ -10,6 +10,7 @@ from decimal import Decimal
 
 import pytest
 
+from app import table_statements
 from test_folder_evidence import complete
 from test_intake_resilience import committed_total, directory, failures, upload, zipped
 
@@ -140,7 +141,9 @@ CARD = "9999990000000000000"
     ("99999991_999999999999901_out", UP_OUT, "unionpay-out-v1", {"原始金额字段"}, ""),
     ("INN32011588ZM_999999999999901", UP_ZM, "unionpay-zm-v2.2", {"手续费字段", "清算金额字段", "原查询流水号"}, CARD),
 ])
-def test_unionpay_files_are_read_by_template_in_whole_cents(client, database, make_case, name, raw, reading, columns, card):
+def test_unionpay_files_are_read_by_template_in_whole_cents(client, database, make_case, monkeypatch, name, raw, reading, columns, card):
+    # The templates are off by default (review H1); this checks them as they would be once enabled.
+    monkeypatch.setattr(table_statements, "UNIONPAY_TEMPLATES_ENABLED", True)
     cid = make_case("SYN unionpay")
     response = upload(client, cid, name, raw)
     assert response.status_code == 200, response.text[:300]
@@ -156,7 +159,8 @@ def test_unionpay_files_are_read_by_template_in_whole_cents(client, database, ma
 
 
 @pytest.mark.parametrize("route", ["zip", "directory"])
-def test_statements_inside_a_folder_or_zip_are_read_by_their_bytes(client, database, make_case, route):
+def test_statements_inside_a_folder_or_zip_are_read_by_their_bytes(client, database, make_case, monkeypatch, route):
+    monkeypatch.setattr(table_statements, "UNIONPAY_TEMPLATES_ENABLED", True)
     members = [("bank/mt940.txt", MT940), ("bank/statement.xml", XBRL), ("pay/99999991_999999999999901_out", UP_OUT),
                ("pay/INN32011588ZM_999999999999901", UP_ZM)]
     cid = make_case("SYN statements bundle")
@@ -182,7 +186,8 @@ def test_statements_inside_a_folder_or_zip_are_read_by_their_bytes(client, datab
     UP_OUT.replace(b",+000000001234", b",+000000001234,extra"),
     b"203201151001000099991,01,99999991,999999999999901,SYNUP0001,0115100100,20320115 10:01:00,1234\r\n",
 ], ids=["nine-fields", "unsigned-amount"])
-def test_a_file_outside_the_registered_template_is_not_read_in_cents(client, make_case, raw):
+def test_a_file_outside_the_registered_template_is_not_read_in_cents(client, make_case, monkeypatch, raw):
+    monkeypatch.setattr(table_statements, "UNIONPAY_TEMPLATES_ENABLED", True)
     # The unit is never guessed from the size of a number.
     view = upload(client, make_case("SYN not unionpay"), "lookalike.csv", raw).json()
     assert view["table_summary"]["accepted"] == 0
@@ -216,3 +221,130 @@ def test_statement_balances_are_checked_and_shown_never_refused(client, make_cas
     assert job["result"]["table_summary"]["statement_balances"] == [check]
     metadata = client.get(f"/api/v1/cases/{cid}/sources/{job['result']['source_id']}/metadata").json()
     assert metadata["statement_balances"] == [check]
+
+
+
+@pytest.mark.parametrize("name, raw", [("99999991_999999999999901_out", UP_OUT), ("INN32011588ZM_999999999999901", UP_ZM)])
+@pytest.mark.parametrize("route", ["single", "zip"])
+def test_unionpay_templates_are_off_and_their_files_are_never_read_in_cents(client, make_case, name, raw, route):
+    # Review H1: until checked against the specifications, the files are read by
+    # the ordinary rules or kept as attachments; no amount is read from them.
+    cid = make_case("SYN unionpay off")
+    response = upload(client, cid, name, raw) if route == "single" else upload(client, cid, "pay.zip", zipped([("a.csv", b"x,y\n1,2\n"), (name, raw)]))
+    if response.status_code == 200:
+        view = response.json()
+        assert view["table_summary"]["accepted"] == 0 and view["table_summary"]["currency_totals"] == {}
+    else:
+        assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
+
+
+def zm_records(count):
+    return [zm_line("S22", f"{n:06d}", "0115100100", "000000000100", f"2032011510{n:011d}", f"SYNUP{n}", "D000000000001",
+                    "C000000000099", "01") for n in range(count)]
+
+
+@pytest.mark.parametrize("count", [2, 30], ids=["summary-in-head", "summary-past-head"])
+def test_a_unionpay_summary_line_is_set_aside_whatever_the_file_size(client, make_case, monkeypatch, count):
+    monkeypatch.setattr(table_statements, "UNIONPAY_TEMPLATES_ENABLED", True)
+    lines = zm_records(count) + ["S99 合计 " + str(count).rjust(10)]
+    raw = ("\r\n".join(lines) + "\r\n").encode()
+    view = upload(client, make_case("SYN zm summary"), "INN32011588ZM_999999999999901", raw).json()
+    assert view["table_summary"]["accepted"] == count and view["table_summary"]["record_total"] == count
+    assert view["table_summary"]["currency_totals"] == {"CNY": f"{count}.00"}
+
+
+def test_unionpay_zm_keeps_unregistered_record_types_pending_and_reads_trimmed_lines(client, make_case, monkeypatch):
+    monkeypatch.setattr(table_statements, "UNIONPAY_TEMPLATES_ENABLED", True)
+    lines = [line.rstrip() for line in zm_records(2)]
+    lines.append(zm_line("S41", "000009", "0115100100", "000000000500", "203201151000000000009", "SYNUP9", "D000000000001",
+                         "C000000000499", "01").rstrip())
+    view = upload(client, make_case("SYN zm types"), "INN32011588ZM_999999999999901", ("\r\n".join(lines) + "\r\n").encode()).json()
+    summary = view["table_summary"]
+    assert (summary["accepted"], summary["unresolved"], summary["currency_totals"]) == (2, 1, {"CNY": "2.00"})
+    assert "时间口径" in summary["documents"][0]["columns"]
+
+
+def test_csv_members_are_screened_for_statements_by_their_head_only(monkeypatch):
+    # Review M1: a large CSV member was decoded whole to decide whether it is a
+    # statement. The screen sees the first 4 KiB, as for a single file.
+    import tracemalloc
+    from app import table_xls
+    seen = []
+    lines = table_statements._complete_lines
+
+    def recorded(head, whole):
+        seen.append(len(head))
+        return lines(head, whole)
+
+    monkeypatch.setattr(table_statements, "_complete_lines", recorded)
+    member = ("交易时间,本方账号,交易对手账卡号,交易金额,收付标志,交易币种\n"
+              + "2026-01-01 10:00:00,A,B,1.00,出,CNY\n" * 500_000).encode()
+    tracemalloc.start()
+    try:
+        assert table_xls.detected_suffix(member, ".csv") == ".csv"
+        assert table_xls.detected_suffix(member, "") == ""
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert seen and max(seen) <= 4096, max(seen)
+    assert peak < 1024 * 1024, peak
+
+
+@pytest.mark.parametrize("case", ["entries", "budget"])
+def test_ofd_parts_are_read_within_one_budget(client, make_case, monkeypatch, case):
+    # Review M2: every OFD part counted against one byte budget; entries are bounded.
+    raw = ofd()
+    if case == "entries":
+        stream = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(raw)) as source, zipfile.ZipFile(stream, "w") as target:
+            for info in source.infolist():
+                data = source.read(info)
+                if info.filename == "Doc_0/Attachments.xml":
+                    data = data.replace(b"<ofd:FileLoc>Attachments/s.xml</ofd:FileLoc>",
+                                        b"<ofd:FileLoc>Attachments/none.xml</ofd:FileLoc>" * 65)
+                target.writestr(info, data)
+        raw = stream.getvalue()
+    else:
+        # A small, compressed package whose parts expand past the budget.
+        from app import table_markup
+        stream = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(raw)) as source, zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as target:
+            for info in source.infolist():
+                data = source.read(info)
+                if info.filename == "Doc_0/Attachments/s.xml":
+                    data = data.replace(b"</xbrli:xbrl>", b" " * (256 * 1024) + b"</xbrli:xbrl>")
+                target.writestr(info.filename, data)
+        raw = stream.getvalue()
+        monkeypatch.setattr(table_markup, "MAX_MARKUP_BYTES", 128 * 1024)
+        assert len(raw) < 128 * 1024
+    response = upload(client, make_case("SYN ofd budget"), "statement.ofd", raw)
+    assert response.status_code == 400, response.text[:300]
+    assert ("条目数" if case == "entries" else "合计") in response.json()["error"]["message"]
+
+
+def test_plain_xml_is_kept_as_an_attachment_and_never_read_as_a_workbook(client, make_case):
+    # Review M3: only SpreadsheetML or a bank XBRL statement is read; other XML is a document.
+    plain = b'<?xml version="1.0"?><config><item>synthetic</item></config>'
+    single = upload(client, make_case("SYN plain xml"), "settings.xml", plain)
+    assert single.status_code == 400 and "XML" in single.json()["error"]["message"]
+    assert "XLS" not in single.json()["error"]["message"]
+    view = directory(client, make_case("SYN xml folder"), [("settings.xml", plain)]).json()
+    assert view["table_summary"]["accepted"] == 0 and view["table_summary"]["documents_kept"] == 1
+
+
+def test_mt940_details_bic_accounts_slashed_references_and_statement_notes(client, make_case):
+    raw = (MT940.replace(b":25:SYN-BOOK", b":25:SYNBCNBJXXX/SYN-BOOK")
+           .replace(b"NTRFSYNKEPT//SYNREF05", b"NTRFINV/2024")
+           + b":86:SYNTHETIC STATEMENT NOTE\r\n")
+    view = upload(client, make_case("SYN mt940 details"), "details.sta", raw).json()
+    assert view["table_summary"]["accepted"] == 5
+    rows = {row["trade_no"]: row for row in view["preview"]}
+    assert rows["INV/2024"]["summary"] == "SYNTHETIC CREDIT"
+    assert all(row["payee_account"] == "SYN-BOOK" or row["payer_account"] == "SYN-BOOK" for row in view["preview"])
+    assert "MT940账单级附注" in view["table_summary"]["documents"][0]["columns"]
+
+
+def test_a_utf16_xbrl_statement_is_read(client, make_case):
+    text = XBRL.decode().replace("<xbrli:xbrl", '<?xml version="1.0" encoding="UTF-16"?><xbrli:xbrl', 1)
+    view = upload(client, make_case("SYN utf16 xbrl"), "statement.xml", text.encode("utf-16")).json()
+    assert view["table_summary"]["accepted"] == 1

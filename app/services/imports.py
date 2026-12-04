@@ -1761,6 +1761,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     reading = None if suffix in {".zip", ".rar", ".7z", ".pdf"} else table_xls.reading_kind(source, suffix)
     suffix = table_xls.detected_suffix(source.read(4096), suffix)
     source.seek(0)
+    if suffix == ".xml":
+        raise ServiceError(400, "unsupported_file_type", "XML 文件不是可读取的电子对账单或 Excel 2003 工作簿，格式尚未适配")
     if is_pdf and cid is None:
         raise ServiceError(422, "pdf_case_required", "请先选择案件，再上传 PDF")
     # Decide the parser before shortening the display name, and never remove

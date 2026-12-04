@@ -20,8 +20,9 @@ ZIP_MAGIC = b"PK\x03\x04"
 # not decide. HTML and DOCX tables are read behind the BIFF name; DAT is text.
 _NAMED_READERS = {".xls": ".xls", ".et": ".xls", ".xlsx": ".xlsx", ".xlsm": ".xlsx",
                   ".html": ".xls", ".htm": ".xls", ".docx": ".xls", ".dat": ".txt",
-                  # Electronic statements: XML and OFD are read behind BIFF; MT940 names are text otherwise.
-                  ".xml": ".xls", ".ofd": ".xls", ".sta": ".txt", ".940": ".txt", ".mt940": ".txt"}
+                  # Electronic statements: OFD is read behind BIFF; MT940 names are text otherwise.
+                  # XML is read only as SpreadsheetML or a bank XBRL statement (see detected_suffix).
+                  ".ofd": ".xls", ".sta": ".txt", ".940": ".txt", ".mt940": ".txt"}
 # Names whose leading bytes may hold an electronic statement (suffixless UnionPay files included).
 STATEMENT_NAMES = frozenset((".csv", ".txt", ".tsv", ".dat", "", ".xml", ".ofd", ".sta", ".940", ".mt940"))
 READING_NAMES = frozenset(_NAMED_READERS) | STATEMENT_NAMES
@@ -321,6 +322,10 @@ def detected_suffix(head, suffix):
         from . import table_statements
         if table_statements.kind(head, suffix):
             return ".xls"  # Read as sheets by the statement readers.
+    if suffix == ".xml":
+        from . import table_markup
+        # Any other XML is no table: kept as an attachment, never read as a damaged workbook.
+        return ".xls" if table_markup.kind(head) == "spreadsheetml" else ".xml"
     if suffix not in _NAMED_READERS:
         return suffix
     if suffix == ".dat":

@@ -486,7 +486,7 @@ def _leaf_suffixes(stream, depth=0, budget=None, *, peek=False):
             else:
                 # WPS .et, HTML and DOCX tables are read behind BIFF, .xlsm as XLSX, DAT as text.
                 yield {".et": ".xls", ".xlsm": ".xlsx", ".html": ".xls", ".htm": ".xls", ".docx": ".xls", ".dat": ".txt",
-                       ".xml": ".xls", ".ofd": ".xls", ".sta": ".txt", ".940": ".txt", ".mt940": ".txt"}.get(suffix, suffix)
+                       ".ofd": ".xls", ".sta": ".txt", ".940": ".txt", ".mt940": ".txt"}.get(suffix, suffix)
 
 
 def evidence_profile(source):
