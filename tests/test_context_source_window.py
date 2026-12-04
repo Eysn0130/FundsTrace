@@ -34,7 +34,9 @@ def test_context_window_members_follow_posting_order(client, make_case, permutat
         assert principal["source_candidates"][0]["source_flow_id"] == nearest["id"]
     tracked = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])],
         "direction": "target" if side == "payee" else "source", "x": 1}).json()
-    assert {str(i) for i in tracked["tracked_ids"]} == expected
+    # The ledger's nearest candidate; 50.00 for a 100.00 anchor is not drawn (F31).
+    assert tracked["detail"][0]["candidate_ids"] == [nearest["id"]]
+    assert {str(i) for i in tracked["tracked_ids"]} == {anchor["id"]}
 
 
 @pytest.mark.parametrize("reverse", [False, True])

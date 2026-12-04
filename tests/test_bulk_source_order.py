@@ -157,5 +157,6 @@ def test_context_and_bulk_preserve_fractional_second_chronology(client, make_cas
     assert {str(i) for item in wider['suggestions']['sources'] for i in item['ids']} == {imported['SYN-B-IN']['id']}
     assert client.post('/api/main-accounts', json={'case_id': cid, 'account': anchor['self_account']}).status_code == 200
     tracked = client.post('/api/track/bulk', json={'case_id': cid, 'flow_ids': [int(anchor['id'])], 'direction': 'source'}).json()
-    assert tracked['detail'][0]['picked'] == 1
-    assert set(tracked['tracked_ids']) == {int(anchor['id']), int(imported['SYN-B-IN']['id'])}
+    # The ledger's nearest earlier credit; 100.00 is not a proven source of 50.00, so it is not drawn (F31).
+    assert tracked['detail'][0]['candidate_ids'] == [imported['SYN-B-IN']['id']]
+    assert set(tracked['tracked_ids']) == {int(anchor['id'])}

@@ -1744,9 +1744,10 @@ function initGraph() {
       // with none, it opens the trace review at a same-side pending record,
       // whose 同侧 column lists the pairs (one dot per edge, D7).
       const drawn = state.graphView.mirrorDotEdges?.get(edgeKey(ev.item.getModel())) || [];
-      const hits = drawn.filter(hit => hit.kind !== 'same_side'), sameSide = drawn.find(hit => hit.kind === 'same_side');
+      const review = hit => hit.kind === 'same_side' || hit.kind === 'trace';
+      const hits = drawn.filter(hit => !review(hit)), anchor = drawn.find(review);
       if (hits.length) requestMirrorJudgment('dot', hits);
-      else if (sameSide) void openContext(String(sameSide.anchor)).catch(() => {});
+      else if (anchor) void openContext(String(anchor.anchor)).catch(() => {});
       return;
     }
     c.focus?.({ preventScroll: true });
@@ -3189,7 +3190,7 @@ function renderGraph(rebinding = null) {
     ? FundsGraphPresentation.displayData(scoped, state.presentation) : scoped;
   const g = window.FundsInvestigation?.scopeGraph?.(filtered, projected) || filtered;
   view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending),
-    sameSideDotEdgeHits(g.edges, full.same_side_pending));
+    sameSideDotEdgeHits(g.edges, full.same_side_pending), traceDotEdgeHits(g.edges, full.trace_pending));
   updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice));
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
     : (view.fullIndex || FundsGraphView.createIndex(g));
@@ -5005,6 +5006,20 @@ function sameSideDotEdgeHits(edges, pending) {
       if (shown.length < 2) continue;
       for (const id of shown) for (const key of edgesOf.get(id)) mark(key, group, id);
     }
+  }
+  return hits;
+}
+
+/* Anchors of a traced step the rule could not decide (F31): nothing was drawn
+ * for that step, and the anchor's edge carries the dot, which opens the trace
+ * review at the anchor. */
+function traceDotEdgeHits(edges, pending) {
+  const hits = new Map(), anchors = new Set((pending || []).map(item => String(item.anchor_id)));
+  if (!anchors.size) return hits;
+  for (const edge of edges || []) {
+    if (!edge || edge.kind === 'source_ledger') continue;
+    const anchor = (edge.ids || []).map(String).find(id => anchors.has(id));
+    if (anchor != null) hits.set(edgeKey(edge), [{ anchor, kind: 'trace' }]);
   }
   return hits;
 }
@@ -7665,10 +7680,12 @@ function bindUI() {
         ...jsonOpts({ case_id: state.caseId, flow_ids: ids, direction: dir, x, canvas_id: state.canvasId || 0 }) });
       const dirLabel = dir === 'source' ? '来源' : '去向';
       const notMain = (r.skipped_not_main || []).length;
-      const zero = (r.detail || []).filter(d => d.picked === 0 && d.is_main).length;
+      const zero = (r.detail || []).filter(d => d.picked === 0 && d.is_main && d.reason !== 'pending').length;
+      const pending = (r.detail || []).filter(d => d.reason === 'pending').length;
       let msg = `批量追踪完成：${r.anchors} 条起点记录及其${dirLabel}记录共上图 ${r.tracked} 条`;
       if (notMain) msg += `；${notMain} 条起点记录被跳过（${dirLabel === '来源' ? '付款' : '收款'}方不是主账号，无法追踪）`;
       if (zero) msg += `；${zero} 条起点记录在本方账单中无${dirLabel}流水（仅上图了该记录）`;
+      if (pending) msg += `；${pending} 条起点记录的${dirLabel}未能唯一认定，未上图，已在该记录连线标出小黄点`;
       if (r.recorded_destination) msg += '。已找到共同下游原行，可在画布追踪核对查看资金上限。';
       toast(msg);
       state.forceFit = false;

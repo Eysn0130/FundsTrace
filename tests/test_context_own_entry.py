@@ -122,10 +122,11 @@ def test_payee_context_and_default_bulk_keep_independent_lookups(client, book, o
                                                   "direction": direction, "x": 5})
     assert response.status_code == 200, response.text
     result = response.json()
-    picked = [rows["SYN-B-SECOND"]["id"], rows["SYN-B-FIRST"]["id"]] if direction == "source" else [
+    candidates = [rows["SYN-B-SECOND"]["id"], rows["SYN-B-FIRST"]["id"]] if direction == "source" else [
         rows["SYN-B-COMPETITOR"]["id"], rows["SYN-B-TARGET"]["id"]]
-    assert result["detail"][0]["picked_ids"] == picked
-    assert {str(key) for key in result["tracked_ids"]} == {anchor["id"], *picked}
+    # The ledger's nearest candidates; only those the rule proves are drawn (F31).
+    assert result["detail"][0]["candidate_ids"] == candidates
+    assert {str(key) for key in result["tracked_ids"]} == {anchor["id"], *result["detail"][0]["picked_ids"]}
     actual = result["detail"][0]["principal"]
     key = "source_candidates" if direction == "source" else "targets"
     assert actual[key] == value["principal"][key]

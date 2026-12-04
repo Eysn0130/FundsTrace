@@ -2513,6 +2513,14 @@ def _run(import_id):
         # request of this process publishes it once this thread has exited.
         with _unreported_lock:
             _unreported[import_id] = threading.current_thread()
+        # Destinations between main accounts the rule proves are drawn without a
+        # click (F31). Its own transaction: a failure never undoes the import.
+        try:
+            from . import tracing
+            with db.transaction():
+                tracing.between_mains(session["case_id"])
+        except Exception as error:
+            diagnostics.record("import_trace_failed", error=error, import_id=import_id)
         # Report completion only after the data commit has returned.
         with db.transaction():
             db.x("""update import_sessions set stage='done',updated_at=? where import_id=? and owner_token=?

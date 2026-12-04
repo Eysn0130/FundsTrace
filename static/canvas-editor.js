@@ -539,11 +539,14 @@
         confirmed = true;
         window.requestMirrorJudgment?.('track', revealedIds);
         const notMain = (result.skipped_not_main || []).length;
-        const uncertain = (result.detail || []).filter(item => item.ordering?.reasons?.length).length;
-        const zero = (result.detail || []).filter(item => item.picked === 0 && item.is_main && !item.ordering?.reasons?.length).length;
+        // An undecided step (F31) is reported once, as such, whatever its ordering notes.
+        const pending = (result.detail || []).filter(item => item.reason === 'pending').length;
+        const uncertain = (result.detail || []).filter(item => item.ordering?.reasons?.length && item.reason !== 'pending').length;
+        const zero = (result.detail || []).filter(item => item.picked === 0 && item.is_main && !item.ordering?.reasons?.length && item.reason !== 'pending').length;
         let message = `${dirLabel}追踪完成：已处理 ${result.anchors ?? ids.length} 条原始锚点记录`;
         if (notMain) message += `；${notMain} 项锚点的${direction === 'source' ? '付款' : '收款'}方不是主账号，保留锚点但未延伸`;
         if (zero) message += `；${zero} 项锚点在本方账单中无${dirLabel}候选`;
+        if (pending) message += `；${pending} 项锚点的${dirLabel}未能唯一认定，未上图，已在锚点连线标出小黄点`;
         if (uncertain) message += `；${uncertain} 项锚点存在先后依据不足的记录，未按导入顺序选取`;
         message += window.FundsFacts?.tracking?.(result.detail) || '';
         toast(message);

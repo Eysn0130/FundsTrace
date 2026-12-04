@@ -915,6 +915,9 @@ def _graph(case_id: int, canvas_id: int, view=None):
     # Same-side rows no rule proves one payment or two (app/same_side_pairs.py).
     from . import same_side_pairs
     result["same_side_pending"] = same_side_pairs.pending_on_canvas(case_id, canvas_id)
+    # Traced steps the rule could not decide: a dot on the anchor (F31).
+    from .services import tracing
+    result["trace_pending"] = tracing.pending_on_canvas(case_id, canvas_id)
     return result
 
 
@@ -1074,8 +1077,9 @@ def canvas_delete(canvas_id: int, case_id: int = 1):
             raise HTTPException(400, "默认画布不可删除")
         _require_canvas(case_id, canvas_id)
         db.x("delete from canvases where id = ? and case_id = ?", [canvas_id, case_id])
-        # 画布删除时连同该画布的追踪记录一起清理
+        # 画布删除时连同该画布的追踪记录（含未判定的追踪步骤）一起清理
         db.x("delete from tracked_flows where case_id = ? and canvas_id = ?", [case_id, canvas_id])
+        db.x("delete from trace_pending where case_id = ? and canvas_id = ?", [case_id, canvas_id])
         return {"ok": True}
 
 @app.post("/api/focus-nodes/set")
@@ -1166,6 +1170,7 @@ def clear_graph(case_id: int, canvas_id: int = 0):
     with _case_transaction(case_id):
         _require_canvas(case_id, canvas_id)
         db.x("delete from tracked_flows where case_id = ? and canvas_id = ?", [case_id, canvas_id])
+        db.x("delete from trace_pending where case_id = ? and canvas_id = ?", [case_id, canvas_id])
         return {"ok": True}
 
 class BulkTrackIn(BaseModel):
@@ -1234,6 +1239,7 @@ def track_bulk(body: BulkTrackIn):
             picked = 0
             rows = []
             navigation = {"status": "not_main", "reasons": []}
+            decision = None
             if destination:
                 acct = destination["receiver_account"]
                 target = int(destination["debit"]["id"])
@@ -1243,8 +1249,13 @@ def track_bulk(body: BulkTrackIn):
                 navigation = {"status": "recorded_next_spend", "reasons": []}
             elif acct in mains:
                 from . import ledger_navigation
+                from .services import tracing
                 navigation = ledger_navigation.neighbors(body.case_id, acct, f, body.direction, x)
-                rows = navigation["rows"]
+                # Only a destination the rule proves is drawn (F31, P4); an
+                # undecided step draws nothing and marks its anchor for review.
+                decision = ledger_navigation.proven(body.case_id, acct, f, body.direction, navigation)
+                tracing.record(body.case_id, body.canvas_id, f["id"], body.direction, decision, navigation["rows"])
+                rows = decision["rows"]
                 for r in rows:
                     pick_ids.add(r["id"])
                 picked = len(rows)
@@ -1260,14 +1271,23 @@ def track_bulk(body: BulkTrackIn):
                 "is_main": acct in mains,
                 "ordering": {key: navigation[key] for key in ("status", "reasons")},
             })
+            if decision is not None:
+                # The nearest candidates the ledger orders, and the rule's answer on them.
+                detail[-1]["candidate_ids"] = [str(row["id"]) for row in navigation["rows"]]
+                detail[-1]["decision"] = {key: decision[key] for key in ("status", "rule")}
             if not picked:
-                # Why nothing extends this anchor (F28): not a main account, the
-                # ledger cannot say (ordering.reasons) or no record on that side.
+                # Why nothing extends this anchor (F28): not a main account, an
+                # undecided step (F31), the ledger cannot say (ordering.reasons)
+                # or no record on that side.
                 detail[-1]["reason"] = ("not_main" if navigation["status"] == "not_main" else
+                                        "pending" if decision is not None and decision["status"] == "pending" else
                                         "undetermined" if navigation["reasons"] else "no_candidates")
             if acct in mains and destination is None:
+                # The conditional principal reads the candidates the ledger
+                # orders, drawn or not; drawing does not change the shares.
                 from . import principal_evidence
-                detail[-1]["principal"] = principal_evidence.tracking_result(body.case_id, acct, f, rows, body.direction)
+                detail[-1]["principal"] = principal_evidence.tracking_result(
+                    body.case_id, acct, f, navigation["rows"], body.direction)
             pick_ids.add(f["id"])   # 锚点本身（本笔交易）也上图
 
         if pick_ids:

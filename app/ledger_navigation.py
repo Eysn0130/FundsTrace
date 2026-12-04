@@ -286,6 +286,65 @@ def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
     return {"rows": [_display(row) for row in selected], "status": "partial" if reasons else "ok", "reasons": sorted(reasons)}
 
 
+def proven(case_id, account, anchor, direction, navigation):
+    """The anchor's destinations (sources) the rule proves among the nearest candidates (F31, P4).
+
+    ``navigation`` is ``neighbors()``'s answer, nearest first, all of the
+    anchor's currency on the account's own ledger. Proved, in order:
+
+    * ``exact_amount``: exactly one candidate of exactly the anchor's amount;
+    * ``exact_sum``: none is, and the nearest candidates in an unbroken run add
+      up to exactly the anchor's amount, with no other record of the anchor's
+      kind (another inflow, for a destination) between the anchor and the run.
+
+    Several equal amounts (``several_exact_amounts``), no such amount
+    (``no_exact_amount``) or an order the ledger cannot prove
+    (``order_unknown``) leave the step undecided: nothing is drawn and the
+    anchor is marked for review. No candidate at all is nothing to decide.
+    """
+    from .money import money_decimal
+    rows = navigation["rows"]
+    if not rows:
+        return {"status": "none", "rule": None, "rows": []}
+    if navigation["status"] != "ok":
+        return {"status": "pending", "rule": "order_unknown", "rows": []}
+    amount = money_decimal(anchor["amount"])
+    exact = [row for row in rows if money_decimal(row["amount"]) == amount]
+    if len(exact) == 1:
+        return {"status": "proven", "rule": "exact_amount", "rows": exact}
+    if exact:
+        return {"status": "pending", "rule": "several_exact_amounts", "rows": []}
+    total = 0
+    for index, row in enumerate(rows):
+        total += money_decimal(row["amount"])
+        if total == amount and not _same_kind_between(case_id, account, anchor, row, direction):
+            return {"status": "proven", "rule": "exact_sum", "rows": rows[:index + 1]}
+        if total >= amount:
+            break
+    return {"status": "pending", "rule": "no_exact_amount", "rows": []}
+
+
+def _same_kind_between(case_id, account, anchor, last, direction):
+    """Whether another record of the anchor's kind lies between the anchor and ``last``, ends included.
+
+    The anchor's own other records (its two-ledger mirror, its confirmed
+    event) are the anchor, not another record."""
+    before = direction == "source"
+    endpoint = "payer_account" if before else "payee_account"
+    ends = sorted(transaction_time.text(transaction_time.clock(row)) for row in (anchor, last))
+    return bool(_query(f"""select f.id from effective_flows f where case_id=? and (self_account=? or coalesce(self_account,'')='')
+        and {endpoint}=? and currency=? and payer_account is distinct from payee_account
+        and trade_time>=cast(? as timestamp) and trade_time<=cast(? as timestamp) and f.id<>?
+        and f.id not in (select m.flow_id from fact_fold_members m join fact_fold_members a
+                           on a.case_id=m.case_id and a.kept_id=m.kept_id where a.case_id=? and a.flow_id=?)
+        and f.id not in (select m.flow_id from event_members m join event_members a
+                           on a.case_id=m.case_id and a.event_id=m.event_id
+                         where a.case_id=? and a.flow_id=? and a.status='confirmed' and m.status='confirmed')
+        limit 1""",
+        [case_id, account, account, anchor.get("currency") or "", *ends, anchor["id"],
+         case_id, anchor["id"], case_id, anchor["id"]]))
+
+
 def _query(sql, params=None):
     sql = re.sub(r"(?<![\w.])(?:f\.)?trade_time\b",
                  lambda match: transaction_time.sql_clock("f" if match[0].startswith("f.") else ""), sql)

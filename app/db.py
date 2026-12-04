@@ -260,6 +260,18 @@ create table if not exists focus_nodes (
     primary key (case_id, account)
 );
 
+-- A traced step the rule could not decide (F31): the anchor's dot on that canvas.
+create table if not exists trace_pending (
+    case_id integer not null,
+    canvas_id bigint not null,
+    anchor_id bigint not null,
+    direction varchar not null,
+    reason varchar not null,
+    candidate_ids varchar not null,
+    recorded_at timestamp default (current_timestamp at time zone 'UTC'),
+    primary key (case_id, canvas_id, anchor_id, direction)
+);
+
 create sequence if not exists canvas_seq;
 
 create table if not exists canvases (
