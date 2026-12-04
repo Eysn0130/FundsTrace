@@ -173,7 +173,7 @@ def test_a_package_round_trip_keeps_dots_marks_and_membership(client, make_case)
     assert state(client, restore(client, again)) == before
 
 
-TRACE_MEMBERS = {"trace_verifications.parquet", "trace_pending.parquet", "untracked_flows.parquet"}
+TRACE_MEMBERS = {"trace_verifications.parquet", "trace_pending.parquet", "untracked_flows.parquet", "trace_judgments.parquet"}
 
 
 def older_package(content):

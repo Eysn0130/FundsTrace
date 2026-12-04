@@ -1292,7 +1292,7 @@ def track_bulk(body: BulkTrackIn):
             acct = f["payer_account"] if body.direction == "source" else f["payee_account"]
             if acct in mains:
                 navigation = ledger_navigation.neighbors(body.case_id, acct, f, body.direction, x)
-                steps[f["id"]] = (navigation, ledger_navigation.proven(body.case_id, acct, f, body.direction))
+                steps[f["id"]] = (navigation, tracing.decide(body.case_id, acct, f, body.direction))
         steps = {key: (navigation, decision) for (key, (navigation, _)), decision
                  in zip(steps.items(), tracing.adopt(body.case_id, [decision for _, decision in steps.values()], list(steps)))}
         for f in anchors:

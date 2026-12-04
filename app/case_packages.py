@@ -61,13 +61,15 @@ SAME_SIDE_PKG_COLS = {
 }
 # Tracing state (F31, F32), present only in format 10, which records the
 # ordinary ladder's format as base_format and may carry format 8 and 9 tables:
-# verification evidence read from an original row while it was available and
-# the dots of undecided steps, each bound to its records' original-row
-# identities, and the records the user removed from a canvas.
+# verification evidence read from an original row while it was available,
+# the dots of undecided steps and the user's judgments on them, each bound to
+# its records' original-row identities, and the records the user removed from
+# a canvas.
 TRACE_PKG_COLS = {
     "trace_verifications": "flow_id, anchor_id, verifier, source_sha256, member_path, member_sha256, source_row, receipt_json",
     "trace_pending": "canvas_id, anchor_id, direction, reason, candidate_ids, identities",
     "untracked_flows": "canvas_id, flow_id",
+    "trace_judgments": "anchor_id, direction, chosen_id, anchor_identity, chosen_identity, judged_at, state",
 }
 _ALL_PKG_COLS = {**CASE_PKG_COLS, **PROVENANCE_PKG_COLS, **JOURNAL_PKG_COLS, **EVIDENCE_PKG_COLS, **OPERATION_PKG_COLS,
                  **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS, **TRACE_PKG_COLS}
@@ -82,6 +84,7 @@ _TYPES = {
     "active": "boolean", "source_row": "bigint", "size_bytes": "bigint", "record_no": "bigint", "row_count": "bigint",
     "seq": "bigint", "score_same": "bigint", "created_at_utc": "timestamp",
     "header_row": "bigint", "header_width": "bigint", "column_index": "bigint", "source_size": "bigint",
+    "chosen_id": "bigint", "judged_at": "timestamp",
 }
 _BIGINT_MIN, _BIGINT_MAX = -(2**63), 2**63 - 1
 
@@ -152,7 +155,8 @@ def export_package(case_id):
             from .services import trace_review, tracing
             traced = {"trace_verifications": trace_review.packaged_verifications(case_id),
                       "trace_pending": tracing.packaged_pending(case_id),
-                      "untracked_flows": tracing.packaged_removals(case_id)}
+                      "untracked_flows": tracing.packaged_removals(case_id),
+                      "trace_judgments": tracing.packaged_judgments(case_id)}
             verifications = any(traced.values())
             metadata={
                 "name": case_name, "exported_at": datetime.datetime.now().isoformat(),
@@ -2076,7 +2080,8 @@ def _validate_package(content, directory):
                        else "decision_id,side,source_sha256,source_size,member_path,member_sha256,source_row"
                        if table == "same_side_decision_members" else "flow_id" if table == "trace_verifications"
                        else "canvas_id,anchor_id,direction" if table == "trace_pending"
-                       else "canvas_id,flow_id" if table == "untracked_flows" else "account")
+                       else "canvas_id,flow_id" if table == "untracked_flows"
+                       else "anchor_id,direction,chosen_id" if table == "trace_judgments" else "account")
                 if check.execute(f"select 1 from {table} group by {key} having count(*) > 1 limit 1").fetchone():
                     _invalid(f"{table} 标识重复")
                 required = key.split(",")
@@ -2100,6 +2105,11 @@ def _validate_package(content, directory):
                     or anchor_id not in (select id from flows) or canvas_id <> 0 and canvas_id not in {canvases_known} limit 1""",
                 "untracked_flows": f"""select 1 from untracked_flows where flow_id not in (select id from flows)
                     or canvas_id <> 0 and canvas_id not in {canvases_known} limit 1""",
+                "trace_judgments": """select 1 from trace_judgments where direction not in ('source','target')
+                    or state not in ('active','dormant') or judged_at is null
+                    or anchor_identity is null or not json_valid(anchor_identity) or json_type(anchor_identity) <> 'ARRAY'
+                    or chosen_identity is null or not json_valid(chosen_identity) or json_type(chosen_identity) <> 'ARRAY'
+                    or anchor_id not in (select id from flows) limit 1""",
             }
             for table, query in trace_checks.items():
                 if table in paths and check.execute(query).fetchone():
@@ -2505,6 +2515,8 @@ def import_package(content):
                         tracing.restore_removals(con, new_cid, paths["untracked_flows"], mappings["flows"], mappings["canvases"])
                     if "trace_verifications" in paths:
                         trace_review.restore_verifications(con, new_cid, paths["trace_verifications"], mappings["flows"])
+                    if "trace_judgments" in paths:
+                        tracing.restore_judgments(con, new_cid, paths["trace_judgments"], mappings["flows"])
                     if "trace_pending" in paths:
                         tracing.restore_pending(con, new_cid, paths["trace_pending"], mappings["flows"], mappings["canvases"])
                     for mapping in mappings.values():
@@ -2543,7 +2555,7 @@ def delete_package_case(case_id):
                     shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("trace_pending", "trace_verifications", "untracked_flows", "source_ledger_index", "flow_source_cards", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "source_ledger_index", "flow_source_cards", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])

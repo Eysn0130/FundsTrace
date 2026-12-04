@@ -281,6 +281,22 @@ create table if not exists untracked_flows (
     primary key (case_id, canvas_id, flow_id)
 );
 
+-- The user's judgment on an undecided traced step: the record chosen in the
+-- review opened at the anchor, both bound to their original rows (or their
+-- content, without one). It precedes the rule. When a chosen record is gone
+-- or no longer that row, the judgment sleeps, visibly, until judged again.
+create table if not exists trace_judgments (
+    case_id integer not null,
+    anchor_id bigint not null,
+    direction varchar not null,
+    chosen_id bigint not null,
+    anchor_identity varchar not null,
+    chosen_identity varchar not null,
+    judged_at timestamp not null,
+    state varchar not null default 'active',
+    primary key (case_id, anchor_id, direction, chosen_id)
+);
+
 -- The original-row check of a record's counterparty, written back to the
 -- record (F32), valid while the record keeps the original row it read (the
 -- receipt's record identity), or else for the revision it was made at.

@@ -4,9 +4,12 @@
 nothing; its anchor is kept in ``trace_pending`` for the canvas and carries a
 dot that opens the trace review. The dot goes only when that anchor's own
 question is answered: the rule, deciding it again, proves the step; the user
-judges it in the review opened at the anchor; or the anchor leaves the canvas
-(it shows again when the anchor returns). Another record the rule considered
-put on the canvas answers nothing: it only has the step decided again. A
+judges it in the review opened at the anchor (``trace_judgments``, which then
+precedes the rule, also when traced again or restored from a package); or
+the anchor leaves the canvas (it shows again when the anchor returns).
+Another record the rule considered put on the canvas answers nothing: it
+only has the step decided again. A judgment whose chosen record is gone
+sleeps and shows its dot again (``JUDGMENT_GONE``) until judged anew. A
 record the user removed from a canvas is kept in ``untracked_flows`` and never
 put back by an automatic step. Callers own the case transaction.
 """
@@ -16,6 +19,8 @@ from app import counterparty, db, ledger_navigation
 
 # A batch whose steps between main accounts exceed this is not drawn at all.
 BATCH_STEP_LIMIT = 200
+# The reason of a dot whose judgment sleeps: the record the user chose is gone.
+JUDGMENT_GONE = "judgment_record_gone"
 
 
 def adopt(case_id, decisions, anchors, *, originals=True):
@@ -53,11 +58,24 @@ def record(case_id, canvas_id, anchor_id, direction, decision, shown=()):
 
 
 def pending_on_canvas(case_id, canvas_id):
-    """Undecided steps whose anchor is on the canvas."""
-    return [{"anchor_id": str(row["anchor_id"]), "direction": row["direction"], "reason": row["reason"]}
-            for row in db.q("""select p.anchor_id,p.direction,p.reason from trace_pending p
-                join tracked_flows t on t.case_id=p.case_id and t.canvas_id=p.canvas_id and t.flow_id=p.anchor_id
-                where p.case_id=? and p.canvas_id=? order by p.anchor_id,p.direction""", [case_id, canvas_id])]
+    """Undecided steps whose anchor is on the canvas, the user's judgments applied.
+
+    A step the user judged shows no dot; one whose judgment sleeps shows its
+    dot with ``JUDGMENT_GONE``."""
+    dots = {(row["anchor_id"], row["direction"]): row["reason"] for row in db.q(
+        """select p.anchor_id,p.direction,p.reason from trace_pending p
+           join tracked_flows t on t.case_id=p.case_id and t.canvas_id=p.canvas_id and t.flow_id=p.anchor_id
+           where p.case_id=? and p.canvas_id=?""", [case_id, canvas_id])}
+    judged = [row["anchor_id"] for row in db.q("""select distinct j.anchor_id from trace_judgments j
+        join tracked_flows t on t.case_id=j.case_id and t.flow_id=j.anchor_id where j.case_id=? and t.canvas_id=?""",
+                                                [case_id, canvas_id])]
+    for key, judgment in _judgments(case_id, judged).items():
+        if judgment["state"] == "active":
+            dots.pop(key, None)
+        else:
+            dots[key] = JUDGMENT_GONE
+    return [{"anchor_id": str(anchor), "direction": direction, "reason": reason}
+            for (anchor, direction), reason in sorted(dots.items())]
 
 
 def reconsider(case_id, canvas_id, flow_ids, skip=()):
@@ -77,21 +95,100 @@ def reconsider(case_id, canvas_id, flow_ids, skip=()):
 def judged(case_id, canvas_id, anchor_id, flow_ids):
     """The user put records on the canvas from the review opened at ``anchor_id``: a judgment on its step.
 
-    A record on the step's side (paid from the anchor's payee, for a
-    destination; paid to its payer, for a source) settles that dot."""
-    ids = sorted(set(map(int, flow_ids)) - {int(anchor_id or 0)})
+    Records on the step's side (paid from the anchor's payee, for a
+    destination; paid to its payer, for a source) answer a step that shows a
+    dot on this canvas or was judged before. The judgment is kept, bound to the
+    original rows of the anchor and the chosen records, and replaces an
+    earlier one; the step's dots go on every canvas."""
+    anchor_id = int(anchor_id or 0)
+    ids = sorted(set(map(int, flow_ids)) - {anchor_id})
     if not anchor_id or not ids:
         return
-    anchor = db.q("select payer_account,payee_account from effective_flows where case_id=? and id=?", [case_id, int(anchor_id)])
+    anchor = db.q("select payer_account,payee_account from effective_flows where case_id=? and id=?", [case_id, anchor_id])
     if not anchor:
         return
-    added = db.q("select payer_account,payee_account from effective_flows where case_id=? and id in (select unnest(?::bigint[]))",
+    added = db.q("select id,payer_account,payee_account from effective_flows where case_id=? and id in (select unnest(?::bigint[]))",
                  [case_id, ids])
-    sides = {"target": any(row["payer_account"] and row["payer_account"] == anchor[0]["payee_account"] for row in added),
-             "source": any(row["payee_account"] and row["payee_account"] == anchor[0]["payer_account"] for row in added)}
-    for direction in (direction for direction, answered in sides.items() if answered):
-        db.x("delete from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
-             [case_id, canvas_id, int(anchor_id), direction])
+    sides = {"target": [row["id"] for row in added if row["payer_account"] and row["payer_account"] == anchor[0]["payee_account"]],
+             "source": [row["id"] for row in added if row["payee_account"] and row["payee_account"] == anchor[0]["payer_account"]]}
+    for direction, chosen in sides.items():
+        open_question = db.q("""select 1 from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?
+            union all select 1 from trace_judgments where case_id=? and anchor_id=? and direction=? limit 1""",
+                             [case_id, canvas_id, anchor_id, direction, case_id, anchor_id, direction])
+        if not chosen or not open_question:
+            continue
+        identities = _identities(case_id, [anchor_id, *chosen])
+        db.x("delete from trace_judgments where case_id=? and anchor_id=? and direction=?", [case_id, anchor_id, direction])
+        for flow in sorted(chosen):
+            db.x("""insert into trace_judgments(case_id,anchor_id,direction,chosen_id,anchor_identity,chosen_identity,judged_at,state)
+                    values (?,?,?,?,?,?,current_timestamp at time zone 'UTC','active')""",
+                 [case_id, anchor_id, direction, flow, json.dumps(identities[anchor_id]), json.dumps(identities[flow])])
+        db.x("delete from trace_pending where case_id=? and anchor_id=? and direction=?", [case_id, anchor_id, direction])
+
+
+def _identities(case_id, flow_ids):
+    """Each record's identity for a judgment: its original row, else its content."""
+    from .trace_review import flow_identities
+    ids = sorted({int(flow) for flow in flow_ids})
+    found = {flow: ["row", *identity] for flow, identity in flow_identities(case_id, ids).items()}
+    missing = [flow for flow in ids if flow not in found]
+    if missing:
+        for row in db.q("""select id,cast(trade_time as varchar) clock,cast(amount as varchar) amount,currency,
+                payer_account,payee_account from flows where case_id=? and id in (select unnest(?::bigint[]))""",
+                        [case_id, missing]):
+            found[row["id"]] = ["content", row["clock"], row["amount"], row["currency"], row["payer_account"], row["payee_account"]]
+    return found
+
+
+def _holds(case_id, flow_id, identity):
+    """Whether the record is still the one the identity names."""
+    from .trace_review import holds_identity
+    if not isinstance(identity, list) or not identity:
+        return False
+    if identity[0] == "row":
+        return len(identity) == 5 and holds_identity(case_id, flow_id, identity[1:])
+    return _identities(case_id, [flow_id]).get(int(flow_id)) == identity
+
+
+def _judgments(case_id, anchor_ids):
+    """The judgments of these anchors by ``(anchor, direction)``: ``{"state", "chosen"}``.
+
+    A judgment sleeps once marked so, or when its anchor or a chosen record is
+    gone or no longer the row it named; nothing here wakes it."""
+    anchor_ids = sorted({int(anchor) for anchor in anchor_ids})
+    if not anchor_ids:
+        return {}
+    result = {}
+    for row in db.q("""select anchor_id,direction,chosen_id,anchor_identity,chosen_identity,state from trace_judgments
+            where case_id=? and anchor_id in (select unnest(?::bigint[])) order by anchor_id,direction,chosen_id""",
+                    [case_id, anchor_ids]):
+        entry = result.setdefault((row["anchor_id"], row["direction"]), {"state": "active", "chosen": []})
+        entry["chosen"].append(row["chosen_id"])
+        try:
+            holds = (row["state"] == "active" and _holds(case_id, row["anchor_id"], json.loads(row["anchor_identity"]))
+                     and _holds(case_id, row["chosen_id"], json.loads(row["chosen_identity"])))
+        except (TypeError, ValueError):
+            holds = False
+        if not holds:
+            entry["state"] = "dormant"
+    return result
+
+
+def decide(case_id, account, anchor, direction):
+    """The step's answer: the user's judgment when there is one, else the rule's.
+
+    A sleeping judgment is kept asleep and answers ``JUDGMENT_GONE`` (pending):
+    the rule never takes its place silently."""
+    judgment = _judgments(case_id, [anchor["id"]]).get((int(anchor["id"]), direction))
+    if judgment is None:
+        return ledger_navigation.proven(case_id, account, anchor, direction)
+    if judgment["state"] == "dormant":
+        db.x("update trace_judgments set state='dormant' where case_id=? and anchor_id=? and direction=?",
+             [case_id, int(anchor["id"]), direction])
+        return {"status": "pending", "rule": JUDGMENT_GONE, "rows": [], "candidates": []}
+    rows = db.q("""select * from effective_flows where case_id=? and id in (select unnest(?::bigint[]))
+        order by trade_time,id""", [case_id, judgment["chosen"]])
+    return {"status": "judged", "rule": "user_judgment", "rows": rows, "candidates": rows}
 
 
 def removed(case_id, canvas_id, flow_ids):
@@ -163,7 +260,7 @@ def between_mains(case_id, batch_id):
     for credit in sorted(credits.values(), key=lambda row: (
             str(row["trade_time"]), str(row["amount"]), row["payer_account"] or "", row["payee_account"] or "",
             row.get("trade_no") or "")):
-        decision = ledger_navigation.proven(case_id, credit["payee_account"], credit, "target")
+        decision = decide(case_id, credit["payee_account"], credit, "target")
         steps = decision["rows"]
         ids = {int(credit["id"]), *(int(row["id"]) for row in steps)}
         if (decision["status"] == "proven" and all(row["payee_account"] in main_set for row in steps)
@@ -205,7 +302,7 @@ def rejudge(case_id, anchors):
         account = anchor["payer_account" if direction == "source" else "payee_account"]
         if not account or not db.q("select 1 from effective_main_accounts where case_id=? and account=?", [case_id, account]):
             continue
-        decision = ledger_navigation.proven(case_id, account, anchor, direction)
+        decision = decide(case_id, account, anchor, direction)
         if decision["status"] == "pending":
             record(case_id, canvas_id, anchor_id, direction, decision, shown)
 
@@ -228,6 +325,10 @@ def forget_flows(case_id, flow_ids):
             or try_cast(json_extract_string(receipt_json,'$.anchor_id') as bigint) in (select unnest(?::bigint[])))""",
          [case_id, sorted(gone), sorted(gone)])
     db.x("delete from untracked_flows where case_id=? and flow_id in (select unnest(?::bigint[]))", [case_id, sorted(gone)])
+    # A judgment on a withdrawn anchor goes; one whose chosen record went sleeps, visibly.
+    db.x("delete from trace_judgments where case_id=? and anchor_id in (select unnest(?::bigint[]))", [case_id, sorted(gone)])
+    db.x("update trace_judgments set state='dormant' where case_id=? and chosen_id in (select unnest(?::bigint[]))",
+         [case_id, sorted(gone)])
     rejudge(case_id, affected)
 
 
@@ -277,6 +378,35 @@ def restore_pending(con, case_id, path, flow_mapping, canvas_mapping):
         elif direction in {"source", "target"}:
             rejudged.append((canvas_id, anchor_id, direction))
     rejudge(case_id, rejudged)
+
+
+def packaged_judgments(case_id):
+    return db.q("""select anchor_id,direction,chosen_id,anchor_identity,chosen_identity,judged_at,state from trace_judgments
+        where case_id=? order by anchor_id,direction,chosen_id""", [case_id])
+
+
+def restore_judgments(con, case_id, path, flow_mapping):
+    """Admit the judgments of anchors the restored case holds.
+
+    One whose anchor or chosen record is not the row it named, or that slept
+    before, sleeps; it never answers for another record."""
+    rows = con.execute(f"""select a.new_id,p.direction,c.new_id,p.anchor_identity,p.chosen_identity,p.judged_at,p.state
+        from read_parquet(?) p left join {flow_mapping} a on a.old_id=p.anchor_id
+        left join {flow_mapping} c on c.old_id=p.chosen_id order by p.anchor_id,p.direction,p.chosen_id""",
+                       [str(path)]).fetchall()
+    for anchor_id, direction, chosen_id, anchor_identity, chosen_identity, judged_at, state in rows:
+        if anchor_id is None or direction not in {"source", "target"}:
+            continue
+        try:
+            active = (state == "active" and chosen_id is not None
+                      and _holds(case_id, anchor_id, json.loads(anchor_identity))
+                      and _holds(case_id, chosen_id, json.loads(chosen_identity)))
+        except (TypeError, ValueError):
+            active = False
+        db.x("""insert or ignore into trace_judgments(case_id,anchor_id,direction,chosen_id,anchor_identity,chosen_identity,
+                judged_at,state) values (?,?,?,?,?,?,?,?)""",
+             [case_id, anchor_id, direction, chosen_id or 0, anchor_identity, chosen_identity, judged_at,
+              "active" if active else "dormant"])
 
 
 def packaged_removals(case_id):

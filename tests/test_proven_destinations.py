@@ -354,3 +354,73 @@ def test_steps_between_main_accounts_do_not_depend_on_import_order(client, make_
     value = graph(client, cid)
     assert {(edge["source"], edge["target"]) for edge in value["edges"]} == {(A, B), (B, C)}
     assert value["trace_pending"] == []
+
+
+def judge(client, cid, anchor, chosen):
+    """The user adds ``chosen`` from the trace review opened at ``anchor``."""
+    review = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 5, "review": "true"})
+    assert review.status_code == 200, review.text
+    current = graph(client, cid)["tracked_ids"]
+    response = client.put("/api/track/state", json={"case_id": cid, "canvas_id": 0, "expected_ids": current,
+                                                    "desired_ids": sorted({*current, int(chosen)}),
+                                                    "review_token": review.json()["review"]["token"]})
+    assert response.status_code == 200, response.text
+
+
+def judged_case(client, make_case, name):
+    """100 in, then 100 out to D (a.csv) and 100 out to E (e.csv): undecided; the user chose E."""
+    cid = make_case(name)
+    imported(client, cid, statement(A, ("2026-05-23 09:00:00", B, "进", "100.00"),
+                                    ("2026-05-23 10:00:00", D, "出", "100.00")), "a.csv")
+    batch = imported(client, cid, statement(A, ("2026-05-23 11:00:00", E, "出", "100.00")), "e.csv")["result"]["batch_id"]
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    ids = rows_by(client, cid)
+    anchor = ids[(B, A, "100.00")]
+    assert trace(client, cid, anchor)["decision"] == {"status": "pending", "rule": "several_exact_amounts"}
+    judge(client, cid, anchor, ids[(A, E, "100.00")])
+    assert graph(client, cid)["trace_pending"] == []
+    return cid, batch
+
+
+def test_a_judgment_holds_when_the_step_is_traced_again(client, make_case):
+    """Ruling on the dot: the user's judgment precedes the rule; tracing again draws the choice, no dot."""
+    cid, _ = judged_case(client, make_case, "SYN judgment holds")
+    ids = rows_by(client, cid)
+    anchor, chosen = ids[(B, A, "100.00")], ids[(A, E, "100.00")]
+    assert client.delete("/api/graph", params={"case_id": cid}).status_code == 200
+    detail = trace(client, cid, anchor)
+    assert (detail["picked_ids"], detail["decision"]) == ([chosen], {"status": "judged", "rule": "user_judgment"})
+    value = graph(client, cid)
+    assert ({str(key) for key in value["tracked_ids"]}, value["trace_pending"]) == ({anchor, chosen}, [])
+
+
+def test_a_judgment_travels_with_the_case_package(client, make_case):
+    cid, _ = judged_case(client, make_case, "SYN judgment travels")
+    restored = client.post("/api/cases/import", files={"file": ("judged.fundcase", client.get(f"/api/cases/{cid}/export").content)})
+    assert restored.status_code == 200, restored.text
+    case = restored.json()["case_id"]
+    ids = rows_by(client, case)
+    anchor, chosen = ids[(B, A, "100.00")], ids[(A, E, "100.00")]
+    assert graph(client, case)["trace_pending"] == []
+    detail = trace(client, case, anchor)
+    assert (detail["picked_ids"], detail["decision"]) == ([chosen], {"status": "judged", "rule": "user_judgment"})
+    assert graph(client, case)["trace_pending"] == []
+
+
+def test_a_judgment_whose_choice_was_withdrawn_sleeps_visibly(client, make_case):
+    """The chosen record's batch is withdrawn: the dot comes back saying so, and the rule,
+    which could now prove the other outflow, does not quietly take the judgment's place."""
+    cid, batch = judged_case(client, make_case, "SYN judgment sleeps")
+    anchor = rows_by(client, cid)[(B, A, "100.00")]
+    assert client.delete(f"/api/batches/{batch}", params={"case_id": cid}).status_code == 200
+    gone = [{"anchor_id": anchor, "direction": "target", "reason": "judgment_record_gone"}]
+    assert graph(client, cid)["trace_pending"] == gone
+    detail = trace(client, cid, anchor)
+    assert (detail["picked_ids"], detail["decision"]) == ([], {"status": "pending", "rule": "judgment_record_gone"})
+    assert graph(client, cid)["trace_pending"] == gone
+    # The same record imported again is another record: the judgment does not wake by itself.
+    imported(client, cid, statement(A, ("2026-05-23 11:00:00", E, "出", "100.00")), "e.csv")
+    assert graph(client, cid)["trace_pending"] == gone
+    # A new judgment answers it again.
+    judge(client, cid, anchor, rows_by(client, cid)[(A, D, "100.00")])
+    assert graph(client, cid)["trace_pending"] == []
