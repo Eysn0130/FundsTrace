@@ -31,6 +31,7 @@ from .table_mapping import (
 from . import table_financial, table_contracts, table_time_formats, table_source_roles, table_sign_declarations
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import table_structure_reading
+from . import long_number_reading
 
 
 IDENTITY_PROFILE = "funds-trace-table-v5"
@@ -3819,15 +3820,8 @@ def _field(row, candidates, name, issues, *, normalize=None):
                     if raw != integer or integer < 0:
                         issues.append("unsafe_account_number")
                     elif len(str(integer)) > 15:
-                        # F12: a spreadsheet keeps 15 significant digits of a
-                        # number it was typed as, so a long one ends in 0. An
-                        # exact whole number below 2**53 not ending in 0 was
-                        # written by a program: read as written. Otherwise the
-                        # row still counts and the number is written as
-                        # scientific notation, which no reader takes for a
-                        # full number (account_keys).
-                        value = (str(integer) if integer < 2 ** 53 and integer % 10
-                                 else format(raw, ".14E"))
+                        # F12 (long_number_reading): the row still counts.
+                        value = long_number_reading.read(integer, raw)
                     elif value.number_format not in {"General", "0", "@"}:
                         if re.fullmatch(r"0+", value.number_format):
                             value = str(integer).zfill(len(value.number_format))
@@ -7002,8 +6996,12 @@ def parse(source, *, _structure_reading=False, _source_name="", **options):
     profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
     enabled = _structure_reading and profile in READING_PROFILES and not any(options.get(key) for key in (
         "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout"))
-    with table_structure_reading.reading(enabled, _source_name):
-        return _parse_entry(source, **options)
+    with table_structure_reading.reading(enabled, _source_name), long_number_reading.recording() as long_numbers:
+        plan = _parse_entry(source, **options)
+    if long_numbers[0] and isinstance(plan, dict):
+        # A ready session prepared before this reading needs a new preview.
+        plan[long_number_reading.AFFECTED] = True
+    return plan
 
 
 def _parse_entry(source, *, suffix, mode=None, mapping=None, reference_policy=None, voucher_reference=False,

@@ -789,7 +789,8 @@ def _ledger_key(books, r, default_currency=""):
 
 # Session-level readings a committed source records with its provenance:
 # {name: the versions it may state}. A reading not named here is never stored.
-SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1"})}
+SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1"}),
+                   "xlsx_long_numbers": frozenset({"xlsx-long-number-reading-v1"})}
 
 
 def valid_readings(readings):

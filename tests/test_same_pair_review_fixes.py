@@ -253,3 +253,49 @@ def test_a_partial_numbers_node_is_the_same_in_any_container(client, make_case):
     assert _state(client, plain)[2] == _state(client, zipped)[2]
     [(_, node, _)] = _state(client, plain)[2]
     assert node.startswith("6.22202E+15·李四·") and "zhang.csv" not in node
+
+
+# Low 3: the long-number reading is versioned with the session and the source ---
+
+def test_a_ready_session_from_before_the_long_number_reading_needs_a_new_preview(client, database, make_case):
+    """A workbook whose 16-digit card is a number: the session prepared before this reading held the row
+    (unsafe_account_number); committing it now would book a row its preview never showed. 409 and a new
+    preview, which then commits and records the reading with the source."""
+    import json
+    from app import long_number_reading
+    from test_automatic_table_import import preview
+    from test_feedback_import_api import complete
+    cid = make_case("Synthetic former long number session")
+    name, blob = _workbook(("2026-01-02 10:00:00", ZHANG, "张三", 6222000033334440, "李四", "借", "7.00", "993.00"))
+    view = preview(client, cid, blob, name)
+    stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
+                                   [view["import_id"]])[0]["request_json"])
+    assert stored.pop(long_number_reading.SESSION_KEY) == long_number_reading.VERSION
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
+    job = complete(client, cid, view)
+    assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", long_number_reading.REPREVIEW, True), job
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+    view = preview(client, cid, blob, name)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["readings"][long_number_reading.RECEIPT_KEY] == long_number_reading.POLICY, job
+    [source] = database.q("select readings_json from import_sources where case_id=? and source_id=?", [cid, view["import_id"]])
+    assert json.loads(source["readings_json"])[long_number_reading.RECEIPT_KEY] == long_number_reading.POLICY
+    archive = client.get(f"/api/cases/{cid}/export").content
+    restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", archive)})
+    assert restored.status_code == 200, restored.text
+
+
+def test_a_former_session_without_long_numbers_commits(client, database, make_case):
+    import json
+    from app import long_number_reading
+    from test_automatic_table_import import preview
+    from test_feedback_import_api import complete
+    cid = make_case("Synthetic former session short numbers")
+    name, blob = _workbook(("2026-01-02 10:00:00", ZHANG, "张三", "6222000033334444", "李四", "借", "7.00", "993.00"))
+    view = preview(client, cid, blob, name)
+    stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
+                                   [view["import_id"]])[0]["request_json"])
+    stored.pop(long_number_reading.SESSION_KEY)
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and long_number_reading.RECEIPT_KEY not in (job["result"].get("readings") or {}), job

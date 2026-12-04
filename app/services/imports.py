@@ -29,6 +29,7 @@ import anyio
 from app import db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import diagnostics, import_preview_cache, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_structure_reading
+from app import long_number_reading
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_ready_evidence
@@ -99,6 +100,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览接纳的行现在待核。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
+           long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
            "layout_preview_changed": "已确认物理表区的案件来源发生变化，请上传原件重新核对",
            "source_changed": "上传文件校验失败，请重新上传文件",
@@ -1637,7 +1639,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             request = {"_table_profile": plan["profile"],
                        SOURCE_CURRENCY_INTERPRETATION_KEY: SOURCE_CURRENCY_INTERPRETATION_VERSION,
                        POSTING_IDENTITY_KEY: POSTING_IDENTITY_VERSION,
-                       table_structure_reading.SESSION_KEY: table_structure_reading.VERSION}
+                       table_structure_reading.SESSION_KEY: table_structure_reading.VERSION,
+                       long_number_reading.SESSION_KEY: long_number_reading.VERSION}
             _remember_bank_name_policy(request, plan)
             _remember_direction_policies(request, plan)
             _remember_source_posting_holds(request, plan)
@@ -2153,6 +2156,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                                _manual_mapping_evidence_v1=overrides)
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = SOURCE_CURRENCY_INTERPRETATION_VERSION
                 request[table_structure_reading.SESSION_KEY] = table_structure_reading.VERSION
+                request[long_number_reading.SESSION_KEY] = long_number_reading.VERSION
                 from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
                 request[POSTING_IDENTITY_KEY] = POSTING_IDENTITY_VERSION
                 if table_plan := parsed[0].attrs.get("table_plan"):
@@ -2485,6 +2489,10 @@ def _run(import_id):
             if (request.get(table_structure_reading.SESSION_KEY) != table_structure_reading.VERSION
                     and (table_plan or {}).get(table_structure_reading.AFFECTED)):
                 raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW])
+            # Likewise a ready saved before long workbook numbers were read (F12).
+            if (request.get(long_number_reading.SESSION_KEY) != long_number_reading.VERSION
+                    and (table_plan or {}).get(long_number_reading.AFFECTED)):
+                raise ServiceError(409, long_number_reading.REPREVIEW, _errors[long_number_reading.REPREVIEW])
             if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
                 raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
@@ -2517,6 +2525,9 @@ def _run(import_id):
                     and table_plan is not None and table_plan["profile"] in (
                         *table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)):
                 provenance["readings"] = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY}
+            if (request.get(long_number_reading.SESSION_KEY) == long_number_reading.VERSION
+                    and (table_plan or {}).get(long_number_reading.AFFECTED)):
+                provenance.setdefault("readings", {})[long_number_reading.RECEIPT_KEY] = long_number_reading.POLICY
             summary_snapshot = {}
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 if plan is not None:
@@ -3080,6 +3091,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = stored[SOURCE_CURRENCY_INTERPRETATION_KEY]
             if table_structure_reading.SESSION_KEY in stored:
                 request[table_structure_reading.SESSION_KEY] = stored[table_structure_reading.SESSION_KEY]
+            if long_number_reading.SESSION_KEY in stored:
+                request[long_number_reading.SESSION_KEY] = stored[long_number_reading.SESSION_KEY]
             if _stored_bank_name_policy(stored):
                 request[table_import.COUNTER_BANK_NAME_POLICY_KEY] = stored[table_import.COUNTER_BANK_NAME_POLICY_KEY]
             if _stored_direction_alternatives(stored):
