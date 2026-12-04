@@ -286,18 +286,23 @@ def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
     return {"rows": [_display(row) for row in selected], "status": "partial" if reasons else "ok", "reasons": sorted(reasons)}
 
 
+EXACT_SUM_LIMIT = 5
+
+
 def proven(case_id, account, anchor, direction, navigation):
     """The anchor's destinations (sources) the rule proves among the nearest candidates (F31, P4).
 
     ``navigation`` is ``neighbors()``'s answer, nearest first, all of the
-    anchor's currency on the account's own ledger. Proved, in order:
+    anchor's currency on the account's own ledger, at most the user's N. Proved:
 
     * ``exact_amount``: exactly one candidate of exactly the anchor's amount;
-    * ``exact_sum``: none is, and the nearest candidates in an unbroken run add
-      up to exactly the anchor's amount, with no other record of the anchor's
-      kind (another inflow, for a destination) between the anchor and the run.
+    * ``exact_sum`` (整进散出: 连续、紧随、合计恰等于入账): none is, and the
+      candidates right after the anchor (before it, for a source), at most
+      EXACT_SUM_LIMIT of them, add up to exactly its amount; no other record
+      of the anchor's kind lies between; and no other unbroken run of the
+      candidates adds up to exactly that amount.
 
-    Several equal amounts (``several_exact_amounts``), no such amount
+    Several equal amounts (``several_exact_amounts``), anything else
     (``no_exact_amount``) or an order the ledger cannot prove
     (``order_unknown``) leave the step undecided: nothing is drawn and the
     anchor is marked for review. No candidate at all is nothing to decide.
@@ -309,18 +314,20 @@ def proven(case_id, account, anchor, direction, navigation):
     if navigation["status"] != "ok":
         return {"status": "pending", "rule": "order_unknown", "rows": []}
     amount = money_decimal(anchor["amount"])
-    exact = [row for row in rows if money_decimal(row["amount"]) == amount]
+    amounts = [money_decimal(row["amount"]) for row in rows]
+    exact = [row for row, value in zip(rows, amounts) if value == amount]
     if len(exact) == 1:
         return {"status": "proven", "rule": "exact_amount", "rows": exact}
     if exact:
         return {"status": "pending", "rule": "several_exact_amounts", "rows": []}
-    total = 0
-    for index, row in enumerate(rows):
-        total += money_decimal(row["amount"])
-        if total == amount and not _same_kind_between(case_id, account, anchor, row, direction):
-            return {"status": "proven", "rule": "exact_sum", "rows": rows[:index + 1]}
-        if total >= amount:
-            break
+    runs = [(start, end) for start in range(len(rows))
+            for end in range(start + 2, min(len(rows), start + EXACT_SUM_LIMIT) + 1)
+            if sum(amounts[start:end]) == amount]
+    # One run only, and it starts right at the anchor.
+    if len(runs) == 1 and runs[0][0] == 0:
+        end = runs[0][1]
+        if not _same_kind_between(case_id, account, anchor, rows[end - 1], direction):
+            return {"status": "proven", "rule": "exact_sum", "rows": rows[:end]}
     return {"status": "pending", "rule": "no_exact_amount", "rows": []}
 
 

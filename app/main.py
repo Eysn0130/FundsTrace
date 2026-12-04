@@ -1227,6 +1227,18 @@ def track_bulk(body: BulkTrackIn):
         pick_ids = set()
         detail = []
         skipped_main = []
+        # Each main account's step is decided first; the proven ones are then
+        # checked against their originals in one pass before any is drawn (F31, F32).
+        from . import ledger_navigation
+        from .services import tracing
+        steps = {}
+        for f in anchors if destination is None else ():
+            acct = f["payer_account"] if body.direction == "source" else f["payee_account"]
+            if acct in mains:
+                navigation = ledger_navigation.neighbors(body.case_id, acct, f, body.direction, x)
+                steps[f["id"]] = (navigation, ledger_navigation.proven(body.case_id, acct, f, body.direction, navigation))
+        steps = {key: (navigation, decision) for (key, (navigation, _)), decision
+                 in zip(steps.items(), tracing.adopt(body.case_id, [decision for _, decision in steps.values()]))}
         for f in anchors:
             if body.direction == "source":
                 # 资金来源：付款方（必须是主账号）在锚点【之前】收到的钱
@@ -1248,13 +1260,9 @@ def track_bulk(body: BulkTrackIn):
                 picked = 1
                 navigation = {"status": "recorded_next_spend", "reasons": []}
             elif acct in mains:
-                from . import ledger_navigation
-                from .services import tracing
-                navigation = ledger_navigation.neighbors(body.case_id, acct, f, body.direction, x)
                 # Only a destination the rule proves is drawn (F31, P4); an
                 # undecided step draws nothing and marks its anchor for review.
-                decision = tracing.adopt(body.case_id, ledger_navigation.proven(
-                    body.case_id, acct, f, body.direction, navigation))
+                navigation, decision = steps[f["id"]]
                 tracing.record(body.case_id, body.canvas_id, f["id"], body.direction, decision, navigation["rows"])
                 rows = decision["rows"]
                 for r in rows:
@@ -2864,7 +2872,20 @@ def export_case(case_id: int):
 @app.post("/api/cases/import")
 async def import_case(file: UploadFile = File(...)):
     """Validate a supported package, then atomically import new IDs and photos."""
-    return await run_in_threadpool(import_package, file.file)
+    return await run_in_threadpool(_import_case, file.file)
+
+
+def _import_case(content):
+    result = import_package(content)
+    # The derived tracing state a package does not carry is derived again, as
+    # after an import (F31/F32). Its own transaction: a failure never undoes the restore.
+    from .services import tracing
+    try:
+        with _case_transaction(result["case_id"]):
+            tracing.after_restore(result["case_id"])
+    except Exception as error:
+        diagnostics.record("package_trace_failed", error=error)
+    return result
 
 
 # Windows MIME registrations can classify ES modules as non-executable content.

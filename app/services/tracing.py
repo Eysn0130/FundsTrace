@@ -10,19 +10,19 @@ import json
 from app import db, ledger_navigation
 
 
-def adopt(case_id, decision):
-    """Check each proven destination against its original before it is drawn (F32).
+def adopt(case_id, decisions):
+    """Check the proven destinations of all ``decisions`` against their originals before any is drawn (F32).
 
-    The check is written back to the record (verified when the original
-    supports its counterparty column). An original that contradicts a step
-    leaves the step undecided instead of drawing it."""
-    if decision["status"] != "proven":
-        return decision
+    One batched check writes each result back to its record (verified when
+    the original supports its counterparty column). A step an original
+    contradicts is returned undecided instead of drawn."""
     from .trace_review import auto_verify
-    receipts = [auto_verify(case_id, int(row["id"])) for row in decision["rows"]]
-    if any(receipt["evidence_status"] == "refuted" for receipt in receipts):
-        return {"status": "pending", "rule": "original_refuted", "rows": []}
-    return decision
+    receipts = auto_verify(case_id, [row["id"] for decision in decisions if decision["status"] == "proven"
+                                     for row in decision["rows"]])
+    return [{"status": "pending", "rule": "original_refuted", "rows": []}
+            if decision["status"] == "proven" and any(receipts[int(row["id"])]["evidence_status"] == "refuted"
+                                                     for row in decision["rows"]) else decision
+            for decision in decisions]
 
 
 def record(case_id, canvas_id, anchor_id, direction, decision, candidates):
@@ -70,7 +70,7 @@ def between_mains(case_id, *, count=5, limit=200):
         where case_id=? and payer_account in (select unnest(?::varchar[])) and payee_account in (select unnest(?::varchar[]))
           and payer_account<>payee_account and (self_account=payer_account or coalesce(self_account,'')='')
         order by id limit ?""", [case_id, mains, mains, limit])]
-    main_set, added = set(mains), set()
+    main_set, found = set(mains), []
     for debit in debits:
         account = debit["payer_account"]
         for credit in ledger_navigation.neighbors(case_id, account, debit, "source", count)["rows"]:
@@ -78,11 +78,51 @@ def between_mains(case_id, *, count=5, limit=200):
                 case_id, account, credit, "target", ledger_navigation.neighbors(case_id, account, credit, "target", count))
             steps = decision["rows"]
             if (decision["status"] == "proven" and any(row["id"] == debit["id"] for row in steps)
-                    and all(row["payee_account"] in main_set for row in steps)
-                    and adopt(case_id, decision)["status"] == "proven"):
-                added.update([credit["id"], *(row["id"] for row in steps)])
+                    and all(row["payee_account"] in main_set for row in steps)):
+                found.append((credit, decision))
+    added = set()
+    for (credit, _), decision in zip(found, adopt(case_id, [decision for _, decision in found])):
+        if decision["status"] == "proven":
+            added.update([credit["id"], *(row["id"] for row in decision["rows"])])
     if added:
         db.x("""insert or ignore into tracked_flows(case_id,flow_id,canvas_id)
                 select ?,id,0 from effective_visible_flows where case_id=? and id in (select unnest(?::bigint[]))""",
              [case_id, case_id, sorted(added)])
     return sorted(added)
+
+
+def after_restore(case_id, *, count=5, limit=500):
+    """Derive again what a case package does not carry (ruling 5 on F31/F32).
+
+    ``trace_pending`` and ``trace_verifications`` are derived and stay out of
+    .fundcase. After a restore the same rules run as after an import: the
+    proven steps between main accounts (``between_mains``), then, on each
+    canvas, every tracked inflow a main account receives from outside the
+    main accounts (at most ``limit``) is decided again over the nearest
+    ``count`` records. A step whose proven records are all on that canvas is
+    verified against the original again; an undecided step none of whose
+    candidates is on it gets its dot back. Callers own the transaction.
+    """
+    between_mains(case_id, count=count)
+    mains = sorted(row["account"] for row in db.q(
+        "select account from effective_main_accounts where case_id=?", [case_id]))
+    if not mains:
+        return
+    for canvas in [row["canvas_id"] for row in db.q(
+            "select distinct canvas_id from tracked_flows where case_id=? order by canvas_id", [case_id])]:
+        tracked = {row["flow_id"] for row in db.q(
+            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas])}
+        anchors = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time
+            from effective_flows f join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
+            where f.case_id=? and t.canvas_id=? and f.payee_account in (select unnest(?::varchar[]))
+              and coalesce(f.payer_account,'') not in (select unnest(?::varchar[]))
+            order by f.id limit ?""", [case_id, canvas, mains, mains, limit])]
+        drawn = []
+        for anchor in anchors:
+            navigation = ledger_navigation.neighbors(case_id, anchor["payee_account"], anchor, "target", count)
+            decision = ledger_navigation.proven(case_id, anchor["payee_account"], anchor, "target", navigation)
+            if decision["status"] == "proven" and all(row["id"] in tracked for row in decision["rows"]):
+                drawn.append(decision)
+            elif decision["status"] == "pending" and not tracked.intersection(row["id"] for row in navigation["rows"]):
+                record(case_id, canvas, anchor["id"], "target", decision, navigation["rows"])
+        adopt(case_id, drawn)

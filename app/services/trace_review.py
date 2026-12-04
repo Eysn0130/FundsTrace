@@ -1899,11 +1899,15 @@ def _verification_receipt(revision, flow_id, status, reason, candidate=None, cit
             "citation": citation, **({"verified_by": "automatic"} if automatic else {})}
 
 
-def _store_verification(case_id, receipt):
-    db.x("""insert into trace_verifications(case_id,flow_id,analysis_revision,receipt_json) values (?,?,?,?)
-            on conflict(case_id,flow_id) do update set analysis_revision=excluded.analysis_revision,
-              receipt_json=excluded.receipt_json,recorded_at=excluded.recorded_at""",
-         [case_id, int(receipt["flow_id"]), receipt["analysis_revision"], json.dumps(receipt, ensure_ascii=False)])
+def _store_verification(case_id, *receipts):
+    if receipts:
+        db.x("""insert into trace_verifications(case_id,flow_id,analysis_revision,receipt_json)
+                select ?,unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::varchar[])
+                on conflict(case_id,flow_id) do update set analysis_revision=excluded.analysis_revision,
+                  receipt_json=excluded.receipt_json,recorded_at=excluded.recorded_at""",
+             [case_id, [int(receipt["flow_id"]) for receipt in receipts],
+              [receipt["analysis_revision"] for receipt in receipts],
+              [json.dumps(receipt, ensure_ascii=False) for receipt in receipts]])
 
 
 def stored_verification(case_id, flow_id):
@@ -1913,51 +1917,78 @@ def stored_verification(case_id, flow_id):
     return json.loads(rows[0]["receipt_json"]) if rows else None
 
 
-def auto_verify(case_id, flow_id):
-    """Check a destination's counterparty against its original row before adoption (F32).
+def auto_verify(case_id, flow_ids):
+    """Check destinations' counterparties against their original rows before adoption (F32).
 
-    The cited column is the one the original row fills for the counterparty
+    The cited column is the one each original row fills for the counterparty
     (its account, else its card), read by the same verdict as the manual
-    check. The receipt is written back to the record; the caller holds the
-    case transaction."""
+    check. The records are read in one query and each original member once,
+    for all its rows. The receipts are written back to the records and
+    returned by flow ID; the caller holds the case transaction."""
     revision = analysis_snapshot.revision(case_id)
-    rows = db.q("select * from effective_visible_flows where case_id=? and id=?", [case_id, flow_id])
-    locators = [item for item in _locators(case_id, [flow_id], include_ledger=True, every_source=True)
-                if _citation_scope(item) and item["disposition"] in {"imported", "duplicate"} and item["suffix"]]
-    if not rows or not locators:
-        receipt = _verification_receipt(revision, flow_id, "insufficient", "original_unavailable", automatic=True)
-    else:
-        receipt = _automatic_verdict(case_id, rows[0], locators[0], revision)
-    _store_verification(case_id, receipt)
-    return receipt
+    ids = sorted({int(flow_id) for flow_id in flow_ids})
+    if not ids:
+        return {}
+    rows = {row["id"]: row for row in db.q(
+        "select * from effective_visible_flows where case_id=? and id in (select unnest(?::bigint[]))", [case_id, ids])}
+    locators = {}
+    for item in _locators(case_id, ids, include_ledger=True, every_source=True):
+        if (item["flow_id"] not in locators and _citation_scope(item)
+                and item["disposition"] in {"imported", "duplicate"} and item["suffix"]):
+            locators[item["flow_id"]] = item
+    receipts, members = {}, defaultdict(list)
+    for flow_id in ids:
+        if flow_id in rows and flow_id in locators:
+            locator = locators[flow_id]
+            members[(locator["source_id"], locator["member_path"])].append(flow_id)
+        else:
+            receipts[flow_id] = _verification_receipt(revision, flow_id, "insufficient", "original_unavailable", automatic=True)
+    for (source_id, _member), member_ids in members.items():
+        receipts.update(_member_verdicts(case_id, source_id, [(rows[key], locators[key]) for key in member_ids], revision))
+    _store_verification(case_id, *receipts.values())
+    return receipts
 
 
-def _automatic_verdict(case_id, row, locator, revision):
-    scope = _citation_scope(locator)
-    document, evidence = _original_layout(case_id, locator)
-    region = _counterparty_region(locator, evidence)
-    if not region:
-        return _verification_receipt(revision, row["id"], "insufficient", "counterparty_role_unproven", automatic=True)
-    positions = {locator["source_row"], *(int(entry["parent_row"]) for entry in region if "parent_row" in entry)}
-    if len(positions) > 1:
-        positions.add(scope["header_row"])
+def _member_verdicts(case_id, source_id, entries, revision):
+    """The automatic verdicts of one original member's rows, from one read of its cells."""
+    def receipt(row, status, reason, candidate=None, citation=None):
+        return row["id"], _verification_receipt(revision, row["id"], status, reason, candidate, citation, automatic=True)
+    document, evidence = _original_layout(case_id, entries[0][1])
+    regions, positions = {}, set()
+    for row, locator in entries:
+        regions[row["id"]] = region = _counterparty_region(locator, evidence)
+        here = {locator["source_row"], *(int(entry["parent_row"]) for entry in region if "parent_row" in entry)}
+        if len(here) > 1:
+            here.add(_citation_scope(locator)["header_row"])
+        positions |= here if region else set()
+    result = dict(receipt(row, "insufficient", "counterparty_role_unproven")
+                  for row, _locator in entries if not regions[row["id"]])
+    if len(result) == len(entries):
+        return result
     try:
-        stream = imports._source(imports._source_session(case_id, scope["source_id"]), snapshot=True)
+        stream = imports._source(imports._source_session(case_id, source_id), snapshot=True)
     except ServiceError as error:
         if error.status != 409:
             raise
-        return _verification_receipt(revision, row["id"], "insufficient", "original_unavailable", automatic=True)
-    raw_rows = _original_cells(stream, locator, document, evidence, positions)
-    cells = {cell["column"]: cell for cell in raw_rows.get(locator["source_row"], [])}
-    filled = {}
-    for entry in region:
-        column = int(entry["column_index"])
-        kind = _counterparty_heading_kind(entry)
-        if kind and kind not in filled and column in cells and table_import._text(cells[column]["value"]):
-            filled[kind] = column
-    candidate = next((kind for kind in ("account", "card") if kind in filled), None)
-    if candidate is None:
-        return _verification_receipt(revision, row["id"], "insufficient", "counterparty_role_unproven", automatic=True)
-    citation = {**scope, "column": filled[candidate]}
-    status, reason = _counterparty_column_verdict(raw_rows, locator, row, region, candidate, citation)
-    return _verification_receipt(revision, row["id"], status, reason, candidate, citation, automatic=True)
+        return {**result, **dict(receipt(row, "insufficient", "original_unavailable")
+                                 for row, _locator in entries if row["id"] not in result)}
+    raw_rows = _original_cells(stream, entries[0][1], document, evidence, positions)
+    for row, locator in entries:
+        if row["id"] in result:
+            continue
+        region = regions[row["id"]]
+        cells = {cell["column"]: cell for cell in raw_rows.get(locator["source_row"], [])}
+        filled = {}
+        for entry in region:
+            column = int(entry["column_index"])
+            kind = _counterparty_heading_kind(entry)
+            if kind and kind not in filled and column in cells and table_import._text(cells[column]["value"]):
+                filled[kind] = column
+        candidate = next((kind for kind in ("account", "card") if kind in filled), None)
+        if candidate is None:
+            result.update([receipt(row, "insufficient", "counterparty_role_unproven")])
+            continue
+        citation = {**_citation_scope(locator), "column": filled[candidate]}
+        status, reason = _counterparty_column_verdict(raw_rows, locator, row, region, candidate, citation)
+        result.update([receipt(row, status, reason, candidate, citation)])
+    return result

@@ -63,3 +63,52 @@ def test_a_terminal_without_a_counterparty_column_stays_pending(client, make_cas
     assert (cash["business_status"], cash["evidence_status"]) == ("pending", "insufficient")
     account = record(client, cid, anchor, ids[(ZHANG, LI, "20.00")])[0]["verification"]
     assert account["business_status"] == "verified"
+
+
+def test_a_package_round_trip_derives_the_same_dots_and_marks(client, make_case):
+    """The two derived tables stay out of .fundcase; a restore derives them again (ruling 5)."""
+    from test_proven_destinations import E, graph
+    cid = make_case("SYN derived tracing state")
+    imported(client, cid, statement(A, ("2026-05-10 09:00:00", B, "进", "100.00"),
+                                    ("2026-05-10 10:00:00", D, "出", "100.00"),
+                                    ("2026-05-10 11:00:00", E, "进", "50.00"),
+                                    ("2026-05-10 12:00:00", C, "出", "50.00"),
+                                    ("2026-05-10 13:00:00", D, "出", "50.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    ids = rows_by(client, cid)
+    proven_anchor, open_anchor = ids[(B, A, "100.00")], ids[(E, A, "50.00")]
+    traced = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(proven_anchor), int(open_anchor)],
+                                                   "direction": "target", "x": 5})
+    assert traced.status_code == 200, traced.text
+
+    def state(case):
+        rows = {key: value for key, value in rows_by(client, case).items()}
+        names = {value: key for key, value in rows.items()}
+        value = graph(client, case)
+        dots = sorted(names[item["anchor_id"]] for item in value["trace_pending"])
+        anchor = rows[(B, A, "100.00")]
+        marks = {}
+        for flow_id in map(str, value["tracked_ids"]):
+            if flow_id != anchor:
+                written = record(client, case, anchor, flow_id)[0].get("verification")
+                marks[names[flow_id]] = written and written["business_status"]
+        return sorted(names[str(key)] for key in value["tracked_ids"]), dots, marks
+
+    before = state(cid)
+    assert before == (sorted([(B, A, "100.00"), (A, D, "100.00"), (E, A, "50.00")]), [(E, A, "50.00")],
+                      {(A, D, "100.00"): "verified", (E, A, "50.00"): None})
+    package = client.get(f"/api/cases/{cid}/export")
+    assert package.status_code == 200
+    restored = client.post("/api/cases/import", files={"file": ("derived.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    tracked, dots, marks = state(restored.json()["case_id"])
+    # Membership and the undecided step's dot are derived again without a trace.
+    assert (tracked, dots) == before[:2]
+    # The mark is checked again too, but a package carries no original bytes
+    # ("source_files": "not_included"), so the restored record cannot be
+    # verified against its original: it reads pending, never a copied verdict.
+    assert marks == {**before[2], (A, D, "100.00"): "pending"}
+    restored_ids = rows_by(client, restored.json()["case_id"])
+    written = record(client, restored.json()["case_id"], restored_ids[(B, A, "100.00")],
+                     restored_ids[(A, D, "100.00")])[0]["verification"]
+    assert (written["evidence_status"], written["reason"]) == ("insufficient", "original_unavailable")

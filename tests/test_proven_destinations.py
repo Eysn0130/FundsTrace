@@ -119,6 +119,33 @@ def test_an_unmatched_amount_is_not_drawn_and_marks_the_anchor(client, make_case
     assert graph(client, cid)["trace_pending"] == [{"anchor_id": anchor, "direction": "target", "reason": "no_exact_amount"}]
 
 
+def test_two_runs_that_both_sum_exactly_draw_nothing(client, make_case):
+    """整进散出 only when the run is the one combination: 30+70 and 70+30 both make 100."""
+    cid = make_case("SYN two exact runs")
+    imported(client, cid, statement(A, ("2026-05-08 09:00:00", B, "进", "100.00"),
+                                    ("2026-05-08 10:00:00", C, "出", "30.00"),
+                                    ("2026-05-08 11:00:00", D, "出", "70.00"),
+                                    ("2026-05-08 12:00:00", E, "出", "30.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    ids = rows_by(client, cid)
+    anchor = ids[(B, A, "100.00")]
+    detail = trace(client, cid, anchor)
+    assert (detail["picked_ids"], detail["reason"]) == ([], "pending")
+    assert detail["decision"] == {"status": "pending", "rule": "no_exact_amount"}
+    assert graph(client, cid)["trace_pending"] == [{"anchor_id": anchor, "direction": "target", "reason": "no_exact_amount"}]
+
+
+def test_a_run_longer_than_five_is_not_proven(client, make_case):
+    """Six outflows of 10 after a 60 inflow: the run is longer than 整进散出 allows."""
+    cid = make_case("SYN long run")
+    imported(client, cid, statement(A, ("2026-05-09 09:00:00", B, "进", "60.00"),
+                                    *((f"2026-05-09 1{index}:00:00", C, "出", "10.00") for index in range(6))), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    anchor = rows_by(client, cid)[(B, A, "60.00")]
+    detail = trace(client, cid, anchor, x=6)
+    assert (detail["picked_ids"], detail["decision"]) == ([], {"status": "pending", "rule": "no_exact_amount"})
+
+
 def test_the_source_side_follows_the_same_rule(client, make_case):
     cid = make_case("SYN proven source")
     imported(client, cid, statement(A, ("2026-05-04 09:00:00", B, "进", "60.00"),
