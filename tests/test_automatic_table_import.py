@@ -352,7 +352,11 @@ def test_trial_template_direction_uses_existing_enums_on_the_registered_source(
     ordinary = make_case("Synthetic prior direction template")
     old = preview(client, ordinary, raw)
     assert old["table_summary"]["profile"] == table_import.VOUCHER_REFERENCE_PROFILE
-    assert old["table_summary"]["reason_counts"] == {"missing_direction": 2}
+    # The ordinary structure reading (F21) reads the 进出标志 spelling of a
+    # direction column; 进出标识 is not on its list.
+    ordinary_rows = 2 if heading == "进出标志" else 0
+    assert old["table_summary"]["reason_counts"] == (
+        {"transaction_valid": 2} if ordinary_rows else {"missing_direction": 2})
 
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     cid = make_case("Synthetic declared direction template")
@@ -362,7 +366,7 @@ def test_trial_template_direction_uses_existing_enums_on_the_registered_source(
     assert summary["reason_counts"] == {"transaction_valid": 2}
     assert view["mapping"]["direction"] == heading and view["automatic"] and not view["layout_model_trial"]
     assert complete(client, cid, view)["result"]["ok"] == 2
-    assert complete(client, ordinary, old)["result"]["ok"] == 0
+    assert complete(client, ordinary, old)["result"]["ok"] == ordinary_rows
     expected = {("00023456", "00012345", "8.34"), ("00012345", "00023456", "2.15")}
     with database._lock:
         database._con.close()
