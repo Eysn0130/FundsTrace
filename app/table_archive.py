@@ -406,7 +406,7 @@ _LIMIT_MESSAGES = {"members": "反馈包成员数超出安全处理范围", "mem
                    "expanded": "反馈包累计展开量超出安全处理范围"}
 
 
-def _open_nested(payload, decoded_limit):
+def _open_nested(payload, decoded_limit, count_limit):
     """A nested archive decoded once and verified: (reason it cannot be read, None) or (None, archive).
 
     Damage and encryption are reasons to list it; a size or member limit, or
@@ -414,7 +414,7 @@ def _open_nested(payload, decoded_limit):
     """
     try:
         return None, rar_archive.SpooledArchive(io.BytesIO(payload), decoded_limit=decoded_limit,
-                                                member_limit=MAX_MEMBER_BYTES)
+                                                member_limit=MAX_MEMBER_BYTES, count_limit=count_limit)
     except rar_archive.EncryptedArchive:
         return ENCRYPTED_MEMBER_REASON, None
     except rar_archive.ArchiveLimitError as error:
@@ -2472,7 +2472,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                             # Decoded once and verified before anything of it is
                             # merged; read from those buffers. A damaged or locked
                             # one is retained and listed, the rest imports.
-                            problem, nested = _open_nested(payload, max(expanded_limit - budget["bytes"], 0))
+                            problem, nested = _open_nested(payload, max(expanded_limit - budget["bytes"], 0),
+                                                           max(member_limit - budget["members"], 0))
                             if problem:
                                 retained[path] = problem
                                 merge(_unreadable_member(payload, path, reason=problem, policy=member_isolation), path, prefix)

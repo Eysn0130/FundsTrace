@@ -365,7 +365,7 @@ class SpooledArchive:
     then read from these buffers instead of being decoded a second time.
     """
 
-    def __init__(self, source, *, decoded_limit, member_limit):
+    def __init__(self, source, *, decoded_limit, member_limit, count_limit=MAX_MEMBERS):
         self.temporary, self._spools, self._inner, in_memory = None, {}, None, 0
         try:
             # A 7z already decodes once into its own buffers; use them directly.
@@ -373,6 +373,9 @@ class SpooledArchive:
             archive = archive or open_archive(source, decoded_limit=decoded_limit)
             with archive if self._inner is None else _Kept(archive):
                 self.members = list(archive.infolist())
+                # Checked against the caller's remaining member budget before any buffer exists.
+                if len(self.members) > count_limit:
+                    raise ArchiveLimitError("压缩包成员数超出安全处理范围", "members")
                 files = [member for member in self.members if not member.is_dir()
                          and stat.S_IFMT(member.external_attr >> 16) != stat.S_IFLNK]
                 if any(member.flag_bits & 1 for member in files):

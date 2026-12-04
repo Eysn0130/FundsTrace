@@ -236,3 +236,23 @@ def test_a_nested_seven_zip_is_decoded_once_per_reading(client, make_case, monke
     assert view["table_summary"]["accepted"] == 6 and failures(view) == {}
     # Listing chooses the reading; the reading decodes the nested 7z once.
     assert runs.count("x") == 1, runs
+
+
+def test_a_nested_archive_over_the_member_budget_is_refused_before_any_buffer(client, database, make_case, monkeypatch):
+    # Review L2: every entry got a buffer before the member count was checked.
+    from app import rar_archive, table_archive
+    monkeypatch.setattr(table_archive, "EVIDENCE_MAX_MEMBERS", 40)
+    monkeypatch.setattr(table_archive, "MAX_MEMBERS", 40)
+    buffers = []
+    spool = rar_archive._spool
+
+    def counted(*args):
+        buffers.append(1)
+        return spool(*args)
+
+    monkeypatch.setattr(rar_archive, "_spool", counted)
+    inner = zipped([(f"e{n}.csv", b"") for n in range(200)])
+    cid = make_case("SYN nested entry flood")
+    response = upload(client, cid, "outer.zip", zipped([("a.csv", csv_bytes()), ("inner.zip", inner)]))
+    assert response.status_code == 400, response.text[:300]
+    assert buffers == []
