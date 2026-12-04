@@ -1470,6 +1470,7 @@ html[data-ft-translucency="false"] #graphMinimapPopover, html[data-ft-translucen
 .context-matches .sg-pair-row b { margin-inline-end: 2px; font-weight: 650; }
 .context-matches .sg-pair-row time { font-variant-numeric: tabular-nums; }
 .context-matches .sg-pair-tags { color: var(--muted); }
+.context-matches .sg-pair-amounts { display: block; color: var(--state-warning); }
 .context-matches :is(.sg-pair-actions, .sg-pair-pager) { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-block-start: 4px; }
 .context-matches .sg-pair-pager span { color: var(--muted); font-size: 12px; }
 .context-matches .sg-group-actions { margin-block: 0 6px; }

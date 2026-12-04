@@ -43,6 +43,7 @@ kept.
 """
 from bisect import bisect_right
 from collections import defaultdict
+from decimal import Decimal
 import hashlib
 import heapq
 from itertools import islice
@@ -52,7 +53,7 @@ from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
-POLICY = "same-side-pending-v7"
+POLICY = "same-side-pending-v8"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "2"
@@ -63,7 +64,11 @@ VERDICTS = ("same", "separate", "open")
 # of one number are one payment or align as multisets, never a dot. v7
 # (F47): numbers read by role, and "related": a row's related number names
 # another row's own number while the other facts match only in part.
-RELATIONS = {"possible": "编号写法可能相同", "related": "关联编号对应、事实部分相符"}
+# v8 (coordinator ruling 2026-12-04, item 1): sources read through their
+# originals and trial tables take part; "unproved": the same numbers on rows
+# of two files that such a source's originals do not prove one row.
+RELATIONS = {"possible": "编号写法可能相同", "related": "关联编号对应、事实部分相符",
+             "unproved": "编号相同、原件比对未能证明是同一行"}
 # F47 ruling item 4: two observations a related number links are one payment
 # when the times are at most this many seconds apart (and the rest equal).
 LINK_SECONDS = 120
@@ -87,7 +92,37 @@ def _candidates(case_id):
     groups = defaultdict(list)
     for row in rows:
         groups[(importer._posting_key(row, default_currency="CNY"), row["self_account"] or "", row["self_name"] or "")].append(row["id"])
-    return [ids for ids in groups.values() if len(ids) > 1]
+    found = [ids for ids in groups.values() if len(ids) > 1]
+    # A source read through its originals, or a trial table, meets another
+    # file's rows by time, amount, currency and both ends, its own reading of
+    # the other columns aside (``import_posting_overlap.held_rows``): a row it
+    # leaves pending there is pending here too, so such flows group by those
+    # fields alone (ruling 2026-12-04, item 1).
+    special = db.q_raw("""with coarse as materialized (
+            select id,trade_time_utc is not null as utc,coalesce(trade_time_utc,trade_time) as moment,amount,currency,
+                   coalesce(payer_account,'') payer,coalesce(payee_account,'') payee
+            from flows where case_id=? and id in (select id from source_effective_flows where case_id=?)
+            qualify count(*) over (partition by utc,moment,amount,currency,payer,payee)>1),
+        flagged as (select distinct fs.flow_id from flow_sources fs
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+            where fs.case_id=? and s.parser_version in (select unnest(?::varchar[])))
+        select c.id,c.utc,c.moment,c.amount,c.currency,c.payer,c.payee,c.id in (select flow_id from flagged) as special
+        from coarse c order by c.id""", [case_id, case_id, case_id, sorted(import_posting_overlap.SPECIAL_PROFILES)])
+    coarse = defaultdict(list)
+    for row in special:
+        coarse[row["utc"], row["moment"], row["amount"], row["currency"], row["payer"], row["payee"]].append(row)
+    extra = [[row["id"] for row in members] for members in coarse.values() if any(row["special"] for row in members)]
+    if not extra:
+        return found
+    joined = _Classes()
+    for ids in (*found, *extra):
+        for flow_id in ids:
+            joined.union(ids[0], flow_id)
+    merged = defaultdict(set)
+    for flow_id in {flow_id for ids in (*found, *extra) for flow_id in ids}:
+        merged[joined.find(flow_id)].add(flow_id)
+    return [sorted(ids) for ids in merged.values() if len(ids) > 1]
 
 
 def _rows(case_id, flow_ids):
@@ -107,7 +142,7 @@ def _rows(case_id, flow_ids):
             order by fs.flow_id,fs.source_id,r.member_path,r.source_row""", [case_id, sorted(flow_ids)]):
         row["identity"] = (row["source_sha256"], int(row["source_size"]), row["member_path"], row["member_sha256"],
                            int(row["source_row"]))
-        row["kind"] = import_posting_overlap.pending_kind(row["parser_version"])
+        row["kind"] = import_posting_overlap.same_side_kind(row["parser_version"])
         row["verified"] = bool(row["verified"])
         row["scope"] = row["scope"] if import_posting_overlap._declared(row["scope"]) else None
         found[row["flow_id"]].append(row)
@@ -271,9 +306,12 @@ def _row_relation(left, right):
     none) links nothing (ruling D3): in one file such rows are one payment or
     two by rule, across files the multiset alignment decides. A member of an
     archive is a file: its rows relate as a standalone table's (review of
-    4720ea7, item 3). Rows a rule keeps apart on other grounds link nothing
-    (M4): a source ``pending_kind`` leaves out, a verified voucher,
-    institutions declared apart.
+    4720ea7, item 3). A source read through its originals or a trial table
+    (``same_side_kind`` "special") takes part (ruling 2026-12-04, item 1):
+    beside a row of another file under the same numbers it is ``"unproved"``,
+    its originals having not proved that row a copy (a proved copy is on the
+    same flow). Rows a rule keeps apart on other grounds link nothing (M4): a
+    verified voucher, institutions declared apart.
     """
     if left["issued"] is None and right["issued"] is None:
         return None
@@ -290,10 +328,14 @@ def _row_relation(left, right):
     if (not left["kind"] or not right["kind"] or left["verified"] or right["verified"]
             or left["scope"] and right["scope"] and left["scope"] != right["scope"]):
         return None
-    return "possible" if relation == "possible" else None
+    if relation == "possible":
+        return "possible"
+    if "special" in (left["kind"], right["kind"]) and left["member_sha256"] != right["member_sha256"]:
+        return "unproved"
+    return None
 
 
-_RANK = {"possible": 1}
+_RANK = {"possible": 1, "unproved": 2}
 
 
 def _flow_relation(left_rows, right_rows):
@@ -314,7 +356,7 @@ def _bucket(row):
     if row["issued"] is None:
         return ("unread", row["identity"])
     return ("cells", row["region"], tuple(sorted(row["issued"].items())), row["kind"],
-            row["verified"], row["scope"])
+            row["verified"], row["scope"], row["member_sha256"] if row["kind"] == "special" else None)
 
 
 def _number_key(reading):
@@ -1002,7 +1044,7 @@ def note(count, outside=0):
     """The export sentence for same-side groups still open, or ""."""
     parts = []
     if count:
-        parts.append(f"另有同侧可能重复的记录 {count} 组（编号写法可能相同，或关联编号对应而事实部分相符），暂按原始记录分别计，待认定")
+        parts.append(f"另有同侧可能重复的记录 {count} 组（编号写法可能相同，关联编号对应而事实部分相符，或编号相同而原件比对未能证明是同一行），暂按原始记录分别计，待认定")
     if outside:
         parts.append(f"另有 {outside} 组同侧可能重复的记录只有一条在本图中，与之可能重复的记录不在本图，暂按原始记录分别计，待认定")
     return "；".join(parts)
@@ -1096,11 +1138,46 @@ def pair_page(case_id, group_key, offset=0, limit=20, anchor=None, analysis=None
         for item in page:
             item["withdrawable"] = _withdrawable(standing, item["left_id"], item["right_id"], item["judged"])
     records = _records(case_id, sorted({flow_id for item in page for flow_id in (item["left_id"], item["right_id"])}), rows)
+    kept = _kept_amounts(case_id, page, records)
     return {"group_key": group_key, "anchor": None if anchor is None else str(anchor), "total": total,
             "offset": offset, "limit": limit,
             "items": [{"left": records[item["left_id"]], "right": records[item["right_id"]],
-                       "relation": item["relation"], "judged": item["judged"], "withdrawable": item["withdrawable"]}
+                       "relation": item["relation"], "judged": item["judged"], "withdrawable": item["withdrawable"],
+                       **kept.get((item["left_id"], item["right_id"]), {"kept": None, "amount_difference": None})}
                       for item in page]}
+
+
+def _kept_amounts(case_id, page, records):
+    """``{(left, right): {kept, amount_difference}}`` for listed pairs whose amounts differ (F47, item 3).
+
+    A related pair may differ in amount. Judged one payment, the record kept
+    (the class member of the smallest stable key, as the rebuild chooses it,
+    or the kept record of a standing fold) is counted with its own amount and
+    the other's is not: "left" or "right", or "other" when a standing fold
+    keeps a third record of the class. The difference is exact, per currency.
+    """
+    differing = [item for item in page if Decimal(records[item["left_id"]]["amount"])
+                 != Decimal(records[item["right_id"]]["amount"])]
+    if not differing:
+        return {}
+    ids = sorted({flow_id for item in differing for flow_id in (item["left_id"], item["right_id"])})
+    keys = stable_keys(case_id, ids)
+    folds = {row["flow_id"]: row["kept_id"] for row in db.q_raw(
+        "select flow_id,kept_id from same_side_folds where case_id=? and flow_id in (select unnest(?::bigint[]))",
+        [case_id, ids])}
+    found = {}
+    for item in differing:
+        left, right = item["left_id"], item["right_id"]
+        if item["judged"] == "same" and left in folds:
+            chosen = folds[left]
+        else:
+            chosen = min((left, right), key=lambda flow_id: (keys.get(flow_id, ()), flow_id))
+        first, second = records[left], records[right]
+        found[left, right] = {
+            "kept": "left" if chosen == left else "right" if chosen == right else "other",
+            "amount_difference": (format(abs(Decimal(first["amount"]) - Decimal(second["amount"])), ".2f")
+                                  if first["currency"] == second["currency"] else None)}
+    return found
 
 
 def _group_verdicts(case_id, rows, members):

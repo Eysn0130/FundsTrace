@@ -5199,11 +5199,12 @@ function mirrorPairsMarkup(group) {
     <ol class="sg-pair-list">${items}</ol>${pager}</div>`;
 }
 
-/* same-side-pending-v7: rows of one number are one payment or align as
+/* same-side-pending-v8: rows of one number are one payment or align as
  * multisets by rule and never reach the user (ruling D3); a related number
  * naming another row's own number with the other facts matching only in part
  * is left to the user (F47). */
-const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', related: '关联编号对应、事实部分相符' };
+const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', related: '关联编号对应、事实部分相符',
+  unproved: '编号相同、原件比对未能证明是同一行' };
 
 /* 同侧: rows of one ledger side with equal facts that no rule proves one
  * payment or two (two spellings that may be one number, or a row beside one
@@ -5258,8 +5259,16 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
       const via = item.judged && !item.withdrawable && item.judged !== 'excluded'
         ? (item.judged === 'same' ? '由其他认定连带' : '由整组或其他认定连带') : '';
       const tags = [SAME_SIDE_RELATIONS[item.relation], judged[item.judged], via].filter(Boolean);
+      /* F47 item 3: a pair whose amounts differ says which record's amount
+       * counts once it is judged one payment (the kept record, by the stable
+       * content key) and the exact difference left uncounted. */
+      const keptRow = item.kept === 'left' ? item.left : item.kept === 'right' ? item.right : null;
+      const difference = item.amount_difference ? `相差 ${moneyLabel(item.amount_difference, item.left.currency)}；` : '';
+      const kept = !item.kept ? '' : `<span class="sg-pair-amounts">${esc(`两条金额不同，${difference}${
+        keptRow ? `认定同一笔时计“${item.kept === 'left' ? '一' : '二'}”的 ${moneyLabel(keptRow.amount, keptRow.currency)}（按原行稳定顺序保留），另一条不计`
+          : '已认定同一笔，计组内另一条保留记录的金额，这两条均不计'}`)}</span>`;
       return `<li class="sg-pair">${record('一', item.left)}${record('二', item.right)}
-        <span class="sg-pair-tags">${esc(tags.join(' · '))}</span>${actions}</li>`;
+        <span class="sg-pair-tags">${esc(tags.join(' · '))}</span>${kept}${actions}</li>`;
     }).join('');
     const dormant = (group.dormant || []).map(note => `<p class="sg-judgment">${esc(
       `${note.verdict === 'same' ? '“同一笔”' : '“不是同一笔”'}认定暂不生效：${note.message}`)}</p>`).join('');

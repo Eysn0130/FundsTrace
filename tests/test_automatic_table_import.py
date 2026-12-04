@@ -598,7 +598,7 @@ def test_adding_nested_container_cannot_downgrade_old_feedback_reversal_policy(c
     assert any(item["member_path"] == "extra.zip/unknown.csv" and item["disposition"] == "unresolved" for item in records)
 
 
-def test_a_table_in_an_envelope_folds_identical_rows_as_the_table_alone_does(client, make_case):
+def test_a_table_in_an_envelope_counts_identical_rows_as_the_table_alone_does(client, make_case):
     """A member of an archive is a file (same-side review of 4720ea7, item 3): its rows read as the table's
     alone. Ruling D3 (2026-12-04): two rows equal cell for cell, without an issuer number or a balance,
     are two payments, no dot, in either carrier (formerly one payment in either carrier)."""

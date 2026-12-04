@@ -20,6 +20,7 @@ function harness() {
   const context = vm.createContext({
     edgeKey: m => m.source + '=>' + m.target, esc: escape, fmtCount: value => String(value),
     moneyHtml: (value, currency) => escape(`${currency} ${value}`),
+    moneyLabel: (value, currency) => `${currency} ${value}`,
   });
   vm.runInContext(code, context);
   return context;
@@ -176,4 +177,20 @@ test('a group of 28 pairs pages twenty at a time and offers every open pair one 
     pair_page: { ...group.pair_page, offset: 20, items: items.slice(0, 8) } }] } });
   assert.deepEqual(pages(html), [['上一页', '0', true], ['下一页', '40', false]]);
   assert.match(html, /第 21–28 对/);
+});
+
+test('a pair whose amounts differ says which amount counts once judged one payment (F47, item 3)', () => {
+  const h = harness();
+  const row = (id, amount) => ({ id, trade_time: '2026-03-04 09:10:11', amount, currency: 'CNY', number_cells: [] });
+  const group = items => ({ data: { same_side_groups: [{ group_key: 'g', member_ids: ['1', '2'], open: true,
+    pair_page: { total: items.length, offset: 0, limit: 20, items } }] } });
+  const open = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: row('2', '90.00'), relation: 'related',
+    judged: null, kept: 'right', amount_difference: '10.00' }]));
+  assert.match(open, /两条金额不同，相差 CNY 10\.00；认定同一笔时计“二”的 CNY 90\.00（按原行稳定顺序保留），另一条不计/);
+  const third = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: row('2', '90.00'), relation: 'related',
+    judged: 'same', kept: 'other', amount_difference: '10.00' }]));
+  assert.match(third, /已认定同一笔，计组内另一条保留记录的金额，这两条均不计/);
+  const equal = h.sameSideGroupMarkup(group([{ left: row('1', '100.00'), right: row('2', '100.00'), relation: 'possible',
+    judged: null, kept: null, amount_difference: null }]));
+  assert.doesNotMatch(equal, /sg-pair-amounts/, 'equal amounts: no line');
 });

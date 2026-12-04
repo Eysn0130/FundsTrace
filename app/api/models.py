@@ -850,6 +850,12 @@ class ImportSourceCorrection(ContractModel):
     to_flow_id: Identifier
 
 
+class PostingIdentityStamp(ContractModel):
+    """The duplicate reading a source was committed under (L3): its version and policy name."""
+    version: int
+    policy: str
+
+
 class ImportResult(ContractModel):
     resolution: ResolutionSummary | None = None
     total: int
@@ -869,6 +875,7 @@ class ImportResult(ContractModel):
     layout_decision: ImportLayoutDecision | None = Field(default=None, exclude_if=lambda decision: decision is None)
     rows_corrected: int = Field(default=0, exclude_if=lambda count: not count)
     source_corrections: list[ImportSourceCorrection] = Field(default_factory=list, exclude_if=lambda items: not items)
+    posting_identity: PostingIdentityStamp | None = Field(default=None, exclude_if=lambda stamp: stamp is None)
 
 
 class ImportMemberResult(ContractModel):
@@ -1056,17 +1063,25 @@ class SameSideRecord(ContractModel):
 class SameSidePairCandidate(ContractModel):
     left: SameSideRecord
     right: SameSideRecord
-    # same-side-pending-v7: numbers that may be one, or a row beside one
+    # same-side-pending-v8: numbers that may be one, or a row beside one
     # whose cells can no longer be read ("possible", ruling D3); a row's
     # related number naming the other's own number while the other facts
-    # match only in part ("related", F47).
-    relation: Literal["possible", "related"]
+    # match only in part ("related", F47); the same numbers on rows of two files
+    # that a source read through its originals does not prove one row
+    # ("unproved", ruling 2026-12-04 item 1).
+    relation: Literal["possible", "related", "unproved"]
     # "excluded": one record is already judged the same payment as a record
     # whose number differs from the other's part by part.
     judged: Literal["same", "separate", "excluded"] | None
     # Whether this pair's own answer decides it: not a chain of other
     # answers, nor a group answer (withdrawn on the group).
     withdrawable: bool
+    # Only when the two amounts differ (F47, item 3): the record whose amount
+    # counts if the pair is judged one payment, kept by the smallest stable
+    # content key ("other" when a standing fold keeps a third record), and
+    # the exact difference of the two amounts (null across currencies).
+    kept: Literal["left", "right", "other"] | None = None
+    amount_difference: Amount | None = None
 
 
 class SameSidePairPage(ContractModel):

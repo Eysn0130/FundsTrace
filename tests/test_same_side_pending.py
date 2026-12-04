@@ -259,7 +259,7 @@ L2, L3 = (("list.csv", 2),), (("list.csv", 3),)
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-def test_one_number_listed_twice_apart_only_by_its_ordinal_is_two_pending_rows(client, make_case, reverse):
+def test_one_number_listed_twice_apart_only_by_its_ordinal_is_one_payment(client, make_case, reverse):
     """Review item 8: SYN-A0001 on rows numbered 1 and 2.
 
     Ruling D3 (2026-12-04): one issuer number on two rows of equal facts that differ only by their
@@ -296,7 +296,7 @@ X2, X3, Y2, Y3 = (("x.csv", 2),), (("x.csv", 3),), (("y.csv", 2),), (("y.csv", 3
 
 
 @pytest.mark.parametrize("y_first", [False, True])
-def test_two_files_listing_one_number_apart_by_ordinals_count_every_row_until_judged(client, make_case, y_first):
+def test_two_files_listing_one_number_apart_by_ordinals_are_one_payment_in_either_order(client, make_case, y_first):
     """Review line 72: SYN-A0001 numbered 1, 2 on one page and 3, 4 on the next.
 
     Ruling D3 (2026-12-04): in each file the two rows of one number are one payment, and the two files
@@ -387,7 +387,7 @@ XL2, XL3, YL2 = (("x.csv", 2),), (("x.csv", 3),), (("y.csv", 2),)
 
 
 @pytest.mark.parametrize("y_first", [False, True])
-def test_a_single_row_and_a_list_repeating_its_number_count_every_row_in_either_order(client, make_case, y_first):
+def test_a_single_row_and_a_list_repeating_its_number_are_one_payment_in_either_order(client, make_case, y_first):
     """L1: x lists SYN-A0001 on rows numbered 1 and 2; y states it once.
 
     Ruling D3 (2026-12-04): x's two rows are one payment and y's row is the same payment: one, no dot,
@@ -1009,7 +1009,7 @@ def test_a_table_wrapped_as_an_archive_member_reads_as_the_table_itself(client, 
     assert [_canonical_t(state) for state in zipped] == [_canonical_t(state) for state in plain]
 
 
-def test_a_list_apart_only_by_its_ordinal_in_an_archive_member_is_pending_and_can_be_judged(client, make_case):
+def test_a_list_apart_only_by_its_ordinal_in_an_archive_member_is_one_payment(client, make_case):
     """Review of 4720ea7, item 3: two rows of one member read as in a standalone table.
 
     Ruling D3 (2026-12-04): SYN-P1 on two rows apart only by their ordinal is one payment, no dot
@@ -1237,11 +1237,11 @@ def _by_original(kind, variant):
 @pytest.mark.parametrize("variant", ["same", "possible"])
 @pytest.mark.parametrize("source_first", [True, False], ids=["source-first", "table-first"])
 @pytest.mark.parametrize("kind", ["direct", "bank39"])
-def test_a_source_read_through_its_originals_meets_a_table_row_alike_in_either_order(
+def test_a_source_read_through_its_originals_and_a_table_row_alike_are_counted_and_pending_in_either_order(
         client, database, make_case, kind, source_first, variant):
-    """Review of 4720ea7, item 2: whichever comes second, its row is held for review beside the first
-    (the source's own rule compares originals cell by cell; numbers alone prove nothing): one payment
-    counted, one row pending review, no dot, in either order."""
+    """Review of 4720ea7, item 2: the source's own rule compares originals cell by cell; numbers alone
+    prove nothing. Coordinator ruling 2026-12-04, item 1: whichever comes second, both rows are counted
+    and pending beside each other (a dot), in either order; nothing is held in silence."""
     case_id = make_case()
     files = list(_by_original(kind, variant))
     for name, blob in (files if source_first else files[::-1]):
@@ -1256,17 +1256,20 @@ def test_a_source_read_through_its_originals_meets_a_table_row_alike_in_either_o
         on s.case_id=r.case_id and s.source_id=r.source_id
         where r.case_id=? and s.filename=? and r.disposition not in ('imported','duplicate') and r.source_row=2""",
                           [case_id, second])[0]["n"]
-    # Ruling 2026-12-04 (Codex recheck of 99d0198, item 5): numbers decide beside such a source; the
-    # same number unproved holds the later row, a missing or possibly different one is a payment of
-    # its own (no dot: these sources take no same-side part). Formerly (1, 0, 1) for both variants.
-    assert (count, same_side_pairs.undecided_count(case_id), held) == ((1, 0, 1) if variant == "same" else (2, 0, 0))
+    # Ruling 2026-12-04 (Codex recheck of 99d0198, item 5): numbers decide beside such a source; item 1
+    # of the coordinator's later ruling: the same number unproved, or a missing or possibly different
+    # one, is a payment of its own with a dot (``unproved`` or ``possible``). On 27b3468 (1, 0, 1) for
+    # "same" (the later row held, no dot) and (2, 0, 0) for "possible" (no dot); before that (1, 0, 1).
+    assert (count, same_side_pairs.undecided_count(case_id), held) == (2, 1, 0)
 
 
 @pytest.mark.parametrize("variant", ["same", "possible"])
 @pytest.mark.parametrize("trial_first", [True, False], ids=["trial-first", "table-first"])
-def test_a_trial_table_row_meets_a_table_row_alike_in_either_order(client, database, make_case, monkeypatch, trial_first, variant):
-    """Review of 4720ea7, item 1: a trial table (v95) keeps its own rule; whichever comes second is held
-    for review beside the first, in either order."""
+def test_a_trial_table_row_and_a_table_row_alike_are_counted_and_pending_in_either_order(
+        client, database, make_case, monkeypatch, trial_first, variant):
+    """Review of 4720ea7, item 1: a trial table (v95) keeps its own rule for its own copies; beside a
+    table row it does not prove a copy of, both rows are counted and pending (coordinator ruling
+    2026-12-04, item 1), in either order."""
     from test_automatic_table_import import complete, preview
     case_id = make_case()
     source, table = _by_original("bank39", variant)
@@ -1284,8 +1287,10 @@ def test_a_trial_table_row_meets_a_table_row_alike_in_either_order(client, datab
     from app import same_side_pairs
     count = database.q_raw("""select count(*) n from flows where case_id=?
         and id in (select id from source_effective_flows where case_id=?)""", [case_id, case_id])[0]["n"]
-    # Ruling 2026-12-04 (item 5): a possibly different number makes a payment of its own (formerly 1).
-    assert (count, same_side_pairs.undecided_count(case_id)) == ((1, 0) if variant == "same" else (2, 0))
+    # Ruling 2026-12-04 (item 5): a possibly different number makes a payment of its own (formerly 1);
+    # item 1 of the later ruling: so does the same number unproved, and both carry a dot (27b3468: (1, 0)
+    # for "same", (2, 0) for "possible").
+    assert (count, same_side_pairs.undecided_count(case_id)) == (2, 1)
 
 
 def test_two_equal_rows_an_archive_kept_apart_before_read_as_such_and_stay_judgeable(client, database, make_case, monkeypatch):
@@ -1311,8 +1316,10 @@ def test_two_equal_rows_an_archive_kept_apart_before_read_as_such_and_stay_judge
     first, second = (("T.zip/T.csv", 2),), (("T.zip/T.csv", 3),)
     assert _state(client, case_id) == (2, "200.00", [first, second], [])
     # F47 (same-side policy v7) adds "related" (a related number naming another row's own number, the
-    # other facts matching in part); "historical" stays gone.
-    assert set(same_side_pairs.RELATIONS) == {"possible", "related"} and "旧版导入时各自成笔" not in same_side_pairs.note(1)
+    # other facts matching in part), v8 "unproved" (a special source's row it cannot prove a copy of,
+    # coordinator ruling 2026-12-04 item 1); "historical" stays gone.
+    assert (set(same_side_pairs.RELATIONS) == {"possible", "related", "unproved"}
+            and "旧版导入时各自成笔" not in same_side_pairs.note(1))
     view, receipt = _upload(client, case_id, "T.zip", out.getvalue())
     assert (receipt["ok"], receipt["rows_dup"]) == (0, 2)
     assert _state(client, case_id) == (2, "200.00", [first, second], [])

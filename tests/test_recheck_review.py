@@ -1,0 +1,209 @@
+"""Coordinator review of 8fd8bad (2026-12-04): H2, H3/M3, H4, M1, M2, M5, L3 and the re-preview gate (item 2).
+
+Each case failed on 27b3468. Ruling D3 throughout: rows of one file are two
+payments unless the record's own number or a balance proves them one; files
+align as multisets. Every row is synthetic: one payer, one payee, the same
+second, CNY 100 unless stated.
+"""
+import io
+import json
+import time
+import zipfile
+
+import openpyxl
+import pytest
+
+from test_folder_evidence import accepted
+from test_identity_dedup_p0 import PAYMENT_HEAD, PAYMENT_ROW, _commit, _flows, _graph, _send, _table
+from test_recheck_carriers import _paid, _restored_as_format_six, _zip
+from test_same_side_pending import _upload
+
+
+def _records(client, case_id, view):
+    return client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
+
+
+# H2: every sheet of one workbook is one file. Two sheets each holding one equal row are two payments,
+# not one aligned across the sheets as if they were two files (27b3468: 1 and 2).
+def _workbook(*sheets):
+    book = openpyxl.Workbook()
+    first = True
+    for rows in sheets:
+        sheet = book.active if first else book.create_sheet()
+        first = False
+        sheet.append(PAYMENT_HEAD)
+        for _ in range(rows):
+            sheet.append(PAYMENT_ROW)
+        for line in sheet.iter_rows():
+            for cell in line:
+                cell.number_format = "@"
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("carrier", ["table", "directory"])
+@pytest.mark.parametrize("sheets,payments", [((1, 1), 2), ((2, 1), 3)], ids=["one-and-one", "two-and-one"])
+def test_rows_on_the_sheets_of_one_workbook_are_rows_of_one_file(client, make_case, carrier, sheets, payments):
+    """A workbook in a ZIP is refused as a member type not adapted yet, so the archive carrier is the
+    directory entry."""
+    case_id = make_case(f"Synthetic workbook {carrier} {sheets}")
+    blob = _workbook(*sheets)
+    if carrier == "directory":
+        accepted(client, case_id, [("SYN-W.xlsx", blob)], scope_bank=None)
+    else:
+        _upload(client, case_id, "SYN-W.xlsx", blob)
+    assert _paid(client, case_id) == (payments, f"{payments}00.00", [])
+
+
+# H3/M3: a cell no heading names (a blank heading, or a later column of a repeated heading) that holds
+# text. Inside one file the rows are two payments without a dot, in every carrier (27b3468: the former
+# merge, one payment). Across files the unknown cell may hold a number: two payments and a dot.
+UNNAMED = _table([[*PAYMENT_HEAD, ""], [*PAYMENT_ROW, "SYN-a"], [*PAYMENT_ROW, "SYN-b"]], "csv")
+REPEATED = _table([[*PAYMENT_HEAD, "柜员代码", "柜员代码"], [*PAYMENT_ROW, "T01", "SYN-a"], [*PAYMENT_ROW, "T01", "SYN-b"]], "csv")
+
+
+@pytest.mark.parametrize("carrier", ["table", "zip", "directory"])
+@pytest.mark.parametrize("blob", [UNNAMED, REPEATED], ids=["unnamed", "repeated-name"])
+def test_an_unnamed_cell_that_differs_makes_two_payments_inside_a_file(client, make_case, carrier, blob):
+    case_id = make_case(f"Synthetic unnamed {carrier} {len(blob)}")
+    if carrier == "zip":
+        _upload(client, case_id, "SYN-U.zip", _zip([("SYN-U.csv", blob)]))
+    elif carrier == "directory":
+        accepted(client, case_id, [("SYN-U.csv", blob)], scope_bank=None)
+    else:
+        _upload(client, case_id, "SYN-U.csv", blob)
+    assert _paid(client, case_id) == (2, "200.00", [])
+
+
+def test_an_unnamed_cell_beside_a_registered_row_is_possibly_one_number(client, make_case):
+    case_id = make_case("Synthetic unnamed across files")
+    _upload(client, case_id, "SYN-A.csv", _table([PAYMENT_HEAD, PAYMENT_ROW], "csv"))
+    _upload(client, case_id, "SYN-U.csv", _table([[*PAYMENT_HEAD, ""], [*PAYMENT_ROW, "SYN-a"]], "csv"))
+    assert _paid(client, case_id) == (2, "200.00", [1])
+
+
+# H4: rows naming payer and payee without accounts (27b3468: folded by the writer, one payment).
+NAMES = ["交易时间", "付款方名称", "收款方名称", "交易金额", "交易币种"]
+NAMED_ROW = ["2026-03-04 09:10:11", "合成付款人", "合成收款人", "100.00", "CNY"]
+
+
+def test_two_equal_rows_naming_parties_without_accounts_are_two_payments(client, make_case):
+    case_id = make_case("Synthetic names only")
+    view, receipt = _upload(client, case_id, "SYN-N.csv", _table([NAMES, NAMED_ROW, NAMED_ROW], "csv"))
+    assert (receipt["ok"], receipt["rows_dup"]) == (2, 0)
+    _, again = _upload(client, case_id, "SYN-N.csv", _table([NAMES, NAMED_ROW, NAMED_ROW], "csv"))
+    assert (again["ok"], again["rows_dup"]) == (0, 2)
+
+
+# M1: one number of the record's own with other columns differing is one payment, and the explanation
+# names the differing cells (27b3468: both rows held, nothing counted).
+def test_one_own_number_with_other_cells_differing_is_one_payment_and_says_which(client, make_case):
+    case_id = make_case("Synthetic own number")
+    blob = _table([[*PAYMENT_HEAD, "支付唯一编号", "柜员代码", "附加码"], [*PAYMENT_ROW, "PAY0001", "T01", ""],
+                   [*PAYMENT_ROW, "PAY0001", "T02", "SYN-X"]], "csv")
+    view, receipt = _upload(client, case_id, "SYN-M.csv", blob)
+    assert (receipt["ok"], receipt["rows_dup"]) == (1, 1)
+    notes = [record["details"].get("reason", "") for record in _records(client, case_id, view)]
+    assert "柜员代码" in notes[1] and "附加码" in notes[1] and "按同一编号记为一笔" in notes[1], notes
+
+
+# M2: only the record's own number folds; a shared parent number (原订单号) or merchant order number
+# (商户订单号) never makes two rows one (27b3468: the merchant order number folded them).
+@pytest.mark.parametrize("heading", ["原订单号", "商户订单号"])
+def test_a_shared_parent_or_merchant_order_number_never_folds_two_rows(client, make_case, heading):
+    case_id = make_case(f"Synthetic parent {heading}")
+    blob = _table([[*PAYMENT_HEAD, heading], [*PAYMENT_ROW, "SYN-ORDER-1"], [*PAYMENT_ROW, "SYN-ORDER-1"]], "csv")
+    _, receipt = _upload(client, case_id, "SYN-P.csv", blob)
+    assert (receipt["ok"], receipt["rows_dup"]) == (2, 0)
+
+
+# M5: the stored fields decide without the original. After a format-6 package (no originals, no
+# number cells) another file whose stored summary differs (an extra 备注 column) is told apart by it,
+# as it is beside a readable original: counted, 200 (27b3468: held, 100). And a stored transaction
+# number of the record's own names one posting: another export of the same two payments with an
+# unmapped extra column adds nothing (27b3468: both counted again, 400).
+@pytest.mark.parametrize("packaged", [False, True], ids=["directly", "after-a-format-6-package"])
+def test_a_stored_summary_tells_rows_apart_without_the_original(client, make_case, packaged):
+    from test_recheck_carriers import NUMBERED_HEAD, _numbered
+    case_id = make_case(f"Synthetic stored summary {packaged}")
+    _upload(client, case_id, "SYN-A.csv", _numbered("SYN-1-23"))
+    if packaged:
+        case_id = _restored_as_format_six(client, case_id)
+    _, receipt = _upload(client, case_id, "SYN-B.csv", _table([[*NUMBERED_HEAD, "备注"], [*PAYMENT_ROW, "SYN123", "合成备注"]], "csv"))
+    assert (receipt["ok"], receipt["rows_dup"]) == (1, 0)
+    assert _paid(client, case_id)[:2] == (2, "200.00")
+
+
+SERIAL_HEAD = [*PAYMENT_HEAD, "交易流水号"]
+
+
+def test_a_stored_own_transaction_number_decides_without_the_original(client, make_case):
+    case_id = make_case("Synthetic stored serial")
+    _upload(client, case_id, "SYN-A.csv", _table([SERIAL_HEAD, [*PAYMENT_ROW, "SYN-T1"], [*PAYMENT_ROW, "SYN-T2"]], "csv"))
+    restored = _restored_as_format_six(client, case_id)
+    _, receipt = _upload(client, restored, "SYN-B.csv", _table([[*SERIAL_HEAD, "柜员代码"], [*PAYMENT_ROW, "SYN-T1", "T01"],
+                                                               [*PAYMENT_ROW, "SYN-T2", "T01"]], "csv"))
+    assert (receipt["ok"], receipt["rows_dup"]) == (0, 2)
+    assert _paid(client, restored) == (2, "200.00", [])
+
+
+# L3: each committed table source records the duplicate reading it was committed under.
+def test_a_receipt_names_the_duplicate_reading_it_was_committed_under(client, make_case):
+    from app.services import import_posting_overlap
+    case_id = make_case("Synthetic receipt stamp")
+    _, receipt = _upload(client, case_id, "SYN-A.csv", _table([PAYMENT_HEAD, PAYMENT_ROW], "csv"))
+    assert receipt["posting_identity"] == {"version": import_posting_overlap.POSTING_IDENTITY_VERSION,
+                                           "policy": import_posting_overlap.SOURCE_REFERENCE_POLICY}
+
+
+# Item 2: a session previewed under an older duplicate reading commits only when both readings read its
+# rows alike. Here the older reading held two rows the current reading counts (27b3468: the commit kept
+# the frozen holds and wrote nothing).
+def test_a_session_whose_former_holds_are_now_accepted_asks_for_a_new_preview(client, make_case, monkeypatch):
+    from app import db
+    from app.services import import_posting_overlap
+    case_id = make_case("Synthetic former holds")
+    # Rows apart by a teller code and no number: two payments now; the former reading held them.
+    blob = _table([[*PAYMENT_HEAD, "柜员代码"], [*PAYMENT_ROW, "T01"], [*PAYMENT_ROW, "T02"]], "csv")
+    with monkeypatch.context() as former:
+        former.setattr(import_posting_overlap, "_unmapped_relation", lambda *args, **kwargs: ("unknown", []))
+        view = _send(client, case_id, "SYN-F.csv", blob)
+    assert view["stats"]["accepted"] == 0
+    [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
+    request = json.loads(stored["request_json"])
+    del request[import_posting_overlap.POSTING_IDENTITY_KEY]
+    db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
+    base = f"/api/v1/cases/{case_id}/imports/{view['import_id']}"
+    assert client.post(f"{base}/commit", json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}).status_code == 200
+    deadline = time.monotonic() + 30
+    while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert (job["stage"], job["error_code"]) == ("error", "posting_identity_repreview"), job
+    assert _flows(client, case_id) == []
+
+
+# Item 3 (F47): a related pair may differ in amount. Judged one payment, the record of the smaller
+# stable content key is kept and its amount counts; the pair card names that record and the exact
+# difference before and after the answer (27b3468: no kept record or difference on the pair).
+def test_a_related_pair_of_different_amounts_names_the_amount_that_counts(client, make_case):
+    import hashlib
+    from test_recheck_number_roles import REFUND_HEAD, REFUNDS, _csv, _fund, _funds, _refund
+    from test_same_side_pending import _decide, _flow_of, _group
+    case_id = make_case("Synthetic F47 amounts")
+    business, fund = _csv(REFUND_HEAD, _refund(0, trade=REFUNDS[0])), _funds(_fund(0, amount="12.30"))
+    _upload(client, case_id, "SYN-BIZ.csv", business)
+    _upload(client, case_id, "SYN-FUND.csv", fund)
+    assert _paid(client, case_id) == (2, "24.64", [1])
+    # Independent of the code: the stable key starts with the source file's digest.
+    kept = "12.34" if hashlib.sha256(business).hexdigest() < hashlib.sha256(fund).hexdigest() else "12.30"
+
+    def pair():
+        group = _group(client, case_id, _flow_of(client, case_id, ("SYN-BIZ.csv", 2)))
+        [item] = client.get(f"/api/v1/cases/{case_id}/same-side-groups/{group['group_key']}/pairs").json()["items"]
+        return item["relation"], item[item["kept"]]["amount"], item["amount_difference"]
+
+    assert pair() == ("related", kept, "0.04")
+    assert _decide(client, case_id, [("SYN-BIZ.csv", 2), ("SYN-FUND.csv", 2)], "same").status_code == 200
+    assert _paid(client, case_id) == (1, kept, [])
+    assert pair() == ("related", kept, "0.04")

@@ -20,6 +20,10 @@ HOLD = "_description_overlap_holds"
 BASIS = "同案可比原行的来源范围仍待核"
 SUPPORT_NOTE = ("同案已有同一账面观察。本行原格与已登记来源逐栏一致，原号在本表区唯一且未被其他原格引用，"
                 "作为该观察的另一独立来源，不新增资金。")
+# A member byte-identical to a registered source, or to another member of the
+# same upload, under another path: the same original uploaded again (Codex
+# recheck of 99d0198, item 3). Its rows replay their physical rows and say so.
+COPY_NOTE = "本行所在文件与已登记来源或本次上传的另一成员字节相同，是同一原件再上传：按物理行复用那一行的流水，不新增资金。"
 _TABLE_SUFFIXES = {".csv", ".tsv", ".txt", ".xls", ".xlsx"}
 _ZIP = ".zip"
 SUFFIXES = _TABLE_SUFFIXES | {_ZIP}
@@ -319,7 +323,7 @@ def _alternate(left, right):
 _BY_ORIGINALS = table.CSV_DIRECT_ORIGINAL_PROFILES | table.BANK_FEEDBACK39_WORKBOOK_PROFILES | table.TRIAL_TABLE_PROFILES
 # The duplicate rule that reads cells outside the mapped fields. It is named
 # in every note it writes, so a journal shows which rule separated or held a row.
-SOURCE_REFERENCE_POLICY = "unmapped-source-reference-v4"
+SOURCE_REFERENCE_POLICY = "unmapped-source-reference-v5"
 # The version of the duplicate reading a table preview was made under, kept on
 # its ready session like the currency interpretation. Version 1: own ledgers,
 # equivalent date/clock separators and unmapped source cells. Version 2
@@ -331,9 +335,16 @@ SOURCE_REFERENCE_POLICY = "unmapped-source-reference-v4"
 # unless one issued number or a balance proves them one; files align as
 # multisets; R1 yields to that alignment. Version 5 (F47, 2026-12-04): refund,
 # fund-flow and business numbers are issued numbers, each read by its role;
-# only a number of the row's own proves two rows one posting.
+# only a number of the row's own proves two rows one posting. Version 6
+# (coordinator review of 8fd8bad, 2026-12-04): every route and carrier alike;
+# sheets of one workbook are one file (H2); unreadable or unnamed cells are
+# two postings inside a file and possibly one across files (H3); rows with a
+# name and no account read alike (H4); one own number is one posting whatever
+# other cells differ (M1); a merchant order number is a parent number (M2);
+# a stored own transaction number decides beside unreadable cells (M5); a
+# row a special source cannot prove a copy is pending, not held (item 1).
 POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
-POSTING_IDENTITY_VERSION = 5
+POSTING_IDENTITY_VERSION = 6
 _REFERENCE_HOLDS = "_source_reference_holds"
 # Plan entries a staged preview plan must encode, so their keys are strings
 # (``number_key``) and their values lists:
@@ -349,17 +360,25 @@ NUMBER_MEMBERS = "_source_number_members"
 PENDING_BASES = ("possible",)
 
 
+# The rows this binding's reading holds by itself (``imports._bind_table_plan``).
+FRESH_HOLD = "_posting_identity_fresh_holds"
+
+
 def needs_new_preview(request, plan):
     """Whether a ready saved under an earlier duplicate reading must be previewed again.
 
-    Its preview accepted rows that this reading now keeps pending for their
-    unmapped cells. A row that preview already held (``request[HOLD]``) was
-    never accepted and asks for nothing. A preview never showed which rows
-    would be duplicates, so a changed duplicate count alone asks for nothing.
+    The generic re-preview gate (coordinator ruling 2026-12-04, item 2): a
+    session prepared under an older reading is read under both. Its preview's
+    dispositions are the rows that reading held (``request[HOLD]``); this
+    reading's are the rows it holds now (``FRESH_HOLD``). Any row accepted by
+    one and held by the other, either way, asks for a new preview: a commit
+    never writes under the frozen state of the older reading. A preview never
+    showed which rows would be duplicates, so a changed duplicate count alone
+    asks for nothing.
     """
     if not plan or request.get(POSTING_IDENTITY_KEY) == POSTING_IDENTITY_VERSION:
         return False
-    return bool(set(plan.get(_REFERENCE_HOLDS, ())) - set(request.get(HOLD, ())))
+    return set(plan.get(FRESH_HOLD, ())) != set(request.get(HOLD, ()))
 DISTINCT_REFERENCE = importer.DISTINCT_REFERENCE
 # A closed list of headings whose values an issuer assigns once per posting.
 # F47 (2026-12-04) adds refund, fund-flow and business numbers (退款单号,
@@ -374,7 +393,7 @@ _ISSUED_NUMBER = re.compile(r"(?:流水号|流水编号|流水单号|凭证号|�
 # ...). Only own numbers prove two rows one payment; a related number equal
 # to another row's own number links two observations (``app.same_side_pairs``).
 OWN, PARENT, RELATED = "own", "parent", "related"
-_PARENT_NUMBER = re.compile(r"(?:原始?|父|上级)[㐀-鿿]{0,4}订单(?:号|编号)$")
+_PARENT_NUMBER = re.compile(r"(?:(?:原始?|父|上级)[㐀-鿿]{0,4}订单|商户订单)(?:号|编号)$")
 _RELATED_NUMBER = re.compile(r"(?:业务单号|业务凭证号|业务凭证编号"
                              r"|原始?(?:交易|支付)?(?:交易号|交易单号|交易编号|流水号|流水编号|流水单号|凭证号|凭证编号))$")
 # Generic headings: a cell under one takes the role of the column of its row
@@ -428,6 +447,21 @@ def _unmapped_cells(original, mapped):
     if any(_cell_literal(literals[index]) for index in ambiguous if index < len(literals)):
         return None
     return {name: (index, _cell_literal(literals[index]) if index < len(literals) else "") for index, name in named}
+
+
+def _named_cells(original, mapped):
+    """``(named cells, unnamed literals)`` of a readable original row, None when the row cannot be read.
+
+    ``_unmapped_cells`` for rows whose unnamed columns (or later columns of a
+    repeated name) hold text: those literals are kept apart, in column order,
+    so two rows of one file can still be compared (H3).
+    """
+    if not original or original[2] is None or len(original) < 11:
+        return None
+    headings, literals = original[2]
+    named, ambiguous = _heading_plan(headings, original[10] | mapped)
+    return ({name: (index, _cell_literal(literals[index]) if index < len(literals) else "") for index, name in named},
+            tuple(_cell_literal(literals[index]) if index < len(literals) else "" for index in ambiguous))
 
 
 @lru_cache(maxsize=4096)
@@ -704,28 +738,33 @@ def _unmapped_relation(item, original, other, mapped):
     file are two postings and no pair is left to the user (``("apart",
     numbers, columns)``), unless they are proved one: they state a number of
     their own (an unmapped own-role number or the mapped transaction number in
-    that role, F47; a parent or related number alone is none) and differ in
-    nothing else or in their row ordinal (序号, 行号 ...) alone, or a running
-    balance proves a repeated print. ``None``: one posting; also when either
-    row cannot be read (the former merge is kept). ``("unknown", columns)``:
-    rows under one issued number whose other cells of no established role
-    differ: neither proved one nor shown two, the row stays pending.
-    ``("balance", numbers, columns, otherwise)``: rows stating a balance that
-    may prove a repeated print; the caller asks the balance
-    (``_balance_proves_one_posting``) and reads ``otherwise`` (``"unknown"``
-    or ``"apart"``) when it does not. ``numbers`` is ``(issued numbers, row
-    ordinals)`` of the first row.
+    that role, F47; a parent or related number alone is none), whatever other
+    unfamiliar or blank cells differ (``("one", columns)``, the differences
+    named in the explanation, M1; None when nothing but a row ordinal
+    differs), or a running balance proves a repeated print
+    (``("balance", numbers, columns, "apart")``: the caller asks
+    ``_balance_proves_one_posting`` and reads ``apart`` when it does not). A
+    row that cannot be read, or a cell no heading names that differs, is
+    ``apart`` (H3: unknown is never one posting inside a file). ``numbers`` is
+    ``(issued numbers, row ordinals)`` of the first row.
     """
-    left = _unmapped_cells(original, mapped)
-    right = _unmapped_cells(other, mapped)
+    left = _named_cells(original, mapped)
+    right = _named_cells(other, mapped)
     if left is None or right is None:
-        return None
+        # A row that cannot be read is unknown: inside one file never one
+        # posting with another (H3, coordinator review of 8fd8bad).
+        return "apart", ({}, {}), []
+    (left, left_unnamed), (right, right_unnamed) = left, right
     numbers = (_issued_numbers(left), _row_ordinals(left))
     issued = vector_relation(numbers[0], _issued_numbers(right))
     if issued != "same":
         names = sorted(name for name in left.keys() | right.keys() if _issued(name)
                        and not _same_number(name, left.get(name, (None, ""))[1], right.get(name, (None, ""))[1]))
         return issued, numbers, [(name, (left.get(name) or right[name])[0] + 1) for name in names]
+    if left_unnamed != right_unnamed:
+        # A cell no heading names differs: what it states is unknown, so the
+        # rows are two postings (H3).
+        return "apart", numbers, []
     differing = sorted(name for name in left.keys() | right.keys()
                        if not _issued(name)
                        and not _same_number(name, left.get(name, (None, ""))[1], right.get(name, (None, ""))[1])
@@ -735,17 +774,14 @@ def _unmapped_relation(item, original, other, mapped):
     cited = [(name, (left.get(name) or right[name])[0] + 1) for name in differing]
     # Only a number of the rows' own proves them one (F47): a shared parent
     # or related number alone never does.
-    numbered = states_own_number(item.get("trade_no"), numbers[0], _trade_heading(item, original, mapped))
-    ordinals = [name for name in differing if name in _ROW_ORDINAL]
-    listed = len(ordinals) == len(differing) and all(
-        name in left and name in right and _usable_reference(left[name][1]) and _usable_reference(right[name][1])
-        for name in ordinals)
-    if numbered and listed:
-        return None
+    if states_own_number(item.get("trade_no"), numbers[0], _trade_heading(item, original, mapped)):
+        # One number of their own and equal facts: one posting, whatever other
+        # unfamiliar or blank cells differ (M1); the explanation names them
+        # (a differing row ordinal is what two printed rows show anyway).
+        noted = [cell for cell in cited if cell[0] not in _ROW_ORDINAL]
+        return ("one", noted) if noted else None
     if item.get("balance") not in (None, ""):
-        return "balance", numbers, cited, "unknown" if numbered else "apart"
-    if numbered:
-        return "unknown", cited
+        return "balance", numbers, cited, "apart"
     return "apart", numbers, cited
 
 
@@ -757,18 +793,22 @@ def _regions_relation(item, original, other, mapped, other_mapped):
     posting when the rows state one (or the mapped transaction number);
     rows stating a balance are ``("balance", numbers, [], "apart")`` (a page
     of an export repeating the last row of the page before may be a reprint);
-    otherwise ``apart``. None when a row cannot be read.
+    otherwise ``apart``, as is a row that cannot be read or an unnamed cell
+    that differs (H3).
     """
-    left = _unmapped_cells(original, mapped)
-    right = _unmapped_cells(other, other_mapped)
+    left = _named_cells(original, mapped)
+    right = _named_cells(other, other_mapped)
     if left is None or right is None:
-        return None
+        return "apart", ({}, {}), []
+    (left, left_unnamed), (right, right_unnamed) = left, right
     numbers = (_issued_numbers(left), _row_ordinals(left))
     issued = vector_relation(numbers[0], _issued_numbers(right))
     if issued != "same":
         names = sorted(name for name in left.keys() | right.keys() if _issued(name)
                        and not _same_number(name, left.get(name, (None, ""))[1], right.get(name, (None, ""))[1]))
         return issued, numbers, [(name, (left.get(name) or right[name])[0] + 1) for name in names]
+    if [text for text in left_unnamed if text] != [text for text in right_unnamed if text]:
+        return "apart", numbers, []
     if states_own_number(item.get("trade_no"), numbers[0], _trade_heading(item, original, mapped)):
         return None
     if item.get("balance") not in (None, ""):
@@ -1032,7 +1072,7 @@ def _group_bijection(region, column, literal, members, old):
 
 
 def _registered_replays(present, entries, members, journal, ordinary, rank, container, foldable, archived=frozenset(),
-                        created=None):
+                        created=None, copied=None):
     """Rows that replay a physical row this case already registered.
 
     The same member bytes at the same physical row, with the stored facts and
@@ -1044,7 +1084,8 @@ def _registered_replays(present, entries, members, journal, ordinary, rank, cont
     or an archive member (``archived`` sources) of those bytes, under any
     member path: a member byte-identical to a registered source is that
     original uploaded again (Codex recheck of 99d0198, item 3). Any further
-    comparable row stays under the guard. Returns ``{plan position: flow id}``.
+    comparable row stays under the guard. Returns ``{plan position: flow id}``;
+    ``copied`` collects the archive positions replayed under another path.
     A standalone row registered on more than one flow (another carrier once
     kept it apart) replays the flow it wrote (``created``), so a row ruling
     D3 books apart keeps its own payment.
@@ -1077,6 +1118,8 @@ def _registered_replays(present, entries, members, journal, ordinary, rank, cont
                     and unchanged(item, prior)):
                 replays[item["_source_row"]] = fid
                 taken.add(fid)
+                if copied is not None:
+                    copied.add(item["_source_row"])
                 break
     return replays
 
@@ -1137,6 +1180,28 @@ def folding_profile(profile):
             and profile in table.SUPPORTED_PROFILES)
 
 
+# Sources that keep their own rule of meeting registered rows and take part in
+# same-side pending pairs as ``special`` (``same_side_kind``).
+SPECIAL_PROFILES = frozenset(_BY_ORIGINALS | {table_archive.TRIAL_MEMBER_PROFILE})
+
+
+def same_side_kind(profile):
+    """``table``, ``record``, ``special`` or None: how rows of a source take part in same-side pending pairs.
+
+    ``pending_kind``, and ``special`` for a source that keeps its own rule of
+    meeting registered rows: a direct-read CSV, a bank 39-column workbook, a
+    trial table and an archive of trial members. Their rows take part too
+    (coordinator ruling 2026-12-04, item 1: a row left pending is visible like
+    any other, a dot now and 2+1 later); beside a row of another file under
+    the same numbers that their originals do not prove a copy of, the pair is
+    pending as ``unproved`` (``app.same_side_pairs``).
+    """
+    kind = pending_kind(profile)
+    if kind is None and profile in SPECIAL_PROFILES:
+        return "special"
+    return kind
+
+
 def pending_kind(profile):
     """``table``, ``record`` or None: how rows of a source meet same-side pending pairs (M4).
 
@@ -1169,8 +1234,14 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
     (``record_number_cells``) and its package.
     """
     docs = {d["member_path"]: d for d in plan["documents"]}
+    def unnamed(columns):
+        """A blank or repeated heading: a cell under it may state a number no heading names (H3)."""
+        names = [table._norm(name) for name in columns]
+        return (any(not name or name.lower().startswith("unnamed") or re.fullmatch(r"未命名列\d+", name) for name in names)
+                or len(set(names)) < len(names))
+
     wanted_members = {path for path, d in docs.items()
-                      if len(d.get("header_rows") or ()) > 1
+                      if len(d.get("header_rows") or ()) > 1 or unnamed(d.get("columns") or ())
                       or any(_issued(name) or name in _ROW_ORDINAL for name in map(table._norm, d.get("columns") or ()))}
     # A one-region table with no such heading states no number on any row.
     complete = {path for path, d in docs.items() if path not in wanted_members and len(d.get("header_rows") or ()) == 1}
@@ -1294,6 +1365,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     plan.pop(NUMBER_CELLS,None)
     plan.pop(NUMBER_MEMBERS,None)
     plan.pop("_former_fold_rows",None)
+    plan.pop(FRESH_HOLD,None)
     if not rows or not session or session["suffix"] not in SUFFIXES:
         return set()
     archived = session["suffix"] == _ZIP
@@ -1322,7 +1394,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     record_b1 = pending_kind(plan["profile"]) == "record"
     # This upload's tables, decoded once for the cells and the competing rows.
     decoded = {}
-    if commit and (folding or container or evidence):
+    if commit and (folding or container or evidence or plan["profile"] in _BY_ORIGINALS):
         # Every table, archive member and evidence table registers the cells
         # a later import or the same-side analysis compares (M5, review
         # item 9): a restored package then reads as the originals did.
@@ -1330,8 +1402,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     incoming = defaultdict(list)
     for row in rows:
         # The guard only acts on a comparable monetary observation in this
-        # case, with its own clock basis and at least one known endpoint.
-        if row.get("currency") and (row.get("payer_account") or row.get("payee_account")):
+        # case, with its own clock basis and at least one known endpoint: an
+        # account, or only a name (H4: ruling D3 never depends on accounts).
+        if row.get("currency") and (row.get("payer_account") or row.get("payee_account")
+                                    or row.get("payer_name") or row.get("payee_name")):
             incoming[_key(row)].append(row)
     if not incoming:
         return set()
@@ -1394,7 +1468,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 scopes[src, member, number] = declared
             if voucher:
                 vouchered.add(fid)
-            if pending_kind(version) and not voucher:
+            if same_side_kind(version) and not voucher:
                 pending_rows.add((src, member, number))
             if replayable and version in linkable:
                 journal[src, member, number] = record_key
@@ -1458,6 +1532,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
 
     held = set()
     groups = {}
+    # {position: its posting's root}: rows released from an unproved-copy hold (item 1).
+    unproved = {}
     linked = plan.get("_trial_occurrence_links", {})
     # Registered archive members and evidence tables whose bytes a member of
     # this upload may repeat (item 3), beside ordinary standalone CSVs.
@@ -1466,7 +1542,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     # that original uploaded again (Codex recheck of 99d0198, item 3): each
     # of its rows follows the same physical row of the first copy, whatever
     # the carrier. {position: the first copy's position}.
-    first_copy, all_copies = {}, {}
+    first_copy, all_copies, copied_rows = {}, {}, set()
     if container or evidence:
         for member_row in plan["members"]:
             # Only table members (an evidence plan's ``transaction``) are copies
@@ -1478,17 +1554,36 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
 
     by_position = {row["_source_row"]: row for row in rows}
 
+    def file_of(member):
+        """The physical file a member belongs to (H2): every sheet of one workbook is one file."""
+        if not container and not evidence:
+            return ""
+        return table.archive_workbook_path(member) or member
+
     def reprint(first, second):
         """The one call of the balance proof (D3): row ``second`` a reprint of row ``first``."""
         return _balance_proves_one_posting(plan, by_position, min(first, second), max(first, second))
 
     def settled(relation, pos, peer_pos):
-        """A within-file relation with its balance question answered: None (one posting) or the fallback."""
+        """A within-file relation with its balance question answered: None (one posting) or the fallback.
+
+        ``("one", columns)`` (M1) is one posting; the later row's explanation
+        names the cells that differ.
+        """
+        if relation is not None and relation[0] == "one":
+            later, earlier = max(pos, peer_pos), min(pos, peer_pos)
+            cells = "、".join(f"C{column}「{name}」" for name, column in relation[1][:8])
+            note = (f"同表第{plan['records'][earlier - 1]['source_row']}行与本行本笔编号相同、规范字段相同，"
+                    f"未映射的原格{cells}原值不同，按同一编号记为一笔（{SOURCE_REFERENCE_POLICY}）。")
+            details = plan["records"][later - 1]["details"]
+            if note not in details.get("reason", ""):
+                details["reason"] = (details.get("reason", "") + " " + note).strip()
+            return None
         if relation is None or relation[0] != "balance":
             return relation
         if reprint(pos, peer_pos):
             return None
-        return ("unknown", relation[2]) if relation[3] == "unknown" else ("apart", relation[1], relation[2])
+        return "apart", relation[1], relation[2]
 
     def foldable(item, fid):
         # A standalone table folds a row without a number into a flow that
@@ -1562,7 +1657,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         replays = _registered_replays([entry for entry in present if entry[0]["_source_row"] not in held
                                        and entry[0]["_source_row"] not in copies],
                                       history.get(key, ()), members, journal, ordinary, rank, container, foldable,
-                                      archived_sources, created) if replayable else {}
+                                      archived_sources, created, copied_rows) if replayable else {}
         if container:
             # Another member path of the same bytes is no record key the
             # writer reuses: name the flow.
@@ -1580,6 +1675,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         # table meets the registered flows of its facts, ``(replayed flow,
         # flows it reads as row for row, all flows of its facts)``.
         separate, one, reading = {}, _UnionFind(), {}
+        # Rows held because a source read through its originals states their
+        # numbers and its originals do not prove them a copy (item 1).
+        unproved_here = set()
 
         def separated(pos, numbers, cited, where, note=None, basis=None, pending=True):
             """Keep a row apart: a payment of its own unless a registered flow of its kind takes it below.
@@ -1660,7 +1758,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                                and scopes[entry[2], entry[3], entry[5]] != scope for entry in entries)):
                     continue
                 found = [registered_numbers(entry) for entry in entries]
-                if all(numbers_read is not None and vector_relation(numbers, numbers_read[1]) == "same"
+                # Unknown registered cells decide nothing, unless the stored
+                # transaction number is the record's own (M5).
+                own_serial = trade_role(item.get("trade_no"), numbers, None) == OWN
+                if all(own_serial if numbers_read is None else vector_relation(numbers, numbers_read[1]) == "same"
                        for numbers_read in found):
                     # A time written otherwise is one reading only for a copy:
                     # any other cell both name differing, or unreadable, holds
@@ -1697,19 +1798,20 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 if (pos in held or pos in bound or pos in copies or not original or original[2] is None
                         or occurrence_row(pos)):
                     continue
-                # Rows of one member in two table regions are rows of one file too.
-                regions[member, facts(item)].append((pos, item, member, number, original))
+                # Rows of one member in two table regions, and of two sheets of
+                # one workbook member, are rows of one file too (H2).
+                regions[file_of(member), facts(item)].append((pos, item, member, number, original))
             for rows_here in regions.values():
                 rows_here.sort(key=lambda row: row[0])
                 relations = {}
                 for index, (pos, item, member, number, original) in enumerate(rows_here):
-                    for peer_pos, _, _, _, other in rows_here:
+                    for peer_pos, _, peer_member, _, other in rows_here:
                         if peer_pos != pos:
                             relations[pos, peer_pos] = settled(
                                 _unmapped_relation(item, original, other, region_mapped(member, original))
-                                if original[0] == other[0] else
+                                if member == peer_member and original[0] == other[0] else
                                 _regions_relation(item, original, other, region_mapped(member, original),
-                                                  region_mapped(member, other)), pos, peer_pos)
+                                                  region_mapped(peer_member, other)), pos, peer_pos)
                 for pos, item, member, number, original in rows_here:
                     found = [(peer_pos, relations[pos, peer_pos]) for peer_pos, *_ in rows_here if peer_pos != pos]
                     unknown = next((relation for _, relation in found if relation is not None and relation[0] == "unknown"), None)
@@ -1783,7 +1885,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 # one with an earlier row already follow it, ``member_twin``).
                 postings = defaultdict(list)
                 for record in records:
-                    mine = postings[record[2]]
+                    mine = postings[file_of(record[2])]
                     if (mine and occurrence_row(record[0]) and occurrence_row(mine[0][0][0])
                             and (states_own_number(record[1].get("trade_no"), record[5], _trade_heading(
                                 record[1], record[4], region_mapped(record[2], record[4])))
@@ -1887,14 +1989,21 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 # Fact-equal rows of one standalone table: the cells no field
                 # reads say whether they are one posting or two (ruling D3).
                 relation = None
-                if (within and peer is not item and original and other and member == peer_member
+                if (within and peer is not item and file_of(member) == file_of(peer_member)
                         and facts(item) == facts(peer)):
-                    relation = settled(
-                        _unmapped_relation(item, original, other, mapped) if original[0] == other[0] else
-                        _regions_relation(item, original, other, mapped, region_mapped(peer_member, other)),
-                        pos, peer["_source_row"])
-                    if (relation is None and _unmapped_cells(original, mapped) is not None
-                            and _unmapped_cells(other, region_mapped(peer_member, other)) is not None):
+                    if not original or not other:
+                        # A row that cannot be read is unknown: inside one file
+                        # never one posting with another (H3).
+                        relation = ("apart", ({}, {}), [])
+                    else:
+                        # Two regions, or two sheets of one workbook, are one
+                        # file read by their numbers (H2).
+                        relation = settled(
+                            _unmapped_relation(item, original, other, mapped)
+                            if member == peer_member and original[0] == other[0] else
+                            _regions_relation(item, original, other, mapped, region_mapped(peer_member, other)),
+                            pos, peer["_source_row"])
+                    if relation is None:
                         one.union(pos, peer["_source_row"])
                 if relation is not None and relation[0] == "apart":
                     # Two physical rows of one file, no number and no balance
@@ -1972,6 +2081,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 for fid in [fid for fid, entries in flows.items() if any(by_original(entry) for entry in entries)]:
                     del flows[fid]
                 own_bytes = (members.get(member), number)
+                # The stored transaction number, when it is this row's own (F47).
+                own_serial = trade_role(item.get("trade_no"), own_numbers, _trade_heading(item, original, mapped)) == OWN
 
                 def state(entries):
                     """How this row reads against one registered flow; None when only rows of
@@ -1984,8 +2095,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                         # Cells that can no longer be read are unknown, never the
                         # same: read conservatively as possibly one number, the
                         # row counted on its own and left to the user (Codex
-                        # recheck of 99d0198, items 6 and 11).
-                        found.add("possible" if numbers is None else vector_relation(own_numbers, numbers[1]))
+                        # recheck of 99d0198, items 6 and 11). Unless the stored
+                        # fields decide (M5): the facts both rows share include
+                        # the transaction number, and as this row's own number it
+                        # names one posting, which no original is needed to read.
+                        found.add(("same" if own_serial else "possible") if numbers is None
+                                  else vector_relation(own_numbers, numbers[1]))
                     if not found:
                         return None
                     if "distinct" in found:
@@ -2046,6 +2161,19 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                            "，本行按原行另行登记；本行载有已核凭证，不作同侧待核" if verified else
                            "，本行按原行另行登记；那条记录的来源不参与同侧待核")
                         + f"（{SOURCE_REFERENCE_POLICY}）。"))
+            if folding and own_cells is None and pos not in bound and pos not in held:
+                # A row whose cells cannot all be read or named (H3): it never
+                # joins a registered flow by its numbers, which are unknown,
+                # and is pending beside the registered rows of its facts (the
+                # analysis links an unread row as "possible"). The same bytes
+                # still replay their physical row.
+                theirs = {entry[0] for entry in history.get(key, ()) if own == (
+                    importer._posting_key(entry[1]), entry[1].get("self_account") or "", entry[1].get("self_name") or "")}
+                reading[pos] = (replays.get(pos), [], len(theirs))
+                if theirs - {replays.get(pos)} and replays.get(pos) is None:
+                    separated(pos, ({}, {}), [], "本案已登记来源", note=(
+                        f"本行有无法读取或无列名的原格，编号无从比较：本案已登记来源另有规范字段相同的原行，"
+                        f"本行按原行另行登记并待核（{SOURCE_REFERENCE_POLICY}）。"))
             if (within and not folding and pos not in bound and pos not in held and original
                     and original[2] is not None):
                 # A table read through its originals: D3 decides its rows within
@@ -2092,11 +2220,21 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 if evidence and _declared(scope) and scopes.get((src, old_member, old_number), scope) != scope:
                     continue
                 other = old.get(src,{}).get((old_member,old_number))
-                if pos in separate and own == (
-                        importer._posting_key(prior), prior.get("self_account") or "", prior.get("self_name") or ""):
-                    # Decided above, flow by flow (B1, D3).
+                if ((pos in separate or folding and pos in reading and previous[src][2] not in _BY_ORIGINALS)
+                        and own == (importer._posting_key(prior), prior.get("self_account") or "",
+                                    prior.get("self_name") or "")):
+                    # Decided above, flow by flow (B1, D3): by its numbers, by
+                    # the stored own transaction number beside cells that can no
+                    # longer be read (M5), or as unknown itself (H3).
                     continue
-                unavailable = (archived and original is None) or (other is None and original and original[4])
+                # An original that can no longer be read is needed only when the
+                # stored fields cannot decide (M5): fields that already differ
+                # (a summary, a name, the transaction number) decide as they
+                # would beside a readable original, without it.
+                stored_apart = own != (importer._posting_key(prior), prior.get("self_account") or "",
+                                       prior.get("self_name") or "")
+                unavailable = not stored_apart and (
+                    (archived and original is None) or (other is None and original and original[4]))
                 prior_needs_original = previous[src][2] in table.CSV_DIRECT_ORIGINAL_PROFILES | table.BANK_FEEDBACK39_WORKBOOK_PROFILES
                 if (not compare_originals and not prior_needs_original and not alternate and not unavailable
                         and not _alternate(original, other)):
@@ -2108,13 +2246,16 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                         or not archived and original and other and member == old_member and original[0] == other[0]
                            and original[2] is not None and original[2] == other[2]):
                     continue
-                if (special_here or previous[src][2] in _BY_ORIGINALS) and _shared_relation(
+                special_pair = special_here or previous[src][2] in _BY_ORIGINALS
+                if special_pair and _shared_relation(
                         own_all, (registered_numbers((fid, prior, src, old_member, sha, old_number, alternate))
                                   or (None, None))[1]) != "same":
                     met_apart = True
                     continue
                 held.add(item["_source_row"])
                 contested[item["_source_row"]]=(item,original,key,number)
+                if special_pair:
+                    unproved_here.add(item["_source_row"])
                 break
             if met_apart and pos not in held:
                 note = (f"本案已登记来源（或本行来源）按原件判重，规范字段相同的原行所载编号不同或可能不同、无从证明是同一行，"
@@ -2150,11 +2291,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 # Slots: ("flow", registered flow) or ("new", the leader of a
                 # posting whose new payment a posting of another member shares).
                 new_slots, assigned, notes, refolded = [], {}, {}, set()
-                for member in sorted({located[leader][1] for leader in leaders}):
-                    mine = [leader for leader in leaders if located[leader][1] == member]
+                # One physical file at a time (H2): every sheet of a workbook
+                # is one file, so its postings never share a flow.
+                for physical in sorted({file_of(located[leader][1]) for leader in leaders}):
+                    mine = [leader for leader in leaders if file_of(located[leader][1]) == physical]
                     used = set()
                     owner = _replay_owners([(leader, pos, reading[pos][0]) for leader in mine for pos in postings[leader]],
-                                           lambda pos: (members.get(member), plan["records"][pos - 1]["source_row"]), created)
+                                           lambda pos: (members.get(located[pos][1]), plan["records"][pos - 1]["source_row"]),
+                                           created)
                     for leader in mine:
                         for pos in postings[leader]:
                             replay = reading[pos][0]
@@ -2233,6 +2377,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                     (pos, fid, number, history.get(key,())))
             elif reason == "short_reference":
                 plan.setdefault("_card_conflict_notes",{})[pos]=SHORT_REFERENCE_NOTE
+        # The rows of this file proved one posting share one release below.
+        unproved.update((pos, one.find(pos)) for pos in unproved_here)
         for anchor,entries in established.items():
             eligible=[item for item,_,_,_ in entries if item["_source_row"] in authorized and item["_source_row"] not in held]
             if not eligible:
@@ -2248,11 +2394,27 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         if _group_bijection(region, column, literal, members, old):
             for pos, fid, _, _ in members:
                 _support(plan, held, pos, fid)
+    # Item 1 (coordinator ruling 2026-12-04): a row the originals did not prove
+    # a copy of under the same numbers is not held in silence. It is a payment
+    # of its own, pending beside that row (the same-side dot, ``unproved``).
+    for pos, root in sorted(unproved.items()):
+        if pos not in held:
+            continue
+        held.discard(pos)
+        if not container and not evidence:
+            plan.setdefault("_card_posting_keys", {})[pos] = (
+                DISTINCT_REFERENCE, hashlib.sha256(json.dumps(["d3-unproved", root]).encode()).hexdigest(), None, pos)
+        note = (f"本案已登记来源（或本行来源）按原件判重，规范字段相同的原行所载编号相同，原件比对未能证明本行是那一行的副本："
+                f"本行按原行另行登记，与那一行同侧待核（{SOURCE_REFERENCE_POLICY}）。")
+        details = plan["records"][pos - 1]["details"]
+        if note not in details.get("reason", ""):
+            details["reason"] = (details.get("reason", "") + " " + note).strip()
     # The rows of a repeated member go where the first copy's rows went.
     for pos, leader in sorted(all_copies.items()):
         if leader in held:
             held.add(pos)
             continue
+        copied_rows.add(pos)
         if leader in plan.get("_former_fold_rows", ()):
             plan["_former_fold_rows"].append(pos)
         if (existing := plan.get("_card_existing_postings", {}).get(leader)) is not None:
@@ -2261,6 +2423,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         plan.setdefault("_card_posting_keys", {})[pos] = plan.get("_card_posting_keys", {}).get(leader) or (
             first.get("_source_posting_record_key", first["_record_key"]), first.get("_occurrence_key"),
             first.get("_occurrence_scope"), leader)
+    for pos in sorted(copied_rows - held):
+        details = plan["records"][pos - 1]["details"]
+        if COPY_NOTE not in details.get("reason", ""):
+            details["reason"] = (details.get("reason", "") + " " + COPY_NOTE).strip()
     return held
 
 

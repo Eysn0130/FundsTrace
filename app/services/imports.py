@@ -69,7 +69,7 @@ _messages = {"parsing": "解析文件…", "importing": "写入流水…", "done
 _errors = {"import_interrupted": "上次导入被中断，未完成的数据已回滚，请确认后重试",
            "preview_history_changed": "本案其他来源已变化，可入账的原行与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
-           "posting_identity_repreview": "原行判重的读法已更新，旧预览接纳的行现在待核。请按同一原件重新预览后确认。",
+           "posting_identity_repreview": "原行判重的读法已更新，旧预览中的行现在处置不同（接纳或待核）。请按同一原件重新预览后确认。",
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
            "layout_preview_changed": "已确认物理表区的案件来源发生变化，请上传原件重新核对",
            "source_changed": "上传文件校验失败，请重新上传文件",
@@ -982,7 +982,14 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
                 and plan["profile"] in table_import.SUPPORTED_PROFILES | table_archive.SUPPORTED_PROFILES):
             from . import import_posting_overlap
             rows, stats = parsed[4:6]
-            holds = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit) | set(retained_holds)
+            fresh = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit)
+            if commit:
+                # What this reading holds by itself, before a frozen preview's
+                # holds join it: the re-preview gate compares the two readings
+                # (item 2). Only the commit reads it; a preview's plan stays as
+                # the preview cache stamped it.
+                plan[import_posting_overlap.FRESH_HOLD] = sorted(fresh)
+            holds = fresh | set(retained_holds)
             if holds:
                 plan[import_posting_overlap.HOLD] = sorted(holds)
                 for number in holds:
@@ -2221,7 +2228,8 @@ def _receipt(raw):
             "bad_examples": raw.get("bad_examples", []), "self_accounts": raw.get("self_accounts", []),
             "self_accounts_count": raw.get("self_accounts_count", 0), "main_matched": raw.get("main_matched", []),
             "accounts_in_batch": raw.get("accounts_in_batch", 0), "main_detected": raw.get("main_detected", [])}
-    for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections"):
+    for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections",
+                "posting_identity"):
         if key in raw:
             result[key] = raw[key]
     return result
@@ -2460,6 +2468,12 @@ def _run(import_id):
                 # held row wrote no link and moves nothing.
                 corrections = correct_former_folds(session["case_id"], import_id,
                                                    sorted(set((table_plan or {}).get("_former_fold_rows", ()))))
+                # The duplicate reading this source was committed under (L3), as
+                # the reading keys are kept with their session.
+                if (table_plan or {}).get("profile") in (
+                        set(table_import.SUPPORTED_PROFILES) | set(table_archive.SUPPORTED_PROFILES)) - set(_PDF_PROFILES):
+                    from .import_posting_overlap import POSTING_IDENTITY_VERSION, SOURCE_REFERENCE_POLICY
+                    receipt["posting_identity"] = {"version": POSTING_IDENTITY_VERSION, "policy": SOURCE_REFERENCE_POLICY}
                 if corrections:
                     receipt.update(rows_corrected=len(corrections), source_corrections=corrections)
                     from app import analysis_snapshot

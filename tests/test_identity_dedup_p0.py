@@ -90,7 +90,7 @@ def test_two_payment_instructions_with_distinct_numbers_remain_two_flows(client,
     assert len(_flows(client, case_id)) == 2
 
 
-def test_rows_differing_only_in_an_unmapped_remark_stay_one_flow(client, make_case):
+def test_rows_differing_only_in_an_unmapped_remark_are_two_payments_unless_one_number_names_them(client, make_case):
     """A free remark beside the mapped summary is no evidence of a second settlement, nor of one.
 
     Ruling D3 (2026-12-04): the remark aside, the rows are equal and state no issuer number and no
@@ -107,12 +107,13 @@ def test_rows_differing_only_in_an_unmapped_remark_stay_one_flow(client, make_ca
     assert (result["ok"], result["rows_dup"]) == (1, 1)
 
 
-def test_rows_differing_in_a_column_of_unknown_role_stay_pending(client, make_case):
+def test_rows_differing_in_a_column_of_unknown_role_are_two_payments_or_one_under_one_number(client, make_case):
     """A teller code differs on two rows of one file, which state no issuer number and no balance.
 
     Ruling D3 (2026-12-04): two physical rows of one file are two payments unless one issuer number or a
-    balance proves them one: two payments, no dot (formerly both held, adding nothing). Under one issuer
-    number the differing code leaves both rows pending (``TELLER_NUMBERED``, below)."""
+    balance proves them one: two payments, no dot (formerly both held, adding nothing). Under one number
+    of the record's own they are one payment whatever the code (review of 8fd8bad, M1; formerly both
+    held), and the explanation names the differing code (``TELLER_NUMBERED``, below)."""
     case_id = make_case()
     blob = _table([[*PAYMENT_HEAD, "柜员代码"], [*PAYMENT_ROW, "T01"], [*PAYMENT_ROW, "T02"]], "csv")
     view = _send(client, case_id, "tellers.csv", blob)
@@ -123,14 +124,14 @@ def test_rows_differing_in_a_column_of_unknown_role_stay_pending(client, make_ca
     assert _graph(client, case_id, [item["id"] for item in items])["same_side_pending"] == []
     numbered = make_case("Synthetic numbered tellers")
     view = _send(client, numbered, "tellers.csv", TELLER_NUMBERED)
-    assert _commit(client, numbered, view)["ok"] == 0
-    assert _flows(client, numbered) == []
+    assert (_commit(client, numbered, view)["ok"], len(_flows(client, numbered))) == (1, 1)
     records = client.get(f"/api/v1/cases/{numbered}/imports/{view['import_id']}/records").json()["items"]
-    assert [record["disposition"] for record in records] == ["unresolved", "unresolved"]
+    assert [record["disposition"] for record in records] == ["imported", "duplicate"]
+    assert "柜员代码" in records[1]["details"]["reason"]
 
 
-# Two rows under one issuer number whose teller code differs: neither proved one nor shown two, held
-# (ruling D3 leaves this hold; without the number the rows are two payments).
+# Two rows under one number of the record's own whose teller code differs: one payment (M1; held
+# before the review of 8fd8bad); without the number the rows are two payments.
 TELLER_NUMBERED = _table([[*PAYMENT_HEAD, "支付唯一编号", "柜员代码"], [*PAYMENT_ROW, "PAY0001", "T01"],
                           [*PAYMENT_ROW, "PAY0001", "T02"]], "csv")
 
@@ -250,7 +251,7 @@ def test_a_task_number_is_not_an_issued_posting_number(client, make_case):
     assert (result["ok"], result["rows_dup"]) == (1, 1)
 
 
-def test_a_row_without_an_ordinal_beside_a_list_numbered_apart_is_counted_and_pending(client, make_case):
+def test_a_row_without_an_ordinal_beside_a_list_numbered_apart_adds_nothing(client, make_case):
     """The list's two rows state no number and differ only by their ordinal; a plain file states the row once.
 
     Ruling D3 (2026-12-04): the list's rows are two payments, no dot, and the plain row is the same kind
@@ -666,29 +667,48 @@ def _former_ready(client, case_id, monkeypatch, blob, versioned=False):
     [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
     request = json.loads(stored["request_json"])
     # F47 (2026-12-04) reads issued numbers by their role: duplicate reading version 5 (was 4).
-    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 5
+    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 6
     if not versioned:
         del request[import_posting_overlap.POSTING_IDENTITY_KEY]
         db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
     return view
 
 
+def _respelled_beside_a_registered_row(client, case_id):
+    """A registered row, and another file's row of its number whose time is respelled and whose ordinal
+    differs: the current reading holds the later row (Codex recheck of 99d0198, item 6). Under one own
+    number the rows of one file no longer hold (M1), so the hold the gate tests need is across files."""
+    from test_recheck_carriers import SPACE_FILE, T_FILE
+    _import(client, case_id, *T_FILE)
+    return SPACE_FILE[1]
+
+
+def _former_respelling(monkeypatch):
+    """The former reading: a respelled time read as the same time, whatever other cells differ."""
+    from app.services import import_posting_overlap
+    monkeypatch.setattr(import_posting_overlap, "_respelled_differences", lambda *args, **kwargs: [])
+
+
 def test_a_ready_saved_under_the_former_duplicate_reading_asks_for_a_new_preview(client, make_case, monkeypatch):
-    """Its preview accepted two rows that the unmapped teller code now keeps pending (under one issuer
-    number: ruling D3 counts two rows without a number as two payments, so they would not be held)."""
+    """Its preview accepted a row that the current reading holds (the respelled row beside a registered
+    row whose ordinal differs; formerly two rows of one file under one number and two teller codes,
+    which M1 now counts as one payment)."""
     case_id = make_case()
-    blob = TELLER_NUMBERED
-    view = _former_ready(client, case_id, monkeypatch, blob)
-    assert view["stats"]["accepted"] == 2
+    blob = _respelled_beside_a_registered_row(client, case_id)
+    with monkeypatch.context() as former:
+        _former_respelling(former)
+        view = _former_ready(client, case_id, former, blob)
+    assert view["stats"]["accepted"] == 1
     base = f"/api/v1/cases/{case_id}/imports/{view['import_id']}"
     assert client.post(f"{base}/commit", json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []}).status_code == 200
     deadline = time.monotonic() + 30
     while (job := client.get(base).json())["stage"] not in {"done", "error"} and time.monotonic() < deadline:
         time.sleep(.01)
     assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", "posting_identity_repreview", True), job
-    assert _flows(client, case_id) == []
+    assert len(_flows(client, case_id)) == 1
     again = _send(client, case_id, "former.csv", blob)
     assert again["stats"]["accepted"] == 0 and _commit(client, case_id, again)["ok"] == 0
+    assert len(_flows(client, case_id)) == 1
 
 
 @pytest.mark.parametrize("history_bound", [True, False])
@@ -698,10 +718,10 @@ def test_the_history_binding_and_the_duplicate_reading_each_ask_for_a_new_previe
     from app import db
     from app.services import imports
     case_id = make_case()
-    _import(client, case_id, "ledger.csv", _ledger("2026-01-02T10:00:00+08:00"))
-    # Ruling D3: held only under one issuer number.
-    blob = TELLER_NUMBERED
-    view = _former_ready(client, case_id, monkeypatch, blob)
+    blob = _respelled_beside_a_registered_row(client, case_id)
+    with monkeypatch.context() as former:
+        _former_respelling(former)
+        view = _former_ready(client, case_id, former, blob)
     if not history_bound:
         [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
         request = json.loads(stored["request_json"])
@@ -734,8 +754,7 @@ def test_a_former_ready_whose_held_rows_are_held_again_commits_without_a_new_pre
     from app import db
     from app.services import import_posting_overlap
     case_id = make_case()
-    # Ruling D3: held only under one issuer number.
-    blob = TELLER_NUMBERED
+    blob = _respelled_beside_a_registered_row(client, case_id)
     view = _send(client, case_id, "held.csv", blob)
     assert view["stats"]["accepted"] == 0
     [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
@@ -745,9 +764,9 @@ def test_a_former_ready_whose_held_rows_are_held_again_commits_without_a_new_pre
     db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
     result = _commit(client, case_id, view)
     assert result["ok"] == 0
-    assert _flows(client, case_id) == []
+    assert len(_flows(client, case_id)) == 1
     records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
-    assert [record["disposition"] for record in records] == ["unresolved", "unresolved"]
+    assert [record["disposition"] for record in records] == ["unresolved"]
 
 
 BANK_HEAD = ["交易时间", "交易流水号", "付款方账号", "付款方户名", "付款方开户行", "收款方账号", "收款方户名", "收款方开户行", "交易金额", "交易币种"]
@@ -860,7 +879,7 @@ def _ordinal_row(number, counter, direction, balance):
     return [number, "SYN-P-A", "SYN A", counter, f"SYN {counter[-1]}", direction, "100.00", balance, MOMENT, "CNY"]
 
 
-def test_rows_of_one_table_numbered_apart_under_one_balance_stay_pending(client, make_case):
+def test_rows_of_one_table_numbered_apart_under_one_balance_are_one_payment(client, make_case):
     """Only the ordinal differs and the running balance is equal, as where two pages of one export overlap.
 
     Ruling D3 (2026-12-04): the same balance after a movement proves a repeated print
@@ -906,7 +925,7 @@ def test_one_payment_number_written_two_ways_is_one_payment(client, make_case, f
     assert len(_sources(client, case_id, items[0]["id"])) == 3 - payments
 
 
-def test_rows_of_one_table_numbered_apart_under_one_transaction_number_stay_pending(client, make_case):
+def test_rows_of_one_table_numbered_apart_under_one_transaction_number_are_one_payment(client, make_case):
     """Ruling D3 (2026-12-04): one mapped transaction number on two rows of equal facts that differ only by
     their ordinal is one payment (formerly both rows held, adding nothing)."""
     row = lambda number, counter, direction, balance, serial: [number, "SYN-P-A", "SYN A", counter, f"SYN {counter[-1]}", direction,
@@ -1409,7 +1428,7 @@ def _row_ordinals_by_flow(client, case_id):
 
 
 @pytest.mark.parametrize("withdrawn", ["first", "reordered"])
-def test_a_list_of_one_number_imported_again_in_another_row_order_counts_each_row(
+def test_a_list_of_one_number_imported_again_in_another_row_order_adds_nothing(
         client, make_case, withdrawn):
     """Review control: one issuer number on two rows the table numbers 1 and 2, then the same rows swapped.
 
@@ -1491,7 +1510,7 @@ def _listed(ordinals):
     (("1", "2"), ("1", "2", "3")),       # the same list with a row appended
 ], ids=["renumbered", "renumbered-longer", "renumbered-shorter", "appended"])
 @pytest.mark.parametrize("withdrawn", ["first", "second"])
-def test_files_of_one_number_count_every_row_and_leave_them_pending(client, make_case, first_ordinals, second_ordinals, withdrawn):
+def test_files_of_one_number_are_one_payment_whichever_is_withdrawn(client, make_case, first_ordinals, second_ordinals, withdrawn):
     """Row ordinals are not comparable across files.
 
     Ruling D3 (2026-12-04): one issuer number on rows of one file that differ only by their ordinal is one
@@ -1587,7 +1606,7 @@ def test_a_number_that_reads_as_two_numbers_of_its_table_is_counted_on_its_own(c
 
 @pytest.mark.parametrize("order", ["b-then-a", "a-then-b"])
 @pytest.mark.parametrize("withdrawn", ["earlier", "later"])
-def test_two_lists_folded_by_the_former_rule_uploaded_again_count_every_row(client, make_case, monkeypatch, order, withdrawn):
+def test_two_lists_folded_by_the_former_rule_uploaded_again_keep_the_one_payment(client, make_case, monkeypatch, order, withdrawn):
     """Review control: before the rule, B (ordinals 1, 2) and then A (5, 6) of one number folded into one flow.
 
     Ruling D3 (2026-12-04): each list's two rows of one number are one payment and the lists align as

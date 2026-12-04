@@ -292,6 +292,9 @@ def test_two_archive_paths_with_identical_bytes_reuse_each_old_flow_at_most_once
     assert [record["disposition"] for record in records] == ["duplicate", "duplicate"]
     assert len({record["record_key"] for record in records}) == 2
     assert [int(record["flow_id"]) for record in records] == [old_flow["id"]] * 2
+    # Both paths are the standalone original uploaded again, and each record says so (review of
+    # 8fd8bad, L2: the former SUPPORT_NOTE named its own cells' support instead).
+    assert [import_posting_overlap.COPY_NOTE in record["details"].get("reason", "") for record in records] == [True, True]
     assert case_flows(database, cid) == [old_flow]
     _, repeated = ingest(client, cid, content, "repeat.zip")
     assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 2)
@@ -358,7 +361,9 @@ def test_archive_to_archive_renamed_path_supports_one_observation_and_survives_t
     assert record["member_path"] == "bank/second.csv" and record["disposition"] == "duplicate"
     assert record["flow_id"] == source_records(client, cid, first["import_id"])[0]["flow_id"] == str(before[0]["id"])
     # Item 3 (ruling 2026-12-04): byte-identical to the registered member, so it replays that
-    # physical row as the same original uploaded again (formerly its own cells' support note).
+    # physical row as the same original uploaded again, and says so (formerly its own cells' support
+    # note; review of 8fd8bad, L2).
+    assert import_posting_overlap.COPY_NOTE in record["details"]["reason"]
     for data in (first_data, second_data):
         repeated = ingest(client, cid, data, "repeat.zip")[1]["result"]
         assert (repeated["ok"], repeated["rows_dup"]) == (0, 1)
