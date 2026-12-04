@@ -100,10 +100,37 @@ def test_two_equal_outflows_draw_nothing_and_mark_the_anchor(client, make_case):
     value = graph(client, cid)
     assert value["tracked_ids"] == [int(anchor)]
     assert value["trace_pending"] == [{"anchor_id": anchor, "direction": "target", "reason": "several_exact_amounts"}]
-    # The review the dot opens lists both candidates; the user's choice settles it.
-    chosen = client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [int(ids[(A, E, "100.00")])]})
+    pending = [{"anchor_id": anchor, "direction": "target", "reason": "several_exact_amounts"}]
+    # A candidate put on the canvas from the table answers nothing about this
+    # anchor: the step is decided again and stays undecided (ruling on the dot).
+    other = client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [int(ids[(A, D, "100.00")])]})
+    assert other.status_code == 200, other.text
+    assert graph(client, cid)["trace_pending"] == pending
+    # The user's choice in the review the dot opens, at this anchor, settles it.
+    review = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 5, "review": "true"})
+    assert review.status_code == 200, review.text
+    current = graph(client, cid)["tracked_ids"]
+    chosen = client.put("/api/track/state", json={"case_id": cid, "canvas_id": 0, "expected_ids": current,
+                                                  "desired_ids": [*current, int(ids[(A, E, "100.00")])],
+                                                  "review_token": review.json()["review"]["token"]})
     assert chosen.status_code == 200, chosen.text
     assert graph(client, cid)["trace_pending"] == []
+
+
+def test_the_dot_goes_with_its_anchor_and_comes_back_with_it(client, make_case):
+    """Ruling on the dot: removing the anchor removes its dot; the question is still open when it returns."""
+    cid = make_case("SYN dot follows the anchor")
+    imported(client, cid, statement(A, ("2026-05-02 09:00:00", B, "进", "100.00"),
+                                    ("2026-05-02 10:00:00", D, "出", "100.00"),
+                                    ("2026-05-02 11:00:00", E, "出", "100.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    anchor = rows_by(client, cid)[(B, A, "100.00")]
+    assert trace(client, cid, anchor)["reason"] == "pending"
+    removed = client.request("DELETE", "/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [int(anchor)]})
+    assert removed.status_code == 200, removed.text
+    assert graph(client, cid)["trace_pending"] == []
+    assert client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [int(anchor)]}).status_code == 200
+    assert [item["anchor_id"] for item in graph(client, cid)["trace_pending"]] == [anchor]
 
 
 def test_an_unmatched_amount_is_not_drawn_and_marks_the_anchor(client, make_case):

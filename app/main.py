@@ -1154,6 +1154,7 @@ def track(body: TrackIn):
                  [body.case_id, body.canvas_id, body.case_id, *ids])
             from .services import tracing
             tracing.restored(body.case_id, body.canvas_id, ids)
+            tracing.reconsider(body.case_id, body.canvas_id, ids)
             after = db.q("select count(*) n from tracked_flows where case_id=? and canvas_id=?", [body.case_id, body.canvas_id])[0]["n"]
             return {"ok": True, "added": after - before}
         return {"ok": True, "added": 0}
@@ -1191,8 +1192,9 @@ def restore_track_state(body: TrackStateIn):
             raise HTTPException(409, "画布追踪已变更，请刷新后重试")
         desired = set(_require_flows(body.case_id, body.desired_ids))
         removed, added = sorted(current - desired), sorted(desired - current)
+        review = None
         if body.review_token is not None:
-            trace_review.verify_selection(body.review_token, body.case_id, body.canvas_id, removed, added)
+            review = trace_review.verify_selection(body.review_token, body.case_id, body.canvas_id, removed, added)
         _require_flows(body.case_id, added, effective=True)
         _require_graphable(body.case_id, added)
         if removed:
@@ -1207,6 +1209,11 @@ def restore_track_state(body: TrackStateIn):
         from .services import tracing
         tracing.removed(body.case_id, body.canvas_id, removed)
         tracing.restored(body.case_id, body.canvas_id, added)
+        # Records chosen in the review opened at an anchor are the user's
+        # judgment on its step; other records only have steps decided again.
+        if review is not None:
+            tracing.judged(body.case_id, body.canvas_id, review.anchor_id, added)
+        tracing.reconsider(body.case_id, body.canvas_id, added)
         return {"ok": True, "tracked_ids": sorted(desired)}
 
 
@@ -1360,6 +1367,7 @@ def track_bulk(body: BulkTrackIn):
             db.x(f"insert or ignore into tracked_flows(case_id, flow_id, canvas_id) "
                  f"select ?, f.id, ? from effective_flows f where f.case_id = ? and f.id in ({ids2}) and {_DRAWABLE}",
                  [body.case_id, body.canvas_id, body.case_id])
+            tracing.reconsider(body.case_id, body.canvas_id, pick_ids, skip=[row["id"] for row in anchors])
         tracked_ids = [row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id",
             [body.case_id, body.canvas_id])]

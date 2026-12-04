@@ -246,3 +246,44 @@ def test_an_undecided_transfer_carries_its_dot_on_its_edge(client, make_case):
     assert detail["dot"] == {"on": "edge"}
     nodes = {node["account"]: node for node in graph(client, cid)["nodes"]}
     assert not nodes[ZHANG].get("terminal_subtotals")
+
+
+def test_another_candidate_on_the_canvas_keeps_the_dot_also_after_a_package_round_trip(client, make_case):
+    """Ruling on the dot: putting another record the rule considered on the canvas (the ATM
+    withdrawal of the same window) answers nothing about the deposit; the step is decided
+    again, stays undecided and keeps its dot, before and after a package round trip."""
+    cid = make_case("SYN dot stays")
+    imported(client, cid, statement(
+        ["2026-03-06 09:00:00", ZHANG, "张三", "", "", "进", "200.00", "CNY", "现金存入"],
+        ["2026-03-06 10:00:00", ZHANG, "张三", LI, "李四", "出", "200.00", "CNY", "转账"],
+        ["2026-03-06 11:00:00", ZHANG, "张三", WANG, "王五", "出", "200.00", "CNY", "转账"],
+        ["2026-03-06 12:00:00", ZHANG, "张三", "", "", "出", "80.00", "CNY", "ATM取现"],
+    ))
+    assert client.post("/api/main-accounts", json={"case_id": cid, "account": ZHANG}).status_code == 200
+
+    def facts(case):
+        rows = flows(client, case)
+        deposit = next(row["id"] for row in rows if not row["raw_payer_account"])
+        atm = next(row["id"] for row in rows if not row["raw_payee_account"])
+        return deposit, atm
+
+    deposit, atm = facts(cid)
+    traced = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(deposit)], "direction": "target", "x": 2})
+    assert traced.status_code == 200, traced.text
+    assert traced.json()["detail"][0]["decision"] == {"status": "pending", "rule": "several_exact_amounts"}
+    added = client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [int(atm)]})
+    assert added.status_code == 200, added.text
+
+    def dot(case):
+        anchor, withdrawal = facts(case)
+        value = graph(client, case)
+        assert {str(key) for key in value["tracked_ids"]} == {anchor, withdrawal}
+        nodes = {node["account"]: node for node in value["nodes"]}
+        lines = {line["label"]: line.get("trace_anchors") for line in nodes[ZHANG]["terminal_subtotals"]}
+        assert lines == {"取现": None, "存现": [anchor]}
+        return value["trace_pending"] == [{"anchor_id": anchor, "direction": "target", "reason": "several_exact_amounts",
+                                           "subtotal": {"account": ZHANG, "label": "存现"}}]
+    assert dot(cid)
+    restored = client.post("/api/cases/import", files={"file": ("dot.fundcase", client.get(f"/api/cases/{cid}/export").content)})
+    assert restored.status_code == 200, restored.text
+    assert dot(restored.json()["case_id"])

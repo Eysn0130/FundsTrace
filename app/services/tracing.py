@@ -2,10 +2,13 @@
 
 ``ledger_navigation.proven`` decides each step. A step it cannot decide draws
 nothing; its anchor is kept in ``trace_pending`` for the canvas and carries a
-dot that opens the trace review, until the anchor leaves the canvas or one of
-its candidates is put on it. A record the user removed from a canvas is kept
-in ``untracked_flows`` and never put back by an automatic step. Callers own
-the case transaction.
+dot that opens the trace review. The dot goes only when that anchor's own
+question is answered: the rule, deciding it again, proves the step; the user
+judges it in the review opened at the anchor; or the anchor leaves the canvas
+(it shows again when the anchor returns). Another record the rule considered
+put on the canvas answers nothing: it only has the step decided again. A
+record the user removed from a canvas is kept in ``untracked_flows`` and never
+put back by an automatic step. Callers own the case transaction.
 """
 import json
 
@@ -38,7 +41,8 @@ def record(case_id, canvas_id, anchor_id, direction, decision, shown=()):
     """Keep an undecided step for the canvas; a decided or empty step clears it.
 
     Its candidates are the records the rule considered and those the review
-    shows (``shown``): putting any of them on the canvas settles the dot."""
+    shows (``shown``): putting any of them on the canvas has the step decided
+    again (``reconsider``); it does not settle the dot."""
     db.x("delete from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
          [case_id, canvas_id, anchor_id, direction])
     if decision["status"] == "pending":
@@ -49,15 +53,45 @@ def record(case_id, canvas_id, anchor_id, direction, decision, shown=()):
 
 
 def pending_on_canvas(case_id, canvas_id):
-    """Undecided anchors on the canvas none of whose candidates the canvas shows."""
-    tracked = {row["flow_id"] for row in db.q(
-        "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
-    result = []
-    for row in db.q("""select anchor_id,direction,reason,candidate_ids from trace_pending
-            where case_id=? and canvas_id=? order by anchor_id,direction""", [case_id, canvas_id]):
-        if row["anchor_id"] in tracked and not tracked.intersection(json.loads(row["candidate_ids"])):
-            result.append({"anchor_id": str(row["anchor_id"]), "direction": row["direction"], "reason": row["reason"]})
-    return result
+    """Undecided steps whose anchor is on the canvas."""
+    return [{"anchor_id": str(row["anchor_id"]), "direction": row["direction"], "reason": row["reason"]}
+            for row in db.q("""select p.anchor_id,p.direction,p.reason from trace_pending p
+                join tracked_flows t on t.case_id=p.case_id and t.canvas_id=p.canvas_id and t.flow_id=p.anchor_id
+                where p.case_id=? and p.canvas_id=? order by p.anchor_id,p.direction""", [case_id, canvas_id])]
+
+
+def reconsider(case_id, canvas_id, flow_ids, skip=()):
+    """Records put on the canvas that an undecided step considered: decide those steps again.
+
+    The rule reads the ledger, not the canvas, so a step stays undecided (and
+    keeps its dot and reason) unless the ledger changed meanwhile; then it
+    may be proven, and its dot goes. Nothing is drawn."""
+    added, skip = set(map(int, flow_ids)), set(map(int, skip))
+    if not added:
+        return
+    rejudge(case_id, [(canvas_id, row["anchor_id"], row["direction"]) for row in db.q(
+        "select anchor_id,direction,candidate_ids from trace_pending where case_id=? and canvas_id=?", [case_id, canvas_id])
+        if row["anchor_id"] not in skip and added & set(json.loads(row["candidate_ids"]))])
+
+
+def judged(case_id, canvas_id, anchor_id, flow_ids):
+    """The user put records on the canvas from the review opened at ``anchor_id``: a judgment on its step.
+
+    A record on the step's side (paid from the anchor's payee, for a
+    destination; paid to its payer, for a source) settles that dot."""
+    ids = sorted(set(map(int, flow_ids)) - {int(anchor_id or 0)})
+    if not anchor_id or not ids:
+        return
+    anchor = db.q("select payer_account,payee_account from effective_flows where case_id=? and id=?", [case_id, int(anchor_id)])
+    if not anchor:
+        return
+    added = db.q("select payer_account,payee_account from effective_flows where case_id=? and id in (select unnest(?::bigint[]))",
+                 [case_id, ids])
+    sides = {"target": any(row["payer_account"] and row["payer_account"] == anchor[0]["payee_account"] for row in added),
+             "source": any(row["payee_account"] and row["payee_account"] == anchor[0]["payer_account"] for row in added)}
+    for direction in (direction for direction, answered in sides.items() if answered):
+        db.x("delete from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
+             [case_id, canvas_id, int(anchor_id), direction])
 
 
 def removed(case_id, canvas_id, flow_ids):
@@ -145,31 +179,35 @@ def between_mains(case_id, batch_id):
                 select ?,f.id,0 from effective_visible_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))
                   and {counterparty.SQL_DRAWABLE}""",
              [case_id, case_id, sorted(added)])
+        reconsider(case_id, 0, added)
     return {"added": sorted(added), "skipped": None}
 
 
 def rejudge(case_id, anchors):
-    """Decide again the dots of ``(canvas, anchor, direction)`` whose recorded step lost its footing.
+    """Decide again the dots of ``(canvas, anchor, direction)``.
 
-    Nothing is drawn: an anchor still on its canvas keeps a dot only while its
-    step stays undecided and none of its candidates is on the canvas."""
+    Nothing is drawn: the anchor keeps its dot while its step stays
+    undecided, with the reason the rule gives now (shown while the anchor is
+    on its canvas), and with the records its review showed still among its
+    candidates."""
     for canvas_id, anchor_id, direction in sorted(set(anchors)):
+        before = db.q("select candidate_ids from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
+                      [case_id, canvas_id, anchor_id, direction])
         db.x("delete from trace_pending where case_id=? and canvas_id=? and anchor_id=? and direction=?",
              [case_id, canvas_id, anchor_id, direction])
         rows = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows f
-            join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
-            where f.case_id=? and t.canvas_id=? and f.id=?""", [case_id, canvas_id, anchor_id])]
+            where f.case_id=? and f.id=?""", [case_id, anchor_id])]
         if not rows:
             continue
+        shown = db.q("""select id from effective_flows where case_id=? and id in (select unnest(?::bigint[]))""",
+                     [case_id, sorted({int(item) for row in before for item in json.loads(row["candidate_ids"])})])
         anchor = rows[0]
         account = anchor["payer_account" if direction == "source" else "payee_account"]
         if not account or not db.q("select 1 from effective_main_accounts where case_id=? and account=?", [case_id, account]):
             continue
         decision = ledger_navigation.proven(case_id, account, anchor, direction)
-        tracked = {row["flow_id"] for row in db.q(
-            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
-        if decision["status"] == "pending" and not tracked & {int(row["id"]) for row in decision["candidates"]}:
-            record(case_id, canvas_id, anchor_id, direction, decision)
+        if decision["status"] == "pending":
+            record(case_id, canvas_id, anchor_id, direction, decision, shown)
 
 
 def forget_flows(case_id, flow_ids):

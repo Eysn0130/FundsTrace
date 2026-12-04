@@ -80,9 +80,11 @@ def _require(token, case_id, canvas_id, *, anchor_id=None):
 
 
 def verify_selection(token, case_id, canvas_id, removed, added):
+    """The review the selection was made in; its anchor is the step the user judges."""
     review = _require(token, case_id, canvas_id)
     if removed or not set(added) <= review.flow_ids:
         raise HTTPException(409, "只能上图本次核对中手选的原始记录")
+    return review
 
 
 def revoke(token, case_id, canvas_id):
