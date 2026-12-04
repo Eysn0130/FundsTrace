@@ -429,7 +429,8 @@ def test_a_decision_found_again_exports_with_its_records_now(client, make_case):
     register(client, cid, payee(LATER))
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
-    assert meta["format"] == 8 and "mirror_decisions.parquet" in names
+    # The package carries the decision (format 8, or a later one when its sources record readings).
+    assert meta["format"] >= 8 and "mirror_decisions.parquet" in names
     assert upper(client, restored) == (2, "200.00", 0) and pending(client, restored)["mirror_pending"] == []
 
 
