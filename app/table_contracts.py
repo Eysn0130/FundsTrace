@@ -33,7 +33,10 @@ DIRECTION_BASES = frozenset(("explicit_direction", "explicit_signed_amount", "sp
                              "same_entry_book_balances", "explicit_parties", "undetermined"))
 BALANCE_BASES = frozenset(("no_same_entry_pair", "incomplete_same_entry_pair",
                            "same_entry_unvalidated", "same_entry_exact", "same_entry_conflict",
-                           "not_account_ledger_layout"))
+                           "same_entry_break", "not_account_ledger_layout"))
+# A row states its direction when it writes a direction, a signed or a split
+# amount, or its own account as one written party.
+WRITTEN_DIRECTION_BASES = frozenset(("explicit_direction", "explicit_signed_amount", "split_amount", "explicit_parties"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,7 +73,13 @@ def compile_contract(candidates):
 
 def resolve_direction(contract, *, mode, amount, direction, signed_direction,
                       split_direction, party_direction, before, after):
-    """Validate exact same-entry balances; never derive or repair an amount."""
+    """Validate exact same-entry balances; never derive or repair an amount.
+
+    D4 step 6 (F11): an amount and direction the row writes are booked as
+    written even when its own before/after balances disagree; the record only
+    marks the break (``same_entry_break``). Only a direction that rests on the
+    balances themselves stays unresolved for the decision channel.
+    """
     basis = ("explicit_direction" if direction else "explicit_signed_amount" if signed_direction
              else "split_amount" if split_direction else "explicit_parties" if party_direction or mode == "A" else "undetermined")
     notes, issues = {**contract.details(), "direction_basis": basis}, []
@@ -95,6 +104,9 @@ def resolve_direction(contract, *, mode, amount, direction, signed_direction,
         issues.append("balance_amount_conflict")
     if direction and effect_direction and direction != effect_direction:
         issues.append("balance_direction_conflict")
+    if issues and notes["direction_basis"] in WRITTEN_DIRECTION_BASES:
+        notes["balance_basis"] = "same_entry_break"
+        return direction, [], notes
     notes["balance_basis"] = "same_entry_conflict" if issues else "same_entry_exact"
     if not issues and not direction and effect_direction:
         direction = effect_direction
@@ -121,5 +133,7 @@ def validate_details(details, disposition, reason=None):
     if details.get("direction_basis") == "same_entry_book_balances" and details.get("balance_basis") != "same_entry_exact":
         return False
     if details.get("balance_basis") == "same_entry_conflict" and disposition != "unresolved":
+        return False
+    if details.get("balance_basis") == "same_entry_break" and details.get("direction_basis") not in WRITTEN_DIRECTION_BASES:
         return False
     return True

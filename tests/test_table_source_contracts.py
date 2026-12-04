@@ -47,6 +47,17 @@ def assert_partition(plan, total):
     assert [record["record_no"] for record in plan["records"]] == list(range(1, total + 1))
 
 
+def assert_booked_break(plan, direction, amount, balance):
+    """D4 step 6 (F11): a written effect stands; disagreeing own balances only mark a break."""
+    assert plan["stats"]["accepted"] == 1 and plan["stats"]["unresolved"] == 0
+    [row] = plan["rows"]
+    own = row["payee_account"] if direction == "in" else row["payer_account"]
+    assert own in {"SYN-OWN", "SYN-A"} and (row["amount"], row["balance"]) == (Decimal(amount), Decimal(balance))
+    details = plan["records"][0]["details"]
+    assert plan["records"][0]["disposition"] == "accepted"
+    assert details["balance_basis"] == "same_entry_break" and "validation_issues" not in details
+
+
 def assert_unresolved(record, issue=None):
     assert record["disposition"] == "unresolved"
     assert record["details"]["financial_effect"] == "undetermined"
@@ -203,19 +214,21 @@ def test_same_row_pair_does_not_need_or_invent_a_cross_row_chronology():
     (["income", "expense"], ["1.23", "0"]),
 ])
 def test_declared_balance_effect_must_agree_with_every_explicit_effect(extra_headers, extra_values):
+    # D4 step 6 (F11): the written credit is booked as written; the same-row
+    # balances (100.00 → 98.77, a debit) no longer overturn it, only mark a break.
     plan = parse([*PAIR_HEADERS, *extra_headers],
                  [[*OWN_ROW, "1.23", "100.00", "98.77", *extra_values]])
     assert_partition(plan, 1)
-    assert not plan["rows"]
-    assert_unresolved(plan["records"][0], "balance_direction_conflict")
+    assert_booked_break(plan, "in", "1.23", "98.77")
 
 
 @pytest.mark.parametrize("after", ["98.78", "98.75", "98.77", "100.00"])
 def test_balance_effect_comparison_is_exact_and_never_uses_one_percent_or_one_cent_tolerance(after):
+    # Still exact (no cent of tolerance), but a written debit of 1.24 stands and
+    # the disagreeing pair only marks a break (D4 step 6, F11).
     plan = parse([*PAIR_HEADERS, "direction"], [[*OWN_ROW, "1.24", "100.00", after, "out"]])
     assert_partition(plan, 1)
-    assert not plan["rows"]
-    assert_unresolved(plan["records"][0], "balance_amount_conflict")
+    assert_booked_break(plan, "out", "1.24", after)
 
 
 @pytest.mark.parametrize("balance_header", ["余额", "running balance", "交易后余额"])
@@ -314,22 +327,28 @@ def test_signed_column_on_another_row_does_not_reinterpret_ordinary_negative_amo
 
 
 def test_mixed_party_and_own_account_layout_cannot_ignore_booked_balance_conflicts():
+    # The written debit of 10 stands (D4 step 6, F11); the pair 100 → 105 is
+    # checked and recorded as a break, never ignored.
     plan = parse(["date", "payer account", "payee account", "account", "counterparty account",
                   "amount", "direction", "交易前账面余额", "交易后账面余额"],
                  [["2026-01-01", "SYN-A", "SYN-B", "SYN-A", "SYN-B", "10", "out", "100", "105"]])
     assert_partition(plan, 1)
-    assert not plan["rows"]
-    assert_unresolved(plan["records"][0], "balance_amount_conflict")
-    assert_unresolved(plan["records"][0], "balance_direction_conflict")
+    assert_booked_break(plan, "out", "10", "105")
 
 
 def test_mixed_explicit_parties_supply_own_effect_for_booked_balance_validation_without_flag():
+    # The written parties make SYN-A the payer; 100 → 110 is checked against
+    # that effect and now only marks a break (D4 step 6, F11). The row stays
+    # unresolved for its separate identity-field conflict alone.
     plan = parse(["date", "payer account", "payee account", "account", "counterparty account",
                   "amount", "交易前账面余额", "交易后账面余额"],
                  [["2026-01-01", "SYN-A", "SYN-B", "SYN-A", "SYN-B", "10", "100", "110"]])
     assert_partition(plan, 1)
     assert not plan["rows"]
-    assert_unresolved(plan["records"][0], "balance_direction_conflict")
+    assert_unresolved(plan["records"][0], "conflicting_field")
+    details = plan["records"][0]["details"]
+    assert (details["direction_basis"], details["balance_basis"]) == ("explicit_parties", "same_entry_break")
+    assert "balance_direction_conflict" not in details["validation_issues"].split(",")
 
 
 def test_pure_explicit_parties_do_not_assign_unspecified_balances_to_either_party():

@@ -38,6 +38,11 @@ TABLE_PROFILE = table_import.PROFILE
 _CONFIRMED_LAYOUT = "_confirmed_layout_v1"
 SOURCE_CURRENCY_INTERPRETATION_KEY = "_source_currency_interpretation"
 SOURCE_CURRENCY_INTERPRETATION_VERSION = 6
+# Balance reading (F11): an unreadable balance no longer withholds its row, and
+# a written direction stands against its own disagreeing balances. A ready
+# prepared earlier with a balance column is asked for a new preview first.
+BALANCE_INTERPRETATION_KEY = "_balance_interpretation"
+BALANCE_INTERPRETATION_VERSION = 1
 _REFRESHED_MONEY_READY = "_refreshed_money_ready"
 _MONEY_MAPPING_FIELDS = {"amount", "income_amt", "expense_amt"}
 _BANK_NAME_SOURCE_ONLY_POLICY = "reported-counter-bank-name-source-only-v1"
@@ -1598,6 +1603,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
             request = {"_table_profile": plan["profile"],
                        SOURCE_CURRENCY_INTERPRETATION_KEY: SOURCE_CURRENCY_INTERPRETATION_VERSION,
+                       BALANCE_INTERPRETATION_KEY: BALANCE_INTERPRETATION_VERSION,
                        POSTING_IDENTITY_KEY: POSTING_IDENTITY_VERSION}
             _remember_bank_name_policy(request, plan)
             _remember_direction_policies(request, plan)
@@ -2090,6 +2096,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 request.update(mode=parsed[2], mapping=parsed[3], _table_overrides=overrides,
                                _manual_mapping_evidence_v1=overrides)
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = SOURCE_CURRENCY_INTERPRETATION_VERSION
+                request[BALANCE_INTERPRETATION_KEY] = BALANCE_INTERPRETATION_VERSION
                 from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
                 request[POSTING_IDENTITY_KEY] = POSTING_IDENTITY_VERSION
                 if table_plan := parsed[0].attrs.get("table_plan"):
@@ -2740,6 +2747,15 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
             and list(recorded_outcomes(old)) == list(recorded_outcomes(new)))
 
 
+def _needs_balance_repreview(session, stored, profile):
+    """An earlier ready with a balance column was shown the former balance reading."""
+    if stored.get(BALANCE_INTERPRETATION_KEY) == BALANCE_INTERPRETATION_VERSION or not (
+            profile in table_import.SUPPORTED_PROFILES or profile in table_archive.SUPPORTED_PROFILES):
+        return False
+    mapping = json.loads(session.get("mapping_json") or "{}")
+    return bool({"balance", "balance_before"} & mapping.keys())
+
+
 def _needs_currency_repreview(session, stored, columns, profile, manifest):
     if stored.get(SOURCE_CURRENCY_INTERPRETATION_KEY) == SOURCE_CURRENCY_INTERPRETATION_VERSION:
         return False
@@ -2911,6 +2927,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                             raise ServiceError(409, "preview_changed", "请用已登记的同一原件重新预览收付端点")
                 if _needs_currency_repreview(session, stored, columns, profile, manifest):
                     raise ServiceError(409, "preview_changed", "旧准备须按同一原件重新核对币种与金额尺度")
+                if _needs_balance_repreview(session, stored, profile):
+                    raise ServiceError(409, "preview_changed", "旧准备须按同一原件重新核对余额")
                 if layout:
                     _check_saved_layout_amount_roles(session, manifest, layout, profile)
             if session["suffix"] == ".zip" and not is_table and (body.mode != "B" or mapping != feedback_import.MAPPING):
@@ -2933,6 +2951,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                 request[_HISTORY_ADMISSION] = stored[_HISTORY_ADMISSION]
             if SOURCE_CURRENCY_INTERPRETATION_KEY in stored:
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = stored[SOURCE_CURRENCY_INTERPRETATION_KEY]
+            if BALANCE_INTERPRETATION_KEY in stored:
+                request[BALANCE_INTERPRETATION_KEY] = stored[BALANCE_INTERPRETATION_KEY]
             if _stored_bank_name_policy(stored):
                 request[table_import.COUNTER_BANK_NAME_POLICY_KEY] = stored[table_import.COUNTER_BANK_NAME_POLICY_KEY]
             if _stored_direction_alternatives(stored):

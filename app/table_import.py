@@ -1379,7 +1379,7 @@ _AMOUNT_HEADING_TAIL = re.compile(r"(?:金额|额|amount|balance|汇率|rate)\S{
 _CURRENCY_SIGN_HEADING = re.compile(r"(?:原|交易|外|本|记账|结算)?币(?:符号?|名称|代码|简称)")
 _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
-DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD})
+DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, "balance_reading"})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -3221,16 +3221,53 @@ def _identity_proof_candidates(candidates, own_side):
     return filtered, fallback_roles
 
 
+_BALANCE_SIDES = {"贷": 1, "借": -1}
+
+
+def _balance_money(value, candidate):
+    """A balance reads by the amount rules; a trailing 贷/借 names its side (F11)."""
+    text = _text(value)
+    if not text or text[-1] not in _BALANCE_SIDES:
+        return _money(value, candidate)
+    number = text[:-1].strip()
+    if not number or number.startswith(("+", "-", "(", "（")):
+        return None, "invalid_amount"
+    amount, error = _money(number, candidate)
+    return (None if amount is None else amount * _BALANCE_SIDES[text[-1]]), error
+
+
+def _balance_field(row, candidates, name, notes):
+    """Read one balance; leave it empty when unreadable or contradictory (F11).
+
+    The balance never withholds the row: the original cell stays in the
+    source, the record says why the balance is empty, and the amount counts.
+    """
+    found, unread = [], []
+    for candidate in candidates.get(name, []):
+        value = _value(row, candidate)
+        amount, error = _balance_money(value, candidate)
+        if error:
+            unread.append(_text(value))
+        elif amount is not None:
+            found.append(amount)
+    if unread or len(set(found)) > 1:
+        cells = "、".join(f"「{cell[:64]}」" for cell in unread[:2]) if unread else "多个余额原格"
+        notes["balance_reading"] = (f"余额原格{cells}无法按金额规则读取" if unread else f"{cells}互相不一致"
+                                    ) + "，余额留空，原格保留可查；金额照常计入"
+        return None
+    return found[0] if found else None
+
+
 def _amount_field(row, candidates, name, issues):
     found = []
     for candidate in candidates.get(name, []):
         amount, error = _money(_value(row, candidate), candidate)
         if error:
-            issues.append("invalid_balance" if name in {"balance", "balance_before"} else error)
+            issues.append(error)
         if amount is not None:
             found.append(amount)
     if len(set(found)) > 1:
-        issues.append("invalid_balance" if name in {"balance", "balance_before"} else "conflicting_amount")
+        issues.append("conflicting_amount")
     return found[0] if found else None
 
 
@@ -3638,8 +3675,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     amount = _amount_field(row, candidates, "amount", issues)
     income = _amount_field(row, candidates, "income_amt", issues)
     expense = _amount_field(row, candidates, "expense_amt", issues)
-    balance = _amount_field(row, candidates, "balance", issues)
-    before = _amount_field(row, candidates, "balance_before", issues) if source_contract else None
+    balance = _balance_field(row, candidates, "balance", notes)
+    before = _balance_field(row, candidates, "balance_before", notes) if source_contract else None
     if (income is not None and income < 0) or (expense is not None and expense < 0):
         issues.append("negative_amount")
     split_direction, split_amount = None, None
@@ -3779,8 +3816,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if source_contract:
         # All semantic candidates remain active; the contract was compiled once
         # for the entire region, not selected from each row's balance fit.
-        after = _amount_field(row, {"balance": [item for item in candidates.get("balance", [])
-                                              if item.get("same_entry_after")]}, "balance", issues)
+        after = _balance_field(row, {"balance": [item for item in candidates.get("balance", [])
+                                               if item.get("same_entry_after")]}, "balance", notes)
         paired_before = before if any(item.get("same_entry_before") and _text(_value(row, item))
                                       for item in candidates.get("balance_before", [])) else None
         party_direction = None
