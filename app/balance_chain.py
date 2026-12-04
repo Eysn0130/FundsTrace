@@ -35,10 +35,13 @@ Stable API, version 2 (other rules call it; extend, do not change it):
     Pure; no I/O. Per physical index: ``order`` ("forward", "reverse" or None:
     the orientation of the row's own segment), ``segment`` (closed segment
     number or None), ``rank`` (1-based posting position there), ``movement``
-    (the movement the chain proves for the row, or None). A movement is proved
-    only in a segment of at least two consecutive closing links, and never for
-    its first-posted row, so a filtered export with hidden rows cannot settle a
-    direction from one link. ``breaks`` lists each index ``i`` whose link to
+    (the movement the chain proves for the row, or None; never for a segment's
+    first-posted row). One exact link that closes one way only proves its later
+    row, as it proves posting order (coordinator ruling 2026-12-04): hidden-row
+    coincidence accepted. A filtered export misleads it only when the rows it
+    hides net, to the cent, to twice the amount the other way; a written,
+    consistent direction is never overturned (D4 step 6), so the chain decides
+    only rows nothing else decides. ``breaks`` lists each index ``i`` whose link to
     ``i - 1`` closes in neither direction or crosses the clock (later-posted
     but earlier than a definite clock already seen); it does not depend on any
     orientation. ``proved(i)``: the row lies in a closed segment.
@@ -188,10 +191,9 @@ def analyse(entries):
                     continue
                 for position, member in enumerate(piece, 1):
                     order[member], segment[member], rank[member] = way, number, position
-                if len(piece) >= 3:
-                    for earlier, later in zip(piece, piece[1:]):
-                        link = max(earlier, later)
-                        movement[later] = forward[link] if way == "forward" else reverse[link]
+                for earlier, later in zip(piece, piece[1:]):
+                    link = max(earlier, later)
+                    movement[later] = forward[link] if way == "forward" else reverse[link]
                 number += 1
         start = end
     return Chain(tuple(order), tuple(segment), tuple(rank), tuple(movement), tuple(sorted(breaks)))

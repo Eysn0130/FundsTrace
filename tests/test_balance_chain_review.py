@@ -64,9 +64,13 @@ def test_b2_a_segment_with_only_two_way_links_proves_no_direction(client, make_c
             ("2026-07-03 09:00:00", "SYN-C", "200.00", "950.00"), ("2026-07-03 09:00:00", "SYN-D", "200.00", "1150.00")]
     view, _ = imported(client, cid, unflagged(rows))
     # 950 → 1150 closes as +200 forward and as -200 backward in one second;
-    # the forward link before the break says nothing about this segment.
-    assert view["table_summary"]["accepted"] == 0
-    assert all(row["reason_code"] == "missing_direction" for row in records(client, cid, view).values())
+    # the forward link before the break (1300 → 1350, in 50) says nothing
+    # about this segment, which stays undecided.
+    assert view["table_summary"]["accepted"] == 1
+    assert [(row["payer_account"], row["payee_account"], row["amount"]) for row in observations(client, cid)] == [
+        ("SYN-B", OWN, "50.00")]
+    found = records(client, cid, view)
+    assert [found[row]["reason_code"] for row in (2, 4, 5)] == ["missing_direction"] * 3
 
 
 def test_b2_a_same_second_pair_across_a_break_stays_unordered(client, make_case):
@@ -207,3 +211,16 @@ def test_b4_a_chained_posting_order_settles_a_two_ledger_burst(client, make_case
     assert value["funds"]["count"]["upper"] == 3
     assert value["amount_totals"] == [{"currency": "CNY", "amount": "250.00"}]
     assert value["funds"].get("folded_observation_count", 0) == 2
+
+
+@pytest.mark.parametrize("second,reason", [
+    ("0.00", "closes both ways"),   # 100 → 0 is -100 forward and +100 backward
+    ("50.00", "closes neither way"),  # 100 → 50 is no ±30: a break
+])
+def test_a_two_row_link_that_is_not_one_way_decides_nothing(client, make_case, second, reason):
+    cid = make_case(f"Synthetic two-row link {reason}")
+    amount = "100.00" if second == "0.00" else "30.00"
+    view, _ = imported(client, cid, unflagged([("2026-07-10", "SYN-A", "100.00", "100.00"),
+                                               ("2026-07-10", "SYN-B", amount, second)]))
+    assert view["table_summary"]["accepted"] == 0 and observations(client, cid) == []
+    assert {row["reason_code"] for row in records(client, cid, view).values()} == {"missing_direction"}
