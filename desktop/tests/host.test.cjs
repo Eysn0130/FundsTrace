@@ -191,8 +191,12 @@ test('backend bootstrap sends token only over stdin, requires health, EOF stop i
   const child = fakeChild(); let options, command, args, input = '', healthCalls = 0;
   child.stdin.on('data', value => { input += value; });
   child.stdin.on('finish', () => queueMicrotask(() => child.emit('exit', 0)));
-  const instance = startBackend(config, { spawnProcess: (cmd, argv, opts) => { command = cmd; args = argv; options = opts; return child; }, health: async (port, token) => { healthCalls++; assert.equal(port, 54321); assert.match(token, /^[a-f0-9]{64}$/); }, readyTimeout: 1000 });
+  // Review grants never travel from this host, even when a configuration carries them.
+  const granted = { ...config, officialPdfCellReviewFile: '/explicit/cell.json', officialBalanceReviewFile: '/explicit/balance.json' };
+  const instance = startBackend(granted, { spawnProcess: (cmd, argv, opts) => { command = cmd; args = argv; options = opts; return child; }, health: async (port, token) => { healthCalls++; assert.equal(port, 54321); assert.match(token, /^[a-f0-9]{64}$/); }, readyTimeout: 1000 });
   const bootstrap = JSON.parse(input); assert.equal(bootstrap.protocol, 1); assert.equal(bootstrap.synthetic, true); assert.equal(bootstrap.dataDir, config.dataDir);
+  assert.deepEqual(Object.keys(bootstrap).filter(key => /^official.*ReviewFile$/.test(key)), []);
+  assert.equal(input.includes('/explicit/cell.json') || input.includes('/explicit/balance.json'), false);
   assert.equal(command, config.command); assert.deepEqual(args, config.args);
   assert.equal(options.shell, false); assert.equal(options.windowsHide, true);
   assert.equal(JSON.stringify(options).includes(bootstrap.token), false);
