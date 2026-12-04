@@ -26,6 +26,14 @@ from .pdf_native_cell import READER_PYPDF_VERSION
 
 DESCRIPTION = 'Read the authorized source cell as an image if its visible content is needed.'
 LABEL = 'P1'
+# The image channel is not in the 0.2.1 package. It stays on the plugin tool of
+# the pinned profile below, reachable only from a private Mac source trial: the
+# shipped model set has no vision projector, so no shipped model can read the
+# image, and serving it over /mcp would change the tool protocol (an image
+# result block and a new request shape to verify). Once the host profiles drop
+# the plugin tool, the profile pin refuses this channel at trial startup.
+CHANNEL = {"transport": "plugin_tool", "distribution": "mac_source_trial_only",
+           "reason": "no_vision_projector_in_shipped_models"}
 
 _SCOPE_FILE_LIMIT = 16384
 _PDF_LIMIT = 32 * 1024 * 1024
@@ -282,7 +290,9 @@ class ApprovedCell:
         self.scope.claim_once(self.claimed_directory)
         try:
             provider = self.provider_for_action()
-            answer = provider._review(self.scope.question, [LABEL], self.scope.pixels, self.fresh, self.scope)
+            # The image exchange answers exactly one read.
+            answer = provider._review(self.scope.question, [LABEL], self.scope.pixels, self.fresh, self.scope,
+                                      tool_budget=1)
         except models.ProviderError:
             self.fresh()
             raise ServiceError(502, "pdf_cell_observation_unavailable", "本机图文提案未完成") from None
@@ -292,4 +302,5 @@ class ApprovedCell:
             raise ServiceError(422, "invalid_pixel_observation", "原答结构无法核证")
         audit = provider.official_review_receipt
         return {"proposal": answer, "image_received": audit["tool_count"] == 1,
-                "scope": "read_only", "formal_adoption": False, "observation_receipt": audit}
+                "scope": "read_only", "formal_adoption": False, "channel": dict(CHANNEL),
+                "observation_receipt": audit}
