@@ -63,20 +63,13 @@ _code_identity = None
 
 
 def code_identity():
-    """The program reading frozen requests: its version and the reading versions it carries."""
+    """The program reading frozen requests: its build (version and source digest, see
+    app/code_identity.py) and the reading versions it carries. Unreadable counts as different."""
     global _code_identity
     if _code_identity is None:
-        from app import table_contracts, table_sign_declarations, table_time_formats
+        from app import code_identity as build_identity, table_contracts, table_sign_declarations, table_time_formats
         from .import_posting_overlap import POSTING_IDENTITY_VERSION
-        root = Path(__file__).resolve().parents[2]
-        try:
-            version = json.loads((root / "desktop" / "package.json").read_text(encoding="utf-8"))["version"]
-        except (OSError, ValueError, KeyError):
-            version = os.environ.get("FUNDS_TRACE_APP_VERSION", "")
-        sources = hashlib.sha256()
-        for path in sorted((root / "app").rglob("*.py")) if (root / "app").is_dir() else ():
-            sources.update(path.relative_to(root).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
-        identity = {"version": version, "sources": sources.hexdigest(),
+        identity = {"build": build_identity.load() or build_identity.unknown(),
                     "profiles": sorted({*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES,
                                         *feedback_import.SUPPORTED_PROFILES, *evidence_resolution.PROFILES,
                                         pdf_import.PROFILE, pdf_text_import.PROFILE, importer.PARSER_VERSION}),
@@ -3085,10 +3078,21 @@ def legacy_commit(body):
 
 
 _RESUMED_NOTICE = "该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账"
+# A redo after an update commits what a fresh upload would under the current reading.
+_RESUMED_UPDATED = "_resumed_with_current_reading"
+_RESUMED_UPDATED_NOTICE = "该导入曾因程序关闭中断，重启后已按当前版本的读法用保存的原文件自动完成，未重复入账"
 
 
 def _resumed(session):
     return bool(session["request_json"] and json.loads(session["request_json"]).get(_RESUMED_AFTER_RESTART))
+
+
+def _resumed_notice(session):
+    """The one line a redo at start adds to its completion, or None."""
+    request = json.loads(session["request_json"] or "{}")
+    if not request.get(_RESUMED_AFTER_RESTART):
+        return None
+    return _RESUMED_UPDATED_NOTICE if request.get(_RESUMED_UPDATED) else _RESUMED_NOTICE
 
 
 def _progress(case_id, import_id, surface):
@@ -3103,12 +3107,12 @@ def _progress(case_id, import_id, surface):
               "error": error, "error_code": error_code,
               "source_available": _source_available(session),
               "recoverable": stage == "error" and _source_available(session),
-              "resumed_after_restart": _resumed(session)}
+              "resumed_after_restart": _resumed(session), "resumed_notice": _resumed_notice(session)}
     feedback = (result["result"] or {}).get("feedback")
     if stage == "done" and feedback:
         result["message"] = f"自动处理完成，全部 {feedback['record_total']} 条来源记录已保存"
-    if stage == "done" and result["resumed_after_restart"]:
-        result["message"] = f"{result['message']}；{_RESUMED_NOTICE}"
+    if stage == "done" and result["resumed_notice"]:
+        result["message"] = f"{result['message']}；{result['resumed_notice']}"
     if stage == "done" and (result["result"] or {}).get("source_id"):
         # Read only committed journal facts. In-flight writes have no per-file
         # completion receipt and must not be presented as successful imports.
@@ -3827,7 +3831,7 @@ def list_sessions(case_id, limit=100, import_id=None):
                       "expires_at": row["expires_at"].isoformat(timespec="seconds") + "Z" if row["expires_at"] else None,
                       "error_code": row["error_code"], "attempt": row["attempt"],
                       "source_available": available, "recoverable": row["stage"] == "error" and available,
-                      "resumed_after_restart": _resumed(row),
+                      "resumed_after_restart": _resumed(row), "resumed_notice": _resumed_notice(row),
                       "upgrade_reread": bool(request.get(UPGRADE_REREAD_KEY)),
                       "upgrade_reverted": bool(request.get(UPGRADE_REVERTED_KEY)),
                       "request": {k: v for k, v in json.loads(row["request_json"]).items() if not k.startswith("_")}
@@ -3926,36 +3930,80 @@ class _NotRedone(Exception):
     pass
 
 
-def _commit_after_update(case_id, import_id, surface, frozen):
-    """Preview the retained original under this code; commit only an automatic, equally mapped preview.
+# The name a folder preview gives the original it registers.
+_DIRECTORY_ORIGINAL = "目录原件.zip"
 
-    One transaction: the session stays in progress until committed again, or
-    returns to its interrupted request untouched.
+
+def _fresh_upload_reproduces(session, frozen):
+    """Whether a plain upload of the retained original is how this import was previewed.
+
+    Trial, PDF, folder and book-scoped previews take other inputs; after an
+    update they wait for the user.
     """
-    from app.api.models import CommitRequest, RepreviewRequest
-    policy = {"reference_policy": frozen["reference_policy"]} if frozen.get("reference_policy") else {}
+    from . import book_scope
+    return (session["surface"] in ("v1", "legacy") and session["filename"] != _DIRECTORY_ORIGINAL
+            and book_scope.active is None and frozen.get("_table_profile") not in _PDF_PROFILES
+            and not frozen.keys() & {_NARRATIVE_DECISIONS, _PDF_MEMBER_OBSERVATIONS, _TRANSACTION_STATUS_POLICY,
+                                     _ACCOUNT_USE_CODE_TRIAL, "reference_policy_basis"})
+
+
+def _commit_after_update(case_id, import_id, surface, frozen):
+    """Commit what a fresh upload of the retained original would commit on its own under this code.
+
+    The original is previewed by the upload path itself, so the decision whether
+    it needs confirmation is the upload's, with all its inputs. The preview runs
+    outside the write lock, after the first screen. Under the lock only the
+    comparison and the commit run, once the case and this redo's session are
+    found unchanged: the preview needs no confirmation and maps as the frozen
+    request does. Otherwise the import waits for the user, with nothing written.
+    """
+    from app.api.models import CommitRequest
+    session = db.q_raw("select * from import_sessions where import_id=?", [import_id])[0]
+    if not _fresh_upload_reproduces(session, frozen):
+        return _leave_interrupted(import_id)
+    _await_first_screen()
+    fresh = None
     try:
+        with _source(session, snapshot=True) as original, _preview_lock:
+            preview = _upload_sync(threading.Event(), str(case_id), original, session["filename"], surface)
+        fresh = preview["import_id"]
         with db.transaction():
-            db.x("update import_sessions set stage='ready' where import_id=? and owner_token=? and stage='parsing'",
-                 [import_id, OWNER_TOKEN])
-            result = _repreview(str(case_id), import_id, RepreviewRequest(mode=frozen["mode"], mapping=frozen["mapping"],
-                                                                           **policy), surface)
-            request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
-                                          [import_id])[0]["request_json"] or "{}")
-            if (result.get("automatic") is False or _preview_needs_confirmation(
-                    result, request, reference_basis=request.get("reference_policy_basis"))
-                    or result.get("mode") != frozen["mode"] or result.get("mapping") != frozen["mapping"]):
+            current = db.q_raw("""select s.*,exists(select 1 from cases c where c.id=s.case_id) case_exists
+                                  from import_sessions s where s.import_id=?""", [import_id])
+            if (not current or not current[0]["case_exists"] or current[0]["stage"] != "parsing"
+                    or current[0]["owner_token"] != OWNER_TOKEN or current[0]["result_json"] is not None
+                    or not _resumed(current[0])):
                 raise _NotRedone()
-            revision = (result.get("layout_review") or {}).get("revision") if surface == "v1" else None
+            current = current[0]
+            new = db.q_raw("select * from import_sessions where import_id=?", [fresh])[0]
+            if (preview.get("automatic") is not True or preview.get("mode") != frozen["mode"]
+                    or preview.get("mapping") != frozen["mapping"]
+                    or (new["sha256"], new["size_bytes"]) != (current["sha256"], current["size_bytes"])):
+                raise _NotRedone()
+            # The interrupted session takes the new preview's state, as a preview again by the user would.
+            db.x("""update import_sessions set mode=?,mapping_json=?,columns_json=?,request_json=?,stage='ready',
+                      expires_at=? where import_id=?""",
+                 [new["mode"], new["mapping_json"], new["columns_json"], new["request_json"], new["expires_at"],
+                  import_id])
+            db.x("delete from import_sessions where import_id=? and result_json is null", [fresh])
+            evidence = preview.get("ready_evidence") or preview.get("layout_review") or {}
+            revision = evidence.get("revision") if surface == "v1" else None
+            policy = {"reference_policy": frozen["reference_policy"]} if frozen.get("reference_policy") else {}
             body = CommitRequest(mode=frozen["mode"], mapping=frozen["mapping"],
                                  self_accounts=frozen.get("self_accounts") or [], mark_accounts=frozen.get("mark_accounts"),
                                  **({"ready_revision": revision} if revision else {}),
                                  **({"material_group_id": frozen["material_group_id"]} if frozen.get("material_group_id") else {}),
                                  **policy)
-            _commit(str(case_id), import_id, body, surface, start=False, extra={_RESUMED_AFTER_RESTART: True})
+            _commit(str(case_id), import_id, body, surface, start=False,
+                    extra={_RESUMED_AFTER_RESTART: True, _RESUMED_UPDATED: True})
         return True
     except (_NotRedone, ServiceError, ValueError):
         return _leave_interrupted(import_id)
+    finally:
+        if fresh is not None:
+            with db.transaction():
+                discard_session(fresh)
+            _path(fresh, session["suffix"]).unlink(missing_ok=True)
 
 
 def _redo_interrupted(queue):
@@ -3969,12 +4017,13 @@ def _redo_interrupted(queue):
             _leave_interrupted(import_id)
 
 
-# The workbench's first requests after a start must not wait behind a redo's
-# write lock (the desktop gives the first screen 120 s). A redo starts writing
-# once the workbench page has been requested and requests have paused; the
-# desktop host announces that its window will ask, so a redo waits for it.
-_activity = {"page": None, "last": 0.0, "expected": False}
-_FIRST_SCREEN_QUIET = 2.0
+# The workbench's first screen after a start must not wait behind a redo (the
+# desktop gives it 120 s). A redo previews and writes only once the workbench
+# page and its first data requests have been answered; other requests, such as
+# polling, do not hold it back. The desktop host announces that its window will
+# ask, so a redo also waits before the page is requested. Never beyond the limit.
+_FIRST_SCREEN = frozenset(("/", "/api/cases", "/api/stats"))
+_activity = {"page": None, "expected": False, "done": set()}
 _FIRST_SCREEN_LIMIT = 60.0
 
 
@@ -3985,19 +4034,20 @@ def expect_first_screen():
 
 def note_request(path):
     import time
-    now = time.monotonic()
-    _activity["last"] = now
     if path == "/" and _activity["page"] is None:
-        _activity["page"] = now
+        _activity["page"] = time.monotonic()
+
+
+def note_response(path):
+    if path in _FIRST_SCREEN and _activity["page"] is not None:
+        _activity["done"].add(path)
 
 
 def _await_first_screen():
     import time
     started = time.monotonic()
-    while ((_activity["page"] is not None or _activity["expected"])
+    while ((_activity["page"] is not None or _activity["expected"]) and not _FIRST_SCREEN <= _activity["done"]
            and time.monotonic() - started < _FIRST_SCREEN_LIMIT):
-        if _activity["page"] is not None and time.monotonic() - _activity["last"] >= _FIRST_SCREEN_QUIET:
-            return
         time.sleep(0.1)
 
 

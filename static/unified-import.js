@@ -86,7 +86,8 @@
       if (!found) return;
     }
     if (found.stage !== 'done' || !current(context) || resumeNoticed(context, row.import_id)) return;
-    toast(RESUMED_LINE + '：' + String(row.filename).slice(0, 80));
+    // The service words the line: a redo after an update used the current version's reading.
+    toast((found.resumed_notice || RESUMED_LINE) + '：' + String(row.filename).slice(0, 80));
     try {
       const seen = JSON.parse(localStorage.getItem(resumedKey(context)) || '[]').filter(id => id !== row.import_id).slice(-49);
       localStorage.setItem(resumedKey(context), JSON.stringify([...seen, row.import_id]));

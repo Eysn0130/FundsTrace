@@ -15,12 +15,15 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
+from types import SimpleNamespace
 
 from fastapi import UploadFile
 import pytest
 
-from app import diagnostics
+from app import db, diagnostics
+from app.api.models import RepreviewRequest
 from app.services import imports
 from test_import_tasks import body, poll, upload
 
@@ -133,10 +136,11 @@ def test_an_interrupted_redo_is_not_redone_again(tmp_path):
 @pytest.fixture(autouse=True)
 def no_workbench(monkeypatch):
     """No workbench page has been requested in this process unless a test says so."""
-    monkeypatch.setattr(imports, "_activity", {"page": None, "last": 0.0, "expected": False})
+    monkeypatch.setattr(imports, "_activity", {"page": None, "expected": False, "done": set()})
 
 
 RESUMED_LINE = "该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账"
+UPDATED_LINE = "该导入曾因程序关闭中断，重启后已按当前版本的读法用保存的原文件自动完成，未重复入账"
 
 
 def interrupted_commit(database, monkeypatch, cid, content=None):
@@ -160,6 +164,7 @@ def test_startup_redoes_an_interrupted_commit_in_process(database, make_case, mo
     assert (job["stage"], job["result"]["ok"], job["resumed_after_restart"]) == ("done", 2, True)
     # The line is added to the normal completion message, never replacing it.
     assert job["message"].endswith("；" + RESUMED_LINE) and len(job["message"]) > len(RESUMED_LINE) + 1
+    assert job["resumed_notice"] == RESUMED_LINE
     [item] = imports.list_sessions(str(cid))["items"]
     assert (item["attempt"], item["resumed_after_restart"], item["result"]["ok"]) == (2, True, 2)
     assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 2
@@ -206,6 +211,7 @@ def test_after_an_update_an_automatic_equivalent_preview_is_committed_like_a_fre
     assert imports.recover_interrupted() == {"recovered": 0, "resumed": 1}
     job = poll(cid, iid)
     assert job["stage"] == "done" and job["resumed_after_restart"] is True, job
+    assert job["message"].endswith("；" + UPDATED_LINE) and job["resumed_notice"] == UPDATED_LINE
     assert {key: job["result"][key] for key in ("ok", "rows_dup", "skipped", "total")} == {
         key: expected[key] for key in ("ok", "rows_dup", "skipped", "total")}
     flows = "select cast(amount as varchar) a,payer_account,payee_account from flows where case_id=? order by all"
@@ -263,8 +269,18 @@ def test_resumed_and_interrupted_imports_have_their_own_diagnostic_codes(databas
     assert ("import_interrupted", redone) not in events
 
 
+def first_screen(*paths):
+    for path in paths:
+        imports.note_request(path)
+        imports.note_response(path)
+
+
+def flow_count(database, cid):
+    return database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"]
+
+
 def test_on_the_desktop_a_redo_writes_only_after_the_workbench_first_screen(database, make_case, monkeypatch):
-    monkeypatch.setattr(imports, "_FIRST_SCREEN_QUIET", 0.3)
+    monkeypatch.setattr(imports, "_FIRST_SCREEN_LIMIT", 30.0)
     cid = make_case()
     iid = interrupted_commit(database, monkeypatch, cid)
     imports.expect_first_screen()  # the desktop host loads the workbench after the backend starts
@@ -272,11 +288,138 @@ def test_on_the_desktop_a_redo_writes_only_after_the_workbench_first_screen(data
     time.sleep(1.0)
     # The window has not asked for its first screen yet: nothing takes the write lock.
     assert imports.progress(str(cid), iid)["stage"] in ("parsing", "importing")
-    assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 0
-    imports.note_request("/")
-    for _ in range(3):
-        time.sleep(0.15)
-        imports.note_request("/api/v1/cases")  # the first screen's requests keep the redo waiting
-    assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 0
+    assert flow_count(database, cid) == 0
+    first_screen("/", "/api/cases")
+    time.sleep(0.5)
+    assert flow_count(database, cid) == 0  # the case statistics are still on their way
+    first_screen(f"/api/stats")
     job = poll(cid, iid)
     assert (job["stage"], job["result"]["ok"]) == ("done", 2)
+
+
+def test_a_page_that_keeps_polling_does_not_hold_the_redo_back(database, make_case, monkeypatch):
+    monkeypatch.setattr(imports, "_FIRST_SCREEN_LIMIT", 30.0)
+    cid = make_case()
+    iid = interrupted_commit(database, monkeypatch, cid)
+    imports.expect_first_screen()
+    stop = threading.Event()
+
+    def polling():
+        while not stop.is_set():
+            imports.note_request(f"/api/v1/cases/{cid}/imports")
+            time.sleep(0.05)
+
+    poller = threading.Thread(target=polling, daemon=True)
+    poller.start()
+    try:
+        imports.recover_interrupted()
+        first_screen("/", "/api/cases", "/api/stats")
+        job = poll(cid, iid)  # within 10 s, far below the 30 s cap
+        assert job["stage"] == "done"
+    finally:
+        stop.set()
+        poller.join()
+
+
+def test_the_installed_identity_comes_from_the_build_manifest(tmp_path, monkeypatch):
+    from app import code_identity
+    built = code_identity.build_manifest()
+    # A source run and the build that packages it agree on the identity.
+    assert code_identity.load() == built and built["version"] and len(built["sources"]) == 64
+    # The installed backend has no sources and no desktop/package.json.
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+
+    def started():
+        """The identity a new process of the installed app computes."""
+        monkeypatch.setattr(imports, "_code_identity", None)
+        return imports.code_identity()
+
+    manifest = tmp_path / code_identity.MANIFEST
+    manifest.write_text(json.dumps({"version": "0.2.0", "sources": "1" * 64}), encoding="utf-8")
+    first = started()
+    assert started() == first
+    manifest.write_text(json.dumps({"version": "0.2.1", "sources": "1" * 64}), encoding="utf-8")
+    upgraded = started()
+    assert upgraded != first
+    manifest.write_text(json.dumps({"version": "0.2.1", "sources": "2" * 64}), encoding="utf-8")
+    assert started() not in (first, upgraded)
+    # Unreadable: never an empty identity shared by every version; each start differs.
+    for broken in (None, "{}", json.dumps({"version": "", "sources": "1" * 64})):
+        manifest.unlink(missing_ok=True)
+        if broken is not None:
+            manifest.write_text(broken, encoding="utf-8")
+        unknown = started()
+        assert unknown not in (first, upgraded) and started() != unknown
+
+
+def test_after_an_update_a_reference_choice_conflict_waits_for_the_user(database, make_case, monkeypatch):
+    cid = make_case("Synthetic import the new reading finds a reference choice in")
+    iid = interrupted_commit(database, monkeypatch, cid)
+    tamper_identity(database, iid)
+    # The new version reads a reference choice in the original, as a fresh upload would show it.
+    real_parse, real_result = imports._parse, imports._preview_result
+
+    def parse(*args, **kwargs):
+        parsed = real_parse(*args, **kwargs)
+        if (plan := parsed[0].attrs.get("table_plan")) is not None:
+            plan["_reference_choice_conflict"] = True
+        return parsed
+
+    monkeypatch.setattr(imports, "_parse", parse)
+    monkeypatch.setattr(imports, "_preview_result",
+                        lambda *args, **kwargs: {**real_result(*args, **kwargs), "reference_policy_available": True})
+    imports.recover_interrupted()
+    job = poll(cid, iid)
+    assert (job["stage"], job["error_code"]) == ("error", "import_interrupted"), job
+    for table in ("flows", "batches", "flow_sources", "import_sources"):
+        assert database.q(f"select count(*) n from {table} where case_id=?", [cid])[0]["n"] == 0, table
+    # No second session or retained copy is left behind.
+    assert [row["import_id"] for row in database.q_raw("select import_id from import_sessions where case_id=?", [cid])] == [iid]
+
+
+def test_after_an_update_a_mapping_the_user_chose_waits_for_the_user(database, make_case, monkeypatch):
+    cid = make_case("Synthetic import mapped by hand")
+    preview = upload(cid)
+    # The user reads the payer column as the own account, not the column the automatic preview proposes.
+    chosen = {**preview["mapping"], "self_account": "付款人账号"}
+    chosen = imports.repreview(str(cid), preview["import_id"], RepreviewRequest(mode=preview["mode"], mapping=chosen))["mapping"]
+    assert chosen != preview["mapping"]
+    with monkeypatch.context() as patch:
+        patch.setattr(imports.threading, "Thread", lambda **kwargs: type("Idle", (), {"start": lambda self: None})())
+        submitted = SimpleNamespace(mode=preview["mode"], mapping=chosen, self_accounts=[], mark_accounts=None)
+        assert imports.commit(str(cid), preview["import_id"], submitted)["started"]
+    iid = preview["import_id"]
+    database.x("update import_sessions set owner_token='previous-process' where import_id=?", [iid])
+    tamper_identity(database, iid)
+    imports.recover_interrupted()
+    job = poll(cid, iid)
+    assert (job["stage"], job["error_code"]) == ("error", "import_interrupted"), job
+    assert flow_count(database, cid) == 0
+
+
+def test_after_an_update_the_new_preview_does_not_hold_the_write_lock(client, database, make_case, monkeypatch):
+    cid = make_case()
+    iid = interrupted_commit(database, monkeypatch, cid)
+    tamper_identity(database, iid)
+    reading, release = threading.Event(), threading.Event()
+    real = imports.table_import._amount_field
+
+    def slow(*args, **kwargs):
+        if not reading.is_set():
+            reading.set()
+            release.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(imports.table_import, "_amount_field", slow)
+    try:
+        imports.recover_interrupted()
+        assert reading.wait(10)  # the new version is reading the original
+        started = time.monotonic()
+        assert client.get("/api/cases").status_code == 200
+        with db.transaction():
+            pass
+        assert time.monotonic() - started < 2.0
+    finally:
+        release.set()
+    assert poll(cid, iid)["stage"] == "done"

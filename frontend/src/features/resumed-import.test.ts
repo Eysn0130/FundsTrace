@@ -26,6 +26,14 @@ describe('the one-time line for an import redone at start', () => {
     expect(shown).toHaveLength(2); // another case keeps its own record
   });
 
+  it('uses the line the service gives a redo after an update', async () => {
+    const updated = '该导入曾因程序关闭中断，重启后已按当前版本的读法用保存的原文件自动完成，未重复入账';
+    const shown: string[] = [];
+    await announceResumedImports(async () => ({ case_id: '7', items: [session({ stage: 'done', resumed_notice: updated })] }), '7',
+      new AbortController().signal, line => shown.push(line), 0);
+    expect(shown).toEqual([`${updated}：合成 中断.csv`]);
+  });
+
   it('says nothing for an ordinary import, an unfinished redo, or after the case binding ends', async () => {
     const shown: string[] = [];
     await announceResumedImports(async () => ({ case_id: '7', items: [session({ stage: 'done', resumed_after_restart: false }),

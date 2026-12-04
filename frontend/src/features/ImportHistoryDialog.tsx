@@ -77,7 +77,7 @@ export function ImportHistoryDialog({ target, client, scopeSignal, importId, act
             const summary = item.result.table_summary!;
             return <><p>自动处理完成 · 已保存 {summary.record_total} 条记录</p><p>新增流水记录 {summary.effective_added ?? item.result.ok} 条 · 重复 {item.result.rows_dup} 条 · 本次规则未接纳为流水 {summary.record_total - summary.accepted} 条（含义未确定 {summary.unresolved} 条） · 已配对冲正/撤销 {summary.cancelled ?? 0} 条（双方均不计有效资金）</p>{summary.effective_added != null && summary.effective_added !== item.result.ok && <p className="source-note">本次保留来源流水记录 {item.result.ok} 条，其中新增有效流水记录 {summary.effective_added} 条；已有配对依据的记录不重复进入统计。</p>}{(summary.excluded_flows ?? 0) > 0 && <p className="source-note">本案有 {summary.excluded_flows} 条留存来源流水未计入有效统计。</p>}<p className="source-note">未确定记录保留来源和原因。分析仅使用有效流水，未计入不代表金额为零或没有交易。</p></>;
           })() : <p>新增流水记录 {item.result.ok} 条 · 重复 {item.result.rows_dup} 条 · 跳过 {item.result.skipped} 行</p>)}
-          {item.resumed_after_restart && item.stage === 'done' && <p className="source-note">{RESUMED_LINE}。</p>}
+          {item.resumed_after_restart && item.stage === 'done' && <p className="source-note">{item.resumed_notice ?? RESUMED_LINE}。</p>}
           {!item.source_available && <p className="source-note">{item.source_state === 'cleaned' ? '原始上传已清理' : '原始上传不可用'}</p>}
           {item.stage === 'error' && <p className="source-note">{item.recoverable ? '任务未完成，原始文件可用于重新预览。' : '任务未完成，当前无法继续；请检查原始文件。'}</p>}
         </div><div className="history-action">
