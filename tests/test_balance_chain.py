@@ -1,0 +1,189 @@
+"""An ordinary running balance proves book continuity where the chain closes.
+
+Synthetic single-ledger statements only. Every expected share below follows by
+hand from the stated rows (opening, credits, debits); none is read from the
+product. A closed balance chain (previous balance ± this row's amount = this
+row's balance, in forward or reverse physical order) makes each balance in the
+segment the post-transaction book balance and the row order its posting order.
+"""
+from datetime import datetime
+from decimal import Decimal
+
+import pytest
+
+from app import balance_chain
+from test_feedback_import_api import complete
+
+OWN = "6222000011112222"
+HEADER = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,{balance},币种\n"
+
+
+def statement(rows, balance="余额"):
+    lines = [HEADER.format(balance=balance)]
+    for stamp, counterparty, direction, amount, written in rows:
+        lines.append(f"{stamp},{OWN},张三,{counterparty},李四,{direction},{amount},{written},CNY\n")
+    return "".join(lines).encode()
+
+
+def imported(client, cid, content, filename="synthetic-statement.csv"):
+    response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": (filename, content)})
+    assert response.status_code == 200, response.text
+    view = response.json()
+    job = complete(client, cid, view)
+    assert job["stage"] == "done", job
+    flows = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
+    return view, {(row["payer_account"], row["payee_account"]): row for row in flows}
+
+
+# Opening 0.00: +100 (source), +50, -120, -20, +5.
+LEDGER = [("2026-03-01 09:00:00", "SYN-EXT1", "收", "100.00", "100.00"),
+          ("2026-03-01 09:10:00", "SYN-EXT2", "收", "50.00", "150.00"),
+          ("2026-03-01 09:20:00", "SYN-OUT1", "付", "120.00", "30.00"),
+          ("2026-03-01 09:30:00", "SYN-OUT2", "付", "20.00", "10.00"),
+          ("2026-03-01 09:40:00", "SYN-EXT3", "收", "5.00", "15.00")]
+
+
+def principal(client, cid, source, targets, start="2026-03-01T00:00:00", end="2026-03-01T23:59:59"):
+    response = client.post("/api/analysis/principal", json={
+        "case_id": str(cid), "account": OWN, "currency": "CNY", "start": start, "end": end,
+        "source_flow_id": source["id"], "target_flow_ids": [row["id"] for row in targets]})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def shares(value):
+    return [(target["amount"], target["min"], target["max"], target["fifo"]) for target in value["targets"]]
+
+
+@pytest.mark.parametrize("heading", ["余额", "交易余额", "账户余额", "交易后余额"])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_closed_ordinary_balance_chain_gives_a_principal_interval(client, make_case, heading, reverse):
+    cid = make_case("Synthetic ordinary balance chain")
+    _, flows = imported(client, cid, statement(LEDGER[::-1] if reverse else LEDGER, heading))
+    source = flows[("SYN-EXT1", OWN)]
+    value = principal(client, cid, source, [flows[(OWN, "SYN-OUT1")], flows[(OWN, "SYN-OUT2")]])
+    assert value["status"] == "ok", value
+    assert value["conditions"]["opening_balance"] == "0.00"
+    assert value["conditions"]["balance_kind"] == "post_book"
+    # -120 draws on 100 source + 50 other: at least 70, at most 100; FIFO 100.
+    # -20 then leaves at most 30 of which 0..20 can be source; FIFO takes the other 30.
+    assert shares(value) == [("120.00", "70.00", "100.00", "100.00"), ("20.00", "0.00", "20.00", "0.00")]
+    kind = next(item for item in value["assessment"] if item["condition"] == "balance_kind")
+    assert kind["status"] == "established" and kind["kind"] == "balance_chain"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_broken_row_splits_the_chain_and_each_side_stands_on_its_own(client, make_case, reverse):
+    cid = make_case("Synthetic broken balance chain")
+    rows = list(LEDGER)
+    rows[2] = (*rows[2][:4], "31.00")  # the third balance no longer closes either side
+    _, flows = imported(client, cid, statement(rows[::-1] if reverse else rows))
+    source, first_out, second_out = flows[("SYN-EXT1", OWN)], flows[(OWN, "SYN-OUT1")], flows[(OWN, "SYN-OUT2")]
+    # The amount at the break is still counted; the later segment re-anchors the book.
+    whole = principal(client, cid, source, [first_out, second_out])
+    assert whole["status"] == "ok", whole
+    assert whole["conditions"]["opening_balance"] == "0.00"
+    assert shares(whole) == [("120.00", "70.00", "100.00", "100.00"), ("20.00", "0.00", "20.00", "0.00")]
+    # The broken row proves nothing about its balance: it cannot anchor an opening.
+    broken = principal(client, cid, flows[("SYN-EXT3", OWN)], [second_out], start="2026-03-01T09:20:00")
+    assert broken["status"] == "unknown" and "opening_balance_unknown" in broken["reasons"], broken
+    # The segment after the break stands on its own: 10.00 + 20.00 before its first row.
+    later = principal(client, cid, flows[("SYN-EXT3", OWN)], [second_out], start="2026-03-01T09:30:00")
+    assert later["status"] == "ok", later
+    assert later["conditions"]["opening_balance"] == "30.00"
+    assert shares(later) == [("20.00", "0.00", "0.00", "0.00")]
+
+
+@pytest.mark.parametrize("heading,balances", [
+    ("可用余额", ["100.00", "150.00", "30.00", "10.00", "15.00"]),
+    # An ordinary heading whose values never close (held funds, say) proves nothing.
+    ("余额", ["100.00", "140.00", "25.00", "3.00", "9.00"]),
+])
+def test_available_or_unclosed_balances_stay_unknown(client, make_case, heading, balances):
+    cid = make_case("Synthetic unproved balance")
+    rows = [(*row[:4], written) for row, written in zip(LEDGER, balances)]
+    _, flows = imported(client, cid, statement(rows, heading))
+    value = principal(client, cid, flows[("SYN-EXT1", OWN)], [flows[(OWN, "SYN-OUT1")]])
+    assert value["status"] == "unknown" and value["targets"] == []
+    assert "opening_balance_unknown" in value["reasons"]
+    assert value["conditions"]["balance_kind"] == "unknown"
+
+
+def tied(credit_first):
+    # One second holds the X credit and the Z debit; the balances decide which posted first.
+    seed = ("2026-03-02 09:00:00", "SYN-SEED", "收", "50.00", "50.00")
+    if credit_first:
+        return [seed, ("2026-03-02 10:00:00", "SYN-X", "收", "100.00", "150.00"),
+                ("2026-03-02 10:00:00", "SYN-Z", "付", "100.00", "50.00")]
+    return [seed, ("2026-03-02 10:00:00", "SYN-Z", "付", "30.00", "20.00"),
+            ("2026-03-02 10:00:00", "SYN-X", "收", "30.00", "50.00")]
+
+
+@pytest.mark.parametrize("credit_first", [True, False])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_same_second_legs_follow_the_chain_posting_order(client, make_case, credit_first, reverse):
+    cid = make_case("Synthetic same-second chain order")
+    rows = tied(credit_first)
+    _, flows = imported(client, cid, statement(rows[::-1] if reverse else rows))
+    response = client.post("/api/analysis/paths", json={"case_id": cid, "src": "SYN-X", "dst": "SYN-Z", "order": "time"})
+    assert response.status_code == 200, response.text
+    [path] = response.json()["paths"]
+    assert path["temporal_status"] == ("continuous" if credit_first else "reversed"), path
+    if credit_first:
+        # Without a source posting order this tie would block the principal model.
+        value = principal(client, cid, flows[("SYN-X", OWN)], [flows[(OWN, "SYN-Z")]],
+                          start="2026-03-02T00:00:00", end="2026-03-02T23:59:59")
+        assert value["status"] == "ok", value
+        assert value["conditions"]["opening_balance"] == "0.00"
+        # 50 other + 100 source, then -100: at least 50, at most 100; FIFO 50.
+        assert shares(value) == [("100.00", "50.00", "100.00", "50.00")]
+
+
+def test_a_tie_across_a_break_stays_unordered(client, make_case):
+    cid = make_case("Synthetic tie across a break")
+    rows = tied(True)
+    rows[2] = (*rows[2][:4], "49.00")  # the debit's balance no longer follows the credit
+    imported(client, cid, statement(rows))
+    response = client.post("/api/analysis/paths", json={"case_id": cid, "src": "SYN-X", "dst": "SYN-Z", "order": "time"})
+    assert response.status_code == 200, response.text
+    [path] = response.json()["paths"]
+    assert path["temporal_status"] == "unknown"
+
+
+def entries(*rows, clocks=None):
+    return [balance_chain.Entry(None if balance is None else Decimal(balance), tuple(map(Decimal, moves)),
+                                clocks[index] if clocks else None)
+            for index, (balance, moves) in enumerate(rows)]
+
+
+def test_shared_chain_proves_open_directions_and_splits_at_breaks():
+    """The pure API other import rules call (direction step 3, numeric codes, F13)."""
+    # Only the magnitudes are written: the closing balances decide each sign.
+    chain = balance_chain.analyse(entries(("100.00", ("100", "-100")), ("150.00", ("50", "-50")),
+                                          ("30.00", ("120", "-120")), ("31.00", ("1", "-1")),
+                                          ("11.00", ("20", "-20"))))
+    assert chain.order == "forward"
+    assert chain.movement == (None, Decimal("50"), Decimal("-120"), Decimal("1"), Decimal("-20"))
+    assert (chain.segment, chain.rank, chain.breaks) == ((0, 0, 0, 0, 0), (1, 2, 3, 4, 5), ())
+    broken = balance_chain.analyse(entries(("100.00", ("100",)), ("150.00", ("50",)), ("31.00", ("-120",)),
+                                           ("10.00", ("-20",)), ("15.00", ("5",))))
+    assert broken.breaks == (2, 3) and broken.segment == (0, 0, None, 1, 1)
+    assert [broken.closes(index) for index in range(5)] == [True, False, False, False, True]
+    assert broken.movement[2] is None  # the amount still counts; only the breakpoint is recorded
+
+
+def test_shared_chain_needs_one_orientation_and_respects_clocks():
+    # +100 then -100 closes in both orders: nothing tells which posted first.
+    assert balance_chain.analyse(entries(("100.00", ("100",)), ("0.00", ("-100",)))).order is None
+    day = datetime(2026, 3, 1)
+    wall = lambda hour, day_only=False: ("wall", day.replace(hour=hour), day_only)
+    # The clock settles it: the later row posted after the earlier one.
+    timed = balance_chain.analyse(entries(("100.00", ("100",)), ("0.00", ("-100",)), clocks=[wall(9), wall(10)]))
+    assert (timed.order, timed.rank) == ("forward", (1, 2))
+    # A link against the clock never closes; a date-only row compares by date.
+    assert balance_chain.analyse(entries(("100.00", ("100",)), ("150.00", ("50",)),
+                                         clocks=[wall(10), wall(9)])).order is None
+    dated = balance_chain.analyse(entries(("100.00", ("100",)), ("150.00", ("50",)),
+                                          clocks=[wall(10), wall(0, True)]))
+    assert dated.order == "forward" and dated.segment == (0, 0)
+    assert balance_chain.eligible_heading("余额") and not balance_chain.eligible_heading("交易后可用余额")

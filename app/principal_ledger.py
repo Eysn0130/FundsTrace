@@ -14,7 +14,7 @@ from . import db, time_precision, transaction_time
 
 MAX_LEDGER_ROWS = 100_000
 MAX_WITNESS_CELLS = 500_000
-POLICY = "source-evidence-book-ledger-v3"
+POLICY = "source-evidence-book-ledger-v4"
 EVIDENCE_LIMITATIONS = ("ledger_coverage_unknown", "credit_availability_unknown", "funds_availability_unknown")
 UNKNOWN_CURRENCIES = ("", "unknown", "未知", "未知币种", "n/a", "none", "null", "nan")
 # Parameters: start, end, start, start. An unqualified midnight on the start

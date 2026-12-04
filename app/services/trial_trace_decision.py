@@ -166,6 +166,69 @@ def _read_leaf(original, item, limit):
     return raw
 
 
+def withhold_contradicted_chain(case_id, metadata):
+    """Let a balance chain give way to a live description that names another balance.
+
+    A registered description that covers a record's ledger, currency and time
+    and does not state the post-transaction book balance (an available balance,
+    or leaving it open) speaks about the very column the chain read: an
+    available balance can close while including a credit line. An incomplete
+    scan cannot exclude such a description. The chain's balance kind and order
+    are then withdrawn from every chained record of ``metadata`` in place, as a
+    contrary statement blocks the whole range; declared fields stay. Only
+    intake ledgers carry such descriptions.
+    """
+    from .. import balance_chain
+
+    chained = [int(key) for key, entry in metadata.items()
+               if balance_chain.BASIS in (entry.get("basis"), entry.get("order_basis"))]
+    if not chained:
+        return
+    books = db.q_raw("""select distinct m.source_id,m.member_path
+        from flow_sources f
+        join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        join import_source_operations o on o.case_id=m.case_id and o.source_id=m.source_id and o.active
+        join import_sessions u on u.case_id=m.case_id and u.import_id=m.source_id and u.stage='done'
+        where f.case_id=? and f.flow_id in (select unnest(?::bigint[]))
+          and u.suffix in ('.zip','.rar') and json_extract_string(u.request_json,'$._intake_policy')=?
+        order by m.source_id,m.member_path limit ?""", [case_id, chained, imports._INTAKE_POLICY, _MAX_NOTES + 1])
+    if not books:
+        return
+    notes, complete = _case_notes(case_id, books)
+    statements = [note for _, _, note in notes if _post_book_row(note) is None]
+    if complete and len(books) <= _MAX_NOTES and not statements:
+        return
+    scopes = {str(row["id"]): row for row in db.q_raw("""select f.id,f.currency,coalesce(f.trade_time_utc,f.trade_time) stamp,
+              json_extract_string(e.details_json,'$.bank') issuer,
+              json_extract_string(e.details_json,'$.account_number') account
+        from flows f left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
+        left join resolution_entities e on e.case_id=s.case_id and e.entity_id=s.entity_id and e.kind='account'
+        where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, chained])}
+
+    def contradicted(key):
+        if not complete or len(books) > _MAX_NOTES:
+            return True
+        row = scopes.get(key)
+        if row is None or not row["account"] or not row["issuer"] or row["stamp"] is None:
+            return True
+        moment = row["stamp"].replace(tzinfo=None).isoformat()
+        scope = {"account": row["account"], "issuer": row["issuer"], "currency": row["currency"],
+                 "start": moment, "end": moment}
+        return any(_applies(note, scope, complete=False) for note in statements)
+
+    # A contradicted balance also undoes every link the chain closed through
+    # it, so none of these chained records keeps the chain's reading.
+    if not any(contradicted(key) for key in map(str, chained)):
+        return
+    for key in map(str, chained):
+        entry = metadata[key]
+        if entry.pop("basis", None) == balance_chain.BASIS:
+            entry["balance_kind"] = "unknown"
+        if entry.pop("order_basis", None) == balance_chain.BASIS:
+            entry.update(posting_order="", order_scopes=[])
+
+
 def _balance_lines(note):
     for number, line in enumerate(note["lines"][3:], 4):
         if "“余额”" in line:

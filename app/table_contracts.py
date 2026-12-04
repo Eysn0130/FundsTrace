@@ -2,8 +2,9 @@
 
 Compile one immutable contract from the entire header region. Every candidate
 remains a validator; values cannot choose a different amount model on each row.
-Only balances explicitly attached to this very entry authorize direction
-recovery. Ordinary running balances provide no continuity evidence.
+This contract reads only balances explicitly attached to this very entry. The
+continuity of an ordinary running balance across rows is proved separately, by
+the balance chain (balance_chain), where previous ± amount = current closes.
 """
 from dataclasses import dataclass
 from decimal import localcontext
@@ -19,7 +20,8 @@ ALIASES = {
     "balance_before_unit": ("交易前余额单位", "交易前账面余额单位", "balance before unit"),
 }
 # Unqualified balances may be available/limit-inclusive rather than booked.
-# They are retained as candidates, but cannot confer recovery authority.
+# They are retained as candidates without same-entry authority; only a closed
+# balance chain (balance_chain) proves one is the post-transaction book balance.
 BEFORE_HEADERS = ("交易前账面余额", "本笔交易前账面余额")
 AFTER_HEADERS = ("交易后账面余额", "本笔交易后账面余额")
 MONEY_FIELDS = ("balance_before",)

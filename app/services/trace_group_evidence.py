@@ -67,6 +67,8 @@ def _other_ledger_balances(case_id, rows):
           and f.self_account in (f.payer_account,f.payee_account)
           and p.balance is not null order by a.flow_id,p.id""", [case_id, ids])
     metadata = event_resolution.ledger_metadata(case_id, [int(row["id"]) for row in peers])
+    from . import trial_trace_decision
+    trial_trace_decision.withhold_contradicted_chain(case_id, metadata)
     grouped = {}
     for row in peers:
         grouped.setdefault(row["anchor_id"], []).append(row)
@@ -137,6 +139,8 @@ def prepare(case_id, account, observations, *, strict_source_clock=False):
     [currency] = currencies
     result.update(principal_ledger.read(case_id, account, currency, start, end))
     result["metadata"] = event_resolution.ledger_metadata(case_id, [int(row["id"]) for row in result["rows"]])
+    from . import trial_trace_decision
+    trial_trace_decision.withhold_contradicted_chain(case_id, result["metadata"])
     if (strict_source_clock and kinds == {"unqualified"} and result["rows"]
             and not _shared_wall_clock_source(case_id, account, currency)):
         result["status"] = "unknown"

@@ -498,6 +498,8 @@ def _records(case_id, ids, rows):
     sources = {item["source_id"] for item in original.values()}
     available = {key for key in sources if imports.source_is_available(case_id, key)}
     metadata = event_resolution.ledger_metadata(case_id, ids)
+    from . import trial_trace_decision
+    trial_trace_decision.withhold_contradicted_chain(case_id, metadata)
     return [_row_record(case_id, rows[key], original.get(key), metadata.get(str(key), {}),
                         key in original and original[key]["source_id"] in available)
             for key in ids if key in rows]
