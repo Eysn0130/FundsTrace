@@ -13,6 +13,13 @@ decision and is never shown as a pending layout.
 - F5: split income/expense headings are read as a pair only. A two-row
   workbook header reads a movement parent (发生额, 金额) over its 收入/支出 or
   贷方/借方 children.
+- F21: further spellings of common headings (importer.READING_SYNONYMS); a
+  heading with 账户 and 名 is a name, never an account column. A posting,
+  acceptance or processing time alone is the transaction day (ruling P1).
+- F48: query conditions are not own accounts. One query card or account,
+  with no own column and no payment-institution fields, is the own one;
+  otherwise the own-account mapping cell is left for a decision. A payment
+  account (支付账号) is the own account and a card beside it its bound card.
 - F19: a footer line (合计, 本页合计, 以下空白, 打印时间 ...) is a note when no
   transaction time is written in its time columns. A stated total is compared
   with the rows it closes; a difference is only recorded.
@@ -35,6 +42,8 @@ REPREVIEW = "table_structure_repreview"
 REPREVIEW_MESSAGE = "表头、表尾和本方账号的读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。"
 AFFECTED = "_table_structure_affected"
 DETAIL_FIELD = "table_structure_basis"
+SYNONYM_BASIS = "reading_header_alias"
+QUERY_OWNER_BASIS = "query_condition_owner"
 FOOTER_REASON = "footer_note"
 FOOTER_TEXT = "表尾说明（合计、打印时间、以下空白等）不计入资金统计"
 
@@ -55,6 +64,11 @@ def active():
     return _ACTIVE.get()
 
 
+def pause():
+    """Stop the reading for the rest of the enclosing ``reading`` block."""
+    _ACTIVE.set(False)
+
+
 def detail(notes):
     """The record detail naming what this reading did to the row."""
     return json.dumps({"policy": POLICY, **notes}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -73,9 +87,11 @@ _ACCOUNT_LABELS = ("本方账号", "本方帐号", "本方卡号", "客户账号
                    "交易卡号", "账户号码", "帐户号码", "账号/卡号", "卡号/账号", "账户号", "帐户号", "账号", "帐号",
                    "卡号", "账户", "帐户")
 _NAME_LABELS = ("账户名称", "帐户名称", "客户名称", "客户姓名", "账户名", "帐户名", "户名", "姓名")
+# Query conditions (F48): never an own account by their label alone.
+_QUERY_LABELS = ("查询卡号", "查询账号", "查询帐号")
 _LABELLED = {kind: re.compile("(" + "|".join(sorted(labels, key=len, reverse=True)) + r")\s*:\s*([^\s,;|:]+)")
-             for kind, labels in (("account", _ACCOUNT_LABELS), ("name", _NAME_LABELS))}
-_BARE = {"account": frozenset(_ACCOUNT_LABELS), "name": frozenset(_NAME_LABELS)}
+             for kind, labels in (("account", _ACCOUNT_LABELS), ("name", _NAME_LABELS), ("query", _QUERY_LABELS))}
+_BARE = {"account": frozenset(_ACCOUNT_LABELS), "name": frozenset(_NAME_LABELS), "query": frozenset(_QUERY_LABELS)}
 _ACCOUNT_VALUE = re.compile(r"[0-9A-Za-z*][0-9A-Za-z*\-]{3,63}")
 
 
@@ -94,7 +110,7 @@ def _stated(rows, text, kind):
     and 查询账号 are not the own account. The value follows a colon in the same
     cell, or is the next written cell of a bare label.
     """
-    valid = _account_value if kind == "account" else _name_value
+    valid = _name_value if kind == "name" else _account_value
     found = []
     for number, row in enumerate(rows, 1):
         cells = [unicodedata.normalize("NFKC", text(cell)).strip() for cell in row or ()]
@@ -115,17 +131,22 @@ def own_account(rows, text):
     """The own account that the rows above a header state, or None without one.
 
     Exactly one unmasked number: {"status": "one", "account": cell, "name":
-    cell or None}. Several numbers or a masked one are never chosen:
-    {"status": "pending", "cells": [...]}.
+    cell or None, "query": bool}. Several numbers or a masked one are never
+    chosen: {"status": "pending", "cells": [...]}. Query conditions (查询卡号)
+    count only where no own account is labelled; the caller decides whether
+    the table lets a query condition be the own one (F48).
     """
     cells = _stated(rows, text, "account")
+    query = not cells
+    if query:
+        cells = _stated(rows, text, "query")
     if not cells:
         return None
     numbers = {re.sub(r"-", "", cell["value"]) for cell in cells}
     if len(numbers) != 1 or "*" in next(iter(numbers)):
         return {"status": "pending", "cells": [{key: cell[key] for key in ("row", "column", "value")} for cell in cells]}
     names = _stated(rows, text, "name")
-    return {"status": "one", "account": cells[0],
+    return {"status": "one", "account": cells[0], "query": query,
             "name": names[0] if len({cell["value"] for cell in names}) == 1 else None}
 
 

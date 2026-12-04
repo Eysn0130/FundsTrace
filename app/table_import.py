@@ -23,7 +23,7 @@ import re
 import unicodedata
 import zipfile
 
-from .importer import FIELD_SYNONYMS, _row_key
+from .importer import FIELD_SYNONYMS, READING_SYNONYMS, _row_key
 from .table_mapping import (
     ACCOUNT_CARD_FIELDS, counter_instrument_role, document_number_header, identity_field,
     payer_bank_identifier, reported_counter_bank_name_header,
@@ -1311,6 +1311,14 @@ for _field in set(FIELD_SYNONYMS) | set(_EXTRA):
     _ALIASES[_field] = {_norm(x) for x in [*FIELD_SYNONYMS.get(_field, []), *_EXTRA.get(_field, [])]}
 # Cash/remittance indicators are not currency codes.
 _ALIASES["currency"].discard(_norm("钞汇标志"))
+# Further spellings read only under table_structure_reading (F21).
+_READING_FIELDS = {_norm(word): field for field, words in READING_SYNONYMS.items() for word in words}
+_READING_TIME_HEADINGS = frozenset(name for name, field in _READING_FIELDS.items() if field == "trade_time")
+_PAYMENT_ACCOUNT_HEADINGS = frozenset(_norm(word) for word in ("支付账号", "支付账户", "支付账户号"))
+_QUERY_OWNER_HEADINGS = {_norm("查询卡号"): "self_card", _norm("查询账号"): "self_account", _norm("查询帐号"): "self_account"}
+# A payment institution's fields mark a statement found by a bound card.
+_PAYMENT_LAYOUT_HEADINGS = _PAYMENT_ACCOUNT_HEADINGS | {_norm("商户名称"), _norm("商户号"), _norm("商户订单号"),
+                                                       _norm("商家订单号")}
 _REGION_IDENTITIES = frozenset(("payer_account", "payee_account", "self_account", "self_card",
                                 "counter_account", "counter_card", "payer_name", "payee_name", "self_name", "counter_name"))
 _REGION_IDENTITY_HEADERS = frozenset(value for field in _REGION_IDENTITIES
@@ -1615,14 +1623,16 @@ def _columns(headers, profile=IDENTITY_PROFILE):
 
 
 def _source_time_role(base):
-    if base in {_norm(value) for value in ("记账时间", "记账日期", "posting date", "posting time")}:
+    if base in {_norm(value) for value in ("记账时间", "记账日期", "posting date", "posting time",
+                                           "入账日期", "入账时间", "会计日期", "处理时间")}:
         return "posting"
     if base in {_norm(value) for value in ("受理时间", "受理日期")}:
         return "receipt"
     if base in {_norm(value) for value in ("结算时间", "结算日期")}:
         return "settlement"
     if base in {_norm(value) for value in ("交易日期时间", "交易时间", "交易日期", "交易发生日期", "交易时分秒", "交易时刻",
-            "转账时间", "转账日期", "transaction date", "transaction time", "transaction datetime", "trade time", "trade_time", "tradedate", "transdate")}:
+            "转账时间", "转账日期", "transaction date", "transaction time", "transaction datetime", "trade time", "trade_time", "tradedate", "transdate",
+            "交易日", "txn_date", "trx_date", "txn_time", "trx_time")}:
         return "transaction"
     return "unspecified"
 
@@ -1894,6 +1904,7 @@ def _declared_deposit_column(headers, candidates):
 def _candidates(headers, profile=IDENTITY_PROFILE):
     headers = [_header_value(value, profile) for value in headers]
     found = {}
+    reading = table_structure_reading.active() and profile in STRUCTURE_PROFILES
     payer_roles = _payer_role_columns(headers) if profile == PAYMENT_SOURCE_PROFILE else {}
     query_owner = (profile in QUERY_OWNER_PROFILES and table_source_roles.classify(
         [_text(header) for header in headers], query_conditions=True)
@@ -1943,6 +1954,8 @@ def _candidates(headers, profile=IDENTITY_PROFILE):
             fields, basis = ["currency"], "exact_header_alias"
         if declared_time:
             basis = "explicit_time_format"
+        if not fields and reading and (field := _READING_FIELDS.get(base)):
+            fields, basis = [field], table_structure_reading.SYNONYM_BASIS
         if not fields and profile in ROLE_PROFILES and (field := identity_field(base)):
             fields = [field]
             basis = "role_qualified_header"
@@ -1994,9 +2007,45 @@ def _candidates(headers, profile=IDENTITY_PROFILE):
                     **({"required_source_currency": True} if field == "currency" else {}),
                 })
         found = {field: items for field, items in found.items() if field in _DIRECT_POSTING_FIELDS}
-    if table_structure_reading.active() and profile in STRUCTURE_PROFILES - DEPOSIT_AMOUNT_PROFILES:
+    if reading and profile not in DEPOSIT_AMOUNT_PROFILES:
         _paired_split_columns(headers, found, profile)
+    if reading:
+        _reading_roles(headers, found)
     return found
+
+
+def _reading_roles(headers, found):
+    """Roles the structure reading settles from the whole header (F21, F48, P1).
+
+    人民币金额 states its currency. A payment account (支付账号) is the own
+    account; a card column beside it is the own account's bound card. With no
+    own column, a single 查询卡号/查询账号 column is the own card or account
+    unless payment fields mark a statement found by a bound card: the value is
+    checked per region. A posting, acceptance or processing time is the
+    transaction day when no transaction time is written (P1).
+    """
+    names = [_norm(_text(header)) for header in headers]
+    for item in found.get("amount", ()):
+        if names[item["index"]] == _norm("人民币金额"):
+            item["unit_currency"] = "CNY"
+    owners = found.get("self_account", [])
+    if any(names[item["index"]] in _PAYMENT_ACCOUNT_HEADINGS for item in owners):
+        cards = [item for item in owners if names[item["index"]] in _CARD_HEADERS]
+        if cards:
+            found["self_account"] = [item for item in owners if item not in cards]
+            found.setdefault("self_card", []).extend({**item, "identity_kind": "card"} for item in cards)
+    queried = [index for index, name in enumerate(names) if name in _QUERY_OWNER_HEADINGS]
+    if (not found.get("self_account") and not found.get("self_card") and len(queried) == 1
+            and not _PAYMENT_LAYOUT_HEADINGS.intersection(names)):
+        [index] = queried
+        field = _QUERY_OWNER_HEADINGS[names[index]]
+        found[field] = [{"index": index, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False,
+                         "unit_currency": "", "basis": table_structure_reading.QUERY_OWNER_BASIS,
+                         "identity_kind": "card" if field == "self_card" else "account", "query_condition": True}]
+    for field in ("trade_time", "time_part"):
+        for item in found.get(field, ()):
+            if item.get("time_role") in {"posting", "receipt", "settlement"}:
+                item["posting_date_only"] = True
 
 
 def _paired_split_columns(headers, found, profile):
@@ -2041,7 +2090,9 @@ def _shape(candidates, profile=IDENTITY_PROFILE):
 
 def _locate_header(raw, profile=IDENTITY_PROFILE):
     time_names = tuple(_ALIASES["trade_time"] | _FINANCIAL_ALIASES.get("trade_time", set())
-                       | _CONTRACT_ALIASES.get("trade_time", set()) | _CLOCK_HEADERS) if type(profile) is str else ()
+                       | _CONTRACT_ALIASES.get("trade_time", set()) | _CLOCK_HEADERS
+                       | (_READING_TIME_HEADINGS if table_structure_reading.active() and profile in STRUCTURE_PROFILES
+                          else frozenset())) if type(profile) is str else ()
     for index, row in enumerate(raw):
         # One ordinary cell cannot supply both time and money candidates.
         # Keep historical profiles and unproved/custom types on the old path.
@@ -2165,13 +2216,31 @@ def _two_row_header(raw, position, rows, profile, located):
     return None, None
 
 
-def _own_account_above(preamble, candidates, profile):
+def _query_owner_values(rows, header_no, candidates):
+    """The cells of a query-condition own column that holds several values, else []."""
+    items = [item for field in ("self_account", "self_card") for item in candidates.get(field, ())
+             if item.get("query_condition")]
+    if not items:
+        return []
+    values = {}
+    for number, row in enumerate(rows[header_no + 1:], header_no + 2):
+        if row and (value := _text(_value(row, items[0]))):
+            values.setdefault(value, number)
+    if len(values) < 2:
+        return []
+    return [{"row": number, "column": items[0]["index"] + 1, "value": value}
+            for value, number in sorted(values.items(), key=lambda pair: pair[1])][:8]
+
+
+def _own_account_above(preamble, candidates, profile, headers):
     """(own account, pending note) the rows above an own-ledger header state (F3).
 
     Only a region with no own account or card column whose shape an own
     account completes takes one. Exactly one stated number becomes every
     row's own account, citing its cell; several or masked numbers leave the
-    own-account mapping cell for a decision.
+    own-account mapping cell for a decision. A query condition (查询卡号) is
+    the own one only where no payment-institution field marks a statement
+    found by a bound card (F48).
     """
     if (candidates.get("self_account") or candidates.get("self_card")
             or _shape({**candidates, "self_account": [{}]}, profile) != "B"):
@@ -2179,6 +2248,9 @@ def _own_account_above(preamble, candidates, profile):
     stated = table_structure_reading.own_account(preamble, _text)
     if stated is None:
         return None, None
+    if stated["status"] == "one" and stated["query"] and _PAYMENT_LAYOUT_HEADINGS.intersection(
+            _norm(_text(header)) for header in headers):
+        stated = {"status": "pending", "cells": [{key: stated["account"][key] for key in ("row", "column", "value")}]}
     if stated["status"] != "one":
         return None, {"field": "self_account", "reason": table_structure_reading.PENDING_OWN_ACCOUNT,
                       "cells": stated["cells"]}
@@ -3617,6 +3689,15 @@ def validate_corroborated_trade_clock(value, raw):
         return False
 
 
+def _posting_days(row, candidates):
+    """The structure reading's day of each written posting-role time (P1), else []."""
+    days = []
+    for item in candidates.get("trade_time", ()):
+        if item.get("posting_date_only") and (stamp := _time(_value(row, item))) is not None:
+            days.append({**item, "source_component": stamp.date().isoformat(), "time_format": None})
+    return days
+
+
 def _financial_times(row, candidates, issues, *, corroboration_notes=None, compact_dated_clock=False, source_parts=None):
     """Normalize every date/clock candidate before comparing semantic values."""
     if corroboration_notes is not None:
@@ -3813,7 +3894,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                             continue
                     selected.append(item)
                 time_candidates[field] = selected
-            if posting and not transaction:
+            if posting and not transaction and (days := _posting_days(row, candidates)):
+                # Maintainer ruling P1: with no transaction time written, the
+                # posting (acceptance, processing) day is the transaction day.
+                time_candidates.update(trade_time=days, time_part=[])
+            elif posting and not transaction:
                 issues.append("unsupported_time_role")
             if explicit_zone and not any(item.get("zoned_time") for item in time_candidates.get("trade_time", [])):
                 issues.append("unsupported_timezone")
@@ -5724,6 +5809,11 @@ def _endpoint_groups(candidates, side):
     return {"银行账号": bank, "账卡号": mixed, "卡号": cards}
 
 
+def _account_name_heading(name):
+    return ("账户" in name or "帐户" in name) and "名" in name and not any(
+        word in name for word in ("账号", "帐号", "卡号"))
+
+
 def _counter_scope(candidates, headers):
     # Retain a position for every physical column, including a column the
     # mapper never nominated. Only exact source roles can supply a value.
@@ -5737,6 +5827,13 @@ def _counter_scope(candidates, headers):
     for index, header in enumerate(headers):
         title = _text(header)
         role = counter_instrument_role(_norm(title))
+        if role == "possible" and table_structure_reading.active():
+            # A heading with 账户 and 名 (对方账户名) is a name, not an account;
+            # a counterparty-account spelling (对方账户账号) is the account (F21).
+            if _account_name_heading(_norm(title)):
+                role = None
+            elif _READING_FIELDS.get(_norm(title)) == "counter_account":
+                role = "account"
         # Reconcile the original bank-name role before permissive endpoint
         # discovery. A positive instrument role still creates a conflict.
         if index in banks and role not in {"query", "history"}:
@@ -5841,10 +5938,12 @@ def _checked_endpoint_profile(rows):
     return SPLIT_AMOUNT_ENDPOINT_PROFILE if _declared_deposit_statement(rows) else TYPED_ENDPOINT_PROFILE
 
 
-def reported_endpoint_repreview_profile(original, suffix):
-    # The import service owns the verified, retained source snapshot.
-    rows = _csv(_bytes(original), suffix, VOUCHER_REFERENCE_PROFILE)[0]["rows"]
-    return _checked_endpoint_profile(rows)
+def reported_endpoint_repreview_profile(original, suffix, *, structure_reading=False):
+    # The import service owns the verified, retained source snapshot; the
+    # session's structure reading decides the endpoint scope as its preview did.
+    with table_structure_reading.reading(structure_reading):
+        rows = _csv(_bytes(original), suffix, VOUCHER_REFERENCE_PROFILE)[0]["rows"]
+        return _checked_endpoint_profile(rows)
 
 
 # A note can only withhold an endpoint. Narrowing the set of affected rows
@@ -6516,7 +6615,8 @@ def parse(source, *, _structure_reading=False, **options):
     The reading is for a new or re-made ordinary preview and the sessions it
     prepared. Trial, confirmed-layout and archive parses keep their own rules.
     """
-    enabled = _structure_reading and not any(options.get(key) for key in (
+    profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
+    enabled = _structure_reading and profile in STRUCTURE_PROFILES and not any(options.get(key) for key in (
         "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout"))
     with table_structure_reading.reading(enabled):
         return _parse_entry(source, **options)
@@ -7121,6 +7221,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if any(column not in {original_columns[item["index"]] for item in native.get(field, ())}
                    for field, column in mapping.items() if field in ACCOUNT_CARD_FIELDS):
                 raise TableImportError("原表明确区分账号和卡号，不能改作其他端点")
+    if profile not in STRUCTURE_PROFILES:
+        # A selected special layout keeps its own reading for the rest of the
+        # parse, as its saved sessions replay it.
+        table_structure_reading.pause()
     # Auto-selection is confined to a fresh ordinary delimited preview. Saved
     # sessions replay the parser profile stored with their original preview.
     discover_compact_clock = auto_event_profile and profile == VOUCHER_REFERENCE_PROFILE and suffix in {".csv", ".tsv", ".txt"}
@@ -7216,9 +7320,21 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
         own_account, own_pending = None, None
         if structure and preamble_end and not sections:
-            own_account, own_pending = _own_account_above(raw_rows[:preamble_end], candidates, profile)
+            own_account, own_pending = _own_account_above(raw_rows[:preamble_end], candidates, profile, headers)
             if own_account:
                 actual_mode = "B"
+        if structure and header_no is not None and not sections and (queried := _query_owner_values(
+                raw_rows, header_no, candidates)):
+            # A query condition column with several values is no own account (F48).
+            for field in ("self_account", "self_card"):
+                kept = [item for item in candidates.get(field, ()) if not item.get("query_condition")]
+                if kept:
+                    candidates[field] = kept
+                elif candidates.pop(field, None) is not None:
+                    current_mapping.pop(field, None)
+            actual_mode = region_mode or _shape(candidates, profile)
+            own_pending = {"field": "self_account", "reason": table_structure_reading.PENDING_OWN_ACCOUNT,
+                           "cells": queried}
         if verified_reference is not None:
             if (header_no != 0 or verified_reference["header_row"] != 1
                     or active_reference_policy != TRANSACTION_REFERENCE_POLICY

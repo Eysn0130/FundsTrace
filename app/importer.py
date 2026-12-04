@@ -60,6 +60,25 @@ FIELD_SYNONYMS = {
     "expense_amt": ["借方发生额", "支出金额", "支出发生额", "转出金额", "付方发生额", "借方金额"],
 }
 
+# 常见表头的另一些写法（table-structure-reading-v1）。只由表格解析在该读法下读取；
+# 旧会话按冻结版本解释，旧读表规则仍只用上表。查询账号、查询卡号是查询条件，不在此列。
+READING_SYNONYMS = {
+    "trade_no": ["交易订单号"],
+    "trade_time": ["入账日期", "入账时间", "会计日期", "交易日", "受理时间", "处理时间",
+                   "txn_date", "trx_date", "txn_time", "trx_time"],
+    "payer_name": ["汇款人名称", "汇款人户名"],
+    "payer_account": ["汇款人账号"],
+    "amount": ["发生额", "人民币金额", "trx_amt", "txn_amt"],
+    "currency": ["货币代号"],
+    "summary": ["交易说明"],
+    "self_account": ["主账号", "账户账号", "支付账号", "支付账户", "支付账户号"],
+    "self_name": ["账户名", "帐户名"],
+    "counter_name": ["收/付方名称", "收付方名称", "收/付方户名", "对方账户名", "对方帐户名", "对方帐户名称", "cpty_name"],
+    "counter_account": ["收/付方账号", "收付方账号", "对方账户账号", "对方帐户账号", "cpty_acct", "cpty_account"],
+    "counter_bank": ["对方开户机构"],
+    "direction": ["资金流向", "进出标志", "dr_cr"],
+}
+
 # 模式 B 中，带收支标志的流水常把收/付款人列当作交易对手
 B_EXTRA = {
     "counter_name": ["收款人名称", "付款人名称", "收款人", "付款人", "收款户名", "付款户名"],

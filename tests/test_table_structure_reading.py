@@ -159,12 +159,28 @@ def test_two_different_accounts_above_the_header_leave_the_own_account_for_selec
         (1, 2, "0000222233334444"), (2, 1, "0000555566667777")]
 
 
-def test_a_counterparty_or_query_account_above_the_header_is_not_the_own_account(client, make_case):
-    for note in ("对方账号：0000222233334444", "查询账号：0000222233334444"):
-        case = make_case(note)
-        summary = preview(client, case, lines([note], OWN_HEAD, *OWN_ROWS))["table_summary"]
-        assert summary["accepted"] == 0 and summary["reason_counts"] == {"preamble": 1, "unknown_table": 2}
-        assert table_structure_reading.PENDING_FIELD not in summary["documents"][0]
+def test_a_counterparty_account_above_the_header_is_not_the_own_account(client, make_case):
+    case = make_case()
+    summary = preview(client, case, lines(["对方账号：0000222233334444"], OWN_HEAD, *OWN_ROWS))["table_summary"]
+    assert summary["accepted"] == 0 and summary["reason_counts"] == {"preamble": 1, "unknown_table": 2}
+    assert table_structure_reading.PENDING_FIELD not in summary["documents"][0]
+
+
+def test_one_query_condition_above_the_header_is_the_own_account_only_outside_a_payment_layout(client, make_case):
+    # F48: a query card or account is the own one only when the table has no
+    # own column, it has one value, and no payment field marks a bound-card query.
+    case = make_case()
+    view = preview(client, case, lines(["查询卡号：0000222233334444"], OWN_HEAD, *OWN_ROWS))
+    assert view["table_summary"]["accepted"] == 2
+    _job, flows, stats = committed(client, case, view)
+    assert_two_flows(flows, stats, own="0000222233334444")
+    case = make_case("payment layout")
+    head = [*OWN_HEAD, "商户名称"]
+    rows = [[*row, "合成商户"] for row in OWN_ROWS]
+    summary = preview(client, case, lines(["查询卡号：0000222233334444"], head, *rows))["table_summary"]
+    assert summary["accepted"] == 0
+    [pending] = summary["documents"][0][table_structure_reading.PENDING_FIELD]
+    assert [(cell["row"], cell["column"]) for cell in pending["cells"]] == [(1, 1)]
 
 
 def test_an_own_account_column_is_not_replaced_by_a_note_above_the_header(client, make_case):
@@ -385,3 +401,154 @@ def test_a_print_date_line_with_its_date_in_the_time_column_is_a_note(client, ma
     summary = preview(client, case, stream.getvalue(), "statement.xlsx")["table_summary"]
     assert (summary["accepted"], summary["unresolved"]) == (2, 0)
     assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.FOOTER_REASON: 2}
+
+
+# F21 --------------------------------------------------------------------
+
+STANDARD = ["交易时间", "本方账号", "本方户名", "对方账号", "对方户名", "收付标志", "交易金额", "币种", "摘要", "对方开户行",
+            "交易流水号"]
+STANDARD_ROWS = [["2024-01-05 09:00:00", "SYN-0001", "张三", "SYN-0002", "李四", "收", "100.00", "CNY", "货款", "合成银行甲", "SYN-T1"],
+                 ["2024-01-06 09:00:00", "SYN-0001", "张三", "SYN-0003", "王五", "付", "20.00", "CNY", "房租", "合成银行乙", "SYN-T2"],
+                 ["2024-01-07 09:00:00", "SYN-0001", "张三", "SYN-0004", "赵六", "付", "30.00", "CNY", "餐费", "合成银行丙", "SYN-T3"]]
+HEADER_SYNONYMS = [(1, name) for name in ("主账号", "账户账号", "支付账号", "支付账户")] + \
+    [(0, name) for name in ("入账日期", "入账时间", "会计日期", "交易日", "受理时间", "处理时间", "记账日期", "记账时间",
+                            "TXN_DATE")] + \
+    [(6, name) for name in ("发生额", "人民币金额", "TRX_AMT")] + [(5, name) for name in ("资金流向", "进出标志", "DR_CR")] + \
+    [(3, name) for name in ("收/付方账号", "对方账户账号", "CPTY_ACCT")] + \
+    [(4, name) for name in ("收/付方名称", "对方账户名", "对方帐户名称")] + \
+    [(7, "货币代号"), (8, "交易说明"), (9, "对方开户机构"), (10, "交易订单号")]
+# A posting, acceptance or processing time alone is read as the day (P1).
+DATE_ONLY_HEADINGS = {"入账日期", "入账时间", "会计日期", "受理时间", "处理时间", "记账日期", "记账时间"}
+
+
+def test_common_header_synonyms_place_every_field(client, make_case):
+    for column, name in HEADER_SYNONYMS:
+        case = make_case(name)
+        head = list(STANDARD)
+        head[column] = name
+        view = preview(client, case, lines(head, *STANDARD_ROWS))
+        summary = view["table_summary"]
+        assert (summary["accepted"], summary["unresolved"]) == (3, 0), (name, summary["reason_counts"])
+        assert summary["currency_totals"] == {"CNY": "150.00"}, name
+        assert name in view["mapping"].values(), (name, view["mapping"])
+        _job, flows, _stats = committed(client, case, view)
+        inflow, outflow = sorted(flows, key=lambda row: row["trade_time"])[:2]
+        assert (inflow["amount"], outflow["amount"]) == ("100.00", "20.00"), name
+        assert (inflow["payee_account"], inflow["payee_name"], inflow["payer_account"], inflow["payer_name"],
+                inflow["payer_bank"]) == ("SYN-0001", "张三", "SYN-0002", "李四", "合成银行甲"), name
+        assert (outflow["payer_account"], outflow["payee_account"], outflow["payee_name"]) == ("SYN-0001", "SYN-0003", "王五"), name
+        assert (inflow["trade_no"], inflow["summary"], inflow["currency"]) == ("SYN-T1", "货款", "CNY"), name
+        day, _, clock = inflow["trade_time"].replace("T", " ").partition(" ")
+        assert day == "2024-01-05" and clock[:8] in (("", "00:00:00") if name in DATE_ONLY_HEADINGS else ("09:00:00",)), name
+
+
+def test_a_counterparty_account_and_its_account_name_keep_their_own_columns(client, make_case):
+    for name in ("对方账户名", "对方帐户名称"):
+        case = make_case(name)
+        head = ["交易时间", "本方账号", "对方账号", name, "收付标志", "交易金额"]
+        rows = [["2024-01-05 09:00:00", "SYN-0001", "SYN-0002", "李四", "收", "100.00"]]
+        view = preview(client, case, lines(head, *rows))
+        assert view["table_summary"]["accepted"] == 1, view["table_summary"]
+        assert (view["mapping"]["counter_account"], view["mapping"]["counter_name"]) == ("对方账号", name)
+        _job, flows, _stats = committed(client, case, view)
+        assert (flows[0]["payer_account"], flows[0]["payer_name"]) == ("SYN-0002", "李四")
+
+
+def test_an_own_account_name_and_an_available_balance_are_not_misplaced(client, make_case):
+    case = make_case()
+    head = ["交易时间", "本方账号", "账户名", "对方账号", "对方户名", "收付标志", "交易金额", "可用余额"]
+    rows = [["2024-01-05 09:00:00", "SYN-0001", "张三", "SYN-0002", "李四", "收", "100.00", "1100.00"]]
+    view = preview(client, case, lines(head, *rows))
+    assert view["table_summary"]["accepted"] == 1
+    assert view["mapping"]["self_name"] == "账户名" and view["mapping"]["counter_name"] == "对方户名"
+    assert view["mapping"]["amount"] == "交易金额" and "可用余额" not in view["mapping"].values()
+
+
+def test_a_remitter_account_of_a_two_party_table_is_the_payer(client, make_case):
+    case = make_case()
+    head = ["交易时间", "汇款人账号", "汇款人名称", "收款人账号", "收款人名称", "交易金额"]
+    rows = [["2024-01-05 09:00:00", "SYN-0002", "李四", "SYN-0001", "张三", "100.00"]]
+    view = preview(client, case, lines(head, *rows))
+    assert view["table_summary"]["accepted"] == 1 and view["mode"] == "A"
+    _job, flows, _stats = committed(client, case, view)
+    assert (flows[0]["payer_account"], flows[0]["payer_name"], flows[0]["payee_account"]) == ("SYN-0002", "李四", "SYN-0001")
+
+
+def test_merchant_order_and_teller_numbers_are_not_the_transaction_number(client, make_case):
+    case = make_case()
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "商家订单号", "银行柜员流水号"]
+    rows = [["2024-01-05 09:00:00", "SYN-0001", "SYN-0002", "收", "100.00", "SYN-M1", "SYN-G1"]]
+    view = preview(client, case, lines(head, *rows))
+    assert view["table_summary"]["accepted"] == 1 and "trade_no" not in view["mapping"]
+
+
+# F48 --------------------------------------------------------------------
+
+def payment_account_workbook(card_heading="卡号"):
+    book = Workbook()
+    notes = book.active
+    notes.title = "查询说明"
+    notes.append(["报文类型", "明细查询操作的传入参数", "查询类型说明", "查询卡号"])
+    notes.append(["A00301", "02", "银行卡号", "SYN-QUERY-CARD"])
+    ledger = book.create_sheet("支付账户交易明细")
+    ledger.append(["支付账号", card_heading, "交易时间", "交易金额", "收付标志", "交易流水号", "交易币种", "商户名称", "对方账号"])
+    ledger.append(["SYN-WALLET-1", "SYN-QUERY-CARD", "2025-01-03 10:12:13", "100.10", "入", "SYN-CLR-1", "CNY", "合成甲户", "SYN-CREDIT"])
+    ledger.append(["SYN-WALLET-2", "SYN-QUERY-CARD", "2025-01-03 11:23:24", "25.45", "出", "SYN-CLR-2", "CNY", "合成乙户", "SYN-DEBIT"])
+    stream = io.BytesIO()
+    book.save(stream)
+    return stream.getvalue()
+
+
+def test_a_card_queried_for_payment_accounts_is_not_their_own_account(client, make_case):
+    # The reviewer's I20/MIN2 shape: two wallets found by one bound card.
+    case = make_case()
+    view = preview(client, case, payment_account_workbook(), "wallets.xlsx")
+    assert view["table_summary"]["accepted"] == 2
+    assert view["mapping"]["self_account"] == "支付账号" and view["mapping"]["self_card"] == "卡号"
+    _job, flows, _stats = committed(client, case, view)
+    edges = sorted((row["payer_account"], row["payee_account"], row["amount"]) for row in flows)
+    assert edges == [("SYN-CREDIT", "SYN-WALLET-1", "100.10"), ("SYN-WALLET-2", "SYN-DEBIT", "25.45")]
+    response = client.post("/api/track", json={"case_id": case, "flow_ids": [row["id"] for row in flows]})
+    assert response.status_code == 200, response.text
+    graph = client.get("/api/graph", params={"case_id": case}).json()
+    nodes = {node["account"] for node in graph["nodes"]}
+    assert {"SYN-WALLET-1", "SYN-WALLET-2"} <= nodes and "SYN-QUERY-CARD" not in nodes
+    assert not any("SYN-QUERY-CARD" in (edge["source"], edge["target"]) for edge in graph["edges"])
+
+
+def test_a_payment_account_column_alone_books_its_rows(client, make_case):
+    case = make_case()
+    head = ["支付账号", "交易时间", "交易金额", "收付标志", "交易流水号", "交易币种", "对方账号"]
+    rows = [["SYN-WALLET-1", "2025-01-03 10:12:13", "100.10", "入", "SYN-CLR-1", "CNY", "SYN-CREDIT"],
+            ["SYN-WALLET-1", "2025-01-03 11:23:24", "25.45", "出", "SYN-CLR-2", "CNY", "SYN-DEBIT"]]
+    summary = preview(client, case, lines(head, *rows))["table_summary"]
+    assert summary["accepted"] == 2 and summary["currency_totals"] == {"CNY": "125.55"}
+
+
+def test_a_query_card_beside_an_explicit_own_account_changes_nothing(client, make_case):
+    # The reviewer's I07 shape.
+    case = make_case()
+    head = ["交易账号", "查询卡号", "交易时间", "交易金额", "收付标志", "交易流水号", "交易币种", "对方账号"]
+    rows = [["SYN-PAY-A", "SYN-QUERY-CARD", "2025-01-03 10:12:13", "100.10", "入", "SYN-CLR-1", "CNY", "SYN-CREDIT"],
+            ["SYN-PAY-A", "SYN-QUERY-CARD", "2025-01-03 11:23:24", "25.45", "出", "SYN-CLR-2", "CNY", "SYN-DEBIT"]]
+    view = preview(client, case, lines(head, *rows))
+    assert view["table_summary"]["accepted"] == 2 and view["mapping"]["self_account"] == "交易账号"
+    assert "查询卡号" not in view["mapping"].values()
+
+
+def test_a_query_card_column_is_the_own_card_only_with_one_value(client, make_case):
+    head = ["查询卡号", "交易时间", "交易金额", "收付标志", "交易流水号", "交易币种", "对方账号"]
+    rows = [["SYN-CARD-1", "2025-01-03 10:12:13", "100.10", "入", "SYN-CLR-1", "CNY", "SYN-CREDIT"],
+            ["SYN-CARD-1", "2025-01-03 11:23:24", "25.45", "出", "SYN-CLR-2", "CNY", "SYN-DEBIT"]]
+    case = make_case()
+    view = preview(client, case, lines(head, *rows))
+    assert view["table_summary"]["accepted"] == 2 and view["mapping"]["self_card"] == "查询卡号"
+    _job, flows, _stats = committed(client, case, view)
+    assert sorted((row["payer_account"], row["payee_account"]) for row in flows) == [
+        ("SYN-CARD-1", "SYN-DEBIT"), ("SYN-CREDIT", "SYN-CARD-1")]
+    rows[1][0] = "SYN-CARD-2"
+    summary = preview(client, make_case("two cards"), lines(head, *rows))["table_summary"]
+    assert summary["accepted"] == 0
+    [pending] = summary["documents"][0][table_structure_reading.PENDING_FIELD]
+    assert [(cell["row"], cell["value"]) for cell in pending["cells"]] == [(2, "SYN-CARD-1"), (3, "SYN-CARD-2")]
+

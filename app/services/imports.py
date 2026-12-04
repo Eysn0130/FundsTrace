@@ -1999,7 +1999,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
         with _source(session, snapshot=True) as source:
             try:
                 refresh_endpoints = _old_reported_endpoint_scope(session, profile) and (
-                    table_import.reported_endpoint_repreview_profile(source, session["suffix"]))
+                    table_import.reported_endpoint_repreview_profile(source, session["suffix"], structure_reading=True))
                 if _reported_header_has_preamble(profile, request):
                     scope = table_import._reported_header_plan(table_import._bytes(source))
                     if scope and scope["profile"] == table_import.CSV_REPORTED_MARKER_HEADER_PROFILE:
@@ -2915,7 +2915,9 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False):
                 if _old_reported_endpoint_scope(session, profile):
                     with _source(session, snapshot=True) as original:
                         try:
-                            updated = table_import.reported_endpoint_repreview_profile(original, session["suffix"])
+                            updated = table_import.reported_endpoint_repreview_profile(
+                                original, session["suffix"], structure_reading=stored.get(
+                                    table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION)
                         except table_import.TableImportError as exc:
                             raise ServiceError(409, "preview_changed", "原件端点作用域未核准，请重新核对") from exc
                         if updated and not _equivalent_endpoint_ready(original, session, stored, profile, updated, manifest):
