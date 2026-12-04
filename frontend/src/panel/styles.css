@@ -1497,3 +1497,8 @@ to {
   line-height: var(--line-height-meta);
   overflow-wrap: anywhere;
 }
+
+/* An electronic statement whose balances do not close: shown, never a refusal. */
+:where(.funds-trace) .ft-balance-open {
+  color: var(--state-warning);
+}

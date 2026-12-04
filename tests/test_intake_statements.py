@@ -164,6 +164,9 @@ def test_statements_inside_a_folder_or_zip_are_read_by_their_bytes(client, datab
     assert response.status_code == 200, response.text[:300]
     view = response.json()
     assert failures(view) == {} and view["table_summary"]["accepted"] == 10
+    # Each statement's balance check names its member, once.
+    assert sorted((check["member_path"].rsplit("/", 1)[-1], check["status"]) for check in view["table_summary"]["statement_balances"]) == [
+        ("mt940.txt", "closed"), ("statement.xml", "unchecked")]
     readings = {path.rsplit("/", 1)[-1]: reading for path, reading in reading_of(database, view)[1].items()}
     assert readings["mt940.txt"] == "mt940-v1" and readings["statement.xml"] == "xbrl-v1"
     assert readings["99999991_999999999999901_out"] == "unionpay-out-v1"
@@ -183,3 +186,33 @@ def test_a_file_outside_the_registered_template_is_not_read_in_cents(client, mak
     # The unit is never guessed from the size of a number.
     view = upload(client, make_case("SYN not unionpay"), "lookalike.csv", raw).json()
     assert view["table_summary"]["accepted"] == 0
+
+
+XBRL_OPENING = ('<bkrs:AccountBalanceAtTheBeginningOfReconciliationCycleAmount contextRef="d" unitRef="cny" decimals="2">'
+                '100.00</bkrs:AccountBalanceAtTheBeginningOfReconciliationCycleAmount>').encode()
+
+
+@pytest.mark.parametrize("name, raw, status, note", [
+    ("closed.sta", MT940, "closed", "余额闭合：期初 100.00 + 本期净额 12.34 = 期末 112.34"),
+    ("open.sta", MT940.replace(b":62F:C260105CNY112,34", b":62F:C260105CNY110,00"), "open",
+     "余额不闭合：期初 100.00 + 本期净额 12.34 ≠ 期末 110.00（差额 2.34）"),
+    ("closed.xml", XBRL.replace(b"<bkrs:InformationOfReconcileDetailsTuple>", XBRL_OPENING + b"<bkrs:InformationOfReconcileDetailsTuple>"),
+     "closed", "余额闭合：期初 100.00 + 本期净额 -12.34 = 期末 87.66"),
+    ("open.xml", XBRL.replace(b"<bkrs:InformationOfReconcileDetailsTuple>", XBRL_OPENING + b"<bkrs:InformationOfReconcileDetailsTuple>")
+     .replace(b">87.66</bkrs:AccountBalanceAtTheEndOfReconciliationCycleAmount>", b">80.00</bkrs:AccountBalanceAtTheEndOfReconciliationCycleAmount>"),
+     "open", "余额不闭合：期初 100.00 + 本期净额 -12.34 ≠ 期末 80.00（差额 7.66）"),
+    ("unchecked.xml", XBRL, "unchecked", "缺少期初或期末余额，未核余额闭合"),
+], ids=["mt940-closed", "mt940-open", "xbrl-closed", "xbrl-open", "xbrl-no-opening"])
+def test_statement_balances_are_checked_and_shown_never_refused(client, make_case, name, raw, status, note):
+    # Opening plus the period's net against closing, in exact decimals; rows count either way.
+    cid = make_case("SYN statement balance")
+    response = upload(client, cid, name, raw)
+    assert response.status_code == 200, response.text[:300]
+    view = response.json()
+    [check] = view["table_summary"]["statement_balances"]
+    assert (check["status"], check["note"]) == (status, note)
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == view["table_summary"]["accepted"] > 0, job
+    assert job["result"]["table_summary"]["statement_balances"] == [check]
+    metadata = client.get(f"/api/v1/cases/{cid}/sources/{job['result']['source_id']}/metadata").json()
+    assert metadata["statement_balances"] == [check]

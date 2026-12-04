@@ -27,6 +27,7 @@ import anyio
 
 from app import db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
+from app import table_statements
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_ready_evidence
@@ -443,36 +444,42 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
             if plan is None:
                 if table_profile in table_import.STANDALONE_MATERIAL_PROFILES:
                     raise table_import.TableImportError("原件不再符合登记时的独立反馈资料范围")
-                plan = (table_archive.parse(source, profile=table_profile, _stage=True, _operation_scopes=True,
-                                            ordinary_source_posting=True,
-                                            member_retention=(table_archive.MEMBER_RETENTION_POLICY
-                                                              if intake_policy == _INTAKE_POLICY and table_profile in table_archive.EVIDENCE_PROFILES
-                                                              else None),
-                                            pdf_member_observations=pdf_member_observations,
-                                            _trial_members=trial_members, member_isolation=member_isolation,
-                                            upload_notes=upload_notes, defer_unreadable=defer_unreadable,
-                                            narrative_decisions=narrative_decisions, **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
-                        else table_import.parse(source, suffix=suffix, mode=mode, mapping=mapping,
-                                                profile=table_profile,
-                                                voucher_reference=reference_policy is not None,
-                                                _manual_mapping_evidence=manual_mapping_evidence,
-                                                _confirmed_layout=confirmed_layout,
-                                                _reported_bank_name_roles=reported_bank_name_roles,
-                                                _retain_physical_csv=retain_physical_csv,
-                                                _source_column_edits=source_column_edits,
-                                                _transaction_text_columns=transaction_text_columns,
-                                                _direction_alternatives=direction_alternatives,
-                                                _reported_direction_codes=reported_direction_codes,
-                                                _ordinary_source_posting=True, _posting_selection=posting_selection,
-                                                _trial_xlsx=(intake_policy == _INTAKE_POLICY and _auto_event_profile
-                                                             and table_profile == table_import.VOUCHER_REFERENCE_PROFILE
-                                                             and suffix == ".xlsx"),
-                                                _trial_csv=(intake_policy == _INTAKE_POLICY and _auto_event_profile
-                                                            and table_profile == table_import.VOUCHER_REFERENCE_PROFILE
-                                                            and suffix == ".csv"),
-                                                **status_option,
-                                                **({"_verified_reference": verified_reference} if verified_reference is not None else {}),
-                                                **({"_auto_event_profile": True} if _auto_event_profile else {})))
+                # Electronic statements report their balance check while they are read.
+                with table_statements.collecting() as statement_balances:
+                    plan = (table_archive.parse(source, profile=table_profile, _stage=True, _operation_scopes=True,
+                                                ordinary_source_posting=True,
+                                                member_retention=(table_archive.MEMBER_RETENTION_POLICY
+                                                                  if intake_policy == _INTAKE_POLICY and table_profile in table_archive.EVIDENCE_PROFILES
+                                                                  else None),
+                                                pdf_member_observations=pdf_member_observations,
+                                                _trial_members=trial_members, member_isolation=member_isolation,
+                                                upload_notes=upload_notes, defer_unreadable=defer_unreadable,
+                                                narrative_decisions=narrative_decisions, **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
+                            else table_import.parse(source, suffix=suffix, mode=mode, mapping=mapping,
+                                                    profile=table_profile,
+                                                    voucher_reference=reference_policy is not None,
+                                                    _manual_mapping_evidence=manual_mapping_evidence,
+                                                    _confirmed_layout=confirmed_layout,
+                                                    _reported_bank_name_roles=reported_bank_name_roles,
+                                                    _retain_physical_csv=retain_physical_csv,
+                                                    _source_column_edits=source_column_edits,
+                                                    _transaction_text_columns=transaction_text_columns,
+                                                    _direction_alternatives=direction_alternatives,
+                                                    _reported_direction_codes=reported_direction_codes,
+                                                    _ordinary_source_posting=True, _posting_selection=posting_selection,
+                                                    _trial_xlsx=(intake_policy == _INTAKE_POLICY and _auto_event_profile
+                                                                 and table_profile == table_import.VOUCHER_REFERENCE_PROFILE
+                                                                 and suffix == ".xlsx"),
+                                                    _trial_csv=(intake_policy == _INTAKE_POLICY and _auto_event_profile
+                                                                and table_profile == table_import.VOUCHER_REFERENCE_PROFILE
+                                                                and suffix == ".csv"),
+                                                    **status_option,
+                                                    **({"_verified_reference": verified_reference} if verified_reference is not None else {}),
+                                                    **({"_auto_event_profile": True} if _auto_event_profile else {})))
+                if statement_balances:
+                    # A package read twice (another member's currency note) reports its checks twice.
+                    unique = {tuple(sorted(check.items())): check for check in statement_balances}
+                    plan["_statement_balances"] = list(unique.values())
             try:
                 if plan["profile"] in evidence_resolution.PROFILES and "_plan_store" not in plan:
                     from app.import_staging import stage_plan
@@ -1217,6 +1224,8 @@ def _table_summary(plan, filename=None):
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             **({"member_failures": failures} if failures else {}),
             **({"documents_kept": kept} if kept else {}),
+            # Opening plus the period's net against closing, per statement account and currency.
+            **({"statement_balances": plan["_statement_balances"]} if plan.get("_statement_balances") else {}),
             "mapping_evidence": [{key: str(value) for key, value in entry.items()}
                                  for entry in plan["mapping_evidence"]],
             "unsupported_attachments": stats["reason_counts"].get("unsupported_attachment", 0),
@@ -3440,11 +3449,19 @@ def source_metadata(case_id, source_id):
         cid = _cid(case_id)
         original = _registered_original(cid, source_id)
         batch_id = original["active_batch_id"]
-        return {"case_id": str(cid), "source_id": source_id, "filename": original["filename"],
-                "sha256": original["sha256"], "size_bytes": original["size_bytes"],
-                "registered_at": original["imported_at"].isoformat(timespec="seconds") + "Z",
-                "material_name": original["material_name"], "source_available": _source_available(original),
-                "active_batch_id": str(batch_id) if batch_id is not None else None, "withdrawn": original["active"] is False}
+        result = {"case_id": str(cid), "source_id": source_id, "filename": original["filename"],
+                  "sha256": original["sha256"], "size_bytes": original["size_bytes"],
+                  "registered_at": original["imported_at"].isoformat(timespec="seconds") + "Z",
+                  "material_name": original["material_name"], "source_available": _source_available(original),
+                  "active_batch_id": str(batch_id) if batch_id is not None else None, "withdrawn": original["active"] is False}
+    # An electronic statement's balance check, as its import receipt recorded it.
+    receipts = db.q_raw("select result_json from import_sessions where case_id=? and import_id=? and stage='done'",
+                        [cid, source_id])
+    if receipts and receipts[0]["result_json"]:
+        checks = (json.loads(receipts[0]["result_json"]).get("table_summary") or {}).get("statement_balances")
+        if checks:
+            result["statement_balances"] = checks
+    return result
 
 
 def withdraw_source(case_id, source_id, expected_batch_id):

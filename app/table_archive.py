@@ -16,6 +16,7 @@ import zipfile
 import zlib
 
 from . import feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_text_observations, rar_archive, table_xls
+from . import table_statements
 
 
 IDENTITY_PROFILE = "funds-trace-table-archive-v1"
@@ -2595,6 +2596,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                             else:
                                 raise
                         merge(part, path, prefix)
+                        table_statements.tag_member(path)  # A statement's balance check names its member.
                     payload = None
         except rar_archive.EncryptedArchive:
             raise table_import.TableImportError(ENCRYPTED_ARCHIVE_MESSAGE) from None

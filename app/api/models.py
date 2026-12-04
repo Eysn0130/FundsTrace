@@ -346,6 +346,19 @@ class ImportSourceColumnRegion(ContractModel):
     aligned_count: int
 
 
+class StatementBalance(ContractModel):
+    """An electronic statement's opening balance plus its period's net against its closing balance."""
+    member_path: str | None = Field(default=None, exclude_if=lambda path: path is None)
+    account: str
+    currency: str
+    status: Literal["closed", "open", "unchecked"]
+    opening: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    net: str
+    closing: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    difference: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    note: str
+
+
 class ImportMemberFailure(ContractModel):
     """A directory or archive member that was retained but could not be read."""
     member_path: str
@@ -379,6 +392,7 @@ class TableSummary(ContractModel):
     member_failures: list[ImportMemberFailure] = Field(default_factory=list, exclude_if=lambda failures: not failures)
     # Files not read as transactions but kept as documents (PDFs, letters, other attachments).
     documents_kept: int = Field(default=0, exclude_if=lambda count: not count)
+    statement_balances: list[StatementBalance] = Field(default_factory=list, exclude_if=lambda checks: not checks)
 
 
 ReadyEvidenceRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -961,6 +975,8 @@ class ImportSourceMetadata(ContractModel):
     source_available: bool
     active_batch_id: Identifier | None
     withdrawn: bool
+    # From the import receipt: whether each electronic statement's balances close.
+    statement_balances: list[StatementBalance] = Field(default_factory=list, exclude_if=lambda checks: not checks)
 
 
 class MirrorDecisionRequest(ContractModel):

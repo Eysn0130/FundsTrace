@@ -8014,6 +8014,13 @@
             "title": "Source Id",
             "type": "string"
           },
+          "statement_balances": {
+            "items": {
+              "$ref": "#/components/schemas/StatementBalance"
+            },
+            "title": "Statement Balances",
+            "type": "array"
+          },
           "withdrawn": {
             "title": "Withdrawn",
             "type": "boolean"
@@ -10131,6 +10138,90 @@
         "title": "SourceLedgerSummary",
         "type": "object"
       },
+      "StatementBalance": {
+        "additionalProperties": false,
+        "description": "An electronic statement's opening balance plus its period's net against its closing balance.",
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "closing": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closing"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "difference": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Difference"
+          },
+          "member_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Path"
+          },
+          "net": {
+            "title": "Net",
+            "type": "string"
+          },
+          "note": {
+            "title": "Note",
+            "type": "string"
+          },
+          "opening": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Opening"
+          },
+          "status": {
+            "enum": [
+              "closed",
+              "open",
+              "unchecked"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account",
+          "currency",
+          "status",
+          "net",
+          "note"
+        ],
+        "title": "StatementBalance",
+        "type": "object"
+      },
       "SubaccountColumnAction": {
         "additionalProperties": false,
         "properties": {
@@ -10293,6 +10384,13 @@
           "record_total": {
             "title": "Record Total",
             "type": "integer"
+          },
+          "statement_balances": {
+            "items": {
+              "$ref": "#/components/schemas/StatementBalance"
+            },
+            "title": "Statement Balances",
+            "type": "array"
           },
           "unresolved": {
             "title": "Unresolved",

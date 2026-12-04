@@ -148,3 +148,16 @@ it('says how many documents were kept when none could be read as transactions', 
   render(createElement(TableSummary, { summary }));
   expect(screen.getByRole('status').textContent).toBe('已收下 2 份资料，暂不能读取为流水。');
 });
+
+it('shows a statement whose balances do not close as an alert, and one that closes as a note', () => {
+  const base = workbook(true).preview!.table_summary!;
+  const open = { account: 'SYN-BOOK', currency: 'CNY', status: 'open' as const, opening: '100.00', net: '12.34', closing: '110.00', difference: '2.34',
+    note: '余额不闭合：期初 100.00 + 本期净额 12.34 ≠ 期末 110.00（差额 2.34）' };
+  const view = render(createElement(TableSummary, { summary: { ...base, statement_balances: [open] } }));
+  expect(screen.getByRole('alert').textContent).toContain('余额不闭合：期初 100.00 + 本期净额 12.34 ≠ 期末 110.00（差额 2.34）；流水照常计入。');
+  view.unmount();
+  render(createElement(TableSummary, { summary: { ...base, statement_balances: [{ ...open, status: 'closed' as const, closing: '112.34', difference: '0.00',
+    note: '余额闭合：期初 100.00 + 本期净额 12.34 = 期末 112.34' }] } }));
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText(/余额闭合：期初 100.00/)).toBeTruthy();
+});

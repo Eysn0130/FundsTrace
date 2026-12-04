@@ -20,10 +20,13 @@ refuses it as before.
   交易金额（分）, so the ordinary unit rule divides by 100 exactly. One row
   stays one record; fee and settlement amounts are kept as source columns.
 """
+import contextvars
 import io
 import re
 import zipfile
+from contextlib import contextmanager
 from datetime import date
+from decimal import Decimal
 from pathlib import PurePosixPath
 
 from . import table_markup
@@ -33,6 +36,53 @@ MT940, XBRL, OFD, UNIONPAY_OUT, UNIONPAY_ZM = "mt940-v1", "xbrl-v1", "ofd-v1", "
 KINDS = frozenset((MT940, XBRL, OFD, UNIONPAY_OUT, UNIONPAY_ZM))
 _BKRS = "http://xbrl.mof.gov.cn/taxonomy/"
 _XBRL = "http://www.xbrl.org/2003/instance"
+
+
+# Balance checks of the statements read in the current operation (see collecting()).
+_BALANCES = contextvars.ContextVar("funds_trace_statement_balances", default=None)
+
+
+@contextmanager
+def collecting():
+    """Collect the balance check of every statement read inside this block."""
+    checks = []
+    token = _BALANCES.set(checks)
+    try:
+        yield checks
+    finally:
+        _BALANCES.reset(token)
+
+
+def tag_member(path):
+    """Name the archive member the latest untagged checks belong to."""
+    for check in _BALANCES.get() or ():
+        check.setdefault("member_path", path)
+
+
+def _record_balance(account, currency, opening, net, closing):
+    """Opening plus the period's net against closing, in exact decimals, for one account and currency.
+
+    Never a reason to refuse: the rows are counted either way, and the check is shown.
+    """
+    checks = _BALANCES.get()
+    if checks is None:
+        return
+    check = {"account": account or "", "currency": currency or "", "net": _money(net)}
+    if opening is None or closing is None:
+        check.update(status="unchecked", note="缺少期初或期末余额，未核余额闭合")
+    else:
+        difference = opening + net - closing
+        check.update(opening=_money(opening), closing=_money(closing), difference=_money(difference),
+                     status="closed" if difference == 0 else "open")
+        check["note"] = (f"余额闭合：期初 {check['opening']} + 本期净额 {check['net']} = 期末 {check['closing']}"
+                         if difference == 0 else
+                         f"余额不闭合：期初 {check['opening']} + 本期净额 {check['net']} ≠ 期末 {check['closing']}"
+                         f"（差额 {check['difference']}）")
+    checks.append(check)
+
+
+def _money(value):
+    return format(value.quantize(Decimal("0.01")) if value == value.quantize(Decimal("0.01")) else value, "f")
 
 
 def _text(head):
@@ -128,8 +178,22 @@ def read_mt940(raw):
         elif current is not None:
             current[1] += "\n" + stripped
     account, currency, rows = None, None, []
+    opening, net, statement = None, Decimal(0), False
     header = ["交易时间", "起息日", "本方账号", "收付标志", "交易金额", "币种", "交易流水号", "摘要", "MT940原文"]
+
+    def signed(balance):
+        amount = Decimal(balance[4].replace(",", ".").rstrip(".") or "0")
+        return -amount if balance[1] == "D" else amount
+
+    def close(closing):
+        nonlocal statement
+        if statement:
+            _record_balance(account, currency, opening, net, closing)
+        statement = False
+
     for tag, value in fields:
+        if tag == "20":
+            close(None)
         if tag == "25":
             account = value.strip()
         elif tag in ("60F", "60M"):
@@ -137,6 +201,12 @@ def read_mt940(raw):
             if not balance:
                 raise table_markup._error("MT940期初余额格式无效，文件未接纳")
             currency = balance[3]
+            opening, net, statement = signed(balance), Decimal(0), True
+        elif tag in ("62F", "62M"):
+            balance = _BALANCE.fullmatch(value.strip())
+            if not balance or balance[3] != currency:
+                raise table_markup._error("MT940期末余额格式无效，文件未接纳")
+            close(signed(balance))
         elif tag == "61":
             line = _LINE61.fullmatch(value.strip())
             if not line or account is None or currency is None:
@@ -149,17 +219,21 @@ def read_mt940(raw):
                 booked = min((_date(value_date.year + shift, month, day) for shift in (-1, 0, 1)),
                              key=lambda candidate: abs((candidate - value_date).days))
             amount = line[7].replace(",", ".").rstrip(".")
+            net += Decimal(amount) if _DIRECTION[line[5]] == "收" else -Decimal(amount)
             customer, bank = line[9].strip(), (line[10] or "").strip()
             reference = bank or ("" if customer == "NONREF" else customer)
             rows.append([booked.isoformat(), value_date.isoformat(), account, _DIRECTION[line[5]], amount, currency,
                          reference, None, ":61:" + value.strip()])
         elif tag == "86" and rows:
             rows[-1][7] = value.replace("\n", " ").strip()
+    close(None)
     return _sheet(raw, "MT940对账单", header, rows, MT940)
 
 
 # --- XBRL (bkrs) and OFD ------------------------------------------------------
 
+# Statement-level opening and closing balances (bkrs element names).
+_XBRL_BALANCES = ("AccountBalanceAtTheBeginningOfReconciliationCycleAmount", "AccountBalanceAtTheEndOfReconciliationCycleAmount")
 _XBRL_COLUMNS = {"DateOfBookkeeping": "交易时间", "IdentificationOfCreditOrDebit": "借贷标志",
                  "TransactionAmount": "交易金额", "AccountBalance": "余额", "AccountOfCounterparty": "对方账号",
                  "NameOfCounterparty": "对方户名", "BankOfCounterparty": "对方开户行"}
@@ -195,6 +269,13 @@ def read_xbrl(raw, reading=XBRL):
             state["text"].append(text)
 
     table_markup._parse_xml(raw, start, end, data)
+    try:
+        net = sum(((Decimal(row["TransactionAmount"]) * (-1 if row.get("IdentificationOfCreditOrDebit") == "借" else 1))
+                   for row in rows), Decimal(0))
+        opening, closing = (Decimal(statement[name]) if statement.get(name) else None for name in _XBRL_BALANCES)
+    except (KeyError, ArithmeticError, ValueError):
+        raise table_markup._error("电子对账单金额或余额格式无效，文件未接纳") from None
+    _record_balance(statement.get("CustomerSettlementBankAccount"), statement.get("Currency"), opening, net, closing)
     extra = sorted({field for row in rows for field in row} - set(_XBRL_COLUMNS))
     known = [field for field in _XBRL_COLUMNS if any(field in row for row in rows)]
     header = ["本方账号", "币种", *(_XBRL_COLUMNS[field] for field in known), *extra]
