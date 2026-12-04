@@ -54,6 +54,9 @@ const feedbackReasons: Record<string, string> = {
   missing_identity: '缺少必要的本方或双边身份', conflicting_field: '同一字段的多个候选列不一致',
   row_width: '来源记录列数与表头不同', column_count_mismatch: '来源记录列数与表头不同',
   blank_record: '空白记录，未作为交易', preamble: '表头前说明，未作为交易',
+  footer_note: '表尾合计或说明行（合计、打印时间、以下空白等），未作为交易',
+  row_group_part: '与同组首行合读为一笔交易的续行，不另计入',
+  header_upper_row: '两行表头的上层，已与下层合读为字段名，未作为交易',
   failed_transaction: '来源明确标记交易未成功', unsafe_account_number: 'Excel数值账号可能已损失精度',
   currency_unit_conflict: '金额单位标注的币种与币种字段矛盾', unsupported_identity_format: 'Excel数字身份显示格式无法唯一解释',
   formula_value: '关键字段是未执行的公式，未推定计算结果',
@@ -73,7 +76,10 @@ const feedbackRoles: Record<string, string> = { transaction: '交易明细', acc
 export const unresolvedCount = (feedback: NonNullable<ImportPreview['feedback']>) => (feedback.unresolved ?? 0) + (feedback.review ?? 0);
 
 const mappingRoleNames: Record<string, string> = { source_slip_reference: '传票号', source_log_reference: '日志号', independent_voucher_type: '凭证种类' };
-const mappingBasis: Record<string, string> = { exact_header_alias: '按完整表头别名识别并校验', manual_override: '手动指定（已重预览）', source_transaction_id: '使用来源交易流水号', independent_voucher_reference: '凭证号为独立引用，不与交易流水号判冲突', independent_voucher_type: '保留来源凭证种类', source_slip_reference: '独立保留来源传票号', source_log_reference: '独立保留来源日志号', summary: '保留来源摘要原文', remark: '独立保留来源备注原文', explicit_time_format: '明确的日期时间格式' };
+const mappingBasis: Record<string, string> = { exact_header_alias: '按完整表头别名识别并校验', manual_override: '手动指定（已重预览）', source_transaction_id: '使用来源交易流水号', independent_voucher_reference: '凭证号为独立引用，不与交易流水号判冲突', independent_voucher_type: '保留来源凭证种类', source_slip_reference: '独立保留来源传票号', source_log_reference: '独立保留来源日志号', summary: '保留来源摘要原文', remark: '独立保留来源备注原文', explicit_time_format: '明确的日期时间格式',
+  reading_header_alias: '按常见表头写法识别', paired_split_heading: '收入、支出两列表头成对识别',
+  query_condition_owner: '查询条件只有一个值，作为本方', own_account_above_header: '本方账号取自表头上方',
+  own_account_in_name: '本方账号取自文件名或工作表名' };
 export const mappingExplanation = (item: Record<string, string>) => [
   item.member_path, `${mappingRoleNames[item.basis] || fieldNames[item.field] || item.field || '字段'} ← ${item.column || '未识别'}`,
   item.time_format ? `时间格式：${item.time_format}` : '',
