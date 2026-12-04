@@ -521,6 +521,14 @@ def test_a_reread_commits_what_a_fresh_upload_into_the_case_without_its_old_sour
         return real(*args, **kwargs)
 
     monkeypatch.setattr(import_posting_overlap, "held_rows", spy)
+    history, real_history = [], imports._bind_table_plan_history
+
+    def history_spy(*args, **kwargs):
+        if kwargs.get("excluded_sources"):
+            history.append(frozenset(kwargs["excluded_sources"]))
+        return real_history(*args, **kwargs)
+
+    monkeypatch.setattr(imports, "_bind_table_plan_history", history_spy)
     other = HEADER + "2026-03-01 12:00:00,000101,000404,30.00,支,CNY\n"
     cid = make_case("Synthetic case read by the old version")
     old_other = load(client, cid, other, "other.csv")
@@ -547,3 +555,5 @@ def test_a_reread_commits_what_a_fresh_upload_into_the_case_without_its_old_sour
     assert excluded == [("other.csv", frozenset()), ("statement.csv", frozenset()), ("other.csv", frozenset()),
                         ("statement.csv", frozenset()), ("other.csv", frozenset({old_other})),
                         ("statement.csv", frozenset({reread}))]
+    # The same-original history checks leave out the same registration, and nothing else.
+    assert history == [frozenset({old_other}), frozenset({reread})]

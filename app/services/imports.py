@@ -755,7 +755,7 @@ def _ordinary_csv_member(profile, source, member):
     return ordinary_csv_member(profile, source, member)
 
 
-def _bind_archive_header_history(case_id, plan, rows, stats, source):
+def _bind_archive_header_history(case_id, plan, rows, stats, source, excluded=()):
     """Compare direct physical identities when archive-v4 has assessed them.
 
     Aggregate history once per identity. A plain CSV bridge does not make two
@@ -793,7 +793,8 @@ def _bind_archive_header_history(case_id, plan, rows, stats, source):
           and m.sha256 in ({','.join('?' for _ in digests)})
           and (i.parser_version in ({','.join('?' for _ in header_profiles)}) or r.disposition in ('imported','duplicate') and f.id is not null)
           and {active_support_sql('i')}
-        """, [case_id, table_import.ROW_KIND, *profiles, *digests, *header_profiles])
+        """ + (" and r.source_id not in (select unnest(?::varchar[]))" if excluded else ""),
+        [case_id, table_import.ROW_KIND, *profiles, *digests, *header_profiles, *([sorted(excluded)] if excluded else [])])
     batch = cursor.fetchmany(1024)
     if not batch:
         return
@@ -854,7 +855,7 @@ def _bind_archive_header_history(case_id, plan, rows, stats, source):
     _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
 
 
-def _bind_table_history(case_id, plan, rows, stats):
+def _bind_table_history(case_id, plan, rows, stats, excluded=()):
     """A new interpretation of the same physical row is not a second payment.
 
     Preserve v5-to-v5 advanced mappings. A role-aware assessment on either side
@@ -878,8 +879,9 @@ def _bind_table_history(case_id, plan, rows, stats):
         join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
         join flows f on f.case_id=s.case_id and f.id=s.flow_id
         where r.case_id=? and (? in ({roles}) or i.parser_version in ({roles}))
-        """, [value for member in members for value in member]
-              + [case_id, plan["profile"], *role_profiles, *role_profiles])
+        """ + (" and r.source_id not in (select unnest(?::varchar[]))" if excluded else ""),
+        [value for member in members for value in member]
+        + [case_id, plan["profile"], *role_profiles, *role_profiles, *([sorted(excluded)] if excluded else [])])
     batch = cursor.fetchmany(1024)
     if not batch:
         return
@@ -1010,7 +1012,7 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
         return
     store = plan.get("_plan_store") if plan is not None else None
     with store.working_maps() if store is not None and case_id is not None else nullcontext():
-        _bind_table_plan_history(case_id, parsed, source=source)
+        _bind_table_plan_history(case_id, parsed, source=source, excluded_sources=excluded_sources)
         if (case_id is not None and plan is not None
                 and plan["profile"] in table_import.SUPPORTED_PROFILES | table_archive.SUPPORTED_PROFILES):
             from . import import_posting_overlap
@@ -1057,7 +1059,7 @@ def _remember_posting_overlap(request, plan):
         request[HOLD] = plan[HOLD]
 
 
-def _bind_table_plan_history(case_id, parsed, *, source=None):
+def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=()):
     """Bind cancellation evidence to every stored interpretation of its original.
 
     A physical source occurrence can have several historical mappings. None of
@@ -1073,10 +1075,10 @@ def _bind_table_plan_history(case_id, parsed, *, source=None):
                 plan.pop("_trial_occurrence_links", None)
         evidence_resolution.reject_historical_overlap(case_id, plan)
     if case_id is not None and plan is not None:
-        _bind_archive_header_history(case_id, plan, rows, stats, source)
+        _bind_archive_header_history(case_id, plan, rows, stats, source, excluded_sources)
         _bind_stored_cancellation_history(case_id, plan, rows, stats, source)
     if case_id is not None and plan is not None and plan["profile"] in table_import.SUPPORTED_PROFILES:
-        _bind_table_history(case_id, plan, rows, stats)
+        _bind_table_history(case_id, plan, rows, stats, excluded_sources)
         return
     if (case_id is None or plan is None or plan["profile"] not in table_archive.CANCELLATION_PROFILES
             or not plan.get("cancelled_rows")):

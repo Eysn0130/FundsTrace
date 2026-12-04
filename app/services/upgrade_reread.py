@@ -244,22 +244,36 @@ def _carry_over(case_id, mapping, followed, tracked, new_versions):
     Canvas references follow the row, also when its fact changed. A same-pair
     verdict follows only an unchanged fact: on a changed one it goes back to
     the user. Same-side verdicts and main marks are kept by original row and
-    account and need nothing here.
+    account and need nothing here. Set-based: a million rows are one statement
+    each, not one statement per row.
     """
     moved = {old: new["flow_id"] for old, new, _ in (*mapping, *followed) if old != new["flow_id"]}
-    for row in tracked:
-        flow = moved.get(row["flow_id"], row["flow_id"])
-        db.x("insert or ignore into tracked_flows(case_id,flow_id,canvas_id,tracked_at) select ?,?,?,? "
-             "where exists (select 1 from flows where case_id=? and id=?)",
-             [case_id, flow, row["canvas_id"], row["tracked_at"], case_id, flow])
-    for old, new, previous in mapping:
-        if old == new["flow_id"] and previous["source_id"] == new["source_id"]:
-            continue
-        db.x("""update mirror_decision_members set flow_id=?,source_id=?,source_row=?,parser_version=?
-                where case_id=? and flow_id=? and source_id=? and source_row=?""",
-             [new["flow_id"], new["source_id"], new["record_no"], new_versions[new["source_id"]],
-              case_id, old, previous["source_id"], previous["record_no"]])
-        db.x("update same_side_decision_members set flow_id=? where case_id=? and flow_id=?", [new["flow_id"], case_id, old])
+    if tracked:
+        db.x("""insert or ignore into tracked_flows(case_id,flow_id,canvas_id,tracked_at)
+                select ?,coalesce(m.new_id,t.flow_id),t.canvas_id,t.tracked_at
+                from (select unnest(?::bigint[]) flow_id,unnest(?::bigint[]) canvas_id,unnest(?::timestamp[]) tracked_at) t
+                left join (select unnest(?::bigint[]) old_id,unnest(?::bigint[]) new_id) m on m.old_id=t.flow_id
+                where exists (select 1 from flows f where f.case_id=? and f.id=coalesce(m.new_id,t.flow_id))""",
+             [case_id, [row["flow_id"] for row in tracked], [row["canvas_id"] for row in tracked],
+              [row["tracked_at"] for row in tracked], list(moved), list(moved.values()), case_id])
+    kept = [(old, new, previous) for old, new, previous in mapping
+            if old != new["flow_id"] or previous["source_id"] != new["source_id"]]
+    if kept and db.q_raw("select 1 from mirror_decision_members where case_id=? limit 1", [case_id]):
+        db.x("""update mirror_decision_members d set flow_id=x.new_flow,source_id=x.new_source,source_row=x.new_row,
+                  parser_version=x.new_version
+                from (select unnest(?::bigint[]) old_flow,unnest(?::varchar[]) old_source,unnest(?::bigint[]) old_row,
+                             unnest(?::bigint[]) new_flow,unnest(?::varchar[]) new_source,unnest(?::bigint[]) new_row,
+                             unnest(?::varchar[]) new_version) x
+                where d.case_id=? and d.flow_id=x.old_flow and d.source_id=x.old_source and d.source_row=x.old_row""",
+             [[old for old, _, _ in kept], [previous["source_id"] for _, _, previous in kept],
+              [previous["record_no"] for _, _, previous in kept], [new["flow_id"] for _, new, _ in kept],
+              [new["source_id"] for _, new, _ in kept], [new["record_no"] for _, new, _ in kept],
+              [new_versions[new["source_id"]] for _, new, _ in kept], case_id])
+    if kept and db.q_raw("select 1 from same_side_decision_members where case_id=? limit 1", [case_id]):
+        db.x("""update same_side_decision_members d set flow_id=x.new_flow
+                from (select unnest(?::bigint[]) old_flow,unnest(?::bigint[]) new_flow) x
+                where d.case_id=? and d.flow_id=x.old_flow""",
+             [[old for old, _, _ in kept], [new["flow_id"] for _, new, _ in kept], case_id])
     _remap_canvases(case_id, moved)
     return moved
 
@@ -388,13 +402,9 @@ def reread_case(case_id):
                 "select source_id,parser_version from import_sources where case_id=? and source_id in (select unnest(?::varchar[]))",
                 [case_id, new_ids])}
             moved = _carry_over(case_id, mapping, followed, tracked, versions)
-            db.con().execute("create temp table reread_mapping(new_id bigint, old_id bigint)")
-            try:
-                if moved:
-                    db.con().executemany("insert into reread_mapping values (?,?)", [[new, old] for old, new in moved.items()])
-                db.con().execute(f"copy reread_mapping to {_quoted(staging / 'mapping.parquet')} (format parquet)")
-            finally:
-                db.con().execute("drop table reread_mapping")
+            db.con().execute(f"""copy (select unnest(?::bigint[]) new_id,unnest(?::bigint[]) old_id)
+                to {_quoted(staging / 'mapping.parquet')} (format parquet, row_group_size {_ROW_GROUP})""",
+                             [list(moved.values()), list(moved)])
             lost = db.q_raw("""select count(distinct flow_id) n from mirror_decision_members where case_id=?
                 and flow_id in (select unnest(?::bigint[])) and flow_id not in (select id from flows where case_id=?)""",
                 [case_id, sorted(flows_before), case_id])[0]["n"]
