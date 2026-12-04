@@ -4222,6 +4222,14 @@
             "title": "Page Size",
             "type": "integer"
           },
+          "readings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Session-level readings this source was read by, name to version.",
+            "title": "Readings",
+            "type": "object"
+          },
           "source_id": {
             "title": "Source Id",
             "type": "string"
@@ -5240,6 +5248,14 @@
             "title": "Page Size",
             "type": "integer"
           },
+          "readings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Session-level readings this source was read by, name to version.",
+            "title": "Readings",
+            "type": "object"
+          },
           "source_id": {
             "title": "Source Id",
             "type": "string"
@@ -5829,6 +5845,14 @@
           "ok": {
             "title": "Ok",
             "type": "integer"
+          },
+          "readings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Session-level readings this source was read by, name to version.",
+            "title": "Readings",
+            "type": "object"
           },
           "resolution": {
             "anyOf": [

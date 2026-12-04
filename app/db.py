@@ -307,7 +307,8 @@ create table if not exists import_sources (
     parser_version varchar not null,
     origin varchar default 'upload',
     row_kind varchar default 'unknown',
-    imported_at timestamp default (current_timestamp at time zone 'UTC')
+    imported_at timestamp default (current_timestamp at time zone 'UTC'),
+    readings_json varchar
 );
 
 create table if not exists flow_sources (
@@ -570,7 +571,8 @@ def _migrate(c):
                             ("main_accounts", "source", "varchar default 'manual'"),
                             ("resolved_endpoints", "endpoint_account", "varchar default ''"),
                             ("resolved_endpoints", "endpoint_card", "varchar default ''"),
-                            ("resolved_endpoints", "card_state", "varchar default 'missing'")):
+                            ("resolved_endpoints", "card_state", "varchar default 'missing'"),
+                            ("import_sources", "readings_json", "varchar")):
         cols = {r[1] for r in c.execute(f"pragma table_info('{table}')").fetchall()}
         if cols and col not in cols:
             c.execute(f"alter table {table} add column {col} {ddl}")
