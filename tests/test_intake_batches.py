@@ -3,6 +3,7 @@
 Every batch keeps the existing limits; the totals are the literal synthetic
 values written here.
 """
+import hashlib
 from decimal import Decimal
 
 import pytest
@@ -106,3 +107,67 @@ def test_failed_batch_leaves_no_ready_session_behind(client, database, make_case
     assert response.status_code == 400, response.text
     assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
     assert not list((database.DATA_DIR / "uploads").glob("*"))
+
+
+def ledger(prefix, preamble=""):
+    # No currency column: the CNY default holds only if no member of the
+    # same upload states a foreign currency.
+    lines = ["交易时间,本方账号,对方账号,借贷标志,交易金额,余额"] + [
+        f"2026-01-0{n + 1} 10:00:00,{prefix}-OWN,{prefix}-PEER{n},借,{amount},{1000 - n}.00"
+        for n, amount in enumerate(("10.00", "20.00", "30.00"))]
+    return (preamble + "\n".join(lines) + "\n").encode()
+
+
+NOTED = [("a.csv", ledger("A")), ("b.csv", ledger("B")), ("c.csv", ledger("C", "本账户为英镑账户\n"))]
+
+
+def summaries(views):
+    return [(view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) for view in views]
+
+
+@pytest.mark.parametrize("route", ["zip", "directory"])
+def test_batches_keep_another_members_currency_note(client, database, make_case, monkeypatch, route):
+    # Review B4: c states a foreign currency, so a and b (no currency
+    # column) must not default to CNY, batched or not.
+    cid = make_case("SYN unbatched note")
+    whole = upload(client, cid, "noted.zip", zipped(NOTED)) if route == "zip" else directory(client, cid, NOTED)
+    assert summaries([whole.json()]) == [(0, 9)]
+    for name in ("MAX_MEMBERS", "EVIDENCE_MAX_MEMBERS"):
+        monkeypatch.setattr(table_archive, name, 2)
+    cid = make_case("SYN batched note")
+    response = upload(client, cid, "noted.zip", zipped(NOTED)) if route == "zip" else directory(client, cid, NOTED)
+    assert response.status_code == 200, response.text
+    views = batches(response.json())
+    assert [view["batch"]["index"] for view in views] == [1, 2]
+    assert summaries(views) == [(0, 6), (0, 3)]
+    # A later reading of the same batch keeps the upload-wide note.
+    first = views[0]
+    again = client.post(f"/api/v1/cases/{cid}/imports/{first['import_id']}/preview",
+                        json={"mode": first["mode"], "mapping": first["mapping"]})
+    assert again.status_code == 200, again.text
+    assert summaries([again.json()]) == [(0, 6)]
+    commit_all(client, cid, views)
+    assert all_flows(client, cid) == []
+
+
+def test_each_batch_records_the_original_upload_and_its_place(client, database, make_case, monkeypatch):
+    # Review M7: atomicity is per batch; every batch names the original upload.
+    for name in ("MAX_MEMBERS", "EVIDENCE_MAX_MEMBERS"):
+        monkeypatch.setattr(table_archive, name, 2)
+    cid = make_case("SYN batch provenance")
+    raw = zipped([(f"m{n}.csv", csv_bytes(f"M{n}", ("1.00",))) for n in range(3)])
+    views = batches(upload(client, cid, "many.zip", raw).json())
+    names = ["many（第1批，共2批）.zip", "many（第2批，共2批）.zip"]
+    origin = {"original_filename": "many.zip", "original_sha256": hashlib.sha256(raw).hexdigest(), "count": 2}
+    assert [view["filename"] for view in views] == names
+    assert [view["batch"] for view in views] == [{**origin, "index": 1}, {**origin, "index": 2}]
+    for index, view in enumerate(views, 1):
+        job = complete(client, cid, view)
+        assert job["stage"] == "done" and job["result"]["batch"] == {**origin, "index": index}, job
+    assert [row["filename"] for row in database.q_raw(
+        "select filename from import_sources where case_id=? order by filename", [cid])] == names
+    package = client.get(f"/api/cases/{cid}/export")
+    restored = client.post("/api/cases/import", files={"file": ("batches.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    assert [row["filename"] for row in database.q_raw(
+        "select filename from import_sources where case_id=? order by filename", [restored.json()["case_id"]])] == names

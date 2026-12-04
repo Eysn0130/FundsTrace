@@ -5845,6 +5845,16 @@
             "title": "Bad Examples",
             "type": "array"
           },
+          "batch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportBatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "batch_id": {
             "pattern": "^[1-9][0-9]*$",
             "title": "Batch Id",

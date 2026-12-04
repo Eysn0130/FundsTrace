@@ -368,7 +368,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
            transaction_status_policy=None, subaccount_choice=None, recognize_material_feedback=False,
            reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
-           transaction_text_columns=False, member_isolation=None):
+           transaction_text_columns=False, member_isolation=None, upload_notes=None):
     # Never retain a previous large preview beside a newly parsed plan.
     import_preview_cache.discard()
     status_option = {"transaction_status_policy": transaction_status_policy} if transaction_status_policy else {}
@@ -450,6 +450,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                                               else None),
                                             pdf_member_observations=pdf_member_observations,
                                             _trial_members=trial_members, member_isolation=member_isolation,
+                                            upload_notes=upload_notes,
                                             narrative_decisions=narrative_decisions, **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
                         else table_import.parse(source, suffix=suffix, mode=mode, mapping=mapping,
                                                 profile=table_profile,
@@ -1580,6 +1581,15 @@ async def _execute_admitted(operation, *args, receive=None, waiting=None):
             _preview_lock.release()
 
 
+def _batch_notes(request):
+    """The whole upload's foreign-currency notes, for a session that is one batch of it.
+
+    Batches registered before these notes were recorded keep their reading.
+    """
+    batch = request.get(_BATCH)
+    return batch.get("currency_notes") if isinstance(batch, dict) else None
+
+
 def _upload_size(source):
     source.seek(0, os.SEEK_END)
     size = source.tell()
@@ -1600,13 +1610,19 @@ def _discard_ready(import_ids):
         _path(import_id, suffix).unlink(missing_ok=True)
 
 
-def _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence, intake_trial, trial_members, limit):
+def _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence, intake_trial, trial_members, limit,
+                    profile):
     """Import an archive over a package limit as batches of whole members.
 
     Each batch is an ordinary upload of a ZIP holding those members with their
     paths and bytes unchanged, so it keeps every existing limit and lifecycle.
-    A batch still over the record limit is halved. If any batch fails, the
-    ready sessions created here are removed and the failure is reported.
+    A batch still over the record limit is halved. Every batch keeps the
+    reading decided for the whole upload, and the upload-wide rule that a
+    member stating a foreign currency withholds the CNY default of members
+    without a currency column: a batch whose default a note outside it
+    withholds is read again with the notes of the whole upload. Each batch
+    session records the original upload, its index and the batch count. If
+    any batch fails, the ready sessions created here are removed.
     """
     try:
         groups = table_archive.member_batches(source)
@@ -1620,43 +1636,72 @@ def _upload_batches(cancelled, case_id, source, filename, surface, resolve_evide
     original = {"original_filename": filename, "original_sha256": hashlib.file_digest(source, "sha256").hexdigest(),
                 "original_size": _upload_size(source)}
     stem = filename[:-len(Path(filename).suffix)] if Path(filename).suffix else filename
-    results, pending = [], list(reversed(groups))
+
+    def read(names, index, notes=None):
+        with tempfile.TemporaryFile(mode="w+b", prefix="funds-trace-batch-", dir=db.DATA_DIR) as part:
+            try:
+                table_archive.write_batch(source, names, part)
+            except table_import.TableImportError as error:
+                failure = ServiceError(400, "invalid_table_file", str(error))
+                failure.failure_kind = "file"
+                raise failure from None
+            batch = {**original, "index": index, "members": len(names), "profile": profile}
+            if notes is not None:
+                batch["currency_notes"] = notes
+            found = {}
+            result = _upload_sync(cancelled, case_id, part, f"{stem}（第{index}批）.zip", surface, resolve_evidence,
+                                  intake_trial, trial_members=trial_members, batch=batch, collect=found)
+            return [names, result, found]
+
+    done, pending = [], list(reversed(groups))
     try:
         while pending:
             if cancelled.is_set():
                 raise _PreviewCancelled()
             names = pending.pop()
-            with tempfile.TemporaryFile(mode="w+b", prefix="funds-trace-batch-", dir=db.DATA_DIR) as part:
-                try:
-                    table_archive.write_batch(source, names, part)
-                except table_import.TableImportError as error:
-                    failure = ServiceError(400, "invalid_table_file", str(error))
-                    failure.failure_kind = "file"
-                    raise failure from None
-                index = len(results) + 1
-                try:
-                    result = _upload_sync(cancelled, case_id, part, f"{stem}（第{index}批）.zip", surface, resolve_evidence,
-                                          intake_trial, trial_members=trial_members,
-                                          batch={**original, "index": index, "members": len(names)})
-                except ServiceError as error:
-                    if error.message in table_archive.BATCH_LIMIT_ERRORS and len(names) > 1:
-                        half = len(names) // 2
-                        pending.extend([names[half:], names[:half]])
-                        continue
-                    raise
-            results.append(result)
+            try:
+                done.append(read(names, len(done) + 1))
+            except ServiceError as error:
+                if error.message in table_archive.BATCH_LIMIT_ERRORS and len(names) > 1:
+                    half = len(names) // 2
+                    pending.extend([names[half:], names[:half]])
+                    continue
+                raise
+        # Batches keep archive order, so this is the order of the whole upload.
+        notes = [path for _names, _result, found in done for path in found.get("notes", ())]
+        for index, entry in enumerate(done, 1):
+            names, result, found = entry
+            if found.get("defaulted") and set(notes) - set(found.get("notes", ())):
+                if cancelled.is_set():
+                    raise _PreviewCancelled()
+                _discard_ready([result["import_id"]])
+                done[index - 1] = entry = read(names, index, notes)
+        # Every session records the whole upload: a later reading of any batch,
+        # and its commit, use the same notes (for the others they change nothing).
+        count = len(done)
+        with db.transaction():
+            for index, (_names, result, _found) in enumerate(done, 1):
+                name = f"{stem}（第{index}批，共{count}批）"[:236] + ".zip"
+                rows = db.q_raw("select request_json from import_sessions where import_id=? and stage='ready'",
+                                [result["import_id"]])
+                if not rows:
+                    raise ServiceError(409, "preview_changed", "分批导入的预览已变化，请重新上传")
+                request = json.loads(rows[0]["request_json"])
+                request[_BATCH].update(count=count, currency_notes=notes)
+                db.x("update import_sessions set filename=?,request_json=?,updated_at=? where import_id=? and stage='ready'",
+                     [name, _json(request), _now(), result["import_id"]])
+                result["filename"] = name
+                result["batch"]["count"] = count
     except BaseException:
-        _discard_ready([result["import_id"] for result in results])
+        _discard_ready([result["import_id"] for _names, result, _found in done])
         raise
-    for result in results:
-        result["batch"]["count"] = len(results)
-    first = results[0]
-    first["next_batches"] = results[1:]
+    first = done[0][1]
+    first["next_batches"] = [result for _names, result, _found in done[1:]]
     return first
 
 
 def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence=False, intake_trial=False, *, trial_members=False,
-                 batch=None):
+                 batch=None, collect=None):
     cid = _cid(case_id) if case_id is not None else None
     filename = Path((filename or "transactions.csv").replace("\\", "/")).name
     extension = Path(filename).suffix
@@ -1715,7 +1760,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             if books:
                 archive_profile = table_archive.BANK_SOURCE_EVIDENCE_PROFILE
                 resolve_evidence = True
-            elif suffix in {".zip", ".rar", ".7z"}:
+            elif suffix in {".zip", ".rar", ".7z"} and batch is None:
                 resolve_evidence = (resolve_evidence or intake_trial or evidence_resolution.complete_family(source)
                                     or evidence_resolution.declared_auxiliary_family(source))
                 readings = table_archive.leaf_readings(source)
@@ -1725,7 +1770,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                     archive_profile = table_archive.BANK_SOURCE_XLS_PROFILE
             # A table archive with members beyond the CSV-only reading (XLS,
             # XLSX, text, attachments) is read like a directory.
-            table_profile = (((archive_profile if resolve_evidence or archive_profile in table_archive.XLS_EVIDENCE_PROFILES
+            # One batch keeps the reading decided for the whole upload.
+            table_profile = batch["profile"] if batch is not None else (((archive_profile if resolve_evidence or archive_profile in table_archive.XLS_EVIDENCE_PROFILES
                                or table_archive.needs_directory_rules(source, readings) else table_archive.PROFILE)
                               if books or suffix in {".rar", ".7z"} or table_archive.should_parse(source, native_observations=True, retain_opaque=intake_trial) else None)
                              if suffix in {".zip", ".rar", ".7z"} else table_import.VOUCHER_REFERENCE_XLS_PROFILE if suffix == ".xls" else table_import.VOUCHER_REFERENCE_EVIDENCE_PROFILE if resolve_evidence else TABLE_PROFILE)
@@ -1738,7 +1784,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                                 intake_policy=_INTAKE_POLICY if intake_trial else None,
                                 pdf_member_observations=pdf_member_observations, narrative_decisions=intake_trial,
                                 trial_members=trial_members, transaction_status_policy=status_policy,
-                                member_isolation=member_isolation,
+                                member_isolation=member_isolation, upload_notes=(batch or {}).get("currency_notes"),
                                 recognize_material_feedback=surface == "v1", reported_bank_name_roles=True,
                                 retain_physical_csv=surface == "v1" and not intake_trial,
                                 direction_alternatives=surface == "v1" and not intake_trial,
@@ -1751,8 +1797,11 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 if (batch is None and surface == "v1" and member_isolation and financial_scope is None
                         and error.message in table_archive.BATCH_LIMIT_ERRORS):
                     return _upload_batches(cancelled, case_id, source, filename, surface, resolve_evidence,
-                                           intake_trial, trial_members, error)
+                                           intake_trial, trial_members, error, table_profile)
                 raise
+            if collect is not None:
+                collect.update((parsed[0].attrs.get("table_plan") or {}).get(table_archive.UPLOAD_NOTES_KEY)
+                               or {"notes": [], "defaulted": []})
             if surface == "v1" and intake_trial and suffix == ".xlsx":
                 reference_basis = parsed[0].attrs.get("table_plan", {}).get("_reference_policy_basis")
             if reference_basis is not None:
@@ -2264,7 +2313,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                             retain_physical_csv=refresh_direct_endpoints,
                             transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
                             pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
-                            member_isolation=request.get(_MEMBER_ISOLATION),
+                            member_isolation=request.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(request),
                             narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
         try:
             if (reference_trial is not None and not (reference_rule and expected_numbers is not None)
@@ -2497,7 +2546,7 @@ def _run(import_id):
                         intake_policy=request.get(_INTAKE_KEY),
                         transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
                         pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
-                        member_isolation=request.get(_MEMBER_ISOLATION),
+                        member_isolation=request.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(request),
                         narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
             evidence_resolution.operation_context(parsed, session["sha256"])
             _frame, sheet, mode, mapping, rows, stats = parsed
@@ -2710,6 +2759,10 @@ def _run(import_id):
             if receipt["ok"] and _TRIAL_LAYOUT_DECISION in request:
                 receipt["layout_decision"] = request[_TRIAL_LAYOUT_DECISION]
             receipt = _receipt(receipt)
+            if isinstance(batch := request.get(_BATCH), dict):
+                # One batch of a larger upload: the receipt names the original and its place.
+                receipt["batch"] = {key: batch[key] for key in ("index", "count", "original_filename", "original_sha256")
+                                    if key in batch}
             if is_pdf:
                 request.pop("_pdf_plan", None)
             if is_pdf or request.get(_INTAKE_KEY) == _INTAKE_POLICY:
@@ -2876,7 +2929,7 @@ def _old_direction_alternatives_changed(session, stored, profile, columns):
     with _source(session, snapshot=True) as original:
         parsed = _parse(original, suffix=session["suffix"], table_profile=profile, direction_alternatives=True,
                         reference_policy=stored.get("reference_policy"), verified_reference=stored.get(_REFERENCE_COLUMNS_TRIAL),
-                        member_isolation=stored.get(_MEMBER_ISOLATION))
+                        member_isolation=stored.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(stored))
     try:
         return _direction_alternatives_present(parsed[0].attrs["table_plan"])
     finally:
@@ -2908,7 +2961,7 @@ def _old_bank_name_ready_changed(session, stored, profile, columns):
                         reported_bank_name_roles=True,
                         intake_policy=stored.get(_INTAKE_KEY),
                         pdf_member_observations=stored.get(_PDF_MEMBER_OBSERVATIONS) is True,
-                        member_isolation=stored.get(_MEMBER_ISOLATION),
+                        member_isolation=stored.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(stored),
                         narrative_decisions=stored.get(_NARRATIVE_DECISIONS) is True)
     try:
         return _bank_name_mapping_present(parsed[0].attrs["table_plan"])

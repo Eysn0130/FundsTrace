@@ -132,6 +132,8 @@ ENCRYPTED_MEMBER_REASON = "压缩包已加密，需要密码"
 ISOLATED_MEMBER_KINDS = frozenset((".csv", ".tsv", ".txt", ".dat", ".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm",
                                    ".docx", ".zip", ".rar", ".7z"))
 ENCRYPTED_ARCHIVE_MESSAGE = "压缩包已加密，需要密码；请解除密码后重新上传"
+# The currency notes and defaulted members one package read reports (never stored).
+UPLOAD_NOTES_KEY = "_upload_currency_notes"
 # Package limits an upload may exceed as a whole and still be imported in
 # batches of whole members, each batch keeping every limit.
 BATCH_LIMIT_ERRORS = frozenset(("反馈包成员数超出安全处理范围", "反馈包累计展开量超出安全处理范围", "反馈包记录数超出安全处理范围"))
@@ -2199,7 +2201,7 @@ def _note_rows(payload, suffix):
     return list(csv.reader(io.StringIO(text), delimiter=delimiter))
 
 
-def parse(source, profile=PROFILE, **options):
+def parse(source, profile=PROFILE, *, upload_notes=None, **options):
     """Parse a package; a second pass applies another member's currency note.
 
     A member table without a currency column keeps the CNY default only when
@@ -2207,18 +2209,28 @@ def parse(source, profile=PROFILE, **options):
     first pass reports each member's note; when one withholds another member's
     default, the package is parsed once more with that note, inside the same
     member and byte limits.
+
+    One batch of a larger upload passes upload_notes: the members of the whole
+    upload, in its order, that state a foreign currency. The plan reports this
+    package's own notes and defaulted members under UPLOAD_NOTES_KEY.
     """
     found = {"notes": {}, "defaulted": set()}
     plan = _parse(source, profile, _collect=found, **options)
-    needed = {path: next(other for other in found["notes"] if other != path)
-              for path in found["defaulted"] if any(other != path for other in found["notes"])}
+    notes = list(found["notes"]) if upload_notes is None else [
+        *upload_notes, *(path for path in found["notes"] if path not in upload_notes)]
+    needed = {path: next(other for other in notes if other != path)
+              for path in found["defaulted"] if any(other != path for other in notes)}
+    collected = {"notes": list(found["notes"]), "defaulted": sorted(found["defaulted"])}
     if not needed:
+        plan[UPLOAD_NOTES_KEY] = collected
         return plan
     if plan.get("_details_pool") is not None:
         plan["_details_pool"].close()
     if plan.get("_plan_store") is not None:
         plan["_plan_store"].close()
-    return _parse(source, profile, _member_notes=needed, **options)
+    plan = _parse(source, profile, _member_notes=needed, **options)
+    plan[UPLOAD_NOTES_KEY] = collected
+    return plan
 
 
 def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, member_retention=None,

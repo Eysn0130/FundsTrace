@@ -887,6 +887,8 @@ class ImportResult(ContractModel):
     layout_decision: ImportLayoutDecision | None = Field(default=None, exclude_if=lambda decision: decision is None)
     rows_corrected: int = Field(default=0, exclude_if=lambda count: not count)
     source_corrections: list[ImportSourceCorrection] = Field(default_factory=list, exclude_if=lambda items: not items)
+    # One batch of an upload that exceeded a package limit: atomic on its own.
+    batch: ImportBatch | None = Field(default=None, exclude_if=lambda batch: batch is None)
 
 
 class ImportMemberResult(ContractModel):

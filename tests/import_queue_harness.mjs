@@ -291,18 +291,33 @@ test('an upload split into batches commits every batch without another upload', 
     [['many（第1批）.zip', 'done'], ['many（第2批）.zip', 'done'], ['many（第3批）.zip', 'done']]);
 });
 
-test('a folder over the request limits is uploaded as folder batches of whole files', async () => {
+test('a folder over the request limits is not split: the user is asked for a ZIP', async () => {
+  // Review B4: separate folder requests would lose upload-wide readings such
+  // as another file's currency note; the server batches a ZIP itself.
   const sent = [];
-  const big = 200 * 1024 * 1024;
-  const folder = [...Array.from({ length: 1001 }, (_, n) => ({ name: `f${n}.csv`, size: 10, webkitRelativePath: `folder/f${n}.csv` })),
-    { name: 'large-a.csv', size: big, webkitRelativePath: 'folder/large-a.csv' },
-    { name: 'large-b.csv', size: big, webkitRelativePath: 'folder/large-b.csv' }];
+  const folder = Array.from({ length: 1001 }, (_, n) => ({ name: `f${n}.csv`, size: 10, webkitRelativePath: `folder/f${n}.csv` }));
   const h = harness({ previewDirectory: async picked => { sent.push(picked); return preview(`directory-${sent.length}`); } });
   await h.queue.upload(() => folder, true);
-  assert.ok(sent.length >= 3);
-  assert.ok(sent.every(group => group.length <= 1000 && group.reduce((total, file) => total + file.size, 0) <= 300 * 1024 * 1024));
-  assert.deepEqual(sent.flat().map(file => file.name).sort(), folder.map(file => file.name).sort());
-  assert.ok(h.queue.snapshot().items.every(item => item.directory && item.phase === 'done'));
+  assert.equal(sent.length, 0);
+  assert.equal(h.queue.snapshot().items.length, 0);
+  assert.match(h.queue.snapshot().error, /ZIP/);
+  const bytes = [{ name: 'a.csv', size: 200 * 1024 * 1024, webkitRelativePath: 'folder/a.csv' },
+    { name: 'b.csv', size: 200 * 1024 * 1024, webkitRelativePath: 'folder/b.csv' }];
+  await h.queue.upload(() => bytes, true);
+  assert.equal(sent.length, 0);
+  assert.match(h.queue.snapshot().error, /ZIP/);
+});
+
+test('a file the server refuses on its own goes alone and the rest stays one folder', async () => {
+  const sent = [];
+  const big = 257 * 1024 * 1024;
+  const folder = [{ name: 'a.csv', size: 10, webkitRelativePath: 'folder/a.csv' },
+    { name: 'huge.csv', size: big, webkitRelativePath: 'folder/huge.csv' },
+    { name: 'b.csv', size: 10, webkitRelativePath: 'folder/b.csv' }];
+  const h = harness({ previewDirectory: async picked => { sent.push(picked.map(file => file.name)); return preview(`directory-${sent.length}`); } });
+  await h.queue.upload(() => folder, true);
+  assert.deepEqual(sent, [['huge.csv'], ['a.csv', 'b.csv']]);
+  assert.deepEqual(h.queue.snapshot().items.map(item => item.filename), ['folder/huge.csv', 'folder']);
 });
 
 test('a running first preview shows the rows its progress channel has read', async () => {
