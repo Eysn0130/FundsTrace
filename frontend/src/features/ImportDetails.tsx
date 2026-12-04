@@ -56,6 +56,7 @@ const feedbackReasons: Record<string, string> = {
   blank_record: '空白记录，未作为交易', preamble: '表头前说明，未作为交易',
   footer_note: '表尾说明行（打印时间、以下空白等），未作为交易',
   total_line: '合计行，未计入（金额与本页或同方向各行之和的核对见依据）',
+  summary_row: '汇总行，未计入（与同一工作簿明细表当天同方向同币种各行之和相等）',
   row_group_part: '与同组首行合读为一笔交易的续行，不另计入',
   header_upper_row: '两行表头的上层，已与下层合读为字段名，未作为交易',
   failed_transaction: '来源明确标记交易未成功', unsafe_account_number: 'Excel数值账号可能已损失精度',

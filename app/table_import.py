@@ -552,6 +552,7 @@ REASONS = {
     "repeated_header": "重复表头不计入资金统计",
     table_structure_reading.FOOTER_REASON: table_structure_reading.FOOTER_TEXT,
     table_structure_reading.TOTAL_REASON: table_structure_reading.TOTAL_TEXT,
+    table_structure_reading.SUMMARY_ROW_REASON: table_structure_reading.SUMMARY_ROW_DEFAULT,
     table_structure_reading.UPPER_HEADER_REASON: table_structure_reading.UPPER_HEADER_TEXT,
     table_structure_reading.ROW_GROUP_REASON: table_structure_reading.ROW_GROUP_TEXT,
     "unknown_status": "交易状态尚未适配，未计入资金统计",
@@ -2229,15 +2230,21 @@ def _total_row_amounts(row, candidates, sums, side):
     return [(column, value, sums.get((column, side), (None,))[0]) for column, value in stated if value is not None]
 
 
-def _total_row_note(row, candidates, sums):
-    """The basis and the reason text of a total row that is not counted (X23 ruling)."""
+def _total_row_note(row, candidates, sums, headers):
+    """The basis and the reason text of a total row that is not counted (X23 ruling).
+
+    The text names the column whose cell states the total word.
+    """
     side = _sum_side(row, candidates)
     word = _total_word_cell(row, candidates)
+    index = next(index for index, cell in enumerate(row) if _text(cell) == word)
+    heading = _text(headers[index]) if index < len(headers) else ""
     columns = [{"column": column + 1, "stated": format(value, ".2f"), "rows_sum": format(page, ".2f")}
                for column, value, page in _total_row_amounts(row, candidates, sums, side)]
     text = table_structure_reading.TOTAL_ROW_TEXT.format(
-        word=word, side=side, amounts="、".join(item["stated"] for item in columns))
-    return {"direction": side, "columns": columns}, text
+        heading=heading or f"第 {index + 1} 列", word=word, side=side,
+        amounts="、".join(item["stated"] for item in columns))
+    return {"direction": side, "word_column": index + 1, "columns": columns}, text
 
 
 def _restart_page(sums):
@@ -2335,6 +2342,73 @@ def _merged_row_balance_closes(row, candidates):
     before = [item for item in candidates.get("balance_before", ()) if item.get("same_entry_before")]
     after = [item for item in candidates.get("balance", ()) if item.get("same_entry_after")]
     return bool(before and after) and all(_money(_value(row, item), item)[0] is not None for item in (*before, *after))
+
+
+def _day_totals(row, candidates):
+    """((day, side, currency), amount) each amount of a row states, by its time, money and direction columns.
+
+    Split income/expense columns give their side; an amount column takes the
+    side its direction cell writes. A row without a day states nothing.
+    """
+    day = next((stamp.date().isoformat() for item in candidates.get("trade_time", ())
+                if (stamp := _time(_value(row, item))) is not None), None)
+    if day is None:
+        return []
+    currency = next((_text(_value(row, item)) for item in candidates.get("currency", ()) if _text(_value(row, item))), "")
+    currency = _CURRENCY.get(currency, currency.upper()) or "CNY"
+    direction = next((_text(_value(row, item)).lower() for item in candidates.get("direction", ())
+                      if _text(_value(row, item))), "")
+    sides = [(field, side) for field, side in (("income_amt", "in"), ("expense_amt", "out"))]
+    if direction in _IN or direction in _OUT:
+        sides.append(("amount", "in" if direction in _IN else "out"))
+    found = []
+    for field, side in sides:
+        for item in candidates.get(field, ()):
+            value = _money(_value(row, item), item)[0]
+            if value:
+                found.append(((day, side, currency), value))
+    return found
+
+
+def _watch_day_totals(watch, sheet, record, row, candidates):
+    """Note a counted detail row's day totals, or a pending summary row's stated ones (ruling 5)."""
+    if table_structure_reading.summary_sheet(sheet["name"]):
+        if record["disposition"] == "unresolved" and (stated := _day_totals(row, candidates)):
+            watch["pending"].append((record, stated))
+    elif record["disposition"] == "accepted":
+        for key, value in _day_totals(row, candidates):
+            amount, count = watch["totals"].get(key, (Decimal(0), 0))
+            watch["totals"][key] = (amount + value, count + 1)
+
+
+def _summary_rows(watch):
+    """Mark the pending rows of a summary-named sheet that restate a detail sheet's day total (ruling 5).
+
+    A row whose every amount equals the sum of the counted rows of the
+    workbook's other sheets on that day, with that side and currency, is a
+    summary row: kept, visible and not counted, its basis naming the sum.
+    Other rows stay pending. Returns how many rows it marked.
+    """
+    marked = 0
+    for record, stated in watch["pending"]:
+        if any(watch["totals"].get(key, (None,))[0] != value for key, value in stated):
+            continue
+        details = record["details"]
+        for field in ("validation_issues", "validation_basis", "review_reasons"):
+            details.pop(field, None)
+        matched = [{"day": day, "side": side, "currency": currency, "amount": format(value, ".2f"),
+                    "detail_rows": watch["totals"][(day, side, currency)][1]} for (day, side, currency), value in stated]
+        notes = json.loads(details.get(table_structure_reading.DETAIL_FIELD) or "{}")
+        notes["summary_row"] = matched
+        details.update({
+            "financial_effect": "not_a_flow",
+            table_structure_reading.DETAIL_FIELD: table_structure_reading.detail(notes),
+            "reason": table_structure_reading.SUMMARY_ROW_TEXT.format(items="；".join(
+                f"{item['day']} {'收入' if item['side'] == 'in' else '支出'} {item['currency']} {item['amount']}"
+                f"（明细 {item['detail_rows']} 行）" for item in matched))})
+        record.update(disposition="non_transaction", reason_code=table_structure_reading.SUMMARY_ROW_REASON)
+        marked += 1
+    return marked
 
 
 def _dated_money_rows(rows, header_no, profile):
@@ -7560,6 +7634,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # into transactions; a sheet that kept a CNY default under a foreign note
     # (its own or another sheet's) is parsed once more with that note.
     note_rows, note_transactions, defaulted, yen_signed = {}, {}, set(), set()
+    # A workbook's summary-named sheets beside its details (ruling 5).
+    named = [table_structure_reading.summary_sheet(sheet["name"]) for sheet in sheets]
+    day_watch = ({"totals": {}, "pending": []} if structure and any(named) and not all(named)
+                 and all(sheet.get("encoding") in {"xlsx", "xls"} for sheet in sheets) else None)
     for sheet in sheets:
         raw_rows = sheet["rows"]
         kept_notes = note_rows.setdefault(sheet["path"], {})
@@ -7841,7 +7919,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     # A total written like a transaction stays visible: its
                     # record says why it is not counted (X23 ruling).
                     structure_notes["footer"] = "total"
-                    structure_notes["total_row"], details["reason"] = _total_row_note(row, candidates, page_sums)
+                    structure_notes["total_row"], details["reason"] = _total_row_note(row, candidates, page_sums, headers)
                     _restart_page(page_sums)
                 else:
                     structure_notes["footer"] = footer
@@ -8259,6 +8337,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 posting_evidence.observe(sheet["path"], section, headers, row, index, is_header=index == section,
                                         bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())))
             plan["records"].append(record)
+            if day_watch is not None and header_no is not None and index > header_no + 1:
+                _watch_day_totals(day_watch, sheet, record, row, candidates)
             if (result is not None and profile in SOURCE_CONTRACT_PROFILES
                     and suffix in {".csv", ".tsv", ".txt"}
                     and frozenset(header_names) == BANK_FEEDBACK_31_COLUMNS
@@ -8314,6 +8394,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                        else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
             return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "withhold_sheets": needed,
                              "withhold_yen": yen_needed})
+    if day_watch is not None and _summary_rows(day_watch):
+        structure_used.add("summary_row")
     if any(entry["basis"] == table_structure_reading.SPLIT_BASIS for entry in plan["mapping_evidence"]):
         structure_used.add("split_heading")
     if structure_used:

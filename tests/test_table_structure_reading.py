@@ -7,6 +7,7 @@ including a two-row header. F19: footer lines are notes, not pending rows.
 All data is synthetic; expected values are computed by hand from the rows.
 """
 import io
+from pathlib import Path
 import json
 
 from openpyxl import Workbook
@@ -1081,10 +1082,18 @@ def test_b3_a_summary_sheet_never_inherits_the_file_name_account(client, make_ca
 
 
 def test_b5_a_statistics_sheet_with_real_rows_stays_pending(client, make_case):
-    book = workbook_bytes([("明细", [OWN_HEAD, *OWN_ROWS]), ("资金统计", [OWN_HEAD, *OWN_ROWS])])
+    # Rows of their own, not the detail sheet's day totals (those are summary rows, ruling 5).
+    other = [["2024-01-08 09:00:00", "SYN-0004", "赵六", "收", "300.00", "CNY", "1380.00", "转账"],
+             ["2024-01-09 09:00:00", "SYN-0005", "钱七", "付", "50.00", "CNY", "1330.00", "转账"]]
+    book = workbook_bytes([("明细", [OWN_HEAD, *OWN_ROWS]), ("资金统计", [OWN_HEAD, *other])])
     results = carried(client, make_case, "0000222233334444.xlsx", book)
     assert_same_everywhere(results, 2)
     assert results["alone"][1:3] == (2, {"transaction_valid": 2, "unknown_table": 2})
+    copied = workbook_bytes([("明细", [OWN_HEAD, *OWN_ROWS]), ("资金统计", [OWN_HEAD, *OWN_ROWS])])
+    results = carried(client, make_case, "0000222233334444-copied.xlsx", copied)
+    assert_same_everywhere(results, 2)
+    assert results["alone"][1:4] == (0, {"transaction_valid": 2, table_structure_reading.SUMMARY_ROW_REASON: 2},
+                                      {"CNY": "120.00"})
     lone = workbook_bytes([("流水统计", [OWN_HEAD, *OWN_ROWS])])
     results = carried(client, make_case, "0000222233334444-lone.xlsx", lone)
     assert_same_everywhere(results, 0)
@@ -1262,7 +1271,8 @@ def test_x23_an_uncounted_total_row_says_why_on_its_record(client, make_case):
     assert (record["source_row"], record["disposition"], record["reason_code"]) == (
         4, "non_transaction", table_structure_reading.TOTAL_REASON)
     assert record["details"]["reason"] == "合计行，未计入：摘要写明「本页合计」，金额等于本页收付为「出」的各行之和（40.00）"
-    assert basis(record)["total_row"] == {"direction": "出", "columns": [{"column": 5, "stated": "40.00", "rows_sum": "40.00"}]}
+    assert basis(record)["total_row"] == {"direction": "出", "word_column": 8,
+                                          "columns": [{"column": 5, "stated": "40.00", "rows_sum": "40.00"}]}
     assert "total_check" not in basis(record)
 
 
@@ -1405,6 +1415,12 @@ def test_r2_a_total_word_in_the_first_or_another_text_column_is_judged_alike(cli
     # A long text merely containing the word is no total: that row is a payment.
     assert_same_everywhere(results, 3)
     assert results["alone"][2:4] == ({"transaction_valid": 3, table_structure_reading.TOTAL_REASON: 1}, {"CNY": "49.00"})
+    # The reason names the column that states the total (third review, item 6).
+    case = make_case("typed reason")
+    view = preview(client, case, lines(typed, *rows))
+    committed(client, case, view)
+    total = records(client, case, view)[2]
+    assert total["source_row"] == 4 and total["details"]["reason"].startswith("合计行，未计入：交易类型写明「本页合计」"), total
 
 
 def test_r2_a_total_line_without_a_time_or_direction_is_checked_not_pending(client, make_case):
@@ -1434,3 +1450,78 @@ def test_r2_each_declared_layer_is_checked_on_its_own(client, make_case):
                              (rewritten_meta(archive, format=12), "案件包版本较新，请升级")):
         refused = client.post("/api/cases/import", files={"file": ("tampered.fundcase", payload)})
         assert refused.status_code == 400 and message in refused.text, refused.text
+
+
+# Third review ------------------------------------------------------------
+
+def test_r3_a_summary_row_equal_to_the_details_day_total_is_a_visible_summary_row(client, make_case):
+    """Ruling 5: a 每日汇总 row equal to the detail sheet's same day, side and currency sum is not counted."""
+    book = workbook_bytes([("明细", [OWN_HEAD, *OWN_ROWS]), ("每日汇总", DAILY)])
+    results = carried(client, make_case, "0000222233334444.xlsx", book, carriers=WORKBOOK_CARRIERS)
+    assert_same_everywhere(results, 2)
+    assert results["alone"][1:4] == (0, {"transaction_valid": 2, table_structure_reading.SUMMARY_ROW_REASON: 2},
+                                      {"CNY": "120.00"})
+    case = make_case("visible")
+    view = preview(client, case, book, "0000222233334444.xlsx")
+    committed(client, case, view)
+    summary_rows = [record for record in records(client, case, view)
+                    if record["reason_code"] == table_structure_reading.SUMMARY_ROW_REASON]
+    assert [record["disposition"] for record in summary_rows] == ["non_transaction"] * 2
+    assert summary_rows[0]["details"]["reason"] == (
+        "汇总行，未计入：金额等于同一工作簿明细表当天同方向同币种各行之和（2024-01-05 收入 CNY 100.00（明细 1 行））")
+    assert basis(summary_rows[1])["summary_row"] == [
+        {"day": "2024-01-06", "side": "out", "currency": "CNY", "amount": "20.00", "detail_rows": 1}]
+
+
+def test_r3_a_summary_row_that_differs_from_the_details_stays_pending(client, make_case):
+    daily = [DAILY[0], ["2024-01-05", "90.00", ""], DAILY[2]]
+    book = workbook_bytes([("明细", [OWN_HEAD, *OWN_ROWS]), ("每日汇总", daily)])
+    results = carried(client, make_case, "0000222233334444.xlsx", book, carriers=WORKBOOK_CARRIERS)
+    assert_same_everywhere(results, 2)
+    assert results["alone"][1:4] == (1, {"transaction_valid": 2, table_structure_reading.SUMMARY_ROW_REASON: 1,
+                                         "unknown_table": 1}, {"CNY": "120.00"})
+
+
+FIXTURES = Path(__file__).parent / "fixtures" / "packages"
+
+
+@pytest.mark.parametrize("name,flows", [("format6", 2), ("format8", 2), ("format9", 2)])
+def test_r3_packages_written_by_the_former_exporter_restore_unchanged(client, database, name, flows):
+    """Format 6, 8 and 9 packages written by main 0fde171's exporter (scripts/package_format_compat.py)."""
+    content = (FIXTURES / f"{name}.package.zip").read_bytes()
+    assert package_meta(content)["format"] == int(name[-1])
+    restored = client.post("/api/cases/import", files={"file": (f"{name}.fundcase", content)})
+    assert restored.status_code == 200, restored.text
+    case = restored.json()["case_id"]
+    assert client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["total"] == flows
+    tables = {"format8": "mirror_decisions", "format9": "same_side_decisions"}
+    if name in tables:
+        assert database.q(f"select count(*) n from {tables[name]} where case_id=?", [case])[0]["n"] >= 1
+    assert database.q("select count(*) n from import_sources where case_id=? and readings_json is not null", [case])[0]["n"] == 0
+
+
+@pytest.mark.parametrize("name,changes,message", [
+    ("format6", {"layers": ["readings"]}, "案件包声明的层无效或高于其格式号"),
+    ("format6", {"layers": []}, "格式 6 不能声明层"),
+    ("format8", {"layers": ["same_side"]}, "案件包声明的层无效或高于其格式号"),
+    ("format8", {"layers": ["mirror", "same_side"]}, "案件包声明的层无效或高于其格式号"),
+    ("format9", {"layers": ["mirror"]}, "格式 9 声明的层与其格式号不符"),
+    ("format9", {"layers": [["same_side"]]}, "案件包声明的层无效或高于其格式号"),
+    ("format9", {"layers": [{}]}, "案件包声明的层无效或高于其格式号"),
+    ("format8", {"base_format": 9}, "格式 8 缺少有效的基础格式"),
+    ("format8", {"format": 10}, "格式 10 须声明所带的层"),
+    ("format8", {"format": 10, "layers": []}, "格式 10 须声明所带的层"),
+    ("format6", {"format": 10, "base_format": 6, "layers": ["readings"]}, "来源读法列须随读法层声明提供"),
+    ("format9", {"format": 11}, "案件包版本较新，请升级"),
+])
+def test_r3_tampered_former_packages_are_refused(client, name, changes, message):
+    content = rewritten_meta((FIXTURES / f"{name}.package.zip").read_bytes(), **changes)
+    refused = client.post("/api/cases/import", files={"file": (f"{name}.fundcase", content)})
+    assert refused.status_code == 400 and message in refused.text, refused.text
+
+
+@pytest.mark.parametrize("name,layers", [("format8", ["mirror"]), ("format9", ["same_side"])])
+def test_r3_a_former_package_may_write_exactly_its_implied_layers(client, name, layers):
+    content = rewritten_meta((FIXTURES / f"{name}.package.zip").read_bytes(), layers=layers)
+    restored = client.post("/api/cases/import", files={"file": (f"{name}.fundcase", content)})
+    assert restored.status_code == 200, restored.text

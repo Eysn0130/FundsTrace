@@ -261,21 +261,32 @@ def _invalid(message):
 def _package_layers(meta, names, mirror_members, same_side_members):
     """The layers a package declares, each checked on its own; None for a package declaring none.
 
-    A package from format 10 lists its layers; a format number not below a
-    layer's own may carry it. A declared layer brings its tables (its column
-    is checked with import_sources), an undeclared one brings none, and a
-    base format is recorded. Formats 8 and 9 declare nothing: their layers
-    follow from the number, as before.
+    A package from format 10 lists its layers (at least one); a format
+    number not below a layer's own may carry it. A declared layer brings its
+    tables (its column is checked with import_sources), an undeclared one
+    brings none, and a base format no higher than the format is recorded.
+    Formats 8 and 9 may omit the list, their layers following from the
+    number as before; when they write it, it must be exactly those layers.
+    Earlier formats carry no layers.
     """
     if "layers" not in meta:
         if meta["format"] >= READINGS_FORMAT:
             _invalid(f"格式 {meta['format']} 须声明所带的层")
         return None
     layers = meta.pop("layers")
-    if (not isinstance(layers, list) or len(set(layers)) != len(layers)
+    if (not isinstance(layers, list) or not all(isinstance(layer, str) for layer in layers)
+            or len(set(layers)) != len(layers)
             or any(layer not in PACKAGE_LAYERS or PACKAGE_LAYERS[layer] > meta["format"] for layer in layers)):
         _invalid("案件包声明的层无效或高于其格式号")
-    if type(meta.get("base_format")) is not int or meta["base_format"] not in (2, 3, 4, 5, 6, 7):
+    if meta["format"] < min(PACKAGE_LAYERS.values()):
+        _invalid(f"格式 {meta['format']} 不能声明层")
+    if meta["format"] >= READINGS_FORMAT and not layers:
+        _invalid(f"格式 {meta['format']} 须声明所带的层")
+    if meta["format"] == 8 and set(layers) != {"mirror"} or meta["format"] == 9 and not (
+            "same_side" in layers and set(layers) <= {"same_side", "mirror"}):
+        _invalid(f"格式 {meta['format']} 声明的层与其格式号不符")
+    if (type(meta.get("base_format")) is not int or meta["base_format"] not in (2, 3, 4, 5, 6, 7)
+            or meta["base_format"] > meta["format"]):
         _invalid(f"格式 {meta['format']} 缺少有效的基础格式")
     if len(mirror_members) != (2 if "mirror" in layers else 0):
         _invalid("同笔认定层的两张表须随声明成对提供")
@@ -1698,6 +1709,7 @@ def _table_journals(check, paths):
                         "blank_record", "repeated_header", "feedback_only", "failed_transaction", table_tiered_headers.PARENT_REASON,
                         table_import.table_structure_reading.FOOTER_REASON,
                         table_import.table_structure_reading.TOTAL_REASON,
+                        table_import.table_structure_reading.SUMMARY_ROW_REASON,
                         table_import.table_structure_reading.UPPER_HEADER_REASON,
                         table_import.table_structure_reading.ROW_GROUP_REASON)
                     or disposition == "auxiliary" and reason not in ("preamble", "auxiliary_table", "non_business_attachment")

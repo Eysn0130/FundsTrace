@@ -62,6 +62,9 @@ NAMED_ACCOUNT_BASIS = "own_account_in_name"
 FOOTER_REASON = "footer_note"
 FOOTER_TEXT = "表尾说明（打印时间、以下空白等）不计入资金统计"
 TOTAL_REASON = "total_line"
+SUMMARY_ROW_REASON = "summary_row"
+SUMMARY_ROW_DEFAULT = "汇总行，未计入：与同一工作簿明细表当天同方向同币种各行之和相等"
+SUMMARY_ROW_TEXT = "汇总行，未计入：金额等于同一工作簿明细表当天同方向同币种各行之和（{items}）"
 TOTAL_TEXT = "合计行，未计入资金统计；金额与本页或整表各行之和的核对见依据"
 
 _ACTIVE = ContextVar("table_structure_reading", default=False)
@@ -407,7 +410,7 @@ def total_word(word):
 # rows with a time stay transactions.
 _ROW_TOTAL_WORDS = ("本页合计", "本页小计", "合计", "小计")
 _TOTAL_CELL = re.compile("(?:" + "|".join(sorted(_ROW_TOTAL_WORDS, key=len, reverse=True)) + r")(?:金额)?:?")
-TOTAL_ROW_TEXT = "合计行，未计入：摘要写明「{word}」，金额等于本页收付为「{side}」的各行之和（{amounts}）"
+TOTAL_ROW_TEXT = "合计行，未计入：{heading}写明「{word}」，金额等于本页收付为「{side}」的各行之和（{amounts}）"
 
 
 def total_cell(text):
