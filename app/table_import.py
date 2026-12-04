@@ -545,6 +545,7 @@ REASONS = {
     "preamble": "表头前说明记录不计入资金统计",
     "repeated_header": "重复表头不计入资金统计",
     table_structure_reading.FOOTER_REASON: table_structure_reading.FOOTER_TEXT,
+    table_structure_reading.UPPER_HEADER_REASON: table_structure_reading.UPPER_HEADER_TEXT,
     "unknown_status": "交易状态尚未适配，未计入资金统计",
     "failed_transaction": "来源明确标记交易未成功，不计入资金统计",
     "feedback_only": "查询反馈说明不属于交易记录",
@@ -1993,7 +1994,40 @@ def _candidates(headers, profile=IDENTITY_PROFILE):
                     **({"required_source_currency": True} if field == "currency" else {}),
                 })
         found = {field: items for field, items in found.items() if field in _DIRECT_POSTING_FIELDS}
+    if table_structure_reading.active() and profile in STRUCTURE_PROFILES - DEPOSIT_AMOUNT_PROFILES:
+        _paired_split_columns(headers, found, profile)
     return found
+
+
+def _paired_split_columns(headers, found, profile):
+    """Read split income/expense headings as a pair (F5); one side alone is not guessed.
+
+    A table that also has a separate amount column keeps its reading. A side
+    written as a parenthesis (记账金额（收入）) is the side, not a unit.
+    """
+    sides, parts = {}, {}
+    for index, header in enumerate(headers):
+        parts[index] = _header_parts(header, profile)
+        side = table_structure_reading.split_side(_text(header)) or table_structure_reading.split_side(parts[index][0])
+        if side:
+            sides[index] = side
+    if set(sides.values()) != {"in", "out"} or any(item["index"] not in sides for item in found.get("amount", ())):
+        return
+    for index, side in sides.items():
+        field = "income_amt" if side == "in" else "expense_amt"
+        if any(item["index"] == index for item in found.get(field, ())):
+            continue
+        base, factor, unit = parts[index]
+        if table_structure_reading.split_side(base) is None:
+            factor, unit = Decimal(1), "元/默认基础单位"
+        for other in list(found):
+            found[other] = [item for item in found[other] if item["index"] != index]
+            if not found[other]:
+                del found[other]
+        found.setdefault(field, []).append({
+            "index": index, "factor": factor, "unit": unit, "signed": False,
+            "unit_currency": "CNY" if unit in {"人民币元", "cny"} else "", "basis": table_structure_reading.SPLIT_BASIS,
+            **({"same_entry_after": False, "same_entry_before": False} if profile in CONTRACT_PROFILES else {})})
 
 
 def _shape(candidates, profile=IDENTITY_PROFILE):
@@ -2040,6 +2074,29 @@ def _closing_note(row):
             or any(_time(cell) is not None or _money_cell(cell) for cell in cells)):
         return None
     return "note"
+
+
+def _two_row_header(raw, position, rows, profile, located):
+    """(upper row, labels) of a workbook's two-row movement header (F5), else (None, None).
+
+    With a header already located (0-based ``located``), only that row can be
+    the upper row: 金额 alone reads as a header above its 贷方/借方 children.
+    """
+    text = lambda cell: _text(_literal_tier_cell(cell))
+    upper_rows = table_structure_reading.upper_row_candidates(rows, text)
+    if located is not None:
+        upper_rows &= {located + 1}
+    if not upper_rows:
+        return None, None
+    try:
+        merges = table_tiered_headers.xlsx_merge_ranges(raw, {position: upper_rows})[position]
+    except ValueError:
+        return None, None
+    for upper in sorted(upper_rows):
+        labels = table_structure_reading.combined_header(rows[upper - 1], rows[upper], upper, merges.get(upper, ()), text)
+        if labels and _locate_header([labels], profile)[0] is not None:
+            return upper, labels
+    return None, None
 
 
 def _own_account_above(preamble, candidates, profile):
@@ -5555,7 +5612,9 @@ def _declared_deposit_statement(rows):
     if not rows or not any(_text(cell) == "存入金额" for cell in rows[0]):
         return False
     headers, data = rows[0], rows[1:]
-    candidates = _candidates(headers, VOUCHER_REFERENCE_PROFILE)
+    # The registered layout is recognized as before the split-heading reading.
+    with table_structure_reading.reading(False):
+        candidates = _candidates(headers, VOUCHER_REFERENCE_PROFILE)
     if _shape(candidates, VOUCHER_REFERENCE_PROFILE) != "B" or _declared_deposit_column(headers, candidates) is None:
         return False
     if (not data or any(len(row) != len(headers) or _has_compact_dated_clock(row, candidates) for row in data)
@@ -7056,6 +7115,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 raw_rows.clear()
             continue
         header_no, initial_tier = _initial_region(raw_rows, profile, tiers)
+        upper_row, upper_labels = None, None
+        if structure and initial_tier is None and suffix == ".xlsx" and not sections:
+            upper_row, upper_labels = _two_row_header(raw, sheets.index(sheet) + 1, raw_rows, profile, header_no)
+            if upper_row:
+                header_no = upper_row
         region_mode, region_mapping = mode, mapping
         if sections:
             first = min(sections)
@@ -7063,12 +7127,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 raise TableImportError("金额单位或符号声明不能跨表区应用")
             header_no = first - 1
             region_mode, region_mapping = sections[first]
-        headers = raw_rows[header_no] if header_no is not None else []
+        headers = upper_labels or (raw_rows[header_no] if header_no is not None else [])
+        # The upper row of a two-row header is the header, not a note.
+        preamble_end = upper_row - 1 if upper_row else header_no
         # A preamble stating a foreign currency contradicts a CNY cell; a
         # foreign list or numeric code contradicts only a blank one.
-        preamble_foreign_row, preamble_blank_row = (_preamble_foreign_currency(raw_rows[:header_no])
-                                                    if header_no else (None, None))
-        preamble_yen_row = _yen_note_row(raw_rows[:header_no]) if header_no else None
+        preamble_foreign_row, preamble_blank_row = (_preamble_foreign_currency(raw_rows[:preamble_end])
+                                                    if preamble_end else (None, None))
+        preamble_yen_row = _yen_note_row(raw_rows[:preamble_end]) if preamble_end else None
         # Against a CNY column only a preamble label or amount statement can
         # contradict it; without a currency column every note of the sheet is
         # read strictly (the preamble below, the rest after this pass).
@@ -7081,10 +7147,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             voucher_reference=voucher_reference, profile=profile, tiered_proof=initial_tier,
             manual_mapping_evidence=manual_mapping_evidence, currency_deselected=currency_deselected,
             reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
-        preamble_withhold = _preamble_withholds_cny(raw_rows[:header_no]) if header_no else None
+        preamble_withhold = _preamble_withholds_cny(raw_rows[:preamble_end]) if preamble_end else None
         own_account, own_pending = None, None
-        if structure and header_no and not sections:
-            own_account, own_pending = _own_account_above(raw_rows[:header_no], candidates, profile)
+        if structure and preamble_end and not sections:
+            own_account, own_pending = _own_account_above(raw_rows[:preamble_end], candidates, profile)
             if own_account:
                 actual_mode = "B"
         if verified_reference is not None:
@@ -7146,6 +7212,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                             amount_model=source_contract.amount_model, candidate_scope="all_region_candidates")
         if own_pending:
             document[table_structure_reading.PENDING_FIELD] = [own_pending]
+        if upper_row:
+            document["upper_header_row"] = upper_row
         plan["documents"].append(document)
         member_count = 0
         ambiguous_layouts = {}
@@ -7231,6 +7299,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 recorded_tier = True
             elif not any(_cell_present(value) for value in row):
                 disposition, reason = "non_transaction", "blank_record"
+            elif upper_row and index == upper_row:
+                disposition, reason = "non_transaction", table_structure_reading.UPPER_HEADER_REASON
+                structure_notes["upper_header"] = {"row": index, "labels": [label for label in headers if "·" in label]}
             elif header_no is not None and index < header_no + 1:
                 if ambiguous_layouts:
                     disposition, reason = "unresolved", "ambiguous_region_header"
@@ -7558,7 +7629,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     text_columns.observe(sheet["path"], document["header_rows"][-1], headers, labels, candidates,
                                          region_mapping, profile, index, row, result, details)
             if source_contract and reason in {"ambiguous_region_header", CSV_TAIL_INCOMPLETE_REASON,
-                                              table_structure_reading.FOOTER_REASON}:
+                                              table_structure_reading.FOOTER_REASON,
+                                              table_structure_reading.UPPER_HEADER_REASON}:
                 details.update(source_contract.details())
             if structure_notes:
                 details[table_structure_reading.DETAIL_FIELD] = table_structure_reading.detail(structure_notes)
@@ -7698,6 +7770,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                        else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
             return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "withhold_sheets": needed,
                              "withhold_yen": yen_needed})
+    if any(entry["basis"] == table_structure_reading.SPLIT_BASIS for entry in plan["mapping_evidence"]):
+        structure_used.add("split_heading")
     if structure_used:
         # A ready session prepared before this reading needs a new preview.
         plan[table_structure_reading.AFFECTED] = sorted(structure_used)

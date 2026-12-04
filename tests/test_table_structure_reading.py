@@ -2,12 +2,16 @@
 
 F2: a trailing blank cell beyond the header, or a closing note line, does not
 turn a whole CSV into a source-only file. F3: one own account written above
-the header is every row's own account.
+the header is every row's own account. F5: split income/expense headings,
+including a two-row header.
 All data is synthetic; expected values are computed by hand from the rows.
 """
+import io
 import json
 
-from app import table_import, table_structure_reading
+from openpyxl import Workbook
+
+from app import case_packages, table_import, table_structure_reading
 from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 
@@ -170,3 +174,100 @@ def test_an_own_account_column_is_not_replaced_by_a_note_above_the_header(client
     assert summary["accepted"] == 2 and view["mapping"]["self_account"] == "本方账号"
     _job, flows, stats = committed(client, case, view)
     assert_two_flows(flows, stats)
+
+
+# F5 ---------------------------------------------------------------------
+
+SPLIT_PAIRS = [("存入金额", "支出金额"), ("入账金额", "出账金额"), ("贷方", "借方"),
+               ("记账金额（收入）", "记账金额（支出）"), ("存入", "支取"), ("进账", "出账"),
+               ("存款金额", "取款金额"), ("收入额", "支出额")]
+
+
+def split_table(income, expense):
+    head = ["交易时间", "本方账号", "对方账号", "对方户名", income, expense, "摘要"]
+    rows = [["2024-01-05 09:00:00", "SYN-0001", "SYN-0002", "李四", "100.00", "", "转账"],
+            ["2024-01-06 09:00:00", "SYN-0001", "SYN-0003", "王五", "", "20.00", "转账"]]
+    return lines(head, *rows)
+
+
+def test_split_income_and_expense_headings_are_both_read(client, make_case):
+    for income, expense in SPLIT_PAIRS:
+        case = make_case(f"{income}/{expense}")
+        view = preview(client, case, split_table(income, expense))
+        summary = view["table_summary"]
+        assert (summary["accepted"], summary["unresolved"]) == (2, 0), (income, summary)
+        assert summary["currency_totals"] == {"CNY": "120.00"}, income
+        assert view["mapping"]["income_amt"] == income and view["mapping"]["expense_amt"] == expense
+        _job, flows, stats = committed(client, case, view)
+        assert_two_flows(flows, stats)
+
+
+def test_the_registered_deposit_statement_keeps_its_own_reading(client, make_case):
+    case = make_case()
+    head = ["交易时间", "本方账号", "对方账号", "对方户名", "存入金额", "支出金额", "币种", "余额"]
+    rows = [["2024-01-05 09:00:00", "SYN-0001", "SYN-0002", "李四", "100.00", "", "CNY", "1100.00"],
+            ["2024-01-06 09:00:00", "SYN-0001", "SYN-0003", "王五", "", "20.00", "CNY", "1080.00"]]
+    summary = preview(client, case, lines(head, *rows))["table_summary"]
+    assert summary["profile"] == table_import.DEPOSIT_AMOUNT_PROFILE
+    assert (summary["accepted"], summary["currency_totals"]) == (2, {"CNY": "120.00"})
+    assert all(entry["basis"] != table_structure_reading.SPLIT_BASIS for entry in summary["mapping_evidence"])
+
+
+def test_one_split_heading_without_its_other_side_is_not_guessed(client, make_case):
+    case = make_case()
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "入账金额"]
+    rows = [["2024-01-05 09:00:00", "SYN-0001", "SYN-0002", "收", "100.00"]]
+    summary = preview(client, case, lines(head, *rows))["table_summary"]
+    assert summary["accepted"] == 0 and summary["reason_counts"] == {"unknown_table": 2}
+
+
+def tiered_workbook(parent, income, expense, *, merged=True):
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["交易时间", "本方账号", "对方账号", "对方户名", parent, None, "币种", "余额"])
+    sheet.append([None, None, None, None, income, expense, None, None])
+    for column in "ABCDGH":
+        sheet.merge_cells(f"{column}1:{column}2")
+    if merged:
+        sheet.merge_cells("E1:F1")
+    sheet.append(["2024-01-05 09:00:00", "SYN-0001", "SYN-0002", "李四", "100.00", None, "CNY", "1100.00"])
+    sheet.append(["2024-01-06 09:00:00", "SYN-0001", "SYN-0003", "王五", None, "20.00", "CNY", "1080.00"])
+    stream = io.BytesIO()
+    book.save(stream)
+    return stream.getvalue()
+
+
+def test_a_two_row_header_reads_parent_and_child_together(client, make_case):
+    for parent, income, expense in (("发生额", "收入", "支出"), ("金额", "贷方", "借方")):
+        case = make_case(parent)
+        view = preview(client, case, tiered_workbook(parent, income, expense), "statement.xlsx")
+        summary = view["table_summary"]
+        assert (summary["accepted"], summary["unresolved"]) == (2, 0), summary
+        assert summary["reason_counts"] == {table_structure_reading.UPPER_HEADER_REASON: 1, "transaction_valid": 2}
+        assert summary["currency_totals"] == {"CNY": "120.00"}
+        assert summary["documents"][0]["header_row"] == 2
+        assert view["mapping"]["income_amt"] == f"{parent}·{income}"
+        assert view["mapping"]["expense_amt"] == f"{parent}·{expense}"
+        _job, flows, stats = committed(client, case, view)
+        assert_two_flows(flows, stats)
+
+
+def test_a_two_row_header_under_a_balance_parent_is_not_read_as_movements(client, make_case):
+    case = make_case()
+    view = preview(client, case, tiered_workbook("余额", "贷方", "借方"), "statement.xlsx")
+    assert view["table_summary"]["accepted"] == 0
+
+
+def test_case_packages_restore_the_rows_this_reading_wrote(client, database, make_case):
+    case = make_case()
+    for payload, filename in (
+            (lines(["户名：张三", "账号：0000222233334444"], OWN_HEAD, *OWN_ROWS, ["打印时间：2024-02-01 10:00:00"]), "own.csv"),
+            (tiered_workbook("发生额", "收入", "支出"), "tiered.xlsx")):
+        job = complete(client, case, preview(client, case, payload, filename))
+        assert job["stage"] == "done" and job["result"]["ok"] == 2, job
+    restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
+    query = "select source_row,disposition,reason_code,details_json from import_records where case_id=? order by source_id,record_no"
+    before, after = database.q(query, [case]), database.q(query, [restored])
+    assert after == before
+    assert {row["reason_code"] for row in after} >= {table_structure_reading.FOOTER_REASON,
+                                                     table_structure_reading.UPPER_HEADER_REASON}

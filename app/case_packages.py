@@ -1649,7 +1649,8 @@ def _table_journals(check, paths):
                     or disposition == "non_monetary" and reason != "zero_amount"
                     or disposition == "non_transaction" and reason not in (
                         "blank_record", "repeated_header", "feedback_only", "failed_transaction", table_tiered_headers.PARENT_REASON,
-                        table_import.table_structure_reading.FOOTER_REASON)
+                        table_import.table_structure_reading.FOOTER_REASON,
+                        table_import.table_structure_reading.UPPER_HEADER_REASON)
                     or disposition == "auxiliary" and reason not in ("preamble", "auxiliary_table", "non_business_attachment")
                     or disposition == "unresolved" and reason in (
                         "transaction_valid", "flow_deleted", "zero_amount", "blank_record",

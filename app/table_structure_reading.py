@@ -10,6 +10,9 @@ decision and is never shown as a pending layout.
 - F3: exactly one own account or card number written above the header is
   every row's own account, citing its source cell. Several or masked numbers
   are never chosen: the own-account mapping cell is left for a decision.
+- F5: split income/expense headings are read as a pair only. A two-row
+  workbook header reads a movement parent (发生额, 金额) over its 收入/支出 or
+  贷方/借方 children.
 
 The reading is versioned on the prepared session (``SESSION_KEY``). Parser
 profiles are unchanged: a ready session prepared before this reading is asked
@@ -126,3 +129,81 @@ def own_account(rows, text):
 def cited(cell):
     """The own-account source as each record cites it."""
     return f"表头上方第{cell['row']}行第{cell['column']}列"
+
+
+# F5 split income / expense headings -------------------------------------
+
+SPLIT_BASIS = "paired_split_heading"
+UPPER_HEADER_REASON = "header_upper_row"
+UPPER_HEADER_TEXT = "两行表头的上层，已与下层合读为字段名，不计入资金统计"
+# A two-row header's upper row is looked for among the first rows only.
+MAX_UPPER_ROW = 32
+_IN_SIDES = frozenset(("收入", "贷方", "存入", "入账", "进账", "收", "贷"))
+_OUT_SIDES = frozenset(("支出", "借方", "支取", "出账", "支", "借"))
+_MOVEMENT_PARENTS = frozenset(("发生额", "发生金额", "金额", "交易金额", "交易发生额", "本笔发生额", "记账金额",
+                               "收支金额", "借贷发生额", "收支发生额"))
+_FLAT_IN = frozenset(("收入", "收入额", "收入金额", "贷方", "贷方金额", "贷方发生额", "存入", "存入金额", "入账金额",
+                      "进账", "进账金额", "存款金额"))
+_FLAT_OUT = frozenset(("支出", "支出额", "支出金额", "借方", "借方金额", "借方发生额", "支取", "支取金额", "出账金额",
+                       "出账", "取款金额"))
+_QUALIFIED = re.compile(r"(.+?)(?:\((.+)\)|·(.+))")
+
+
+def _child_side(child):
+    return "in" if child in _IN_SIDES else "out" if child in _OUT_SIDES else None
+
+
+def split_side(heading):
+    """"in" or "out" for a heading naming one side of split amount columns, else None.
+
+    The flat headings (存入金额, 贷方 ...) and a movement parent qualified by a
+    side (记账金额（收入）, or 发生额·收入 read from a two-row header).
+    """
+    heading = plain(heading)
+    if heading in _FLAT_IN:
+        return "in"
+    if heading in _FLAT_OUT:
+        return "out"
+    match = _QUALIFIED.fullmatch(heading)
+    if match and match[1] in _MOVEMENT_PARENTS:
+        return _child_side(match[2] or match[3])
+    return None
+
+
+def upper_row_candidates(rows, text):
+    """1-based rows that may be a movement parent above its side children."""
+    found = set()
+    for number, row in enumerate(rows[:MAX_UPPER_ROW], 1):
+        lower = rows[number] if number < len(rows) else None
+        if (lower and any(plain(text(cell)) in _MOVEMENT_PARENTS for cell in row or ())
+                and any(_child_side(plain(text(cell))) for cell in lower)):
+            found.add(number)
+    return found
+
+
+def combined_header(upper, lower, upper_row, merges, text):
+    """The labels of a two-row header read as one, or None when it is not that form.
+
+    Every written lower cell is a side word under a movement parent: written
+    right above it, or the anchor of a merge of the upper row covering it. A
+    lower cell left blank keeps the upper label (a vertical merge). Both an
+    income and an expense side are required. Children read as 发生额·收入.
+    """
+    width = max(len(upper), len(lower))
+    above = [plain(text(upper[index])) if index < len(upper) else "" for index in range(width)]
+    below = [plain(text(lower[index])) if index < len(lower) else "" for index in range(width)]
+    spans = [(left, right) for left, first, right, last in merges if first == last == upper_row and left < right]
+    labels, sides = [], set()
+    for column in range(1, width + 1):
+        child = below[column - 1]
+        if not child:
+            labels.append(text(upper[column - 1]) if column <= len(upper) else "")
+            continue
+        anchor = column if above[column - 1] else next(
+            (left for left, right in spans if left < column <= right and above[left - 1]), None)
+        side = _child_side(child)
+        if side is None or anchor is None or above[anchor - 1] not in _MOVEMENT_PARENTS:
+            return None
+        sides.add(side)
+        labels.append(f"{above[anchor - 1]}·{child}")
+    return labels if sides == {"in", "out"} else None
