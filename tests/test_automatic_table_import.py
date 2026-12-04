@@ -598,7 +598,10 @@ def test_adding_nested_container_cannot_downgrade_old_feedback_reversal_policy(c
     assert any(item["member_path"] == "extra.zip/unknown.csv" and item["disposition"] == "unresolved" for item in records)
 
 
-def test_feedback_envelope_keeps_distinct_source_events_but_normal_csv_retains_fact_dedup(client, make_case):
+def test_a_table_in_an_envelope_folds_identical_rows_as_the_table_alone_does(client, make_case):
+    """A member of an archive is a file (same-side review of 4720ea7, item 3; formerly an envelope kept
+    each physical row as its own source event): two rows equal cell for cell are one payment in either
+    carrier."""
     content = (b"date,payer_account,payee_account,amount\n"
                b"2026-01-01,SYN-A,SYN-B,1.00\n2026-01-01,SYN-A,SYN-B,1.00\n")
     leaf = io.BytesIO()
@@ -609,7 +612,7 @@ def test_feedback_envelope_keeps_distinct_source_events_but_normal_csv_retains_f
         package.writestr("nested.zip", leaf.getvalue())
     cid = make_case("Synthetic physical bank events")
     first = complete(client, cid, preview(client, cid, envelope.getvalue(), "synthetic.zip"))
-    assert first["stage"] == "done" and first["result"]["ok"] == 2
+    assert first["stage"] == "done" and (first["result"]["ok"], first["result"]["rows_dup"]) == (1, 1)
     repeated = complete(client, cid, preview(client, cid, envelope.getvalue(), "renamed.zip"))
     assert repeated["result"]["ok"] == 0 and repeated["result"]["rows_dup"] == 2
     normal = make_case("Synthetic original table dedup")
@@ -618,7 +621,10 @@ def test_feedback_envelope_keeps_distinct_source_events_but_normal_csv_retains_f
 
 
 @pytest.mark.parametrize("prior", ["ordinary", "envelope", "other_csv"])
-def test_same_physical_csv_in_envelope_promotes_folded_rows_without_double_counting(client, make_case, prior):
+def test_same_physical_csv_in_envelope_reads_as_the_table_without_double_counting(client, make_case, prior):
+    """A member of an archive is a file (same-side review of 4720ea7, item 3; formerly the envelope
+    promoted a folded physical row to a flow of its own): the table's two equal rows are one payment
+    whichever carrier came first."""
     content = (b"date,payer_account,payee_account,amount\n"
                b"2026-01-01,SYN-A,SYN-B,1.00\n2026-01-01,SYN-A,SYN-B,1.00\n")
     nested = io.BytesIO()
@@ -639,16 +645,16 @@ def test_same_physical_csv_in_envelope_promotes_folded_rows_without_double_count
     view = preview(client, cid, envelope.getvalue(), "synthetic.zip")
     result = complete(client, cid, view)
     assert result["stage"] == "done"
-    assert result["result"]["ok"] == (2 if prior == "envelope" else 1)
+    assert result["result"]["ok"] == (1 if prior == "envelope" else 0)
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
     physical = [row for row in records if row["member_path"] == "table.csv"]
-    assert len(physical) == 2 and len({row["flow_id"] for row in physical}) == 2
+    assert len(physical) == 2 and len({row["flow_id"] for row in physical}) == 1
     for data, name in ((content, "synthetic.csv"), (envelope.getvalue(), "repeated.zip")):
         repeated = complete(client, cid, preview(client, cid, data, name))
         assert repeated["stage"] == "done" and repeated["result"]["ok"] == 0
         assert repeated["result"]["rows_dup"] == 2
     flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
-    assert len(flows) == 2 and sum(Decimal(row["amount"]) for row in flows) == Decimal("2.00")
+    assert len(flows) == 1 and sum(Decimal(row["amount"]) for row in flows) == Decimal("1.00")
 
 
 @pytest.mark.parametrize("archive_profile", ["funds-trace-table-archive-v3", "funds-trace-table-archive-v4", "funds-trace-table-archive-v15", "funds-trace-table-archive-v18"],

@@ -971,7 +971,7 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats):
         stats.update(plan["stats"])
 
 
-def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=()):
+def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=False):
     plan = parsed[0].attrs.get("table_plan")
     if plan is not None and plan["profile"] in _PDF_PROFILES:
         return
@@ -982,7 +982,7 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=()):
                 and plan["profile"] in table_import.SUPPORTED_PROFILES | table_archive.SUPPORTED_PROFILES):
             from . import import_posting_overlap
             rows, stats = parsed[4:6]
-            holds = import_posting_overlap.held_rows(case_id, plan, rows, source, _source) | set(retained_holds)
+            holds = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit) | set(retained_holds)
             if holds:
                 plan[import_posting_overlap.HOLD] = sorted(holds)
                 for number in holds:
@@ -2330,7 +2330,7 @@ def _run(import_id):
                 raise ServiceError(409, "reference_original_active", _errors["reference_original_active"])
             _bind_feedback_plan(session["case_id"], parsed)
             from .import_posting_overlap import HOLD
-            _bind_table_plan(session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()))
+            _bind_table_plan(session["case_id"], parsed, source=session, retained_holds=request.get(HOLD, ()), commit=True)
             # The confirmation covers the rows the case's stored sources
             # decided when it was previewed. One that is released or decided
             # differently now is written only after a new preview shows it.
@@ -2429,6 +2429,8 @@ def _run(import_id):
                     """, [session["case_id"], session["case_id"]])[0]["n"]
             if table_plan is not None:
                 _write_feedback_journal(session["case_id"], import_id, table_plan)
+                from .import_posting_overlap import record_number_cells
+                record_number_cells(session["case_id"], import_id, table_plan)
                 import_validation.verify_table_write(session["case_id"], import_id, table_plan["profile"], manifest)
                 if is_pdf_text:
                     actual = db.q_raw("""select f.self_account from flows f join flow_sources s

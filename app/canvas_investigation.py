@@ -213,10 +213,19 @@ def _load(body, *, timeline=False):
             raise HTTPException(422, {"code": "time_basis_incomparable",
                                       "message": "播放时刻须与窗口内记录同为UTC或同为来源壁钟；含有区与未标时区记录的范围不能播放"})
         selected = [row for row in selected if row["trade_time"] is None or transaction_time.not_after(row, body.until)]
-        # A point inside a day has reached, but does not prove, its records with no proved time of day.
-        day = transaction_time.open_day(body.until)
-        unsettled = [row for row in selected if row["id"] in date_only and row["trade_time"] == day]
-        selected = [row for row in selected if not (row["id"] in date_only and row["trade_time"] == day)]
+        # A point inside a day has reached, but does not prove, its records with no proved time of day;
+        # nor does any point those of the day a window ends inside.
+        days = transaction_time.open_days(body.end, body.until)
+        unsettled = [row for row in selected if row["id"] in date_only and row["trade_time"] in days]
+        selected = [row for row in selected if not (row["id"] in date_only and row["trade_time"] in days)]
+        # A window starting inside a day may hold that day's records with no proved time of day, or
+        # not: the window leaves them out by their midnight, and every frame lists them apart.
+        edge = transaction_time.open_start(body.start, body.until)
+        if edge is not None:
+            possible = time_precision.day_only(body.case_id, {
+                row["id"]: row["trade_time"] for row in graphable
+                if row.get("trade_time_utc") is None and row["trade_time"] == edge})
+            unsettled += [row for row in graphable if row["id"] in possible]
     selected_raw = selected
     selected, selected_funds = funds_projection.from_rows(body.case_id, selected_raw)
     mirrors.update(_fact_records(body.case_id, selected_raw, selected))
@@ -248,7 +257,8 @@ def _load(body, *, timeline=False):
 
 
 def _fact_records(case_id, raw, facts):
-    """The other records among ``raw`` of each fact: confirmed event members, or a folded mirror."""
+    """The other records of each fact: confirmed event members among ``raw``, or the records a fold
+    joins (``fact_fold_members``: a two-ledger mirror, a same-side payment judged one, or both)."""
     from . import event_resolution
     mirrors = {}
     memberships = {item["flow_id"]: item for item in event_resolution.members(case_id, [row["id"] for row in raw])}
@@ -260,26 +270,33 @@ def _fact_records(case_id, raw, facts):
     for row in facts:
         if row.get("fact_event_id"):
             mirrors[row["id"]] = [item for item in by_event[row["fact_event_id"]] if item != row["id"]]
-    folds = [row["id"] for row in facts if row.get("fact_kept_id") is not None]
+    folds = {row["id"]: row["fact_rep_id"] for row in facts if row.get("fact_rep_id") is not None}
     if folds:
-        # Two-ledger mirror folds keep the later record's ID with its kept record.
-        for pair in db.q_raw("select flow_id,peer_id from mirror_pairs where case_id=? and flow_id in (select unnest(?::bigint[]))",
-                             [case_id, folds]):
-            mirrors[pair["flow_id"]] = [pair["peer_id"]]
+        # Every record a fold joins, under the record that represents the fact.
+        members = defaultdict(set)
+        for item in db.q_raw("""select flow_id,kept_id from fact_fold_members
+                where case_id=? and kept_id in (select unnest(?::bigint[]))""", [case_id, sorted(set(folds.values()))]):
+            members[item["kept_id"]].update((item["flow_id"], item["kept_id"]))
+        for flow_id, kept in folds.items():
+            mirrors[flow_id] = sorted((members[kept] | {kept}) - {flow_id})
     return mirrors
 
 
 def _time_of_day_unknown(body, settled, unsettled):
-    """Facts a frame's point reaches only through records of its own day with no proved time of day.
+    """Facts a frame may hold only through records with no proved time of day.
 
-    They are listed apart from the frame's counted facts: the point does not
-    prove them, and the day's end does. A fact also proved by another record is
-    counted, not listed here. A path's currency limits them as it limits steps.
+    Those are records of the point's own day, which the day's end proves, and
+    records of a day a bare window starts or ends inside, which no point proves.
+    They are listed apart from the frame's counted facts. A fact also proved by
+    another record is counted, not listed here. ``date`` stays the point's own
+    day; ``dates`` are the days of the listed records. A path's currency limits
+    them as it limits steps.
     """
     from . import funds_projection
     day = transaction_time.open_day(body.until)
     currency = getattr(body, "currency", None)
     facts, records = [], {}
+    days = {row["id"]: row["trade_time"].date().isoformat() for row in unsettled if row["trade_time"] is not None}
     if unsettled:
         reached = settled + unsettled
         candidates, _ = funds_projection.from_rows(body.case_id, reached)
@@ -289,7 +306,8 @@ def _time_of_day_unknown(body, settled, unsettled):
                  and (currency is None or row["currency"] == currency)]
     fields = funds_projection.transaction_fields(facts)
     ids = sorted(flow_id for row in facts for flow_id in [row["id"], *records.get(row["id"], [])])
-    return {"date": day.date().isoformat() if day is not None else None, "cnt": fields["cnt"],
+    return {"date": day.date().isoformat() if day is not None else None,
+            "dates": sorted({days[flow_id] for flow_id in ids if flow_id in days}), "cnt": fields["cnt"],
             "amount_totals": fields["amount_totals"], "ids": [str(flow_id) for flow_id in ids],
             "possible_same_count": _possible_same(body.case_id, ids, [row["id"] for row in settled]),
             "source_ledger_count": 0}
@@ -497,8 +515,22 @@ def paths(body):
     summary["selected_count"] = len(selected)
     summary["funds"] = funds_projection.summarize_rows(selected)
     summary["amount_totals"] = funds_projection.public_fields(summary["funds"])["amount_totals"]
-    metadata = _account_metadata(body.case_id, {row[side] for row in selected
-                                              for side in ("payer_account", "payee_account")},
+    # The other relations a fact's records stand on (a same-side payment judged
+    # one across an evidence record and a table row) are real connections of
+    # the fact, never a second count (ruling on 4e3a1a2).
+    canvas_rows = {row["id"]: row for row in rows}
+    observed = {}
+    for row in selected:
+        own = (row["payer_account"], row["payee_account"])
+        found = sorted({(canvas_rows[flow_id]["payer_account"], canvas_rows[flow_id]["payee_account"])
+                        for flow_id in mirrors.get(row["id"], []) if flow_id in canvas_rows} - {own})
+        found = [edge for edge in found if edge[0] and edge[1]]
+        if found:
+            observed[row["id"]] = found
+    metadata = _account_metadata(body.case_id, {account for row in selected
+                                              for relation in [(row["payer_account"], row["payee_account"]),
+                                                               *observed.get(row["id"], [])]
+                                              for account in relation},
                                  {flow_id for row in selected for flow_id in [row["id"], *mirrors.get(row["id"], [])]})
     start_accounts = _resolve_account(body.start_account, metadata)
     end_accounts = _resolve_account(body.end_account, metadata)
@@ -512,7 +544,8 @@ def paths(body):
     unproved, reversed_pairs = set(), set()
     grouped = defaultdict(list)
     for row in selected:
-        grouped[(row["payer_account"], row["payee_account"], row["currency"])].append(row)
+        for payer, payee in [(row["payer_account"], row["payee_account"]), *observed.get(row["id"], [])]:
+            grouped[(payer, payee, row["currency"])].append(row)
     # Hops from each account to an end account by directed relations within one currency:
     # a step left out is counted only when its target reaches the end in the hops left.
     # Time and accounts already passed are not considered, so the counts are upper bounds.

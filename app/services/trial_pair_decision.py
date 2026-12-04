@@ -207,6 +207,21 @@ def _current(case_id, body):
     return group, review
 
 
+def _book_clocks(book):
+    """Each record's clock for ranking within one book, or {} when the book mixes bases.
+
+    A 00:00:00 without an offset may be a dropped time of day (time_precision.of),
+    so every record of its day shares that day's rank: their order is not proved.
+    """
+    if len({row["trade_time_utc"] is not None for row in book.values()}) != 1:
+        return {}
+    times = {alias: row["trade_time_utc"] or row["trade_time"] for alias, row in book.items()}
+    open_days = {stamp.date() for alias, stamp in times.items() if stamp is not None and book[alias]["trade_time_utc"] is None
+                 and not any((stamp.hour, stamp.minute, stamp.second, stamp.microsecond))}
+    return {alias: None if stamp is None else stamp.date().isoformat() if stamp.date() in open_days
+            else stamp.isoformat(sep=" ") for alias, stamp in times.items()}
+
+
 def prepare(case_id, body):
     """Offer the same original scope to deterministic, model and review callers."""
     with db._lock:
@@ -217,14 +232,13 @@ def prepare(case_id, body):
         rows = {}
         for side in _SIDES:
             book = {alias: row for alias, row in group.rows.items() if row["side"] == side}
-            bases = {row["trade_time_utc"] is not None for row in book.values()}
-            times = {alias: row["trade_time_utc"] or row["trade_time"] for alias, row in book.items()}
-            ranks = {stamp: index for index, stamp in enumerate(sorted(set(times.values())), 1)} if len(bases) == 1 else {}
+            times = _book_clocks(book)
+            ranks = {stamp: index for index, stamp in enumerate(sorted(set(times.values()) - {None}), 1)}
             for alias, row in book.items():
                 rows[alias] = {"role": side, "clock": "source_reported_time",
                                "clock_basis": "explicit_utc" if row["trade_time_utc"] is not None else "source_wall_clock",
                                "clock_comparability": "cross_ledger_scope_requires_original",
-                               "book_clock_rank": ranks.get(times[alias]), "reference_group": "G1",
+                               "book_clock_rank": ranks.get(times.get(alias)), "reference_group": "G1",
                                "amount": group.scope["amount"], "currency": group.scope["currency"],
                                "scope": {"issuer": "I1", "channel": "C1", "business_scope": "B1", "day": "D1",
                                          "payer": "P1", "payee": "Q1"}}

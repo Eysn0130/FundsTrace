@@ -807,9 +807,9 @@ def summary(case_id, *, account=None, include_rows=False):
 def frame_rows(case_id, canvas_id, view, rows=None):
     """The canvas's source postings a time view holds, and those its point reaches without proving.
 
-    The second list holds postings of the point's own day whose source proves no
-    time of day (time_precision.unsettled): a playback point inside that day
-    leaves them out, as it leaves out money records of the kind.
+    The second list holds postings whose source proves no time of day of the
+    point's own day or of the day the window ends inside (time_precision.unsettled):
+    the frame leaves them out, as it leaves out money records of the kind.
     """
     rows = selected_rows(case_id, canvas_id=canvas_id) if rows is None else rows
     unsettled = []
@@ -821,7 +821,7 @@ def frame_rows(case_id, canvas_id, view, rows=None):
         # A playback frame holds the window's postings up to its point, as for money edges.
         scope = "select f.* from effective_visible_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))"
         unsettled = time_precision.unsettled(case_id, view.until, scope + (f" and ({clause})" if clause else ""),
-                                             [case_id, [int(row["id"]) for row in rows], *params])
+                                             [case_id, [int(row["id"]) for row in rows], *params], end=view.end)
         point, point_params = transaction_time.sql_not_after(view.until, "f")
         clause, params = (f"({clause}) and {point}" if clause else point), [*params, *point_params]
     left_out = {str(flow_id) for flow_id in unsettled}
@@ -850,22 +850,37 @@ def _shown(view):
 
 
 def open_count(case_id, canvas_id, view):
-    """How many of the canvas's source postings a frame's point reaches without proving (frame_rows' second list).
+    """How many of the canvas's source postings with no proved time of day a frame leaves uncounted.
 
-    Only the candidates are read: unqualified records stored at the midnight of
-    the point's own day, inside the window, whose source proves no time of day.
-    A point that is an instant or a day's end leaves none open and reads none.
+    Those are frame_rows' second list, of the point's own day and of the day the
+    window ends inside, and those of the day a bare window starts inside, which
+    the window leaves out.
+
+    Only the candidates are read: unqualified records whose source proves no time
+    of day, stored at the midnight of the point's own day or of the day the window
+    ends inside, inside the window (transaction_time.open_days), or of the day a
+    bare window starts inside (transaction_time.open_start). A point that is an
+    instant, or a day's end with neither edge day, reads none.
     """
     from . import transaction_time, time_precision
-    midnight = transaction_time.open_day(view.until)
-    if midnight is None:
+    days = sorted(transaction_time.open_days(view.end, view.until))
+    edge = transaction_time.open_start(view.start, view.until)
+    conditions, values = [], []
+    if days:
+        clause, params, _ = transaction_time.window(view.start, view.end, "f")
+        conditions.append("(f.trade_time in (select unnest(?::timestamp[]))" + (f" and ({clause})" if clause else "") + ")")
+        values += [days, *params]
+    if edge is not None:
+        # Stored before the window's start, which lies inside that day.
+        conditions.append("f.trade_time=?")
+        values.append(edge)
+    if not conditions:
         return 0
-    clause, params, _ = transaction_time.window(view.start, view.end, "f")
     candidates = db.q_raw("""select f.* from source_ledger_index l
         join effective_visible_flows f on f.case_id=l.case_id and f.id=l.flow_id
         where l.case_id=? and exists(select 1 from tracked_flows t where t.case_id=l.case_id and t.canvas_id=? and t.flow_id=l.flow_id)
-            and f.trade_time_utc is null and f.trade_time=?""" + (f" and ({clause})" if clause else ""),
-        [case_id, canvas_id, midnight, *params])
+            and f.trade_time_utc is null and (""" + " or ".join(conditions) + ")",
+        [case_id, canvas_id, *values])
     dated = time_precision.day_only(case_id, {row["id"]: row["trade_time"] for row in candidates})
     rows = [row for row in candidates if row["id"] in dated]
     entries = information(case_id, [row["id"] for row in rows]) if rows else {}

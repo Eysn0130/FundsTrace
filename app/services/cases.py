@@ -163,6 +163,8 @@ def flows(case_id, account, kw, page, page_size, granularity="events"):
                        "granularity": "observation" if granularity == "observations" else "confirmed_event" if row["fact_status"] == "confirmed" else "unresolved_observation",
                        "mirror_role": row.get("mirror_role"),
                        "mirror_peer_id": str(row["mirror_peer_id"]) if row.get("mirror_peer_id") is not None else None,
+                       "same_side_role": row.get("same_side_role"),
+                       "same_side_kept_id": str(row["same_side_kept_id"]) if row.get("same_side_kept_id") is not None else None,
                        "event_id": events.get(str(row["id"]), {}).get("event_id"),
                        "event_state": events.get(str(row["id"]), {}).get("status", "unknown"),
                        "batch_id": str(row["batch_id"]) if row["batch_id"] is not None else None,

@@ -197,6 +197,9 @@ def build_report(case_id, results, case_info):
     from .mirror_pairs import least_count_note, undecided_count
     if note := least_count_note(undecided_count(case_id)):
         add(f'<p class="note">{_escape_text(note)}。</p>')
+    from . import same_side_pairs
+    if note := same_side_pairs.note(same_side_pairs.undecided_count(case_id)):
+        add(f'<p class="note">{_escape_text(note)}。</p>')
     if coverage is not None:
         add(f"""<p class="note">已导入反馈来源中，资金效果未确定记录 {coverage['unresolved_records']:,} 条，
         未计入流水统计；已匹配冲正／撤销事件 {coverage.get('cancelled_records', 0):,} 条，

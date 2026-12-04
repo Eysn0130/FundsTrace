@@ -265,9 +265,8 @@ def test_tampered_table_journal_rejected_before_creating_case(database, make_cas
     case_id, _, _ = _seed_table(database, make_case, flow_row)
     members = _members(case_packages.export_package(case_id)[0])
     if mutation == "downgrade":
-        meta = json.loads(members["meta.json"])
-        meta["format"] = 2
-        members["meta.json"] = json.dumps(meta).encode()
+        from test_public_csv_support import as_prior_format
+        as_prior_format(members, 2)
     elif mutation == "missing_journal":
         members.pop("import_records.parquet")
     else:

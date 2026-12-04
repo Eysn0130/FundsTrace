@@ -195,9 +195,8 @@ def test_tampered_cancellation_package_is_rejected_before_case_creation(
     package, _ = case_packages.export_package(cid)
     members = _members(package)
     if change == "downgrade":
-        meta = json.loads(members["meta.json"])
-        meta["format"] = 2
-        members["meta.json"] = json.dumps(meta).encode()
+        from test_public_csv_support import as_prior_format
+        as_prior_format(members, 2)
     else:
         sql = {
             "missing_pair": "delete from entries where record_no=3",

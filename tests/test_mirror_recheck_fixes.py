@@ -441,7 +441,7 @@ def test_a_previous_policy_database_is_recounted_and_keeps_its_verdicts(client, 
     assert analysis_snapshot.revision(cid) != before
     assert edges(graph(client, judged)) == [(1, "100.00")]
     assert {row["policy"] for row in database.q_raw("select policy from mirror_state where case_id in (?,?)", [cid, judged])} == {
-        "ledger-mirror-pairs-v8"}
+        "ledger-mirror-pairs-v14"}
 
 
 # Review of 143a228, item 5: a verdict the rules worked around stays listed --
@@ -505,12 +505,22 @@ def test_an_oversized_group_naming_orders_is_not_compared_pair_by_pair(client, m
     assert group["oversize"] and group["facts"]["order_conflict"] is True and group["score_same"] <= 15
 
 
-def test_a_large_burst_is_matched_without_comparing_every_pair(client, make_case, database, monkeypatch):
+@pytest.mark.parametrize("chained, expected", [
+    # Balances that chain give all 150 payments and 50 receipts a posting
+    # order: which 50 payments the receipts book is a choice between records
+    # that differ, left to the user as for 3 payments and 2 receipts above
+    # (ledger-mirror-pairs-v9; v8 folded 50 by time order past 64 records).
+    (True, (200, 0, 1)),
+    # Equal balances give no order: the payments are alike, so any 50 fold.
+    (False, (150, 50, 0)),
+], ids=["posting-order-known", "interchangeable"])
+def test_a_large_burst_is_matched_without_comparing_every_pair(client, make_case, database, monkeypatch, chained, expected):
     from app import mirror_pairs
     cid = make_case("Synthetic uneven burst")
-    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", f"{90000 - 100 * n}.00", "转账")
+    balance = lambda start, step, n: f"{start + step * n if chained else start}.00"
+    register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", balance(90000, -100, n), "转账")
                                                           for n in range(150)]))
-    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", f"{100 + 100 * n}.00", "转账")
+    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 10:00:30", "100.00", balance(100, 100, n), "转账")
                                                           for n in range(50)]))
     calls = counting(monkeypatch, mirror_pairs, "_numbers_contradict")
     with database.transaction():
@@ -518,7 +528,10 @@ def test_a_large_burst_is_matched_without_comparing_every_pair(client, make_case
     assert calls[0] < 1000
     from test_ledger_mirror_pairs import stats
     count, totals, folded = stats(client, cid)
-    assert (count["upper"], totals, folded) == (150, [{"currency": "CNY", "amount": "15000.00"}], 50)
+    upper, pairs, pending = expected
+    assert (count["upper"], folded) == (upper, pairs)
+    assert totals == [{"currency": "CNY", "amount": f"{100 * upper}.00"}]
+    assert database.q_raw("select count(*) n from mirror_groups where case_id=? and oversize", [cid])[0]["n"] == pending
 
 
 def test_the_canvas_reads_its_undecided_groups_in_a_fixed_number_of_queries(client, make_case, monkeypatch):

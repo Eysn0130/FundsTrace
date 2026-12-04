@@ -159,7 +159,7 @@ def sql_not_after(point, alias=""):
 
 
 # A record whose source proves no time of day (time_precision.day_only: only its
-# date, or a midnight without time evidence) happened that day at an unknown time.
+# date, or a midnight its source cells do not prove) happened that day at an unknown time.
 # A bare point inside the day, its midnight included, does not prove it; the day's
 # last instant does. The window still selects it by that date.
 def day_end(stamp):
@@ -171,6 +171,40 @@ def open_day(point):
     if point is None or point.tzinfo is not None or point.time() == time.max:
         return None
     return datetime.combine(point.date(), time.min)
+
+
+def open_start(start, point):
+    """The midnight of the day a bare window starts inside, once a bare point has reached the start.
+
+    Such a record of that day may lie before the start or after it. No point
+    proves it inside the window, so every frame lists it apart. The window,
+    played or not, still leaves it out by its stored midnight.
+    """
+    if start is None or point is None or start.tzinfo is not None or point.tzinfo is not None or point < start:
+        return None
+    midnight = datetime.combine(start.date(), time.min)
+    return None if start == midnight else midnight
+
+
+def open_end(end, point):
+    """The midnight of the day a bare window ends inside, once a bare point has reached that day.
+
+    Such a record of that day may lie before the end or after it. The window
+    selects it by its stored midnight, but no point, at the end or after it,
+    proves it inside, so from that midnight on every frame lists it apart.
+    """
+    if end is None or point is None or end.tzinfo is not None or point.tzinfo is not None or end.time() == time.max:
+        return None
+    midnight = datetime.combine(end.date(), time.min)
+    return midnight if point >= midnight else None
+
+
+def open_days(end, point):
+    """Stored midnights of the selected records with no proved time of day that a bare frame lists apart.
+
+    The point's own day (open_day) and the day a bare window ends inside
+    (open_end). The day it starts inside (open_start) is not selected at all."""
+    return {day for day in (open_day(point), open_end(end, point)) if day is not None}
 
 
 def point_text(value):

@@ -166,6 +166,20 @@ def test_mixed_parser_operations_do_not_change_profile_or_support(client, databa
     assert client.get(f'/api/v1/cases/{cid}/flows').json()['total'] == 0
 
 
+def as_prior_format(members, version):
+    """``members`` as a client before formats 8 and 9 wrote them: no same-pair or same-side members and no
+    base format. A real package of that format never carried number cells or decisions."""
+    import json
+    from app import case_packages
+    for table in (*case_packages.MIRROR_PKG_COLS, *case_packages.SAME_SIDE_PKG_COLS):
+        members.pop(f"{table}.parquet", None)
+    meta = json.loads(members["meta.json"])
+    meta.pop("base_format", None)
+    meta["format"] = version
+    members["meta.json"] = json.dumps(meta).encode()
+    return members
+
+
 def package_members(content):
     import io, zipfile
     with zipfile.ZipFile(io.BytesIO(content)) as archive:
@@ -191,8 +205,7 @@ def test_operation_package_rejects_invalid_support_atomically(client, database, 
     if defect == 'missing':
         del members['import_source_operations.parquet']
     elif defect == 'old_version':
-        meta = json.loads(members['meta.json']); meta['format'] = 4
-        members['meta.json'] = json.dumps(meta).encode()
+        as_prior_format(members, 4)
     else:
         path = tmp_path / 'operations.parquet'; path.write_bytes(members['import_source_operations.parquet'])
         with duckdb.connect() as con:
@@ -221,8 +234,7 @@ def test_format5_explicit_evidence_operations_remain_portable(client, database, 
     setup_pair(client, cid)
     members = package_members(client.get(f'/api/cases/{cid}/export').content)
     del members['import_source_operations.parquet']
-    meta = json.loads(members['meta.json']); meta['format'] = 5
-    members['meta.json'] = json.dumps(meta).encode()
+    as_prior_format(members, 5)
     restored = client.post('/api/cases/import', files={'file': ('synthetic-v5.fundcase', package_bytes(members))})
     assert restored.status_code == 200, restored.text
     other = restored.json()['case_id']
