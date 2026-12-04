@@ -1379,7 +1379,7 @@ _AMOUNT_HEADING_TAIL = re.compile(r"(?:金额|额|amount|balance|汇率|rate)\S{
 _CURRENCY_SIGN_HEADING = re.compile(r"(?:原|交易|外|本|记账|结算)?币(?:符号?|名称|代码|简称)")
 _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
-DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, "balance_reading"})
+DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, "balance_reading", "balance_chain_basis"})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -3256,6 +3256,68 @@ def _balance_field(row, candidates, name, notes):
                                     ) + "，余额留空，原格保留可查；金额照常计入"
         return None
     return found[0] if found else None
+
+
+_PLAIN_OVER_PRECISE = re.compile(r"[0-9]+\.[0-9]{3,}")
+
+
+def _with_cell(row, column, value):
+    changed = list(row)
+    changed[column] = format(value, "f")
+    return changed
+
+
+def _chain_amount_candidate(row, candidates, mode, interpreter, options):
+    """The cent values a plain amount written past the cent may stand for (F13).
+
+    Never rounded here: both neighbouring cent values are read like the row,
+    and only a closed balance chain may later choose one. Signed, scaled or
+    decorated cells and rows that fail for another reason are left as they are.
+    """
+    cells = [item for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ())
+             if "index" in item and _PLAIN_OVER_PRECISE.fullmatch(_text(_value(row, item)))]
+    if len(cells) != 1 or cells[0].get("factor") != 1 or cells[0].get("signed"):
+        return None
+    column, original = cells[0]["index"], _text(_value(row, cells[0]))
+    exact = Decimal(original)
+    values = (exact.quantize(_CENT, rounding="ROUND_FLOOR"), exact.quantize(_CENT, rounding="ROUND_CEILING"))
+    readings = [interpreter(_with_cell(row, column, value), candidates, mode, **options)[0] for value in values]
+    if (any(result is None for result in readings) or len({tuple(result.get(key) for key in (
+            "self_account", "payer_account", "payee_account", "currency", "trade_time", "balance"))
+            for result in readings}) != 1 or not readings[0]["self_account"]):
+        return None
+    return column, original, values, readings[0]
+
+
+def _chain_amounts(plan, candidates):
+    """Read each member's own-account streams for the cent values the chain proves."""
+    from . import balance_chain
+
+    by_record = {result["_source_row"]: result for result in plan["rows"]}
+    streams = {}
+    for record in plan["records"]:
+        key = (record["member_path"], record["source_row"])
+        candidate = candidates.get(key)
+        result = candidate[3] if candidate else by_record.get(record["record_no"])
+        if result is None or not result.get("self_account"):
+            continue
+        incoming = result["payee_account"] == result["self_account"] != result["payer_account"]
+        outgoing = result["payer_account"] == result["self_account"] != result["payee_account"]
+        sign = 1 if incoming else -1 if outgoing else 0
+        values = candidate[2] if candidate else (result["amount"],)
+        stamp = result.get("trade_time_utc") or result["trade_time"]
+        clock = None if stamp is None else ("utc" if result.get("trade_time_utc") else "wall", stamp,
+                                            result.get("trade_time_utc") is None and stamp.time() == dt.time())
+        streams.setdefault((record["member_path"], result["self_account"], result["currency"]), []).append(
+            (key, balance_chain.Entry(result["balance"], tuple(sign * value for value in values) if sign else (), clock)))
+    proved = {}
+    for stream in streams.values():
+        chain = balance_chain.analyse(entry for _, entry in stream)
+        for (key, _), movement in zip(stream, chain.movement):
+            if key in candidates and movement is not None and abs(movement) in candidates[key][2]:
+                column, original = candidates[key][:2]
+                proved[key] = (column, abs(movement), original)
+    return proved
 
 
 def _amount_field(row, candidates, name, issues):
@@ -6547,7 +6609,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
            prove_previous_money=False, reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, ordinary_source_posting=False,
            posting_selection=None, transaction_text_columns=False, foreign_elsewhere=None,
-          withhold_sheets=None, report_currency_notes=False, withhold_yen=None):
+          withhold_sheets=None, report_currency_notes=False, withhold_yen=None, chain_amounts=None):
     """Interpret every source record and return a write-free versioned plan.
 
     foreign_elsewhere names another member of the same upload that states a
@@ -6555,6 +6617,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     default. withhold_sheets carries the same decision for sheets of this
     source, found by a first pass (see currency_note_row); withhold_yen holds
     the ¥ currency cells of sheets whose notes name the yen (see _yen_note_row).
+    chain_amounts holds the cent values a first pass found the balance chain
+    proves for amounts written past the cent (see _chain_amount_candidate).
     """
     arguments = dict(locals())
     suffix = suffix.lower()
@@ -6946,6 +7010,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     # into transactions; a sheet that kept a CNY default under a foreign note
     # (its own or another sheet's) is parsed once more with that note.
     note_rows, note_transactions, defaulted, yen_signed = {}, {}, set(), set()
+    precision_candidates = {}
     for sheet in sheets:
         raw_rows = sheet["rows"]
         kept_notes = note_rows.setdefault(sheet["path"], {})
@@ -7227,8 +7292,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if sheet["path"] in workbook_money_issues:
                     money_problem, unit_origin = "unknown_unit", workbook_money_issues[sheet["path"]]
                 interpreted = True
+                adopted = (chain_amounts or {}).get((sheet["path"], index))
                 outcome, row_candidates, row_reference_policy, interpreter, options = _interpret_table_row(
-                    row, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
+                    _with_cell(row, adopted[0], adopted[1]) if adopted else row,
+                    row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
                     sign_contracts.get(sheet["path"]), check_direction=check_direction_declaration,
                     source_row=index, combined_column=combined_column, transaction_status_policy=transaction_status_policy,
                     payer_role_conflict=payer_table_conflict or payer_row_conflicts.get(index),
@@ -7240,6 +7307,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         row, headers, row_candidates, outcome, declarations, header_row=document["header_rows"][-1],
                         source_row=index, error_cells=direction_error_cells, interpreter=interpreter, options=options)
                 result, disposition, reason, parsed_details = outcome
+                if adopted and result is not None:
+                    parsed_details["balance_chain_basis"] = (
+                        f"原格「{adopted[2]}」超过两位小数，不四舍五入；前后余额闭合证明本笔为 {adopted[1]}，按此计入")
+                elif chain_amounts is None and reason == "amount_precision" and not money_problem:
+                    candidate = _chain_amount_candidate(row, row_candidates, actual_mode, interpreter, options)
+                    if candidate is not None:
+                        precision_candidates[(sheet["path"], index)] = candidate
                 if money_problem and disposition not in {"non_transaction", "auxiliary"}:
                     result, disposition, reason = None, "unresolved", money_problem
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
@@ -7562,6 +7636,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         plan["members"].append({"member_path": sheet["path"], "role": "table", "sha256": sheet["sha256"], "size_bytes": sheet["size"], "encoding": sheet["encoding"], "row_count": member_count})
     if use_tiers and not recorded_tier:
         raise TableImportError("分层规则无法重放已登记的表头边界")
+    if precision_candidates and (proved := _chain_amounts(plan, precision_candidates)):
+        plan["rows"].clear()
+        plan["records"].clear()
+        note_rows.clear()
+        for sheet in sheets:
+            sheet["rows"] = []
+        decoded = (None if arguments["decoded_csv"] is None
+                   else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
+        return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "chain_amounts": proved})
     notes = {path: currency_note_row(kept, note_transactions[path]) for path, kept in note_rows.items()}
     if withhold_sheets is None and (defaulted or yen_signed):
         names = {sheet["path"]: sheet["name"] or sheet["path"] for sheet in sheets}
