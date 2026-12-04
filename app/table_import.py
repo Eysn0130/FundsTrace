@@ -2185,24 +2185,49 @@ def _add_to_sums(sums, row, candidates):
 
 
 def _summary_total(row, candidates, sums):
-    """Whether a row written like a transaction is the total of the rows it closes.
+    """"total_row" when a row written like a transaction is the total of the rows it closes.
 
-    Its amount must be the page's sum of the rows written with the same
-    direction (a 付 total sums the 付 rows); a total with no direction is
-    compared with the whole column (L10).
+    Its summary says 合计, 小计 or 本页合计 outright, it names no counterparty
+    or number, it writes a direction, and each amount it states equals the
+    page's sum of the rows written with that direction (a 付 total sums the
+    付 rows; L10 and the X23 ruling). Every other row with a time is a
+    transaction.
     """
     if not any(table_structure_reading.total_cell(_text(_value(row, item))) for item in candidates.get("summary", ())):
         return None
     if any(_text(_value(row, item)) for field in ("counter_account", "counter_card", "counter_name", "trade_no")
            for item in candidates.get(field, ())):
         return None
-    side = _sum_side(row, candidates) or None
+    if not (side := _sum_side(row, candidates)):
+        return None
+    stated = _total_row_amounts(row, candidates, sums, side)
+    if not stated or any(value != page for _column, value, page in stated):
+        return None
+    return "total_row"
+
+
+def _total_row_amounts(row, candidates, sums, side):
+    """(column index, stated amount, page sum of the rows with ``side``) of each amount a total row states."""
     stated = [(item["index"], _money(_value(row, item), item)[0]) for field in _FOOTER_MONEY_FIELDS
               for item in candidates.get(field, ())]
-    stated = [(column, value) for column, value in stated if value is not None]
-    if not stated or any(value != sums.get((column, side), (None,))[0] for column, value in stated):
-        return None
-    return "total"
+    return [(column, value, sums.get((column, side), (None,))[0]) for column, value in stated if value is not None]
+
+
+def _total_row_note(row, candidates, sums):
+    """The basis and the reason text of a total row that is not counted (X23 ruling)."""
+    side = _sum_side(row, candidates)
+    word = next(_text(_value(row, item)) for item in candidates.get("summary", ())
+                if table_structure_reading.total_cell(_text(_value(row, item))))
+    columns = [{"column": column + 1, "stated": format(value, ".2f"), "rows_sum": format(page, ".2f")}
+               for column, value, page in _total_row_amounts(row, candidates, sums, side)]
+    text = table_structure_reading.TOTAL_ROW_TEXT.format(
+        word=word, side=side, amounts="、".join(item["stated"] for item in columns))
+    return {"direction": side, "columns": columns}, text
+
+
+def _restart_page(sums):
+    for column, (_page, region) in sums.items():
+        sums[column] = (Decimal(0), region)
 
 
 def _footer_total_check(row, candidates, sums):
@@ -2221,8 +2246,7 @@ def _footer_total_check(row, candidates, sums):
             if stated not in (page, region):
                 differences.append({"column": item["index"] + 1, "stated": format(stated, ".2f"),
                                     "computed": format(page, ".2f")})
-    for column, (_page, region) in sums.items():
-        sums[column] = (Decimal(0), region)
+    _restart_page(sums)
     return differences
 
 
@@ -7802,7 +7826,14 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             elif (structure and index > header_no + 1
                   and (footer := _footer_line(row, index, candidates, raw_rows, header_no, last_entry, page_sums))):
                 disposition, reason = "non_transaction", table_structure_reading.FOOTER_REASON
-                structure_notes["footer"] = footer
+                if footer == "total_row":
+                    # A total written like a transaction stays visible: its
+                    # record says why it is not counted (X23 ruling).
+                    structure_notes["footer"] = "total"
+                    structure_notes["total_row"], details["reason"] = _total_row_note(row, candidates, page_sums)
+                    _restart_page(page_sums)
+                else:
+                    structure_notes["footer"] = footer
                 if footer == "total" and (differences := _footer_total_check(row, candidates, page_sums)):
                     # Only recorded: a stated total never changes a row.
                     structure_notes["total_check"] = differences

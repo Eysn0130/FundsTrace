@@ -1240,3 +1240,33 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
     page = client.get(f"/api/v1/cases/{restored_case}/imports/{source['source_id']}/records").json()
     assert page["readings"] == expected and page["total"] == 2
 
+
+
+# X23 ruling: an uncounted total row stays visible -----------------------
+
+X23_HEAD = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易币种", "交易流水号", "摘要"]
+X23_ROWS = [["2026-01-05 10:00:00", "SYN-SRC", "000123", "出", "24.50", "CNY", "SYN-01", "合成消费甲"],
+            ["2026-01-05 10:01:00", "SYN-SRC", "SYN-DST", "出", "15.50", "CNY", "SYN-02", "合成消费乙"]]
+
+
+def test_x23_an_uncounted_total_row_says_why_on_its_record(client, make_case):
+    case = make_case()
+    total = ["2026-01-05 10:02:00", "SYN-SRC", "", "出", "40.00", "CNY", "", "本页合计"]
+    view = preview(client, case, lines(X23_HEAD, *X23_ROWS, total))
+    _job, _flows, stats = committed(client, case, view)
+    assert stats["amount_totals"] == [{"currency": "CNY", "amount": "40.00"}]
+    record = records(client, case, view)[2]
+    assert (record["source_row"], record["disposition"], record["reason_code"]) == (
+        4, "non_transaction", table_structure_reading.FOOTER_REASON)
+    assert record["details"]["reason"] == "合计行，未计入：摘要写明「本页合计」，金额等于本页收付为「出」的各行之和（40.00）"
+    assert basis(record)["total_row"] == {"direction": "出", "columns": [{"column": 5, "stated": "40.00", "rows_sum": "40.00"}]}
+    assert "total_check" not in basis(record)
+
+
+def test_x23_only_a_stated_total_with_a_direction_is_left_out(client, make_case):
+    """总计 and 累计 rows, and a total row without a direction, with a time are not left out."""
+    for word, direction, booked in (("总计", "出", 3), ("累计", "出", 3), ("本页合计", "", 2)):
+        total = ["2026-01-05 10:02:00", "SYN-SRC", "", direction, "40.00", "CNY", "", word]
+        summary = preview(client, make_case(word + direction), lines(X23_HEAD, *X23_ROWS, total))["table_summary"]
+        assert summary["accepted"] == booked, (word, direction, summary["reason_counts"])
+        assert table_structure_reading.FOOTER_REASON not in summary["reason_counts"], word

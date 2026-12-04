@@ -380,9 +380,14 @@ def total_word(word):
     return word in _TOTAL_WORDS
 
 
-_TOTAL_CELL = re.compile("(?:" + "|".join(sorted(_TOTAL_WORDS, key=len, reverse=True)) + r")(?:金额)?:?")
+# A row written like a transaction is a total only when its summary says
+# 合计, 小计 or 本页合计 outright (the maintainer's X23 ruling); 总计 and 累计
+# rows with a time stay transactions.
+_ROW_TOTAL_WORDS = ("本页合计", "本页小计", "合计", "小计")
+_TOTAL_CELL = re.compile("(?:" + "|".join(sorted(_ROW_TOTAL_WORDS, key=len, reverse=True)) + r")(?:金额)?:?")
+TOTAL_ROW_TEXT = "合计行，未计入：摘要写明「{word}」，金额等于本页收付为「{side}」的各行之和（{amounts}）"
 
 
 def total_cell(text):
-    """Whether a cell (a summary) says nothing but a total word: 本页合计, 合计：."""
+    """Whether a cell (a summary) says nothing but 合计, 小计 or 本页合计 (合计：, 本页合计金额)."""
     return bool(_TOTAL_CELL.fullmatch(plain(text)))
