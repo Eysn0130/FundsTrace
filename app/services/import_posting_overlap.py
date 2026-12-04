@@ -319,7 +319,7 @@ def _alternate(left, right):
 _BY_ORIGINALS = table.CSV_DIRECT_ORIGINAL_PROFILES | table.BANK_FEEDBACK39_WORKBOOK_PROFILES | table.TRIAL_TABLE_PROFILES
 # The duplicate rule that reads cells outside the mapped fields. It is named
 # in every note it writes, so a journal shows which rule separated or held a row.
-SOURCE_REFERENCE_POLICY = "unmapped-source-reference-v3"
+SOURCE_REFERENCE_POLICY = "unmapped-source-reference-v4"
 # The version of the duplicate reading a table preview was made under, kept on
 # its ready session like the currency interpretation. Version 1: own ledgers,
 # equivalent date/clock separators and unmapped source cells. Version 2
@@ -329,9 +329,11 @@ SOURCE_REFERENCE_POLICY = "unmapped-source-reference-v3"
 # the same; tables read through their originals meet others by numbers.
 # Version 4 (ruling D3, 2026-12-04): two rows of one file are two postings
 # unless one issued number or a balance proves them one; files align as
-# multisets; R1 yields to that alignment.
+# multisets; R1 yields to that alignment. Version 5 (F47, 2026-12-04): refund,
+# fund-flow and business numbers are issued numbers, each read by its role;
+# only a number of the row's own proves two rows one posting.
 POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
-POSTING_IDENTITY_VERSION = 4
+POSTING_IDENTITY_VERSION = 5
 _REFERENCE_HOLDS = "_source_reference_holds"
 # Plan entries a staged preview plan must encode, so their keys are strings
 # (``number_key``) and their values lists:
@@ -360,8 +362,26 @@ def needs_new_preview(request, plan):
     return bool(set(plan.get(_REFERENCE_HOLDS, ())) - set(request.get(HOLD, ())))
 DISTINCT_REFERENCE = importer.DISTINCT_REFERENCE
 # A closed list of headings whose values an issuer assigns once per posting.
-_ISSUED_NUMBER = re.compile(r"(?:流水号|流水编号|凭证号|凭证编号|订单号|订单编号|交易单号|交易号|交易编号|指令号|指令编号"
-                            r"|参考号|日志号|传票号|唯一编号|唯一标识|支付编号)$")
+# F47 (2026-12-04) adds refund, fund-flow and business numbers (退款单号,
+# 退款编号, 退款批次号, 资金流水单号, 流水单号, 业务单号; 交易订单号 and
+# 商家订单号 end with 订单号).
+_ISSUED_NUMBER = re.compile(r"(?:流水号|流水编号|流水单号|凭证号|凭证编号|订单号|订单编号|交易单号|交易号|交易编号|指令号|指令编号"
+                            r"|参考号|日志号|传票号|唯一编号|唯一标识|支付编号|退款单号|退款编号|退款批次号|业务单号)$")
+# The role of an issued number (F47, coordinator ruling 2026-12-04): the
+# record's own number (every heading not named below), a parent number (the
+# order a refund returns, 原订单号 ...) or a related number (the record of
+# another material this row settles or answers: 业务单号, 业务凭证号, 原交易号
+# ...). Only own numbers prove two rows one payment; a related number equal
+# to another row's own number links two observations (``app.same_side_pairs``).
+OWN, PARENT, RELATED = "own", "parent", "related"
+_PARENT_NUMBER = re.compile(r"(?:原始?|父|上级)[㐀-鿿]{0,4}订单(?:号|编号)$")
+_RELATED_NUMBER = re.compile(r"(?:业务单号|业务凭证号|业务凭证编号"
+                             r"|原始?(?:交易|支付)?(?:交易号|交易单号|交易编号|流水号|流水编号|流水单号|凭证号|凭证编号))$")
+# Generic headings: a cell under one takes the role of the column of its row
+# stating the same number, else the record's own (F47 ruling item 2).
+_GENERIC_NUMBER = frozenset(("交易单号", "交易号", "交易编号"))
+# Joins a generic heading to the role it takes when that role is not its own.
+_ROLE_MARK = "#"
 # Per-row numbering of one table: it tells the rows of that table apart and
 # says nothing about a row of another table.
 _ROW_ORDINAL = frozenset(("序号", "行号", "顺序号", "笔号", "记录号", "流水序号"))
@@ -507,8 +527,80 @@ def _same_number(name, left, right):
     return left == right
 
 
+@lru_cache(maxsize=4096)
+def number_role(name):
+    """``own``, ``parent`` or ``related``: the role of an issued-number heading (F47)."""
+    if _PARENT_NUMBER.search(name):
+        return PARENT
+    if _RELATED_NUMBER.search(name):
+        return RELATED
+    return OWN
+
+
+def key_role(key):
+    """The role of a key of ``issued_readings``."""
+    name, _, role = key.partition(_ROLE_MARK)
+    return role or number_role(name)
+
+
+def _inherited(readings, reading):
+    """The role a generic number takes: that of the specific columns stating it, else the record's own."""
+    roles = {number_role(name) for name, value in readings.items() if name not in _GENERIC_NUMBER and value == reading}
+    return roles.pop() if len(roles) == 1 else OWN
+
+
+def issued_readings(readings):
+    """``{key: reading}`` of one row's issued numbers ``{heading: reading}``, keyed by heading and role (F47).
+
+    A specific heading is its own key (its role is read from it). A generic
+    heading (交易单号, 交易号, 交易编号) takes the role of the specific column
+    of its row stating the same number; when that role is not the record's
+    own the key names it (``交易单号#parent``), so two rows whose generic
+    numbers play different roles do not compare them: each row lacks the
+    other's key, neither "distinct" nor "same" (ruling item 2).
+    """
+    found = {}
+    for name, reading in readings.items():
+        role = _inherited(readings, reading) if name in _GENERIC_NUMBER else OWN
+        found[name if role == OWN else name + _ROLE_MARK + role] = reading
+    return found
+
+
+def own_readings(numbers):
+    """The numbers of ``issued_readings`` that are the record's own: what proves two rows one payment (F47)."""
+    return {key: reading for key, reading in numbers.items() if key_role(key) == OWN}
+
+
+def trade_role(trade_no, numbers, heading=None):
+    """The role of a mapped transaction number, None when there is none (F47).
+
+    The role of a specific column of its row stating the same number; else
+    the role its own heading names (a specific heading mapped as the
+    transaction number); else the record's own.
+    """
+    if not trade_no:
+        return None
+    reading = _number_reading(trade_no)
+    roles = {key_role(key) for key, value in numbers.items()
+             if value == reading and key.partition(_ROLE_MARK)[0] not in _GENERIC_NUMBER}
+    if len(roles) == 1:
+        return roles.pop()
+    if heading and heading not in _GENERIC_NUMBER and _issued(heading):
+        return number_role(heading)
+    return OWN
+
+
+def states_own_number(trade_no, numbers, heading=None):
+    """Whether a row states a number of its own: an own-role issued number or an own transaction number (F47).
+
+    Only such a number proves two rows of one file one payment (ruling D3);
+    a parent or related number shared alone never does.
+    """
+    return bool(own_readings(numbers)) or trade_role(trade_no, numbers, heading) == OWN
+
+
 def _issued_numbers(cells):
-    return {name: _number_reading(text) for name, (_, text) in cells.items() if _issued(name) and text}
+    return issued_readings({name: _number_reading(text) for name, (_, text) in cells.items() if _issued(name) and text})
 
 
 def _row_ordinals(cells):
@@ -519,7 +611,11 @@ def vector_relation(left, right):
     """``same``, ``possible`` or ``distinct`` for two rows' issued numbers (B1, ruling 2026-12-03).
 
     ``left`` and ``right`` map each issued-number heading a row states to its
-    reading (``_issued_numbers``). A heading a row lacks, leaves blank or does
+    reading (``_issued_numbers``; a generic heading playing a role other than
+    the record's own is keyed with that role, ``issued_readings``, F47). Every
+    role counts here: two parent numbers that differ make two postings too.
+    Which equal numbers prove one posting is decided elsewhere
+    (``states_own_number``). A heading a row lacks, leaves blank or does
     not have at all is one value, "missing": two rows missing it agree on it;
     a row missing it beside a row stating it may be the same posting. Over
     the headings either row states: any ``distinct`` heading makes the rows
@@ -546,7 +642,7 @@ def number_cells(cells):
 
 def stored_numbers(cells):
     """``(issued readings, ordinal readings)`` of stored number cells ``{heading: literal}``."""
-    return ({name: _number_reading(text) for name, text in cells.items() if _issued(name)},
+    return (issued_readings({name: _number_reading(text) for name, text in cells.items() if _issued(name)}),
             {name: _number_reading(text) for name, text in cells.items() if name in _ROW_ORDINAL})
 
 
@@ -584,6 +680,19 @@ def _balance_proves_one_posting(plan, rows, first, second):
     return item.get("balance") not in (None, "") and bool(Decimal(item["amount"]))
 
 
+def _trade_heading(item, original, mapped):
+    """The heading of the mapped column of a readable row stating its transaction number, None when not one."""
+    trade = item.get("trade_no")
+    if not trade or not original or original[2] is None:
+        return None
+    headings, literals = original[2]
+    reading = _number_reading(trade)
+    found = {table._norm(headings[index]) for index in mapped
+             if index < len(headings) and index < len(literals) and _cell_literal(literals[index])
+             and _number_reading(_cell_literal(literals[index])) == reading}
+    return found.pop() if len(found) == 1 else None
+
+
 def _unmapped_relation(item, original, other, mapped):
     """What the unmapped cells of two fact-equal rows of one table region say about their postings (D3).
 
@@ -593,8 +702,9 @@ def _unmapped_relation(item, original, other, mapped):
     are two postings in the count; only the second leaves the pair to the
     user. With equal numbers (ruling D3, 2026-12-04) two physical rows of one
     file are two postings and no pair is left to the user (``("apart",
-    numbers, columns)``), unless they are proved one: they state an issued
-    number (an unmapped one or the mapped transaction number) and differ in
+    numbers, columns)``), unless they are proved one: they state a number of
+    their own (an unmapped own-role number or the mapped transaction number in
+    that role, F47; a parent or related number alone is none) and differ in
     nothing else or in their row ordinal (序号, 行号 ...) alone, or a running
     balance proves a repeated print. ``None``: one posting; also when either
     row cannot be read (the former merge is kept). ``("unknown", columns)``:
@@ -623,7 +733,9 @@ def _unmapped_relation(item, original, other, mapped):
                        # A task or query number is not assigned per posting.
                        and not (_REQUEST_NUMBER.search(name) and _ISSUED_NUMBER.search(name)))
     cited = [(name, (left.get(name) or right[name])[0] + 1) for name in differing]
-    numbered = bool(numbers[0]) or bool(item.get("trade_no"))
+    # Only a number of the rows' own proves them one (F47): a shared parent
+    # or related number alone never does.
+    numbered = states_own_number(item.get("trade_no"), numbers[0], _trade_heading(item, original, mapped))
     ordinals = [name for name in differing if name in _ROW_ORDINAL]
     listed = len(ordinals) == len(differing) and all(
         name in left and name in right and _usable_reference(left[name][1]) and _usable_reference(right[name][1])
@@ -657,7 +769,7 @@ def _regions_relation(item, original, other, mapped, other_mapped):
         names = sorted(name for name in left.keys() | right.keys() if _issued(name)
                        and not _same_number(name, left.get(name, (None, ""))[1], right.get(name, (None, ""))[1]))
         return issued, numbers, [(name, (left.get(name) or right[name])[0] + 1) for name in names]
-    if numbers[0] or item.get("trade_no"):
+    if states_own_number(item.get("trade_no"), numbers[0], _trade_heading(item, original, mapped)):
         return None
     if item.get("balance") not in (None, ""):
         return "balance", numbers, [], "apart"
@@ -1673,7 +1785,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 for record in records:
                     mine = postings[record[2]]
                     if (mine and occurrence_row(record[0]) and occurrence_row(mine[0][0][0])
-                            and (record[5] or record[1].get("trade_no") or reprint(mine[0][0][0], record[0]))):
+                            and (states_own_number(record[1].get("trade_no"), record[5], _trade_heading(
+                                record[1], record[4], region_mapped(record[2], record[4])))
+                                 or reprint(mine[0][0][0], record[0]))):
                         mine[0].append(record)
                     else:
                         mine.append([record])

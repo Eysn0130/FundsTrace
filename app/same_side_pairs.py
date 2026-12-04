@@ -22,6 +22,16 @@ pending group. Each flow counts as its rows state;
 a canvas edge holding an open pair of a group carries the small yellow dot,
 as for two-ledger groups.
 
+Numbers are read by role (F47, coordinator ruling 2026-12-04): a row's own
+numbers, parent numbers and related numbers
+(``import_posting_overlap.number_role``). Two flows of other facts are
+linked when a row of one states a related number that is an own number of a
+row of the other, on the same ends, currency and own account (``_links``):
+with equal amounts and times at most ``LINK_SECONDS`` apart, one to one,
+they are two observations of one payment, joined by rule (``rule``, folded
+like a "same" answer, never asked); a partial match is a pending pair
+(``"related"``).
+
 A user verdict is a fact about two flows, stored by the original rows each
 held (source digest and size, member path and digest, physical row): it
 applies again when the same bytes are uploaded after a withdrawal and after a
@@ -42,7 +52,7 @@ from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
-POLICY = "same-side-pending-v6"
+POLICY = "same-side-pending-v7"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "2"
@@ -50,8 +60,13 @@ GROUP_LIMIT = 64
 OPEN_PAIR_LIMIT = 4096
 VERDICTS = ("same", "separate", "open")
 # v6 (ruling D3): "ordinal", "same_number" and "historical" are gone; rows
-# of one number are one payment or align as multisets, never a dot.
-RELATIONS = {"possible": "编号写法可能相同"}
+# of one number are one payment or align as multisets, never a dot. v7
+# (F47): numbers read by role, and "related": a row's related number names
+# another row's own number while the other facts match only in part.
+RELATIONS = {"possible": "编号写法可能相同", "related": "关联编号对应、事实部分相符"}
+# F47 ruling item 4: two observations a related number links are one payment
+# when the times are at most this many seconds apart (and the rest equal).
+LINK_SECONDS = 120
 
 _FACT_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account",
                 "payee_bank", "amount", "balance", "currency", "summary", "channel", "trade_time_utc",
@@ -129,13 +144,121 @@ def _rows(case_id, flow_ids):
             known = entry is not None or (row["source_id"], row["member_path"]) in complete or row["member_sha256"] in complete_bytes
             row["cells"] = (entry or {"cells": {}})["cells"] if known else None
             row["region"] = (row["member_sha256"], entry["header"]) if entry else None
-            row["issued"] = None if row["cells"] is None else {
+            # Keyed by heading and role (F47): a generic 交易单号 takes the
+            # role of the column of its row stating the same number.
+            row["issued"] = None if row["cells"] is None else import_posting_overlap.issued_readings({
                 name: import_posting_overlap._number_reading(literal)
-                for name, (kind, literal, _) in row["cells"].items() if kind == "issued"}
+                for name, (kind, literal, _) in row["cells"].items() if kind == "issued"})
             row["ordinals"] = None if row["cells"] is None else {
                 name: import_posting_overlap._number_reading(literal)
                 for name, (kind, literal, _) in row["cells"].items() if kind == "ordinal"}
     return found
+
+
+def _link_number(reading):
+    """Whether a number reading is long enough to link two materials: four letters or digits at least."""
+    return sum(len(text) for _, text in reading) >= 4
+
+
+def _links(case_id):
+    """``(full, partial, rows)``: pairs of flows one row's related number links (F47 ruling item 4).
+
+    A row of one flow states a related number (业务单号, 业务凭证号, 原交易号
+    ..., ``import_posting_overlap.number_role``) that reads the same as an own
+    number of a row of another flow (an own-role cell, or the transaction
+    number when it plays that role), and the two flows share both ends, the
+    currency and the own account. ``full``: the amounts are equal and the
+    times, on one clock basis, at most ``LINK_SECONDS`` apart, and neither
+    flow is so linked to a third: two observations of one payment, counted
+    once without asking. ``partial``: any other such pair, or a full one that
+    is not one to one: counted as the rows state, a pending pair (the dot).
+    A fee to another account shares no end and links nothing. Rows of
+    sources that keep their own rules, rows carrying a verified voucher and
+    confirmed event members link nothing (M4), as for same-side pairs.
+    ``rows``: ``_rows`` of every flow read.
+    """
+    headings = [row["heading"] for row in db.q_raw(
+        "select distinct heading from source_number_cells where case_id=?", [case_id])
+                if import_posting_overlap._issued(row["heading"])
+                and (import_posting_overlap.number_role(row["heading"]) == import_posting_overlap.RELATED
+                     or row["heading"] in import_posting_overlap._GENERIC_NUMBER)]
+    if not headings:
+        return set(), set(), {}
+    # Flows holding an active row with such a cell, registered under the
+    # row's own source or under another source of the same member bytes.
+    linked = [row["flow_id"] for row in db.q_raw("""
+            select distinct fs.flow_id from flow_sources fs
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+            join import_members cm on cm.case_id=m.case_id and cm.sha256=m.sha256
+            join source_number_cells c on c.case_id=cm.case_id and c.source_id=cm.source_id
+              and c.member_path=cm.member_path and c.source_row=r.source_row
+            where fs.case_id=? and r.disposition in ('imported','duplicate')
+              and c.heading in (select unnest(?::varchar[]))
+              and fs.flow_id in (select id from source_effective_flows where case_id=?)""",
+                                                              [case_id, headings, case_id])]
+    if not linked:
+        return set(), set(), {}
+    flows = {row["id"]: row for row in db.q_raw("""
+            with linked as materialized (
+              select * from flows where case_id=? and id in (select unnest(?::bigint[])))
+            select distinct f.id,f.trade_no,f.trade_time,f.trade_time_utc,f.amount,f.currency,
+                   coalesce(f.payer_account,'') payer,coalesce(f.payee_account,'') payee,coalesce(f.self_account,'') own
+            from flows f join linked l on f.case_id=l.case_id and f.currency=l.currency
+              and coalesce(f.payer_account,'')=coalesce(l.payer_account,'')
+              and coalesce(f.payee_account,'')=coalesce(l.payee_account,'')
+              and coalesce(f.self_account,'')=coalesce(l.self_account,'')
+            where f.id in (select id from source_effective_flows where case_id=?)""", [case_id, linked, case_id])}
+    rows = _rows(case_id, list(flows))
+    confirmed = _confirmed(case_id, list(flows))
+    own, related, scopes = defaultdict(set), defaultdict(set), defaultdict(set)
+    for flow_id, found in rows.items():
+        if flow_id in confirmed:
+            continue
+        flow = flows[flow_id]
+        for row in found:
+            if row["issued"] is None or not row["kind"] or row["verified"]:
+                continue
+            if row["scope"]:
+                scopes[flow_id].add(row["scope"])
+            for key, reading in row["issued"].items():
+                role = import_posting_overlap.key_role(key)
+                if _link_number(reading) and role in (import_posting_overlap.OWN, import_posting_overlap.RELATED):
+                    (own if role == import_posting_overlap.OWN else related)[flow_id].add(reading)
+            if import_posting_overlap.trade_role(flow["trade_no"], row["issued"]) == import_posting_overlap.OWN:
+                reading = import_posting_overlap._number_reading(flow["trade_no"])
+                if _link_number(reading):
+                    own[flow_id].add(reading)
+    side = {flow_id: (flow["payer"], flow["payee"], flow["currency"], flow["own"]) for flow_id, flow in flows.items()}
+    owners = defaultdict(set)
+    for flow_id, readings in own.items():
+        for reading in readings:
+            owners[side[flow_id], reading].add(flow_id)
+    pairs = set()
+    for flow_id, readings in related.items():
+        for reading in readings:
+            for other in owners.get((side[flow_id], reading), ()):
+                # Institutions declared apart keep their own books (M4).
+                if other != flow_id and not (scopes[flow_id] and scopes[other] and not scopes[flow_id] & scopes[other]):
+                    pairs.add((min(flow_id, other), max(flow_id, other)))
+
+    def close(left, right):
+        first, second = flows[left], flows[right]
+        if first["amount"] != second["amount"] or (first["trade_time_utc"] is None) != (second["trade_time_utc"] is None):
+            return False
+        moments = (first["trade_time_utc"], second["trade_time_utc"]) if first["trade_time_utc"] is not None else (
+            first["trade_time"], second["trade_time"])
+        return None not in moments and abs((moments[0] - moments[1]).total_seconds()) <= LINK_SECONDS
+
+    near = {pair for pair in pairs if close(*pair)}
+    partners = defaultdict(set)
+    for left, right in near:
+        partners[left].add(right)
+        partners[right].add(left)
+    # One to one only: a payment two others may both observe is left to the user.
+    full = {(left, right) for left, right in near if len(partners[left]) == 1 and len(partners[right]) == 1}
+    return full, pairs - full, rows
 
 
 def _row_relation(left, right):
@@ -252,6 +375,9 @@ class _Classes:
         self.parent = {}
         self.sets = {}
         self.joined = []
+        # Pairs a related number links (F47): two materials' own numbers
+        # differ by nature, so their numbers never tell such a pair apart.
+        self.linked = set()
 
     def find(self, item):
         if item not in self.parent:
@@ -277,9 +403,17 @@ class _Classes:
 
 
 def _groups(case_id):
-    """``(groups, rows)``: linked flows of equal facts with their pair relations."""
+    """``(groups, rows)``: linked flows of equal facts with their pair relations.
+
+    Flows a related number links (``_links``, F47) join the groups of either
+    side: a partial match is a pending pair (``links``), a full one a rule
+    that counts the two as one payment (``rule``, applied by ``_resolve``).
+    """
     candidates = _candidates(case_id)
+    full, partial, link_rows = _links(case_id)
     rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
+    for flow_id, found in link_rows.items():
+        rows.setdefault(flow_id, found)
     groups = []
     for ids in candidates:
         # Flows whose rows read alike relate alike: compare one flow per
@@ -318,14 +452,58 @@ def _groups(case_id):
             identities = sorted({row["identity"] for flow_id in members for row in rows[flow_id]})
             groups.append({"members": members, "signature": {flow_id: signature[flow_id] for flow_id in members},
                            "relation": {pair: value for pair, value in relation.items() if pair[0] in shown},
-                           "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32]})
+                           "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32],
+                           "links": {}, "rule": set()})
+    if full or partial:
+        groups = _with_links(groups, full, partial, rows)
     groups.sort(key=lambda group: group["members"][0])
     return groups, rows
 
 
+def _with_links(groups, full, partial, rows):
+    """Groups joined by related-number links (F47): each connected set of flows is one group.
+
+    Signatures keep the fact group they came from, so two flows of two fact
+    groups never relate by their signatures; a flow only a link brings has a
+    signature of its own. ``links``: the partial pairs, pending as
+    ``"related"``; ``rule``: the full pairs, one payment by rule.
+    """
+    joined = _Classes()
+    for group in groups:
+        for flow_id in group["members"]:
+            joined.union(group["members"][0], flow_id)
+    for left, right in full | partial:
+        joined.union(left, right)
+    parts = defaultdict(list)
+    for index, group in enumerate(groups):
+        parts[joined.find(group["members"][0])].append((index, group))
+    linked, ruled = defaultdict(dict), defaultdict(set)
+    for pair in partial:
+        linked[joined.find(pair[0])][frozenset(pair)] = "related"
+    for pair in full:
+        ruled[joined.find(pair[0])].add(pair)
+    for root in (*linked, *ruled):
+        parts.setdefault(root, [])
+    merged = []
+    for root, found in parts.items():
+        members = sorted(joined.members(root))
+        signature, relation = {}, {}
+        for index, group in found:
+            signature.update({flow_id: (index, value) for flow_id, value in group["signature"].items()})
+            relation.update({((index, left), (index, right)): value for (left, right), value in group["relation"].items()})
+        for flow_id in members:
+            signature.setdefault(flow_id, ("link", flow_id))
+        identities = sorted({row["identity"] for flow_id in members for row in rows[flow_id]})
+        merged.append({"members": members, "signature": signature, "relation": relation,
+                       "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32],
+                       "links": linked.get(root, {}), "rule": ruled.get(root, set())})
+    return merged
+
+
 def _pair_relation(group, left, right, rows=None):
     """The pending relation of two members, or None. ``rows`` is no longer read (v6 has no ``historical``)."""
-    return group["relation"].get((group["signature"][left], group["signature"][right]))
+    return group["links"].get(frozenset((left, right))) or group["relation"].get(
+        (group["signature"][left], group["signature"][right]))
 
 
 def _decisions(case_id):
@@ -441,7 +619,7 @@ def _conflicts(rows, classes, left, right, apart):
         for y in classes.members(right):
             if decision_id := apart.between(x, y):
                 return "separate", [decision_id]
-            if _flow_relation(rows[x], rows[y]) == "distinct":
+            if frozenset((x, y)) not in classes.linked and _flow_relation(rows[x], rows[y]) == "distinct":
                 roots = {classes.find(left), classes.find(right)}
                 return "distinct", [decision_id for decision_id, first, _ in classes.joined if classes.find(first) in roots]
     return None
@@ -459,6 +637,12 @@ def _resolve(case_id, groups, rows):
     in_group = {flow_id: group for group in groups for flow_id in group["members"]}
     confirmed = _confirmed(case_id, in_group)
     classes, apart = _Classes(), _Apart()
+    # Two observations of one payment a related number links (F47 ruling
+    # item 4) are one by rule, before any answer: no answer is asked of them.
+    for group in groups:
+        classes.linked.update(frozenset(pair) for pair in (*group.get("rule", ()), *group.get("links", ())))
+        for left, right in sorted(group.get("rule", ())):
+            classes.union(left, right)
     facts = sorted([(seq, "pair", pair, verdict, decision_id) for pair, (verdict, decision_id, seq) in standing.items()]
                    + [(seq, "group", flows, "separate", decision_id) for decision_id, seq, flows in cliques],
                    key=lambda item: item[0])
@@ -512,6 +696,8 @@ def _open_left(group, rows, classes, apart):
         single = [next(iter(found)) for found in seen if len(found) == 1]
         if all(seen) and len(set(single)) == len(single):
             return False
+    if any(_judged(rows, classes, *sorted(pair), apart) is None for pair in group.get("links", ())):
+        return True
     signatures = defaultdict(set)
     for root, members in roots.items():
         for flow_id in members:
@@ -570,7 +756,6 @@ def rebuild(case_id):
     folds, members, pairs, stored = [], [], [], []
     for group in groups:
         oversize = len(group["members"]) > GROUP_LIMIT
-        members += [(group["key"], flow_id) for flow_id in group["members"]]
         roots = defaultdict(list)
         for flow_id in group["members"]:
             roots[classes.find(flow_id)].append(flow_id)
@@ -579,6 +764,11 @@ def rebuild(case_id):
                 # The kept record by its original rows, never by import order (ruling on 4e3a1a2).
                 kept = min(found, key=lambda flow_id: (_stable(rows[flow_id]), flow_id))
                 folds += [(flow_id, kept) for flow_id in found]
+        if not group["relation"] and not group["links"]:
+            # Only observations a related number links by rule (F47): counted
+            # once, nothing to ask, no group stored.
+            continue
+        members += [(group["key"], flow_id) for flow_id in group["members"]]
         if oversize:
             stored.append((group["key"], True, not _open_left(group, rows, classes, apart)))
             continue
@@ -812,7 +1002,7 @@ def note(count, outside=0):
     """The export sentence for same-side groups still open, or ""."""
     parts = []
     if count:
-        parts.append(f"另有同侧可能重复的记录 {count} 组（编号写法可能相同），暂按原始记录分别计，待认定")
+        parts.append(f"另有同侧可能重复的记录 {count} 组（编号写法可能相同，或关联编号对应而事实部分相符），暂按原始记录分别计，待认定")
     if outside:
         parts.append(f"另有 {outside} 组同侧可能重复的记录只有一条在本图中，与之可能重复的记录不在本图，暂按原始记录分别计，待认定")
     return "；".join(parts)
@@ -1061,7 +1251,8 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
             if verdict == "separate" and joined and current[0] != "same":
                 chain = [decision_id for decision_id, first, _ in classes.joined if classes.find(first) == classes.find(left)]
                 raise ServiceError(409, "same_side_conflict",
-                                   f"这两条已由其他认定{_named(case_id, chain)}并为同一笔；请先撤回那项认定")
+                                   f"这两条已由其他认定{_named(case_id, chain)}并为同一笔；请先撤回那项认定" if chain else
+                                   "这两条按关联编号规则是同一笔的两条观察（编号对应、两端与金额相同），不能认定为两笔")
             if verdict == "same" and joined or verdict == "separate" and current[0] == "separate":
                 raise ServiceError(409, "same_side_pair_already_judged",
                                    "这一对已认定为同一笔" if verdict == "same" else "这一对已认定不是同一笔")

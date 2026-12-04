@@ -9583,7 +9583,10 @@
             "$ref": "#/components/schemas/SameSideRecord"
           },
           "relation": {
-            "const": "possible",
+            "enum": [
+              "possible",
+              "related"
+            ],
             "title": "Relation",
             "type": "string"
           },
