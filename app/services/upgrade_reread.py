@@ -37,6 +37,7 @@ NOTHING_TO_REVERT = "当前没有可以退回的升级重读"
 _KEPT = {"account_ids", "account_photos", "analysis_state", "canvases", "focus_nodes", "import_sessions",
          "main_accounts", "tracked_flows", "case_rereads"}
 _SAMPLES = 100
+_ROW_GROUP = 20000
 _worker = None
 _worker_lock = threading.Lock()
 
@@ -207,7 +208,10 @@ def _snapshot(case_id, directory):
     manifest = {"case_id": case_id, "tables": {}}
     for table in [*_case_tables(), "tracked_flows"]:
         path = directory / f"{table}.parquet"
-        db.con().execute(f'copy (select * from "{table}" where case_id={int(case_id)}) to {_quoted(path)} (format parquet)')
+        # Bounded row groups: within the re-read's transaction a million source
+        # records in one group exceed the engine's 1 GiB budget (measured).
+        db.con().execute(f'copy (select * from "{table}" where case_id={int(case_id)}) to {_quoted(path)} '
+                         f'(format parquet, row_group_size {_ROW_GROUP})')
         manifest["tables"][table] = {"sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     (directory / "manifest.json").write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8")
     return manifest
