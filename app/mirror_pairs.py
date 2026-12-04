@@ -20,7 +20,7 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
    numbers and a bank's own serial, voucher or teller numbers never block.
 3. Remaining records pair on the same source date when at least one side has
    date precision only, unless that date is the first or last day of either
-   ledger's coverage. The timed record (else the lower ID) is kept.
+   ledger's coverage. The timed record is kept.
 4. Within each rule the pairs are a maximum matching of the records the rule
    allows to pair (v8): a contradicting pair never takes a record that another
    pair needs. Among maximum matchings, pairs naming one number come first,
@@ -31,6 +31,10 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
    numbers of a shape both sides write), the rule folds none of them: they
    are left for judgment (see settle). A component over GROUP_LIMIT records
    gets the same answer or, past the work limits, none (v9, see _large).
+
+The kept record's relation counts the transfer: a same-side payment judged
+one keeps its own kept record; a tie under rules 2 and 3 goes to the first
+original row by content, never to a record ID (_keeping).
 
 Confirmed and conflicting event members never enter: reference proof wins.
 User verdicts are facts about pairs of records and apply before these rules
@@ -53,7 +57,7 @@ import unicodedata
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v14"
+POLICY = "ledger-mirror-pairs-v15"
 TOLERANCE = timedelta(seconds=120)
 PENDING_WINDOW = timedelta(hours=24)
 GROUP_LIMIT = 64
@@ -1018,9 +1022,8 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
                 found, nodes = _joint(list(part.items()), window_allowed, classes, evidence,
                                       estimate=lambda members: _window_pairs(*sides(members)))
                 for payer, payee in found:
-                    kept, folded = sorted((nodes[payer], nodes[payee]), key=lambda row: (_clock(row), row["id"]))
-                    result.append((kept["id"], folded["id"], "120s"))
-                    taken.update((kept["id"], folded["id"]))
+                    result.append(("120s", (payer, _clock(nodes[payer])), (payee, _clock(nodes[payee]))))
+                    taken.update((payer, payee))
                 continue
             [members] = part.values()
             left, right = sides(members)
@@ -1042,9 +1045,8 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
                            if rules.allows(payer["id"], right[index]["id"])]
                 found = settle(left, right, allowed, **evidence)
             for payer, payee in found:
-                kept, folded = sorted((by_id[payer], by_id[payee]), key=lambda row: (_clock(row), row["id"]))
-                result.append((kept["cls"], folded["cls"], "120s"))
-                taken.update((kept["cls"], folded["cls"]))
+                result.append(("120s", *((by_id[flow_id]["cls"], _clock(by_id[flow_id])) for flow_id in (payer, payee))))
+                taken.update((by_id[payer]["cls"], by_id[payee]["cls"]))
     if dated:
         rest = [row for row in rows if row["cls"] not in taken]
         coverage = _coverage(case_id, {row["self_account"] for row in rest})
@@ -1074,9 +1076,8 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
                                       estimate=lambda members: len(sides(members)[0]) * len(sides(members)[1]))
                 undated = {row["cls"] for _, members in group for row in members if row["id"] not in dated}
                 for payer, payee in found:
-                    timed = [node for node in (payer, payee) if node in undated]
-                    kept = timed[0] if timed else min(payer, payee)
-                    result.append((kept, payee if kept == payer else payer, "same_day"))
+                    # The timed record is kept.
+                    result.append(("same_day", *((node, node not in undated) for node in (payer, payee))))
                     taken.update((payer, payee))
                 continue
             [(_, members)] = group
@@ -1091,10 +1092,30 @@ def pairs(case_id, held=frozenset(), apart=frozenset(), classes=None):
             found = [] if allowed is None else settle(payers, payees, allowed, timed=False, **evidence)
             by_id = {row["id"]: row for row in members}
             for payer, payee in found:
-                timed = [by_id[flow_id] for flow_id in (payer, payee) if flow_id not in dated]
-                kept = timed[0]["id"] if timed else min(payer, payee)
-                result.append((by_id[kept]["cls"], by_id[payee if kept == payer else payer]["cls"], "same_day"))
+                result.append(("same_day", *((by_id[flow_id]["cls"], flow_id in dated) for flow_id in (payer, payee))))
                 taken.update((by_id[payer]["cls"], by_id[payee]["cls"]))
+    return _keeping(result, classes)
+
+
+def _keeping(found, classes):
+    """[(kept, folded, rule)] of pairs given as [(rule, (payment, order), (payment, order))].
+
+    The kept record's relation carries the transfer's money. A same-side
+    payment judged one keeps the record kept for it, so its money stays on
+    that record's relation whichever of its relations the other ledger meets
+    (recheck of 99d0198, item 7). Otherwise ``order``, the rule's own (the
+    earlier clock, the timed record), decides, and a tie goes to the first
+    original row by content (``same_side_pairs.stable_keys``), never to an
+    internal ID; only records with no original row fall back to it."""
+    def rank(side):
+        payment, order = side
+        return payment not in classes.members, order
+    stable = classes.stable({payment for _, left, right in found if rank(left) == rank(right)
+                             for payment, _ in (left, right)})
+    result = []
+    for rule, left, right in found:
+        kept, folded = sorted((left, right), key=lambda side: (*rank(side), stable.get(side[0], ()), side[0]))
+        result.append((kept[0], folded[0], rule))
     return result
 
 
@@ -1798,12 +1819,21 @@ class _Classes:
     row. Recomputed from the folds as they are now, never stored."""
 
     def __init__(self, case_id):
+        self.case_id = case_id
         self.kept = same_side_representatives(case_id)
         self.members = defaultdict(set)
         for flow_id, kept in self.kept.items():
             self.members[kept].update((flow_id, kept))
-        from . import same_side_pairs
-        self.order = same_side_pairs.stable_keys(case_id, set(self.kept) | set(self.kept.values())) if self.kept else {}
+        self.order = {}
+        self.stable(set(self.kept) | set(self.kept.values()))
+
+    def stable(self, flow_ids):
+        """``same_side_pairs.stable_keys`` of these records (and of any read before), each read once."""
+        missing = set(flow_ids) - self.order.keys()
+        if missing:
+            from . import same_side_pairs
+            self.order.update(same_side_pairs.stable_keys(self.case_id, missing))
+        return self.order
 
     def rep(self, flow_id):
         return self.kept.get(flow_id, flow_id)
@@ -1938,7 +1968,7 @@ def rebuild(case_id):
     # Pairs without a fact follow the rules, or are registered for judgment.
     classes = _Classes(case_id)
     facts, rows, decisions = _onto_representatives(case_id, *_standing(case_id), classes)
-    locked, held, apart = [], set(), set()
+    locked, judged, held, apart = [], [], set(), set()
     for pair, fact in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
         members = _applies(pair, fact, rows, decisions, classes)
         if members is None:
@@ -1950,18 +1980,22 @@ def rebuild(case_id):
         payers = [row for row in members if row["self_account"] == row["payer_account"]]
         payees = [row for row in members if row["self_account"] != row["payer_account"]]
         if len(payers) == 1 and len(payees) == 1:
-            locked.append({**_group(payers, payees, _precision(case_id, members)), "verdict": "same"})
+            dated = _precision(case_id, members)
+            group = _group(payers, payees, dated)
+            locked.append({**group, "verdict": "same"})
             held.update(pair)
+            # Ordered as _group orders them: the timed record, else the earlier.
+            order = {row["id"]: (row["id"] in dated, row["trade_time"]) for row in members}
+            judged += [("decided_same", *((classes.rep(flow_id), order[flow_id]) for flow_id in two))
+                       for two in group["pairs"]]
     found = pairs(case_id, frozenset(held), frozenset(apart), classes)
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
     _, groups = _pending(case_id, used | held, set(), frozenset(apart), classes)
     groups += locked
     sources = _sources(case_id, {member for group in groups for member in group["members"]})
-    for group in groups:
-        # Until judged, a possible same transfer stays as the records show
-        # it (each side counts); only a "same" decision folds it (P0-3, v4).
-        if group["verdict"] == "same":
-            found.extend((classes.rep(kept), classes.rep(folded), "decided_same") for kept, folded in group["pairs"])
+    # Until judged, a possible same transfer stays as the records show it
+    # (each side counts); only a "same" decision folds it (P0-3, v4).
+    found += _keeping(judged, classes)
     stored_groups = {(row["group_key"], row["verdict"]) for row in db.q_raw(
         "select group_key,verdict from mirror_groups where case_id=?", [case_id])}
     db.x("delete from mirror_groups where case_id=?", [case_id])

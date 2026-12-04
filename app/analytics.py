@@ -263,11 +263,17 @@ def _time_relation(left, right, account):
     return (-1 if ordered[0]["id"] == first["id"] else 1) if ordered else None
 
 
-def _sequence_timing(flows):
-    """Order each consecutive pair on the account between them, and say what was compared."""
+def _sequence_timing(flows, accounts=None):
+    """Order each consecutive pair on the account between them, and say what was compared.
+
+    ``accounts`` names the node a path passes between each pair. A fact may
+    reach it through another record's relation (a same-side payment judged
+    one across an evidence entity and a raw account): its records on another
+    node prove the amount, never the order at this one (recheck of 99d0198,
+    item 8). Without it, the first fact's payee."""
     relations, checks = [], []
-    for left, right in zip(flows, flows[1:]):
-        account = left["payee_account"]
+    for index, (left, right) in enumerate(zip(flows, flows[1:])):
+        account = left["payee_account"] if accounts is None else accounts[index]
         relation = _time_relation(left, right, account)
         relations.append(relation)
         checks.append({"account": account, "credit_id": left["id"], "debit_id": right["id"],
@@ -282,9 +288,9 @@ def _sequence_timing(flows):
 time_relation = _time_relation
 
 
-def hop_checks(flows):
-    """The compared times of consecutive facts prepared by ledger_clocks."""
-    return _sequence_timing(flows)["hop_checks"]
+def hop_checks(flows, accounts=None):
+    """The compared times of consecutive facts prepared by ledger_clocks, on the nodes between them."""
+    return _sequence_timing(flows, accounts)["hop_checks"]
 
 
 def load_flows(case_id):
@@ -569,7 +575,7 @@ def _trace_paths(flows, src, dst, max_hops, max_paths, neighbor_limit, order="am
             item = {
                 "path": steps, "total": round(total, 2), "hops": len(steps),
                 "start_time": times[0], "end_time": times[-1],
-                **_sequence_timing([by_id[step["id"]] for step in steps])}
+                **_sequence_timing([by_id[step["id"]] for step in steps], [step["to"] for step in steps[:-1]])}
             search["matches_considered"] += 1
             rank = ((0 if item["continuous"] else 1, item["start_time"] or "~", -total)
                     if order == "time" else (-total,))

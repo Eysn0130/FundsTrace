@@ -44,7 +44,7 @@ from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
-POLICY = "same-side-pending-v4"
+POLICY = "same-side-pending-v5"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "2"
@@ -80,8 +80,8 @@ def _rows(case_id, flow_ids):
     """``{flow id: [row]}``: each active table source row with its identity and number cells."""
     found = defaultdict(list)
     for row in db.q_raw(f"""
-            select fs.flow_id,fs.source_id,r.member_path,r.source_row,m.sha256 member_sha256,s.sha256 source_sha256,
-                   s.size_bytes source_size,s.filename,s.sheet,s.parser_version,
+            select fs.flow_id,fs.source_id,r.member_path,r.source_row,m.sha256 member_sha256,m.size_bytes member_size,
+                   s.sha256 source_sha256,s.size_bytes source_size,s.filename,s.sheet,s.parser_version,
                    json_exists(r.details_json,'$.{table_import.VERIFIED_REFERENCE_OCCURRENCE}') verified,
                    json_extract_string(r.details_json,'$.occurrence_scope') as scope
             from flow_sources fs
@@ -535,8 +535,13 @@ def _any_open(group, rows, classes, apart):
 
 
 def _stable(rows):
-    """A flow's first original row (source digest and size, member path and digest, physical row)."""
-    return min(tuple("" if value is None else value for value in row["identity"]) for row in rows)
+    """A flow's first original row by content: member digest and size, physical row, member path.
+
+    Never the source a member came in (an archive's digest changes with a
+    member's time), the import order or an internal ID (recheck of 99d0198,
+    item 7)."""
+    return min((row["member_sha256"], int(row["member_size"]), int(row["source_row"]), row["member_path"])
+               for row in rows)
 
 
 def stable_keys(case_id, flow_ids):
@@ -544,21 +549,19 @@ def stable_keys(case_id, flow_ids):
 
     The record kept for a payment judged one is the class member of the
     smallest key, so the two-ledger rule picks among a class's records on one
-    relation the same way."""
+    relation the same way, and breaks any other tie between records by it."""
     keys = {}
     if not flow_ids:
         return keys
     for row in db.q_raw("""
-            select fs.flow_id,s.sha256,s.size_bytes,r.member_path,m.sha256 member_sha256,r.source_row
+            select fs.flow_id,m.sha256 member_sha256,m.size_bytes member_size,r.source_row,r.member_path
             from flow_sources fs
             join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
             join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
             join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
-            join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
             where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition in ('imported','duplicate')""",
             [case_id, sorted(flow_ids)]):
-        key = _stable([{"identity": (row["sha256"], int(row["size_bytes"]), row["member_path"], row["member_sha256"],
-                                     int(row["source_row"]))}])
+        key = _stable([row])
         keys[row["flow_id"]] = min(keys.get(row["flow_id"], key), key)
     return keys
 
