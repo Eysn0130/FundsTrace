@@ -10,8 +10,8 @@ export const FOLDER_LIMIT_MESSAGE = '所选文件夹超过 1000 个文件或 300
 
 export function folderBatches(files) {
   const alone = files.filter(file => file.size > FOLDER_FILE_BYTES);
-  const rest = files.filter(file => file.size <= FOLDER_FILE_BYTES);
-  if (rest.length > FOLDER_FILES || rest.reduce((total, file) => total + file.size, 0) > FOLDER_BYTES) return null;
+  const rest = files.filter(file => !(file.size > FOLDER_FILE_BYTES));
+  if (rest.length > FOLDER_FILES || rest.reduce((total, file) => total + (file.size ?? 0), 0) > FOLDER_BYTES) return null;
   return [...alone.map(file => [file]), ...(rest.length ? [rest] : [])];
 }
 
