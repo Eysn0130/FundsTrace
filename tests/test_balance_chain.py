@@ -162,60 +162,97 @@ def test_shared_chain_proves_open_directions_and_splits_at_breaks():
     chain = balance_chain.analyse(entries(("100.00", ("100", "-100")), ("150.00", ("50", "-50")),
                                           ("30.00", ("120", "-120")), ("31.00", ("1", "-1")),
                                           ("11.00", ("20", "-20"))))
-    assert chain.order == "forward"
+    assert chain.order == ("forward",) * 5
     assert chain.movement == (None, Decimal("50"), Decimal("-120"), Decimal("1"), Decimal("-20"))
     assert (chain.segment, chain.rank, chain.breaks) == ((0, 0, 0, 0, 0), (1, 2, 3, 4, 5), ())
+    assert [chain.closes(index) for index in range(5)] == [False, True, True, True, True]
     broken = balance_chain.analyse(entries(("100.00", ("100",)), ("150.00", ("50",)), ("31.00", ("-120",)),
                                            ("10.00", ("-20",)), ("15.00", ("5",))))
     assert broken.breaks == (2, 3) and broken.segment == (0, 0, None, 1, 1)
-    assert [broken.closes(index) for index in range(5)] == [True, False, False, False, True]
-    assert broken.movement[2] is None  # the amount still counts; only the breakpoint is recorded
+    # Each side of the break stands on its own; a lone link proves no direction.
+    assert broken.movement == (None, None, None, None, None)
+    assert [broken.closes(index) for index in range(5)] == [False] * 5
+
+
+def test_each_segment_needs_its_own_one_way_link():
+    """B2: 300/1300, 50/1350, then a break, then 200/950 → 200/1150 closes both ways."""
+    chain = balance_chain.analyse(entries(("1300.00", ("300", "-300")), ("1350.00", ("50", "-50")),
+                                          ("950.00", ("200", "-200")), ("1150.00", ("200", "-200"))))
+    assert chain.breaks == (2,)
+    assert chain.order == ("forward", "forward", None, None)
+    assert chain.segment[2:] == (None, None) and chain.movement == (None,) * 4
+    # Only links that close both ways: nothing is proved, but the breaks still read.
+    alternating = balance_chain.analyse(entries(("100.00", ("100",)), ("0.00", ("-100",)), ("100.00", ("100",)),
+                                                ("0.00", ("-100",)), ("5.00", ("1",))))
+    assert alternating.order == (None,) * 5 and alternating.segment == (None,) * 5
+    assert alternating.breaks == (4,)
+
+
+def test_a_pending_row_breaks_the_chain_in_its_place():
+    """B1: the next row compares against its physical predecessor, never across it."""
+    chain = balance_chain.analyse(entries(("1000.00", ("500", "-500")), ("800.00", ()),
+                                          ("900.00", ("100", "-100")), ("950.00", ("50", "-50"))))
+    assert chain.breaks == (1,) and chain.segment == (None, 0, 0, 0)
+    assert chain.movement == (None, None, Decimal("100"), Decimal("50"))
 
 
 def test_shared_chain_needs_one_orientation_and_respects_clocks():
     # +100 then -100 closes in both orders: nothing tells which posted first.
-    assert balance_chain.analyse(entries(("100.00", ("100",)), ("0.00", ("-100",)))).order is None
+    assert balance_chain.analyse(entries(("100.00", ("100",)), ("0.00", ("-100",)))).order == (None, None)
     day = datetime(2026, 3, 1)
     wall = lambda hour, day_only=False: ("wall", day.replace(hour=hour), day_only)
     # The clock settles it: the later row posted after the earlier one.
     timed = balance_chain.analyse(entries(("100.00", ("100",)), ("0.00", ("-100",)), clocks=[wall(9), wall(10)]))
-    assert (timed.order, timed.rank) == ("forward", (1, 2))
+    assert (timed.order, timed.rank) == (("forward", "forward"), (1, 2))
     # A link against the clock never closes; a date-only row compares by date.
     assert balance_chain.analyse(entries(("100.00", ("100",)), ("150.00", ("50",)),
-                                         clocks=[wall(10), wall(9)])).order is None
+                                         clocks=[wall(10), wall(9)])).order == (None, None)
     dated = balance_chain.analyse(entries(("100.00", ("100",)), ("150.00", ("50",)),
                                           clocks=[wall(10), wall(0, True)]))
-    assert dated.order == "forward" and dated.segment == (0, 0)
-    assert balance_chain.eligible_heading("余额") and not balance_chain.eligible_heading("交易后可用余额")
-
-
-def test_i02_an_unwritten_direction_follows_the_balance_difference(client, make_case):
+    assert dated.order == ("forward", "forward") and dated.segment == (0, 0)
+    # Mid 3: a date-only row cannot carry a later-posted 09:00 past a 10:00.
+    split = balance_chain.analyse(entries(("100.00", ("100",)), ("150.00", ("50",)), ("120.00", ("-30",)),
+                                          clocks=[wall(10), wall(0, True), wall(9)]))
+    assert split.segment == (0, 0, None) and split.breaks == (2,)
+    assert balance_chain.eligible_heading("余额") and balance_chain.eligible_heading("交易后余额")
+    assert not any(balance_chain.eligible_heading(heading) for heading in (
+        "可用余额", "账户可用余额", "可用余额(元)", "可动用余额", "可取余额", "Avail Bal", "Available Balance"))
+@pytest.mark.parametrize("third", [False, True])
+def test_i02_an_unwritten_direction_follows_the_balance_difference(client, make_case, third):
     """Acceptance I02: six supervision fields, no direction column, dates only.
 
-    1100.10 → 1074.65 closes only as a debit of 25.45 on the second row
-    (D4 step 3). Nothing precedes the first row, so its 100.10 stays undecided
-    in its place with its reason; it is not guessed, counted or an error.
+    1100.10 → 1074.65 closes only as a debit of 25.45 on the second row. One
+    link alone proves no direction (a filtered export may hide rows), so both
+    rows wait in place with their reasons. A third row closing on (1064.65, a
+    debit of 10.00) gives two consecutive links: the second and third rows are
+    settled (D4 step 3). Nothing precedes the first row: it is never guessed.
     """
     cid = make_case("Synthetic six-field supervision ledger")
-    content = ("﻿客户账号,交易日期,交易金额,余额,对方户名,摘要备注\r\n"
+    content = ("\ufeff客户账号,交易日期,交易金额,余额,对方户名,摘要备注\r\n"
                "FICT-INV-SELF,2025-01-03,100.10,1100.10,合成甲户,合成测试\r\n"
-               "FICT-INV-SELF,2025-01-03,25.45,1074.65,合成乙户,合成测试\r\n").encode()
+               "FICT-INV-SELF,2025-01-03,25.45,1074.65,合成乙户,合成测试\r\n"
+               + ("FICT-INV-SELF,2025-01-03,10.00,1064.65,合成丙户,合成测试\r\n" if third else "")).encode()
     view, flows = imported(client, cid, content, "synthetic-six-fields.csv")
     summary = view["table_summary"]
-    assert (summary["accepted"], summary["unresolved"]) == (1, 1)
-    assert summary["currency_totals"] == {"CNY": "25.45"}
-    [flow] = flows.values()
-    assert (flow["payer_account"], flow["payee_name"], flow["amount"], flow["balance"]) == (
-        "FICT-INV-SELF", "合成乙户", "25.45", "1074.65")
     records = {row["source_row"]: row for row in
                client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]}
     assert (records[2]["disposition"], records[2]["reason_code"], records[2]["flow_id"]) == (
         "unresolved", "missing_direction", None)
     assert records[2]["details"]["reason"]
-    assert records[3]["disposition"] == "imported"
+    if not third:
+        assert (summary["accepted"], summary["unresolved"], summary["currency_totals"]) == (0, 2, {})
+        assert records[3]["reason_code"] == "missing_direction" and flows == {}
+        return
+    assert (summary["accepted"], summary["unresolved"]) == (2, 1)
+    assert summary["currency_totals"] == {"CNY": "35.45"}
+    listed = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
+    assert sorted((flow["payer_account"], flow["payee_name"], flow["amount"], flow["balance"]) for flow in listed) == [
+        ("FICT-INV-SELF", "合成丙户", "10.00", "1064.65"), ("FICT-INV-SELF", "合成乙户", "25.45", "1074.65")]
+    assert records[3]["disposition"] == "imported" and records[3]["details"]["direction_basis"] == "balance_chain"
     assert "出账 25.45" in records[3]["details"]["balance_chain_basis"]
-    # The recorded basis travels with a case package and restores the same fact.
+    # The recorded basis travels with a case package and restores the same facts.
     from app import case_packages
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     again = client.get(f"/api/v1/cases/{restored}/flows", params={"granularity": "observations"}).json()["items"]
-    assert [(row["payer_account"], row["amount"], row["balance"]) for row in again] == [("FICT-INV-SELF", "25.45", "1074.65")]
+    assert sorted((row["payer_account"], row["amount"]) for row in again) == [
+        ("FICT-INV-SELF", "10.00"), ("FICT-INV-SELF", "25.45")]

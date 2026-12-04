@@ -2750,12 +2750,15 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
 
 
 def _needs_balance_repreview(session, stored, profile):
-    """An earlier ready with a balance column was shown the former balance reading."""
+    """An earlier ready with any balance-like column was shown the former balance reading."""
     if stored.get(BALANCE_INTERPRETATION_KEY) == BALANCE_INTERPRETATION_VERSION or not (
             profile in table_import.SUPPORTED_PROFILES or profile in table_archive.SUPPORTED_PROFILES):
         return False
     mapping = json.loads(session.get("mapping_json") or "{}")
-    return bool({"balance", "balance_before"} & mapping.keys())
+    columns = json.loads(session.get("columns_json") or "[]")
+    # Any balance-like column counts, mapped or not: the chain may read it.
+    return bool({"balance", "balance_before"} & mapping.keys() or any(
+        "余额" in str(column) or "balance" in str(column).casefold() for column in columns))
 
 
 def _needs_currency_repreview(session, stored, columns, profile, manifest):

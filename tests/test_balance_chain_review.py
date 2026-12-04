@@ -1,0 +1,209 @@
+"""Review regressions for the balance chain: breakpoints, per-segment order, exclusions.
+
+Synthetic single- and two-ledger CSVs through the public import, flows, paths,
+principal and stats endpoints. Every expectation follows by hand from the
+written rows.
+"""
+import json
+
+import pytest
+
+from test_balance_chain import LEDGER, OWN, imported, principal, shares, statement
+from test_feedback_import_api import complete
+
+UNFLAGGED = "交易时间,本方账号,对方账号,对方户名,交易金额,余额,币种\n"
+
+
+def unflagged(rows, header=UNFLAGGED):
+    return (header + "".join(f"{stamp},{OWN},{other},李四,{amount},{balance},CNY\n"
+                             for stamp, other, amount, balance in rows)).encode()
+
+
+def records(client, cid, view):
+    return {row["source_row"]: row for row in
+            client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]}
+
+
+def observations(client, cid):
+    return client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
+
+
+def test_b1_a_pending_row_keeps_its_place_in_the_chain(client, make_case):
+    # 1000 → (a pending -200) 800 → 900 → 950: row 3 rose by 100 from its own
+    # predecessor; read across the pending row it would look like a fall of 100.
+    cid = make_case("Synthetic pending breakpoint")
+    view, _ = imported(client, cid, unflagged([
+        ("2026-07-01 09:00:00", "SYN-A", "500.00", "1000.00"), ("2026-07-01 09:10:00", "SYN-B", "-200.00", "800.00"),
+        ("2026-07-01 09:20:00", "SYN-C", "100.00", "900.00"), ("2026-07-01 09:30:00", "SYN-D", "50.00", "950.00")]))
+    found = records(client, cid, view)
+    assert (found[2]["reason_code"], found[3]["disposition"]) == ("missing_direction", "unresolved")
+    assert sorted((row["payer_account"], row["payee_account"], row["amount"]) for row in observations(client, cid)) == [
+        ("SYN-C", OWN, "100.00"), ("SYN-D", OWN, "50.00")]
+
+
+def test_b1_analysis_does_not_link_across_a_pending_row(client, make_case):
+    from app import event_resolution
+    cid = make_case("Synthetic analysis breakpoint")
+    content = statement([("2026-07-02 09:00:00", "SYN-A", "收", "100.00", "100.00"),
+                         ("2026-07-02 09:10:00", "SYN-B", "收", "abc", "50.00"),
+                         ("2026-07-02 09:20:00", "SYN-C", "付", "50.00", "50.00"),
+                         ("2026-07-02 09:30:00", "SYN-D", "付", "10.00", "40.00")])
+    _, flows = imported(client, cid, content)
+    first, third, fourth = flows[("SYN-A", OWN)], flows[(OWN, "SYN-C")], flows[(OWN, "SYN-D")]
+    metadata = event_resolution.ledger_metadata(cid, [int(row["id"]) for row in (first, third, fourth)])
+    # 100 → 50 skipping the pending row would close as -50; it is a break.
+    assert metadata[first["id"]]["balance_kind"] == "unknown"
+    assert metadata[first["id"]]["chain_break"] is False
+    assert metadata[third["id"]]["chain_break"] is True and metadata[third["id"]]["balance_kind"] == "post_book"
+    assert metadata[fourth["id"]]["balance_kind"] == "post_book"
+
+
+def test_b2_a_segment_with_only_two_way_links_proves_no_direction(client, make_case):
+    cid = make_case("Synthetic two-way segment")
+    rows = [("2026-07-03 09:00:00", "SYN-A", "300.00", "1300.00"), ("2026-07-03 09:00:00", "SYN-B", "50.00", "1350.00"),
+            ("2026-07-03 09:00:00", "SYN-C", "200.00", "950.00"), ("2026-07-03 09:00:00", "SYN-D", "200.00", "1150.00")]
+    view, _ = imported(client, cid, unflagged(rows))
+    # 950 → 1150 closes as +200 forward and as -200 backward in one second;
+    # the forward link before the break says nothing about this segment.
+    assert view["table_summary"]["accepted"] == 0
+    assert all(row["reason_code"] == "missing_direction" for row in records(client, cid, view).values())
+
+
+def test_b2_a_same_second_pair_across_a_break_stays_unordered(client, make_case):
+    cid = make_case("Synthetic tie behind a break")
+    rows = [("2026-07-04 09:00:00", "SYN-SEED", "收", "50.00", "50.00"),
+            ("2026-07-04 09:30:00", "SYN-N", "收", "10.00", "60.00"),
+            ("2026-07-04 10:00:00", "SYN-Z", "付", "100.00", "0.00"),
+            ("2026-07-04 10:00:00", "SYN-X", "收", "100.00", "100.00"),
+            ("2026-07-04 11:00:00", "SYN-Q", "付", "20.00", "70.00")]
+    _, flows = imported(client, cid, statement(rows))
+    response = client.post("/api/analysis/paths", json={"case_id": cid, "src": "SYN-X", "dst": "SYN-Z", "order": "time"})
+    [path] = response.json()["paths"]
+    assert path["temporal_status"] == "unknown", path
+    value = principal(client, cid, flows[("SYN-X", OWN)], [flows[(OWN, "SYN-Z")]],
+                      start="2026-07-04T00:00:00", end="2026-07-04T23:59:59")
+    assert value["status"] == "unknown" and value["targets"] == [], value
+    context = client.get(f"/api/context/{flows[('SYN-X', OWN)]['id']}", params={"case_id": cid, "x": 4}).json()
+    relation = {row["id"]: row["context_relation"] for row in context["rows"]}
+    assert relation[int(flows[(OWN, "SYN-Z")]["id"])] == "same_time"
+
+
+@pytest.mark.parametrize("heading", ["可动用余额", "Available Balance", "账户可用余额"])
+def test_b3_a_hand_mapped_available_balance_is_never_chained(client, make_case, heading):
+    cid = make_case("Synthetic hand-mapped available balance")
+    header = f"交易时间,本方账号,对方账号,对方户名,收付标志,交易金额,{heading},币种\n"
+    content = (header + "".join(f"{stamp},{OWN},{other},李四,{direction},{amount},{balance},CNY\n"
+                                for stamp, other, direction, amount, balance in LEDGER)).encode()
+    response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("synthetic-available.csv", content)})
+    view = response.json()
+    path = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
+    recheck = client.post(path + "/preview", json={"mode": "B", "mapping": {**view["mapping"], "balance": heading}})
+    assert recheck.status_code == 200, recheck.text
+    assert complete(client, cid, recheck.json())["stage"] == "done"
+    flows = {(row["payer_account"], row["payee_account"]): row for row in observations(client, cid)}
+    assert flows[("SYN-EXT1", OWN)]["balance"] == "100.00"  # kept as written
+    value = principal(client, cid, flows[("SYN-EXT1", OWN)], [flows[(OWN, "SYN-OUT1")]])
+    assert value["status"] == "unknown" and value["conditions"]["balance_kind"] == "unknown"
+
+
+def test_b3_an_available_balance_never_settles_an_unwritten_direction(client, make_case):
+    cid = make_case("Synthetic available balance at import")
+    rows = [(stamp, other, amount, balance) for stamp, other, _, amount, balance in LEDGER]
+    content = unflagged(rows, UNFLAGGED.replace("余额", "可动用余额"))
+    response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("synthetic-available.csv", content)})
+    view = response.json()
+    recheck = client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/preview",
+                          json={"mode": "B", "mapping": {**view["mapping"], "balance": "可动用余额"}})
+    assert recheck.status_code == 200, recheck.text
+    summary = recheck.json()["table_summary"]
+    assert (summary["accepted"], summary["reason_counts"]) == (0, {"missing_direction": 5})
+
+
+def test_mid3_a_date_only_row_cannot_carry_an_earlier_clock(client, make_case):
+    cid = make_case("Synthetic date-only clock split")
+    rows = [("2026-07-05 10:00:00", "SYN-A", "收", "100.00", "100.00"),
+            ("2026-07-05", "SYN-X", "收", "50.00", "150.00"),
+            ("2026-07-05 09:00:00", "SYN-Z", "付", "30.00", "120.00")]
+    imported(client, cid, statement(rows))
+    response = client.post("/api/analysis/paths", json={"case_id": cid, "src": "SYN-X", "dst": "SYN-Z", "order": "time"})
+    [path] = response.json()["paths"]
+    # The 09:00 debit cannot be posted after the 10:00 credit; nothing orders
+    # it against the date-only credit of that day.
+    assert path["temporal_status"] == "unknown", path
+
+
+def test_mid8_equal_same_day_movements_with_rising_balances_prove_no_inflow(client, make_case):
+    # A card statement's spending raises its debt balance: 100, 200, 300. With no
+    # direction and one day for all three, the chain must not call them inflows.
+    cid = make_case("Synthetic liability-like rows")
+    view, _ = imported(client, cid, unflagged([("2026-07-06", "SYN-M1", "100.00", "100.00"),
+                                               ("2026-07-06", "SYN-M2", "100.00", "200.00"),
+                                               ("2026-07-06", "SYN-M3", "100.00", "300.00")]))
+    assert view["table_summary"]["accepted"] == 0 and observations(client, cid) == []
+
+
+def test_mid4_complete_balances_with_only_two_way_links_stay_unknown(client, make_case):
+    cid = make_case("Synthetic two-way principal")
+    rows = [("2026-07-07 10:00:00", "SYN-IN1", "收", "100.00", "100.00"),
+            ("2026-07-07 10:00:00", "SYN-OUT1", "付", "100.00", "0.00"),
+            ("2026-07-07 10:00:00", "SYN-IN2", "收", "100.00", "100.00"),
+            ("2026-07-07 10:00:00", "SYN-OUT2", "付", "100.00", "0.00")]
+    _, flows = imported(client, cid, statement(rows))
+    value = principal(client, cid, flows[("SYN-IN1", OWN)], [flows[(OWN, "SYN-OUT2")]],
+                      start="2026-07-07T00:00:00", end="2026-07-07T23:59:59")
+    assert value["status"] == "unknown" and value["conditions"]["balance_kind"] == "unknown"
+
+
+def test_mid10_the_break_is_shown_where_the_chain_parts(client, make_case):
+    cid = make_case("Synthetic shown break")
+    rows = list(LEDGER)
+    rows[2] = (*rows[2][:4], "31.00")
+    _, flows = imported(client, cid, statement(rows))
+    value = principal(client, cid, flows[("SYN-EXT1", OWN)], [flows[(OWN, "SYN-OUT1")]])
+    kind = next(item for item in value["assessment"] if item["condition"] == "balance_kind")
+    assert set(kind["chain_breaks"]) == {flows[(OWN, "SYN-OUT1")]["id"], flows[(OWN, "SYN-OUT2")]["id"]}
+
+
+@pytest.mark.parametrize("headers,expected", [
+    ("交易时间,本方账号,对方账号,收付标志,交易金额,余额,账户余额,币种", 409),
+    ("交易时间,本方账号,对方账号,收付标志,交易金额,可用余额,币种", 409),
+    ("交易时间,本方账号,对方账号,收付标志,交易金额,币种", 200),
+])
+def test_mid6_an_earlier_ready_with_any_balance_column_is_previewed_again(client, database, make_case, headers, expected):
+    cid = make_case("Synthetic earlier balance ready")
+    cells = {"交易时间": "2026-07-08 10:00:00", "本方账号": OWN, "对方账号": "SYN-B", "收付标志": "收",
+             "交易金额": "10.00", "余额": "10.00", "账户余额": "10.00", "可用余额": "10.00", "币种": "CNY"}
+    content = (headers + "\n" + ",".join(cells[name] for name in headers.split(",")) + "\n").encode()
+    view = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("synthetic-ready.csv", content)}).json()
+    stored = json.loads(database.q_raw("select request_json from import_sessions where import_id=?",
+                                       [view["import_id"]])[0]["request_json"])
+    assert stored.pop("_balance_interpretation") == 1
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
+    response = client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/commit",
+                           json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []})
+    assert response.status_code == expected, response.text
+    if expected == 409:
+        assert response.json()["error"]["code"] == "preview_changed"
+
+
+def test_b4_a_chained_posting_order_settles_a_two_ledger_burst(client, make_case):
+    """A pays B 100 twice in one second; a 50 to C between them. B books two receipts.
+
+    A's balances 900 → 850 → 750 order the two payments only through the 50 in
+    between (the two alone do not chain), so the two receipts fold onto them in
+    order: 5 records, 3 payments (250.00), 2 folded.
+    """
+    from test_cross_source_support import register
+    head = "交易时间,本方账号,对方账号,借贷标志,交易金额,余额\n"
+    payer = (head + "2026-07-09 10:00:00,SYN-A,SYN-B,借,100.00,900.00\n"
+             "2026-07-09 10:00:00,SYN-A,SYN-C,借,50.00,850.00\n"
+             "2026-07-09 10:00:00,SYN-A,SYN-B,借,100.00,750.00\n").encode()
+    payee = (head + "2026-07-09 10:00:01,SYN-B,SYN-A,贷,100.00,600.00\n"
+             "2026-07-09 10:00:30,SYN-B,SYN-A,贷,100.00,700.00\n").encode()
+    cid = make_case("Synthetic chained two-ledger burst")
+    register(client, cid, ("payer.csv", payer))
+    register(client, cid, ("payee.csv", payee))
+    value = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert value["funds"]["count"]["upper"] == 3
+    assert value["amount_totals"] == [{"currency": "CNY", "amount": "250.00"}]
+    assert value["funds"].get("folded_observation_count", 0) == 2

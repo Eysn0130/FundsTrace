@@ -7,6 +7,7 @@ from io import StringIO
 from itertools import groupby
 from pathlib import PurePosixPath
 import re
+import threading
 import unicodedata
 from urllib.parse import urlencode
 from zipfile import BadZipFile
@@ -110,6 +111,16 @@ def _case_notes(case_id, books):
     for book in books:
         directory = str(PurePosixPath(book["member_path"]).parent)
         by_source.setdefault((book["source_id"], directory), []).append(book)
+    found, complete = _scan_notes(case_id)
+    result = []
+    for item, note in found:
+        matching = by_source.get((item["source_id"], str(PurePosixPath(item["member_path"]).parent)), ())
+        result.append((item, matching[0] if len(matching) == 1 else None, note))
+    return result, complete
+
+
+def _scan_notes(case_id):
+    """Every registered description of the case, whatever carried it."""
     candidates = db.q_raw("""select m.source_id,m.member_path,m.sha256 member_sha256,m.size_bytes,
                s.sha256 source_sha256,s.size_bytes source_size_bytes,u.suffix
         from import_members m
@@ -132,10 +143,7 @@ def _case_notes(case_id, books):
             with closing(_open_source(case_id, first)) as original:
                 for item in (first, *group):
                     if note := _note(_read_leaf(original, item, _NOTE_BYTES)):
-                        key = (item["source_id"], str(PurePosixPath(item["member_path"]).parent))
-                        matching = by_source.get(key, ())
-                        book = matching[0] if len(matching) == 1 else None
-                        result.append((item, book, note))
+                        result.append((item, note))
         except cases.ServiceError as error:
             if error.code not in _SOURCE_ERRORS:
                 raise
@@ -166,40 +174,52 @@ def _read_leaf(original, item, limit):
     return raw
 
 
-def withhold_contradicted_chain(case_id, metadata):
-    """Let a balance chain give way to a live description that names another balance.
+_STATEMENTS, _STATEMENTS_LOCK = {}, threading.Lock()
 
-    A registered description that covers a record's ledger, currency and time
-    and does not state the post-transaction book balance (an available balance,
-    or leaving it open) speaks about the very column the chain read: an
-    available balance can close while including a credit line. An incomplete
-    scan cannot exclude such a description. The chain's balance kind and order
-    are then withdrawn from every chained record of ``metadata`` in place, as a
-    contrary statement blocks the whole range; declared fields stay. Only
-    intake ledgers carry such descriptions.
+
+def _contrary_statements(case_id):
+    """Registered descriptions naming the balance as something other than book.
+
+    A description silent about the balance's meaning is not one. Returns
+    (statements, complete); cached per case analysis revision outside writes.
+    """
+    state = db.q_raw("select revision from analysis_state where case_id=?", [case_id])
+    key = (case_id, state[0]["revision"]) if state and not getattr(db._transaction_state, "depth", 0) else None
+    with _STATEMENTS_LOCK:
+        if key in _STATEMENTS:
+            return _STATEMENTS[key]
+    notes, complete = _scan_notes(case_id)
+    value = ([note for _, note in notes if any(_balance_lines(note)) and _post_book_row(note) is None], complete)
+    if key is not None:
+        with _STATEMENTS_LOCK:
+            if len(_STATEMENTS) > 64:
+                _STATEMENTS.clear()
+            _STATEMENTS[key] = value
+    return value
+
+
+def withhold_contradicted_chain(case_id, evidence):
+    """Let a balance chain give way to a description that names another balance.
+
+    A registered description (any upload) covering a record's account, currency
+    and time that calls the balance something other than the post-transaction
+    book balance (an available balance, or leaving it open) speaks about the
+    very column the chain read: an available balance can close while including
+    a credit line. An incomplete scan cannot exclude such a description. The
+    chain's balance kind and order are then withdrawn from every chained record
+    of ``evidence`` in place, as a contrary statement blocks the whole range.
     """
     from .. import balance_chain
 
-    chained = [int(key) for key, entry in metadata.items()
+    chained = [int(key) for key, entry in evidence.items()
                if balance_chain.BASIS in (entry.get("basis"), entry.get("order_basis"))]
     if not chained:
         return
-    books = db.q_raw("""select distinct m.source_id,m.member_path
-        from flow_sources f
-        join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
-        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
-        join import_source_operations o on o.case_id=m.case_id and o.source_id=m.source_id and o.active
-        join import_sessions u on u.case_id=m.case_id and u.import_id=m.source_id and u.stage='done'
-        where f.case_id=? and f.flow_id in (select unnest(?::bigint[]))
-          and u.suffix in ('.zip','.rar') and json_extract_string(u.request_json,'$._intake_policy')=?
-        order by m.source_id,m.member_path limit ?""", [case_id, chained, imports._INTAKE_POLICY, _MAX_NOTES + 1])
-    if not books:
+    statements, complete = _contrary_statements(case_id)
+    if complete and not statements:
         return
-    notes, complete = _case_notes(case_id, books)
-    statements = [note for _, _, note in notes if _post_book_row(note) is None]
-    if complete and len(books) <= _MAX_NOTES and not statements:
-        return
-    scopes = {str(row["id"]): row for row in db.q_raw("""select f.id,f.currency,coalesce(f.trade_time_utc,f.trade_time) stamp,
+    scopes = {str(row["id"]): row for row in db.q_raw("""select f.id,f.self_account,f.currency,
+              coalesce(f.trade_time_utc,f.trade_time) stamp,
               json_extract_string(e.details_json,'$.bank') issuer,
               json_extract_string(e.details_json,'$.account_number') account
         from flows f left join resolved_endpoints s on s.case_id=f.case_id and s.flow_id=f.id and s.role='self'
@@ -207,22 +227,19 @@ def withhold_contradicted_chain(case_id, metadata):
         where f.case_id=? and f.id in (select unnest(?::bigint[]))""", [case_id, chained])}
 
     def contradicted(key):
-        if not complete or len(books) > _MAX_NOTES:
-            return True
         row = scopes.get(key)
-        if row is None or not row["account"] or not row["issuer"] or row["stamp"] is None:
+        if not complete or row is None or row["stamp"] is None:
             return True
-        moment = row["stamp"].replace(tzinfo=None).isoformat()
-        scope = {"account": row["account"], "issuer": row["issuer"], "currency": row["currency"],
-                 "start": moment, "end": moment}
-        return any(_applies(note, scope, complete=False) for note in statements)
+        moment = row["stamp"].replace(tzinfo=None)
+        accounts = {row["account"], row["self_account"]} - {None, ""}
+        return any(note["account"] in accounts and note["currency"] == row["currency"]
+                   and (not row["issuer"] or _issuer_key(note["issuer"]) == _issuer_key(row["issuer"]))
+                   and note["start"] <= moment <= note["end"] for note in statements)
 
-    # A contradicted balance also undoes every link the chain closed through
-    # it, so none of these chained records keeps the chain's reading.
     if not any(contradicted(key) for key in map(str, chained)):
         return
     for key in map(str, chained):
-        entry = metadata[key]
+        entry = evidence[key]
         if entry.pop("basis", None) == balance_chain.BASIS:
             entry["balance_kind"] = "unknown"
         if entry.pop("order_basis", None) == balance_chain.BASIS:

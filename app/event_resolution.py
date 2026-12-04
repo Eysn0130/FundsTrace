@@ -741,21 +741,29 @@ def ledger_metadata(case_id, flow_ids):
     A declared balance kind or posting order stays as declared, and retained
     declarations that disagree stay a conflict. Where a source declares none,
     a closed balance chain (balance_chain) supplies the post-transaction book
-    balance and a posting order comparable only within its closed segment.
+    balance and a posting order comparable only within its closed segment,
+    unless a registered description of that ledger names another balance.
+    Every chained flow carries ``chain_break`` for its link to its predecessor.
     """
     from . import balance_chain
+    from .services import trial_trace_decision
 
     if not flow_ids:
         return {}
     result = _explicit_metadata(case_id, flow_ids)
-    for flow_id, chain in balance_chain.ledger_evidence(case_id, flow_ids).items():
+    evidence = balance_chain.ledger_evidence(case_id, flow_ids)
+    trial_trace_decision.withhold_contradicted_chain(case_id, evidence)
+    for flow_id, chain in evidence.items():
         declared = result.get(flow_id)
-        if declared is None:
-            result[flow_id] = chain
+        if declared is None or declared.get("undeclared"):
+            # No source declares anything here: the chain's reading replaces
+            # the placeholder, with no conflict left over.
+            result[flow_id] = {**chain, "source_ids": sorted({*(declared or {}).get("source_ids", ()), *chain["source_ids"]})}
             continue
-        if declared.get("conflict") and not declared.get("undeclared"):
+        declared["chain_break"] = chain["chain_break"]
+        if declared.get("conflict"):
             continue
-        if declared["balance_kind"] != "post_book":
+        if chain["balance_kind"] == "post_book" and declared["balance_kind"] != "post_book":
             declared.update(balance_kind="post_book", basis=balance_chain.BASIS)
         if not declared["posting_order"] and chain["posting_order"]:
             declared.update(posting_order=chain["posting_order"], order_scopes=chain["order_scopes"],

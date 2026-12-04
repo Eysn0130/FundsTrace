@@ -27,11 +27,13 @@ def assess(case_id, rows, metadata=None):
     book = bool(rows) and all(metadata.get(row["id"], {}).get("balance_kind") == "post_book" for row in rows)
     # A closed balance chain proves an ordinary running balance the same way.
     chained = book and any(metadata[row["id"]].get("basis") == "balance_chain" for row in rows)
+    # Where the chain breaks (D4, F11): the amounts count, only the place is shown.
+    breaks = [row["id"] for row in rows if metadata.get(row["id"], {}).get("chain_break")]
     if book:
         conditions["balance_kind"] = "post_book"
     assessment.append({"condition": "balance_kind", "status": "established" if book else "unknown",
         "kind": "balance_chain" if chained else "source_declaration" if book else "missing_evidence",
-        "source_ids": refs if book else [],
+        "source_ids": refs if book else [], **({"chain_breaks": breaks} if breaks else {}),
         "message": "余额链闭合，余额为本笔交易后账面余额" if chained else
             "来源明确声明本笔交易后账面余额" if book else "余额字段尚未明确为本笔交易后账面余额，或余额链在此断开"})
     # The source-ordered first posting anchors the recorded model, not the

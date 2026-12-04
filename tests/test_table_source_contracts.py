@@ -213,7 +213,7 @@ def test_same_row_pair_does_not_need_or_invent_a_cross_row_chronology():
     (["signed amount"], ["1.23"]),
     (["income", "expense"], ["1.23", "0"]),
 ])
-def test_declared_balance_effect_must_agree_with_every_explicit_effect(extra_headers, extra_values):
+def test_written_effect_stands_and_a_disagreeing_declared_pair_only_breaks(extra_headers, extra_values):
     # D4 step 6 (F11): the written credit is booked as written; the same-row
     # balances (100.00 → 98.77, a debit) no longer overturn it, only mark a break.
     plan = parse([*PAIR_HEADERS, *extra_headers],
@@ -223,7 +223,7 @@ def test_declared_balance_effect_must_agree_with_every_explicit_effect(extra_hea
 
 
 @pytest.mark.parametrize("after", ["98.78", "98.75", "98.77", "100.00"])
-def test_balance_effect_comparison_is_exact_and_never_uses_one_percent_or_one_cent_tolerance(after):
+def test_balance_effect_comparison_is_exact_and_marks_even_a_one_cent_break(after):
     # Still exact (no cent of tolerance), but a written debit of 1.24 stands and
     # the disagreeing pair only marks a break (D4 step 6, F11).
     plan = parse([*PAIR_HEADERS, "direction"], [[*OWN_ROW, "1.24", "100.00", after, "out"]])
@@ -233,7 +233,7 @@ def test_balance_effect_comparison_is_exact_and_never_uses_one_percent_or_one_ce
 
 @pytest.mark.parametrize("closed", [True, False])
 @pytest.mark.parametrize("balance_header", ["余额", "running balance", "交易后余额"])
-def test_running_balances_without_declared_same_row_before_balance_do_not_infer_direction(balance_header, closed):
+def test_running_balances_infer_an_unwritten_direction_only_where_the_chain_closes(balance_header, closed):
     # D4 step 3 (balance chain): 100.00 → 98.77 → 100.00 closes only with the
     # unwritten middle row as a debit of 1.23, so it is booked so with its
     # basis. A middle balance that closes neither side (98.78) leaves it undecided.
@@ -337,7 +337,7 @@ def test_signed_column_on_another_row_does_not_reinterpret_ordinary_negative_amo
     assert_unresolved(plan["records"][1], "negative_amount")
 
 
-def test_mixed_party_and_own_account_layout_cannot_ignore_booked_balance_conflicts():
+def test_mixed_party_and_own_account_layout_records_booked_balance_breaks():
     # The written debit of 10 stands (D4 step 6, F11); the pair 100 → 105 is
     # checked and recorded as a break, never ignored.
     plan = parse(["date", "payer account", "payee account", "account", "counterparty account",
