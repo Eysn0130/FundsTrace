@@ -2042,6 +2042,37 @@ def _closing_note(row):
     return "note"
 
 
+def _own_account_above(preamble, candidates, profile):
+    """(own account, pending note) the rows above an own-ledger header state (F3).
+
+    Only a region with no own account or card column whose shape an own
+    account completes takes one. Exactly one stated number becomes every
+    row's own account, citing its cell; several or masked numbers leave the
+    own-account mapping cell for a decision.
+    """
+    if (candidates.get("self_account") or candidates.get("self_card")
+            or _shape({**candidates, "self_account": [{}]}, profile) != "B"):
+        return None, None
+    stated = table_structure_reading.own_account(preamble, _text)
+    if stated is None:
+        return None, None
+    if stated["status"] != "one":
+        return None, {"field": "self_account", "reason": table_structure_reading.PENDING_OWN_ACCOUNT,
+                      "cells": stated["cells"]}
+    cell = stated["account"]
+    source = table_structure_reading.cited(cell)
+    common = {"index": None, "factor": Decimal(1), "unit": "元/默认基础单位", "signed": False, "unit_currency": "",
+              "basis": table_structure_reading.OWN_ACCOUNT_BASIS, "source_name": source}
+    found = {"self_account": [{**common, "source_component": cell["value"],
+                               "identity_kind": "card" if "卡" in cell["label"] and "账" not in cell["label"]
+                               and "帐" not in cell["label"] else "account"}]}
+    if stated["name"] and not candidates.get("self_name"):
+        found["self_name"] = [{**common, "source_component": stated["name"]["value"],
+                               "source_name": table_structure_reading.cited(stated["name"])}]
+    return {"candidates": found, "source": source,
+            "cell": {key: cell[key] for key in ("row", "column", "value")}}, None
+
+
 def _last_entry_row(rows, header_no):
     """1-based number of the last row below the header written with a time and an amount.
 
@@ -7051,6 +7082,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             manual_mapping_evidence=manual_mapping_evidence, currency_deselected=currency_deselected,
             reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
         preamble_withhold = _preamble_withholds_cny(raw_rows[:header_no]) if header_no else None
+        own_account, own_pending = None, None
+        if structure and header_no and not sections:
+            own_account, own_pending = _own_account_above(raw_rows[:header_no], candidates, profile)
+            if own_account:
+                actual_mode = "B"
         if verified_reference is not None:
             if (header_no != 0 or verified_reference["header_row"] != 1
                     or active_reference_policy != TRANSACTION_REFERENCE_POLICY
@@ -7108,6 +7144,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         if source_contract:
             document.update(source_contract=table_contracts.VERSION, contract_sha256=source_contract.digest,
                             amount_model=source_contract.amount_model, candidate_scope="all_region_candidates")
+        if own_pending:
+            document[table_structure_reading.PENDING_FIELD] = [own_pending]
         plan["documents"].append(document)
         member_count = 0
         ambiguous_layouts = {}
@@ -7245,6 +7283,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
 
                 declarations = _direction_declarations(headers, index, direction_error_cells, recheck_enabled)
                 tier_binding = None
+                own_account = None
                 document["header_rows"].append(index)
                 plan["mapping_evidence"].extend(_region_evidence(headers, candidates, labels, sheet["path"], index))
                 disposition, reason = "non_transaction", "repeated_header"
@@ -7291,6 +7330,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if sheet["path"] in workbook_money_issues:
                     money_problem, unit_origin = "unknown_unit", workbook_money_issues[sheet["path"]]
                 interpreted = True
+                if own_account:
+                    # The own account stated above the header (F3), cited per row.
+                    row_money_candidates = {**row_money_candidates, **own_account["candidates"]}
+                    structure_notes["own_account"] = own_account["cell"]
                 outcome, row_candidates, row_reference_policy, interpreter, options = _interpret_table_row(
                     row, row_money_candidates, actual_mode, profile, active_reference_policy, source_contract,
                     sign_contracts.get(sheet["path"]), check_direction=check_direction_declaration,
@@ -7304,6 +7347,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         row, headers, row_candidates, outcome, declarations, header_row=document["header_rows"][-1],
                         source_row=index, error_cells=direction_error_cells, interpreter=interpreter, options=options)
                 result, disposition, reason, parsed_details = outcome
+                if own_account and "source_account_column" in parsed_details:
+                    parsed_details["source_account_column"] = own_account["source"]
                 if money_problem and disposition not in {"non_transaction", "auxiliary"}:
                     result, disposition, reason = None, "unresolved", money_problem
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
