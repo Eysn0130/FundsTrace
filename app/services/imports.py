@@ -1461,12 +1461,14 @@ class _PreviewCancelled(Exception):
     pass
 
 
-async def _admit_preview(waiting):
+async def _admit_preview(waiting, admitted):
     """Wait, in arrival order, for the one preview slot.
 
     Waiting holds no parser plan, archive copy or upload bytes beyond the
     request's own spool. A request whose client disconnects, or whose task is
-    cancelled, leaves the queue without running.
+    cancelled, leaves the queue without running. admitted[0] turns true in the
+    same step that takes the slot; the caller releases it in its own finally,
+    also when this function fails afterwards.
     """
     ticket = object()
     with _preview_queue_lock:
@@ -1484,6 +1486,7 @@ async def _admit_preview(waiting):
         while True:
             with _preview_queue_lock:
                 if _preview_queue[0] is ticket and _preview_lock.acquire(blocking=False):
+                    admitted[0] = True
                     _preview_queue.pop(0)
                     return
             if disconnected.is_set():
@@ -1538,9 +1541,8 @@ async def _execute_admitted(operation, *args, receive=None, waiting=None):
     # One admitted preview at a time; later ones wait their turn (cancellable)
     # rather than holding more parser plans or ZIP copies at once. This also
     # covers directory construction; it must not re-enter admission.
-    await _admit_preview(waiting)
     cancelled = threading.Event()
-    monitor = None
+    monitor, admitted = None, [False]
 
     async def watch_disconnect():
         # Multipart parsing has already consumed the request body.
@@ -1549,6 +1551,7 @@ async def _execute_admitted(operation, *args, receive=None, waiting=None):
         cancelled.set()
 
     try:
+        await _admit_preview(waiting, admitted)
         if receive is not None:
             monitor = asyncio.create_task(watch_disconnect())
         worker = asyncio.create_task(anyio.to_thread.run_sync(operation, cancelled, *args))
@@ -1578,7 +1581,8 @@ async def _execute_admitted(operation, *args, receive=None, waiting=None):
                 with anyio.CancelScope(shield=True):
                     await asyncio.gather(monitor, return_exceptions=True)
         finally:
-            _preview_lock.release()
+            if admitted[0]:
+                _preview_lock.release()
 
 
 def _batch_notes(request):
