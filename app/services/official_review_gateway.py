@@ -47,8 +47,8 @@ class _ReviewExchange:
 
     def __init__(self, provider, prompt, offers, read, before_request, binding, tool_budget=None, *,
                  answer_schema=None):
-        # Unless the calling domain grants otherwise, each registered page may be
-        # read once and one page read again.
+        # Unless the calling domain grants otherwise, the total number of reads
+        # is the number of registered pages plus one, with no limit per page.
         if tool_budget is None:
             tool_budget = len(offers) + 1
         if type(tool_budget) is not int or tool_budget < 1:
@@ -97,9 +97,12 @@ class _ReviewExchange:
         """`versions` holds every MCP-Protocol-Version header line of the request."""
         if self.failed or self.answer is not None:
             raise ValueError("Review is closed")
-        data = wire.decode(raw)
         if path == _MCP_PATH:
-            return self._mcp(data, versions)
+            # The header is checked before the body is read, so a wrong revision
+            # is reported as such whatever the body holds.
+            self._check_version(versions)
+            return self._mcp(wire.decode(raw))
+        data = wire.decode(raw)
         if path == _WITNESS_PATH:
             return 200, _JSON, self._witness(data)
         if path != self.path:
@@ -159,22 +162,34 @@ class _ReviewExchange:
             self.answer = result
         return body
 
-    def _mcp(self, message, versions=()):
-        # One JSON-RPC message per POST, answered as plain JSON: no batch, no
-        # event stream and no server-issued session.
-        required = bool(versions) or self.mcp_settled not in _MCP_HEADERLESS
-        if self.mcp_settled is not None and required and list(versions) != [self.mcp_settled]:
+    def _check_version(self, versions):
+        # After the handshake every MCP request names the settled revision.
+        # Optional whitespace around a field value is not part of it (RFC 9110).
+        if self.mcp_settled is None:
+            return
+        values = [value.strip(" \t") for value in versions]
+        if (values or self.mcp_settled not in _MCP_HEADERLESS) and values != [self.mcp_settled]:
             if self.terminal_failure is None:
                 self.terminal_failure = "mcp_protocol_version_rejected"
             raise _VersionRejected("MCP request outside the settled revision")
+
+    def _mcp(self, message):
+        # One JSON-RPC message per POST, answered as plain JSON: no batch, no
+        # event stream and no server-issued session.
         if (type(message) is not dict or message.get("jsonrpc") != "2.0"
                 or type(params := message.get("params", {})) is not dict
                 or "id" in message and type(message["id"]) not in (int, str)):
             raise ValueError("Unapproved MCP message")
         method, notice = message.get("method"), "id" not in message
+        # Before the handshake only the version probe, the handshake itself and
+        # ping are served. After it, there is no second handshake.
+        if self.mcp_settled is None and (notice or method not in ("server/discover", "initialize", "ping")):
+            self._refuse("mcp_request_unregistered", "MCP request before the handshake")
+        if self.mcp_settled is not None and method == "initialize":
+            self._refuse("mcp_request_unregistered", "Repeated MCP handshake")
         if method == "notifications/initialized" and notice:
             reply = None
-        elif method == "server/discover" and not notice and "initialize" not in self.mcp_methods:
+        elif method == "server/discover" and not notice and self.mcp_settled is None:
             # The pinned client is expected to probe for versions before the
             # handshake and to fall back to initialize on this error.
             reply = {"error": {"code": -32601, "message": "Method not found"}}

@@ -609,7 +609,6 @@ def test_version_probe_before_the_handshake_is_answered_without_failing_the_revi
         seen["probe"] = session.rpc("server/discover", {"supportedVersions": ["2026-01-01"]})
         seen["initialize"] = session.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
                                                         "clientInfo": {"name": "synthetic-host", "version": "0"}})
-        seen["newer"] = session.rpc("initialize", {"protocolVersion": "2026-01-01"})[1]["result"]["protocolVersion"]
         seen["initialized"] = session.notify("notifications/initialized")
         seen["stream"] = session.send("/mcp", method="GET")
         seen["ping"] = session.rpc("ping")
@@ -626,20 +625,93 @@ def test_version_probe_before_the_handshake_is_answered_without_failing_the_revi
     assert seen["initialize"] == (200, {"jsonrpc": "2.0", "id": 2, "result": {
         "protocolVersion": "2025-11-25", "capabilities": {"tools": {"listChanged": False}},
         "serverInfo": {"name": "fundstrace", "version": "1"}}})
-    assert seen["newer"] == "2025-11-25"
     assert seen["initialized"] == (202, b"")
     assert seen["stream"] == seen["end"] == (405, b"")
-    assert seen["ping"] == (200, {"jsonrpc": "2.0", "id": 4, "result": {}})
-    assert seen["tools"] == (200, {"jsonrpc": "2.0", "id": 5, "result": {"tools": [{
+    assert seen["ping"] == (200, {"jsonrpc": "2.0", "id": 3, "result": {}})
+    assert seen["tools"] == (200, {"jsonrpc": "2.0", "id": 4, "result": {"tools": [{
         "name": SERVED_TOOL, "description": DESCRIPTION, "inputSchema": _schema(OFFERS)}]}})
     assert (done.answer, done.stage) == (ANSWER, "terminal_matched")
     assert done.receipt["mcp_methods"] == {
-        "server/discover": 1, "initialize": 2, "notifications/initialized": 1, "ping": 1, "tools/list": 1}
-    # Each fallback is on record: a probe without a version envelope, then both handshakes.
+        "server/discover": 1, "initialize": 1, "notifications/initialized": 1, "ping": 1, "tools/list": 1}
+    # The fallback is on record: a probe without a version envelope, then the handshake.
     assert done.receipt["mcp_versions"] == [
         {"method": "server/discover", "offered": None, "error": -32601},
-        {"method": "initialize", "asked": "2025-11-25", "answered": "2025-11-25"},
-        {"method": "initialize", "asked": "2026-01-01", "answered": "2025-11-25"}]
+        {"method": "initialize", "asked": "2025-11-25", "answered": "2025-11-25"}]
+
+
+@pytest.mark.parametrize("asked", ["2024-11-05", "2025-11-25", "2026-01-01"])
+def test_second_handshake_is_refused_and_cannot_change_the_settled_revision(asked):
+    # There is no renegotiation within a session. A second initialize, even one
+    # naming the settled revision in its header, fails the review.
+    replies = []
+
+    def script(session):
+        tools = session.connect()
+        replies.append(session.rpc("initialize", {"protocolVersion": asked, "capabilities": {},
+                                                  "clientInfo": {"name": "synthetic-host", "version": "0"}})[0])
+        # Nothing is served afterwards, with or without a header.
+        replies.append(session.send("/mcp", {"jsonrpc": "2.0", "id": 9, "method": "tools/list"}, version=None)[0])
+        return session.review(tools)
+
+    done = _review([asks("P17"), says(ANSWER)], script)
+
+    assert replies == [409, 409]
+    assert (done.answer, done.receipt, done.stage, done.reads) == (None, None, "mcp_request_unregistered", [])
+
+
+@pytest.mark.parametrize("message", [
+    {"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+    {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": SERVED_TOOL, "arguments": {"page": "P17"}}},
+    {"jsonrpc": "2.0", "method": "notifications/initialized"},
+], ids=["tools_list", "tools_call", "initialized_notice"])
+def test_mcp_request_before_the_handshake_is_refused(message):
+    replies = []
+
+    def script(session):
+        replies.append(session.send("/mcp", message)[0])
+        # The failed review serves nothing more, the handshake included.
+        replies.append(session.send("/mcp", {"jsonrpc": "2.0", "id": 2, "method": "server/discover"})[0])
+        return ""
+
+    done = _review([asks("P17"), says(ANSWER)], script)
+
+    assert replies == [409, 409]
+    assert (done.answer, done.receipt, done.stage, done.reads, done.seen) == (
+        None, None, "mcp_request_unregistered", [], [])
+
+
+def test_review_that_never_handshakes_cannot_read_over_mcp():
+    # The reviewer's sequence: no probe, no initialize, then a listing and a read
+    # without any version header.
+    statuses = []
+
+    def script(session):
+        statuses.append(session.send("/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/list"})[0])
+        tools = [{"type": "function", "function": {"name": TOOL, "description": DESCRIPTION,
+                                                   "parameters": _schema(OFFERS)}}]
+        statuses.append(session.ask([USER], tools)[0])
+        statuses.append(session.rpc("tools/call", {"name": SERVED_TOOL, "arguments": {"page": "P17"}})[0])
+        return ""
+
+    done = _review([asks("P17"), says(ANSWER)], script)
+
+    assert statuses == [409, 409, 409]
+    assert (done.answer, done.receipt, done.stage, done.reads) == (None, None, "mcp_request_unregistered", [])
+    assert "mcp_versions" not in (done.receipt or {})
+
+
+def test_probe_and_ping_are_served_before_the_handshake():
+    replies = []
+
+    def script(session):
+        replies.append(session.rpc("ping")[0])
+        replies.append(session.rpc("server/discover", PROBE)[1]["error"]["code"])
+        return session.review()
+
+    done = _review([says(ANSWER)], script)
+
+    assert replies == [200, -32601]
+    assert (done.answer, done.stage) == (ANSWER, "terminal_matched")
 
 
 def test_handshake_asking_the_probe_only_revision_lands_on_a_listed_revision_and_is_recorded():
@@ -681,8 +753,8 @@ def test_mcp_requests_after_the_handshake_carry_the_settled_revision():
 
 
 @pytest.mark.parametrize("version", [
-    None, "2025-06-18", "2026-07-28", "", "2025-11-25 ", "2025-11-25,2025-11-25",
-], ids=["absent", "listed_other", "probe_revision", "empty", "padded", "repeated"])
+    None, "2025-06-18", "2026-07-28", "", "2025-11-25,2025-11-25", "2025-11-25 2025-11-25", "2025-11-2",
+], ids=["absent", "listed_other", "probe_revision", "empty", "repeated", "doubled", "truncated"])
 @pytest.mark.parametrize("method", ["notifications/initialized", "tools/list", "ping", "tools/call"])
 def test_mcp_request_without_the_settled_revision_header_gets_400_and_fails_the_review(version, method):
     replies = []
@@ -707,6 +779,47 @@ def test_mcp_request_without_the_settled_revision_header_gets_400_and_fails_the_
     assert replies == [VERSION_REJECTED, REFUSED]
     assert (done.answer, done.receipt, done.stage, done.seen) == (
         None, None, "mcp_protocol_version_rejected", [])
+
+
+@pytest.mark.parametrize("version", ["2025-11-25 ", " 2025-11-25", "\t2025-11-25\t", "  2025-11-25  "],
+                         ids=["trailing", "leading", "tabs", "both"])
+def test_whitespace_around_the_header_value_is_not_part_of_it(version):
+    # RFC 9110 field values exclude the optional whitespace around them.
+    replies = []
+
+    def script(session):
+        tools = session.connect()
+        replies.append(session.send("/mcp", {"jsonrpc": "2.0", "id": 9, "method": "ping"}, version=version)[0])
+        return session.review(tools)
+
+    done = _review([says(ANSWER)], script)
+
+    assert replies == [200]
+    assert (done.answer, done.stage) == (ANSWER, "terminal_matched")
+
+
+@pytest.mark.parametrize("body", [b"{not json", b"\xff\xfe\x00", b'[{"jsonrpc":"2.0","id":1,"method":"ping"}]'],
+                         ids=["broken_json", "not_utf8", "batch"])
+def test_bad_header_is_reported_before_the_body_is_read(body):
+    replies = []
+
+    def script(session):
+        session.connect()
+        conn = HTTPConnection("127.0.0.1", session.port, timeout=10)
+        try:
+            conn.request("POST", "/mcp", body, {"Content-Type": "application/json",
+                                                "Authorization": "Bearer " + session.key,
+                                                "MCP-Protocol-Version": "2025-06-18"})
+            response = conn.getresponse()
+            replies.append((response.status, json.loads(response.read())))
+        finally:
+            conn.close()
+        return ""
+
+    done = _review([], script)
+
+    assert replies == [VERSION_REJECTED]
+    assert done.stage == "mcp_protocol_version_rejected"
 
 
 def test_two_header_lines_are_not_the_settled_revision():
@@ -916,6 +1029,7 @@ def test_each_tool_name_is_answered_only_over_its_own_transport():
         return _plugin_review(session, TOOL)
 
     def plugin_name_over_mcp(session):
+        session.connect()
         tools = _native_request([], name=PLUGIN_TOOL)["tools"]
         statuses.append(session.call_tool(session.ask([USER], tools)[2])[0])
         return ""
@@ -1029,13 +1143,17 @@ def _image_request(turns, tools):
 
 
 def _image_review(replies, script):
+    """One image review through the product's approved-cell entry, which sets its read grant."""
     with _model(replies) as (port, seen):
         provider = pdf_cell_review.PixelProvider({MODEL: ("127.0.0.1", port)}, Host(script, IMAGE_QUESTION),
                                                  wire.CHAT, "e" * 48)
+        scope = SimpleNamespace(case="7", source="a" * 32, question=IMAGE_QUESTION, pixel_hash="f" * 64,
+                                pixels=lambda label: (PNG, (40, 12)), fresh=lambda: None,
+                                claim_once=lambda directory: None)
+        cell = pdf_cell_review.ApprovedCell(scope, lambda: provider, None, lambda: True)
         try:
-            answer = provider._review(IMAGE_QUESTION, ["P1"], lambda page: (PNG, (40, 12)), lambda: None,
-                                      SimpleNamespace(pixel_hash="f" * 64), tool_budget=1)
-        except models.ProviderError:
+            answer = cell.observe("7", "a" * 32)["proposal"]
+        except ServiceError:
             answer = None
     return answer, provider, seen
 
@@ -1045,7 +1163,7 @@ def test_image_review_keeps_the_plugin_tool_and_lists_nothing_over_mcp():
     listed = []
 
     def script(session):
-        listed.append(session.rpc("tools/list")[1]["result"]["tools"])
+        listed.append(session.connect())
         assert session.send("/v1/chat/completions", _image_request([IMAGE_USER], [IMAGE_TOOL]))[0] == 200
         status, body = session.send("/read_source_witness", {"page": "P1", "tool_call_id": "call_1"})
         assert (status, json.loads(body)) == (200, {"page": "P1", "width": 40, "height": 12, "sha256": digest,
@@ -1066,7 +1184,7 @@ def test_image_review_keeps_the_plugin_tool_and_lists_nothing_over_mcp():
     answer, provider, seen = _image_review([asks("P1", name=PLUGIN_TOOL), says({"reading": "合成读数"})], script)
 
     assert (answer, listed, len(seen)) == ({"reading": "合成读数"}, [[]], 2)
-    assert provider.official_review_receipt["tool_count"] == 1
+    assert (provider.official_review_receipt["tool_count"], provider.official_review_receipt["tool_budget"]) == (1, 1)
     assert provider.official_review_receipt["witness"]["png_sha256"] == digest
     assert "tool" not in provider.official_review_receipt["witness"]
 
@@ -1075,6 +1193,7 @@ def test_image_review_refuses_a_read_over_mcp():
     statuses = []
 
     def script(session):
+        session.connect()
         statuses.append(session.send("/v1/chat/completions", _image_request([IMAGE_USER], [IMAGE_TOOL]))[0])
         statuses.append(session.rpc("tools/call", {"name": SERVED_TOOL, "arguments": {"page": "P1"}})[0])
         return ""
@@ -1084,3 +1203,31 @@ def test_image_review_refuses_a_read_over_mcp():
     assert statuses == [200, 409]
     assert (answer, provider.official_review_receipt, provider.last_review_stage) == (
         None, None, "mcp_request_unregistered")
+
+
+def test_image_review_grants_one_read_and_refuses_a_second():
+    encoded, digest = b64encode(PNG).decode(), sha256(PNG).hexdigest()
+    statuses = []
+
+    def script(session):
+        statuses.append(session.send("/v1/chat/completions", _image_request([IMAGE_USER], [IMAGE_TOOL]))[0])
+        statuses.append(session.send("/read_source_witness", {"page": "P1", "tool_call_id": "call_1"})[0])
+        note = (f"Image sha256:{digest}; request preview 40x12px. "
+                "It may be resized or re-encoded; source dimensions, format, and byte size may differ.")
+        turns = [IMAGE_USER,
+                 {"role": "assistant", "content": None, "tool_calls": [{
+                     "id": "call_1", "type": "function",
+                     "function": {"name": PLUGIN_TOOL, "arguments": '{"page":"P1"}'}}]},
+                 {"role": "tool", "content": note, "tool_call_id": "call_1"},
+                 {"role": "user", "content": [{"type": "text", "text": "Attached image(s) from tool result:"},
+                                              {"type": "image_url", "image_url": {
+                                                  "url": "data:image/png;base64," + encoded}}]}]
+        statuses.append(session.send("/v1/chat/completions", _image_request(turns, []))[0])
+        return ""
+
+    answer, provider, seen = _image_review([asks("P1", name=PLUGIN_TOOL), asks("P1", "call_2", PLUGIN_TOOL)], script)
+
+    assert statuses == [200, 200, 409]
+    assert (answer, provider.official_review_receipt, provider.last_review_stage) == (
+        None, None, "tool_budget_exceeded")
+    assert len(seen) == 2
