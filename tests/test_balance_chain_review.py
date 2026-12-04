@@ -292,3 +292,47 @@ def test_mid2_the_chain_cache_keeps_the_current_revision_only(client, make_case)
     balance_chain.ledger_evidence(cid, ids)
     second = db.q_raw("select revision from analysis_state where case_id=?", [cid])[0]["revision"]
     assert second != first and revisions() == {second}
+
+
+def cancelled_pair(after_direction):
+    """32-column feedback archive: 100 (witness, out 1), a cancelled original
+    (out 10 → 90) and its reversal (冲正 → 100), then 95 and 93."""
+    from test_table_cancellations import source, transaction
+    rows = [transaction(),
+            transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00",
+                           "交易流水号": "SYN-PAIR"}),
+            transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "交易余额": "100.00",
+                           "摘要说明": "冲正", "交易流水号": "SYN-PAIR"}),
+            transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "5.00", "交易余额": "95.00",
+                           "收付标志": after_direction, "交易流水号": "SYN-AFTER"}),
+            transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "2.00", "交易余额": "93.00",
+                           "交易流水号": "SYN-LAST"})]
+    return source(rows)[1]
+
+
+def test_a_cancelled_pair_breaks_the_chain_in_place_at_import(client, make_case):
+    # Read across the pair, 100 → 95 would prove the 5.00 an outflow; the
+    # cancelled rows break the chain where they stand, so it stays pending.
+    cid = make_case("Synthetic cancelled pair at import")
+    view, _ = imported(client, cid, cancelled_pair(""), filename="synthetic.zip")
+    found = records(client, cid, view)
+    assert [found[row]["disposition"] for row in (3, 4)] == ["cancelled", "cancelled"]  # still shown
+    assert (found[5]["disposition"], found[5]["reason_code"]) == ("unresolved", "missing_direction")
+    value = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert value["amount_totals"] == [{"currency": "CNY", "amount": "3.00"}]  # 1.00 + 2.00, nothing cancelled
+
+
+def test_a_cancelled_pair_breaks_the_chain_in_place_at_analysis(client, make_case):
+    from app import event_resolution
+    cid = make_case("Synthetic cancelled pair at analysis")
+    imported(client, cid, cancelled_pair("出"), filename="synthetic.zip")
+    flows = {(row["trade_no"], row["amount"]): row for row in observations(client, cid)}
+    metadata = event_resolution.ledger_metadata(cid, [int(row["id"]) for row in flows.values()])
+    kind = {key: metadata.get(row["id"], {}).get("balance_kind", "unknown") for key, row in flows.items()}
+    # The witness has no neighbour left to close with; 95 → 93 closes after the break.
+    assert kind == {("SYN-WITNESS", "1.00"): "unknown", ("SYN-PAIR", "10.00"): "unknown",
+                    ("SYN-PAIR", "-10.00"): "unknown", ("SYN-AFTER", "5.00"): "post_book",
+                    ("SYN-LAST", "2.00"): "post_book"}
+    assert metadata[flows[("SYN-AFTER", "5.00")]["id"]]["chain_break"] is True
+    value = client.get(f"/api/v1/cases/{cid}/stats").json()
+    assert value["amount_totals"] == [{"currency": "CNY", "amount": "8.00"}]

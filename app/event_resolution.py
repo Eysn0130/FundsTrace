@@ -751,7 +751,6 @@ def ledger_metadata(case_id, flow_ids):
         return {}
     result = _explicit_metadata(case_id, flow_ids)
     evidence = balance_chain.ledger_evidence(case_id, flow_ids)
-    balance_chain.withhold_by_statements(case_id, evidence)
     for flow_id, chain in evidence.items():
         declared = result.get(flow_id)
         if declared is None or declared.get("undeclared"):

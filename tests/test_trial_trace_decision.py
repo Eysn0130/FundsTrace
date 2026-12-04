@@ -279,22 +279,18 @@ def test_conflicting_balance_basis_in_another_active_original_stays_pending(clie
     assert answer["packet"]["facts"]["conditional_group_share"] is None
 
 
-# Review N1: a statement withholds the chain only over its own period. Over
-# 09:04-09:05 it covers TARGET1 alone; the range's opening (SOURCE) and
-# closing (TARGET2) balances stay proved and the rule admits the range. Over
-# 09:06 it covers the closing row, and the conflict stays pending.
-@pytest.mark.parametrize(("since", "until", "status"), [("09:04", "09:05", "accepted"), ("09:06", "09:06", "pending")])
+# A statement covering any record of a closed segment withholds the whole
+# segment (its balances are all of one kind): 09:04-09:05 covers TARGET1 only,
+# yet the one segment from SOURCE to TARGET2 is no longer a book balance.
+@pytest.mark.parametrize(("since", "until"), [("09:04", "09:05"), ("09:06", "09:06")])
 def test_conflicting_balance_basis_in_a_different_directory_of_the_same_original_stays_pending(
-        client, make_case, monkeypatch, since, until, status):
+        client, make_case, monkeypatch, since, until):
     provider(client, monkeypatch)
     case = make_case()
     intake(client, case, {LEDGER_PATH: ledger(), NOTE_PATH: declaration(),
                           "supplement/other.txt": declaration(since=since, until=until, balance=AVAILABLE)})
     answer = post_review(client, case, selection(client, case))
-    assert answer["receipt"]["status"] == status
-    if status == "accepted":
-        assert (answer["state"], answer["receipt"]["lower"], answer["receipt"]["upper"]) == ("rule", "7.85", "11.15")
-        return
+    assert answer["receipt"]["status"] == "pending"
     assert answer["packet"]["facts"]["conditional_group_share"] is None
 
 

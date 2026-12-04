@@ -3364,7 +3364,7 @@ def _ledger_sign(result):
     return 0
 
 
-def _chain_amounts(plan, candidates, chain_rows):
+def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset()):
     """Read each member's own-account streams for the movements the chain proves.
 
     Every data row keeps its physical place (balance_chain.streams): a
@@ -3399,6 +3399,9 @@ def _chain_amounts(plan, candidates, chain_rows):
                                         balance_chain.clock(stamp, result.get("trade_time_utc") is not None))
         else:
             stream, entry = balance_chain.pending_entry(stashed[3], record["disposition"])
+        if record["source_row"] in breaks:
+            # A cancelled original or reversal breaks its stream in place.
+            entry = balance_chain.Entry(None, ())
         members[record["member_path"]].append((stream, key, entry))
     proved = {}
     for rows in members.values():
@@ -6488,7 +6491,7 @@ def parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vou
           _prove_previous_money=False, _reported_bank_name_roles=False, _retain_physical_csv=False,
           _source_column_edits=None, _direction_alternatives=False, _reported_direction_codes=False,
           _ordinary_source_posting=False, _posting_selection=None, _transaction_text_columns=False,
-          _foreign_elsewhere=None, _report_currency_notes=False):
+          _foreign_elsewhere=None, _report_currency_notes=False, _chain_breaks=frozenset()):
     if profile is None:
         profile = TIME_ROLE_XLS_PROFILE if suffix.lower() == ".xls" else PROFILE
     # New exact cross-field arithmetic is independent of ambient Decimal
@@ -6509,7 +6512,7 @@ def parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vou
                           direction_alternatives=_direction_alternatives, reported_direction_codes=_reported_direction_codes,
                           ordinary_source_posting=_ordinary_source_posting, posting_selection=_posting_selection,
                           transaction_text_columns=_transaction_text_columns, foreign_elsewhere=_foreign_elsewhere,
-                          report_currency_notes=_report_currency_notes)
+                          report_currency_notes=_report_currency_notes, chain_breaks=_chain_breaks)
     return _parse(source, suffix=suffix, mode=mode, mapping=mapping,
                   reference_policy=reference_policy, voucher_reference=voucher_reference,
                   profile=profile, details_pool=_details_pool,
@@ -6523,7 +6526,7 @@ def parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vou
                   direction_alternatives=_direction_alternatives, reported_direction_codes=_reported_direction_codes,
                   ordinary_source_posting=_ordinary_source_posting, posting_selection=_posting_selection,
                   transaction_text_columns=_transaction_text_columns, foreign_elsewhere=_foreign_elsewhere,
-                  report_currency_notes=_report_currency_notes)
+                  report_currency_notes=_report_currency_notes, chain_breaks=_chain_breaks)
 
 
 def _region_row_headers(headers, profile):
@@ -6716,7 +6719,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
            direction_alternatives=False, reported_direction_codes=False, ordinary_source_posting=False,
            posting_selection=None, transaction_text_columns=False, foreign_elsewhere=None,
           withhold_sheets=None, report_currency_notes=False, withhold_yen=None, chain_amounts=None,
-          chain_readings=None, chain_carry=None):
+          chain_readings=None, chain_carry=None, chain_breaks=frozenset()):
     """Interpret every source record and return a write-free versioned plan.
 
     foreign_elsewhere names another member of the same upload that states a
@@ -6731,6 +6734,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     the chain changes; everything after a reading is replayed as before.
     chain_carry holds the first pass's unit declarations and later-header
     checks, which the second pass, reading the same rows, finds again.
+    chain_breaks names source rows a caller found cancelled (a matched
+    original and its reversal): the chain breaks at them in place.
     """
     arguments = dict(locals())
     suffix = suffix.lower()
@@ -7782,7 +7787,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         plan["members"].append({"member_path": sheet["path"], "role": "table", "sha256": sheet["sha256"], "size_bytes": sheet["size"], "encoding": sheet["encoding"], "row_count": member_count})
     if use_tiers and not recorded_tier:
         raise TableImportError("分层规则无法重放已登记的表头边界")
-    if precision_candidates and (proved := _chain_amounts(plan, precision_candidates, chain_rows)):
+    if precision_candidates and (proved := _chain_amounts(plan, precision_candidates, chain_rows, chain_breaks)):
         plan["rows"].clear()
         plan["records"].clear()
         note_rows.clear()

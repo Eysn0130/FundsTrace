@@ -2243,22 +2243,26 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 if profile in CANCELLATION_PROFILES:
                                     context.prec = max(context.prec, 50)
                                 working_pool()
+                                fresh_decode = decoded_csv is not None
+
+                                def parse_member(decoded, chain_breaks=frozenset()):
+                                    return table_import.parse(
+                                        io.BytesIO(payload), suffix=suffix,
+                                        profile=member_profile,
+                                        _ordinary_source_posting=ordinary_source_posting,
+                                        reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
+                                                          if profile in REFERENCE_PROFILES else None),
+                                        _details_pool=details_pool,
+                                        _defer_occurrence_binding=profile in EVIDENCE_PROFILES,
+                                        _retain_csv_format=profile in CANCELLATION_PROFILES and suffix == ".csv",
+                                        _decoded_csv=decoded,
+                                        _trial_archive_member=trial_members and suffix in {".csv", ".xlsx"},
+                                        transaction_status_policy=transaction_status_policy,
+                                        _foreign_elsewhere=(_member_notes or {}).get(path),
+                                        _report_currency_notes=_collect is not None, _chain_breaks=chain_breaks)
                                 part = (_auxiliary(payload, path, header, encoding, role, evidence=profile in EVIDENCE_PROFILES and not source_auxiliary,
                                                    native_observations=native_observations, delimiter=delimiter) if role
-                                        else table_import.parse(
-                                            io.BytesIO(payload), suffix=suffix,
-                                            profile=member_profile,
-                                            _ordinary_source_posting=ordinary_source_posting,
-                                            reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
-                                                              if profile in REFERENCE_PROFILES else None),
-                                            _details_pool=details_pool,
-                                            _defer_occurrence_binding=profile in EVIDENCE_PROFILES,
-                                            _retain_csv_format=profile in CANCELLATION_PROFILES and suffix == ".csv",
-                                            _decoded_csv=decoded_csv,
-                                            _trial_archive_member=trial_members and suffix in {".csv", ".xlsx"},
-                                            transaction_status_policy=transaction_status_policy,
-                                            _foreign_elsewhere=(_member_notes or {}).get(path),
-                                            _report_currency_notes=_collect is not None))
+                                        else parse_member(decoded_csv))
                             if _collect is not None and not role:
                                 if part.pop("_currency_note", None):
                                     _collect["notes"][path] = True
@@ -2280,6 +2284,24 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                         and part.get("profile") not in table_import.TRIAL_TABLE_PROFILES):
                                     table_cancellations.apply(part, payload, allow_feedback28=profile in EVIDENCE_PROFILES or native_observations,
                                                               csv_format=part.get("_csv_format"))
+                                    cancelled = frozenset(record["source_row"] for record in part["records"]
+                                                          if record["disposition"] == "cancelled")
+                                    if cancelled and any("balance_chain_basis" in record["details"] for record in part["records"]):
+                                        # The balance chain breaks at a cancelled pair in place; read
+                                        # the member again so no row is proved through it.
+                                        part.pop("_csv_format", None)
+                                        with localcontext() as context:
+                                            context.prec = max(context.prec, 50)
+                                            working_pool()
+                                            part = parse_member(table_import._DecodedCSV(payload, suffix, profile)
+                                                                if fresh_decode else None, cancelled)
+                                        if _collect is not None:
+                                            if part.pop("_currency_note", None):
+                                                _collect["notes"][path] = True
+                                            if part.pop("_default_cny", False):
+                                                _collect["defaulted"].add(path)
+                                        table_cancellations.apply(part, payload, allow_feedback28=profile in EVIDENCE_PROFILES or native_observations,
+                                                                  csv_format=part.get("_csv_format"))
                             finally:
                                 part.pop("_csv_format", None)
                         except table_import.TableImportError as error:

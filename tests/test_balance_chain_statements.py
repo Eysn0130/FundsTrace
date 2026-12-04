@@ -101,3 +101,38 @@ def test_a_description_of_one_account_withholds_only_that_account(client, make_c
     # One call over both ledgers: A keeps its chain, only B's gives way.
     assert found == [("SYN-A", "post_book")] * 5 + [("SYN-B", "unknown")] * 2
     assert totals(client, case) == CHAINED
+
+
+# 17.21 breaks the ledger twice: SOURCE, OTHER-OUT (09:00-09:01) close as one
+# segment, OTHER-IN stands alone, TARGET1, TARGET2 (09:05-09:06) another.
+SEGMENTED = ledger("17.21")
+
+
+def kinds(client, case):
+    flows = client.get(f"/api/v1/cases/{case}/flows?granularity=observations").json()["items"]
+    metadata = event_resolution.ledger_metadata(case, [int(row["id"]) for row in flows])
+    return {row["trade_no"]: metadata[row["id"]]["balance_kind"] for row in flows}
+
+
+@pytest.mark.parametrize(("since", "until", "expected"), [
+    # One covered record withholds its whole segment, never the other one.
+    ("09:05", "09:05", {"SOURCE": "post_book", "OTHER-OUT": "post_book", "TARGET1": "unknown", "TARGET2": "unknown"}),
+    ("09:00", "09:00", {"SOURCE": "unknown", "OTHER-OUT": "unknown", "TARGET1": "post_book", "TARGET2": "post_book"}),
+], ids=["later-segment", "earlier-segment"])
+@pytest.mark.parametrize("order", ["together", "note-first", "note-last", "package"])
+def test_a_description_withholds_the_closed_segment_it_covers(client, make_case, trial, since, until, expected, order):
+    case = make_case(f"Synthetic segment statement {order}")
+    note = declaration(since=since, until=until, balance=AVAILABLE)
+    if order == "together":
+        intake(client, case, {LEDGER_PATH: SEGMENTED, NOTE_PATH: note})
+    elif order == "note-first":
+        intake_note(client, case, note)
+        intake(client, case, {LEDGER_PATH: SEGMENTED})
+    else:
+        intake(client, case, {LEDGER_PATH: SEGMENTED})
+        intake_note(client, case, note)
+    if order == "package":
+        case = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
+    found = kinds(client, case)
+    assert found.pop("OTHER-IN") == "unknown"  # alone between two breaks
+    assert found == expected
