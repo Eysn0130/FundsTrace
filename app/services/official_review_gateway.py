@@ -1,8 +1,10 @@
 """Local transport for approved original-source reviews in the official host."""
+from copy import deepcopy
 from hashlib import sha256
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
+import re
 import secrets
 from threading import Lock, Thread, Timer
 
@@ -12,11 +14,22 @@ from .cases import ServiceError
 
 _WITNESS_PATH = "/read_source_witness"
 _MCP_PATH = "/mcp"
-# One plain JSON reply per POST reads the same under each of these revisions.
-# A client asking for any other is offered the second. The list and that
-# fallback come from reading the pinned client's source; a run with the pinned
-# host has yet to confirm them.
+# One plain JSON reply per POST reads the same under each of these revisions,
+# latest first. A client asking for any other is offered the latest, as the
+# specification recommends. The pinned client first
+# probes with server/discover offering 2026-07-28, a revision without an
+# initialize handshake; the gate refuses the probe and the client falls back to
+# initialize with 2025-11-25 (run with the pinned host on 2026-12-03). The
+# receipt records each version exchange.
 _MCP_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
+_MCP_VERSION = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_MCP_VERSION_META = "io.modelcontextprotocol/protocolVersion"
+# MCP-Protocol-Version arrived in 2025-06-18. After a handshake every MCP
+# request must name the settled revision in it; only a handshake settled on an
+# earlier revision may leave it out.
+_MCP_HEADERLESS = ("2025-03-26", "2024-11-05")
+_VERSION_REJECTED = models._json({"jsonrpc": "2.0", "error": {
+    "code": -32000, "message": "Bad Request: Unsupported protocol version"}, "id": None}).encode()
 _JSON = "application/json"
 
 
@@ -24,12 +37,20 @@ def _digest(value):
     return sha256(value).hexdigest()
 
 
+class _VersionRejected(ValueError):
+    """An MCP request after the handshake that does not name the settled revision."""
+
+
 class _ReviewExchange:
     # The host's profile decides which registered name it offers the model.
     tool_names = wire.TOOL_NAMES
 
-    def __init__(self, provider, prompt, offers, read, before_request, binding, tool_budget=1, *,
+    def __init__(self, provider, prompt, offers, read, before_request, binding, tool_budget=None, *,
                  answer_schema=None):
+        # Unless the calling domain grants otherwise, the total number of reads
+        # is the number of registered pages plus one, with no limit per page.
+        if tool_budget is None:
+            tool_budget = len(offers) + 1
         if type(tool_budget) is not int or tool_budget < 1:
             raise ValueError("Invalid review tool budget")
         if answer_schema is not None and type(answer_schema) is not dict:
@@ -55,6 +76,8 @@ class _ReviewExchange:
         self.tool_receipt = None
         self.rounds = []
         self.mcp_methods = {}
+        self.mcp_versions = []
+        self.mcp_settled = None
         self.answer = None
         self.failed = False
         self.terminal_failure = None
@@ -70,12 +93,16 @@ class _ReviewExchange:
             self.terminal_failure = stage
         raise ValueError(message)
 
-    def accept(self, path, raw):
+    def accept(self, path, raw, versions=()):
+        """`versions` holds every MCP-Protocol-Version header line of the request."""
         if self.failed or self.answer is not None:
             raise ValueError("Review is closed")
-        data = wire.decode(raw)
         if path == _MCP_PATH:
-            return self._mcp(data)
+            # The header is checked before the body is read, so a wrong revision
+            # is reported as such whatever the body holds.
+            self._check_version(versions)
+            return self._mcp(wire.decode(raw))
+        data = wire.decode(raw)
         if path == _WITNESS_PATH:
             return 200, _JSON, self._witness(data)
         if path != self.path:
@@ -122,16 +149,29 @@ class _ReviewExchange:
         if isinstance(result, wire.WitnessCall):
             if self.pages and result.name != self.tool:
                 self._refuse("native_stream_rejected", "Review tool under a name this review did not offer")
-            if len(self.rounds) + (self.call is not None) >= self.tool_budget:
-                self._refuse("tool_budget_exceeded", "Review tool outside its budget")
+            # Scope first: a page outside the registered ones is refused as such
+            # even when the call is also beyond the budget.
             if result.page not in self.pages or self.read is None:
                 raise ValueError("Review tool outside its original scope")
+            if len(self.rounds) + (self.call is not None) >= self.tool_budget:
+                self._refuse("tool_budget_exceeded", "Review tool outside its budget")
             if self.call is not None:
                 self.rounds.append((self.call, self.witness, self.tool_receipt))
             self.call, self.witness, self.read_attempted, self.tool_receipt = result, None, False, None
         else:
             self.answer = result
         return body
+
+    def _check_version(self, versions):
+        # After the handshake every MCP request names the settled revision.
+        # Optional whitespace around a field value is not part of it (RFC 9110).
+        if self.mcp_settled is None:
+            return
+        values = [value.strip(" \t") for value in versions]
+        if (values or self.mcp_settled not in _MCP_HEADERLESS) and values != [self.mcp_settled]:
+            if self.terminal_failure is None:
+                self.terminal_failure = "mcp_protocol_version_rejected"
+            raise _VersionRejected("MCP request outside the settled revision")
 
     def _mcp(self, message):
         # One JSON-RPC message per POST, answered as plain JSON: no batch, no
@@ -141,12 +181,22 @@ class _ReviewExchange:
                 or "id" in message and type(message["id"]) not in (int, str)):
             raise ValueError("Unapproved MCP message")
         method, notice = message.get("method"), "id" not in message
+        # Before the handshake only the version probe, the handshake itself and
+        # ping are served. After it, there is no second handshake.
+        if self.mcp_settled is None and (notice or method not in ("server/discover", "initialize", "ping")):
+            self._refuse("mcp_request_unregistered", "MCP request before the handshake")
+        if self.mcp_settled is not None and method == "initialize":
+            self._refuse("mcp_request_unregistered", "Repeated MCP handshake")
         if method == "notifications/initialized" and notice:
             reply = None
-        elif method == "server/discover" and not notice and "initialize" not in self.mcp_methods:
+        elif method == "server/discover" and not notice and self.mcp_settled is None:
             # The pinned client is expected to probe for versions before the
             # handshake and to fall back to initialize on this error.
             reply = {"error": {"code": -32601, "message": "Method not found"}}
+            meta = params.get("_meta")
+            offered = meta.get(_MCP_VERSION_META) if type(meta) is dict else None
+            self.mcp_versions.append({"method": method, "error": -32601, "offered":
+                                      offered if type(offered) is str and _MCP_VERSION.fullmatch(offered) else None})
         elif notice:
             self._refuse("mcp_request_unregistered", "Unregistered MCP notification")
         else:
@@ -161,7 +211,12 @@ class _ReviewExchange:
         if method == "initialize":
             # Version choice pending a run with the pinned host, see _MCP_VERSIONS.
             asked = params.get("protocolVersion")
-            return {"protocolVersion": asked if asked in _MCP_VERSIONS else _MCP_VERSIONS[1],
+            if type(asked) is not str or not _MCP_VERSION.fullmatch(asked):
+                raise ValueError("Unapproved MCP handshake")
+            answered = asked if asked in _MCP_VERSIONS else _MCP_VERSIONS[0]
+            self.mcp_versions.append({"method": method, "asked": asked, "answered": answered})
+            self.mcp_settled = answered
+            return {"protocolVersion": answered,
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": wire.MCP_SERVER, "version": "1"}}
         if method == "ping":
@@ -241,6 +296,8 @@ class _ReviewExchange:
             proof["witnesses"] = receipts
         if self.mcp_methods:
             proof["mcp_methods"] = self.mcp_methods
+        if self.mcp_versions:
+            proof["mcp_versions"] = self.mcp_versions
         return proof
 
 
@@ -254,7 +311,8 @@ class _ReviewExchange:
         else:
             answer = {"mode": "none", "reason": "disabled_by_configuration"
                       if self.provider.answer_format == "none" else "tools_offered"}
-        return {"serialization": wire.SERIALIZATION, "fixed_fields": dict(wire.FIXED_FIELDS), "answer_format": answer}
+        return {"serialization": wire.SERIALIZATION, "fixed_fields": deepcopy(wire.FIXED_FIELDS),
+                "answer_format": answer}
 
 
 class OfficialReviewProvider(models._LoopbackProvider):
@@ -291,8 +349,9 @@ class OfficialReviewProvider(models._LoopbackProvider):
         return self._review(material + "\n请按上面字段原样给一个JSON对象。", {}, None, before_request, None,
                             answer_schema=schema)
 
-    def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=1, answer_schema=None):
-        """`tool_budget` is the calling domain's grant of source reads for this one review.
+    def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None):
+        """`tool_budget` is the calling domain's grant of source reads for this one review,
+        by default the number of registered pages plus one.
 
         `answer_schema`, when the domain has one, constrains the answer of a review that offers no tool.
         """
@@ -301,7 +360,7 @@ class OfficialReviewProvider(models._LoopbackProvider):
 
     exchange_type = _ReviewExchange
 
-    def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=1, answer_schema=None):
+    def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None):
         self.official_review_receipt = None
         self.last_review_stage = "review_unavailable"
         session = self.exchange_type(self, prompt, offers, read, fresh, binding, tool_budget,
@@ -338,7 +397,12 @@ class OfficialReviewProvider(models._LoopbackProvider):
                             amount = int(self.headers.get("Content-Length", "0"))
                             if not 1 <= amount <= models._MAX_BYTES:
                                 raise ValueError("Review request outside size allowance")
-                            status, mime, data = session.accept(self.path, self.rfile.read(amount))
+                            status, mime, data = session.accept(
+                                self.path, self.rfile.read(amount),
+                                self.headers.get_all("MCP-Protocol-Version") or ())
+                        except _VersionRejected:
+                            status, data = 400, _VERSION_REJECTED
+                            session.failed = True
                         except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OSError,
                                 HTTPException, ServiceError, models.ProviderError):
                             session.failed = True
