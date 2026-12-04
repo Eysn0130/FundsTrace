@@ -108,12 +108,13 @@ def source_time_value(raw, *, compact_offset=True):
 # Ordinary date-time spellings with one meaning (maintainer list F10,
 # 2026-12-04), rewritten in the historical year-first form a reader parses as
 # before: 2024年01月05日 09时05分03秒, 20240105 09:05:03, a clock 09.05.03 and a
-# nine-digit (nanosecond) fraction, kept to microseconds while the cell keeps it.
+# fraction of seven to nine digits (.NET ticks, nanoseconds), kept to
+# microseconds while the cell keeps every digit.
 _CJK_STAMP = re.compile(r"(\d{4})年(\d{1,2})月(\d{1,2})日\s*(?:(\d{1,2})[时時](\d{1,2})分(?:(\d{1,2})秒)?)?")
 _DAY_MONTH_YEAR = re.compile(r"(\d{1,2})([-/.])(\d{1,2})\2(\d{4})((?:[ T].*)?)", re.S)
 _COMPACT_DAY = re.compile(r"(\d{4})(\d{2})(\d{2})[ T](\d{1,2}:\d{2}.*)", re.S)
 _DOTTED_CLOCK = re.compile(r"(.*\d)([ T])(\d{1,2})\.(\d{2})\.(\d{2})", re.S)
-_LONG_FRACTION = re.compile(r"(.*\d:\d{2}\.\d{6})\d{3}", re.S)
+_LONG_FRACTION = re.compile(r"(.*\d:\d{2}\.\d{6})\d{1,3}", re.S)
 
 
 def day_month_parts(raw):
@@ -149,13 +150,14 @@ def plain_time(raw, *, day_month=None):
 
 def plain_clock(raw):
     """A clock spelling in the historical form, or None (F10): 09.05.03, a
-    nanosecond fraction, and 90503, Excel's HMMSS without its leading zero.
+    fraction of seven to nine digits, and 90503, Excel's HMMSS without its
+    leading zero.
 
     Only a clock cell beside a separate date has these readings.
     """
     if match := re.fullmatch(r"(\d{1,2})\.(\d{2})\.(\d{2})", raw):
         return f"{match[1]}:{match[2]}:{match[3]}"
-    if match := re.fullmatch(r"(\d{1,2}:\d{2}:\d{2}\.\d{6})\d{3}", raw):
+    if match := re.fullmatch(r"(\d{1,2}:\d{2}:\d{2}\.\d{6})\d{1,3}", raw):
         return match[1]
     return "0" + raw if re.fullmatch(r"\d{5}", raw) else None
 

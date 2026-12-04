@@ -394,7 +394,7 @@ def _money(value, field):
 
 def _time(value, *, fractional=False, spellings=False):
     """The closed time form; with ``spellings`` (v9) also its ordinary spellings (20240105 09:05:03,
-    2024年01月05日 09时05分03秒, 09.05.03, nine-digit nanoseconds kept to microseconds)."""
+    2024年01月05日 09时05分03秒, 09.05.03, a 7-9 digit fraction kept to microseconds)."""
     parsed = _closed_time(value, fractional=fractional)
     if parsed is None and spellings and (plain := table_time_formats.plain_time(value)) is not None:
         parsed = _closed_time(plain, fractional=fractional)

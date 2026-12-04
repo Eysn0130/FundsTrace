@@ -3625,7 +3625,7 @@ def _financial_times(row, candidates, issues, *, corroboration_notes=None, compa
     clocks, dates = [], []
     present = False
     # A clock cell beside a separate date cell also reads 09.05.03, 90503 and
-    # a nanosecond fraction (F10).
+    # a fraction of seven to nine digits (F10).
     dated = any(_text(value := _value(row, item)) and _date_only(value) for item in candidates.get("trade_time", []))
     for item in candidates.get("time_part", []):
         source = _value(row, item)

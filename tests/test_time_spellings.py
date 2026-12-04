@@ -2,9 +2,9 @@
 
 Maintainer list F10 (2026-12-04): +0800 without a colon, 20240105 09:05:03,
 2024年01月05日 09时05分03秒, 09.05.03, a clock Excel wrote as 90503 beside a
-separate date column, and nanosecond fractions of nine digits (kept to
-the existing microsecond precision, the original cell retained) have one
-meaning; seven or eight digits stay as before. A
+separate date column, and fractions of seven to nine digits (.NET ticks,
+nanoseconds; kept to the existing microsecond precision, the original cell
+retained) have one meaning. A
 day/month order is read only when its own column proves it: one value whose
 first part exceeds 12 proves day/month, one whose second part does proves
 month/day. A column with no such value stays pending with its position and
@@ -84,6 +84,8 @@ WALL_SPELLINGS = [
     ("2024-01-05 09.05.03", "2024-01-05 09:05:03"),
     ("2024/01/05 09.05.03", "2024-01-05 09:05:03"),
     ("2024-01-05 09:05:03.123456789", "2024-01-05 09:05:03.123456"),
+    ("2024-01-05 09:05:03.1234567", "2024-01-05 09:05:03.123456"),
+    ("2024-01-05 09:05:03.12345678", "2024-01-05 09:05:03.123456"),
 ]
 
 
@@ -124,7 +126,8 @@ def test_an_offset_without_a_colon_reads_as_the_same_instant_as_with_one(client)
 @pytest.mark.parametrize("day,clock,wall", [("20240105", "90503", "2024-01-05 09:05:03"),
                                             ("2024-01-05", "90503", "2024-01-05 09:05:03"),
                                             ("2024-01-05", "09.05.03", "2024-01-05 09:05:03"),
-                                            ("2024-01-05", "09:05:03.123456789", "2024-01-05 09:05:03.123456")])
+                                            ("2024-01-05", "09:05:03.123456789", "2024-01-05 09:05:03.123456"),
+                                            ("2024-01-05", "09:05:03.1234567", "2024-01-05 09:05:03.123456")])
 def test_a_clock_column_beside_a_date_column_reads_its_spellings(client, day, clock, wall):
     cid = _case(client, f"Synthetic split clock {clock}")
     view = _preview(client, cid, f"交易流水号,交易日期,交易时间,付款账号,收款账号,交易金额\nSYN-1,{day},{clock},SYN-A,SYN-B,1.00\n")
@@ -143,7 +146,7 @@ def test_a_workbook_number_clock_beside_a_date_column_reads_as_hmmss(client):
     assert _flows(client, cid)["SYN-1"]["trade_time"] == "2024-01-05 09:05:03"
 
 
-@pytest.mark.parametrize("cell", ["09.05.03", "90503", "2024-01-05 09:05:03.1234567891", "2024-01-05 09:05:03.1234567",
+@pytest.mark.parametrize("cell", ["09.05.03", "90503", "2024-01-05 09:05:03.1234567891", "2024-01-05 25:05:03.1234567",
                                   "2024-01-05 9.5.3",
                                   "2024-01-05 09:05:03+08", "05/01/24", "2024-13-05 09:05:03", "20241305 09:05:03",
                                   "2024年13月05日 09时05分03秒", "2024-01-05 25.05.03"])
@@ -251,7 +254,8 @@ def test_the_native_feedback_package_reads_the_time_spellings(client):
 LEGACY_TIMES = [("20240105 09:05:03", "2024-01-05 09:05:03"),
                 ("2024年01月05日 09时05分03秒", "2024-01-05 09:05:03"),
                 ("2024-01-05 09.05.03", "2024-01-05 09:05:03"),
-                ("2024-01-05 09:05:03.123456789", "2024-01-05 09:05:03.123456")]
+                ("2024-01-05 09:05:03.123456789", "2024-01-05 09:05:03.123456"),
+                ("2024-01-05 09:05:03.1234567", "2024-01-05 09:05:03.123456")]
 
 
 def test_the_frozen_legacy_feedback_profiles_keep_their_time_reading():
