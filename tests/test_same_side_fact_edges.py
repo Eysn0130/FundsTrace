@@ -7,7 +7,8 @@ payee's plain ledger row, C a plain onward payment SYN-B-0002 → SYN-C-0003. Ev
 
 Item 7: the record kept for E≡P follows the original rows' content (member digest, physical row),
 never the import order nor the container a member came in; the fact's money sits on that record's
-relation however the two-ledger rule pairs Q with it. Item 8: a path SYN-A-0001 → SYN-B-0002 →
+relation however the two-ledger rule pairs Q with it, and a verdict on a row follows the same member
+bytes into another container (follow-up C). Item 8: a path SYN-A-0001 → SYN-B-0002 →
 SYN-C-0003 passes the raw account SYN-B-0002, so the hop there is timed by that account's own rows
 only, never by the evidence entity's. Expected values are worked by hand from these rows.
 """
@@ -264,3 +265,31 @@ def test_a_receipt_on_the_entity_does_not_time_the_raw_account(client, database,
         strict = _strict_paths(client, cid)
         assert (strict["paths"], strict["summary"]["excluded_unproved_order_step_count"],
                 strict["summary"]["excluded_reversed_order_step_count"]) == ([], 1, 0), strict
+
+
+@pytest.mark.parametrize("carrier", ["zip", "directory"])
+def test_a_verdict_on_a_table_applies_to_the_same_bytes_in_another_container(client, database, make_case, carrier):
+    """E≡P judged with P a plain table; P withdrawn and its bytes added again as the one member of a ZIP
+    (or by the directory entry): the verdict still holds for that row, one payment and no dot.
+
+    On 99d0198 a verdict matched rows by the outer source digest too: dormant, two payments and a dot."""
+    from test_cross_source_support import withdraw
+    cid = make_case(f"Synthetic verdict carrier {carrier}")
+    accepted(client, cid, [_files(q_time=None)["E"]], scope_bank=None)
+    upload = register(client, cid, ("payer.csv", PAYER))
+    track_all(client, cid)
+    _judge(client, cid)
+    assert withdraw(client, cid, upload) == 200
+    if carrier == "zip":
+        register(client, cid, ("payer.zip", _zipped("payer.csv", PAYER, (2026, 1, 28, 9, 0, 0))))
+    else:
+        accepted(client, cid, [("payer.csv", PAYER)], scope_bank=None)
+    track_all(client, cid)
+    stats = client.get(f"/api/v1/cases/{cid}/stats").json()
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    assert (stats["funds"]["count"]["upper"], stats["amount_totals"], graph["same_side_pending"]) == (1, TOTAL(1), []), (
+        stats, graph["same_side_pending"])
+    named = _rows(client, cid)
+    folds = database.q_raw("select flow_id,kept_id from same_side_folds where case_id=? and flow_id<>kept_id", [cid])
+    assert sorted(named[str(value)] for row in folds for value in (row["flow_id"], row["kept_id"])) == [
+        "ledger.csv#2", "payer.csv#2"], folds

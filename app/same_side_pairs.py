@@ -25,13 +25,14 @@ a canvas edge holding an open pair of a group carries the small yellow dot,
 as for two-ledger groups.
 
 A user verdict is a fact about two flows, stored by the original rows each
-held (source digest and size, member path and digest, physical row): it
-applies again when the same bytes are uploaded after a withdrawal and after a
-package round trip. "same" counts the two as one payment (``same_side_folds``,
-read by ``funds_projection``); "separate" closes the pair; "open" withdraws
-the earlier answer. A group verdict "separate" says no two payments of a
-group, as it stood, are one. Verdicts apply in the order given; every one is
-kept.
+held (source digest and size, member path and digest, physical row) and
+applied to the rows of the same member bytes (member digest, physical row):
+it applies again when the same bytes are uploaded after a withdrawal, in
+another container, and after a package round trip. "same" counts the two as
+one payment (``same_side_folds``, read by ``funds_projection``); "separate"
+closes the pair; "open" withdraws the earlier answer. A group verdict
+"separate" says no two payments of a group, as it stood, are one. Verdicts
+apply in the order given; every one is kept.
 """
 from bisect import bisect_right
 from collections import defaultdict
@@ -362,11 +363,25 @@ def _standing(case_id, rows):
     lie on exactly one flow of the pending candidates now (M6); otherwise the
     fact is dormant and ``notes`` says why: ``{decision id: (reason, verdict,
     flows it touches)}``.
+
+    A stored row is held by every current row of the same member bytes,
+    whatever container brought them (member digest and physical row; the
+    digest fixes the size, which the stored format does not carry): a verdict
+    given on a table still applies when the same bytes come back as an
+    archive member or a directory entry. Copies of one row on several flows
+    are one original, so the verdict applies to each of them (recheck of
+    99d0198, item 7 follow-up C); a side is ambiguous only when its rows now
+    lie on different flows.
     """
-    owner = defaultdict(set)
+    copies = defaultdict(set)
     for flow_id, found in rows.items():
         for row in found:
-            owner[row["identity"]].add(flow_id)
+            copies[row["identity"][3], row["identity"][4]].add(flow_id)
+
+    def holders(identities):
+        """The flows holding each of these rows now, one set per row held anywhere."""
+        return {frozenset(found) for identity in identities if (found := copies.get((identity[3], identity[4])))}
+
     decisions = _decisions(case_id)
     replaced = {decision["supersedes"] for decision in decisions if decision["supersedes"]}
     standing, cliques, notes = {}, [], {}
@@ -374,22 +389,25 @@ def _standing(case_id, rows):
         if decision["decision_id"] in replaced or decision["verdict"] == "open":
             continue
         if decision["scope"] == "group":
-            flows = sorted(set().union(*(owner.get(identity, set()) for identity in decision["group"])))
+            flows = sorted(set().union(*holders(decision["group"])))
             if len(flows) > 1:
                 cliques.append((decision["decision_id"], decision["seq"], flows))
             elif flows:
                 notes[decision["decision_id"]] = ("absent", decision["verdict"], flows)
             continue
-        sides = [set().union(*(owner.get(identity, set()) for identity in decision[side])) for side in ("left", "right")]
+        held = [holders(decision[side]) for side in ("left", "right")]
+        sides = [set().union(*found) for found in held]
         touched = sorted(sides[0] | sides[1])
         if not sides[0] or not sides[1]:
             reason = "absent"
-        elif len(sides[0]) > 1 or len(sides[1]) > 1:
+        elif len(held[0]) > 1 or len(held[1]) > 1:
             reason = "ambiguous"
-        elif sides[0] == sides[1]:
+        elif sides[0] & sides[1]:
             reason = "same_flow"
         else:
-            standing[frozenset((*sides[0], *sides[1]))] = (decision["verdict"], decision["decision_id"], decision["seq"])
+            for left in sides[0]:
+                for right in sides[1]:
+                    standing[frozenset((left, right))] = (decision["verdict"], decision["decision_id"], decision["seq"])
             continue
         if touched:
             notes[decision["decision_id"]] = (reason, decision["verdict"], touched)
