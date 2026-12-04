@@ -194,13 +194,20 @@ class Session:
 
     def __init__(self, port, key):
         self.port, self.key, self.sent = port, key, 0
+        # The revision the last handshake settled on. Like the pinned client, every
+        # later MCP request names it in its MCP-Protocol-Version header.
+        self.version = None
 
-    def send(self, path, body=None, *, authorization=True, method="POST"):
+    def send(self, path, body=None, *, authorization=True, method="POST", version=True):
         headers = {"Content-Type": "application/json"}
         if authorization is True:
             headers["Authorization"] = "Bearer " + self.key
         elif authorization is not None:
             headers["Authorization"] = authorization
+        if version is True and path == "/mcp" and self.version is not None:
+            headers["MCP-Protocol-Version"] = self.version
+        elif isinstance(version, str):
+            headers["MCP-Protocol-Version"] = version
         conn = HTTPConnection("127.0.0.1", self.port, timeout=10)
         try:
             conn.request(method, path, None if body is None else json.dumps(body).encode(), headers)
@@ -215,7 +222,10 @@ class Session:
         if params is not None:
             message["params"] = params
         status, body = self.send("/mcp", message, **options)
-        return status, json.loads(body)
+        reply = json.loads(body)
+        if method == "initialize" and status == 200 and "result" in reply:
+            self.version = reply["result"]["protocolVersion"]
+        return status, reply
 
     def notify(self, method):
         return self.send("/mcp", {"jsonrpc": "2.0", "method": method})
@@ -618,6 +628,114 @@ def test_handshake_asking_the_probe_only_revision_lands_on_a_listed_revision_and
     assert (done.answer, done.stage) == (ANSWER, "terminal_matched")
     assert done.receipt["mcp_versions"] == [
         LANDING[0], {"method": "initialize", "asked": "2026-07-28", "answered": "2025-11-25"}]
+
+
+VERSION_REJECTED = (400, {"jsonrpc": "2.0", "error": {
+    "code": -32000, "message": "Bad Request: Unsupported protocol version"}, "id": None})
+
+
+def test_mcp_requests_after_the_handshake_carry_the_settled_revision():
+    headers = []
+
+    def script(session):
+        tools = session.connect()
+        headers.append(session.version)
+        return session.review(tools)
+
+    done = _review([asks("P17"), says(ANSWER)], script)
+
+    assert headers == ["2025-11-25"]
+    assert (done.answer, done.stage, done.reads) == (ANSWER, "terminal_matched", ["P17"])
+
+
+@pytest.mark.parametrize("version", [
+    None, "2025-06-18", "2026-07-28", "", "2025-11-25 ", "2025-11-25,2025-11-25",
+], ids=["absent", "listed_other", "probe_revision", "empty", "padded", "repeated"])
+@pytest.mark.parametrize("method", ["notifications/initialized", "tools/list", "ping", "tools/call"])
+def test_mcp_request_without_the_settled_revision_header_gets_400_and_fails_the_review(version, method):
+    replies = []
+
+    def script(session):
+        assert session.rpc("server/discover", PROBE)[0] == 200
+        assert session.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
+                                          "clientInfo": {"name": "synthetic-host", "version": "0"}})[0] == 200
+        message = {"jsonrpc": "2.0", "method": method}
+        if method != "notifications/initialized":
+            message["id"] = 9
+        if method == "tools/call":
+            message["params"] = {"name": SERVED_TOOL, "arguments": {"page": "P17"}}
+        status, body = session.send("/mcp", message, version=version)
+        replies.append((status, json.loads(body)))
+        # The failed review serves nothing more, whatever the header.
+        replies.append(session.send("/mcp", {"jsonrpc": "2.0", "id": 10, "method": "ping"}))
+        return ""
+
+    done = _review([says(ANSWER)], script)
+
+    assert replies == [VERSION_REJECTED, REFUSED]
+    assert (done.answer, done.receipt, done.stage, done.seen) == (
+        None, None, "mcp_protocol_version_rejected", [])
+
+
+def test_two_header_lines_are_not_the_settled_revision():
+    replies = []
+
+    def script(session):
+        session.connect()
+        conn = HTTPConnection("127.0.0.1", session.port, timeout=10)
+        try:
+            conn.putrequest("POST", "/mcp")
+            body = json.dumps({"jsonrpc": "2.0", "id": 9, "method": "ping"}).encode()
+            for name, value in (("Content-Type", "application/json"), ("Authorization", "Bearer " + session.key),
+                                ("MCP-Protocol-Version", "2025-11-25"), ("MCP-Protocol-Version", "2025-11-25"),
+                                ("Content-Length", str(len(body)))):
+                conn.putheader(name, value)
+            conn.endheaders(body)
+            response = conn.getresponse()
+            replies.append((response.status, json.loads(response.read())))
+        finally:
+            conn.close()
+        return ""
+
+    done = _review([], script)
+
+    assert replies == [VERSION_REJECTED]
+    assert done.stage == "mcp_protocol_version_rejected"
+
+
+@pytest.mark.parametrize("version, served", [(None, True), ("2025-03-26", True), ("2025-11-25", False)])
+def test_header_is_optional_only_for_revisions_that_predate_it(version, served):
+    # MCP-Protocol-Version arrived in 2025-06-18. A handshake that settles on an
+    # earlier revision may omit it, but a header it does send must match.
+    replies = []
+
+    def script(session):
+        assert session.rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
+                                          "clientInfo": {"name": "synthetic-host", "version": "0"}})[0] == 200
+        assert session.version == "2025-03-26"
+        replies.append(session.send("/mcp", {"jsonrpc": "2.0", "id": 9, "method": "tools/list"}, version=version)[0])
+        if not served:
+            return ""
+        tools = [{"type": "function", "function": {"name": TOOL, "description": DESCRIPTION,
+                                                   "parameters": _schema(OFFERS)}}]
+        return session.review(tools)
+
+    done = _review([says(ANSWER)] if served else [], script)
+
+    assert replies == [200 if served else 400]
+    assert done.stage == ("terminal_matched" if served else "mcp_protocol_version_rejected")
+
+
+def test_version_probe_header_before_the_handshake_is_not_checked():
+    def script(session):
+        assert session.rpc("server/discover", PROBE, version="2026-07-28")[1]["error"]["code"] == -32601
+        return session.review()
+
+    done = _review([says(ANSWER)], script)
+
+    assert (done.answer, done.stage) == (ANSWER, "terminal_matched")
+    # The script's own probe, then the stand-in host's probe and handshake.
+    assert done.receipt["mcp_versions"] == [LANDING[0], *LANDING]
 
 
 @pytest.mark.parametrize("asked, answered", [

@@ -24,11 +24,21 @@ _MCP_PATH = "/mcp"
 _MCP_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 _MCP_VERSION = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _MCP_VERSION_META = "io.modelcontextprotocol/protocolVersion"
+# MCP-Protocol-Version arrived in 2025-06-18. After a handshake every MCP
+# request must name the settled revision in it; only a handshake settled on an
+# earlier revision may leave it out.
+_MCP_HEADERLESS = ("2025-03-26", "2024-11-05")
+_VERSION_REJECTED = models._json({"jsonrpc": "2.0", "error": {
+    "code": -32000, "message": "Bad Request: Unsupported protocol version"}, "id": None}).encode()
 _JSON = "application/json"
 
 
 def _digest(value):
     return sha256(value).hexdigest()
+
+
+class _VersionRejected(ValueError):
+    """An MCP request after the handshake that does not name the settled revision."""
 
 
 class _ReviewExchange:
@@ -63,6 +73,7 @@ class _ReviewExchange:
         self.rounds = []
         self.mcp_methods = {}
         self.mcp_versions = []
+        self.mcp_settled = None
         self.answer = None
         self.failed = False
         self.terminal_failure = None
@@ -78,12 +89,13 @@ class _ReviewExchange:
             self.terminal_failure = stage
         raise ValueError(message)
 
-    def accept(self, path, raw):
+    def accept(self, path, raw, versions=()):
+        """`versions` holds every MCP-Protocol-Version header line of the request."""
         if self.failed or self.answer is not None:
             raise ValueError("Review is closed")
         data = wire.decode(raw)
         if path == _MCP_PATH:
-            return self._mcp(data)
+            return self._mcp(data, versions)
         if path == _WITNESS_PATH:
             return 200, _JSON, self._witness(data)
         if path != self.path:
@@ -141,9 +153,14 @@ class _ReviewExchange:
             self.answer = result
         return body
 
-    def _mcp(self, message):
+    def _mcp(self, message, versions=()):
         # One JSON-RPC message per POST, answered as plain JSON: no batch, no
         # event stream and no server-issued session.
+        required = bool(versions) or self.mcp_settled not in _MCP_HEADERLESS
+        if self.mcp_settled is not None and required and list(versions) != [self.mcp_settled]:
+            if self.terminal_failure is None:
+                self.terminal_failure = "mcp_protocol_version_rejected"
+            raise _VersionRejected("MCP request outside the settled revision")
         if (type(message) is not dict or message.get("jsonrpc") != "2.0"
                 or type(params := message.get("params", {})) is not dict
                 or "id" in message and type(message["id"]) not in (int, str)):
@@ -177,6 +194,7 @@ class _ReviewExchange:
                 raise ValueError("Unapproved MCP handshake")
             answered = asked if asked in _MCP_VERSIONS else _MCP_VERSIONS[0]
             self.mcp_versions.append({"method": method, "asked": asked, "answered": answered})
+            self.mcp_settled = answered
             return {"protocolVersion": answered,
                     "capabilities": {"tools": {"listChanged": False}},
                     "serverInfo": {"name": wire.MCP_SERVER, "version": "1"}}
@@ -357,7 +375,12 @@ class OfficialReviewProvider(models._LoopbackProvider):
                             amount = int(self.headers.get("Content-Length", "0"))
                             if not 1 <= amount <= models._MAX_BYTES:
                                 raise ValueError("Review request outside size allowance")
-                            status, mime, data = session.accept(self.path, self.rfile.read(amount))
+                            status, mime, data = session.accept(
+                                self.path, self.rfile.read(amount),
+                                self.headers.get_all("MCP-Protocol-Version") or ())
+                        except _VersionRejected:
+                            status, data = 400, _VERSION_REJECTED
+                            session.failed = True
                         except (ValueError, TypeError, KeyError, AttributeError, RecursionError, OSError,
                                 HTTPException, ServiceError, models.ProviderError):
                             session.failed = True
