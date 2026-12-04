@@ -61,7 +61,7 @@ import unicodedata
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v16"
+POLICY = "ledger-mirror-pairs-v17"
 TOLERANCE = timedelta(seconds=120)
 # The same-pair window (F35, ruling P2): within RULE_DAYS natural days the
 # only pair folds by rule (_three_day); within PENDING_DAYS the records wait
@@ -2725,6 +2725,8 @@ def decide(case_id, group, member_ids, verdict, expected_revision, *, actor="use
                 raise changed
             if not stated:
                 raise ServiceError(409, "mirror_pair_scope_required",
+                                   f"号码可能对应多个本方账户，没有可按同一批合并的配对；{pair_hint}"
+                                   if facts.get("ambiguous_accounts") else
                                    f"两侧参考号同域不同号，没有可按同一批合并的配对；可认定各自独立，或{pair_hint}"
                                    if facts.get("reference_conflict") else
                                    f"这些记录此前已逐对认定为不是同一笔，没有可按同一批合并的配对；如需改答，{pair_hint}")

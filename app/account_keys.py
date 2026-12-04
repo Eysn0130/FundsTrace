@@ -24,7 +24,6 @@ from collections import defaultdict
 
 from . import db
 
-POLICY = "account-spelling-keys-v1"
 _WRAPPED = re.compile(r'^="(.*)"$', re.S)
 _DECORATION = re.compile(r"[\s\-']")
 _KEY = re.compile(r"[0-9A-Za-z]*[0-9][0-9A-Za-z]*")

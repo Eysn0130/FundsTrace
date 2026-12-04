@@ -133,6 +133,8 @@ def test_digits_that_fit_two_own_accounts_wait_unpaired_with_a_dot(client, make_
     whole = client.post(f"/api/v1/cases/{cid}/mirror-decisions", json={"group_key": group["group_key"],
         "member_ids": group["member_ids"], "verdict": "same", "analysis_revision": revision})
     assert whole.status_code == 409 and whole.json()["error"]["code"] == "mirror_pair_scope_required", whole.text
+    # Review of 16adc35 (low 1): the refusal names the ambiguity, not an earlier "two payments" answer.
+    assert whole.json()["error"]["message"].startswith("号码可能对应多个本方账户"), whole.text
     nodes = {item["account"]: item for item in client.get("/api/graph", params={"case_id": cid}).json()["nodes"]}
     assert nodes[node]["identity_basis"] == [AMBIGUOUS]
     assert _answer(client, cid, "same", group).status_code == 200

@@ -49,6 +49,34 @@ def test_a_pair_beyond_one_ledgers_coverage_waits_with_a_dot(client, make_case):
     assert (count, totals, dots) == (4, [("CNY", "212.00")], 1)
 
 
+def test_a_case_read_under_v16_is_read_again(client, database, make_case):
+    """Review of 16adc35 (low 2): the rules changed, so the policy moved to v17. A case whose pairs were
+    stored under v16 (here the fold of the case above, as b57bdd9 stored it) is read again on start-up:
+    4 payments, a dot, a new analysis revision."""
+    from app import analysis_snapshot, mirror_pairs
+    cid = _case(client, make_case,
+                _csv("payer.csv", "2026-01-01 09:00:00,SYN-A-0001,甲,SYN-D-0004,丁,借,5.00,995.00",
+                     "2026-01-01 10:00:00,SYN-A-0001,甲,SYN-B-0002,乙,借,100.00,895.00"),
+                _csv("payee.csv", "2026-01-03 15:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.00,600.00",
+                     "2026-01-10 09:00:00,SYN-B-0002,乙,SYN-E-0005,戊,贷,7.00,607.00"),
+                title="Synthetic v16 case")
+    hundred = sorted(int(item["id"]) for item in client.get(f"/api/v1/cases/{cid}/flows", params={
+        "granularity": "observations"}).json()["items"] if item["amount"] == "100.00")
+    with database.transaction():
+        database.x("delete from mirror_group_members where case_id=?", [cid])
+        database.x("delete from mirror_groups where case_id=?", [cid])
+        database.x("""insert into mirror_pairs(case_id,flow_id,kept_id,peer_id,rule) values
+                      (?,?,?,?,'three_day'),(?,?,?,?,'three_day')""",
+                   [cid, hundred[0], hundred[0], hundred[1], cid, hundred[1], hundred[0], hundred[0]])
+        database.x("update mirror_state set policy='ledger-mirror-pairs-v16' where case_id=?", [cid])
+    assert _state(client, cid)[:2] == (3, [("CNY", "112.00")])
+    before = analysis_snapshot.revision(cid)
+    mirror_pairs.ensure()
+    count, totals, _, dots = _state(client, cid)
+    assert (count, totals, dots) == (4, [("CNY", "212.00")], 1) and analysis_snapshot.revision(cid) != before
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v17"
+
+
 def test_a_pair_inside_both_coverages_folds(client, make_case):
     """The same pair with both ledgers covering 30 December to 10 January: folded, 4 payments, 113."""
     cid = _case(client, make_case,
