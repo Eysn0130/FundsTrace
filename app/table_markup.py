@@ -186,6 +186,65 @@ def read_html(raw):
     raise _error("网页文件中没有带表头的表格，文件未接纳")
 
 
+_WORD = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def is_docx(raw):
+    import io
+    import zipfile
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as package:
+            return "word/document.xml" in package.namelist()
+    except (zipfile.BadZipFile, OSError, ValueError, RuntimeError):
+        return False
+
+
+def read_docx(raw):
+    """Read the first table with a header from a Word document; nothing else in it is run or read."""
+    import io
+    import zipfile
+    from xml.etree import ElementTree
+    from .table_import import MAX_BYTES, MAX_COLUMNS, TableImportError
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as package:
+            info = package.getinfo("word/document.xml")
+            if info.flag_bits & 1 or not 0 <= info.file_size <= MAX_BYTES:
+                raise _error("Word文档已加密或超出安全处理范围，文件未接纳")
+            document = package.read(info)
+    except TableImportError:
+        raise
+    except (zipfile.BadZipFile, KeyError, OSError, RuntimeError, ValueError):
+        raise _error("Word文档结构损坏，文件未接纳") from None
+    if re.search(rb"<!(?:DOCTYPE|ENTITY)", document[:65536], re.IGNORECASE):
+        raise _error("Word文档含有实体声明，文件未接纳")
+    try:
+        root = ElementTree.fromstring(document)
+    except ElementTree.ParseError:
+        raise _error("Word文档结构损坏，文件未接纳") from None
+    for position, table in enumerate(root.iter(f"{_WORD}tbl"), 1):
+        cells_by_row = []
+        for row in table.findall(f"{_WORD}tr"):
+            cells = []
+            for cell in row.findall(f"{_WORD}tc"):
+                properties = cell.find(f"{_WORD}tcPr")
+                span = properties.find(f"{_WORD}gridSpan") if properties is not None else None
+                merge = properties.find(f"{_WORD}vMerge") if properties is not None else None
+                try:
+                    colspan = min(max(int(span.get(f"{_WORD}val")), 1), MAX_COLUMNS) if span is not None else 1
+                except (TypeError, ValueError):
+                    colspan = 1
+                # A vertically merged continuation shows nothing of its own.
+                continued = merge is not None and merge.get(f"{_WORD}val") != "restart"
+                text = " ".join("".join(node.text or "" for node in paragraph.iter(f"{_WORD}t"))
+                                for paragraph in cell.findall(f"{_WORD}p"))
+                cells.append(("" if continued else _SPACE.sub(" ", text.replace("\xa0", " ")).strip(), colspan, 1))
+            cells_by_row.append(cells)
+        filled = sum(1 for cells in cells_by_row if sum(1 for text, _, _ in cells if text) >= 2)
+        if filled >= 2:
+            return [_sheet(raw, 1, f"表格{position}", _grid(cells_by_row))]
+    raise _error("Word文档中没有带表头的表格，文件未接纳")
+
+
 def _spreadsheet_value(cell, data, styles):
     from .table_import import _WorkbookValue
     from openpyxl.styles.numbers import is_datetime

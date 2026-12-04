@@ -41,7 +41,7 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
         path = path ? `${path}/${parts[index]}` : parts[index];
         let node = lookup.get(path);
         if (!node) {
-          const file = index === parts.length - 1 ? /\.[^./]+$/.test(parts[index]) : !!sheetName && index === parts.length - 2 && /\.(?:xls|xlsx|xlsm|et)$/i.test(parts[index]);
+          const file = index === parts.length - 1 ? /\.[^./]+$/.test(parts[index]) : !!sheetName && index === parts.length - 2 && /\.(?:xls|xlsx|xlsm|et|html?|docx)$/i.test(parts[index]);
           const sheet = index === parts.length - 1 && sheetName;
           node = { id: `${item.id}:${path}`, itemId: item.id, name: sheet || parts[index], path,
             kind: sheet ? 'sheet' : /\.(zip|rar|7z)$/i.test(parts[index]) ? 'archive' : file ? 'file' : index === parts.length - 1 ? 'sheet' : 'folder',

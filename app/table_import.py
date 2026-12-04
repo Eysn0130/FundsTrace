@@ -2975,7 +2975,7 @@ def xlsx_member_digest(workbook_digest, index, title):
 
 
 def archive_workbook_path(member_path):
-    worksheet = re.fullmatch(r"(.+\.(?:xls|xlsx|xlsm|et))/worksheets/[0-9]{4}", member_path, re.IGNORECASE)
+    worksheet = re.fullmatch(r"(.+\.(?:xls|xlsx|xlsm|et|html?|docx))/worksheets/[0-9]{4}", member_path, re.IGNORECASE)
     return worksheet[1] if worksheet else None
 
 

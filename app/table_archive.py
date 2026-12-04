@@ -403,8 +403,8 @@ def _leaf_suffixes(stream, depth=0, budget=None):
                     continue
                 yield from _leaf_suffixes(io.BytesIO(payload), depth + 1, budget)
             else:
-                # WPS .et is read as BIFF and macro-enabled .xlsm as XLSX.
-                yield {".et": ".xls", ".xlsm": ".xlsx"}.get(suffix, suffix)
+                # WPS .et, HTML and DOCX tables are read behind BIFF, .xlsm as XLSX, DAT as text.
+                yield {".et": ".xls", ".xlsm": ".xlsx", ".html": ".xls", ".htm": ".xls", ".docx": ".xls", ".dat": ".txt"}.get(suffix, suffix)
 
 
 def evidence_profile(source):

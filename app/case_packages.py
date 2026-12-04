@@ -961,7 +961,7 @@ def _table_journals(check, paths):
                 or encoding == "xls" and source_profiles[source_id] not in table_import.XLS_READER_PROFILES
                 or source_profiles[source_id] in table_import.STANDALONE_XLS_PROFILES and encoding != "xls"
                 or encoding == "xls" and source_profiles[source_id] in table_import.XLS_EVIDENCE_ARCHIVE_PROFILES
-                   and not re.search(r"\.(?:xls|et)/worksheets/[0-9]{4}$", path, re.IGNORECASE)):
+                   and not re.search(r"\.(?:xls|et|html?|docx)/worksheets/[0-9]{4}$", path, re.IGNORECASE)):
             _invalid("自动表格成员元数据无效")
         if encoding == "xls":
             xls_members.add((source_id, path))
@@ -2147,7 +2147,9 @@ def _validate_package(content, directory):
                     mapping = json.loads(mapping_json) if isinstance(mapping_json, str) else None
                     suffix = Path(filename).suffix.lower() if isinstance(filename, str) else ""
                     from . import pdf_import, pdf_text_import, pdf_text_observations, table_import, table_archive
-                    if suffix in {".xls", ".xlsx", ".xlsm", ".et"} and parser_version in table_import.SUPPORTED_PROFILES:
+                    if suffix == ".dat" and parser_version in table_import.SUPPORTED_PROFILES:
+                        suffix = ".txt"  # Read as text.
+                    if suffix in {".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm", ".docx"} and parser_version in table_import.SUPPORTED_PROFILES:
                         # Read by its leading bytes; the parser version records BIFF or XLSX.
                         suffix = ".xls" if parser_version in table_import.XLS_READER_PROFILES else ".xlsx"
                     pdf_profiles = {pdf_import.PROFILE: pdf_import, pdf_text_import.PROFILE: pdf_text_import,

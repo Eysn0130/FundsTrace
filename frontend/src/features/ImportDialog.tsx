@@ -270,7 +270,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
   const attachmentStatus = attachment && countsKnown ? importState(item, selected) : undefined;
   const attachmentReason = attachment && countsKnown && (needsReview ? 'unsupported_attachment' : counts.auxiliary ? 'non_business_attachment' : undefined);
   const unacceptedUnit = selected?.containsAttachments ? '项' : '行';
-  const directOriginal = !!item && !item.directory && /\.(csv|tsv|txt|xls|xlsx|xlsm|et|pdf)$/i.test(item.filename);
+  const directOriginal = !!item && !item.directory && /\.(csv|tsv|txt|dat|xls|xlsx|xlsm|et|html?|docx|pdf)$/i.test(item.filename);
   const close = () => { fileActionLifetime.current.abort(); flow?.stop('已关闭进度；未启动文件未上传，已提交任务继续处理'); onClose(); };
   const fileAction = async (kind: ImportFileAction | 'report', sourceId: string, filename: string, fromMenu = false) => {
     const signal = fileActionLifetime.current.signal;
@@ -380,7 +380,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
       </button>}
     </>}>
     {complete && <div className="ft-sr-only" role="status" aria-label="导入完成"><span>{classified ? '自动处理完成' : '流水已写入当前案件'}</span><p>{classified && <>已保存 {feedback?.record_total ?? summary?.record_total} 条记录 · </>}新增流水记录 {summary?.effective_added ?? result?.ok ?? 0} 条 · 重复 {result?.rows_dup ?? 0} 条 · {feedback ? <>已配对冲正/撤销 {feedback.cancelled ?? 0} 条（双方均不计有效资金） · 无资金变动 {feedback.non_monetary} 条 · 未计入资金流水 {unresolvedCount(feedback)} 条 · 来源反馈 {feedback.non_transaction} 条 · 辅助资料 {feedback.auxiliary} 条</> : summary ? <>未计入资金流水 {summary.unresolved} 条 · 已配对冲正/撤销 {summary.cancelled ?? 0} 条（双方均不计有效资金） · 无资金变动 {summary.non_monetary} 条 · 非交易记录 {summary.non_transaction} 条 · 辅助资料 {summary.auxiliary} 条</> : <>跳过 {result?.skipped ?? 0} 行</>}</p></div>}
-    <input className="ft-file-input" ref={fileInput} id={fileId} aria-label="选择流水文件" aria-describedby={!expanded ? `${fileId}-hint ${fileId}-group` : undefined} tabIndex={-1} type="file" multiple accept={intakeEnabled ? ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.et,.zip,.rar,.7z,.pdf" : ".csv,.tsv,.txt,.xlsx,.xls,.xlsm,.et,.zip,.rar,.7z"} disabled={!intakeAvailable} onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ''; receive(() => files); }} />
+    <input className="ft-file-input" ref={fileInput} id={fileId} aria-label="选择流水文件" aria-describedby={!expanded ? `${fileId}-hint ${fileId}-group` : undefined} tabIndex={-1} type="file" multiple accept={intakeEnabled ? ".csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.et,.html,.htm,.docx,.zip,.rar,.7z,.pdf" : ".csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.et,.html,.htm,.docx,.zip,.rar,.7z"} disabled={!intakeAvailable} onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ''; receive(() => files); }} />
     {client.previewDirectory && <input className="ft-file-input" id={directoryId} tabIndex={-1} aria-label="选择整个文件夹" type="file" multiple ref={element => { directoryInput.current = element; element?.setAttribute('webkitdirectory', ''); }} disabled={!intakeAvailable} onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ''; receive(() => files, true); }} />}
     {expanded && !!state.items.length && <ImportStepper items={stepItems} processing={processing} total={stepTotal} confirmed={stepConfirmed} animateCompletion={resume?.stage !== 'done'} />}
     {state.error && <p className="error-banner" role="alert">{state.error}</p>}

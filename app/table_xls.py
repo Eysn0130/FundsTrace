@@ -16,8 +16,10 @@ from dataclasses import dataclass
 
 OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 ZIP_MAGIC = b"PK\x03\x04"
-# Spreadsheet names and the reader each implies when the bytes do not decide.
-_NAMED_READERS = {".xls": ".xls", ".et": ".xls", ".xlsx": ".xlsx", ".xlsm": ".xlsx"}
+# Spreadsheet and document names and the reader each implies when the bytes do
+# not decide. HTML and DOCX tables are read behind the BIFF name; DAT is text.
+_NAMED_READERS = {".xls": ".xls", ".et": ".xls", ".xlsx": ".xlsx", ".xlsm": ".xlsx",
+                  ".html": ".xls", ".htm": ".xls", ".docx": ".xls", ".dat": ".txt"}
 
 _BOF = 0x0809
 _EOF = 0x000A
@@ -312,11 +314,13 @@ def detected_suffix(head, suffix):
     """
     if suffix not in _NAMED_READERS:
         return suffix
+    if suffix == ".dat":
+        return ".txt"  # Text is read only when its encoding and delimiter are certain.
     from . import table_markup
     if head.startswith(OLE_MAGIC):
         return ".xls"
     if head.startswith(ZIP_MAGIC):
-        return ".xlsx"
+        return ".xls" if suffix == ".docx" else ".xlsx"
     if table_markup.kind(head):
         return ".xls"
     return _NAMED_READERS[suffix]
@@ -344,7 +348,7 @@ def read_workbook(raw):
             if markup == "spreadsheetml":
                 return table_markup.read_spreadsheetml(raw)
             if raw.startswith(ZIP_MAGIC):
-                return _excel(raw, ".xlsx")
+                return table_markup.read_docx(raw) if table_markup.is_docx(raw) else _excel(raw, ".xlsx")
         with olefile.OleFileIO(io.BytesIO(raw), write_mode=False,
                                raise_defects=olefile.DEFECT_INCORRECT) as container:
             candidates = [path for path in container.listdir(streams=True, storages=False)
