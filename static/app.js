@@ -3120,11 +3120,13 @@ function edgeLabel(e) {
   const lines = [];
   const s = state.edgeLabels;
   const pendingPair = Boolean(e.source_observation_notice);
-  // Records whose payment counts on another edge (a same-side pair judged one across two edges).
-  const moved = Number.isInteger(e.counted_elsewhere) && e.counted_elsewhere > 0 ? `（${e.counted_elsewhere}条已计入另一连线）` : '';
-  const count = fundsCount(e.funds, e.cnt).replace(/ /g, '') + moved;
-  const countLabel = pendingPair ? `${count}（同笔待核）` : count;
-  if (s.has('money') && (e.cnt != null || e.total != null || e.amount_totals?.some(item => item.amount != null))) lines.push(`${countLabel}·${pendingPair ? '原额合计' : ''}${totalLabel(e.amount_totals, e.total, e.currencies?.[0])}`);
+  // Every record counted on another edge (a same-side pair judged one across two
+  // edges): no count or amount of its own. A mixed edge keeps its normal label.
+  const elsewhere = e.cnt === 0 && Number.isInteger(e.counted_elsewhere) && e.counted_elsewhere > 0;
+  const count = fundsCount(e.funds, e.cnt).replace(/ /g, '');
+  const countLabel = elsewhere ? '已计入另一连线' : pendingPair ? `${count}（同笔待核）` : count;
+  if (elsewhere && s.has('money')) lines.push(countLabel);
+  else if (s.has('money') && (e.cnt != null || e.total != null || e.amount_totals?.some(item => item.amount != null))) lines.push(`${countLabel}·${pendingPair ? '原额合计' : ''}${totalLabel(e.amount_totals, e.total, e.currencies?.[0])}`);
   else if (s.has('currency') && e.currencies?.length) lines.push(e.currencies.join(' / '));
   if (s.has('summary')) {
     const summaries=e.summaries || [], full=summaries.slice(0,2).join(' / '), chars=Array.from(full);

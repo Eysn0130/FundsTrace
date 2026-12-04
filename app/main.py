@@ -2208,8 +2208,8 @@ def _html_edge_label(facts):
                                      and re.fullmatch(r"-?[0-9]+", text) else "—") + "笔"
     pending = bool(facts.get("source_observation_notice"))
     moved = facts.get("counted_elsewhere")
-    if type(moved) is int and moved > 0:
-        count += f"（{moved}条已计入另一连线）"
+    if type(cnt) is int and cnt == 0 and type(moved) is int and moved > 0:
+        return "已计入另一连线"  # every record counted on another edge; a mixed edge keeps its label
     if rows:
         amounts = "\n".join(_html_money(row.get("amount"), row.get("currency", "CNY")) for row in rows)
     else:

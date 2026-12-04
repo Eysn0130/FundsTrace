@@ -1285,8 +1285,9 @@ def test_a_pair_split_across_two_edges_is_listed_and_one_record_alone_says_where
 def test_a_pair_split_across_two_edges_judged_one_counts_once_and_the_other_edge_says_where(client, database, make_case):
     """Browser walk of mid 1: judging the split pair "same" answered /api/graph with 500 (the
     folded record's edge had no fact of its own). One payment of 100 now: the kept record's
-    edge counts it, the other edge counts nothing and says its record is counted on another
-    edge, in the canvas data and in an HTML export of the graph as /api/graph returns it."""
+    edge counts it; the other edge counts nothing, keeps ``counted_elsewhere`` and reads
+    "已计入另一连线" alone (coordinator ruling on e0fc01b), in an HTML export of the graph as
+    /api/graph returns it too."""
     from test_folder_evidence import accepted
     from test_export_pending_note import raw_graph_snapshot
     from test_ledger_mirror_pairs import track_all
@@ -1308,4 +1309,9 @@ def test_a_pair_split_across_two_edges_judged_one_counts_once_and_the_other_edge
     assert counted == [(0, "0.00", 1), (1, "100.00", 0)]
     exported = client.post("/api/export/graph.html", json=raw_graph_snapshot(case_id, graph))
     assert exported.status_code == 200, exported.text
-    assert "0笔（1条已计入另一连线）·¥0.00" in exported.text and "1笔·¥100.00" in exported.text
+    assert "已计入另一连线" in exported.text and "1笔·¥100.00" in exported.text and "0笔" not in exported.text
+    # An edge with a payment of its own beside one counted elsewhere keeps its normal label.
+    mixed = [{**edge, "counted_elsewhere": 1} if edge["cnt"] else edge for edge in graph["edges"]]
+    exported = client.post("/api/export/graph.html", json=raw_graph_snapshot(case_id, graph, mixed))
+    assert exported.status_code == 200, exported.text
+    assert "1笔·¥100.00" in exported.text and "条已计入" not in exported.text
