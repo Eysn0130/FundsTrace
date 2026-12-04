@@ -4,9 +4,9 @@ The payer's own ledger lists one payment twice, apart only by its row
 ordinal (same-side pending); the payee's ledger books it once. After the user
 judges the payer's two rows one payment, the two-ledger rule and the user's
 same-pair answers read that payment through its kept record: one payment,
-whichever answer came first. This needs ``app/mirror_pairs.py`` to exclude a
-same-side folded record from its candidates and to map a same-pair fact onto
-the kept record; it waits for the same-pair branch to merge (strict xfail).
+whichever answer came first. ``app/mirror_pairs.py`` leaves a same-side
+folded record out of its candidates and reads a same-pair fact on the kept
+record, recomputed on every rebuild.
 """
 import pytest
 
@@ -18,7 +18,6 @@ PAYER = ("payer.csv", ("交易时间,本方账号,对方账号,借贷标志,交�
                        "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,2\n").encode())
 PAYEE = ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,余额\n"
                        "2026-01-02 10:00:30,SYN-B-0002,SYN-A-0001,贷,100.00,600.00\n").encode())
-WAITS_FOR_MIRROR_HOOK = pytest.mark.xfail(strict=True, reason="B2: needs the same-side hook in app/mirror_pairs.py")
 
 
 def _paid(client, cid):
@@ -91,7 +90,6 @@ def _confirm_rule_pairs(client, cid, payees):
     return pairs
 
 
-@WAITS_FOR_MIRROR_HOOK
 def test_one_payment_cannot_be_the_same_transfer_as_two_payee_rows(client, make_case):
     """The rule pairs each payer row with one payee row; the user confirms both pairs (user facts).
 
@@ -107,7 +105,6 @@ def test_one_payment_cannot_be_the_same_transfer_as_two_payee_rows(client, make_
     assert _paid(client, cid) == (2, [{"currency": "CNY", "amount": "200.00"}])
 
 
-@WAITS_FOR_MIRROR_HOOK
 def test_a_folded_same_side_record_is_no_two_ledger_candidate(client, make_case):
     """After K≡F only the kept record K meets the payee's rows; F leaves the two-ledger group."""
     cid = make_case("Synthetic B2 candidates")
@@ -120,26 +117,45 @@ def test_a_folded_same_side_record_is_no_two_ledger_candidate(client, make_case)
     assert _paid(client, cid) == (2, [{"currency": "CNY", "amount": "200.00"}])
 
 
+
+
 # Review of the implementation: the payer's ledger states one payment twice,
 # once with its date only (K, SYN123) and once at 00:00:00 (F, SYN-1-23);
 # the two numbers may be one. The payee receives 100 at 00:00:30. K arrives
-# first. A midnight is read as possibly a date (the time-precision branch),
-# so the expected values hold whether F counts as a time or as a date.
+# first. A midnight without an offset is read as possibly a date (R2,
+# ledger-mirror-pairs-v10), so both payer records meet the payee's receipt by
+# the same-day rule. Once the user judges K≡F, that one payment meets the
+# receipt exactly as a single payer record would: the expected values are a
+# case of the payee's receipt with K alone, or with F alone.
 K_BOOK = ("K.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,支付唯一编号\n"
                     "2026-01-02,SYN-A-0001,SYN-B-0002,借,100.00,SYN123\n").encode())
 F_BOOK = ("F.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,支付唯一编号\n"
                     "2026-01-02 00:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-1-23\n").encode())
 PAYEE_EARLY = ("payee.csv", ("交易时间,本方账号,对方账号,借贷标志,交易金额,余额\n"
                              "2026-01-02 00:00:30,SYN-B-0002,SYN-A-0001,贷,100.00,600.00\n").encode())
-WAITS_FOR_TIME_HOOK = pytest.mark.xfail(
-    strict=True, reason="needs the same-side hook in app/canvas_investigation.py (time-precision branch)")
 
 
-def _midnight_case(client, make_case, name):
+def _midnight_case(client, make_case, name, books=(K_BOOK, F_BOOK, PAYEE_EARLY)):
     cid = make_case(name)
-    for book in (K_BOOK, F_BOOK, PAYEE_EARLY):
+    for book in books:
         register(client, cid, book)
     return cid
+
+
+def _mirror_shape(cid):
+    """Each two-ledger group: (payer records, payee files, verdict)."""
+    from app import db
+    names = {}
+    for row in db.q_raw("""select fs.flow_id,s.filename from flow_sources fs
+            join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id where fs.case_id=?""", [cid]):
+        names.setdefault(row["flow_id"], set()).add(row["filename"])
+    groups = {}
+    for row in db.q_raw("""select m.group_key,m.flow_id,m.side,g.verdict from mirror_group_members m
+            join mirror_groups g on g.case_id=m.case_id and g.group_key=m.group_key where m.case_id=?""", [cid]):
+        groups.setdefault((row["group_key"], row["verdict"]), []).append((row["side"], row["flow_id"]))
+    return sorted((sum(side == "payer" for side, _ in members),
+                   sorted(sorted(names[flow_id]) for side, flow_id in members if side == "payee"), verdict)
+                  for (_, verdict), members in groups.items())
 
 
 def test_a_date_only_record_and_a_midnight_record_that_may_share_a_number_are_pending(client, make_case):
@@ -153,22 +169,38 @@ def test_a_date_only_record_and_a_midnight_record_that_may_share_a_number_are_pe
     assert _decide(client, cid, [("K.csv", 2), ("F.csv", 2)], "same").status_code == 200
 
 
-@WAITS_FOR_MIRROR_HOOK
-def test_a_date_only_payment_judged_one_with_its_midnight_record_meets_the_payees_receipt_once(client, make_case):
-    """After K≡F the payer's one payment and the payee's receipt are one transfer: 1 and 100, not 2 and 200."""
-    cid = _midnight_case(client, make_case, "Synthetic K F payee")
+@pytest.mark.parametrize("first", ["K", "F"])
+def test_a_date_only_payment_judged_one_with_its_midnight_record_meets_the_payees_receipt_as_one_record(
+        client, make_case, first):
+    """After K≡F the payer's one payment meets the payee's receipt by the same-day rule as K alone or F
+    alone does: the same count and the same two-ledger group of one payer record and the receipt."""
+    books = (K_BOOK, F_BOOK) if first == "K" else (F_BOOK, K_BOOK)
+    cid = _midnight_case(client, make_case, f"Synthetic K F payee {first}", (*books, PAYEE_EARLY))
     assert _decide(client, cid, [("K.csv", 2), ("F.csv", 2)], "same").status_code == 200
-    assert _paid(client, cid) == (1, [{"currency": "CNY", "amount": "100.00"}])
+    for alone in (K_BOOK, F_BOOK):
+        control = _midnight_case(client, make_case, f"Synthetic {alone[0]} alone", (alone, PAYEE_EARLY))
+        assert _paid(client, cid) == _paid(client, control)
+        assert _mirror_shape(cid) == _mirror_shape(control)
 
 
-@WAITS_FOR_TIME_HOOK
 def test_a_frame_inside_the_day_states_a_payment_judged_one_once(client, make_case):
-    """A 06:00 frame after K≡F: the one payment is either counted or listed as of unknown time, never both."""
+    """A 06:00 frame after K≡F: the one payment is counted, or listed as of unknown time, once, as F alone
+    with the receipt is; when listed, it names both of its records."""
     from test_time_playback_date_only import projection
-    cid = _midnight_case(client, make_case, "Synthetic K F frame")
-    flows = [row["id"] for row in client.get(f"/api/v1/cases/{cid}/flows").json()["items"]]
-    assert client.post("/api/track", json={"case_id": cid, "flow_ids": flows}).status_code == 200
-    assert _decide(client, cid, [("K.csv", 2), ("F.csv", 2)], "same").status_code == 200
-    frame = projection(client, cid, until="2026-01-02 06:00:00")
-    unknown = frame["summary"].get("time_of_day_unknown") or {"cnt": 0}
-    assert frame["transaction_count"] + unknown["cnt"] == 1, (frame["transaction_count"], unknown)
+
+    def frame(books, judge):
+        cid = _midnight_case(client, make_case, f"Synthetic frame {len(books)}", books)
+        flows = [row["id"] for row in client.get(f"/api/v1/cases/{cid}/flows").json()["items"]]
+        assert client.post("/api/track", json={"case_id": cid, "flow_ids": flows}).status_code == 200
+        if judge:
+            assert _decide(client, cid, [("K.csv", 2), ("F.csv", 2)], "same").status_code == 200
+        value = projection(client, cid, until="2026-01-02 06:00:00")
+        unknown = value["summary"].get("time_of_day_unknown") or {"cnt": 0, "ids": []}
+        return cid, value["transaction_count"], unknown
+
+    cid, counted, unknown = frame((K_BOOK, F_BOOK, PAYEE_EARLY), True)
+    _, control_counted, control_unknown = frame((F_BOOK, PAYEE_EARLY), False)
+    assert (counted, unknown["cnt"]) == (control_counted, control_unknown["cnt"])
+    payer = {_flow_of(client, cid, ("K.csv", 2)), _flow_of(client, cid, ("F.csv", 2))}
+    listed = payer & set(unknown["ids"])
+    assert listed in (set(), payer)

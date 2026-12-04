@@ -257,7 +257,8 @@ def _load(body, *, timeline=False):
 
 
 def _fact_records(case_id, raw, facts):
-    """The other records among ``raw`` of each fact: confirmed event members, or a folded mirror."""
+    """The other records of each fact: confirmed event members among ``raw``, or the records a fold
+    joins (``fact_fold_members``: a two-ledger mirror, a same-side payment judged one, or both)."""
     from . import event_resolution
     mirrors = {}
     memberships = {item["flow_id"]: item for item in event_resolution.members(case_id, [row["id"] for row in raw])}
@@ -269,12 +270,15 @@ def _fact_records(case_id, raw, facts):
     for row in facts:
         if row.get("fact_event_id"):
             mirrors[row["id"]] = [item for item in by_event[row["fact_event_id"]] if item != row["id"]]
-    folds = [row["id"] for row in facts if row.get("fact_kept_id") is not None]
+    folds = {row["id"]: row["fact_rep_id"] for row in facts if row.get("fact_rep_id") is not None}
     if folds:
-        # Two-ledger mirror folds keep the later record's ID with its kept record.
-        for pair in db.q_raw("select flow_id,peer_id from mirror_pairs where case_id=? and flow_id in (select unnest(?::bigint[]))",
-                             [case_id, folds]):
-            mirrors[pair["flow_id"]] = [pair["peer_id"]]
+        # Every record a fold joins, under the record that represents the fact.
+        members = defaultdict(set)
+        for item in db.q_raw("""select flow_id,kept_id from fact_fold_members
+                where case_id=? and kept_id in (select unnest(?::bigint[]))""", [case_id, sorted(set(folds.values()))]):
+            members[item["kept_id"]].update((item["flow_id"], item["kept_id"]))
+        for flow_id, kept in folds.items():
+            mirrors[flow_id] = sorted((members[kept] | {kept}) - {flow_id})
     return mirrors
 
 

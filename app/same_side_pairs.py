@@ -860,6 +860,30 @@ def groups_for_rows(case_id, flow_ids):
     return result
 
 
+def _mirror_conflict(case_id, classes, left, right):
+    """Why joining two same-side classes contradicts the user's same-pair answers, or None (B2).
+
+    One payment cannot be the same transfer as two different records of the
+    other ledger, nor both the same transfer as a record and not it.
+    """
+    from . import mirror_pairs
+    facts, _, _ = mirror_pairs._standing(case_id)
+    same, apart = defaultdict(set), defaultdict(set)
+    for pair, (relation, _) in facts.items():
+        first, second = sorted(pair)
+        target = same if relation == "same" else apart
+        target[first].add(second)
+        target[second].add(first)
+    def partners(table, root):
+        return set().union(*(table.get(flow_id, set()) for flow_id in classes.members(root)))
+    left_same, right_same = partners(same, left), partners(same, right)
+    if left_same and right_same and left_same != right_same:
+        return "这两条已分别与对侧账本的不同记录认定为同一笔转账（同笔认定），不能再是同一笔；请先撤回那项同笔认定"
+    if left_same & partners(apart, right) or right_same & partners(apart, left):
+        return "其中一条与对侧账本某条记录已认定为同一笔转账，另一条已认定与它不是同一笔（同笔认定）；请先撤回那项认定"
+    return None
+
+
 def _named(case_id, decision_ids):
     """``（第 N 项认定，time UTC）`` for the decisions a refusal points to (L11)."""
     if not decision_ids:
@@ -931,6 +955,8 @@ def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope=
                                    "这一对已认定为同一笔" if verdict == "same" else "这一对已认定不是同一笔")
             if verdict == "open" and current[0] == "open":
                 raise ServiceError(409, "same_side_pair_already_judged", "这一对尚无认定可撤回；整组认定请在组上撤回")
+            if verdict == "same" and (message := _mirror_conflict(case_id, classes, left, right)):
+                raise ServiceError(409, "same_side_conflict", message)
             if verdict == "same" and (found := _conflicts(rows, classes, left, right, apart)):
                 reason, blocking = found
                 raise ServiceError(409, "same_side_conflict",

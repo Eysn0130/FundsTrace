@@ -117,7 +117,7 @@ def _fact_members(case_id, flows, *, partial=False):
     # A fold keeps one record: a two-ledger mirror's peer is the other ledger's
     # entry, and a same-side payment judged one adds its other records.
     kept = [int(row["id"]) for row in flows if (str(row["id"]) not in members if partial
-                                                else row.get("fact_rep_id", row.get("fact_kept_id")) is not None)]
+                                                else row.get("fact_rep_id") is not None)]
     for offset in range(0, len(kept), funds_projection.CHUNK):
         members.update((row["flow_id"], [row["flow_id"], *(peer for peer in row["members"] if peer != row["flow_id"])])
                        for row in db.q_raw(

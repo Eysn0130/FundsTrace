@@ -53,7 +53,7 @@ import unicodedata
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v10"
+POLICY = "ledger-mirror-pairs-v11"
 TOLERANCE = timedelta(seconds=120)
 PENDING_WINDOW = timedelta(hours=24)
 GROUP_LIMIT = 64
@@ -77,6 +77,10 @@ def _candidates(case_id):
               and coalesce(f.trade_time_utc,f.trade_time) is not null
               and not exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                               and m.status in ('confirmed','conflict'))
+              -- A record the user judged one payment with another of its own
+              -- ledger meets the other ledger through the record kept (B2).
+              and not exists (select 1 from same_side_folds ss where ss.case_id=f.case_id and ss.flow_id=f.id
+                              and ss.kept_id<>f.id)
         ), keys as (
             select payer_account,payee_account,amount,currency,basis from base
             group by all having count(distinct self_account)>1
@@ -983,6 +987,8 @@ def _pending_candidates(case_id, used):
               -- rule pair, but the user may still judge them.
               and not exists (select 1 from event_members m where m.case_id=f.case_id and m.flow_id=f.id
                               and (m.status='confirmed' or m.status='conflict' and m.reason<>'conflicting_event_facts'))
+              and not exists (select 1 from same_side_folds ss where ss.case_id=f.case_id and ss.flow_id=f.id
+                              and ss.kept_id<>f.id)
         ), keys as (
             select payer_account,payee_account,amount,currency from base
             group by all having count(distinct self_account)>1
@@ -1643,6 +1649,48 @@ def _standing(case_id):
     return facts, rows, decisions
 
 
+def same_side_representatives(case_id):
+    """``{record: the record kept}`` for records the user judged one payment with another of their own ledger."""
+    return {row["flow_id"]: row["kept_id"] for row in db.q_raw(
+        "select flow_id,kept_id from same_side_folds where case_id=? and flow_id<>kept_id", [case_id])}
+
+
+def _onto_representatives(case_id, facts, rows, decisions):
+    """The standing facts read on the records kept for same-side payments (B2).
+
+    A fact about a record the user judged one payment with another of its
+    own ledger is a fact about that payment, so it is read on the record
+    kept for it. The mapping follows the same-side folds as they are now:
+    it is recomputed on every rebuild and never stored, so withdrawing a
+    record or the same-side answer reads the facts on their records again.
+    Facts are replayed in the order given; a later "same" for a payment
+    replaces an earlier one, as ``pair_facts`` does for one record.
+    """
+    kept = same_side_representatives(case_id)
+    if not kept or not facts:
+        return facts, rows, decisions
+    mapped_decisions = {key: {**item, "sides": {kept.get(flow_id, flow_id): side for flow_id, side in item["sides"].items()}}
+                        for key, item in decisions.items()}
+    rows = {**rows, **_present(case_id, {kept[flow_id] for pair in facts for flow_id in pair if flow_id in kept} - rows.keys())}
+    mapped, locked = {}, {}
+    for pair, fact in sorted(facts.items(), key=lambda item: decisions.get(item[1][1], {}).get("seq", 0)):
+        target = frozenset(kept.get(flow_id, flow_id) for flow_id in pair)
+        if len(target) < 2 or not all(flow_id in rows for flow_id in target):
+            continue
+        if fact[0] == "same":
+            for flow_id in target:
+                previous = locked.pop(flow_id, None)
+                if previous is not None and previous != target:
+                    mapped.pop(previous, None)
+                    locked = {other: held for other, held in locked.items() if held != previous}
+            for flow_id in target:
+                locked[flow_id] = target
+        elif mapped.get(target, ("",))[0] == "same":
+            locked = {other: held for other, held in locked.items() if held != target}
+        mapped[target] = fact
+    return mapped, rows, mapped_decisions
+
+
 def _standing_facts(case_id):
     facts, rows, _ = _standing(case_id)
     return facts, rows
@@ -1687,7 +1735,7 @@ def rebuild(case_id):
     # rules and of other groups; "separate" keeps the two from pairing with
     # each other under any rule, while each may still pair with other records.
     # Pairs without a fact follow the rules, or are registered for judgment.
-    facts, rows, decisions = _standing(case_id)
+    facts, rows, decisions = _onto_representatives(case_id, *_standing(case_id))
     locked, held, apart = [], set(), set()
     for pair, fact in sorted(facts.items(), key=lambda entry: sorted(entry[0])):
         if not _applies(pair, fact, rows, decisions):

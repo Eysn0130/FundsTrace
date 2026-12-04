@@ -496,13 +496,20 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             member = memberships.get(str(row["id"]), {})
             # Internal fold keys never reach this DTO. Mirror fields appear only
             # on rows of a two-ledger pair whose both records are listed.
-            for key in ("fact_rep_id", "fact_kept_id", "fact_mirror_peer_id", "fact_mirror_rule"):
+            for key in ("fact_rep_id", "fact_same_side_kept", "fact_mirror_peer_id", "fact_mirror_rule"):
                 row.pop(key, None)
             if row.get("mirror_role") is None:
                 row.pop("mirror_role", None)
                 row.pop("mirror_peer_id", None)
             else:
                 row["mirror_peer_id"] = str(row["mirror_peer_id"])
+            # Same-side fields likewise only on a payment judged one with
+            # two or more of its records listed.
+            if row.get("same_side_role") is None:
+                row.pop("same_side_role", None)
+                row.pop("same_side_kept_id", None)
+            else:
+                row["same_side_kept_id"] = str(row["same_side_kept_id"])
             row.update(event_id=member.get("event_id"), event_state=member.get("status", "unknown"),
                        observation_ids=row.get("observation_ids", [str(row["id"])]),
                        granularity="observation" if granularity == "observations" else "confirmed_event" if row["fact_status"] == "confirmed" else "unresolved_observation")

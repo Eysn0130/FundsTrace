@@ -161,10 +161,6 @@ def cte(source_sql, *, include_ids=False):
             case when m.status='confirmed' and e.event_id is not null
                 and e.amount>0 and e.currency in {_CURRENCIES_SQL}
                 then null else coalesce(mp.kept_id,ss.kept_id) end fact_rep_id,
-            -- The same value under its former name, until every reader uses fact_rep_id.
-            case when m.status='confirmed' and e.event_id is not null
-                and e.amount>0 and e.currency in {_CURRENCIES_SQL}
-                then null else coalesce(mp.kept_id,ss.kept_id) end fact_kept_id,
             case when m.status='confirmed' and e.event_id is not null
                 and e.amount>0 and e.currency in {_CURRENCIES_SQL}
                 then null else ss.kept_id end fact_same_side_kept,
@@ -204,13 +200,12 @@ def cte(source_sql, *, include_ids=False):
                 fact_event_id,case when fact_event_id is null then coalesce(fact_rep_id,id) end) _funds_same_side_count{selected_ids}
         from selected_observations
     ), selected_facts as (
-        select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank,fact_rep_id,fact_kept_id,
+        select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank,fact_rep_id,
                           fact_mirror_peer_id,fact_mirror_rule,fact_same_side_kept,_funds_mirror_count,_funds_same_side_count),
             amount observation_amount,currency observation_currency,balance observation_balance,
             fact_amount amount,fact_currency currency,
             case when fact_status='confirmed' and not fact_single_posting then null else balance end balance,
-            case when observation_count>=2 then fact_rep_id end fact_rep_id,
-            case when observation_count>=2 then fact_rep_id end fact_kept_id
+            case when observation_count>=2 then fact_rep_id end fact_rep_id
         from _funds_ranked where _funds_rank=1
     ), ordinary_facts as (select * from selected_facts),
     listed_facts as (
@@ -218,14 +213,13 @@ def cte(source_sql, *, include_ids=False):
         -- observation keeps its own row. A mirror pair present in full marks
         -- its later (folded) row, which the UI renders light and links; so
         -- does a same-side payment judged one with two or more records shown.
-        select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank,fact_rep_id,fact_kept_id,
+        select * exclude (amount,currency,balance,fact_amount,fact_currency,_funds_rank,fact_rep_id,
                           fact_mirror_peer_id,fact_mirror_rule,fact_same_side_kept,_funds_mirror_count,_funds_same_side_count)
                 replace (case when fact_status='confirmed' then observation_count else 1 end as observation_count),
             amount observation_amount,currency observation_currency,balance observation_balance,
             fact_amount amount,fact_currency currency,
             case when fact_status='confirmed' and not fact_single_posting then null else balance end balance,
             cast(null as bigint) fact_rep_id,
-            cast(null as bigint) fact_kept_id,
             -- A mirror role only with its peer in the partition (both representatives).
             case when fact_mirror_rule is not null and _funds_mirror_count=2 and fact_mirror_rule<>'pending'
                 and (fact_same_side_kept is null or fact_same_side_kept=id)
@@ -360,10 +354,10 @@ def page_with_summary(source_sql, params, page_size, offset, *, observations=Fal
                 raise ValueError("funds page payload does not match selected keys")
             fields = ("fact_pending_reference", "fact_time_pending", "fact_pair_pending", "fact_single_posting",
                       "fact_status", "fact_event_id")
-            fields += (("fact_rep_id", "fact_kept_id", "fact_mirror_peer_id", "fact_mirror_rule", "fact_amount", "fact_currency")
+            fields += (("fact_rep_id", "fact_same_side_kept", "fact_mirror_peer_id", "fact_mirror_rule", "fact_amount", "fact_currency")
                        if observations else
                        ("observation_count", "observation_ids", "observation_amount", "observation_currency",
-                        "observation_balance", "amount", "currency", "balance", "fact_rep_id", "fact_kept_id", "mirror_role", "mirror_peer_id",
+                        "observation_balance", "amount", "currency", "balance", "fact_rep_id", "mirror_role", "mirror_peer_id",
                         "same_side_role", "same_side_kept_id"))
             excluded = () if observations else ("amount", "currency", "balance")
             rows = [{**{key: value for key, value in indexed[row["case_id"], row["id"]].items()
@@ -483,7 +477,7 @@ def summarize_rows(rows):
         status, event_id, count = row.get("fact_status"), row.get("fact_event_id"), row.get("observation_count")
         if (status not in {"confirmed", "unresolved"} or type(count) is not int or count < 1
                 or status == "unresolved" and (event_id is not None or count != 1 and not (
-                    count >= 2 and row.get("fact_rep_id", row.get("fact_kept_id")) is not None))
+                    count >= 2 and row.get("fact_rep_id") is not None))
                 or status == "confirmed" and not event_id):
             raise ValueError("invalid canonical funds fact")
         if row.get("case_id") is not None:
@@ -574,9 +568,8 @@ def from_rows(case_id, rows):
         for fact in facts:
             original = selected[fact["id"]]
             canonical.append({**original, "fact_status": fact["fact_status"], "fact_event_id": fact["fact_event_id"],
-                "fact_rep_id": (rep := fact.get("fact_rep_id") if fact["observation_count"] >= 2
+                "fact_rep_id": (fact.get("fact_rep_id") if fact["observation_count"] >= 2
                                 and fact["fact_status"] != "confirmed" else None),
-                "fact_kept_id": rep,
                 "observation_count": fact["observation_count"], "observation_amount": original["amount"],
                 "observation_currency": original["currency"], "observation_balance": original.get("balance"),
                 "amount": _as_input_money(fact["amount"], original["amount"]), "currency": fact["currency"],
