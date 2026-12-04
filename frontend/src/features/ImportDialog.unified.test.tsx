@@ -58,6 +58,14 @@ function mount(client: FundsCaseClientV1, controller = new AbortController(), fi
   return { view, controller };
 }
 describe('the common import workspace', () => {
+  it('says a preview waits while the last interrupted import is being completed', async () => {
+    const client = clientFor();
+    const line = '正在自动完成上次中断的导入，请稍后再预览';
+    client.preview = vi.fn().mockRejectedValueOnce(Object.assign(new Error(line), { status: 409, code: 'preview_busy' }));
+    mount(client, new AbortController(), [new File(['synthetic'], 'synthetic.csv')]);
+    expect(await screen.findByText(line, { exact: false })).toBeTruthy();
+  });
+
   it('opens a failed file in preview and lets the footer show its failure result', async () => {
     const client = clientFor();
     client.importFundsReport = vi.fn<NonNullable<FundsCaseClientV1['importFundsReport']>>(() => new Promise(() => {}));

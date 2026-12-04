@@ -888,6 +888,8 @@ class ImportJob(ContractModel):
     error_code: str | None = None
     recoverable: bool = False
     source_available: bool = False
+    resumed_after_restart: bool = False
+    resumed_notice: str | None = None
     withdrawn: bool = False
     member_results: list[ImportMemberResult] = Field(default_factory=list)
 
@@ -911,6 +913,8 @@ class ImportSession(ContractModel):
     attempt: int
     source_available: bool
     recoverable: bool
+    resumed_after_restart: bool = False
+    resumed_notice: str | None = None
     request: ImportSavedRequest | None
     result: ImportResult | None
 

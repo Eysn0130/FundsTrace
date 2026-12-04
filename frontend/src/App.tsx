@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { announceResumedImports } from './features/resumed-import';
 import type { Case } from '../../contracts/api-v1';
 import { api as defaultApi, ApiError, type FundsApi } from './lib/api';
 import { AccountWorkspace } from './accounts/AccountWorkspace';
@@ -176,6 +177,10 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
       return bridge.current?.publishFeedback(event, feedbackBinding) ?? false;
     } : undefined });
     feedbackPort = feedback.port;
+    // The standalone workspace says once per case, as G6 does, that an import a stop interrupted was redone at start.
+    if (!embedded) void announceResumedImports((signal, importId) => api.imports(context.caseId, signal, importId), context.caseId,
+      binding.session.signal, line => feedback.port.notify({ id: `resumed-import:${context.caseId}`, operation: 'import',
+        severity: 'success', title: line.slice(0, 150) })).catch(() => {});
     setConnection({ binding, feedback, transport: api, actionsFactory: actionsForCase });
     return () => { binding.revoke(); feedback.dispose(); };
   }, [api, selected?.id, selected?.name, generation, actionsForCase, embedded, hostContext?.desktopSources]);

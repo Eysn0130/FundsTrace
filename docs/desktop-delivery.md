@@ -41,7 +41,7 @@ Main 继续丢弃 sidecar 的 stderr，不把未经清理的 traceback 落盘。
 
 桌面认证仍覆盖页面、API、静态资源，核对 token、精确 Host、Origin／Fetch Metadata，并设置 CSP／no-store。独立 session 拒绝未知网络、导航、窗口和权限；renderer 保持 sandbox、contextIsolation、webSecurity，关闭 nodeIntegration。免激活不削弱本地服务归属认证。[Electron 安全规则](https://www.electronjs.org/docs/latest/tutorial/security)
 
-正常退出走 Main → stdin EOF → 后端关闭，超时只终止所持句柄的归属子进程。服务崩溃显示故障，不自动重放导入。持久任务恢复仍由 Python 服务负责；窗口退出 hook、普通案件崩溃重开与导入进行中恢复是不同证据。[app 生命周期](https://www.electronjs.org/docs/latest/api/app)
+正常退出走 Main → stdin EOF → 后端关闭，超时只终止所持句柄的归属子进程。服务崩溃显示故障。持久任务恢复仍由 Python 服务负责：下次启动时已提交（含自动提交）、原件留存且案件仍在的中断导入自动重做一次（见导入生命周期），其余中断任务等用户确认；重做在工作台页面及首屏数据请求（`/`、`/api/cases`、`/api/stats`）返回后才开始预览和写入，轮询不算，最长等 60 秒；程序已更新时按当前版本当作全新上传预览，预览不占写锁；安装版的代码身份（版本与源码摘要）来自构建时写入后端的 `code-identity.json`，读不到时视为已更新，`scripts/build-windows.ps1` 用 `desktop/tests/backend-identity.cjs` 核对目录候选里的这个文件与 build-manifest.json 的 `codeIdentity` 一致；窗口退出 hook、普通案件崩溃重开与导入进行中恢复是不同证据。[app 生命周期](https://www.electronjs.org/docs/latest/api/app)
 
 下载使用原生保存对话框，处理取消／中断，拒绝任意远程 URL；服务生成成功和磁盘落盘完成分别处理，不自动打开下载 HTML。[DownloadItem](https://www.electronjs.org/docs/latest/api/download-item)
 
