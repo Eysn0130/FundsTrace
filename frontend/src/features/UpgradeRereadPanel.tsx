@@ -3,11 +3,16 @@ import type { RereadFact, RereadStatus } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1 } from '../panel/host';
 import { linkAbortSignal } from '../panel/cancellation';
 
-const changes = { added: '新增', removed: '移除', changed: '金额变化' } as const;
+const changes = { added: '新增', removed: '移除', changed: '内容变化', other: '其他变化' } as const;
+const reasons: Record<string, string> = {
+  reread_needs_review: '新版本读法需要重新预览确认映射',
+  reread_held_at_write: '写入时出现预览时没有的待核行',
+};
 
 // Exact decimal strings as the service gives them; never converted to numbers.
 const fact = (value: RereadFact | null) => value
-  ? `${value.amount} ${value.currency ?? ''} ${value.payer_account ?? '—'}→${value.payee_account ?? '—'}` : '不计入';
+  ? `${value.amount} ${value.currency ?? ''} ${value.payer_account ?? '—'}→${value.payee_account ?? '—'}${value.trade_time ? ` ${value.trade_time}` : ''}`
+  : '不计入';
 
 /** The revision an upgrade re-read wrote for this case (decision P5): what changed, and one-click revert. */
 export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, interval = 1500 }: {
@@ -18,6 +23,7 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, int
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [reload, setReload] = useState(0);
+  const [queued, setQueued] = useState(false);
   const lifetime = useRef(new AbortController());
   useEffect(() => {
     if (lifetime.current.signal.aborted) lifetime.current = new AbortController();
@@ -50,7 +56,7 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, int
       const value = await method(signal);
       if (signal.aborted) return;
       if (value.case_id !== caseId) throw new Error('升级重读状态与当前案件不一致。');
-      setStatus(value); onChanged?.(); setReload(count => count + 1);
+      setStatus(value); setQueued(value.queued === true); onChanged?.(); setReload(count => count + 1);
     } catch (reason) { if (!signal.aborted) setError((reason as Error).message); }
     finally { if (!signal.aborted) setBusy(false); }
   };
@@ -61,15 +67,16 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, int
   if (state === 'none' && !review.length) return alert;
   return <section className="upgrade-reread" aria-label="升级后重读">
     <h3>升级后按新版本重读</h3>
-    {(state === 'running' || state === 'pending') && <p role="status">{progress && progress.total
-      ? `正在按新版本重读本案保存的原文件（${progress.done}/${progress.total}）…` : '已排队按新版本重读本案保存的原文件；有导入进行中时，下次启动再重读。'}</p>}
-    {state === 'current' && status.message && <p>{status.message}</p>}
+    {(state === 'running' || state === 'pending') && <p role="status">{state === 'running' && progress && progress.total
+      ? `正在按新版本重读本案保存的原文件（${progress.done}/${progress.total}）…`
+      : queued ? '已排队：其他案件正在重读，完成后自动开始。' : '已排队按新版本重读本案保存的原文件…'}</p>}
+    {status.message && state !== 'running' && state !== 'pending' && <p>{status.message}</p>}
     {state === 'current' && summary && summary.by_currency.map(entry => <p key={entry.currency} className="source-note">
       {`${entry.currency || '未知币种'}：新增 ${entry.added} 笔（${entry.added_amount}），移除 ${entry.removed} 笔（${entry.removed_amount}），金额变化 ${entry.changed} 笔`}</p>)}
     {state === 'current' && summary && summary.rows.length > 0 && <details>
       <summary>{`查看变化的原行（${summary.rows.length}${summary.total > summary.rows.length ? ` / 共 ${summary.total}` : ''}）`}</summary>
-      <ul>{summary.rows.map(row => <li key={`${row.member_path}:${row.source_row}:${row.change}`}>
-        {`${row.member_path} 第 ${row.source_row} 行 · ${changes[row.change]} · ${fact(row.before)} → ${fact(row.after)}`}</li>)}</ul>
+      <ul>{summary.rows.map((row, index) => <li key={`${row.original}:${row.member_path}:${row.source_row}:${index}`}>
+        {`${row.filename} · ${row.member_path} 第 ${row.source_row} 行 · ${changes[row.change]} · ${fact(row.before)} → ${fact(row.after)}`}</li>)}</ul>
     </details>}
     {state === 'current' && (status.revert_available
       ? (confirming
@@ -80,10 +87,14 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, int
       : status.revert_blocked && <p className="source-note">{status.revert_blocked}</p>)}
     {state === 'reverted' && <><p>已退回升级前的修订；之后启动不再自动重读这一版本。</p>
       <button className="button secondary" disabled={busy || !client.applyReread} onClick={() => void act(client.applyReread)}>重新应用升级</button></>}
-    {state === 'failed' && <><p>按新版本重读没有完成，案件保持原样。</p>
-      <button className="button secondary" disabled={busy || !client.applyReread} onClick={() => void act(client.applyReread)}>重新尝试</button></>}
-    {review.length > 0 && <div className="source-note"><p>以下原件按新版本读法需要重新预览确认，没有自动重读：</p>
-      <ul>{review.map(item => <li key={item.source_id}>{item.filename}</li>)}</ul></div>}
+    {(state === 'failed' || state === 'review') && <button className="button secondary" disabled={busy || !client.applyReread}
+      onClick={() => void act(client.applyReread)}>重新尝试</button>}
+    {state === 'deferred' && <div className="upgrade-reread-confirm">
+      <button className="button secondary" disabled={busy || !client.applyReread} onClick={() => void act(client.applyReread)}>立即重读</button>
+      <span className="source-note">重读后暂时无法导出案件包。</span></div>}
+    {review.length > 0 && <div className="source-note"><p>以下原件按新版本读法需要核对，没有自动重读：</p>
+      <ul>{review.map((item, index) => <li key={`${item.source_id}:${item.reason}:${index}`}>
+        {`${item.filename} · ${reasons[item.reason] ?? item.reason}${item.rows ? `（${item.rows} 行）` : ''}`}</li>)}</ul></div>}
     {alert}
   </section>;
 }

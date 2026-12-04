@@ -9215,6 +9215,17 @@
             "title": "Amount",
             "type": "string"
           },
+          "balance": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Balance"
+          },
           "currency": {
             "anyOf": [
               {
@@ -9247,13 +9258,26 @@
               }
             ],
             "title": "Payer Account"
+          },
+          "trade_time": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trade Time"
           }
         },
         "required": [
           "amount",
           "currency",
           "payer_account",
-          "payee_account"
+          "payee_account",
+          "trade_time",
+          "balance"
         ],
         "title": "RereadFact",
         "type": "object"
@@ -9279,6 +9303,7 @@
       },
       "RereadRow": {
         "additionalProperties": false,
+        "description": "One original row the re-read changed, named by its original (file, member, digest prefix, row).",
         "properties": {
           "after": {
             "anyOf": [
@@ -9304,13 +9329,22 @@
             "enum": [
               "added",
               "removed",
-              "changed"
+              "changed",
+              "other"
             ],
             "title": "Change",
             "type": "string"
           },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
           "member_path": {
             "title": "Member Path",
+            "type": "string"
+          },
+          "original": {
+            "title": "Original",
             "type": "string"
           },
           "source_row": {
@@ -9319,7 +9353,9 @@
           }
         },
         "required": [
+          "filename",
           "member_path",
+          "original",
           "source_row",
           "change",
           "before",
@@ -9338,6 +9374,17 @@
           "reason": {
             "title": "Reason",
             "type": "string"
+          },
+          "rows": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rows"
           },
           "source_id": {
             "title": "Source Id",
@@ -9393,6 +9440,17 @@
               }
             ]
           },
+          "queued": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queued"
+          },
           "revert_available": {
             "title": "Revert Available",
             "type": "boolean"
@@ -9415,7 +9473,10 @@
               "running",
               "current",
               "reverted",
-              "failed"
+              "failed",
+              "waiting",
+              "review",
+              "deferred"
             ],
             "title": "State",
             "type": "string"
@@ -9471,6 +9532,10 @@
             "title": "Generation",
             "type": "integer"
           },
+          "other": {
+            "title": "Other",
+            "type": "integer"
+          },
           "removed": {
             "title": "Removed",
             "type": "integer"
@@ -9502,6 +9567,7 @@
           "added",
           "removed",
           "changed",
+          "other",
           "total",
           "verdicts_to_confirm",
           "by_currency",

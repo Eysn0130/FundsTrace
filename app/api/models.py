@@ -926,12 +926,17 @@ class RereadFact(ContractModel):
     currency: str | None
     payer_account: str | None
     payee_account: str | None
+    trade_time: str | None
+    balance: str | None
 
 
 class RereadRow(ContractModel):
+    """One original row the re-read changed, named by its original (file, member, digest prefix, row)."""
+    filename: str
     member_path: str
+    original: str
     source_row: int
-    change: Literal["added", "removed", "changed"]
+    change: Literal["added", "removed", "changed", "other"]
     before: RereadFact | None
     after: RereadFact | None
 
@@ -949,12 +954,14 @@ class RereadSkippedSource(ContractModel):
     source_id: str
     filename: str
     reason: str
+    rows: int | None = None
 
 
 class RereadSummary(ContractModel):
     added: int
     removed: int
     changed: int
+    other: int
     total: int
     verdicts_to_confirm: int
     by_currency: list[RereadCurrency]
@@ -973,13 +980,14 @@ class RereadStatus(ContractModel):
     """Re-reading retained originals after an interpretation upgrade (P5)."""
     case_id: Identifier
     generation: int
-    state: Literal["none", "pending", "running", "current", "reverted", "failed"]
+    state: Literal["none", "pending", "running", "current", "reverted", "failed", "waiting", "review", "deferred"]
     progress: RereadProgress | None
     summary: RereadSummary | None
     message: str | None
     revert_available: bool
     revert_blocked: str | None
     needs_review: list[RereadSkippedSource]
+    queued: bool | None = None
 
 
 class ImportSessionList(ContractModel):

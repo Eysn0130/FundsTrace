@@ -539,8 +539,11 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
         raise _invalid_file() from None
 
 
-def _bind_feedback_plan(case_id, parsed):
-    """Prevent changed auxiliary identity from adding the same physical money."""
+def _bind_feedback_plan(case_id, parsed, excluded=()):
+    """Prevent changed auxiliary identity from adding the same physical money.
+
+    ``excluded``: registered sources an upgrade re-read replaces; their rows are not met.
+    """
     frame, _sheet, _mode, _mapping, rows, stats = parsed
     plan = frame.attrs.get("feedback_plan")
     if case_id is not None:
@@ -576,8 +579,10 @@ def _bind_feedback_plan(case_id, parsed):
             where r.case_id=? and (f.id is not null or
               (p.parser_version in ({cancellation_supported}) and r.disposition='cancelled'
                and json_extract_string(r.details_json,'$.cancellation_role')='original'))
-            """, profiles + cancellation_profiles * 2
-                  + [value for member in transaction_members for value in member] + [case_id] + cancellation_profiles):
+            """ + (" and r.source_id not in (select unnest(?::varchar[]))" if excluded else ""),
+            profiles + cancellation_profiles * 2
+            + [value for member in transaction_members for value in member] + [case_id] + cancellation_profiles
+            + ([sorted(excluded)] if excluded else [])):
         identity = previous["identity_hash"]
         if previous["prior_cancellation"]:
             prior_cancellation_members.add((previous["member_path"], previous["sha256"]))
@@ -900,7 +905,7 @@ def _bind_table_history(case_id, plan, rows, stats, excluded=()):
     _table_history_conflicts(plan, rows, stats, conflicting)
 
 
-def _bind_stored_cancellation_history(case_id, plan, rows, stats, source):
+def _bind_stored_cancellation_history(case_id, plan, rows, stats, source, excluded=()):
     """An old ready interpretation cannot add conflicting v4 original/negative facts."""
     from app import table_cancellation_links, table_cancellations
     members = {member["member_path"]: member for member in plan["members"]}
@@ -911,7 +916,9 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source):
     store = plan.get("_plan_store")
     expected = store.mapping() if store is not None else {}
     cursor = db.con().execute(f"""with recursive {table_cancellation_links.ctes(scoped=True)}
-            select member_path,sha256,original_row,cancellation_row,original_details from a02_valid""", [case_id])
+            select member_path,sha256,original_row,cancellation_row,original_details from a02_valid"""
+            + (" where proof_source_id not in (select unnest(?::varchar[]))" if excluded else ""),
+            [case_id, *([sorted(excluded)] if excluded else [])])
     while proofs := cursor.fetchmany(1024):
         for path, digest, original_row, cancellation_row, details in proofs:
             notes = json.loads(details)
@@ -938,7 +945,7 @@ def _bind_stored_cancellation_history(case_id, plan, rows, stats, source):
     _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
 
 
-def _bind_shared_cancellation_plan_history(case_id, plan, stats):
+def _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded=()):
     """Recheck all three proof positions against direct actual history before write."""
     from app import table_cancellation_links, table_cancellations
     from app.import_staging import record_map
@@ -966,7 +973,9 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats):
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
         left join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
         left join flows f on f.case_id=s.case_id and f.id=s.flow_id
-        where r.case_id=? and m.sha256 in ({','.join('?' for _ in digests)})""", [case_id, *digests])
+        where r.case_id=? and m.sha256 in ({','.join('?' for _ in digests)})"""
+        + (" and r.source_id not in (select unnest(?::varchar[]))" if excluded else ""),
+        [case_id, *digests, *([sorted(excluded)] if excluded else [])])
     conflicting = set()
     while batch := cursor.fetchmany(1024):
         for (profile, filename, sheet, row_kind, source_sha, path, digest, member_role, encoding,
@@ -1076,7 +1085,7 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
         evidence_resolution.reject_historical_overlap(case_id, plan)
     if case_id is not None and plan is not None:
         _bind_archive_header_history(case_id, plan, rows, stats, source, excluded_sources)
-        _bind_stored_cancellation_history(case_id, plan, rows, stats, source)
+        _bind_stored_cancellation_history(case_id, plan, rows, stats, source, excluded_sources)
     if case_id is not None and plan is not None and plan["profile"] in table_import.SUPPORTED_PROFILES:
         _bind_table_history(case_id, plan, rows, stats, excluded_sources)
         return
@@ -1085,7 +1094,7 @@ def _bind_table_plan_history(case_id, parsed, *, source=None, excluded_sources=(
         return
     from app import table_cancellations
     if (plan["profile"] in table_import.AUXILIARY_SCOPE_PROFILES or plan["profile"] in (table_archive.HEADER_PROFILE, table_archive.GUARDED_PROFILE, table_archive.PRECISE_PROFILE, table_archive.REFERENCE_ROLE_PROFILE, table_archive.OPTIONAL_REFERENCE_PROFILE, table_archive.TIME_ROLE_PROFILE, table_archive.ZONED_PROFILE, table_archive.SOURCE_CONTRACT_PROFILE, table_archive.SOURCE_TEXT_PROFILE, table_archive.BANK31_VARIANT_PROFILE, table_archive.SOURCE_LEDGER_PROFILE, table_archive.POSTING_PAIR_PROFILE)):
-        _bind_shared_cancellation_plan_history(case_id, plan, stats)
+        _bind_shared_cancellation_plan_history(case_id, plan, stats, excluded_sources)
         return
     from app.import_staging import record_map
     records = record_map(plan)
@@ -1671,7 +1680,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                 raise _PreviewCancelled()
             if cid is not None:
                 _cid(cid)
-                _bind_feedback_plan(cid, parsed)
+                _bind_feedback_plan(cid, parsed, replacing)
                 # An upgrade re-read previews as a fresh upload into the case without the sources it replaces.
                 _bind_table_plan(cid, parsed, source=session, excluded_sources=replacing)
                 _remember_posting_overlap(request, parsed[0].attrs.get("table_plan"))
@@ -2549,7 +2558,7 @@ def _run(import_id, prepared=None):
                         [session["case_id"], session["case_id"]])[0]["n"] - source_ledger.nonpositive_count(session["case_id"]),
                     effective_added=db.q_raw("select count(*) n from effective_flows where case_id=? and batch_id=?",
                                              [session["case_id"], receipt["batch_id"]])[0]["n"])
-            if not is_pdf:
+            if not is_pdf and not request.get(UPGRADE_REREAD_KEY):
                 _mark_mains(session["case_id"], receipt, request)
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 # Provenance/write fidelity and the durable receipt summary are
@@ -2568,7 +2577,12 @@ def _run(import_id, prepared=None):
                 event_resolution.rebuild(session["case_id"], changed_sources=[import_id, *sorted(
                     {correction["source_id"] for correction in receipt.get("source_corrections", ())})])
             from . import materials
-            materials.register(session['case_id'],import_id,request.get('material_group_id') or import_id)
+            if request.get(UPGRADE_REREAD_KEY):
+                # The new reading of a registered original keeps its batch and number;
+                # no counter advances (an original without a label stays without).
+                materials.transfer(session['case_id'], request[UPGRADE_REREAD_KEY], import_id)
+            else:
+                materials.register(session['case_id'],import_id,request.get('material_group_id') or import_id)
             if receipt["ok"] and _TRIAL_LAYOUT_DECISION in request:
                 receipt["layout_decision"] = request[_TRIAL_LAYOUT_DECISION]
             receipt = _receipt(receipt)
@@ -4013,10 +4027,14 @@ _REDO_BUSY = "正在自动完成上次中断的导入，请稍后再预览"
 _redo_previewing = threading.Event()
 
 
+_redo_busy = [_REDO_BUSY]
+
+
 @contextlib.contextmanager
-def _redo_preview():
-    """The single preview slot, held by a redo."""
+def _redo_preview(busy=_REDO_BUSY):
+    """The single preview slot, held by a redo (or an upgrade re-read: ``busy`` says which)."""
     with _preview_lock:
+        _redo_busy[0] = busy
         _redo_previewing.set()
         try:
             yield
@@ -4031,8 +4049,29 @@ def _naming_redo_preview():
         yield
     except ServiceError as error:
         if error.code == "preview_busy" and _redo_previewing.is_set():
-            raise ServiceError(409, "preview_busy", _REDO_BUSY) from None
+            raise ServiceError(409, "preview_busy", _redo_busy[0]) from None
         raise
+
+
+def share_original(old, new_id):
+    """A new session over the same retained bytes (an upgrade re-read) links them instead of copying.
+
+    Only when both registrations state the same digest and size; a file system
+    without hard links keeps the copy. Deleting either path leaves the other.
+    """
+    rows = db.q_raw("select suffix,sha256,size_bytes from import_sessions where import_id=?", [new_id])
+    if not rows or (rows[0]["sha256"], rows[0]["size_bytes"]) != (old["sha256"], old["size_bytes"]):
+        return False
+    source, target = _path(old["import_id"], old["suffix"]), _path(new_id, rows[0]["suffix"])
+    try:
+        if source.is_symlink() or not source.is_file() or os.path.samefile(source, target):
+            return False
+        linked = target.with_name(target.name + ".link")
+        os.link(source, linked)
+        os.replace(linked, target)
+        return True
+    except OSError:
+        return False
 
 
 def _retire_probe(import_id):

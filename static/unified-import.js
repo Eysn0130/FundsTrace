@@ -78,7 +78,8 @@
       const response = await fetch(path);
       if (!response.ok || !current(context)) return;
       status = await response.json();
-      if (status.case_id !== String(context.caseId) || status.state !== 'running') break;
+      // Marked pending before the first screen, then running: wait for its end (review M5).
+      if (status.case_id !== String(context.caseId) || !['pending', 'running'].includes(status.state)) break;
       await new Promise(resolve => setTimeout(resolve, 2000));
       if (!current(context)) return;
     }

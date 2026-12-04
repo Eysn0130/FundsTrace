@@ -544,13 +544,21 @@ create table if not exists import_upload_staging (
 -- app/services/upgrade_reread.py), one row per case. snapshot_dir holds the
 -- previous revision a revert restores, staging_dir an attempt not yet
 -- committed, removed at the next start. code_identity is the program that
--- wrote the snapshot, review_json the originals the new reading maps
--- differently. Local undo history, never packaged.
+-- wrote the snapshot, tracked_digest the canvas references it left,
+-- review_json the originals left for review, attempts the starts that began
+-- the current re-read, forced a user request past the large-case wait.
+-- Local undo history, never packaged.
 create table if not exists case_rereads (
     case_id integer primary key, generation integer not null, declined_generation integer not null,
     state varchar not null, snapshot_dir varchar, staging_dir varchar, write_revision varchar,
     summary_json varchar, progress_done integer not null, progress_total integer not null,
-    updated_at_utc timestamp not null, code_identity varchar, review_json varchar
+    updated_at_utc timestamp not null, code_identity varchar, review_json varchar,
+    tracked_digest varchar, attempts integer not null default 0, forced boolean not null default false
+);
+-- Revision folders no longer needed, deleted after the commit that released
+-- them and again at the next start: never found by scanning.
+create table if not exists reread_folder_gc (
+    path varchar primary key, registered_at timestamp not null
 );
 """
 
