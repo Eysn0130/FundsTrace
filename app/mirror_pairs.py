@@ -1169,8 +1169,15 @@ def _pending_candidates(case_id, used):
                 case when b.self_account=b.payer_account then b.payee_account else b.payer_account end counter,
                 trim(case when b.self_account=b.payer_account then b.payee_name else b.payer_name end) counter_name
             from base b
+        ), fits as (
+            select l.id,n.account from loose l join named n on n.own_name=l.counter_name
+            -- A masked or scientific-notation number whose visible digits fit
+            -- an own account links to it by the digits (F15/F12), whatever the name.
+            union select l.id,m.account from loose l join base b on b.id=l.id
+                join account_partial_matches m on m.case_id=? and m.flow_id=l.id
+                    and m.raw=case when l.paying then b.raw_payee_account else b.raw_payer_account end
         ), linked as (
-            select l.id,l.paying,min(n.account) link_account from loose l join named n on n.own_name=l.counter_name
+            select l.id,l.paying,min(n.account) link_account from loose l join fits n on n.id=l.id
             where l.counter not in (select account from own) and n.account<>l.counter
               and exists (select 1 from base o where o.self_account=n.account and o.amount=l.amount and o.currency=l.currency
                   and case when l.paying then o.payer_account=l.payer_account and o.payee_account=n.account
@@ -1184,7 +1191,7 @@ def _pending_candidates(case_id, used):
             from keyed group by all having count(distinct self_account)>1
         ) select b.* from keyed b join keys k on k.key_payer=coalesce(b.link_payer,b.payer_account)
             and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency
-        order by b.trade_time,b.id""", [case_id, case_id, case_id])
+        order by b.trade_time,b.id""", [case_id, case_id, case_id, case_id])
     return [row for row in rows if row["id"] not in used]
 
 
@@ -2090,14 +2097,8 @@ def _card_bindings(case_id, cards):
     return bound
 
 
-def _judged_cards(case_id):
-    """Store the card-to-account aliases the standing "same" answers state; True when they changed.
-
-    A "same" answer about a payment to a number no ledger owns and the
-    receipt on an own account (a pair linked by name only, _pending_candidates)
-    states that the number is that account's: the alias has the answer as its
-    basis and leaves with it. A number the tables already tie to another
-    account, or to several, is a binding, not an alias (F48): none."""
+def _same_answers(case_id):
+    """``{(payer, payee): decision_id}`` for the standing "same" facts."""
     facts, _, decisions = _standing(case_id)
     same = {}
     for pair, (relation, decision_id) in facts.items():
@@ -2106,7 +2107,42 @@ def _judged_cards(case_id):
         payee = next((flow_id for flow_id in pair if sides.get(flow_id) == "payee"), None)
         if relation == "same" and payer is not None and payee is not None:
             same[(payer, payee)] = decision_id
-    links = _card_links(case_id, list(same))
+    return same
+
+
+def judged_partials(case_id):
+    """``{(record, number): (account, decision_id)}``: a "same" answer about a record written to a masked or
+    scientific-notation number and a receipt or payment on an own account reads that record's number as the
+    account (F15/F12). Only that record: the number may be someone else's on another record."""
+    from . import account_keys
+    same = _same_answers(case_id)
+    links = {pair: link for pair, link in _card_links(case_id, list(same)).items()
+             if account_keys.partial_number(link[0]) is not None}
+    if not links:
+        return {}
+    ids = sorted({flow_id for pair in links for flow_id in pair})
+    raw = {row["id"]: row for row in db.q_raw("""select id,payer_account,payee_account from flows
+        where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, ids])}
+    found = {}
+    for (payer, payee), (number, account) in links.items():
+        flow_id = payer if raw[payer]["payee_account"] == number else payee
+        found[(flow_id, number)] = (account, same[(payer, payee)])
+    return found
+
+
+def _judged_cards(case_id):
+    """Store the card-to-account aliases the standing "same" answers state; True when they changed.
+
+    A "same" answer about a payment to a number no ledger owns and the
+    receipt on an own account (a pair linked by name only, _pending_candidates)
+    states that the number is that account's: the alias has the answer as its
+    basis and leaves with it. A number the tables already tie to another
+    account, or to several, is a binding, not an alias (F48): none."""
+    from . import account_keys
+    same = _same_answers(case_id)
+    # A masked or scientific-notation number is read per record (judged_partials), never as an alias.
+    links = {pair: link for pair, link in _card_links(case_id, list(same)).items()
+             if account_keys.partial_number(link[0]) is None}
     bound = _card_bindings(case_id, {card for card, _ in links.values()})
     found = sorted({(card, account, same[pair]) for pair, (card, account) in links.items()
                     if bound.get(card, {account}) == {account}})

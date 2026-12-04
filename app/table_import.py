@@ -3158,8 +3158,14 @@ def _field(row, candidates, name, issues, *, normalize=None):
             if isinstance(raw, (int, float)) and not isinstance(raw, bool):
                 try:
                     integer = int(raw)
-                    if raw != integer or integer < 0 or len(str(integer)) > 15:
+                    if raw != integer or integer < 0:
                         issues.append("unsafe_account_number")
+                    elif len(str(integer)) > 15:
+                        # F12: a spreadsheet keeps 15 significant digits of a
+                        # long number stored as a number. The row still counts;
+                        # the number is written as scientific notation, which
+                        # no reader takes for a full number (account_keys).
+                        value = format(raw, ".14E")
                     elif value.number_format not in {"General", "0", "@"}:
                         if re.fullmatch(r"0+", value.number_format):
                             value = str(integer).zfill(len(value.number_format))
@@ -3766,7 +3772,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     for field in ("payer_account", "payee_account", "self_account", "self_card", "counter_account", "counter_card"):
         for candidate in candidates.get(field, []):
             value = _raw(_value(row, candidate))
-            if isinstance(value, (int, float)) and not isinstance(value, bool) and len(str(abs(int(value)))) > 15:
+            # A long non-negative whole number is read as scientific notation (_field, F12).
+            if (isinstance(value, (int, float)) and not isinstance(value, bool) and len(str(abs(int(value)))) > 15
+                    and (value < 0 or value != int(value))):
                 issues.append("unsafe_account_number")
     if mode == "A" and not ((fields["payer_account"] or fields["payer_name"]) and (fields["payee_account"] or fields["payee_name"])):
         issues.append("missing_identity")
