@@ -1,0 +1,75 @@
+"""Corrupted nested archives, text saved under a workbook name, and progress of a re-read archive."""
+import io
+import uuid
+import zipfile
+from decimal import Decimal
+
+import pytest
+
+from app import import_progress
+from test_folder_evidence import complete
+from test_intake_formats import html_table
+from test_intake_resilience import (HEADER, committed_total, csv_bytes, directory, encrypted, failures, rows, upload,
+                                    xlsx_bytes, zipped)
+
+
+def damaged_crc(raw):
+    """A complete ZIP whose single member fails its CRC check."""
+    data = bytearray(raw)
+    start = data.index(b"PK\x03\x04")
+    name_length, extra_length = int.from_bytes(data[start + 26:start + 28], "little"), int.from_bytes(data[start + 28:start + 30], "little")
+    body = start + 30 + name_length + extra_length
+    data[body + 2] ^= 0xFF
+    return bytes(data)
+
+
+def stored(members):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_STORED) as target:
+        for name, content in members:
+            target.writestr(name, content)
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("broken", [b"PK\x03\x04synthetic truncated archive", damaged_crc(stored([("x.csv", csv_bytes("X"))]))],
+                         ids=["truncated", "bad-crc"])
+@pytest.mark.parametrize("route", ["zip", "directory"])
+def test_a_corrupted_nested_archive_is_listed_and_the_rest_imports(client, make_case, broken, route):
+    cid = make_case("SYN corrupted nested archive")
+    members = [("a.csv", csv_bytes()), ("inner.zip", broken), ("b.xlsx", xlsx_bytes())]
+    response = upload(client, cid, "outer.zip", zipped(members)) if route == "zip" else directory(client, cid, members)
+    assert response.status_code == 200, response.text
+    view = response.json()
+    assert list(failures(view)) == ["inner.zip"]
+    assert view["table_summary"]["accepted"] == 6
+    assert view["table_summary"]["currency_totals"] == {"CNY": "67.50"}
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == 6, job
+    assert committed_total(client, cid) == (6, Decimal("67.50"))
+    package = client.get(f"/api/cases/{cid}/export")
+    restored = client.post("/api/cases/import", files={"file": ("nested.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+
+
+@pytest.mark.parametrize("nested", ["too-deep", "encrypted"])
+def test_nested_safety_rules_still_refuse_the_whole_upload(client, database, make_case, nested):
+    cid = make_case("SYN unsafe nested archive")
+    inner = (zipped([("two.zip", zipped([("three.zip", zipped([("x.csv", csv_bytes("X"))]))]))]) if nested == "too-deep"
+             else encrypted(zipped([("x.csv", csv_bytes("X"))])))
+    response = upload(client, cid, "outer.zip", zipped([("a.csv", csv_bytes()), ("inner.zip", inner)]))
+    assert response.status_code == 400, response.text
+    if nested == "encrypted":
+        assert "密码" in response.json()["error"]["message"]
+    assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
+
+
+@pytest.mark.parametrize("name", ["wps.et", "页面.html", "协查.docx", "旧.xlsm"])
+def test_unreadable_members_of_every_read_kind_survive_a_case_package(client, make_case, name):
+    cid = make_case("SYN unreadable member kinds")
+    view = directory(client, cid, [("a.csv", csv_bytes()), (name, b"\x00\x01synthetic unreadable bytes")]).json()
+    assert list(failures(view)) == [name]
+    assert complete(client, cid, view)["stage"] == "done"
+    package = client.get(f"/api/cases/{cid}/export")
+    restored = client.post("/api/cases/import", files={"file": ("kinds.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    assert committed_total(client, restored.json()["case_id"]) == (3, Decimal("60.00"))

@@ -1704,7 +1704,8 @@ def _table_journals(check, paths):
                     policy = details.get(table_archive.RETENTION_DETAIL)
                     if (not (policy == table_archive.MEMBER_RETENTION_POLICY and source_profiles[source_id] in table_archive.EVIDENCE_PROFILES
                              or policy == table_archive.MEMBER_ISOLATION_POLICY and source_profiles[source_id] in table_archive.SUPPORTED_PROFILES)
-                            or details.get("attachment_kind") not in (".csv", ".tsv", ".txt", ".xls", ".xlsx")):
+                            or details.get("attachment_kind") not in (table_archive.ISOLATED_MEMBER_KINDS if policy == table_archive.MEMBER_ISOLATION_POLICY
+                                                                      else (".csv", ".tsv", ".txt", ".xls", ".xlsx"))):
                         _invalid("不可读成员处置与来源版本不一致")
                     expected = table_archive.UNREADABLE_REASON
                 if source_profiles[source_id] not in evidence_resolution.PROFILES or details.get("source_role") != "attachment" or reason != expected or disposition != ("auxiliary" if expected == "non_business_attachment" else "unresolved"):

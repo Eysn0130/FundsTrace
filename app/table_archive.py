@@ -13,6 +13,7 @@ import re
 from pathlib import PurePosixPath
 import stat
 import zipfile
+import zlib
 
 from . import feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_text_observations, rar_archive, table_xls
 
@@ -125,6 +126,10 @@ MEMBER_RETENTION_POLICY = "archive-member-retention-v1"
 # archive. Sessions without it keep their original reading.
 MEMBER_ISOLATION_POLICY = "archive-member-isolation-v1"
 EMPTY_MEMBER_REASON = "空文件"
+DAMAGED_CONTAINER_REASON = "压缩包损坏或不完整"
+# Member kinds an isolated session may retain as unreadable (by their own name).
+ISOLATED_MEMBER_KINDS = frozenset((".csv", ".tsv", ".txt", ".dat", ".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm",
+                                   ".docx", ".zip", ".rar", ".7z"))
 ENCRYPTED_ARCHIVE_MESSAGE = "压缩包已加密，需要密码；请解除密码后重新上传"
 # Package limits an upload may exceed as a whole and still be imported in
 # batches of whole members, each batch keeping every limit.
@@ -369,6 +374,37 @@ def write_batch(source, names, target):
     target.seek(0)
 
 
+def _container_problem(payload):
+    """Why a nested archive cannot be read completely, or None.
+
+    Every member is decoded once with its size and checksum verified, before
+    anything of it is merged. Encryption and the size limits are not
+    reported here: the reading itself refuses those for the whole upload.
+    """
+    budget = 0
+    try:
+        with rar_archive.open_archive(io.BytesIO(payload)) as archive:
+            for info in archive.infolist():
+                if info.is_dir() or info.flag_bits & 1:
+                    continue
+                if not 0 <= info.file_size <= MAX_MEMBER_BYTES or budget + info.file_size > EVIDENCE_MAX_EXPANDED_BYTES:
+                    return None
+                size = 0
+                with archive.open(info) as leaf:
+                    while block := leaf.read(min(1024 * 1024, MAX_MEMBER_BYTES - size + 1)):
+                        size += len(block)
+                        if size > MAX_MEMBER_BYTES:
+                            return None
+                if size != info.file_size:
+                    return DAMAGED_CONTAINER_REASON
+                budget += size
+    except rar_archive.EncryptedArchive:
+        return None
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, OSError, RuntimeError, ValueError):
+        return DAMAGED_CONTAINER_REASON
+    return None
+
+
 def _leaf_suffixes(stream, depth=0, budget=None):
     budget = {"members": 0, "bytes": 0} if budget is None else budget
     with rar_archive.open_archive(stream) as archive:
@@ -401,7 +437,12 @@ def _leaf_suffixes(stream, depth=0, budget=None):
                 if suffix == ".7z" and not rar_archive.is_7z(io.BytesIO(payload)):
                     yield suffix
                     continue
-                yield from _leaf_suffixes(io.BytesIO(payload), depth + 1, budget)
+                try:
+                    nested = list(_leaf_suffixes(io.BytesIO(payload), depth + 1, budget))
+                except (zipfile.BadZipFile, rar_archive.ArchiveFormatError):
+                    yield suffix  # A damaged container is listed like any other unreadable member.
+                    continue
+                yield from nested
             else:
                 # WPS .et, HTML and DOCX tables are read behind BIFF, .xlsm as XLSX, DAT as text.
                 yield {".et": ".xls", ".xlsm": ".xlsx", ".html": ".xls", ".htm": ".xls", ".docx": ".xls", ".dat": ".txt"}.get(suffix, suffix)
@@ -2328,7 +2369,11 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                           or member_isolation and suffix == ".7z" and rar_archive.is_7z(io.BytesIO(payload))):
                         if depth >= MAX_DEPTH:
                             raise table_import.TableImportError("反馈包嵌套层数超出安全处理范围")
-                        visit(io.BytesIO(payload), path, depth + 1)
+                        if member_isolation and (problem := _container_problem(payload)):
+                            # Nothing of it was merged: retained and listed, the rest imports.
+                            merge(_unreadable_member(payload, path, reason=problem, policy=member_isolation), path, prefix)
+                        else:
+                            visit(io.BytesIO(payload), path, depth + 1)
                     elif suffix == ".pdf" and pdf_member_observations and member_retention == MEMBER_RETENTION_POLICY:
                         part = pdf_text_observations.archive_plan(payload, path) or import_attachments.plan(payload, path)
                         merge(part, path, prefix)
