@@ -171,3 +171,52 @@ def test_each_batch_records_the_original_upload_and_its_place(client, database, 
     assert restored.status_code == 200, restored.text
     assert [row["filename"] for row in database.q_raw(
         "select filename from import_sources where case_id=? order by filename", [restored.json()["case_id"]])] == names
+
+
+@pytest.mark.parametrize("members, accepted, total", [
+    ([("a.csv", csv_bytes("A")), ("b.xlsx", xlsx_bytes()), ("c.csv", csv_bytes("C"))], 9, "127.50"),
+    ([("a.csv", csv_bytes("A")), ("b.csv", csv_bytes("B")), ("z-说明.pdf", b"%PDF-1.4\nsynthetic note\n%%EOF\n")], 6, "120.00"),
+], ids=["csv-xlsx-csv", "csv-csv-pdf"])
+def test_a_mixed_upload_over_the_reading_budget_keeps_its_reading_in_batches(client, make_case, monkeypatch, members, accepted, total):
+    # Review N3: over one reading's budget, the reading of a mixed upload was
+    # chosen as CSV-only and every batch was refused.
+    for name in ("MAX_MEMBERS", "EVIDENCE_MAX_MEMBERS"):
+        monkeypatch.setattr(table_archive, name, 2)
+    cid = make_case("SYN mixed batches")
+    response = upload(client, cid, "mixed.zip", zipped(members))
+    assert response.status_code == 200, response.text[:300]
+    views = batches(response.json())
+    assert len(views) == 2
+    assert sum(view["table_summary"]["accepted"] for view in views) == accepted
+    commit_all(client, cid, views)
+    flows = all_flows(client, cid)
+    assert len(flows) == accepted and sum(Decimal(flow["amount"]) for flow in flows) == Decimal(total)
+
+
+@pytest.mark.parametrize("members, accepted", [
+    ([("a.csv", csv_bytes("A")), ("b.csv", csv_bytes("B")), ("c.csv", b""), ("d.csv", b"")], 6),
+    ([("a.csv", csv_bytes("A")), ("b.csv", csv_bytes("B")), ("__MACOSX/._a.csv", b"\x00\x05\x16\x07" + b"\x00" * 60),
+      ("__MACOSX/._b.csv", b"\x00\x05\x16\x07" + b"\x00" * 60)], 6),
+], ids=["empty-batch", "mac-metadata-batch"])
+def test_a_batch_with_nothing_readable_is_kept_when_the_upload_has_something(client, make_case, monkeypatch, members, accepted):
+    # Review N1: decided once for the whole upload, not per batch.
+    for name in ("MAX_MEMBERS", "EVIDENCE_MAX_MEMBERS"):
+        monkeypatch.setattr(table_archive, name, 2)
+    cid = make_case("SYN kept batch")
+    response = upload(client, cid, "kept.zip", zipped(members))
+    assert response.status_code == 200, response.text[:300]
+    views = batches(response.json())
+    assert len(views) == 2 and [view["table_summary"]["accepted"] for view in views] == [accepted, 0]
+    commit_all(client, cid, views)
+    assert len(all_flows(client, cid)) == accepted
+
+
+def test_an_upload_with_nothing_to_keep_in_any_batch_is_refused(client, database, make_case, monkeypatch):
+    for name in ("MAX_MEMBERS", "EVIDENCE_MAX_MEMBERS"):
+        monkeypatch.setattr(table_archive, name, 2)
+    cid = make_case("SYN nothing in batches")
+    response = upload(client, cid, "empty.zip", zipped([(f"e{n}.csv", b"") for n in range(4)]))
+    assert response.status_code == 400, response.text[:300]
+    assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
+    assert "e0.csv（空文件）" in response.json()["error"]["message"]
+    assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0

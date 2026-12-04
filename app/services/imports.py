@@ -368,7 +368,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
            transaction_status_policy=None, subaccount_choice=None, recognize_material_feedback=False,
            reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
-           transaction_text_columns=False, member_isolation=None, upload_notes=None):
+           transaction_text_columns=False, member_isolation=None, upload_notes=None, defer_unreadable=False):
     # Never retain a previous large preview beside a newly parsed plan.
     import_preview_cache.discard()
     status_option = {"transaction_status_policy": transaction_status_policy} if transaction_status_policy else {}
@@ -450,7 +450,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                                               else None),
                                             pdf_member_observations=pdf_member_observations,
                                             _trial_members=trial_members, member_isolation=member_isolation,
-                                            upload_notes=upload_notes,
+                                            upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                                             narrative_decisions=narrative_decisions, **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
                         else table_import.parse(source, suffix=suffix, mode=mode, mapping=mapping,
                                                 profile=table_profile,
@@ -1180,7 +1180,7 @@ def _table_summary(plan):
     # reason, and those of a format not yet supported.
     attachments = {member["member_path"] for member in plan["members"] if member["role"] == "attachment"}
     # The list reads plainly; the reader's own message stays as the detail.
-    failures = []
+    failures, kept = [], 0
     for record in ((plan["records"].select(disposition="unresolved") if isinstance(plan["records"], StagedSequence)
                     else plan["records"]) if attachments else ()):
         if record["member_path"] in attachments and record["reason_code"] in {table_archive.UNREADABLE_REASON, "unsupported_attachment"}:
@@ -1188,6 +1188,7 @@ def _table_summary(plan):
                       else table_archive.UNADAPTED_MEMBER_REASON)
             reason = table_archive.plain_member_reason(detail)
             failures.append({"member_path": record["member_path"], "reason": reason, **({"detail": detail} if detail != reason else {})})
+            kept += table_archive.member_kept(detail)
     return {"profile": plan["profile"], "record_total": len(plan["records"]),
             "accepted": len(plan["rows"]),
             "cancelled": stats.get("cancelled", 0), "excluded_flows": 0, "effective_added": None,
@@ -1197,6 +1198,7 @@ def _table_summary(plan):
             # legacy receipt and its v1 reading stay the same document.
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             **({"member_failures": failures} if failures else {}),
+            **({"documents_kept": kept} if kept else {}),
             "mapping_evidence": [{key: str(value) for key, value in entry.items()}
                                  for entry in plan["mapping_evidence"]],
             "unsupported_attachments": stats["reason_counts"].get("unsupported_attachment", 0),
@@ -1683,6 +1685,14 @@ def _upload_batches(cancelled, case_id, source, filename, surface, resolve_evide
                     raise _PreviewCancelled()
                 _discard_ready([result["import_id"]])
                 done[index - 1] = entry = read(names, index, notes)
+        # Decided once for the whole upload: a batch of only metadata or
+        # unreadable members is kept as retained originals; only an upload
+        # with nothing at all to keep is a file failure.
+        if not any(found.get("kept", True) for _names, _result, found in done):
+            failure = ServiceError(400, "invalid_table_file", table_archive.nothing_kept_message(
+                [item for _names, _result, found in done for item in found.get("unread", ())]))
+            failure.failure_kind = "file"
+            raise failure
         # Every session records the whole upload: a later reading of any batch,
         # and its commit, use the same notes (for the others they change nothing).
         count = len(done)
@@ -1792,6 +1802,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                                 pdf_member_observations=pdf_member_observations, narrative_decisions=intake_trial,
                                 trial_members=trial_members, transaction_status_policy=status_policy,
                                 member_isolation=member_isolation, upload_notes=(batch or {}).get("currency_notes"),
+                                defer_unreadable=batch is not None,
                                 recognize_material_feedback=surface == "v1", reported_bank_name_roles=True,
                                 retain_physical_csv=surface == "v1" and not intake_trial,
                                 direction_alternatives=surface == "v1" and not intake_trial,
@@ -1807,8 +1818,9 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
                                            intake_trial, trial_members, error, table_profile)
                 raise
             if collect is not None:
-                collect.update((parsed[0].attrs.get("table_plan") or {}).get(table_archive.UPLOAD_NOTES_KEY)
-                               or {"notes": [], "defaulted": []})
+                plan = parsed[0].attrs.get("table_plan") or {}
+                collect.update(plan.get(table_archive.UPLOAD_NOTES_KEY) or {"notes": [], "defaulted": []})
+                collect.update(plan.get(table_archive.UPLOAD_KEPT_KEY) or {"kept": True, "unread": []})
             if surface == "v1" and intake_trial and suffix == ".xlsx":
                 reference_basis = parsed[0].attrs.get("table_plan", {}).get("_reference_policy_basis")
             if reference_basis is not None:
@@ -2320,7 +2332,7 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                             retain_physical_csv=refresh_direct_endpoints,
                             transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
                             pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
-                            member_isolation=request.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(request),
+                            member_isolation=request.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(request), defer_unreadable=_BATCH in request,
                             narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
         try:
             if (reference_trial is not None and not (reference_rule and expected_numbers is not None)
@@ -2553,7 +2565,7 @@ def _run(import_id):
                         intake_policy=request.get(_INTAKE_KEY),
                         transaction_status_policy=request.get(_TRANSACTION_STATUS_POLICY),
                         pdf_member_observations=request.get(_PDF_MEMBER_OBSERVATIONS) is True,
-                        member_isolation=request.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(request),
+                        member_isolation=request.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(request), defer_unreadable=_BATCH in request,
                         narrative_decisions=request.get(_NARRATIVE_DECISIONS) is True)
             evidence_resolution.operation_context(parsed, session["sha256"])
             _frame, sheet, mode, mapping, rows, stats = parsed
@@ -2936,7 +2948,7 @@ def _old_direction_alternatives_changed(session, stored, profile, columns):
     with _source(session, snapshot=True) as original:
         parsed = _parse(original, suffix=session["suffix"], table_profile=profile, direction_alternatives=True,
                         reference_policy=stored.get("reference_policy"), verified_reference=stored.get(_REFERENCE_COLUMNS_TRIAL),
-                        member_isolation=stored.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(stored))
+                        member_isolation=stored.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(stored), defer_unreadable=_BATCH in stored)
     try:
         return _direction_alternatives_present(parsed[0].attrs["table_plan"])
     finally:
@@ -2968,7 +2980,7 @@ def _old_bank_name_ready_changed(session, stored, profile, columns):
                         reported_bank_name_roles=True,
                         intake_policy=stored.get(_INTAKE_KEY),
                         pdf_member_observations=stored.get(_PDF_MEMBER_OBSERVATIONS) is True,
-                        member_isolation=stored.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(stored),
+                        member_isolation=stored.get(_MEMBER_ISOLATION), upload_notes=_batch_notes(stored), defer_unreadable=_BATCH in stored,
                         narrative_decisions=stored.get(_NARRATIVE_DECISIONS) is True)
     try:
         return _bank_name_mapping_present(parsed[0].attrs["table_plan"])

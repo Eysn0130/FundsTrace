@@ -4,6 +4,7 @@ import { render, screen } from '@testing-library/react';
 import type { ImportItem } from './import-workflow.mjs';
 import { buildImportTree } from './import-tree';
 import { ImportTree } from './ImportTree';
+import { TableSummary } from './ImportDetails';
 
 function workbook(archive = false): ImportItem {
   const prefix = archive ? 'folder.2026/book.xlsx/' : '';
@@ -127,4 +128,12 @@ it('shows a failed member as not imported before its member results arrive', () 
   expect(row.textContent).toContain('未导入');
   expect(row.textContent).toContain('文件损坏、加密或不是能识别的表格');
   expect(row.textContent).not.toContain('待核对');
+});
+
+it('says how many documents were kept when none could be read as transactions', () => {
+  // Review L-e: an upload of documents only is kept, not refused.
+  const summary = { ...workbook(true).preview!.table_summary!, accepted: 0, documents_kept: 2,
+    member_failures: [{ member_path: 'a.pdf', reason: '格式尚未适配，原件已保留' }, { member_path: 'b.docx', reason: '无法作为流水表格读取' }] };
+  render(createElement(TableSummary, { summary }));
+  expect(screen.getByRole('status').textContent).toBe('已收下 2 份资料，暂不能读取为流水。');
 });

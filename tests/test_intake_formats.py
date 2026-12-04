@@ -227,7 +227,9 @@ def test_seven_zip_keeps_the_archive_safety_limits(client, database, make_case, 
     cid = make_case("SYN bounded 7z")
     raw = seven_zip(tmp_path, [("a.csv", csv_bytes()), ("b.xlsx", xlsx_bytes())])
     if limit == "member_count":
-        monkeypatch.setattr(table_archive, "EVIDENCE_MAX_MEMBERS", 1)
+        # Over one reading's member budget a 7z is batched (review N3); the
+        # listing cap of the decoder itself still refuses the whole archive.
+        monkeypatch.setattr(rar_archive, "MAX_MEMBERS", 1)
     elif limit == "member_size":
         monkeypatch.setattr(table_archive, "MAX_MEMBER_BYTES", 64)
     else:
