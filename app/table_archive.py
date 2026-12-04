@@ -2018,7 +2018,8 @@ def parse(source, profile=PROFILE, **options):
 
 def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, member_retention=None,
            pdf_member_observations=False, narrative_decisions=False, _trial_members=False,
-           transaction_status_policy=None, ordinary_source_posting=False, _collect=None, _member_notes=None):
+           transaction_status_policy=None, ordinary_source_posting=False, _collect=None, _member_notes=None,
+           amount_sign=False):
     if profile not in SUPPORTED_PROFILES:
         raise table_import.TableImportError("不支持的反馈包解析规则")
     if transaction_status_policy is not None and (transaction_status_policy != table_import.TRANSACTION_STATUS_POLICY
@@ -2251,7 +2252,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                             _trial_archive_member=trial_members and suffix in {".csv", ".xlsx"},
                                             transaction_status_policy=transaction_status_policy,
                                             _foreign_elsewhere=(_member_notes or {}).get(path),
-                                            _report_currency_notes=_collect is not None))
+                                            _report_currency_notes=_collect is not None,
+                                            _amount_sign=amount_sign))
                             if _collect is not None and not role:
                                 if part.pop("_currency_note", None):
                                     _collect["notes"][path] = True
@@ -2279,6 +2281,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                             if member_retention != MEMBER_RETENTION_POLICY or str(error) not in _UNREADABLE_MEMBER_ERRORS:
                                 raise
                             part = _unreadable_member(payload, path)
+                        if part.pop(table_import.table_amount_sign.AFFECTED, False):
+                            plan[table_import.table_amount_sign.AFFECTED] = True
                         merge(part, path, prefix)
                     payload = None
         except (zipfile.BadZipFile, RuntimeError, OSError, ValueError) as error:

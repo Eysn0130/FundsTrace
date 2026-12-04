@@ -53,6 +53,7 @@ def negative_source_rows():
     return cells[:3]
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # Source observations of negatives (cases before 2026-12-04).
 def test_trial_v78_csv_accepts_fresh_preview_with_only_a_negative_source_row(client, database, make_case, monkeypatch):
     from test_table_multisheet_append import encoded
 
@@ -98,6 +99,7 @@ def test_trial_v78_csv_accepts_fresh_preview_with_only_a_negative_source_row(cli
     assert evidence[0] == evidence[1]
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # Source observations of negatives (cases before 2026-12-04).
 @pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
 def test_trial_v78_still_reviews_mixed_issues_or_workbook(client, make_case, monkeypatch, suffix):
     from test_table_multisheet_append import encoded

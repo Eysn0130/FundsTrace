@@ -143,6 +143,7 @@ def test_a_one_sided_record_of_the_other_clock_does_not_refuse_a_frame(client, m
             ("SYN-A", "SYN-B", [{"currency": "CNY", "amount": "10.00"}])]
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # Source observations of negatives (cases before 2026-12-04).
 @pytest.mark.parametrize(("point", "expected"), [("2037-02-03 09:00:00", (0, 1)), ("2037-02-03 09:00:01", (1, 2))])
 def test_source_ledger_rows_join_a_frame_only_up_to_its_point(client, make_case, point, expected):
     """Source postings at 09:00:00 (10.00), 09:00:01 (-5.00) and 09:00:02 (0.00), all from 000A."""

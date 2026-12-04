@@ -77,9 +77,16 @@ def _import(client, case_id, name, blob):
 
 
 def _records(client, case_id, view):
-    response = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records")
-    assert response.status_code == 200, response.text
-    return {item["source_row"]: item for item in response.json()["items"]}
+    items, page = [], 1
+    while True:
+        response = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records",
+                              params={"page": page, "page_size": 200})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        items += body["items"]
+        if len(items) >= body["total"]:
+            return {item["source_row"]: item for item in items}
+        page += 1
 
 
 def _dispositions(client, case_id, view):
@@ -324,18 +331,26 @@ def test_guard_a_contradicting_flag_without_a_deciding_rule_is_never_guessed(cli
     assert set(_graph_edges(client, case_id)) == {(A, B)}
 
 
-def test_guard_a_negative_reversal_or_refund_is_not_a_second_payment(client, make_case):
-    case_id = make_case("Synthetic reversal text")
+def test_d6_a_reversal_pair_counts_neither_row_and_a_refund_is_not_read_by_its_sign(client, make_case):
+    """D6 (2026-12-04): an original and its reversal of one own ledger, one
+    issued number and absolute amount, opposite signs, are one reversal pair:
+    both rows stay retrievable and neither counts. A negative with refund
+    wording is not read by its sign; without a balance it goes to the
+    decision channel and adds no money."""
+    case_id = make_case("Synthetic reversal pair")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "摘要", "交易流水号"]
     rows = [["2030-01-02 10:00:00", A, B, "20.00", "出", "CNY", "转账", "SYN-R1"],
             ["2030-01-02 10:05:00", A, B, "-20.00", "出", "CNY", "冲正", "SYN-R1"],
             ["2030-01-02 11:00:00", A, C, "-5.00", "出", "CNY", "退款", "SYN-R2"]]
-    _import(client, case_id, "reversal.csv", _csv(headers, rows))
+    view, _ = _import(client, case_id, "reversal.csv", _csv(headers, rows))
 
-    # Only the original payment is money; neither the reversal nor the refund
-    # adds a further 20.00 or 5.00 outflow.
-    assert _money_flows(client, case_id) == [(A, B, "20.00")]
-    assert _totals(_stats(client, case_id)) == {"CNY": "20.00"}
+    records = _records(client, case_id, view)
+    assert [(records[row]["disposition"], records[row]["reason_code"]) for row in (2, 3, 4)] == [
+        ("non_transaction", "reversal_pair"), ("non_transaction", "reversal_pair"), ("unresolved", "negative_amount")]
+    assert records[2]["details"]["reversal_pair_row"] == "3" and records[3]["details"]["reversal_pair_row"] == "2"
+    assert json.loads(records[4]["details"]["amount_sign_question"])["candidates"] == ["in", "out"]
+    assert _money_flows(client, case_id) == []
+    assert _totals(_stats(client, case_id)) == {}
 
 
 def test_guard_a_negative_between_named_payer_and_payee_has_no_own_side(client, make_case):
@@ -345,7 +360,11 @@ def test_guard_a_negative_between_named_payer_and_payee_has_no_own_side(client, 
             f"2030-03-04 09:11:11,{A},{B},30.00,CNY\n").encode()
     view, _ = _import(client, case_id, "parties.csv", blob)
 
-    assert _dispositions(client, case_id, view)[2] == "unresolved"
+    record = _records(client, case_id, view)[2]
+    assert record["disposition"] == "unresolved"
+    # The decision channel chooses the orientation; nothing is booked meanwhile.
+    question = json.loads(record["details"]["amount_sign_question"])
+    assert (question["field"], question["candidates"]) == ("orientation", ["as_listed", "reversed"])
     assert _money_flows(client, case_id) == [(A, B, "30.00")]
     assert _totals(_stats(client, case_id)) == {"CNY": "30.00"}
 

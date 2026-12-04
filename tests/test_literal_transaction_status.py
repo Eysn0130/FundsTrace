@@ -56,10 +56,12 @@ def test_mixed_source_status_flow_and_original_survive_cold_read(client, databas
     payload, filename, member_path = _payload(use_archive)
     view = preview(client, case, payload, filename)
     summary = view["table_summary"]
+    # D1/F4 (2026-12-04): the trial's literal policy reads statuses as tables
+    # do; an unexplained code (77) waits in the decision channel.
     assert summary["reason_counts"] == {
-        "failed_transaction": 1, "invalid_direction": 1, "repeated_header": 1, "transaction_valid": 4,
+        "failed_transaction": 1, "unknown_status": 2, "repeated_header": 1, "transaction_valid": 3,
     }
-    assert summary["currency_totals"] == {"CNY": "10.10"}
+    assert summary["currency_totals"] == {"CNY": "7.07"}
     root = f"/api/v1/cases/{case}"
     source_id = view["import_id"]
     replay = client.post(root + f"/imports/{source_id}/preview", json={"mode": view["mode"], "mapping": view["mapping"]})
@@ -70,9 +72,9 @@ def test_mixed_source_status_flow_and_original_survive_cold_read(client, databas
         database._con.close()
         database._con = None
     job = complete(client, case, replay.json())
-    assert job["stage"] == "done" and job["result"]["ok"] == 4
+    assert job["stage"] == "done" and job["result"]["ok"] == 3
     flows = client.get(root + "/flows", params={"granularity": "observations"}).json()["items"]
-    assert {flow["amount"] for flow in flows} == {"1.01", "2.02", "3.03", "4.04"}
+    assert {flow["amount"] for flow in flows} == {"1.01", "2.02", "4.04"}
     assert client.post("/api/track", json={"case_id": case, "flow_ids": [flow["id"] for flow in flows]}).status_code == 200
 
     def graph():
@@ -80,13 +82,13 @@ def test_mixed_source_status_flow_and_original_survive_cold_read(client, databas
         assert response.status_code == 200
         return response.json()
 
-    assert graph()["transaction_count"] == 4
-    assert graph()["edges"][0]["total"] == "10.10"
+    assert graph()["transaction_count"] == 3
+    assert graph()["edges"][0]["total"] == "7.07"
     with database._lock:
         database._con.close()
         database._con = None
-    assert graph()["transaction_count"] == 4
-    assert graph()["edges"][0]["total"] == "10.10"
+    assert graph()["transaction_count"] == 3
+    assert graph()["edges"][0]["total"] == "7.07"
 
     records = client.get(root + f"/imports/{source_id}/review", params={"member_path": member_path}).json()["items"]
     by_row = {item["source_row"]: item for item in records}
@@ -99,11 +101,11 @@ def test_mixed_source_status_flow_and_original_survive_cold_read(client, databas
     assert (source_cell["column"], source_cell["header"], source_cell["fields"], source_cell["value"]) == (
         8, "交易是否成功", ["status"], _FAILED_STATUS)
     assert all(by_row[row]["details"]["reported_status"] == "unknown" for row in (3, 4, 5))
-    assert by_row[6]["flow_id"] is None and by_row[6]["reason_code"] == "invalid_direction"
+    assert by_row[6]["flow_id"] is None and by_row[6]["reason_code"] == "unknown_status"
     assert _POLICY_FIELD not in by_row[8]["details"]
     assert client.get(root + f"/sources/{source_id}/file").content == payload
     restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
-    assert len(client.get(f"/api/v1/cases/{restored}/flows", params={"granularity": "observations"}).json()["items"]) == 4
+    assert len(client.get(f"/api/v1/cases/{restored}/flows", params={"granularity": "observations"}).json()["items"]) == 3
 
     result = client.delete(root + f"/sources/{source_id}/operation", params={
         "expected_batch_id": job["result"]["batch_id"],
@@ -113,7 +115,9 @@ def test_mixed_source_status_flow_and_original_survive_cold_read(client, databas
     assert client.get(root + f"/sources/{source_id}/file").content == payload
 
 
-def test_pre_policy_session_replays_frozen_status_treatment(client, database, make_case, monkeypatch):
+def test_pre_policy_session_replays_frozen_status_treatment(client, database, make_case, monkeypatch,
+                                                           former_amount_sign_reading):
+    # Sessions before the trial policy predate the status reading of 2026-12-04.
     case = make_case("Synthetic historical exact reported status")
     old_view = preview(client, case, _table())
     assert old_view["table_summary"]["reason_counts"] == {"unknown_status": 4, "repeated_header": 1, "transaction_valid": 2}
@@ -129,7 +133,9 @@ def test_pre_policy_session_replays_frozen_status_treatment(client, database, ma
 
 
 def test_failed_row_stays_unlinked_across_old_active_source_and_repeat_upload(
-        client, database, make_case, monkeypatch):
+        client, database, make_case, monkeypatch, former_amount_sign_reading):
+    # The old active source predates the status reading of 2026-12-04, which
+    # reads the failed row the same way the trial policy does.
     case = make_case("Synthetic status support boundaries")
     root = f"/api/v1/cases/{case}"
     header = ["交易时间", "交易流水号", "本方账号", "交易对手账卡号", "收付标志", "交易金额", "交易币种", "交易是否成功"]
@@ -204,7 +210,7 @@ def test_strict_feedback_route_freezes_old_reader_and_can_archive_new_status(cli
     ], account=False)
     case = make_case("Synthetic strict feedback status")
     old_view = preview(client, case, payload, "synthetic.zip")
-    assert old_view["feedback"]["profile"] == feedback_import.MICROSECOND_PROFILE
+    assert old_view["feedback"]["profile"] == feedback_import.PROFILE
     assert old_view["feedback"]["reason_counts"] == {"transaction_valid": 1, "unknown_status": 3, "invalid_currency": 1}
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     old_result = complete(client, case, old_view)

@@ -260,6 +260,12 @@ def test_unresolved_to_resolved_identity_changes_keys_only_when_facts_change():
 @pytest.mark.parametrize("profile", [feedback.IDENTITY_PROFILE, feedback.PROFILE])
 def test_ambiguous_or_unrepresentable_values_have_versioned_dispositions(changes, reason, profile):
     result = parse_rows([transaction(**changes)], profile=profile)
+    if profile in feedback.SIGNED_PROFILES and reason == "negative_unknown":
+        # The amount-sign reading (v9): a negative with 出 is a booked outflow.
+        assert result["stats"]["ok"] == 1 and result["rows"][0]["amount"] == Decimal(changes["交易金额"]).copy_abs()
+        assert result["rows"][0]["payer_account"] == "000-ACCOUNT"
+        assert result["records"][0]["details"]["resolved_direction"] == "out"
+        return
     if profile == feedback.PROFILE and reason == "reversal_text_requires_review":
         assert result["stats"]["ok"] == 1 and result["stats"]["skipped"] == 0
         assert result["rows"][0]["amount"] == Decimal("12.34")

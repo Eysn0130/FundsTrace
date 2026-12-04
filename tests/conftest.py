@@ -31,6 +31,15 @@ def legacy_feedback_reader(monkeypatch):
 
 
 @pytest.fixture
+def former_amount_sign_reading(monkeypatch):
+    """Import tables as releases before 2026-12-04 did: a negative is a no-money
+    source observation. Old cases keep such observations (they are not
+    replayed), so the source-ledger regressions still exercise them."""
+    from app.services import imports
+    monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", False)
+
+
+@pytest.fixture
 def database(tmp_path, monkeypatch):
     """One database per test, with no checkpoint thread sharing a closed handle."""
     with db._lock:

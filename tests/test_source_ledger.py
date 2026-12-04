@@ -10,6 +10,10 @@ import weakref
 import pytest
 
 from test_folder_evidence import complete
+
+# Source observations of negatives come from cases imported before the
+# amount-sign reading (2026-12-04); they are not replayed and stay usable.
+pytestmark = pytest.mark.usefixtures("former_amount_sign_reading")
 from test_source_contract_68 import HEADERS
 
 

@@ -42,18 +42,18 @@ def test_native28_public_reference_text_signed_source_and_invalid_amount(client,
     page = client.get(base + "/flows", params={"granularity": "observations"}).json()
     assert page["total"] == 4
     flows = {item["trade_no"]: item for item in page["items"]}
+    # D4 (2026-12-04): -2.30 with 出 agrees in flag and sign, a booked outflow.
     assert {key: item["amount"] for key, item in flows.items()} == {
-        "SYN-PRIMARY": "12.34", "": "7.89", "SYN-NEG": "-2.30", "SYN-ZERO": "0.00"}
+        "SYN-PRIMARY": "12.34", "": "7.89", "SYN-NEG": "2.30", "SYN-ZERO": "0.00"}
     assert flows["SYN-PRIMARY"]["summary"] == " SYN original summary\t"
     assert flows[""]["summary"] == ""
     assert all(item["raw_self_account"] == "SYN-A" for item in flows.values())
-    assert flows["SYN-NEG"]["source_ledger"]["signed_amount"] == "-2.30"
-    assert flows["SYN-NEG"]["source_ledger"]["economic_effect"] == "unknown"
+    assert flows["SYN-NEG"]["source_ledger"] is None
+    assert flows["SYN-NEG"]["payer_account"] == "SYN-A"
     report = client.get(base + f"/sources/{job['result']['source_id']}/report").json()["items"]
     assert len(report) == 5
-    negative_reason = "cancellation_action_unproven" if kind == "zip" else "negative_amount"
-    assert [item["reason_code"] for item in report] == ["transaction_valid", "transaction_valid", negative_reason, "zero_amount", invalid_reason]
-    assert report[2]["disposition"] == "unresolved"
+    assert [item["reason_code"] for item in report] == ["transaction_valid", "transaction_valid", "transaction_valid", "zero_amount", invalid_reason]
+    assert report[2]["disposition"] == "imported" and report[2]["details"]["source_signed_amount"] == "-2.30"
     assert report[-1]["disposition"] == "unresolved"
     evidence = {item["column"]: item for item in json.loads(report[0]["details"]["source_field_evidence"])}
     assert evidence["交易流水号"]["role"] == "source_transaction_id"
@@ -61,7 +61,7 @@ def test_native28_public_reference_text_signed_source_and_invalid_amount(client,
     for column in ("摘要说明", "备注", "传票号", "日志号"):
         assert evidence[column]["raw"] == rows[0][column]
     assert all("bank_posting_pair_evidence" not in item["details"] for item in report)
-    assert client.get(base + "/stats").json()["amount_total"] == "20.23"
+    assert client.get(base + "/stats").json()["amount_total"] == "22.53"
     assert client.get(base + f"/sources/{job['result']['source_id']}/file").content == raw
     packed = client.get(f"/api/cases/{cid}/export")
     restored = client.post("/api/cases/import", files={"file": ("native.fundcase", packed.content)})

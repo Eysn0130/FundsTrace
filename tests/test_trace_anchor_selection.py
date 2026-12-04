@@ -57,6 +57,7 @@ def test_confirmed_event_ids_are_limited_to_the_frozen_relationship_selection(cl
         assert data["rows"][0]["id"] in selected
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # Source observations of negatives (cases before 2026-12-04).
 def test_mixed_relationship_can_read_all_observations_and_trace_only_valid_funds(client, make_case):
     from test_source_ledger import imported
 

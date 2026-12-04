@@ -441,8 +441,10 @@ def test_xls_all_sheets_reordered_regions_signed_units_and_last_conflict_are_ful
 @pytest.mark.parametrize("headers,invalid,reason", [
     (["date", "account", "counterparty account", "signed amount", "direction"],
      ["2026-05-06", "SYN-A", "SYN-NO", "-1.23", "in"], "conflicting_direction"),
+    # D4 (2026-12-04): a negative against "in" contradicts its flag; the
+    # current reading names that, the historical one held every negative.
     (["date", "account", "counterparty account", "amount", "direction"],
-     ["2026-05-06", "SYN-A", "SYN-NO", "-1.23", "out"], "negative_amount"),
+     ["2026-05-06", "SYN-A", "SYN-NO", "-1.23", "in"], "negative_amount"),
     (["date", "account", "counterparty account", "amount", "direction"],
      ["2026-05-06", "SYN-A", "SYN-NO", "1.234", "out"], "amount_precision"),
     (["date", "account", "counterparty account", "amount", "direction"],
@@ -470,11 +472,11 @@ def test_xls_inherits_exact_financial_rules_without_weakening_conflicts(
         assert job["stage"] == "done", job
         records = source_records(client, cid, view["import_id"])
     assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (1, 1)
-    assert records[0]["reason_code"] == reason
+    assert records[0]["reason_code"] == ("sign_direction_conflict" if current and reason == "negative_amount" else reason)
     assert (records[0]["flow_id"] is not None) == (current and reason == "negative_amount")
     expected = [(datetime(2026, 5, 8), "SYN-P", "SYN-Q", Decimal("2.03"), "USD")]
     if current and reason == "negative_amount":
-        expected.append((datetime(2026, 5, 6), "SYN-A", "SYN-NO", Decimal("-1.23"), ""))
+        expected.append((datetime(2026, 5, 6), "SYN-NO", "SYN-A", Decimal("-1.23"), ""))
     assert money_facts(facts(database, cid)) == sorted(expected, key=lambda row: row[0])
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"] == [{"currency": "USD", "amount": "2.03"}]
 

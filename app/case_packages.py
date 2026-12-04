@@ -499,8 +499,14 @@ def _feedback_journals(check, paths):
             if "canonical_amount" in details and (canonical_amount is None or role != "transaction"
                     or not re.fullmatch(r"-?(?:0|[1-9][0-9]*)\.[0-9]{2}", details["canonical_amount"])):
                 _invalid("反馈包规范金额无效")
-            if (reason != "failed_transaction" and "signed_amount" in details
-                    and _feedback_amount(details, "signed_amount") != canonical_amount):
+            signed_original = (_feedback_amount(details, "signed_amount")
+                               if reason != "failed_transaction" and "signed_amount" in details else None)
+            if details.get("resolved_direction") is not None and (
+                    archives[source_id] not in feedback_import.SIGNED_PROFILES or details["resolved_direction"] != "out"
+                    or signed_original is None or signed_original >= 0):
+                _invalid("反馈包按负号认定的方向无效")
+            if (signed_original is not None and signed_original != canonical_amount
+                    and not (details.get("resolved_direction") == "out" and signed_original.copy_abs() == canonical_amount)):
                 _invalid("反馈包规范金额与原始金额不一致")
             effect = ("source_reported" if disposition in ("imported", "duplicate", "removed") else
                       "analysis_excluded" if disposition == "cancelled" else
@@ -544,17 +550,19 @@ def _feedback_journals(check, paths):
                 cancellations[source_id, number] = (path, details, canonical_amount)
         identity_hash = ""
         cancelled_original = disposition == "cancelled" and details["cancellation_role"] == "original"
+        # A negative booked by its sign (feedback v9/v10) may have no flag.
+        side = "出" if details.get("resolved_direction") == "out" else details.get("source_direction")
         if disposition in ("imported", "duplicate", "removed") or cancelled_original:
             identity_hash = details.get("own_identity_sha256")
             if (not isinstance(identity_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", identity_hash)
-                    or details.get("source_direction") not in ("出", "进", "入")):
+                    or side not in ("出", "进", "入")):
                 _invalid("反馈包记录缺少有效的本方身份摘要")
             if disposition not in ("removed", "cancelled"):
                 linked = linked_flows.get((source_id, number))
                 if linked is None:
                     _invalid("反馈包身份摘要缺少流水来源")
                 _, name, account, payer, payee, amount, currency = linked
-                own_name, own_account, own_bank = payer if details["source_direction"] == "出" else payee
+                own_name, own_account, own_bank = payer if side == "出" else payee
                 if own_name != name or own_account != account:
                     _invalid("反馈包流水本方名称或账号与规范身份不一致")
                 if not legacy and (amount is None or amount <= 0 or amount != canonical_amount):
@@ -574,7 +582,7 @@ def _feedback_journals(check, paths):
             _invalid("反馈包记录键与成员或本方身份不一致")
         if disposition in ("imported", "duplicate"):
             accepted[(source_id, number)] = disposition
-            known_facts.setdefault(key, []).append((linked_flows[source_id, number], details["source_direction"]))
+            known_facts.setdefault(key, []).append((linked_flows[source_id, number], side))
     for (source_id, path), (_, _, count) in member_rows.items():
         if len(positions.get((source_id, path), ())) != count:
             _invalid("反馈包成员记录数不闭合")
@@ -1395,6 +1403,12 @@ def _table_journals(check, paths):
             contract_rule = source_profiles[source_id] in table_import.CONTRACT_PROFILES
             if contract_rule:
                 detail_fields |= table_contracts.DETAILS_FIELDS
+            if (source_profiles[source_id] in table_import.SOURCE_LEDGER_PROFILES
+                    or source_profiles[source_id] in table_import.CSV_DIRECT_ORIGINAL_PROFILES):
+                detail_fields |= table_import.table_amount_sign.DETAILS_FIELDS
+                if (isinstance(details, dict) and table_import.table_amount_sign.QUESTION in details
+                        and not table_import.table_amount_sign.valid_question(details[table_import.table_amount_sign.QUESTION])):
+                    _invalid("收付方向待决问题无效")
             if source_profiles[source_id] in table_archive.REFERENCE_PROFILES | table_import.SOURCE_ROLE_PROFILES:
                 detail_fields |= table_import.REFERENCE_DETAILS_FIELDS
             if source_id in reference_sources:
@@ -1425,7 +1439,7 @@ def _table_journals(check, paths):
                         8192 if source_id in measure_feedback_sources and field in ("reason","reported_measure_feedback") else
                         client_feedback.MAX_EVIDENCE_BYTES if scoped_client_report and field == client_feedback.FIELD else
                         source_column_use.TEXT_DETAIL_LIMIT if field == source_column_use.TEXT_DETAIL else
-                        8192 if field == evidence_resolution.DETAIL_FIELD else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
+                        8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
                            for field, value in details.items())):
                 _invalid("自动表格语义元数据无效")
             adopted_reference = details.get(table_import.VERIFIED_REFERENCE_DETAIL)
@@ -1648,7 +1662,9 @@ def _table_journals(check, paths):
                     or (disposition == "cancelled") != (reason == "matched_cancellation")
                     or disposition == "non_monetary" and reason != "zero_amount"
                     or disposition == "non_transaction" and reason not in (
-                        "blank_record", "repeated_header", "feedback_only", "failed_transaction", table_tiered_headers.PARENT_REASON)
+                        "blank_record", "repeated_header", "feedback_only", "failed_transaction", table_tiered_headers.PARENT_REASON,
+                        table_import.table_amount_sign.PAIRED, table_import.table_status.LIMIT_CHANGE,
+                        table_import.table_status.INSTRUCTION)
                     or disposition == "auxiliary" and reason not in ("preamble", "auxiliary_table", "non_business_attachment")
                     or disposition == "unresolved" and reason in (
                         "transaction_valid", "flow_deleted", "zero_amount", "blank_record",

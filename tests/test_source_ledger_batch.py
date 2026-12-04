@@ -7,6 +7,10 @@ from threading import get_ident
 
 import pytest
 
+# Source observations of negatives come from cases imported before the
+# amount-sign reading (2026-12-04); they are not replayed and stay usable.
+pytestmark = pytest.mark.usefixtures("former_amount_sign_reading")
+
 
 BANK_HEADERS = "交易卡号 交易账号 交易方户名 交易方证件号码 交易时间 交易金额 交易余额 收付标志 交易对手账卡号 现金标志 对手户名 对手身份证号 对手开户银行 摘要说明 交易币种 交易网点名称 交易发生地 交易是否成功 传票号 IP地址 MAC地址 对手交易余额 交易流水号 日志号 凭证种类 凭证号 交易柜员号 备注 商户名称 交易类型 查询反馈结果原因".split()
 

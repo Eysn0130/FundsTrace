@@ -43,7 +43,8 @@ def capture(fields, *, amount, balance, currency, source_currency, stamp, direct
         # The unresolved original stays in the import journal without a typed posting.
         return None
     errors = set(issues)
-    allowed = {"negative_amount", "unknown_status", "balance_amount_conflict", "balance_direction_conflict"}
+    allowed = {"negative_amount", "unknown_status", "balance_amount_conflict", "balance_direction_conflict",
+               "sign_direction_conflict"}
     valid = stamp is not None and not (errors - allowed)
     financial = valid and not errors and amount != 0
     ledger = unoriented or valid and amount <= 0 and not financial
@@ -130,9 +131,10 @@ def validate(encoded):
     if value["source_currency"] and row["currency"] != value["source_currency"]:
         raise ValueError("来源币种与保留分录不一致")
     if value["kind"] == "ledger" and set(value["issues"]) - {
-            "negative_amount", "unknown_status", "balance_amount_conflict", "balance_direction_conflict", *(allowed_direction_issues if unoriented else set())}:
+            "negative_amount", "unknown_status", "balance_amount_conflict", "balance_direction_conflict",
+            "sign_direction_conflict", *(allowed_direction_issues if unoriented else set())}:
         raise ValueError("存在未解决的来源字段冲突")
-    from . import table_import
+    from . import table_amount_sign, table_import
     if unoriented and table_import._enum(value["source_direction"]) in table_import._IN | table_import._OUT:
         raise ValueError("已识别方向不能声明为未知")
     directions = table_import._IN if value["direction"] == "in" else table_import._OUT
@@ -149,7 +151,9 @@ def validate(encoded):
                 or not isinstance(proof["column"], str) or table_import._norm(proof["column"]) not in table_import.DEPOSIT_DIRECTION_HEADINGS
                 or type(proof["column_index"]) is not int or not 1 <= proof["column_index"] <= table_import.MAX_COLUMNS):
             raise ValueError("来源存款字面与记账方向不一致")
-    elif not unoriented and table_import._enum(value["source_direction"]) not in directions:
+    elif (not unoriented and table_import._enum(value["source_direction"]) not in directions
+            and table_amount_sign.flag_word(table_import._enum(value["source_direction"])) != value["direction"]):
+        # F6: a writing whose meaning is unique (存, 来账, 借（支出）) states its direction too.
         raise ValueError("来源标注方向不一致")
     if value["source_currency"] and value["source_currency"] not in table_import._ISO_CURRENCIES:
         raise ValueError("来源币种无效")
@@ -888,6 +892,66 @@ def open_count(case_id, canvas_id, view):
     return sum(map(_shown(view), rows))
 
 
+def direction_questions(case_id, flow_ids):
+    """Observations whose direction no rule decided and the decision channel
+    (2+1) has not admitted: the rows the canvas marks with the yellow dot."""
+    ids = sorted({int(value) for value in flow_ids})
+    if not ids:
+        return set()
+    from .table_amount_sign import QUESTION
+    from .table_cancellation_links import active_support_sql
+    return {str(row["flow_id"]) for row in db.q_raw(f"""
+        select distinct fs.flow_id from flow_sources fs
+        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[]))
+          and r.disposition='unresolved' and contains(r.details_json,'"{QUESTION}"')
+          and {active_support_sql('p')}""", [case_id, ids])}
+
+
+def direction_question_count(case_id, canvas_id=None, flow_ids=None):
+    """Rows with an undecided direction an export shows: among its records, on its canvas, or case-wide."""
+    if flow_ids is not None:
+        ids = flow_ids
+    elif canvas_id is not None:
+        ids = [row["flow_id"] for row in db.q_raw(
+            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])]
+    else:
+        ids = [row["flow_id"] for row in db.q_raw("select flow_id from flow_sources where case_id=?", [case_id])]
+    return len(direction_questions(case_id, ids))
+
+
+def direction_question_export_note(count):
+    return f"另有 {count} 条记录收付方向未能认定（规则与智能判断均未认定），未计入资金统计" if count else ""
+
+
+_QUESTION_ROLES = {"amount": "金额格", "income": "收入格", "expense": "支出格", "flag": "标志格",
+                   "payer": "付款方格", "payee": "收款方格",
+                   "balance_before": "交易前余额格", "balance": "余额格", "summary": "摘要格", "channel": "交易类型格"}
+
+
+def direction_question_note(case_id, flow_id):
+    """The explanation the yellow dot opens: the original row, its cells and why."""
+    from .table_amount_sign import QUESTION, valid_question
+    from .table_cancellation_links import active_support_sql
+    rows = db.q_raw(f"""
+        select r.source_row,r.member_path,r.details_json from flow_sources fs
+        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        join import_sources p on p.case_id=r.case_id and p.source_id=r.source_id
+        where fs.case_id=? and fs.flow_id=? and r.disposition='unresolved'
+          and contains(r.details_json,'"{QUESTION}"') and {active_support_sql('p')}
+        order by r.source_id,r.record_no limit 1""", [case_id, int(flow_id)])
+    if not rows:
+        return None
+    details = json.loads(rows[0]["details_json"])
+    if not valid_question(details.get(QUESTION)):
+        return None
+    question = json.loads(details[QUESTION])
+    cells = "、".join(f"{_QUESTION_ROLES.get(cell['role'], '原格')}第 {cell['column']} 列「{cell['raw'] or '空'}」"
+                     for cell in question["cells"] if cell["role"] != "summary" or cell["raw"])
+    return f"原第 {rows[0]['source_row']} 行：{cells}。{question['reason']}。规则未能认定收付方向，已交智能判断（2+1），未能认定；本行未计入资金统计。"
+
+
 def attach_graph(case_id, canvas_id, result, view=None):
     """Attach source relationships without modifying existing money edges."""
     rows = selected_rows(case_id, canvas_id=canvas_id)
@@ -937,9 +1001,14 @@ def attach_graph(case_id, canvas_id, result, view=None):
         edge["source_ledger"]["records"].append({"id": str(row["id"]), "amount": format(money_decimal(row["amount"]), ".2f"),
             "currency": row["currency"] or "", "summary": row["summary"] or "", **row["source_ledger"]})
         edge["ids"] = list(dict.fromkeys([*edge["ids"], int(row["id"])]))
+    questions = direction_questions(case_id, [row["id"] for row in rows])
     for edge in result["edges"]:
         if "source_ledger" in edge:
             records = edge["source_ledger"]["records"]
+            pending = [item["id"] for item in records if item["id"] in questions]
+            if pending and edge.get("kind") == "source_ledger":
+                # The yellow dot of a row the rules and 2+1 left undecided.
+                edge["direction_question"] = {"count": len(pending), "ids": pending}
             edge["source_ledger_label"] = "来源记账 " + "；".join(label(item) for item in records[:3])
             if len(records) > 3:
                 edge["source_ledger_label"] += f" 等{len(records)}条"

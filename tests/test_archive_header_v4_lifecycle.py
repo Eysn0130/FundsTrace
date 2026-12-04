@@ -560,6 +560,7 @@ def assert_clean_cancellation_package_restore(client, database, cid, monkeypatch
                     database._con = None
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # The CSV history was imported before 2026-12-04.
 def test_v4_history_conflicting_witness_revokes_its_pair_without_changing_old_facts(
         client, database, make_case, monkeypatch, tmp_path):
     from test_table_cancellations import source
@@ -592,6 +593,7 @@ def test_v4_history_conflicting_witness_revokes_its_pair_without_changing_old_fa
     assert_clean_cancellation_package_restore(client, database, cid, monkeypatch, tmp_path)
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # The CSV history was imported before 2026-12-04.
 def test_v4_history_conflicting_root_revokes_only_its_chain_and_keeps_independent_pair(
         client, database, make_case, monkeypatch, tmp_path):
     from test_table_cancellations import round_trip, source, transaction
@@ -642,6 +644,7 @@ def test_v4_history_conflicting_root_revokes_only_its_chain_and_keeps_independen
     (False, "balance", "100.01"),
     (True, "balance", "100.01"),
 ])
+@pytest.mark.usefixtures("former_amount_sign_reading")  # The CSV history was imported before 2026-12-04.
 def test_v4_proof_without_ledger_field_still_rejects_changed_historical_snapshot(
         client, database, make_case, zero_witness, field, value):
     from test_table_cancellations import round_trip, source
@@ -718,6 +721,7 @@ def test_v4_nonwitness_observer_history_conflict_keeps_valid_pair_and_old_observ
     assert_clean_cancellation_package_restore(client, database, cid, monkeypatch, tmp_path)
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # The CSV history was imported before 2026-12-04.
 def test_old_ready_cancellation_profile_closes_pair_when_v4_history_blocks_its_witness(
         client, database, make_case, monkeypatch, tmp_path):
     from test_table_cancellations import source

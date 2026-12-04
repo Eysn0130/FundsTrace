@@ -32,9 +32,15 @@ CURRENCY_PROFILE = "funds-trace-bank-feedback-v5"
 EVIDENCE_PROFILE = "funds-trace-bank-feedback-v6"
 MICROSECOND_PROFILE = "funds-trace-bank-feedback-v7"
 MICROSECOND_EVIDENCE_PROFILE = "funds-trace-bank-feedback-v8"
-MICROSECOND_PROFILES = frozenset({MICROSECOND_PROFILE, MICROSECOND_EVIDENCE_PROFILE})
-EVIDENCE_PROFILES = frozenset({EVIDENCE_PROFILE, MICROSECOND_EVIDENCE_PROFILE})
-PROFILE = MICROSECOND_PROFILE
+# The amount-sign reading (D4, 2026-12-04): a negative with 出 or no flag is a
+# booked outflow of its absolute value; against 进/入 it is a sign conflict.
+SIGNED_PROFILE = "funds-trace-bank-feedback-v9"
+SIGNED_EVIDENCE_PROFILE = "funds-trace-bank-feedback-v10"
+SIGNED_PROFILES = frozenset({SIGNED_PROFILE, SIGNED_EVIDENCE_PROFILE})
+MICROSECOND_PROFILES = frozenset({MICROSECOND_PROFILE, MICROSECOND_EVIDENCE_PROFILE, *SIGNED_PROFILES})
+EVIDENCE_PROFILES = frozenset({EVIDENCE_PROFILE, MICROSECOND_EVIDENCE_PROFILE, SIGNED_EVIDENCE_PROFILE})
+# New uploads read with the amount-sign reading; earlier versions replay as saved.
+PROFILE = SIGNED_PROFILE
 CURRENCY_PROFILES = frozenset({CURRENCY_PROFILE, EVIDENCE_PROFILE, *MICROSECOND_PROFILES})
 TEXT_PROFILES = frozenset({TEXT_PROFILE, *CURRENCY_PROFILES})
 CANCELLATION_PROFILES = frozenset({CANCELLATION_PROFILE, *TEXT_PROFILES})
@@ -105,6 +111,7 @@ REASON_CODES = frozenset({
     "reversal_text_requires_review",
     "own_identity_conflict",
     "matched_cancellation",
+    "sign_direction_conflict",
 })
 DETAILS_FIELDS = frozenset({
     "role", "source_direction", "source_direction_sha256", "source_direction_length",
@@ -112,7 +119,7 @@ DETAILS_FIELDS = frozenset({
     "signed_amount", "signed_amount_sha256", "signed_amount_length", "event_type",
     "source_account_column", "source_columns", "account_card_relation", "review_reasons",
     "own_identity_record", "own_identity_sha256",
-    "financial_effect", "validation_issues", "canonical_amount",
+    "financial_effect", "validation_issues", "canonical_amount", "resolved_direction",
     source_transaction_status.DETAIL_FIELD,
     *CURRENCY_DETAILS_FIELDS,
     *PAIR_FIELDS,
@@ -420,13 +427,25 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
     trade_time = _time(source["交易时间"], fractional=profile in MICROSECOND_PROFILES)
     direction = {"进": "in", "入": "in", "出": "out"}.get(source["收付标志"])
     reasons = []
-    if amount is not None and amount < 0:
+    signed_reading = profile in SIGNED_PROFILES and amount is not None and amount < 0 and not reversal and not revocation
+    if signed_reading:
+        # A negative with 出, or with no flag, is written consistently: a
+        # booked outflow of its absolute value. 进/入 contradicts the sign.
+        if direction == "in":
+            reasons.append("sign_direction_conflict")
+        elif direction is None and source["收付标志"]:
+            pass
+        else:
+            direction = "out"
+            details["resolved_direction"] = "out"
+    elif amount is not None and amount < 0:
         reasons.append("negative_reversal_revocation_text" if reversal and revocation else
                        "negative_reversal_text" if reversal else "negative_revocation_text" if revocation
                        else "negative_unknown")
         if not reversal and not revocation:
             details["event_type"] = "unknown_negative"
-    if not all((own_account, source["交易时间"], source["交易金额"], source["收付标志"])):
+    if not all((own_account, source["交易时间"], source["交易金额"],
+                source["收付标志"] or details.get("resolved_direction"))):
         reasons.append("missing_core")
     if amount_reason:
         reasons.append(amount_reason)
@@ -449,7 +468,7 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
         reasons.append("reversal_text_requires_review")
     if profile != IDENTITY_PROFILE:
         if amount_reason is None:
-            details["canonical_amount"] = format(amount, ".2f")
+            details["canonical_amount"] = format(amount.copy_abs() if details.get("resolved_direction") else amount, ".2f")
         # Zero is an exact reported monetary value, independent of missing
         # direction or date. Preserve those quality issues; invent no flow or
         # successful settlement, and never round a nonzero amount into zero.
@@ -479,7 +498,7 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
     row = {"trade_no": source["交易流水号"], "trade_time": trade_time,
            **{"payer_" + key: value for key, value in payer.items()},
            **{"payee_" + key: value for key, value in payee.items()},
-           "amount": amount, "balance": balance, "currency": currency,
+           "amount": amount.copy_abs(), "balance": balance, "currency": currency,
            "summary": summary, "channel": source["交易类型"],
            "self_account": own_account, "self_name": ""}
     return row, "accepted", "transaction_valid", details, (account_column, own_account, direction)
@@ -525,8 +544,8 @@ def refresh_stats(plan):
     for row in rows:
         currency, amount = row["currency"], row["amount"]
         currency_totals[currency] = _add_money(currency_totals.get(currency, Decimal(0)), amount)
-        source_direction = by_number[row["_source_row"]]["details"]["source_direction"]
-        direction = {"进": "in", "入": "in", "出": "out"}[source_direction]
+        details = by_number[row["_source_row"]]["details"]
+        direction = details.get("resolved_direction") or {"进": "in", "入": "in", "出": "out"}[details["source_direction"]]
         totals = direction_totals.setdefault(currency, {"in": Decimal(0), "out": Decimal(0)})
         totals[direction] = _add_money(totals[direction], amount)
     stats = {"total": len(records) - counts["auxiliary"], "ok": len(rows),
