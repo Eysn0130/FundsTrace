@@ -973,7 +973,9 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
             while candidates := cursor.fetchmany(4096):
                 for digest, position, fid, scope, *values in candidates:
                     stored = dict(zip(fields, values))
-                    key = (evidence_resolution.occurrence_key(digest, position), scope or "", _row_key(stored),
+                    # A time written with T or a space is one reading here, as in
+                    # the duplicate decision (Codex recheck of 99d0198, item 4).
+                    key = (evidence_resolution.occurrence_key(digest, position), scope or "", _posting_key(stored),
                            stored.get("self_account") or "", stored.get("self_name") or "")
                     existing.setdefault(key, fid)
         elif archive:
@@ -1161,12 +1163,12 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
         for r in rows:
             # Match the value insertion will persist, without reinterpreting
             # genuinely unknown currency values in an existing database.
-            k = ((r["_occurrence_key"], r.get("_occurrence_scope") or "", _row_key(r, default_currency="CNY"), r.get("self_account") or "", r.get("self_name") or "")
+            k = ((r["_occurrence_key"], r.get("_occurrence_scope") or "", _posting_key(r, default_currency="CNY"), r.get("self_account") or "", r.get("self_name") or "")
                  if evidence_source else r.get("_source_posting_record_key", r["_record_key"]) if archive else None)
             position = r.get("_source_row")
             if alias := posting_keys.get(position):
                 if evidence_source:
-                    k = (alias[1],alias[2] or "",_row_key(r,default_currency="CNY"),r.get("self_account") or "",r.get("self_name") or "")
+                    k = (alias[1],alias[2] or "",_posting_key(r,default_currency="CNY"),r.get("self_account") or "",r.get("self_name") or "")
                 elif archive:
                     k = alias[0]
                 elif alias[0] == DISTINCT_REFERENCE:
@@ -1371,7 +1373,8 @@ def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, s
               "payee_name", "payee_account", "payee_bank", "amount", "balance", "currency", "summary", "channel",
               "self_account", "self_name", "trade_time_utc", "trade_time_original", "trade_time_offset"]
     def identity(row, occurrence, scope, *, incoming=False):
-        facts = _row_key(row, default_currency="CNY" if incoming else "")
+        # T or a space in an explicit-offset time is one reading (Codex recheck of 99d0198, item 4).
+        facts = _posting_key(row, default_currency="CNY" if incoming else "")
         if occurrence.startswith(evidence_resolution.TRIAL_LEAF_OCCURRENCE_PREFIX):
             return occurrence, facts
         return occurrence, scope or "", facts, row.get("self_account") or "", row.get("self_name") or ""

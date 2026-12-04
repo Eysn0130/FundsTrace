@@ -632,7 +632,7 @@ def _former_ready(client, case_id, monkeypatch, blob, versioned=False):
         view = _send(client, case_id, "former.csv", blob)
     [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
     request = json.loads(stored["request_json"])
-    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 2
+    assert request[import_posting_overlap.POSTING_IDENTITY_KEY] == import_posting_overlap.POSTING_IDENTITY_VERSION == 3
     if not versioned:
         del request[import_posting_overlap.POSTING_IDENTITY_KEY]
         db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
@@ -845,22 +845,26 @@ def test_rows_of_one_table_numbered_apart_under_different_balances_are_two(clien
     assert (first["ok"], first["rows_dup"], paid) == (2, 0, [(2, "200.00")])
 
 
-@pytest.mark.parametrize("first_number,second_number,kind", [
-    ("000123", 123, "xlsx"),             # an Excel copy keeps the number, not its leading zeros
-    ("PAY0001", "pay0001", "csv"), ("PAY0001", "PAY-0001", "csv"), ("PAY0001", "NO.PAY0001", "csv"),
-    ("NO.PAY0001", "PAY0001", "csv"),
+@pytest.mark.parametrize("first_number,second_number,kind,payments", [
+    # Ruling 2026-12-04 (Codex recheck of 99d0198, item 1): an Excel cell cannot
+    # state a leading zero, so 000123 beside 123 is possibly one number: two
+    # payments, left to the user (formerly one payment).
+    ("000123", 123, "xlsx", 2),
+    ("PAY0001", "pay0001", "csv", 1), ("PAY0001", "PAY-0001", "csv", 1), ("PAY0001", "NO.PAY0001", "csv", 1),
+    ("NO.PAY0001", "PAY0001", "csv", 1),
 ])
-def test_one_payment_number_written_two_ways_is_one_payment(client, make_case, first_number, second_number, kind):
+def test_one_payment_number_written_two_ways_is_one_payment(client, make_case, first_number, second_number, kind,
+                                                             payments):
     """Another export of the same ledger writes the same payment number another way: one payment, as on main."""
     case_id = make_case()
     first = _import(client, case_id, "ledger.csv", _table([PAID_HEAD,
         _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", first_number)], "csv"))
     second = _import(client, case_id, f"ledger.{kind}", _table([PAID_HEAD,
         _paid(MOMENT, "SYN-P-B", "借", "900.00", "BANK20261201001234", second_number)], kind))
-    assert (first["ok"], second["ok"], second["rows_dup"]) == (1, 0, 1)
+    assert (first["ok"], second["ok"], second["rows_dup"]) == (1, payments - 1, 2 - payments)
     items = _flows(client, case_id)
-    assert [item["amount"] for item in items] == ["100.00"]
-    assert len(_sources(client, case_id, items[0]["id"])) == 2
+    assert [item["amount"] for item in items] == ["100.00"] * payments
+    assert len(_sources(client, case_id, items[0]["id"])) == 3 - payments
 
 
 def test_rows_of_one_table_numbered_apart_under_one_transaction_number_stay_pending(client, make_case):
@@ -895,8 +899,9 @@ def test_a_number_that_begins_with_no_keeps_its_letters(client, make_case):
 
 @pytest.mark.parametrize("text,plain", [
     ("NO.PAY0001", "pay0001"), ("No.PAY0001", "pay0001"), ("NO:PAY0001", "pay0001"), ("No\uff1aPAY0001", "pay0001"),
-    ("\uff2e\uff2f\uff0ePAY0001", "pay0001"), ("NO0001", "1"), ("编号PAY0001", "pay0001"), ("PAY-0001", "pay0001"),
-    ("000123", "123"), ("NOVA1", "nova1"), ("VA1", "va1"),
+    # Ruling 2026-12-04 (item 1): leading zeros are kept, a cell of digits alone included.
+    ("\uff2e\uff2f\uff0ePAY0001", "pay0001"), ("NO0001", "0001"), ("编号PAY0001", "pay0001"), ("PAY-0001", "pay0001"),
+    ("000123", "000123"), ("NOVA1", "nova1"), ("VA1", "va1"),
 ])
 def test_the_number_reading_strips_only_a_written_label(text, plain):
     """The reading is now a tuple of runs (ruling 2026-12-03): compare with the plain spelling."""
@@ -905,7 +910,8 @@ def test_the_number_reading_strips_only_a_written_label(text, plain):
 
 
 @pytest.mark.parametrize("left,right,relation", [
-    ("PAY-1-23", "PAY-12-3", "distinct"), ("PAY-1-23", "PAY_1_23", "same"), ("PAY-0001", "PAY0001", "same"),
+    # Ruling 2026-12-04 (item 2): cut at different places, merged runs read alike: possibly one number.
+    ("PAY-1-23", "PAY-12-3", "possible"), ("PAY-1-23", "PAY_1_23", "same"), ("PAY-0001", "PAY0001", "same"),
     ("PAY 1/23", "PAY.1.23", "same"), ("NO.PAY-1-23", "PAY-1-23", "same"), ("PAY-1", "PAY1", "same"),
     # Ruling 2026-12-03 (D1 Z1): "same" is now an equivalence. A boundary one
     # spelling cannot show, or leading zeros inside a digit run, leave the

@@ -109,7 +109,9 @@ def _decide(client, case_id, rows, verdict):
 A2, B2, C2, C3 = (("A.csv", 2),), (("B.csv", 2),), (("C.csv", 2),), (("C.csv", 3),)
 # Four payments as the rows state them; C/R2 may be a copy of A/R2 or of B/R2,
 # never of both (A and B differ part by part); SYN999 is told apart from all.
-REVIEW_STATE = (4, "400.00", [A2, B2, C2, C3], [[(A2, C2), (B2, C2)]])
+# Ruling 2026-12-04 (Codex recheck of 99d0198, item 2): A and B are cut at
+# different places but merge alike, so A–B is pending too (formerly distinct).
+REVIEW_STATE = (4, "400.00", [A2, B2, C2, C3], [[(A2, B2), (A2, C2), (B2, C2)]])
 
 
 @pytest.mark.parametrize("order", ["".join(order) for order in itertools.permutations("ABC")])
@@ -195,7 +197,8 @@ def test_rows_of_a_file_in_reverse_order_meet_the_same_reading(client, make_case
     _import(client, case_id, "C.csv", _numbered(("SYN999", "SYN123")))
     _import(client, case_id, "A.csv", _numbered(REVIEW_FILES["A.csv"]))
     _import(client, case_id, "B.csv", _numbered(REVIEW_FILES["B.csv"]))
-    assert _state(client, case_id) == (4, "400.00", [A2, B2, C2, C3], [[(A2, C3), (B2, C3)]])
+    # Ruling 2026-12-04 (item 2): A–B pending as well (formerly distinct).
+    assert _state(client, case_id) == (4, "400.00", [A2, B2, C2, C3], [[(A2, B2), (A2, C3), (B2, C3)]])
 
 
 def test_a_number_in_one_piece_beside_one_number_in_parts_is_no_longer_folded_unseen(client, make_case):
@@ -207,14 +210,16 @@ def test_a_number_in_one_piece_beside_one_number_in_parts_is_no_longer_folded_un
 
 
 def test_a_user_verdict_on_the_ambiguous_row_holds_through_withdrawal_and_package(client, make_case):
-    """The user's receipt shows C/R2 is A/R2's copy: 300. C/R2 cannot also be B/R2, which A/R2 is not."""
+    """The user's receipt shows C/R2 is A/R2's copy: 300. Ruling 2026-12-04 (item 2): A/R2 and B/R2 may
+    be one number, so B/R2 stays open beside that payment until the user says it is another (formerly
+    A–B were distinct and B≡C was refused): then 300, nothing open."""
     case_id = make_case()
     uploads = {name: _upload(client, case_id, name, _numbered(REVIEW_FILES[name])) for name in ("A.csv", "B.csv", "C.csv")}
     answered = _decide(client, case_id, [A2[0], C2[0]], "same")
     assert answered.status_code == 200, answered.text
+    assert _state(client, case_id)[:2] == (3, "300.00")
+    assert _decide(client, case_id, [B2[0], C2[0]], "separate").status_code == 200
     assert _state(client, case_id) == (3, "300.00", [A2, B2, C2, C3], [])
-    refused = _decide(client, case_id, [B2[0], C2[0]], "same")
-    assert (refused.status_code, refused.json()["error"]["code"]) == (409, "same_side_conflict")
     _withdraw(client, case_id, uploads["C.csv"])
     assert _state(client, case_id)[:2] == (2, "200.00")
     _import(client, case_id, "C.csv", _numbered(REVIEW_FILES["C.csv"]))
@@ -227,7 +232,8 @@ def test_a_user_verdict_on_the_ambiguous_row_holds_through_withdrawal_and_packag
     ("SYN-0001", "SYN0001", "csv"),      # one digit segment: the separator only marks the letters' end
     ("SYN0001", "syn0001", "csv"),       # letter case
     ("SYN-1-23", "SYN_1_23", "csv"),     # another separator, the same parts
-    ("000123", 123, "xlsx"),             # an Excel copy keeps the number, not the leading zeros of the whole
+    # ("000123", 123, "xlsx") moved to tests/test_recheck_numbers.py: ruling 2026-12-04 (item 1)
+    # reads leading zeros as possibly the same number, two payments and a dot (formerly one).
 ])
 def test_spellings_the_rule_proves_one_number_stay_one_payment_without_a_dot(client, make_case, first, second, kind):
     """Control: these are decided by the rule, on main and after the second stage."""
@@ -343,7 +349,8 @@ def test_a_row_without_a_number_beside_two_numbered_rows_is_pending_with_both(cl
 
 @pytest.mark.parametrize("left,right,relation", [
     ("PAY-0001", "PAY0001", "same"), ("PAY0001", "pay0001", "same"), ("PAY-1-23", "PAY_1_23", "same"),
-    ("000123", "123", "same"), ("NO.PAY0001", "PAY0001", "same"),
+    ("000123", "123", "possible"),  # ruling 2026-12-04, item 1 (formerly "same")
+    ("NO.PAY0001", "PAY0001", "same"),
     # L2: a label read without regard to case or the separator after it.
     ("no.123", "NO.123", "same"), ("NO-123", "NO123", "same"), ("No:PAY1", "pay1", "same"),
     # L3: spaces separate; full-width characters read as their ASCII forms.
@@ -353,7 +360,8 @@ def test_a_row_without_a_number_beside_two_numbered_rows_is_pending_with_both(cl
     ("PAY-01-23", "PAY-1-23", "possible"), ("PAY0001", "PAY1", "possible"), ("0012-3456", "00123456", "possible"),
     ("01-23", "0123", "possible"), ("000-123", "000123", "possible"), ("PAY-01-23", "PAY123", "possible"),
     ("PAY-1-23", "PAY0123", "possible"), ("付款一号", "付款二号", "possible"), ("付款一号", "付款一号", "same"),
-    ("PAY-1-23", "PAY-12-3", "distinct"), ("NOVA1", "VA1", "distinct"), ("SYN-A1", "SYN-A2", "distinct"),
+    ("PAY-1-23", "PAY-12-3", "possible"),  # ruling 2026-12-04, item 2 (formerly "distinct")
+    ("NOVA1", "VA1", "distinct"), ("SYN-A1", "SYN-A2", "distinct"),
 ])
 def test_the_relation_of_two_number_cells(left, right, relation):
     from app.services.import_posting_overlap import number_relation
@@ -1225,7 +1233,10 @@ def test_a_source_read_through_its_originals_meets_a_table_row_alike_in_either_o
         on s.case_id=r.case_id and s.source_id=r.source_id
         where r.case_id=? and s.filename=? and r.disposition not in ('imported','duplicate') and r.source_row=2""",
                           [case_id, second])[0]["n"]
-    assert (count, same_side_pairs.undecided_count(case_id), held) == (1, 0, 1)
+    # Ruling 2026-12-04 (Codex recheck of 99d0198, item 5): numbers decide beside such a source; the
+    # same number unproved holds the later row, a missing or possibly different one is a payment of
+    # its own (no dot: these sources take no same-side part). Formerly (1, 0, 1) for both variants.
+    assert (count, same_side_pairs.undecided_count(case_id), held) == ((1, 0, 1) if variant == "same" else (2, 0, 0))
 
 
 @pytest.mark.parametrize("variant", ["same", "possible"])
@@ -1250,7 +1261,8 @@ def test_a_trial_table_row_meets_a_table_row_alike_in_either_order(client, datab
     from app import same_side_pairs
     count = database.q_raw("""select count(*) n from flows where case_id=?
         and id in (select id from source_effective_flows where case_id=?)""", [case_id, case_id])[0]["n"]
-    assert (count, same_side_pairs.undecided_count(case_id)) == (1, 0)
+    # Ruling 2026-12-04 (item 5): a possibly different number makes a payment of its own (formerly 1).
+    assert (count, same_side_pairs.undecided_count(case_id)) == ((1, 0) if variant == "same" else (2, 0))
 
 
 def test_two_equal_rows_an_archive_kept_apart_before_read_as_such_and_stay_judgeable(client, database, make_case, monkeypatch):

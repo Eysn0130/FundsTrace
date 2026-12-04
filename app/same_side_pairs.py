@@ -44,7 +44,7 @@ from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
-POLICY = "same-side-pending-v4"
+POLICY = "same-side-pending-v5"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "2"
@@ -152,11 +152,18 @@ def _row_relation(left, right):
     apart on other grounds link nothing (M4): a source ``pending_kind``
     leaves out, a verified voucher, institutions declared apart.
     """
-    if left["issued"] is None or right["issued"] is None:
+    if left["issued"] is None and right["issued"] is None:
         return None
-    relation = vector_relation(left["issued"], right["issued"])
-    if relation == "distinct":
-        return "distinct"
+    if left["issued"] is None or right["issued"] is None:
+        # Cells that cannot be read are unknown, never the same: beside a row
+        # whose cells are read they may be one number (ruling 2026-12-04,
+        # Codex recheck of 99d0198 items 6 and 11). Two unread rows link
+        # nothing (a format-6 restore, a known limit).
+        relation = "possible"
+    else:
+        relation = vector_relation(left["issued"], right["issued"])
+        if relation == "distinct":
+            return "distinct"
     if (not left["kind"] or not right["kind"] or left["verified"] or right["verified"]
             or left["scope"] and right["scope"] and left["scope"] != right["scope"]):
         return None
@@ -287,8 +294,15 @@ def _groups(case_id):
         keys = list(by_signature)
         entries = [(index, row["issued"]) for index, key in enumerate(keys) for row in rows[by_signature[key][0]]
                    if row["issued"] is not None and row["kind"]]
+        # A signature with an unread row may meet any signature with a read
+        # one (``_row_relation``): its numbers are unknown.
+        unread = {index for index, key in enumerate(keys)
+                  if any(row["issued"] is None and row["kind"] for row in rows[by_signature[key][0]])}
+        read = {index for index, _ in entries}
+        pairs = _candidate_pairs(entries) | {(min(left, right), max(left, right))
+                                             for left in unread for right in read if left != right}
         relation, linked, alone = {}, _Classes(), set()
-        for left, right in _candidate_pairs(entries):
+        for left, right in sorted(pairs):
             if left == right and len(by_signature[keys[left]]) < 2:
                 continue
             found = _flow_relation(rows[by_signature[keys[left]][0]], rows[by_signature[keys[right]][0]])

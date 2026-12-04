@@ -938,6 +938,9 @@ def _table_journals(check, paths):
                          if profile in table_import.VERIFIED_REFERENCE_PROFILES}
     tiered_sources = {source_id: digest for source_id, profile, _time, digest in tables if profile in table_import.TIERED_PROFILES}
     has_cancellation_profile = bool(table_archive.CANCELLATION_PROFILES.intersection(source_profiles.values()))
+    # A duplicate link of these carriers (an ordinary table, an archive or a
+    # folder member) may name its flow under the other date/clock separator.
+    respelled_duplicate_profiles = table_import.SUPPORTED_PROFILES | table_archive.SUPPORTED_PROFILES
 
     for table, limit in (("import_members", table_archive.EVIDENCE_MAX_MEMBERS),
                          ("import_records", table_archive.EVIDENCE_MAX_RECORDS)):
@@ -1501,14 +1504,13 @@ def _table_journals(check, paths):
                     _invalid("原始观察与解析版本不符")
                 if ledger_entry["header_scope"] != header_regions.get((source_id, path)):
                     _invalid("来源记账范围与来源表头不一致")
-                # As below, only an ordinary table's duplicate link may name
-                # its flow under the other date/clock separator.
+                # As below, only a duplicate link may name its flow under the
+                # other date/clock separator.
                 if flow_id is not None and (ledger_entry["kind"] == "context"
                         or not (import_validation.duplicate_digest_matches(
                                     table_import.flow_digest(ledger_entry["row"]), dict(zip(flow_fields, facts)))
                                 if disposition == "duplicate"
-                                and source_profiles[source_id] in table_import.SUPPORTED_PROFILES
-                                and source_profiles[source_id] not in table_archive.SUPPORTED_PROFILES
+                                and source_profiles[source_id] in respelled_duplicate_profiles
                                 else table_import.flow_digest(ledger_entry["row"])
                                 == table_import.flow_digest(dict(zip(flow_fields, facts))))
                         or any(ledger_entry["row"][field] != dict(zip(flow_fields, facts)).get(field, "")
@@ -1767,12 +1769,12 @@ def _table_journals(check, paths):
                 if (linked_disposition != disposition or flow_id is None
                         or flow["amount"] is None or flow["amount"] <= 0
                         or flow["trade_time"] is None
-                        # Only an ordinary table's duplicate link may name its
-                        # flow under the other date/clock separator.
+                        # Only a duplicate link (an ordinary table, archive or
+                        # folder member) may name its flow under the other
+                        # date/clock separator.
                         or not (import_validation.duplicate_digest_matches(digest, flow)
                                 if disposition == "duplicate"
-                                and source_profiles[source_id] in table_import.SUPPORTED_PROFILES
-                                and source_profiles[source_id] not in table_archive.SUPPORTED_PROFILES
+                                and source_profiles[source_id] in respelled_duplicate_profiles
                                 else digest == table_import.flow_digest(flow))):
                     _invalid("自动表格流水与来源规范事实不一致")
                 if adopted_reference is not None:

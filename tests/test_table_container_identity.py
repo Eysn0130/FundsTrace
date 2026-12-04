@@ -283,16 +283,18 @@ def test_two_archive_paths_with_identical_bytes_reuse_each_old_flow_at_most_once
     view, result = ingest(client, cid, content, "two-paths.zip")
     # One file saved under two paths states one posting. The first path
     # replays the standalone flow; the copy may not become a second 1.23.
-    assert (result["result"]["ok"], result["result"]["rows_dup"]) == (0, 1)
+    # Codex recheck of 99d0198, item 3 (ruling 2026-12-04): a member
+    # byte-identical to another member is that original uploaded again and
+    # replays its physical row too (formerly held as pending).
+    assert (result["result"]["ok"], result["result"]["rows_dup"]) == (0, 2)
     records = source_records(client, cid, view["import_id"])
     assert [record["member_path"] for record in records] == ["bank/first.csv", "bank/second.csv"]
-    assert [record["disposition"] for record in records] == ["duplicate", "unresolved"]
+    assert [record["disposition"] for record in records] == ["duplicate", "duplicate"]
     assert len({record["record_key"] for record in records}) == 2
-    assert int(records[0]["flow_id"]) == old_flow["id"]
-    assert_pending(records[1])
+    assert [int(record["flow_id"]) for record in records] == [old_flow["id"]] * 2
     assert case_flows(database, cid) == [old_flow]
     _, repeated = ingest(client, cid, content, "repeat.zip")
-    assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 1)
+    assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 2)
     assert case_flows(database, cid) == [old_flow]
     assert source_snapshot(database, cid, first["import_id"]) == frozen
 
@@ -355,7 +357,8 @@ def test_archive_to_archive_renamed_path_supports_one_observation_and_survives_t
     record = source_records(client, cid, second["import_id"])[0]
     assert record["member_path"] == "bank/second.csv" and record["disposition"] == "duplicate"
     assert record["flow_id"] == source_records(client, cid, first["import_id"])[0]["flow_id"] == str(before[0]["id"])
-    assert import_posting_overlap.SUPPORT_NOTE in record["details"]["reason"]
+    # Item 3 (ruling 2026-12-04): byte-identical to the registered member, so it replays that
+    # physical row as the same original uploaded again (formerly its own cells' support note).
     for data in (first_data, second_data):
         repeated = ingest(client, cid, data, "repeat.zip")[1]["result"]
         assert (repeated["ok"], repeated["rows_dup"]) == (0, 1)
@@ -529,13 +532,14 @@ def test_exact_archive_identity_reserves_its_old_flow_before_earlier_fallback_ca
     combined = archive_bytes([("bank/new-first.csv", payload), ("bank/exact.csv", payload)])
     view, current = ingest(client, cid, combined, "combined.zip")
     # The earlier copy cannot take the flow away, and it is one more copy of
-    # the same posting rather than a second 1.23.
-    assert (current["result"]["ok"], current["result"]["rows_dup"]) == (0, 1)
+    # the same posting rather than a second 1.23. Item 3 (ruling 2026-12-04):
+    # byte-identical members are the same original uploaded again, so the
+    # earlier copy follows the same physical row (formerly held as pending).
+    assert (current["result"]["ok"], current["result"]["rows_dup"]) == (0, 2)
     records = source_records(client, cid, view["import_id"])
     assert [record["member_path"] for record in records] == ["bank/new-first.csv", "bank/exact.csv"]
-    assert [record["disposition"] for record in records] == ["unresolved", "duplicate"]
-    assert int(records[1]["flow_id"]) == original["id"]
-    assert_pending(records[0])
+    assert [record["disposition"] for record in records] == ["duplicate", "duplicate"]
+    assert [int(record["flow_id"]) for record in records] == [original["id"]] * 2
     assert case_flows(database, cid) == [original]
     assert source_snapshot(database, cid, exact["import_id"]) == frozen
 
@@ -606,10 +610,10 @@ def test_container_fallback_and_pending_copy_roll_back_together_after_late_journ
     assert persisted(database) == before
     assert receipt(client, cid, first["import_id"]) == first_job["result"]
     retried = complete(client, cid, view)
-    assert retried["stage"] == "done" and (retried["result"]["ok"], retried["result"]["rows_dup"]) == (0, 1)
+    # Item 3 (ruling 2026-12-04): the byte-identical copy replays its physical row (formerly pending).
+    assert retried["stage"] == "done" and (retried["result"]["ok"], retried["result"]["rows_dup"]) == (0, 2)
     records = source_records(client, cid, view["import_id"])
-    assert [record["disposition"] for record in records] == ["duplicate", "unresolved"]
-    assert_pending(records[1])
+    assert [record["disposition"] for record in records] == ["duplicate", "duplicate"]
     # The copy under the second path is the same posting, not a second 1.23.
     assert [int(records[0]["flow_id"])] == [row["id"] for row in case_flows(database, cid)]
 

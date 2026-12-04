@@ -53,9 +53,10 @@ _DATE_CLOCK_SEPARATOR = re.compile(r"^(\d{4}-\d{2}-\d{2})[T ](?=\d{2}:)")
 def time_text_variants(text):
     """An explicit-offset time text under the other date/clock separator (T or one space).
 
-    Only the link of an ordinary table's duplicate row may differ from its
-    flow in this one character. Written here, not taken from the importer:
-    this module does not use the deduplication key.
+    Only a duplicate link may differ from its flow in this one character,
+    whether its row came from an ordinary table or from an archive or folder
+    member. Written here, not taken from the importer: this module does not
+    use the deduplication key.
     """
     if not isinstance(text, str) or not _DATE_CLOCK_SEPARATOR.match(text):
         return ()
@@ -64,7 +65,7 @@ def time_text_variants(text):
 
 
 def duplicate_digest_matches(digest, flow):
-    """Whether an ordinary duplicate record's fact digest names this flow.
+    """Whether a duplicate record's fact digest names this flow.
 
     Exact, or equal once the flow's original time text takes another
     separator: the duplicate row was the same reading written the other way.
@@ -227,7 +228,8 @@ def verify_table_write(case_id, source_id, profile, manifest):
 
     Ordinary tables historically deduplicate thirteen facts, excluding self
     metadata. Preserve that rule for duplicates; inserted rows and all bank
-    envelope links must also preserve the supplied self metadata.
+    envelope links must also preserve the supplied self metadata. A duplicate
+    link of any carrier may name its flow under the other date/clock separator.
     """
     cursor = db.con().execute(f"""
         select s.source_row,s.disposition,{','.join('f.' + name for name in _STORED_FIELDS)}
@@ -241,9 +243,11 @@ def verify_table_write(case_id, source_id, profile, manifest):
                 raise IntegrityError("unexpected source link")
             stored = dict(zip(_STORED_FIELDS, values))
             actual = _facts(stored)
-            if actual[0] != expected[0] and disposition == "duplicate" and profile not in table_archive.SUPPORTED_PROFILES:
-                # An ordinary duplicate may link the same reading under the
-                # other date/clock separator; nothing else may differ.
+            if actual[0] != expected[0] and disposition == "duplicate":
+                # A duplicate of an ordinary table, archive or folder member
+                # may link the same reading under the other date/clock
+                # separator. _facts still checks wall clock, instant and
+                # offset, and nothing else may differ.
                 for variant in time_text_variants(stored.get("trade_time_original")):
                     try:
                         candidate = _facts({**stored, "trade_time_original": variant})
