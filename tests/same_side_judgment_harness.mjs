@@ -12,7 +12,8 @@ const slice = (from, to) => {
   return app.slice(start, end);
 };
 const code = slice('function sameSideDotEdgeHits(', 'function mirrorJudgmentBinding(')
-  + slice('const SAME_SIDE_RELATIONS', 'async function submitSameSideDecision(');
+  + slice('const SAME_SIDE_RELATIONS', 'async function submitSameSideDecision(')
+  + slice('function countedElsewhereText(', 'function openEdgeMenu(');
 
 function harness() {
   const escape = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -62,17 +63,28 @@ test('the 同侧 column names where a pair record is when this review does not l
       { left: row('2'), right: row('9'), relation: 'possible', judged: null }] } }] } };
   const html = h.sameSideGroupMarkup(selection, new Set(['2']));
   const pairs = html.split('<li class="sg-pair">').slice(1);
-  assert.match(pairs[0], /在画布另一条连线上（合成甲 → 合成乙）/);
+  assert.match(pairs[0], /在画布另一条连线上（合成甲 → 合成乙，证据解析的账户）/);
   assert.match(pairs[1], /不在当前画布上/);
   assert.doesNotMatch(h.sameSideGroupMarkup(selection, new Set(['1', '2', '9'])), /sg-place/, 'every record listed: no hint');
   // Browser walk: unnamed typed entities read as their numbers, never as internal IDs.
   vm.runInContext(`state.lastGraph.nodes = [{ account: 'fte_a', name: '', display_account: 'SYN-PAY-A' },
     { account: 'fte_b', name: '', account_number: 'SYN-PAY-B' }];`, h);
   const numbered = h.sameSideGroupMarkup(selection, new Set(['2'])).split('<li class="sg-pair">')[1];
-  assert.match(numbered, /在画布另一条连线上（SYN-PAY-A → SYN-PAY-B）/);
+  assert.match(numbered, /在画布另一条连线上（SYN-PAY-A → SYN-PAY-B，证据解析的账户）/);
   vm.runInContext(`state.lastGraph.nodes = [];`, h);
-  assert.match(h.sameSideGroupMarkup(selection, new Set(['2'])), /在画布另一条连线上（— → —）/);
+  assert.match(h.sameSideGroupMarkup(selection, new Set(['2'])), /在画布另一条连线上（— → —，证据解析的账户）/);
   assert.doesNotMatch(h.sameSideGroupMarkup(selection, new Set(['2'])), /fte_/);
+  // Review of 4e3a1a2, low 2: the raw relation of the same numbers reads apart from the resolved one.
+  const raw = h.sameSideGroupMarkup(selection, new Set(['1'])).split('<li class="sg-pair">')[1];
+  assert.match(raw, /在画布另一条连线上（SYN-A → SYN-B，原始账号）/);
+});
+
+test('an edge whose records count on another edge names that edge in the side panel', () => {
+  const h = harness();
+  vm.runInContext(`var state = { lastGraph: { nodes: [{ account: 'fte_a', name: '', display_account: 'SYN-PAY-A' },
+    { account: 'fte_b', name: '', display_account: 'SYN-PAY-B' }], edges: [] } };`, h);
+  assert.equal(h.countedElsewhereText({ counted_elsewhere: 2, counted_on: [{ source: 'fte_a', target: 'fte_b' }] }),
+    '本连线有 2 条记录与另一连线上的记录认定为同一笔，金额计入「SYN-PAY-A → SYN-PAY-B，证据解析的账户」连线，此处不重复计。');
 });
 
 test('a pair a former import kept apart reads as such', () => {

@@ -4777,6 +4777,7 @@ async function showEdgeDrawer(model, item) {
   const edgePartyNames = names => names?.length > 1 ? `<span class="edge-party-names">所选流水报有 ${names.length} 个户名：${esc(names.join('、'))}；各笔户名见下方明细各行</span>` : '';
   $('#drawerBody').innerHTML = `<div class="edge-parties"><div><span>${data.kind === 'source_ledger' ? '来源标注付款方' : '付款方'}</span><b>${esc(data.source_name || '未提供户名')}</b>${edgePartyNames(data.source_names)}<span class="mono">${esc(displayAccount(data.source || model.source))}</span></div><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt="转至"><div><span>${data.kind === 'source_ledger' ? '来源标注收款方' : '收款方'}</span><b>${esc(data.target_name || '未提供户名')}</b>${edgePartyNames(data.target_names)}<span class="mono">${esc(displayAccount(data.target || model.target))}</span></div></div>
     <dl class="edge-facts"><div class="edge-coverage"><dt>${hasSource ? '有效交易' : '已追踪'}</dt><dd>${esc(fundsCount(data.funds, data.cnt))}${data.funds?.observation_count > data.cnt ? `（来源 ${fmtCount(data.funds.observation_count)} 条）` : ''}</dd></div>${hasSource ? '<div><dt>可查明细</dt><dd id="edgeSourceCounts">正在读取…</dd></div>' : ''}<div class="edge-totals"><dt class="sr-only">记录金额合计</dt><dd>${totals}</dd></div><div class="edge-span"><dt>时间跨度</dt><dd>${esc(span)}</dd></div></dl>
+    ${data.counted_elsewhere > 0 ? `<p class="source-ledger-note">${esc(countedElsewhereText(data))}</p>` : ''}
     ${data.source_ledger_label ? `<p class="source-ledger-note">${esc(data.source_ledger_label)}；关系沿用来源标注方向，不按负号反转。${data.kind === 'source_ledger' ? '端点的付款／收款角色依来源标注，不表示已证实资金转移。' : ''}</p>` : ''}
     <section class="edge-ledger" aria-labelledby="edgeLedgerTitle"><h3 id="edgeLedgerTitle">${hasSource ? '已追踪明细' : '已追踪流水'}<span${hasSource ? ' id="edgeLedgerCount"' : ''}>${hasSource ? '正在读取…' : esc(fundsCount(data.funds, data.cnt))}</span>
       ${hasSource ? '' : '<button type="button" class="btn small" id="edgeReview" disabled>追踪核对</button>'}</h3>
@@ -4786,6 +4787,15 @@ async function showEdgeDrawer(model, item) {
   workspace.scroll = bindTableHorizontalScroll({ viewport: $('#edgeTableScroll'), range: $('#edgeHorizontalPosition'),
     left: $('#edgeScrollLeft'), right: $('#edgeScrollRight'), table: $('#edgeTable') });
   await loadEdgeWorkspace(workspace);
+}
+
+/* Where an edge's records are counted when their payment is counted on
+ * another edge (a same-side pair judged one across two edges): the canvas
+ * label stays short, the side panel names the edge (4e3a1a2, low 3). */
+function countedElsewhereText(data) {
+  const places = (data.counted_on || []).map(edge => `${graphRelationText(edge.source, edge.target)}`);
+  return `本连线有 ${fmtCount(data.counted_elsewhere)} 条记录与另一连线上的记录认定为同一笔，金额计入${
+    places.length ? places.map(place => `「${place}」`).join('、') : '另一'}连线，此处不重复计。`;
 }
 
 function openEdgeMenu(trigger) {
@@ -5201,17 +5211,26 @@ const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', same_number:
 /* Where a record of a same-side pair is when this review does not list it:
  * on another edge of the canvas, or off the canvas (final review of
  * d95b76e, mid 1). */
+/* A canvas relation as the user reads it: each end as nodeLabel shows it (its
+ * name and number, never an internal entity ID), and whether the ends are
+ * accounts resolved from evidence or raw account numbers, since the two kinds
+ * of node can show the same number (final review of 4e3a1a2, low 2). */
+function graphRelationText(source, target) {
+  const graph = typeof state !== 'undefined' ? state.lastGraph : null;
+  const name = account => { const node = (graph?.nodes || []).find(item => String(item.account ?? item.id) === String(account));
+    const number = node?.display_account || node?.account_number || (String(account).startsWith('fte_') ? '' : String(account));
+    return [node?.name, number].filter(Boolean).join(' ') || '—'; };
+  const resolved = [source, target].some(account => String(account).startsWith('fte_'));
+  return `${name(source)} → ${name(target)}，${resolved ? '证据解析的账户' : '原始账号'}`;
+}
+
 function sameSideRecordPlace(id, visible) {
   if (!visible || visible.has(String(id))) return '';
   const graph = typeof state !== 'undefined' ? state.lastGraph : null;
   if (!graph) return '';
   const edge = (graph.edges || []).find(item => item?.kind !== 'source_ledger' && (item.ids || []).map(String).includes(String(id)));
   if (!edge) return '不在当前画布上';
-  // As nodeLabel shows a node: its name and number, never an internal entity ID.
-  const name = account => { const node = (graph.nodes || []).find(item => String(item.account ?? item.id) === String(account));
-    const number = node?.display_account || node?.account_number || (String(account).startsWith('fte_') ? '' : String(account));
-    return [node?.name, number].filter(Boolean).join(' ') || '—'; };
-  return `在画布另一条连线上（${name(edge.source)} → ${name(edge.target)}）`;
+  return `在画布另一条连线上（${graphRelationText(edge.source, edge.target)}）`;
 }
 
 function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPlace) {
@@ -5347,7 +5366,8 @@ function mirrorGroupMarkup(selection, visible) {
           : (verdict === 'same' && group.facts?.rule ? '规则已判同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
     return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
       ${option('same', multi ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
-      <p class="sg-judgment" role="status">${complete || group.oversize ? '' : '筛选后只显示部分相关流水。'}</p>${mirrorPairsMarkup(group)}</div>`;
+      <p class="sg-judgment" role="status">${complete || group.oversize ? '' : '筛选后只显示部分相关流水。'}</p>${
+        group.facts?.dormant ? `<p class="sg-judgment">${esc(group.facts.dormant)}</p>` : ''}${mirrorPairsMarkup(group)}</div>`;
   }).join('');
   return `<section class="sgroup"><h3 class="sg-title">同笔</h3>
     <div class="sg-items" tabindex="0" role="region" aria-label="同笔列表">${items}</div></section>`;

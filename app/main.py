@@ -6,6 +6,7 @@
 import base64
 import datetime
 from . import transaction_time
+from collections import defaultdict
 from contextlib import asynccontextmanager, contextmanager
 from html import escape
 import shutil
@@ -761,19 +762,12 @@ def _graph(case_id: int, canvas_id: int, view=None):
     source_empty = funds_projection.empty_source_summary()
     # A payment counts once, on its representative record's edge. Records whose
     # representative sits on another edge (a same-side pair judged one whose two
-    # records resolve to different endpoints) count nothing on their own edge.
-    # Only a same-side fold can join records of two edges; skip the scan without one.
-    folds = db.q_raw("select 1 from same_side_folds where case_id=? and flow_id<>kept_id limit 1", [case_id])
-    elsewhere = {} if not folds else {(row["source"], row["target"]): row["n"] for row in db.q(prefix + """, _funds_edge_reps as (
-            select payer_account,payee_account,
-                first_value(payer_account) over w rep_payer,first_value(payee_account) over w rep_payee
-            from selected_observations
-            window w as (partition by case_id,fact_event_id,case when fact_event_id is null then coalesce(fact_rep_id,id) end
-                order by id<>coalesce(fact_rep_id,id),id rows between unbounded preceding and unbounded following))
-        select payer_account as source,payee_account as target,count(*) n from _funds_edge_reps
-        where coalesce(payer_account,'')<>'' and coalesce(payee_account,'')<>''
-          and (rep_payer is distinct from payer_account or rep_payee is distinct from payee_account)
-        group by payer_account,payee_account""", params)}
+    # records resolve to different endpoints) count nothing on their own edge,
+    # which names the edges they are counted on.
+    elsewhere, counted_on = defaultdict(int), defaultdict(set)
+    for row in funds_projection.observation_edges(case_id, source, params):
+        elsewhere[(row["payer_account"], row["payee_account"])] += 1
+        counted_on[(row["payer_account"], row["payee_account"])].add((row["rep_payer"], row["rep_payee"]))
     for edge in edges:
         # The selected rows' own names; several are a stated conflict, not one of them.
         for side in ("source", "target"):
@@ -786,6 +780,8 @@ def _graph(case_id: int, canvas_id: int, view=None):
         edge.update(funds=funds, **own)
         if moved:
             edge["counted_elsewhere"] = moved
+            edge["counted_on"] = [{"source": payer, "target": payee}
+                                  for payer, payee in sorted(counted_on[(edge["source"], edge["target"])], key=str)]
         edge["currencies"] = [item["currency"] for item in edge["amount_totals"] if item["currency"]]
         if edge.get("pending_observation_count"):
             edge["funds_pending"] = True
@@ -2163,7 +2159,8 @@ _HTML_NODE_FACTS = ("out_cnt", "in_cnt", "out_amt", "in_amt", "out_totals", "in_
                     "out_observation_count", "in_observation_count", "is_main", "is_same_name", "source_ledger")
 _HTML_EDGE_FACTS = ("cnt", "ids", "amount_totals", "total", "currencies", "funds", "event_summary",
                     "pending_observation_count", "pending_pair_observation_count", "funds_pending",
-                    "time_basis_pending", "kind", "source_ledger", "source_ledger_label", "counted_elsewhere")
+                    "time_basis_pending", "kind", "source_ledger", "source_ledger_label", "counted_elsewhere",
+                    "counted_on")
 
 
 def _record_id(value):
@@ -2238,6 +2235,30 @@ def _html_node_size(row):
     return 28 + min(24, (seen("in_observation_count", "in_cnt") + seen("out_observation_count", "out_cnt")) * 2) + mark
 
 
+def _html_relation_text(source, target, nodes):
+    """graphRelationText (static/app.js): each end by name and number, never an internal entity ID,
+    and whether the ends are accounts resolved from evidence or raw account numbers."""
+    def end(account):
+        node = nodes.get(str(account), {})
+        data = node.get("data") if isinstance(node.get("data"), dict) else {}
+        number = (node.get("display_account") or node.get("account_number") or data.get("display_account")
+                  or data.get("account_number") or ("" if str(account).startswith("fte_") else str(account)))
+        return " ".join(str(part) for part in (node.get("name"), number) if part) or "—"
+    resolved = any(str(account).startswith("fte_") for account in (source, target))
+    return f"{end(source)} → {end(target)}，{'证据解析的账户' if resolved else '原始账号'}"
+
+
+def _html_counted_on_text(facts, nodes):
+    """countedElsewhereText (static/app.js): where an edge's records are counted, for the export tooltip."""
+    moved, places = facts.get("counted_elsewhere"), facts.get("counted_on")
+    if type(moved) is not int or moved <= 0 or not isinstance(places, list):
+        return None
+    named = [f"「{_html_relation_text(place.get('source'), place.get('target'), nodes)}」"
+             for place in places if isinstance(place, dict)]
+    return (f"本连线有 {moved} 条记录与另一连线上的记录认定为同一笔，金额计入"
+            f"{'、'.join(named) if named else '另一'}连线，此处不重复计。")
+
+
 def _html_snapshot_models(nodes, edges, width, height):
     """One G6 model list for the HTML export, whichever shape was posted.
 
@@ -2270,6 +2291,8 @@ def _html_snapshot_models(nodes, edges, width, height):
             model["x"], model["y"] = ring[index]
         model["data"] = {key: row[key] for key in _HTML_NODE_FACTS if key in row}
         models[index] = model
+    by_account = {str(node.get("account") if "account" in node else node.get("id")): node
+                  for node in nodes if isinstance(node, dict)}
     relations = []
     for edge in edges:
         if not isinstance(edge, dict):
@@ -2299,6 +2322,8 @@ def _html_snapshot_models(nodes, edges, width, height):
         shown = model["data"] if isinstance(model.get("data"), dict) else {}
         if model.get("label") is None and (label := _html_edge_label({**edge, **shown})):
             model["label"] = label
+        if isinstance(model.get("data"), dict) and (text := _html_counted_on_text({**edge, **shown}, by_account)):
+            model["data"]["counted_on_text"] = text
         relations.append(model)
     return models, relations
 
@@ -2785,6 +2810,7 @@ font-size:11px;color:#aeb6c2;pointer-events:none}
 #amountWidthLegend{flex-basis:100%;color:#c7d3dc;overflow-wrap:anywhere}
 .wm{position:fixed;right:14px;bottom:10px;color:rgba(255,255,255,.14);font-size:12px;z-index:9;pointer-events:none}
 #watermark{position:fixed;inset:0;z-index:8;pointer-events:none;background-repeat:repeat}
+.g6-tooltip{z-index:11;max-width:320px;background:#1b1e24;border:1px solid #2a2e37;border-radius:6px;padding:6px 10px;color:#e8ebf0;font-size:12px}
 </style></head>
 <body>
 <header id="exportHeader"><div id="topbar"><b>资金图谱</b><span class="sub">__CASE__ · FundsTrace</span>
@@ -2865,7 +2891,11 @@ buildWM();
     return Math.max(1,window.innerHeight-top);
   }
   var graph=new G6.Graph({container:'mount',width:window.innerWidth,height:graphHeight(),
-    modes:{default:['drag-canvas','zoom-canvas','drag-node']},
+    modes:{default:['drag-canvas','zoom-canvas','drag-node',
+      // An edge whose records are counted on another edge names it on hover.
+      {type:'edge-tooltip',offset:12,shouldBegin:function(e){var d=e.item&&e.item.getModel().data;return !!(d&&d.counted_on_text);},
+       formatText:function(m){return '<div class="edge-tip">'+String(m.data.counted_on_text).replace(/[&<>"]/g,function(c){
+         return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];})+'</div>';}}]},
     defaultNode:{type:'circle',size:32,labelCfg:{position:'bottom',offset:6,style:presentation.effectiveLabel('node')}},
     defaultEdge:{type:'quadratic',style:edgeStyle(),labelCfg:{autoRotate:false,style:presentation.effectiveLabel('edge')}}});
   graph.data({nodes:nodes,edges:edges});

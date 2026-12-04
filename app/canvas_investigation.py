@@ -515,8 +515,22 @@ def paths(body):
     summary["selected_count"] = len(selected)
     summary["funds"] = funds_projection.summarize_rows(selected)
     summary["amount_totals"] = funds_projection.public_fields(summary["funds"])["amount_totals"]
-    metadata = _account_metadata(body.case_id, {row[side] for row in selected
-                                              for side in ("payer_account", "payee_account")},
+    # The other relations a fact's records stand on (a same-side payment judged
+    # one across an evidence record and a table row) are real connections of
+    # the fact, never a second count (ruling on 4e3a1a2).
+    canvas_rows = {row["id"]: row for row in rows}
+    observed = {}
+    for row in selected:
+        own = (row["payer_account"], row["payee_account"])
+        found = sorted({(canvas_rows[flow_id]["payer_account"], canvas_rows[flow_id]["payee_account"])
+                        for flow_id in mirrors.get(row["id"], []) if flow_id in canvas_rows} - {own})
+        found = [edge for edge in found if edge[0] and edge[1]]
+        if found:
+            observed[row["id"]] = found
+    metadata = _account_metadata(body.case_id, {account for row in selected
+                                              for relation in [(row["payer_account"], row["payee_account"]),
+                                                               *observed.get(row["id"], [])]
+                                              for account in relation},
                                  {flow_id for row in selected for flow_id in [row["id"], *mirrors.get(row["id"], [])]})
     start_accounts = _resolve_account(body.start_account, metadata)
     end_accounts = _resolve_account(body.end_account, metadata)
@@ -530,7 +544,8 @@ def paths(body):
     unproved, reversed_pairs = set(), set()
     grouped = defaultdict(list)
     for row in selected:
-        grouped[(row["payer_account"], row["payee_account"], row["currency"])].append(row)
+        for payer, payee in [(row["payer_account"], row["payee_account"]), *observed.get(row["id"], [])]:
+            grouped[(payer, payee, row["currency"])].append(row)
     # Hops from each account to an end account by directed relations within one currency:
     # a step left out is counted only when its target reaches the end in the hops left.
     # Time and accounts already passed are not considered, so the counts are upper bounds.

@@ -308,6 +308,15 @@ def load_flows(case_id):
         elif row["trade_time"] is None:
             row["trade_time"] = ""
     _load_posting_orders(case_id, rows)
+    # The other relations a fact's records stand on (a same-side payment judged
+    # one across an evidence record and a table row): real connections for
+    # path search, never a second count (ruling on 4e3a1a2).
+    observed = defaultdict(set)
+    for item in funds_projection.observation_edges(case_id, "select * from effective_flows where case_id = ?", [case_id]):
+        observed[item["fact_id"]].add((item["payer_account"], item["payee_account"]))
+    for row in rows:
+        if row["id"] in observed:
+            row["observed_edges"] = sorted(observed[row["id"]])
     return rows
 
 
@@ -429,22 +438,28 @@ def set_db(q):
     db_q = q
 
 
-def build_adjacency(flows):
-    """正向邻接：account -> [(dst, amount, flow)]；同时返回户名表与反向邻接"""
+def build_adjacency(flows, observed=False):
+    """正向邻接：account -> [(dst, amount, flow)]；同时返回户名表与反向邻接
+
+    observed=True 时，同一笔事实的其他记录所在关系（同侧认定为一笔、端点解析不同）
+    也作为这笔事实的连接，金额仍只是这一笔。"""
     adj = defaultdict(list)
     radj = defaultdict(list)
     names = {}
     for f in flows:
-        p, q2 = f["payer_account"], f["payee_account"]
-        if not p or not q2:
-            continue
         amt = f["amount"] or ZERO
-        adj[p].append((q2, amt, f))
-        radj[q2].append((p, amt, f))
-        if not names.get(p):
-            names[p] = f["payer_name"] or ""
-        if not names.get(q2):
-            names[q2] = f["payee_name"] or ""
+        relations = [(f["payer_account"], f["payee_account"])]
+        if observed:
+            relations += [tuple(edge) for edge in f.get("observed_edges", ())]
+        for p, q2 in relations:
+            if not p or not q2:
+                continue
+            adj[p].append((q2, amt, f))
+            radj[q2].append((p, amt, f))
+            if not names.get(p):
+                names[p] = f["payer_name"] or ""
+            if not names.get(q2):
+                names[q2] = f["payee_name"] or ""
     return adj, radj, names
 
 
@@ -454,15 +469,18 @@ PATH_ORDERS = ("amount", "time")
 PATH_SEARCH_BUDGET = 100_000
 
 
-def resolve_endpoints(token, flows):
+def resolve_endpoints(token, flows, observed=False):
     """起点／终点输入解析：账号精确匹配优先，其次按户名精确匹配全部账号。
 
     户名可能对应多个账号（同名账户）；调用方按集合处理，不丢成员。
+    observed=True 时，事实的其他记录所在关系的账号也可作端点。
     """
     token = str(token or "").strip()
     if not token:
         return set()
     accounts = {flow[key] for flow in flows for key in ("payer_account", "payee_account") if flow[key]}
+    if observed:
+        accounts |= {account for flow in flows for edge in flow.get("observed_edges", ()) for account in edge if account}
     if token in accounts:
         return {token}
     aliases = {flow[side + "_account"] for flow in flows for side in ("payer", "payee")
@@ -477,11 +495,11 @@ def resolve_endpoints(token, flows):
 def _path_options(flows, src, dst, order):
     """一次解析两个端点，供 trace_paths 与 run_all 共用（各币种共用同一集合）。"""
     order = order if order in PATH_ORDERS else "amount"
-    _adj, _radj, names = build_adjacency(flows)
+    _adj, _radj, names = build_adjacency(flows, observed=True)
     src_token, dst_token = str(src or "").strip(), str(dst or "").strip()
     return {"order": order,
-            "src_accounts": sorted(resolve_endpoints(src_token, flows)),
-            "dst_accounts": sorted(resolve_endpoints(dst_token, flows)),
+            "src_accounts": sorted(resolve_endpoints(src_token, flows, observed=True)),
+            "dst_accounts": sorted(resolve_endpoints(dst_token, flows, observed=True)),
             "src_name": names.get(src_token, ""), "dst_name": names.get(dst_token, "")}
 
 
@@ -499,10 +517,10 @@ def trace_paths(case_id, src, dst, max_hops=4, max_paths=50, neighbor_limit=20, 
 
 def _trace_paths(flows, src, dst, max_hops, max_paths, neighbor_limit, order="amount",
                  src_accounts=None, dst_accounts=None, src_name="", dst_name=""):
-    adj, radj, names = build_adjacency(flows)
+    adj, radj, names = build_adjacency(flows, observed=True)
     by_id = {row["id"]: row for row in flows}
-    srcs = set(src_accounts) if src_accounts is not None else resolve_endpoints(src, flows)
-    dsts = set(dst_accounts) if dst_accounts is not None else resolve_endpoints(dst, flows)
+    srcs = set(src_accounts) if src_accounts is not None else resolve_endpoints(src, flows, observed=True)
+    dsts = set(dst_accounts) if dst_accounts is not None else resolve_endpoints(dst, flows, observed=True)
     search = {"budget": PATH_SEARCH_BUDGET, "steps": 0, "budget_exhausted": False,
               "neighbor_pruned": False, "start_pruned": False, "complete": True,
               "matches_considered": 0, "result_limited": False}

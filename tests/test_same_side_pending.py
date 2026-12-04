@@ -18,6 +18,7 @@ on a7a8b6d already and keep holding.
 import io
 import itertools
 import zipfile
+from decimal import Decimal
 
 import pytest
 
@@ -69,10 +70,13 @@ def _state(client, case_id):
     rows = {str(item["id"]): tuple(sorted({_named(source) for source in _sources(client, case_id, item["id"])}))
             for item in items}
     graph = _graph(client, case_id, list(rows))
-    [edge] = graph["edges"]
+    # One payment may show on two edges (an evidence record's typed endpoints
+    # beside a table row's raw accounts); it is counted on one of them.
+    edges = graph["edges"]
+    count, total = sum(edge["cnt"] for edge in edges), sum(Decimal(edge["total"]) for edge in edges)
     pending = sorted(sorted(tuple(sorted((rows[str(left)], rows[str(right)]))) for left, right in group["open_pairs"])
                      for group in graph.get("same_side_pending", []))
-    return edge["cnt"], edge["total"], sorted(rows.values()), pending
+    return count, format(total, ".2f"), sorted(rows.values()), pending
 
 
 def _group(client, case_id, flow_id):
@@ -460,14 +464,26 @@ def _random_files(rng):
     return files
 
 
+EVIDENCE = ".dir.csv"
+
+
+def _put(client, case_id, name, blob):
+    """Upload a file as ``_upload`` does; a ``.dir.csv`` file is a table in an evidence folder, whose
+    endpoints resolve to typed entities (review of 4e3a1a2: a payment on two edges)."""
+    if name.endswith(EVIDENCE):
+        from test_folder_evidence import accepted
+        return accepted(client, case_id, [(name, blob)], scope_bank=None)
+    return _upload(client, case_id, name, blob)
+
+
 def _swapped_carriers(files):
     """The rows of ``files`` in the other carrier: each CSV table as the one member of an archive, each
     archive's members as tables of their own. A workbook stays as it is: an archive holding a workbook
-    at its top level is no table archive the importer takes."""
+    at its top level is no table archive the importer takes; so does an evidence folder's table."""
     swapped = {}
     for name, blob in files.items():
         stem = name.split(".")[0]
-        if name.endswith(".xlsx"):
+        if name.endswith(".xlsx") or name.endswith(EVIDENCE):
             swapped[name] = blob
         elif name.endswith(".zip"):
             with zipfile.ZipFile(io.BytesIO(blob)) as archive:
@@ -511,17 +527,24 @@ def test_random_files_read_the_same_in_any_order_after_withdrawals_and_a_package
     Three files of a few spellings (a blank cell among them) or a list of one
     number, csv or xlsx. Every order of import gives one state; withdrawing a
     file and uploading its bytes again, uploading a file twice, and a package
-    round trip keep it, before and after the user judges a pair.
+    round trip keep it, before and after the user judges a pair. Even seeds
+    add a fourth file in an evidence folder: its rows resolve to typed
+    entities, so a pending or judged pair may span two edges (review of
+    4e3a1a2).
     """
     import itertools
     import random
     rng = random.Random(seed)
     files = _random_files(rng)
+    if seed % 2 == 0:
+        # A trailing blank line keeps its bytes apart from every other file: the
+        # same original in a folder and as a table is refused as overlapping scope.
+        files["f3" + EVIDENCE] = _numbered(rng.sample(SPELLINGS, rng.randint(1, 2))) + b"\r\n"
     orders = rng.sample(list(itertools.permutations(files)), 3)
     states, uploads = [], {}
     for order in orders:
         case_id = make_case(f"Synthetic invariant {seed} {order}")
-        uploads = {name: _upload(client, case_id, name, files[name]) for name in order}
+        uploads = {name: _put(client, case_id, name, files[name]) for name in order}
         states.append(_uploaded_state(client, case_id))
     assert states[1:] == states[:1] * 2, (files, orders)
     expected = states[0]
@@ -531,15 +554,15 @@ def test_random_files_read_the_same_in_any_order_after_withdrawals_and_a_package
     other = make_case(f"Synthetic invariant {seed} other carrier")
     stems = [original.split(".")[0] for original in orders[-1]]
     for name in sorted(swapped, key=lambda name: (stems.index(_canonical(name).split("/")[0]), name)):
-        _upload(client, other, name, swapped[name])
+        _put(client, other, name, swapped[name])
     assert _canonical_state(_uploaded_state(client, other)) == _canonical_state(expected), (files, sorted(swapped))
 
     def churn(case_id, state):
         name = rng.choice(sorted(files))
         _withdraw(client, case_id, uploads[name])
-        uploads[name] = _upload(client, case_id, name, files[name])
+        uploads[name] = _put(client, case_id, name, files[name])
         assert _uploaded_state(client, case_id) == state
-        twice = _import(client, case_id, name, files[name])
+        _, twice = _put(client, case_id, name, files[name])
         assert twice["ok"] == 0
         assert _uploaded_state(client, case_id) == state
         _, restored = export_import(client, case_id)
@@ -552,9 +575,9 @@ def test_random_files_read_the_same_in_any_order_after_withdrawals_and_a_package
         fresh = make_case(f"Synthetic invariant {seed} without {name}")
         for other in orders[-1]:
             if other != name:
-                _import(client, fresh, other, files[other])
+                _put(client, fresh, other, files[other])
         assert _uploaded_state(client, case_id) == _uploaded_state(client, fresh), (files, name)
-        uploads[name] = _upload(client, case_id, name, files[name])
+        uploads[name] = _put(client, case_id, name, files[name])
         assert _uploaded_state(client, case_id) == expected
     churn(case_id, expected)
     if expected[3]:
@@ -1307,9 +1330,15 @@ def test_a_pair_split_across_two_edges_judged_one_counts_once_and_the_other_edge
     assert graph["transaction_count"] == 1 and not graph.get("same_side_pending")
     counted = sorted((edge["cnt"], edge["total"], edge.get("counted_elsewhere", 0)) for edge in graph["edges"])
     assert counted == [(0, "0.00", 1), (1, "100.00", 0)]
+    # Review of 4e3a1a2, low 3: the edge names the edge it is counted on (side panel, export tooltip).
+    [kept] = [edge for edge in graph["edges"] if edge["cnt"]]
+    [other] = [edge for edge in graph["edges"] if not edge["cnt"]]
+    assert other["counted_on"] == [{"source": kept["source"], "target": kept["target"]}]
+    kind = "证据解析的账户" if kept["source"].startswith("fte_") else "原始账号"
     exported = client.post("/api/export/graph.html", json=raw_graph_snapshot(case_id, graph))
     assert exported.status_code == 200, exported.text
     assert "已计入另一连线" in exported.text and "1笔·¥100.00" in exported.text and "0笔" not in exported.text
+    assert f"金额计入「SYN-PAY-A → SYN-PAY-B，{kind}」连线" in exported.text
     # An edge with a payment of its own beside one counted elsewhere keeps its normal label.
     mixed = [{**edge, "counted_elsewhere": 1} if edge["cnt"] else edge for edge in graph["edges"]]
     exported = client.post("/api/export/graph.html", json=raw_graph_snapshot(case_id, graph, mixed))
