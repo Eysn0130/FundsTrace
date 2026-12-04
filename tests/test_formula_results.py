@@ -422,7 +422,7 @@ def test_another_reason_keeps_the_formula_basis_beside_it(client, note):
     assert job["stage"] == "done", job
     records = _records(client, cid, job)
     unit_reason = "R4C1 的计量声明未能绑定到本行及其原金额列"
-    assert records[2]["details"]["reason"] == f"{unit_reason} 原表第 5 列为公式，按工作簿保存的计算结果读；公式原文见原格。"
+    assert records[2]["details"]["reason"] == f"{unit_reason}。原表第 5 列为公式，按工作簿保存的计算结果读；公式原文见原格。"
     assert records[3]["details"]["reason"] == unit_reason
 
 
@@ -474,7 +474,7 @@ def test_a_fixed_feedback_layout_reads_a_text_formula_like_an_ordinary_table(cli
     _, records, flows = _fixed_outcome(client, *_fixed_layout(kind, "摘要说明", '"合成"&"文字"', None))
     assert [(flow["summary"], flow["amount"]) for flow in flows] == [("", "10.25")]
     column = __import__("app.feedback_import", fromlist=["COLUMNS"]).COLUMNS.index("摘要说明") + 1
-    assert f"原表第 {column} 列为公式，没有保存的计算结果，未读。" in records[0]["details"]["reason"]
+    assert f"原表第 {column} 列为公式，没有可用的计算结果，未读。" in records[0]["details"]["reason"]
     # The amount is a transaction field of the fixed layout: pending.
     _, records, flows = _fixed_outcome(client, *_fixed_layout(kind, "交易金额", "10+0.25", 10.25))
     assert [(record["disposition"], record["reason_code"]) for record in records] == [("unresolved", "formula_value")]
@@ -499,3 +499,51 @@ def test_the_closed_feedback_adapter_reads_a_text_formula_by_its_stored_result(c
         flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
         outcomes.append(([(r["disposition"], r["reason_code"]) for r in records], [f["summary"] for f in flows]))
     assert outcomes == [([("imported", "transaction_valid")], ["合成文字"]), ([("unresolved", "formula_value")], [])]
+
+
+@pytest.mark.parametrize("kind", ["xlsx", "xls"])
+def test_the_record_cites_only_formula_columns_it_adopted_in_plain_words(client, kind):
+    """Review of 9874ead (lows 1 and 2): an error result is "no usable
+    result", not "no stored result", and joined reasons carry no stray
+    space; a formula in a column no field adopts (备注 of the 28 feedback
+    columns) is not cited."""
+    from app import feedback_import
+    _, records, flows = _fixed_outcome(client, *_fixed_layout(kind, "备注", '"合成"&"备注"', "合成备注"))
+    assert [(flow["summary"], flow["amount"]) for flow in flows] == [("合成摘要", "10.25")]
+    assert "公式" not in records[0]["details"]["reason"]
+    column = feedback_import.COLUMNS.index("摘要说明") + 1
+    error = ("e", "#DIV/0!") if kind == "xlsx" else None
+    if kind == "xlsx":
+        rows = [list(feedback_import.COLUMNS), [""] * len(feedback_import.COLUMNS)]
+        name, blob = _fixed_layout(kind, "摘要说明", "1/0", None)
+        name, blob = "fixed.xlsx", _workbook_with_error(blob, column)
+    else:
+        import xlwt
+        from test_folder_evidence import transaction
+        from test_table_xls_reader import formula_workbook
+        from xls_fixtures import workbook
+        source = transaction()
+        cells = [list(feedback_import.COLUMNS), [source.get(name, "") for name in feedback_import.COLUMNS]]
+        cells[1][column - 1] = xlwt.Formula("1/0")
+        name, blob = "fixed.xls", formula_workbook(workbook([("Fixed", cells)]), cache_kind="error", cached=7)
+    _, records, flows = _fixed_outcome(client, name, blob)
+    assert [flow["summary"] for flow in flows] == [""]
+    assert records[0]["details"]["reason"] == f"原表第 {column} 列为公式，没有可用的计算结果，未读。"
+    assert " " not in records[0]["details"]["reason"].replace("原表第 ", "").replace(" 列", "")
+
+
+def _workbook_with_error(blob, column):
+    """``blob`` with the formula cell of row 2, ``column``, storing #DIV/0!."""
+    letter = chr(ord("A") + column - 1) if column <= 26 else "A" + chr(ord("A") + column - 27)
+    with zipfile.ZipFile(io.BytesIO(blob)) as source:
+        members = {info.filename: source.read(info.filename) for info in source.infolist()}
+    xml = members["xl/worksheets/sheet1.xml"].decode()
+    xml, count = re.subn(rf'<c r="{letter}2"([^>]*)><f>(.*?)</f><v ?/>',
+                         lambda match: f'<c r="{letter}2"{match[1]} t="e"><f>{match[2]}</f><v>#DIV/0!</v>', xml)
+    assert count == 1
+    members["xl/worksheets/sheet1.xml"] = xml.encode()
+    result = io.BytesIO()
+    with zipfile.ZipFile(result, "w", zipfile.ZIP_DEFLATED) as target:
+        for path, payload in members.items():
+            target.writestr(path, payload)
+    return result.getvalue()

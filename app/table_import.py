@@ -3810,7 +3810,10 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     # Summary and channel cells read a formula by its stored result too
     # (_text_field_cell); one without a stored result adds no text, said so
     # on the record (review of fa3ce0e, medium).
-    text_formulas = {item["index"]: cell for field in ("summary", "channel") for item in candidates.get(field, [])
+    # Only the cells whose text the row adopts (review of 9874ead, low 2): a
+    # summary heading the source names (摘要说明) is read alone, its remarks not.
+    text_items = _adopted_text_items(candidates)
+    text_formulas = {item["index"]: cell for item in text_items
                      if "index" in item and isinstance(cell := _value(row, item), _WorkbookValue) and cell.formula}
     text_shown = any(cell.stored.formula_text not in ("", "=") for cell in text_formulas.values() if cell.stored is not None)
     formula_columns = sorted({*formula_columns, *(index + 1 for index, cell in text_formulas.items() if cell.stored is not None)})
@@ -4293,20 +4296,37 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         basis = (f"原表第 {'、'.join(map(str, formula_columns))} 列{_FORMULA_BASIS}"
                  + ("；公式原文见原格。" if shown else "。"))
         # Another reason does not drop the formula basis: both are recorded.
-        notes["reason"] = f"{notes['reason']} {basis}" if notes.get("reason") else basis
+        notes["reason"] = _joined_reasons(notes.get("reason", ""), basis)
     if unread_text_columns:
-        unread = f"原表第 {'、'.join(map(str, unread_text_columns))} 列为公式，没有保存的计算结果，未读。"
-        notes["reason"] = f"{notes['reason']} {unread}" if notes.get("reason") else unread
+        # No stored result, or an error or boolean one (review of 9874ead, low 1).
+        unread = f"原表第 {'、'.join(map(str, unread_text_columns))} 列为公式，没有可用的计算结果，未读。"
+        notes["reason"] = _joined_reasons(notes.get("reason", ""), unread)
     return result, "accepted", "transaction_valid", {**notes, "financial_effect": "source_reported", "flow_sha256": flow_digest(result)}
 
 
 _FORMULA_BASIS = "为公式，按工作簿保存的计算结果读"
 
 
+def _adopted_text_items(candidates):
+    """The summary and channel candidates whose text a row adopts."""
+    items = []
+    for field in ("summary", "channel"):
+        named = [item for item in candidates.get(field, []) if item.get("source_text_role") == "summary"]
+        items.extend(named[:1] if field == "summary" and named else candidates.get(field, []))
+    return items
+
+
+def _joined_reasons(first, second):
+    """Two record reasons, one after the other, without a stray space."""
+    if not first:
+        return second
+    return first + ("" if first.endswith(("。", "；", "！", "？")) else "。") + second
+
+
 def _beside_formula_basis(details, reason):
     """``reason`` followed by the formula basis the row already records (review of F24, low 5)."""
     previous = details.get("reason", "")
-    return f"{reason} {previous}" if _FORMULA_BASIS in previous else reason
+    return _joined_reasons(reason, previous) if _FORMULA_BASIS in previous else reason
 
 
 def _role_conflict(outcome):
