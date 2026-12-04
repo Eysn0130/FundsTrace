@@ -260,7 +260,7 @@ def _carry_over(case_id, mapping, followed, tracked, new_versions):
     return moved
 
 
-def _prepare(case_id, old):
+def _prepare(case_id, old, replacing):
     """A new session reading this original as a new upload would, committed but not yet written."""
     from . import imports
     from ..api.models import CommitRequest
@@ -273,8 +273,12 @@ def _prepare(case_id, old):
     surface = old["surface"]
     # Marked when inserted: a stop before its commit leaves no upload of the user's (F45).
     with imports._source(old, snapshot=True) as stream, imports._redo_preview():
+        # Read as a fresh upload into the case without the registration it replaces (from
+        # the re-read's own list, never a scan); overlap with every other source counts.
+        # Another source re-read in the same pass is met as registered now; the
+        # write binds each new reading again after all earlier ones are withdrawn.
         preview = imports._upload_sync(threading.Event(), case_id, stream, old["filename"], surface,
-                                       redo_probe_of=old["import_id"])
+                                       redo_probe_of=old["import_id"], replacing=replacing)
     new_id = preview["import_id"]
     try:
         if (preview.get("automatic") is not True or preview.get("mode") != frozen.get("mode")
@@ -343,7 +347,7 @@ def reread_case(case_id):
     try:
         for done, old in enumerate(sources, 1):
             try:
-                prepared.append((old, *_prepare(case_id, old)))
+                prepared.append((old, *_prepare(case_id, old, frozenset({old["import_id"]}))))
             except ServiceError as error:
                 skipped.append({"source_id": old["import_id"], "filename": old["filename"], "reason": error.code})
             with db.transaction():

@@ -1004,7 +1004,7 @@ def _bind_shared_cancellation_plan_history(case_id, plan, stats):
         stats.update(plan["stats"])
 
 
-def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=False):
+def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=False, excluded_sources=()):
     plan = parsed[0].attrs.get("table_plan")
     if plan is not None and plan["profile"] in _PDF_PROFILES:
         return
@@ -1015,7 +1015,8 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
                 and plan["profile"] in table_import.SUPPORTED_PROFILES | table_archive.SUPPORTED_PROFILES):
             from . import import_posting_overlap
             rows, stats = parsed[4:6]
-            holds = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit) | set(retained_holds)
+            holds = import_posting_overlap.held_rows(case_id, plan, rows, source, _source, commit=commit,
+                                                     excluded=excluded_sources) | set(retained_holds)
             if holds:
                 plan[import_posting_overlap.HOLD] = sorted(holds)
                 for number in holds:
@@ -1517,7 +1518,7 @@ def _upload_size(source):
 
 
 def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence=False, intake_trial=False, *, trial_members=False,
-                 redo_probe_of=None):
+                 redo_probe_of=None, replacing=()):
     cid = _cid(case_id) if case_id is not None else None
     filename = Path((filename or "transactions.csv").replace("\\", "/")).name
     extension = Path(filename).suffix
@@ -1669,7 +1670,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             if cid is not None:
                 _cid(cid)
                 _bind_feedback_plan(cid, parsed)
-                _bind_table_plan(cid, parsed, source=session)
+                # An upgrade re-read previews as a fresh upload into the case without the sources it replaces.
+                _bind_table_plan(cid, parsed, source=session, excluded_sources=replacing)
                 _remember_posting_overlap(request, parsed[0].attrs.get("table_plan"))
                 if bound_plan := parsed[0].attrs.get("table_plan") or parsed[0].attrs.get("feedback_plan"):
                     _remember_history_admission(request, bound_plan)

@@ -473,3 +473,77 @@ def test_a_stop_inside_the_reread_write_leaves_the_case_as_it_was(tmp_path):
     assert {key: after[key] for key in ("flows", "sessions", "files", "queued", "revisions")} == {
         **{key: before[key] for key in ("flows", "sessions", "files")}, "queued": 0, "revisions": []}
     assert after["state"] == ["pending"]  # read again at the next start with the new reading
+
+
+def test_overlap_with_another_source_is_held_as_a_fresh_upload_would_hold_it(client, database, make_case, monkeypatch):
+    import io
+    import threading
+    from app.services.import_posting_overlap import HOLD
+    from test_cross_source_support import base_rows, csv_carrier, register, workbook_carrier
+    rows = base_rows()
+    rows[2]["传票号"] = "PUBLIC-2"  # the number repeated in another column: the row stays pending
+    cid = make_case("Synthetic case with two carriers")
+    register(client, cid, csv_carrier(rows))
+    name, blob = workbook_carrier(rows)
+    held = register(client, cid, (name, blob))
+    assert [held["rows"][n]["disposition"] for n in sorted(held["rows"])] == ["unresolved"] + ["duplicate"] * 3
+    fresh_case = make_case("Synthetic case with the other carrier only")
+    register(client, fresh_case, csv_carrier(rows))
+    fresh = imports._upload_sync(threading.Event(), str(fresh_case), io.BytesIO(blob), name, "v1")
+    fresh_hold = json.loads(database.q_raw("select request_json from import_sessions where import_id=?",
+                                           [fresh["import_id"]])[0]["request_json"])[HOLD]
+    assert (fresh["automatic"], fresh_hold) == (False, [1])
+    seen, real = {}, imports._upload_sync
+
+    def spy(*args, **kwargs):
+        result = real(*args, **kwargs)
+        request = json.loads(database.q_raw("select request_json from import_sessions where import_id=?",
+                                            [result["import_id"]])[0]["request_json"])
+        seen[args[3]] = (result["automatic"], request.get(HOLD), result["stats"])
+        return result
+
+    monkeypatch.setattr(imports, "_upload_sync", spy)
+    upgrade(monkeypatch)
+    upgrade_reread.run_pending()
+    assert seen[name] == (False, fresh_hold, fresh["stats"])
+    # As a fresh upload would, it waits for the user; nothing was written.
+    assert [item["filename"] for item in status(client, cid)["needs_review"]] == [name]
+
+
+def test_a_reread_commits_what_a_fresh_upload_into_the_case_without_its_old_source_would(
+        client, database, make_case, monkeypatch):
+    from app.services import import_posting_overlap
+    excluded, real = [], import_posting_overlap.held_rows
+
+    def spy(*args, **kwargs):
+        if not kwargs.get("commit"):
+            excluded.append((args[3]["filename"], frozenset(kwargs.get("excluded", ()))))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(import_posting_overlap, "held_rows", spy)
+    other = HEADER + "2026-03-01 12:00:00,000101,000404,30.00,支,CNY\n"
+    cid = make_case("Synthetic case read by the old version")
+    old_other = load(client, cid, other, "other.csv")
+    reread = load(client, cid, HEADER + ROWS)
+    upgrade(monkeypatch)
+    fresh_case = make_case("Synthetic case read by the new version")
+    load(client, fresh_case, other, "other.csv")
+    fresh = load(client, fresh_case, HEADER + ROWS)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert status(client, cid)["state"] == "current"
+    assert counted(client, cid) == counted(client, fresh_case) == (3, "150.00")
+    sessions = {item["filename"]: item for item in imports.list_sessions(str(cid))["items"]
+                if item["upgrade_reread"]}
+    expected = next(item for item in imports.list_sessions(str(fresh_case))["items"] if item["import_id"] == fresh)
+    keys = ("ok", "rows_dup", "skipped", "total")
+    assert {key: sessions["statement.csv"]["result"][key] for key in keys} == {key: expected["result"][key] for key in keys}
+    money = "select cast(amount as varchar) a,currency,payer_account,payee_account from effective_flows where case_id=? order by all"
+    assert database.q_raw(money, [cid]) == database.q_raw(money, [fresh_case])
+    holds = "select source_row,disposition from import_records where case_id=? and source_id=? order by all"
+    assert (database.q_raw(holds, [cid, sessions["statement.csv"]["import_id"]])
+            == database.q_raw(holds, [fresh_case, fresh]))
+    assert reread != sessions["statement.csv"]["import_id"]
+    # Ordinary previews exclude nothing; each re-read preview excludes only the registration it replaces.
+    assert excluded == [("other.csv", frozenset()), ("statement.csv", frozenset()), ("other.csv", frozenset()),
+                        ("statement.csv", frozenset()), ("other.csv", frozenset({old_other})),
+                        ("statement.csv", frozenset({reread}))]
