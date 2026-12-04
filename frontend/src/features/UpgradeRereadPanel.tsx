@@ -25,6 +25,7 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, int
   const [reload, setReload] = useState(0);
   const [queued, setQueued] = useState(false);
   const lifetime = useRef(new AbortController());
+  const lastState = useRef<string | null>(null);
   useEffect(() => {
     if (lifetime.current.signal.aborted) lifetime.current = new AbortController();
     const controller = lifetime.current;
@@ -41,7 +42,11 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, int
         const value = await read(controller.signal);
         if (!active || controller.signal.aborted) return;
         if (value.case_id !== caseId) throw new Error('升级重读状态与当前案件不一致。');
+        const finished = (lastState.current === 'running' || lastState.current === 'pending')
+          && value.state !== 'running' && value.state !== 'pending';
+        lastState.current = value.state;
         setStatus(value); setError('');
+        if (finished) onChanged?.();  // the re-read wrote receipts: the records list reads them
         if (value.state === 'running' || value.state === 'pending') timer = setTimeout(() => void load(), interval);
       } catch (reason) { if (active && !controller.signal.aborted && (reason as Error).name !== 'AbortError') setError((reason as Error).message); }
     };
@@ -70,9 +75,9 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, int
     {(state === 'running' || state === 'pending') && <p role="status">{state === 'running' && progress && progress.total
       ? `正在按新版本重读本案保存的原文件（${progress.done}/${progress.total}）…`
       : queued ? '已排队：其他案件正在重读，完成后自动开始。' : '已排队按新版本重读本案保存的原文件…'}</p>}
-    {status.message && state !== 'running' && state !== 'pending' && <p>{status.message}</p>}
+    {status.message && !['running', 'pending', 'reverted'].includes(state) && <p>{status.message}</p>}
     {state === 'current' && summary && summary.by_currency.map(entry => <p key={entry.currency} className="source-note">
-      {`${entry.currency || '未知币种'}：新增 ${entry.added} 笔（${entry.added_amount}），移除 ${entry.removed} 笔（${entry.removed_amount}），金额变化 ${entry.changed} 笔`}</p>)}
+      {`${entry.currency || '未知币种'}：新增 ${entry.added} 笔（${entry.added_amount}），移除 ${entry.removed} 笔（${entry.removed_amount}），内容变化 ${entry.changed} 笔`}</p>)}
     {state === 'current' && summary && summary.rows.length > 0 && <details>
       <summary>{`查看变化的原行（${summary.rows.length}${summary.total > summary.rows.length ? ` / 共 ${summary.total}` : ''}）`}</summary>
       <ul>{summary.rows.map((row, index) => <li key={`${row.original}:${row.member_path}:${row.source_row}:${index}`}>

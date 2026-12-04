@@ -29,7 +29,7 @@ describe('the case revision an upgrade re-read wrote', () => {
     render(<UpgradeRereadPanel client={client({ reread: async () => current, revertReread })} caseId="7"
       scopeSignal={new AbortController().signal} onChanged={changed} />);
     expect(await screen.findByText(/本次升级改了 2 笔/)).toBeTruthy();
-    expect(screen.getByText('CNY：新增 1 笔（20.00），移除 0 笔（0.00），金额变化 1 笔')).toBeTruthy();
+    expect(screen.getByText('CNY：新增 1 笔（20.00），移除 0 笔（0.00），内容变化 1 笔')).toBeTruthy();
     expect(screen.getByText(/statement\.csv · table\.csv 第 4 行 · 内容变化 · 100\.00 CNY 000101→000404 → 100\.10 CNY 000101→000404/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '退回上一修订' }));
     expect(revertReread).not.toHaveBeenCalled();
@@ -51,9 +51,12 @@ describe('the case revision an upgrade re-read wrote', () => {
     unmount();
     let calls = 0;
     const reread = vi.fn(async () => ++calls < 2 ? status({ state: 'running', summary: null, message: null, progress: { done: 1, total: 3 } }) : status());
-    render(<UpgradeRereadPanel client={client({ reread })} caseId="7" scopeSignal={new AbortController().signal} interval={0} />);
+    const finished = vi.fn();
+    render(<UpgradeRereadPanel client={client({ reread })} caseId="7" scopeSignal={new AbortController().signal} interval={0}
+      onChanged={finished} />);
     expect(await screen.findByText('正在按新版本重读本案保存的原文件（1/3）…')).toBeTruthy();
     expect(await screen.findByText(/本次升级改了 2 笔/)).toBeTruthy();
+    expect(finished).toHaveBeenCalledOnce();  // the records list reloads the receipts the re-read wrote
   });
 
   it('shows nothing without a re-read, for another case, or when the host offers none', async () => {
