@@ -101,6 +101,8 @@ def read(case_id, account, currency, start, end):
     window = [start, end, start, start]
     # Filter the narrow original ledger before identity joins. No graph or
     # effective/net cancellation predicate is allowed to remove competitors.
+    # Records the user judged one payment of this ledger (same-side folds)
+    # count once, by the record kept (review item 5).
     rows = db.q_raw("""select cast(f.id as varchar) id,coalesce(f.trade_time_utc,f.trade_time) trade_time,f.trade_time_utc,f.trade_time trade_time_wall,f.trade_time_original,f.trade_time_offset,f.amount,f.balance,
         f.self_account raw_self_account,
         coalesce(s.entity_id,f.self_account) self_account,
@@ -112,6 +114,7 @@ def read(case_id, account, currency, start, end):
         left join resolved_endpoints q on q.case_id=f.case_id and q.flow_id=f.id and q.role='payee'
         where f.case_id=? and f.currency=? and """ + _WINDOW + """
           and (f.self_account=? or s.entity_id=?)
+          and not exists(select 1 from same_side_folds ss where ss.case_id=f.case_id and ss.flow_id=f.id and ss.kept_id<>f.id)
         order by coalesce(f.trade_time_utc,f.trade_time),f.id limit ?""", [case_id,currency,*window,account,account,MAX_LEDGER_ROWS + 1])
     if len(rows) > MAX_LEDGER_ROWS:
         return {"status": "limited", "reasons": ["account_interval_resource_limit"], "rows": []}

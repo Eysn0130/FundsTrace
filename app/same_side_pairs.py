@@ -1,0 +1,1114 @@
+"""Same-side pending relations: rows of one ledger side no rule proves one payment or two.
+
+The import folds two rows only on what proves them one posting: the same
+physical row, or equal canonical spellings of every issued number both state
+(``import_posting_overlap.number_relation`` "same"). Some rows keep flows of
+their own without proof that they are two payments:
+
+* rows of one list told apart by their row ordinal alone, under one issued
+  number or none (review item 8, ruling 2026-12-02 counts each);
+* rows of another file under a number such a list repeats (ruling
+  2026-12-03, R1: no cross-file one-to-one reuse);
+* numbers that may be one: ``PAY123`` beside ``PAY-1-23`` or ``PAY-12-3``,
+  ``PAY-01-23`` beside ``PAY-1-23`` (``number_relation`` "possible").
+
+This module reads every active source row of the case with the number cells
+registered for it, never the order the rows came in nor why an import kept
+them apart. Two flows of equal facts (``importer._posting_key``, own account
+and name) are linked when a row of each, both of ordinary single tables,
+archive members (each one a file) or evidence tables, reads as possibly one
+number and no issued number both state tells them apart. Not linked: rows of
+sources that keep their own rules (``pending_kind``), rows carrying a
+verified voucher, rows of institutions declared apart. Linked flows form a
+pending group. Each flow counts as its rows state;
+a canvas edge holding an open pair of a group carries the small yellow dot,
+as for two-ledger groups.
+
+A user verdict is a fact about two flows, stored by the original rows each
+held (source digest and size, member path and digest, physical row): it
+applies again when the same bytes are uploaded after a withdrawal and after a
+package round trip. "same" counts the two as one payment (``same_side_folds``,
+read by ``funds_projection``); "separate" closes the pair; "open" withdraws
+the earlier answer. A group verdict "separate" says no two payments of a
+group, as it stood, are one. Verdicts apply in the order given; every one is
+kept.
+"""
+from bisect import bisect_right
+from collections import defaultdict
+import hashlib
+import heapq
+from itertools import islice
+import json
+
+from . import db, importer, table_import
+from .services import import_posting_overlap
+from .services.import_posting_overlap import vector_relation
+
+POLICY = "same-side-pending-v4"
+# Number cells read from the originals of rows imported before the cells
+# were stored (``ensure``); bumped when the reading of the cells changes.
+NUMBERS_VERSION = "2"
+GROUP_LIMIT = 64
+OPEN_PAIR_LIMIT = 4096
+VERDICTS = ("same", "separate", "open")
+RELATIONS = {"possible": "编号写法可能相同", "same_number": "同一编号只差逐行编号或分列于两份清单",
+             "ordinal": "只差逐行编号", "historical": "旧版导入时各自成笔、编号原格相同"}
+
+_FACT_FIELDS = ("trade_no", "trade_time", "payer_name", "payer_account", "payer_bank", "payee_name", "payee_account",
+                "payee_bank", "amount", "balance", "currency", "summary", "channel", "trade_time_utc",
+                "trade_time_original", "trade_time_offset", "self_account", "self_name")
+
+
+def _candidates(case_id):
+    """Effective flows sharing time, amount, currency, both ends and own ledger with another one."""
+    fields = ",".join("f." + name for name in _FACT_FIELDS)
+    rows = db.q_raw(f"""with dup as materialized (
+            select id from flows where case_id=?
+            qualify count(*) over (partition by trade_time_utc is not null,coalesce(trade_time_utc,trade_time),
+                amount,currency,coalesce(payer_account,''),coalesce(payee_account,''),
+                coalesce(self_account,''),coalesce(self_name,''))>1)
+        select f.id,{fields} from flows f join dup d on d.id=f.id
+        where f.case_id=? and f.id in (select id from source_effective_flows where case_id=? and id in (select id from dup))
+        order by f.id""", [case_id, case_id, case_id])
+    groups = defaultdict(list)
+    for row in rows:
+        groups[(importer._posting_key(row, default_currency="CNY"), row["self_account"] or "", row["self_name"] or "")].append(row["id"])
+    return [ids for ids in groups.values() if len(ids) > 1]
+
+
+def _rows(case_id, flow_ids):
+    """``{flow id: [row]}``: each active table source row with its identity and number cells."""
+    found = defaultdict(list)
+    for row in db.q_raw(f"""
+            select fs.flow_id,fs.source_id,r.member_path,r.source_row,m.sha256 member_sha256,s.sha256 source_sha256,
+                   s.size_bytes source_size,s.filename,s.sheet,s.parser_version,
+                   json_exists(r.details_json,'$.{table_import.VERIFIED_REFERENCE_OCCURRENCE}') verified,
+                   json_extract_string(r.details_json,'$.occurrence_scope') as scope
+            from flow_sources fs
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+            join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition in ('imported','duplicate')
+            order by fs.flow_id,fs.source_id,r.member_path,r.source_row""", [case_id, sorted(flow_ids)]):
+        row["identity"] = (row["source_sha256"], int(row["source_size"]), row["member_path"], row["member_sha256"],
+                           int(row["source_row"]))
+        row["kind"] = import_posting_overlap.pending_kind(row["parser_version"])
+        row["verified"] = bool(row["verified"])
+        row["scope"] = row["scope"] if import_posting_overlap._declared(row["scope"]) else None
+        found[row["flow_id"]].append(row)
+    if not found:
+        return found
+    # The cells of these physical rows only, registered under any source of
+    # the same member bytes (a re-upload, a restored package).
+    wanted = sorted({(row["member_sha256"], int(row["source_row"])) for rows in found.values() for row in rows})
+    by_source, by_bytes = defaultdict(dict), defaultdict(dict)
+    for cell in db.q_raw("""
+            select c.source_id,c.member_path,c.source_row,c.header_row,c.column_index,c.heading,c.literal,m.sha256
+            from source_number_cells c
+            join import_members m on m.case_id=c.case_id and m.source_id=c.source_id and m.member_path=c.member_path
+            join (select unnest(?::varchar[]) sha,unnest(?::bigint[]) source_row) k
+              on k.sha=m.sha256 and k.source_row=c.source_row
+            where c.case_id=?""", [*map(list, zip(*wanted)), case_id]):
+        for target, key in ((by_source, (cell["source_id"], cell["member_path"], cell["source_row"])),
+                            (by_bytes, (cell["sha256"], cell["source_row"]))):
+            entry = target.setdefault(key, {"header": cell["header_row"], "cells": {}})
+            # The kind is read from the heading, never from what was stored.
+            entry["cells"][cell["heading"]] = (
+                "issued" if import_posting_overlap._issued(cell["heading"]) else "ordinal", cell["literal"], cell["column_index"])
+    shas = sorted({sha for sha, _ in wanted})
+    complete, complete_bytes = set(), set()
+    for row in db.q_raw("""select n.source_id,n.member_path,m.sha256 from source_number_members n
+            join import_members m on m.case_id=n.case_id and m.source_id=n.source_id and m.member_path=n.member_path
+            where n.case_id=? and m.sha256 in (select unnest(?::varchar[]))""", [case_id, shas]):
+        complete.add((row["source_id"], row["member_path"]))
+        complete_bytes.add(row["sha256"])
+    for rows in found.values():
+        for row in rows:
+            entry = (by_source.get((row["source_id"], row["member_path"], row["source_row"]))
+                     or by_bytes.get((row["member_sha256"], row["source_row"])))
+            known = entry is not None or (row["source_id"], row["member_path"]) in complete or row["member_sha256"] in complete_bytes
+            row["cells"] = (entry or {"cells": {}})["cells"] if known else None
+            row["region"] = (row["member_sha256"], entry["header"]) if entry else None
+            row["issued"] = None if row["cells"] is None else {
+                name: import_posting_overlap._number_reading(literal)
+                for name, (kind, literal, _) in row["cells"].items() if kind == "issued"}
+            row["ordinals"] = None if row["cells"] is None else {
+                name: import_posting_overlap._number_reading(literal)
+                for name, (kind, literal, _) in row["cells"].items() if kind == "ordinal"}
+    return found
+
+
+def _row_relation(left, right):
+    """``"distinct"``, a pending relation, or ``None`` when nothing links the two rows.
+
+    Read from the two rows' registered cells and table regions only, so the
+    answer does not depend on which arrived first: numbers that differ part
+    by part are ``"distinct"``; numbers that may be one are ``"possible"``;
+    one number on two rows of one table region (a list told apart by its row
+    ordinal) is ``"ordinal"``, on rows of two regions or files
+    ``"same_number"``. A member of an archive is a file: its rows relate as
+    a standalone table's (review of 4720ea7, item 3). Rows a rule keeps
+    apart on other grounds link nothing (M4): a source ``pending_kind``
+    leaves out, a verified voucher, institutions declared apart.
+    """
+    if left["issued"] is None or right["issued"] is None:
+        return None
+    relation = vector_relation(left["issued"], right["issued"])
+    if relation == "distinct":
+        return "distinct"
+    if (not left["kind"] or not right["kind"] or left["verified"] or right["verified"]
+            or left["scope"] and right["scope"] and left["scope"] != right["scope"]):
+        return None
+    if relation == "possible":
+        return "possible"
+    return "ordinal" if left["region"] is not None and left["region"] == right["region"] else "same_number"
+
+
+_RANK = {"possible": 3, "same_number": 2, "ordinal": 1}
+
+
+def _flow_relation(left_rows, right_rows):
+    """The pending relation of two flows, ``"distinct"`` or ``None``."""
+    found = None
+    for left in left_rows:
+        for right in right_rows:
+            relation = _row_relation(left, right)
+            if relation == "distinct":
+                return "distinct"
+            if relation is not None and (found is None or _RANK[relation] > _RANK[found]):
+                found = relation
+    return found
+
+
+def _bucket(row):
+    """Rows of one bucket relate alike to every other row: everything ``_row_relation`` reads."""
+    if row["issued"] is None:
+        return ("unread", row["identity"])
+    return ("cells", row["region"], tuple(sorted(row["issued"].items())), row["kind"],
+            row["verified"], row["scope"])
+
+
+def _number_key(reading):
+    """What two readings share whenever they may be one number (``_reading_relation`` not "distinct").
+
+    Runs of one kind merged, digits without any zero: ``pay|1|23``,
+    ``pay|123`` and ``pay|01|23`` all key ``pay|123``. None for a text that
+    is no number, which may be any number.
+    """
+    if reading[:1] and reading[0][0] == "x":
+        return None
+    merged = []
+    for kind, text in reading:
+        if merged and merged[-1][0] == kind:
+            merged[-1] = (kind, merged[-1][1] + text)
+        else:
+            merged.append((kind, text))
+    return tuple((kind, text.replace("0", "") if kind == "9" else text) for kind, text in merged)
+
+
+def _candidate_pairs(entries):
+    """``{(a, b)}``, ``a <= b``: signatures some rows of which may state one number.
+
+    ``entries``: ``(signature, issued readings)`` of eligible rows. Rows are
+    indexed by the headings they state and the keys of the numbers under the
+    headings two rows share; only rows meeting in that index are compared,
+    so many rows of differing numbers stay linear.
+    """
+    by_heads = defaultdict(list)
+    for signature, issued in entries:
+        by_heads[frozenset(issued)].append((signature, {name: _number_key(reading) for name, reading in issued.items()}))
+    found = set()
+    heads = list(by_heads)
+    for index, left_heads in enumerate(heads):
+        for right_heads in heads[index:]:
+            shared = sorted(left_heads & right_heads)
+            keyed, loose = defaultdict(set), set()
+            for signature, keys in by_heads[right_heads]:
+                if any(keys[name] is None for name in shared):
+                    loose.add(signature)
+                else:
+                    keyed[tuple(keys[name] for name in shared)].add(signature)
+            everyone = None
+            for signature, keys in by_heads[left_heads]:
+                if any(keys[name] is None for name in shared):
+                    if everyone is None:
+                        everyone = {other for other, _ in by_heads[right_heads]}
+                    others = everyone
+                else:
+                    others = keyed.get(tuple(keys[name] for name in shared), set()) | loose
+                for other in others:
+                    found.add((signature, other) if signature <= other else (other, signature))
+    return found
+
+
+class _Classes:
+    def __init__(self):
+        self.parent = {}
+        self.sets = {}
+        self.joined = []
+
+    def find(self, item):
+        if item not in self.parent:
+            self.parent[item] = item
+            self.sets[item] = [item]
+            return item
+        root = item
+        while self.parent[root] != root:
+            root = self.parent[root]
+        while self.parent[item] != root:
+            self.parent[item], item = root, self.parent[item]
+        return root
+
+    def union(self, left, right):
+        left, right = self.find(left), self.find(right)
+        if left != right:
+            keep, gone = min(left, right), max(left, right)
+            self.parent[gone] = keep
+            self.sets[keep] += self.sets.pop(gone)
+
+    def members(self, item):
+        return self.sets[self.find(item)]
+
+
+def _groups(case_id):
+    """``(groups, rows)``: linked flows of equal facts with their pair relations."""
+    candidates = _candidates(case_id)
+    rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids]) if candidates else {}
+    groups = []
+    for ids in candidates:
+        # Flows whose rows read alike relate alike: compare one flow per
+        # signature, and only signatures whose numbers may meet.
+        signature, by_signature = {}, defaultdict(list)
+        for flow_id in ids:
+            if rows.get(flow_id):
+                signature[flow_id] = tuple(sorted({_bucket(row) for row in rows[flow_id]}, key=repr))
+                by_signature[signature[flow_id]].append(flow_id)
+        keys = list(by_signature)
+        entries = [(index, row["issued"]) for index, key in enumerate(keys) for row in rows[by_signature[key][0]]
+                   if row["issued"] is not None and row["kind"]]
+        relation, linked, alone = {}, _Classes(), set()
+        for left, right in _candidate_pairs(entries):
+            if left == right and len(by_signature[keys[left]]) < 2:
+                continue
+            found = _flow_relation(rows[by_signature[keys[left]][0]], rows[by_signature[keys[right]][0]])
+            if found in (None, "distinct"):
+                continue
+            relation[keys[left], keys[right]] = relation[keys[right], keys[left]] = found
+            if left == right:
+                alone.add(left)
+            linked.union(left, right)
+        for root, signatures in list(linked.sets.items()):
+            if len(signatures) < 2 and root not in alone:
+                continue
+            members = sorted(flow_id for index in signatures for flow_id in by_signature[keys[index]])
+            shown = {keys[index] for index in signatures}
+            identities = sorted({row["identity"] for flow_id in members for row in rows[flow_id]})
+            groups.append({"members": members, "signature": {flow_id: signature[flow_id] for flow_id in members},
+                           "relation": {pair: value for pair, value in relation.items() if pair[0] in shown},
+                           "key": hashlib.sha256(json.dumps(identities).encode()).hexdigest()[:32]})
+    groups.sort(key=lambda group: group["members"][0])
+    return groups, rows
+
+
+def _pair_relation(group, left, right, rows=None):
+    """The pending relation of two members, or None.
+
+    With ``rows``, two rows of one region that differ in no number cell,
+    their row ordinal included, read ``historical``: the import of today
+    would fold them, so a former import kept them apart (final review of
+    d95b76e, low 3).
+    """
+    found = group["relation"].get((group["signature"][left], group["signature"][right]))
+    if found == "ordinal" and rows is not None and any(
+            first["region"] is not None and first["region"] == second["region"]
+            and first["issued"] == second["issued"] and first["ordinals"] == second["ordinals"]
+            for first in rows[left] for second in rows[right]):
+        return "historical"
+    return found
+
+
+def _decisions(case_id):
+    """Every decision, in order, with the original rows of each side (``group``: all of them)."""
+    decisions = {row["decision_id"]: {**row, "left": set(), "right": set(), "group": set()} for row in db.q_raw(
+        """select decision_id,seq,verdict,actor,created_at_utc,supersedes,coalesce(scope,'pair') as scope
+           from same_side_decisions where case_id=? order by seq""", [case_id])}
+    for row in db.q_raw("""select decision_id,side,source_sha256,source_size,member_path,member_sha256,source_row
+            from same_side_decision_members where case_id=?""", [case_id]):
+        if row["decision_id"] in decisions and row["side"] in ("left", "right", "group"):
+            decisions[row["decision_id"]][row["side"]].add(
+                (row["source_sha256"], int(row["source_size"]), row["member_path"], row["member_sha256"], int(row["source_row"])))
+    return sorted(decisions.values(), key=lambda item: item["seq"])
+
+
+# Why a standing decision does not apply now (shown in the modal).
+DORMANT = {
+    "absent": "原行目前不在本案有效记录中，补回后自动生效",
+    "ambiguous": "一侧的原行现分属多条记录，须重新认定",
+    "same_flow": "两侧原行现已是同一条记录",
+    "other_group": "两条记录现已不在同一待核组",
+    "event": "参考号已确认为事件，按事件计",
+    "conflict": "与编号逐段不同的记录或“不是同一笔”的认定相冲突，须先撤回那项认定",
+}
+
+
+def _standing(case_id, rows):
+    """``(standing, cliques, notes)`` from the decisions no later one replaced (``supersedes``).
+
+    ``standing``: ``{frozenset((flow, flow)): (verdict, decision id, seq)}``,
+    the latest pair fact about two current flows, "open" left out.
+    ``cliques``: ``[(decision id, seq, flows)]`` of group verdicts, over the
+    flows holding their rows now. A side names a flow when its original rows
+    lie on exactly one flow of the pending candidates now (M6); otherwise the
+    fact is dormant and ``notes`` says why: ``{decision id: (reason, verdict,
+    flows it touches)}``.
+    """
+    owner = defaultdict(set)
+    for flow_id, found in rows.items():
+        for row in found:
+            owner[row["identity"]].add(flow_id)
+    decisions = _decisions(case_id)
+    replaced = {decision["supersedes"] for decision in decisions if decision["supersedes"]}
+    standing, cliques, notes = {}, [], {}
+    for decision in decisions:
+        if decision["decision_id"] in replaced or decision["verdict"] == "open":
+            continue
+        if decision["scope"] == "group":
+            flows = sorted(set().union(*(owner.get(identity, set()) for identity in decision["group"])))
+            if len(flows) > 1:
+                cliques.append((decision["decision_id"], decision["seq"], flows))
+            elif flows:
+                notes[decision["decision_id"]] = ("absent", decision["verdict"], flows)
+            continue
+        sides = [set().union(*(owner.get(identity, set()) for identity in decision[side])) for side in ("left", "right")]
+        touched = sorted(sides[0] | sides[1])
+        if not sides[0] or not sides[1]:
+            reason = "absent"
+        elif len(sides[0]) > 1 or len(sides[1]) > 1:
+            reason = "ambiguous"
+        elif sides[0] == sides[1]:
+            reason = "same_flow"
+        else:
+            standing[frozenset((*sides[0], *sides[1]))] = (decision["verdict"], decision["decision_id"], decision["seq"])
+            continue
+        if touched:
+            notes[decision["decision_id"]] = (reason, decision["verdict"], touched)
+    return standing, cliques, notes
+
+
+class _Apart:
+    """Flows told apart: pairs, and group verdicts over the classes the flows had then."""
+
+    def __init__(self):
+        self.pairs = {}
+        self.cliques = []
+        self.of = defaultdict(list)
+
+    def add_pair(self, left, right, decision_id):
+        self.pairs[frozenset((left, right))] = decision_id
+
+    def add_clique(self, decision_id, roots):
+        for flow_id in roots:
+            self.of[flow_id].append(len(self.cliques))
+        self.cliques.append((decision_id, roots))
+
+    def between(self, left, right):
+        """The decision telling two flows apart, or None."""
+        found = self.pairs.get(frozenset((left, right)))
+        if found:
+            return found
+        for index in self.of.get(left, ()):
+            decision_id, roots = self.cliques[index]
+            if right in roots and roots[left] != roots[right]:
+                return decision_id
+        return None
+
+
+def _confirmed(case_id, flow_ids):
+    return {row["flow_id"] for row in db.q_raw(
+        "select flow_id from event_members where case_id=? and status='confirmed' and flow_id in (select unnest(?::bigint[]))",
+        [case_id, sorted(flow_ids)])} if flow_ids else set()
+
+
+def _conflicts(rows, classes, left, right, apart):
+    """``(reason, decision ids)`` why joining the classes of two flows would be wrong, or ``None``.
+
+    ``separate``: a verdict tells two of their flows apart (that verdict);
+    ``distinct``: two of their flows state numbers that differ part by part
+    (the "same" verdicts that formed the two classes).
+    """
+    for x in classes.members(left):
+        for y in classes.members(right):
+            if decision_id := apart.between(x, y):
+                return "separate", [decision_id]
+            if _flow_relation(rows[x], rows[y]) == "distinct":
+                roots = {classes.find(left), classes.find(right)}
+                return "distinct", [decision_id for decision_id, first, _ in classes.joined if classes.find(first) in roots]
+    return None
+
+
+def _resolve(case_id, groups, rows):
+    """Apply the standing facts in the order given: ``(classes, apart, standing, notes)``.
+
+    ``classes`` joins the flows judged one payment: a "same" that conflicts
+    with the classes and separations formed so far, or touches a confirmed
+    event member (the event counts first), stays unapplied and is noted. A
+    group verdict tells apart the flows of different classes it held then.
+    """
+    standing, cliques, notes = _standing(case_id, rows)
+    in_group = {flow_id: group for group in groups for flow_id in group["members"]}
+    confirmed = _confirmed(case_id, in_group)
+    classes, apart = _Classes(), _Apart()
+    facts = sorted([(seq, "pair", pair, verdict, decision_id) for pair, (verdict, decision_id, seq) in standing.items()]
+                   + [(seq, "group", flows, "separate", decision_id) for decision_id, seq, flows in cliques],
+                   key=lambda item: item[0])
+    for _, scope, subject, verdict, decision_id in facts:
+        if scope == "group":
+            apart.add_clique(decision_id, {flow_id: classes.find(flow_id) for flow_id in subject})
+            continue
+        left, right = sorted(subject)
+        if verdict == "separate":
+            apart.add_pair(left, right, decision_id)
+            continue
+        reason = ("other_group" if in_group.get(left) is None or in_group.get(left) is not in_group.get(right) else
+                  "event" if left in confirmed or right in confirmed else
+                  "conflict" if _conflicts(rows, classes, left, right, apart) else None)
+        if reason:
+            notes[decision_id] = (reason, verdict, [left, right])
+        else:
+            classes.union(left, right)
+            classes.joined.append((decision_id, left, right))
+    return classes, apart, standing, notes
+
+
+def _judged(rows, classes, left, right, apart):
+    """``same``, ``separate``, ``excluded`` or ``None`` (open) for one pair.
+
+    ``excluded``: the user judged one of them the same payment as a record
+    whose number differs from the other's part by part, so the pair can no
+    longer be one payment and asks nothing.
+    """
+    if classes.find(left) == classes.find(right):
+        return "same"
+    found = _conflicts(rows, classes, left, right, apart)
+    return None if found is None else {"separate": "separate", "distinct": "excluded"}[found[0]]
+
+
+def _withdrawable(standing, left, right, judged):
+    """Whether the pair's own answer is what decides it (not a chain of others or a group verdict, L11)."""
+    return judged in ("same", "separate") and standing.get(frozenset((left, right)), (None,))[0] == judged
+
+
+def _open_left(group, rows, classes, apart):
+    """Whether an oversized group still holds an open pair (its pairs are never stored)."""
+    roots = defaultdict(list)
+    for flow_id in group["members"]:
+        roots[classes.find(flow_id)].append(flow_id)
+    if len(roots) < 2:
+        return False
+    # One group verdict covering every class, each under its own class then.
+    for _, snapshot in apart.cliques:
+        seen = [{snapshot[flow_id] for flow_id in members if flow_id in snapshot} for members in roots.values()]
+        single = [next(iter(found)) for found in seen if len(found) == 1]
+        if all(seen) and len(set(single)) == len(single):
+            return False
+    signatures = defaultdict(set)
+    for root, members in roots.items():
+        for flow_id in members:
+            signatures[root].add(group["signature"][flow_id])
+    found = sorted(roots)
+    for index, left in enumerate(found):
+        for right in found[index + 1:]:
+            if (any((x, y) in group["relation"] for x in signatures[left] for y in signatures[right])
+                    and _judged(rows, classes, left, right, apart) is None):
+                return True
+    return False
+
+
+def _any_open(group, rows, classes, apart):
+    """Whether a group holds a pair no answer decides."""
+    if len(group["members"]) > GROUP_LIMIT:
+        return _open_left(group, rows, classes, apart)
+    return any(_judged(rows, classes, left, right, apart) is None
+               for index, left in enumerate(group["members"]) for right in group["members"][index + 1:]
+               if _pair_relation(group, left, right) is not None)
+
+
+def _stable(rows):
+    """A flow's first original row (source digest and size, member path and digest, physical row)."""
+    return min(tuple("" if value is None else value for value in row["identity"]) for row in rows)
+
+
+def stable_keys(case_id, flow_ids):
+    """``{flow: _stable}`` of these flows from their active original rows, without number cells.
+
+    The record kept for a payment judged one is the class member of the
+    smallest key, so the two-ledger rule picks among a class's records on one
+    relation the same way."""
+    keys = {}
+    if not flow_ids:
+        return keys
+    for row in db.q_raw("""
+            select fs.flow_id,s.sha256,s.size_bytes,r.member_path,m.sha256 member_sha256,r.source_row
+            from flow_sources fs
+            join import_source_operations op on op.case_id=fs.case_id and op.source_id=fs.source_id and op.active
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+            join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+            where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition in ('imported','duplicate')""",
+            [case_id, sorted(flow_ids)]):
+        key = _stable([{"identity": (row["sha256"], int(row["size_bytes"]), row["member_path"], row["member_sha256"],
+                                     int(row["source_row"]))}])
+        keys[row["flow_id"]] = min(keys.get(row["flow_id"], key), key)
+    return keys
+
+
+def rebuild(case_id):
+    """Recompute groups, pair states and folds from the active rows; True when counts or groups changed."""
+    groups, rows = _groups(case_id)
+    classes, apart, _, _ = _resolve(case_id, groups, rows)
+    folds, members, pairs, stored = [], [], [], []
+    for group in groups:
+        oversize = len(group["members"]) > GROUP_LIMIT
+        members += [(group["key"], flow_id) for flow_id in group["members"]]
+        roots = defaultdict(list)
+        for flow_id in group["members"]:
+            roots[classes.find(flow_id)].append(flow_id)
+        for root, found in roots.items():
+            if len(found) > 1:
+                # The kept record by its original rows, never by import order (ruling on 4e3a1a2).
+                kept = min(found, key=lambda flow_id: (_stable(rows[flow_id]), flow_id))
+                folds += [(flow_id, kept) for flow_id in found]
+        if oversize:
+            stored.append((group["key"], True, not _open_left(group, rows, classes, apart)))
+            continue
+        stored.append((group["key"], False, False))
+        for index, left in enumerate(group["members"]):
+            for right in group["members"][index + 1:]:
+                relation = _pair_relation(group, left, right, rows)
+                if relation is None:
+                    continue
+                pairs.append((group["key"], left, right, relation, _judged(rows, classes, left, right, apart)))
+    before = (
+        {(row["group_key"], row["flow_id"]) for row in db.q_raw(
+            "select group_key,flow_id from same_side_group_members where case_id=?", [case_id])},
+        {(row["group_key"], row["left_id"], row["right_id"], row["relation"], row["judged"]) for row in db.q_raw(
+            "select group_key,left_id,right_id,relation,judged from same_side_group_pairs where case_id=?", [case_id])},
+        {(row["flow_id"], row["kept_id"]) for row in db.q_raw(
+            "select flow_id,kept_id from same_side_folds where case_id=?", [case_id])},
+        {(row["group_key"], bool(row["settled"])) for row in db.q_raw(
+            "select group_key,coalesce(settled,false) settled from same_side_groups where case_id=?", [case_id])})
+    for table in ("same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds"):
+        db.x(f"delete from {table} where case_id=?", [case_id])
+    if stored:
+        db.x("""insert into same_side_groups(case_id,group_key,oversize,settled,policy)
+                select ?,unnest(?::varchar[]),unnest(?::boolean[]),unnest(?::boolean[]),?""",
+             [case_id, *map(list, zip(*stored)), POLICY])
+        db.x("""insert into same_side_group_members(case_id,group_key,flow_id)
+                select ?,unnest(?::varchar[]),unnest(?::bigint[])""", [case_id, *map(list, zip(*members))])
+    if pairs:
+        db.x("""insert into same_side_group_pairs(case_id,group_key,left_id,right_id,relation,judged)
+                select ?,unnest(?::varchar[]),unnest(?::bigint[]),unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::varchar[])""",
+             [case_id, *map(list, zip(*pairs))])
+    if folds:
+        db.x("insert into same_side_folds(case_id,flow_id,kept_id) select ?,unnest(?::bigint[]),unnest(?::bigint[])",
+             [case_id, *map(list, zip(*folds))])
+    # Only ``backfill`` marks the cells of older rows read: a case first
+    # rebuilt by another startup step still gets that read (review item 4).
+    db.x("""insert into same_side_state(case_id,policy,numbers_version) values (?,?,'')
+            on conflict(case_id) do update set policy=excluded.policy""", [case_id, POLICY])
+    after = ({(key, flow_id) for key, flow_id in members}, set(pairs), set(folds),
+             {(key, settled) for key, _, settled in stored})
+    return before != after
+
+
+def backfill(case_id):
+    """Read, once, the number cells of rows imported before they were stored.
+
+    Only members holding a row of a flow that shares its facts with another
+    flow are read, whole, from retained originals; such a member is then
+    complete. A row whose original cannot be read keeps no cells and links
+    nothing (a package-restored source, a cleaned upload). The analysis
+    derives every pending relation from the cells, so rows an earlier rule
+    kept apart are pending as new ones are.
+    """
+    from .services import imports
+    candidates = _candidates(case_id)
+    if candidates:
+        rows = _rows(case_id, [flow_id for ids in candidates for flow_id in ids])
+        wanted = defaultdict(dict)
+        for found in rows.values():
+            for row in found:
+                if row["cells"] is None:
+                    wanted[row["source_id"]][row["member_path"]] = row["member_sha256"]
+        for source_id, members in sorted(wanted.items()):
+            saved = db.q_raw("""select s.*,p.parser_version from import_sessions s
+                join import_sources p on p.case_id=s.case_id and p.source_id=s.import_id
+                where s.case_id=? and s.import_id=? and s.stage='done' and s.source_state='retained'""", [case_id, source_id])
+            if not saved:
+                continue
+            positions = defaultdict(set)
+            for record in db.q_raw("""select member_path,source_row from import_records
+                    where case_id=? and source_id=? and member_path in (select unnest(?::varchar[]))""",
+                                   [case_id, source_id, sorted(members)]):
+                positions[record["member_path"]].add(int(record["source_row"]))
+            receipt = json.loads(saved[0]["result_json"] or "{}")
+            documents = {d["member_path"]: d for d in (receipt.get("table_summary") or {}).get("documents", ())}
+            found = import_posting_overlap._original_rows(saved[0], members, documents, positions,
+                                                          saved[0]["parser_version"], imports._source)
+            cells, counted = {}, defaultdict(int)
+            for (path, number), original in found.items():
+                if (read := import_posting_overlap._unmapped_cells(original, frozenset())) is None:
+                    continue
+                counted[path] += 1
+                if numbers := import_posting_overlap.number_cells(read):
+                    cells[import_posting_overlap.number_key(source_id, path, number)] = [
+                        original[0], len(original[2][0]), [list(cell) for cell in numbers]]
+            import_posting_overlap.record_number_cells(case_id, source_id, {
+                import_posting_overlap.NUMBER_CELLS: cells,
+                import_posting_overlap.NUMBER_MEMBERS: sorted(path for path, numbers in positions.items()
+                                                              if counted[path] == len(numbers))})
+    db.x("""insert into same_side_state(case_id,policy,numbers_version) values (?,'',?)
+            on conflict(case_id) do update set numbers_version=excluded.numbers_version""", [case_id, NUMBERS_VERSION])
+
+
+def ensure():
+    """Startup: read missing number cells once and compute groups for cases written before this policy."""
+    from . import analysis_snapshot, mirror_pairs
+    stale = db.q_raw("""select c.id case_id,coalesce(s.numbers_version,'')<>? backfill from cases c
+        left join same_side_state s on s.case_id=c.id
+        where (coalesce(s.policy,'')<>? or coalesce(s.numbers_version,'')<>?)
+          and exists(select 1 from flows f where f.case_id=c.id)""", [NUMBERS_VERSION, POLICY, NUMBERS_VERSION])
+    if stale:
+        # One case per transaction: a startup stopped midway keeps the cases done.
+        for row in stale:
+            with db.transaction():
+                if row["backfill"]:
+                    backfill(row["case_id"])
+                if rebuild(row["case_id"]):
+                    mirror_pairs.rebuild(row["case_id"])
+                    analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
+        db.con().execute("checkpoint")
+
+
+def pending_on_canvas(case_id, canvas_id, *, flow_ids=None):
+    """Groups with an open pair between members shown on this canvas (or among ``flow_ids``).
+
+    ``open_pairs`` lists those pairs; None for an oversized group not yet
+    settled, whose shown members the canvas marks when two of them are not
+    one payment.
+    """
+    shown_ids = None if flow_ids is None else sorted({int(value) for value in flow_ids})
+    rows = db.q_raw("""select g.group_key,g.oversize,coalesce(g.settled,false) settled,m.flow_id,
+            t.flow_id is not null and (?::bigint[] is null or list_contains(?::bigint[],m.flow_id)) shown
+        from same_side_groups g join same_side_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
+        left join tracked_flows t on t.case_id=m.case_id and t.canvas_id=? and t.flow_id=m.flow_id
+        where g.case_id=? and g.group_key in (select m2.group_key from same_side_group_members m2 join tracked_flows t2
+            on t2.case_id=m2.case_id and t2.flow_id=m2.flow_id and t2.canvas_id=? where m2.case_id=?)
+        order by g.group_key,m.flow_id""", [shown_ids, shown_ids, canvas_id, case_id, canvas_id, case_id])
+    return _pending(case_id, rows)
+
+
+def _pending(case_id, rows):
+    groups = {}
+    for row in rows:
+        item = groups.setdefault(row["group_key"], {"oversize": row["oversize"], "settled": row["settled"],
+                                                    "members": [], "shown": set()})
+        item["members"].append(row["flow_id"])
+        if row["shown"]:
+            item["shown"].add(row["flow_id"])
+    groups = {key: item for key, item in groups.items() if len(item["shown"]) > 1 and not item["settled"]}
+    if not groups:
+        return []
+    pairs = defaultdict(list)
+    for row in db.q_raw("""select group_key,left_id,right_id from same_side_group_pairs
+            where case_id=? and judged is null and group_key in (select unnest(?::varchar[])) order by left_id,right_id""",
+                        [case_id, sorted(groups)]):
+        pairs[row["group_key"]].append((row["left_id"], row["right_id"]))
+    folds = {row["flow_id"]: row["kept_id"] for row in db.q_raw(
+        "select flow_id,kept_id from same_side_folds where case_id=?", [case_id])}
+    result = []
+    for key, item in sorted(groups.items()):
+        # A pair is shown when each of its two payments (a record, or the
+        # records judged one) has a record on the canvas (L6).
+        shown = {}
+        for flow_id in sorted(item["shown"]):
+            shown.setdefault(folds.get(flow_id, flow_id), flow_id)
+        if item["oversize"]:
+            found = None if len(shown) > 1 else []
+        else:
+            found = sorted({tuple(sorted((shown[folds.get(left, left)], shown[folds.get(right, right)])))
+                            for left, right in pairs[key]
+                            if folds.get(left, left) in shown and folds.get(right, right) in shown})
+            found = None if len(found) > OPEN_PAIR_LIMIT else [[str(left), str(right)] for left, right in found]
+        if found is None or found:
+            result.append({"group_key": key, "oversize": bool(item["oversize"]),
+                           "member_ids": [str(flow_id) for flow_id in sorted(item["members"])], "open_pairs": found})
+    return result
+
+
+def undecided_count(case_id, canvas_id=None, flow_ids=None):
+    """Groups with an open pair among the records a canvas or an export shows (case-wide without either)."""
+    if canvas_id is not None:
+        return len(pending_on_canvas(case_id, canvas_id, flow_ids=flow_ids))
+    shown = None if flow_ids is None else sorted({int(value) for value in flow_ids})
+    rows = db.q_raw("""select g.group_key,g.oversize,coalesce(g.settled,false) settled,m.flow_id,
+            (?::bigint[] is null or list_contains(?::bigint[],m.flow_id)) shown
+        from same_side_groups g join same_side_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
+        where g.case_id=? order by g.group_key,m.flow_id""", [shown, shown, case_id])
+    return len(_pending(case_id, rows))
+
+
+def outside_count(case_id, canvas_id=None, flow_ids=None):
+    """Groups whose open pairs all have one record shown and the other not (final review of d95b76e, mid 1).
+
+    ``undecided_count`` counts the groups with an open pair between shown
+    records; these show one record of a pair whose other record is off the
+    canvas or out of the export.
+    """
+    shown_ids = None if flow_ids is None else sorted({int(value) for value in flow_ids})
+    if canvas_id is not None:
+        rows = db.q_raw("""select g.group_key,g.oversize,coalesce(g.settled,false) settled,m.flow_id,
+                t.flow_id is not null and (?::bigint[] is null or list_contains(?::bigint[],m.flow_id)) shown
+            from same_side_groups g join same_side_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
+            left join tracked_flows t on t.case_id=m.case_id and t.canvas_id=? and t.flow_id=m.flow_id
+            where g.case_id=?""", [shown_ids, shown_ids, canvas_id, case_id])
+    elif shown_ids is not None:
+        rows = db.q_raw("""select g.group_key,g.oversize,coalesce(g.settled,false) settled,m.flow_id,
+                list_contains(?::bigint[],m.flow_id) shown
+            from same_side_groups g join same_side_group_members m on m.case_id=g.case_id and m.group_key=g.group_key
+            where g.case_id=?""", [shown_ids, case_id])
+    else:
+        return 0
+    groups = {}
+    for row in rows:
+        item = groups.setdefault(row["group_key"], {"oversize": row["oversize"], "settled": row["settled"],
+                                                    "members": set(), "shown": set()})
+        item["members"].add(row["flow_id"])
+        if row["shown"]:
+            item["shown"].add(row["flow_id"])
+    groups = {key: item for key, item in groups.items() if item["shown"] and not item["settled"]}
+    if not groups:
+        return 0
+    folds = {row["flow_id"]: row["kept_id"] for row in db.q_raw(
+        "select flow_id,kept_id from same_side_folds where case_id=?", [case_id])}
+    pairs = defaultdict(list)
+    for row in db.q_raw("""select group_key,left_id,right_id from same_side_group_pairs
+            where case_id=? and judged is null and group_key in (select unnest(?::varchar[]))""", [case_id, sorted(groups)]):
+        pairs[row["group_key"]].append((row["left_id"], row["right_id"]))
+    found = 0
+    for key, item in groups.items():
+        shown = {folds.get(flow_id, flow_id) for flow_id in item["shown"]}
+        everyone = {folds.get(flow_id, flow_id) for flow_id in item["members"]}
+        if item["oversize"]:
+            found += len(shown) == 1 and len(everyone) > 1
+            continue
+        ends = [(folds.get(left, left) in shown, folds.get(right, right) in shown) for left, right in pairs[key]]
+        found += bool(ends) and not any(all(end) for end in ends) and any(any(end) for end in ends)
+    return found
+
+
+def note(count, outside=0):
+    """The export sentence for same-side groups still open, or ""."""
+    parts = []
+    if count:
+        parts.append(f"另有同侧可能重复的记录 {count} 组（同一编号重列、编号写法可能相同或旧版导入时各自成笔），暂按原始记录分别计，待认定")
+    if outside:
+        parts.append(f"另有 {outside} 组同侧可能重复的记录只有一条在本图中，与之可能重复的记录不在本图，暂按原始记录分别计，待认定")
+    return "；".join(parts)
+
+
+def _records(case_id, flow_ids, rows=None):
+    """One record per flow for the pair list: its facts, first original row and number cells."""
+    if not flow_ids:
+        return {}
+    flows = {row["id"]: row for row in db.q_raw(
+        """select id,trade_time,amount,currency,summary,trade_no,balance from flows
+           where case_id=? and id in (select unnest(?::bigint[]))""", [case_id, sorted(flow_ids)])}
+    if rows is None or any(flow_id not in rows for flow_id in flow_ids):
+        rows = _rows(case_id, flow_ids)
+    records = {}
+    for flow_id, flow in flows.items():
+        first = (rows.get(flow_id) or [None])[0]
+        cells = sorted((first["cells"] or {}).items(), key=lambda item: item[1][2]) if first else []
+        records[flow_id] = {
+            "id": str(flow_id), "trade_time": flow["trade_time"].isoformat(sep=" ") if flow["trade_time"] else None,
+            "amount": format(flow["amount"], ".2f"), "currency": flow["currency"] or "", "summary": flow["summary"] or "",
+            "trade_no": flow["trade_no"] or None,
+            "balance": format(flow["balance"], ".2f") if flow["balance"] is not None else None,
+            "source_file": first["filename"] if first else None, "source_sheet": (first["sheet"] or None) if first else None,
+            "source_row": int(first["source_row"]) if first else None,
+            "number_cells": [{"heading": name, "column": column, "value": literal, "kind": kind}
+                             for name, (kind, literal, column) in cells]}
+    return records
+
+
+def _oversize_page(group, anchor, offset, limit):
+    """``(total, [(left, right)])`` of an oversized group's pending pairs, the anchor's first.
+
+    Members relate as their signatures do, so the total is counted per
+    signature and only this page's pairs are listed (review item 7).
+    """
+    order = sorted(group["members"], key=lambda flow_id: (flow_id != anchor, flow_id))
+    signature = group["signature"]
+    partners = defaultdict(set)
+    for left, right in group["relation"]:
+        partners[left].add(right)
+    positions = defaultdict(list)
+    for index, flow_id in enumerate(order):
+        positions[signature[flow_id]].append(index)
+    size = {key: len(found) for key, found in positions.items()}
+    total = (sum(size[left] * size[right] for left in size for right in partners[left] if right != left and right in size) // 2
+             + sum(size[key] * (size[key] - 1) // 2 for key in size if key in partners[key]))
+    page, skip = [], offset
+    for index, left in enumerate(order):
+        mine = [positions[key] for key in partners[signature[left]] if key in positions]
+        later = sum(len(found) - bisect_right(found, index) for found in mine)
+        if skip >= later:
+            skip -= later
+            continue
+        for position in islice(heapq.merge(*(found[bisect_right(found, index):] for found in mine)), skip, None):
+            page.append((left, order[position]))
+            if len(page) == limit:
+                return total, page
+        skip = 0
+    return total, page
+
+
+def pair_page(case_id, group_key, offset=0, limit=20, anchor=None, analysis=None):
+    """One page of a group's pairs: both records, their relation and any standing answer.
+
+    ``analysis``: ``(groups, rows, resolved)`` already computed for the case.
+    """
+    stored = db.q_raw("select oversize from same_side_groups where case_id=? and group_key=?", [case_id, group_key])
+    if not stored:
+        return None
+    anchor = None if anchor is None else int(anchor)
+    groups, rows, resolved = analysis or (*_groups(case_id), None)
+    group = next((item for item in groups if item["key"] == group_key), None)
+    if group is None:
+        return None
+    classes, apart, standing, _ = resolved or _resolve(case_id, groups, rows)
+    if stored[0]["oversize"]:
+        total, window = _oversize_page(group, anchor, offset, limit)
+        page = []
+        for pair in window:
+            left, right = min(pair), max(pair)
+            judged = _judged(rows, classes, left, right, apart)
+            page.append({"left_id": left, "right_id": right, "relation": _pair_relation(group, left, right, rows),
+                         "judged": judged, "withdrawable": _withdrawable(standing, left, right, judged)})
+    else:
+        candidates = db.q_raw("""select left_id,right_id,relation,judged from same_side_group_pairs
+            where case_id=? and group_key=? order by left_id,right_id""", [case_id, group_key])
+        if anchor is not None:
+            candidates.sort(key=lambda item: anchor not in (item["left_id"], item["right_id"]))
+        total, page = len(candidates), candidates[offset:offset + limit]
+        for item in page:
+            item["withdrawable"] = _withdrawable(standing, item["left_id"], item["right_id"], item["judged"])
+    records = _records(case_id, sorted({flow_id for item in page for flow_id in (item["left_id"], item["right_id"])}), rows)
+    return {"group_key": group_key, "anchor": None if anchor is None else str(anchor), "total": total,
+            "offset": offset, "limit": limit,
+            "items": [{"left": records[item["left_id"]], "right": records[item["right_id"]],
+                       "relation": item["relation"], "judged": item["judged"], "withdrawable": item["withdrawable"]}
+                      for item in page]}
+
+
+def _group_verdicts(case_id, rows, members):
+    """Standing group verdicts holding two of these flows apart, latest first."""
+    _, cliques, _ = _standing(case_id, rows)
+    created = {row["decision_id"]: row["created_at_utc"] for row in db.q_raw(
+        "select decision_id,created_at_utc from same_side_decisions where case_id=? and scope='group'", [case_id])}
+    members = set(members)
+    return [{"decision_id": decision_id, "seq": seq,
+             "created_at": created[decision_id].isoformat(sep=" ", timespec="minutes")}
+            for decision_id, seq, flows in sorted(cliques, key=lambda item: -item[1]) if len(members & set(flows)) > 1]
+
+
+def groups_for_rows(case_id, flow_ids):
+    """Groups touching these records, each with its first page of pairs (context modal)."""
+    if not flow_ids:
+        return []
+    keys = [row["group_key"] for row in db.q_raw("""select distinct group_key from same_side_group_members
+        where case_id=? and flow_id in (select unnest(?::bigint[])) order by group_key""",
+        [case_id, sorted({int(value) for value in flow_ids})])]
+    if not keys:
+        return []
+    groups, rows = _groups(case_id)
+    resolved = _resolve(case_id, groups, rows)
+    notes = resolved[3]
+    result = []
+    for key in keys:
+        members = [str(row["flow_id"]) for row in db.q_raw(
+            "select flow_id from same_side_group_members where case_id=? and group_key=? order by flow_id", [case_id, key])]
+        stored = db.q_raw("""select oversize,coalesce(settled,false) settled from same_side_groups
+            where case_id=? and group_key=?""", [case_id, key])
+        anchor = next((int(value) for value in sorted(flow_ids, key=int) if str(value) in members), None)
+        page = pair_page(case_id, key, anchor=anchor, analysis=(groups, rows, resolved))
+        # Standing answers that do not apply now, with the reason (M6, L5).
+        dormant = [{"decision_id": decision_id, "verdict": verdict, "reason": reason, "message": DORMANT[reason],
+                    "member_ids": [str(flow_id) for flow_id in touched]}
+                   for decision_id, (reason, verdict, touched) in sorted(notes.items())
+                   if {str(flow_id) for flow_id in touched} & set(members)]
+        if stored and stored[0]["oversize"]:
+            open_left = not stored[0]["settled"]
+        else:
+            open_left = bool(db.q_raw("""select 1 from same_side_group_pairs where case_id=? and group_key=?
+                and judged is null limit 1""", [case_id, key]))
+        result.append({"group_key": key, "member_ids": members, "open": open_left, "oversize": bool(stored and stored[0]["oversize"]),
+                       "pair_page": page, "dormant": dormant,
+                       "group_verdicts": _group_verdicts(case_id, rows, [int(flow_id) for flow_id in members])})
+    return result
+
+
+def _mirror_conflict(case_id, groups, rows, classes, left, right, apart):
+    """Why joining two same-side classes contradicts the user's same-pair answers, or None (B2).
+
+    One payment cannot be the same transfer as two payments of the other
+    ledger, nor both the same transfer as a record and not it. The other
+    ledger's records are read through its own same-side classes as they
+    stand: two of its records judged one payment are one, and two still
+    open in one pending group may yet be one (final review of d95b76e, low
+    2), so the answers on both ledgers can be given in any order. Records
+    the user told apart, or that no pending group joins, are two payments.
+    """
+    from . import mirror_pairs
+    facts, _, _ = mirror_pairs._standing(case_id)
+    same, told_apart = defaultdict(set), defaultdict(set)
+    for pair, (relation, _) in facts.items():
+        first, second = sorted(pair)
+        target = same if relation == "same" else told_apart
+        target[first].add(second)
+        target[second].add(first)
+    in_group = {flow_id: group["key"] for group in groups for flow_id in group["members"]}
+
+    def partners(table, root):
+        return {classes.find(flow_id) for member in classes.members(root) for flow_id in table.get(member, ())}
+
+    def may_be_one(first, second):
+        return first == second or (in_group.get(first) is not None and in_group.get(first) == in_group.get(second)
+                                   and _judged(rows, classes, first, second, apart) is None)
+
+    left_same, right_same = partners(same, left), partners(same, right)
+    if any(not may_be_one(first, second) for first in left_same for second in right_same):
+        return "这两条已分别与对侧账本的两笔不同付款认定为同一笔转账（同笔认定），不能再是同一笔；请先撤回那项同笔认定"
+    if left_same & partners(told_apart, right) or right_same & partners(told_apart, left):
+        return "其中一条与对侧账本某条记录已认定为同一笔转账，另一条已认定与它不是同一笔（同笔认定）；请先撤回那项认定"
+    return None
+
+
+def _named(case_id, decision_ids):
+    """``（第 N 项认定，time UTC）`` for the decisions a refusal points to (L11)."""
+    if not decision_ids:
+        return ""
+    found = db.q_raw("""select seq,created_at_utc,coalesce(scope,'pair') as scope from same_side_decisions
+        where case_id=? and decision_id in (select unnest(?::varchar[])) order by seq""", [case_id, sorted(set(decision_ids))])
+    return "（" + "、".join(f"第 {row['seq']} 项{'整组' if row['scope'] == 'group' else ''}认定，"
+                           f"{row['created_at_utc'].isoformat(sep=' ', timespec='minutes')} UTC" for row in found[:4]) + "）"
+
+
+def decide(case_id, group_key, member_ids, verdict, expected_revision, *, scope="pair", actor="user"):
+    """Record one answer about two flows (or every pair) of a pending group and refresh the counts.
+
+    ``same`` counts two flows as one payment, ``separate`` closes the pair
+    (``scope="group"``: every pair of the group, ``member_ids`` naming all
+    its members), ``open`` withdraws the earlier answer (for a group, its
+    latest group verdict). Refusals: ``analysis_revision_stale`` and
+    ``same_side_group_changed`` (409), ``same_side_pair_invalid`` (422),
+    ``same_side_pair_already_judged`` and ``same_side_conflict`` (409, a
+    "same" that would join two flows whose numbers differ part by part or
+    that the user told apart, a "separate" of two flows other answers join:
+    the message names those answers; withdraw them first).
+    """
+    from datetime import datetime, timezone
+    from uuid import uuid4
+    from . import analysis_snapshot, mirror_pairs
+    from .services.cases import ServiceError
+    if verdict not in VERDICTS or scope not in ("pair", "group"):
+        raise ServiceError(422, "same_side_pair_invalid", "认定只能是同一笔、不是同一笔或撤回认定")
+    if scope == "group" and verdict == "same":
+        raise ServiceError(422, "same_side_pair_invalid", "整组只能认定“都不是同一笔”或撤回该认定")
+    named = sorted({int(value) for value in member_ids})
+    if scope == "pair" and (len(named) != 2 or len(member_ids) != 2):
+        raise ServiceError(422, "same_side_pair_invalid", "须恰好指定同一组的两条记录")
+    with db._lock, db.transaction():
+        if analysis_snapshot.revision(case_id) != expected_revision:
+            raise ServiceError(409, "analysis_revision_stale", "分析已更新，请重新打开追踪核对后再认定")
+        members = {row["flow_id"] for row in db.q_raw(
+            "select flow_id from same_side_group_members where case_id=? and group_key=?", [case_id, group_key])}
+        if not members or not set(named) <= members or scope == "group" and set(named) != members:
+            raise ServiceError(409, "same_side_group_changed", "同侧待核分组已变化，请重新打开追踪核对")
+        groups, rows = _groups(case_id)
+        group = next((item for item in groups if item["key"] == group_key), None)
+        if group is None:
+            raise ServiceError(409, "same_side_group_changed", "同侧待核分组已变化，请重新打开追踪核对")
+        classes, apart, standing, _ = _resolve(case_id, groups, rows)
+        if scope == "group":
+            supersedes = None
+            if verdict == "open":
+                found = _group_verdicts(case_id, rows, group["members"])
+                if not found:
+                    raise ServiceError(409, "same_side_pair_already_judged", "这一组没有整组认定可撤回")
+                supersedes = found[0]["decision_id"]
+            elif not _any_open(group, rows, classes, apart):
+                raise ServiceError(409, "same_side_pair_already_judged", "这一组已没有待认定的一对")
+            side_rows = sorted({("group", *row["identity"], flow_id) for flow_id in group["members"] for row in rows[flow_id]})
+        else:
+            left, right = named
+            if _pair_relation(group, left, right) is None:
+                raise ServiceError(422, "same_side_pair_invalid", "这两条记录的编号已能区分，不是待核的一对")
+            current = standing.get(frozenset((left, right)), ("open", None, None))
+            joined = classes.find(left) == classes.find(right)
+            if verdict == "separate" and joined and current[0] != "same":
+                chain = [decision_id for decision_id, first, _ in classes.joined if classes.find(first) == classes.find(left)]
+                raise ServiceError(409, "same_side_conflict",
+                                   f"这两条已由其他认定{_named(case_id, chain)}并为同一笔；请先撤回那项认定")
+            if verdict == "same" and joined or verdict == "separate" and current[0] == "separate":
+                raise ServiceError(409, "same_side_pair_already_judged",
+                                   "这一对已认定为同一笔" if verdict == "same" else "这一对已认定不是同一笔")
+            if verdict == "open" and current[0] == "open":
+                raise ServiceError(409, "same_side_pair_already_judged", "这一对尚无认定可撤回；整组认定请在组上撤回")
+            if verdict == "same" and (message := _mirror_conflict(case_id, groups, rows, classes, left, right, apart)):
+                raise ServiceError(409, "same_side_conflict", message)
+            if verdict == "same" and (found := _conflicts(rows, classes, left, right, apart)):
+                reason, blocking = found
+                raise ServiceError(409, "same_side_conflict",
+                                   f"其中一条已与编号逐段不同的记录认定为同一笔{_named(case_id, blocking)}；请先撤回那项认定"
+                                   if reason == "distinct" else
+                                   f"两组记录之间已有“不是同一笔”的认定{_named(case_id, blocking)}；请先撤回那项认定")
+            supersedes = current[1]
+            side_rows = sorted({(side, *row["identity"], flow_id) for side, flow_id in (("left", left), ("right", right))
+                                for row in rows[flow_id]})
+        seq = db.q_raw("select coalesce(max(seq),0) n from same_side_decisions where case_id=?", [case_id])[0]["n"] + 1
+        decision_id = uuid4().hex
+        db.x("""insert into same_side_decisions(case_id,decision_id,seq,verdict,actor,policy,created_at_utc,supersedes,scope)
+                values (?,?,?,?,?,?,?,?,?)""",
+             [case_id, decision_id, seq, verdict, actor, POLICY, datetime.now(timezone.utc).replace(tzinfo=None),
+              supersedes, scope])
+        db.x("""insert into same_side_decision_members(case_id,decision_id,side,source_sha256,source_size,member_path,
+                    member_sha256,source_row,flow_id)
+                select ?,?,unnest(?::varchar[]),unnest(?::varchar[]),unnest(?::bigint[]),unnest(?::varchar[]),
+                    unnest(?::varchar[]),unnest(?::bigint[]),unnest(?::bigint[])""",
+             [case_id, decision_id, *map(list, zip(*side_rows))])
+        rebuild(case_id)
+        mirror_pairs.rebuild(case_id)
+        analysis_snapshot.invalidate(case_id, refresh_source_index=False)
+        revision = analysis_snapshot.revision(case_id)
+    return {"decision_id": decision_id, "group_key": group_key, "verdict": verdict, "analysis_revision": revision}
+
+
+def valid_decision_ids(case_id):
+    """Decisions a package carries (M7): every one no later decision replaced, dormant or not.
+
+    Their rows always belong to the case's sources, withdrawn ones included,
+    which the package carries too.
+    """
+    return [row["decision_id"] for row in db.q_raw("""
+        select d.decision_id from same_side_decisions d where d.case_id=?
+          and not exists (select 1 from same_side_decisions e where e.case_id=d.case_id and e.supersedes=d.decision_id)
+          and not exists (
+            select 1 from same_side_decision_members m where m.case_id=d.case_id and m.decision_id=d.decision_id
+              and not exists (select 1 from import_sources s join import_members im
+                on im.case_id=s.case_id and im.source_id=s.source_id
+                where s.case_id=m.case_id and s.sha256=m.source_sha256 and s.size_bytes=m.source_size
+                  and im.member_path=m.member_path and im.sha256=m.member_sha256))
+        order by d.seq""", [case_id])]

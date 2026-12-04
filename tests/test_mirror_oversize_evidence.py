@@ -173,7 +173,7 @@ def test_a_database_paired_under_v8_is_recounted_at_startup(client, make_case, d
     mirror_pairs.ensure()
     assert edges(graph(client, cid)) == [(1, "100.00")] and folded_pairs(client, cid) == truth(33)
     assert analysis_snapshot.revision(cid) != before
-    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v10"
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v14"
 
 
 # 2. One second, posting order declared --------------------------------------

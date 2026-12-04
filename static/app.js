@@ -1740,9 +1740,13 @@ function initGraph() {
     const source = ev.originalEvent || ev;
     if (source.button != null && source.button !== 0) return;
     if (MIRROR_DOT_SHAPES.includes(ev.target?.get?.('name'))) {
-      // The dot asks about the undecided same-pair groups it was drawn for (P0-3).
-      const hits = state.graphView.mirrorDotEdges?.get(edgeKey(ev.item.getModel()));
-      requestMirrorJudgment('dot', hits);
+      // The dot asks about the undecided same-pair groups it was drawn for (P0-3);
+      // with none, it opens the trace review at a same-side pending record,
+      // whose 同侧 column lists the pairs (one dot per edge, D7).
+      const drawn = state.graphView.mirrorDotEdges?.get(edgeKey(ev.item.getModel())) || [];
+      const hits = drawn.filter(hit => hit.kind !== 'same_side'), sameSide = drawn.find(hit => hit.kind === 'same_side');
+      if (hits.length) requestMirrorJudgment('dot', hits);
+      else if (sameSide) void openContext(String(sameSide.anchor)).catch(() => {});
       return;
     }
     c.focus?.({ preventScroll: true });
@@ -3116,9 +3120,13 @@ function edgeLabel(e) {
   const lines = [];
   const s = state.edgeLabels;
   const pendingPair = Boolean(e.source_observation_notice);
+  // Every record counted on another edge (a same-side pair judged one across two
+  // edges): no count or amount of its own. A mixed edge keeps its normal label.
+  const elsewhere = e.cnt === 0 && Number.isInteger(e.counted_elsewhere) && e.counted_elsewhere > 0;
   const count = fundsCount(e.funds, e.cnt).replace(/ /g, '');
-  const countLabel = pendingPair ? `${count}（同笔待核）` : count;
-  if (s.has('money') && (e.cnt != null || e.total != null || e.amount_totals?.some(item => item.amount != null))) lines.push(`${countLabel}·${pendingPair ? '原额合计' : ''}${totalLabel(e.amount_totals, e.total, e.currencies?.[0])}`);
+  const countLabel = elsewhere ? '已计入另一连线' : pendingPair ? `${count}（同笔待核）` : count;
+  if (elsewhere && s.has('money')) lines.push(countLabel);
+  else if (s.has('money') && (e.cnt != null || e.total != null || e.amount_totals?.some(item => item.amount != null))) lines.push(`${countLabel}·${pendingPair ? '原额合计' : ''}${totalLabel(e.amount_totals, e.total, e.currencies?.[0])}`);
   else if (s.has('currency') && e.currencies?.length) lines.push(e.currencies.join(' / '));
   if (s.has('summary')) {
     const summaries=e.summaries || [], full=summaries.slice(0,2).join(' / '), chars=Array.from(full);
@@ -3176,7 +3184,8 @@ function renderGraph(rebinding = null) {
   const filtered = typeof FundsGraphPresentation !== 'undefined'
     ? FundsGraphPresentation.displayData(scoped, state.presentation) : scoped;
   const g = window.FundsInvestigation?.scopeGraph?.(filtered, projected) || filtered;
-  view.mirrorDotEdges = mirrorDotEdgeHits(g.edges, full.mirror_pending);
+  view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending),
+    sameSideDotEdgeHits(g.edges, full.same_side_pending));
   updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice));
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
     : (view.fullIndex || FundsGraphView.createIndex(g));
@@ -4768,6 +4777,7 @@ async function showEdgeDrawer(model, item) {
   const edgePartyNames = names => names?.length > 1 ? `<span class="edge-party-names">所选流水报有 ${names.length} 个户名：${esc(names.join('、'))}；各笔户名见下方明细各行</span>` : '';
   $('#drawerBody').innerHTML = `<div class="edge-parties"><div><span>${data.kind === 'source_ledger' ? '来源标注付款方' : '付款方'}</span><b>${esc(data.source_name || '未提供户名')}</b>${edgePartyNames(data.source_names)}<span class="mono">${esc(displayAccount(data.source || model.source))}</span></div><img class="ui-icon" src="/static/ui-icons/chevron-right.svg" alt="转至"><div><span>${data.kind === 'source_ledger' ? '来源标注收款方' : '收款方'}</span><b>${esc(data.target_name || '未提供户名')}</b>${edgePartyNames(data.target_names)}<span class="mono">${esc(displayAccount(data.target || model.target))}</span></div></div>
     <dl class="edge-facts"><div class="edge-coverage"><dt>${hasSource ? '有效交易' : '已追踪'}</dt><dd>${esc(fundsCount(data.funds, data.cnt))}${data.funds?.observation_count > data.cnt ? `（来源 ${fmtCount(data.funds.observation_count)} 条）` : ''}</dd></div>${hasSource ? '<div><dt>可查明细</dt><dd id="edgeSourceCounts">正在读取…</dd></div>' : ''}<div class="edge-totals"><dt class="sr-only">记录金额合计</dt><dd>${totals}</dd></div><div class="edge-span"><dt>时间跨度</dt><dd>${esc(span)}</dd></div></dl>
+    ${data.counted_elsewhere > 0 ? `<p class="source-ledger-note">${esc(countedElsewhereText(data))}</p>` : ''}
     ${data.source_ledger_label ? `<p class="source-ledger-note">${esc(data.source_ledger_label)}；关系沿用来源标注方向，不按负号反转。${data.kind === 'source_ledger' ? '端点的付款／收款角色依来源标注，不表示已证实资金转移。' : ''}</p>` : ''}
     <section class="edge-ledger" aria-labelledby="edgeLedgerTitle"><h3 id="edgeLedgerTitle">${hasSource ? '已追踪明细' : '已追踪流水'}<span${hasSource ? ' id="edgeLedgerCount"' : ''}>${hasSource ? '正在读取…' : esc(fundsCount(data.funds, data.cnt))}</span>
       ${hasSource ? '' : '<button type="button" class="btn small" id="edgeReview" disabled>追踪核对</button>'}</h3>
@@ -4777,6 +4787,16 @@ async function showEdgeDrawer(model, item) {
   workspace.scroll = bindTableHorizontalScroll({ viewport: $('#edgeTableScroll'), range: $('#edgeHorizontalPosition'),
     left: $('#edgeScrollLeft'), right: $('#edgeScrollRight'), table: $('#edgeTable') });
   await loadEdgeWorkspace(workspace);
+}
+
+/* Where an edge's records are counted when their payment is counted on
+ * another edge (a same-side pair judged one across two edges): the canvas
+ * label stays short, the side panel names the edge (4e3a1a2, low 3). */
+function countedElsewhereText(data) {
+  const places = (data.counted_on || []).map(edge => `${graphRelationText(edge.source, edge.target)}`);
+  // The rule may have folded some of them (the payee's record, say): no "认定" here.
+  return `本连线有 ${fmtCount(data.counted_elsewhere)} 条记录计入另一连线${
+    places.map(place => `「${place}」`).join('、')}，此处不重复计。`;
 }
 
 function openEdgeMenu(trigger) {
@@ -4935,6 +4955,60 @@ function mirrorDotEdgeHits(edges, pending) {
     if (found.length) hits.set(edgeKey(edge), found);
   }
   return hits;
+}
+
+/* Edges holding a record of an open same-side pair (rows of one ledger side
+ * no rule proves one payment or two, counted as recorded until judged) whose
+ * other record is on the canvas too: on the same edge, or on another one, as
+ * when one record's endpoints resolve to typed entities and the other's stay
+ * raw accounts (final review of d95b76e, mid 1). Every such edge carries the
+ * dot, so the pair is never shown across two edges without one. A group
+ * listed without pairs (oversized) is marked on each edge holding one of its
+ * records when two of them are on the canvas. Each hit opens the trace
+ * review at the pair's record on that edge (the first of the pair when both
+ * are). A pair whose other record is off the canvas marks nothing; the
+ * review names where that record is. */
+function sameSideDotEdgeHits(edges, pending) {
+  const hits = new Map();
+  const groups = (pending || []).filter(group => group?.group_key != null).map(group => ({
+    group_key: group.group_key, members: new Set((group.member_ids || []).map(String)),
+    open: Array.isArray(group.open_pairs) ? group.open_pairs.map(pair => pair.map(String)) : null,
+  }));
+  if (!groups.length) return hits;
+  const edgesOf = new Map();
+  for (const edge of edges || []) {
+    if (!edge || edge.kind === 'source_ledger') continue;
+    for (const id of (edge.ids || []).map(String)) {
+      if (!edgesOf.has(id)) edgesOf.set(id, []);
+      edgesOf.get(id).push(edgeKey(edge));
+    }
+  }
+  const mark = (key, group, anchor) => {
+    const found = hits.get(key) || [];
+    if (!found.some(hit => hit.group_key === group.group_key)) found.push({ group_key: group.group_key, anchor, kind: 'same_side' });
+    hits.set(key, found);
+  };
+  for (const group of groups) {
+    if (group.open) {
+      for (const [left, right] of group.open) {
+        const leftEdges = edgesOf.get(left) || [], rightEdges = edgesOf.get(right) || [];
+        if (!leftEdges.length || !rightEdges.length) continue;
+        for (const key of leftEdges) mark(key, group, left);
+        for (const key of rightEdges) mark(key, group, rightEdges.includes(key) && leftEdges.includes(key) ? left : right);
+      }
+    } else {
+      const shown = [...group.members].filter(id => edgesOf.has(id));
+      if (shown.length < 2) continue;
+      for (const id of shown) for (const key of edgesOf.get(id)) mark(key, group, id);
+    }
+  }
+  return hits;
+}
+
+function mergeDotHits(...maps) {
+  const merged = new Map();
+  for (const map of maps) for (const [key, hits] of map) merged.set(key, [...(merged.get(key) || []), ...hits]);
+  return merged;
 }
 
 function mirrorJudgmentBinding() {
@@ -5125,6 +5199,155 @@ function mirrorPairsMarkup(group) {
     <ol class="sg-pair-list">${items}</ol>${pager}</div>`;
 }
 
+const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', same_number: '同一编号分列于两份清单', ordinal: '同号只差逐行编号',
+  historical: '旧版导入时各自成笔、编号原格相同' };
+
+/* 同侧: rows of one ledger side with equal facts that no rule proves one
+ * payment or two (one number listed twice, or two spellings that may be one
+ * number). Each pair names both original rows and their number cells; the
+ * user answers 同一笔 (counted once), 不是同一笔, or withdraws an answer the
+ * pair itself carries (an answer reached through other answers, or through
+ * the whole group's, is withdrawn there). The pairs come a page at a time;
+ * 全部不是同一笔 answers every open pair of the group at once. */
+/* Where a record of a same-side pair is when this review does not list it:
+ * on another edge of the canvas, or off the canvas (final review of
+ * d95b76e, mid 1). */
+/* A canvas relation as the user reads it: each end as nodeLabel shows it (its
+ * name and number, never an internal entity ID), and whether the ends are
+ * accounts resolved from evidence or raw account numbers, since the two kinds
+ * of node can show the same number (final review of 4e3a1a2, low 2). */
+function graphRelationText(source, target) {
+  const graph = typeof state !== 'undefined' ? state.lastGraph : null;
+  const name = account => { const node = (graph?.nodes || []).find(item => String(item.account ?? item.id) === String(account));
+    const number = node?.display_account || node?.account_number || (String(account).startsWith('fte_') ? '' : String(account));
+    return [node?.name, number].filter(Boolean).join(' ') || '—'; };
+  const resolved = [source, target].some(account => String(account).startsWith('fte_'));
+  return `${name(source)} → ${name(target)}，${resolved ? '证据解析的账户' : '原始账号'}`;
+}
+
+function sameSideRecordPlace(id, visible) {
+  if (!visible || visible.has(String(id))) return '';
+  const graph = typeof state !== 'undefined' ? state.lastGraph : null;
+  if (!graph) return '';
+  const edge = (graph.edges || []).find(item => item?.kind !== 'source_ledger' && (item.ids || []).map(String).includes(String(id)));
+  if (!edge) return '不在当前画布上';
+  return `在画布另一条连线上（${graphRelationText(edge.source, edge.target)}）`;
+}
+
+function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPlace) {
+  const groups = selection.data.same_side_groups || [];
+  if (!groups.length) return '';
+  const origin = row => row.source_file && row.source_row != null
+    ? ` · ${esc([row.source_file, row.source_sheet].filter(Boolean).join(' · '))} · 原行 ${esc(row.source_row)}` : '';
+  const cells = row => (row.number_cells || []).map(cell => ` · ${esc(cell.heading)} ${esc(cell.value)}`).join('');
+  const where = row => { const text = place(row.id, visible); return text ? ` · <em class="sg-place">${esc(text)}</em>` : ''; };
+  const record = (label, row) => `<span class="sg-pair-row"><b>${label}</b> <time>${esc(row.trade_time || '—')}</time>
+    · ${moneyHtml(row.amount, row.currency)}${cells(row)}${origin(row)}${where(row)}</span>`;
+  const judged = { same: '已认定同一笔', separate: '已认定不是同一笔', excluded: '另一条已与编号不同的记录认定为同一笔，不能再是同一笔' };
+  const items = groups.map(group => {
+    const key = esc(group.group_key), page = group.pair_page;
+    const pairs = (page?.items || []).map(item => {
+      const answer = (verdict, label) => `<button type="button" class="btn small" data-same-side="${verdict}" data-group="${key}"
+        data-left="${esc(item.left.id)}" data-right="${esc(item.right.id)}">${label}</button>`;
+      const actions = item.judged === 'excluded' ? '' : `<span class="sg-pair-actions">${
+        item.judged !== 'same' ? answer('same', '同一笔') : ''}${item.judged !== 'separate' ? answer('separate', '不是同一笔') : ''}${
+        item.judged && item.withdrawable ? answer('open', '撤回认定') : ''}</span>`;
+      const via = item.judged && !item.withdrawable && item.judged !== 'excluded'
+        ? (item.judged === 'same' ? '由其他认定连带' : '由整组或其他认定连带') : '';
+      const tags = [SAME_SIDE_RELATIONS[item.relation], judged[item.judged], via].filter(Boolean);
+      return `<li class="sg-pair">${record('一', item.left)}${record('二', item.right)}
+        <span class="sg-pair-tags">${esc(tags.join(' · '))}</span>${actions}</li>`;
+    }).join('');
+    const dormant = (group.dormant || []).map(note => `<p class="sg-judgment">${esc(
+      `${note.verdict === 'same' ? '“同一笔”' : '“不是同一笔”'}认定暂不生效：${note.message}`)}</p>`).join('');
+    const total = page?.total || 0, shown = (page?.items || []).length, last = (page?.offset || 0) + shown;
+    const step = (offset, label, open) => `<button type="button" class="btn small" data-same-side-page="${offset}" data-group="${key}"
+      ${open ? '' : ' data-locked="true" disabled'}>${label}</button>`;
+    const pager = page && total > shown ? `<span class="sg-pair-pager">${
+      step(Math.max(0, page.offset - page.limit), '上一页', page.offset > 0)}<span>第 ${fmtCount(page.offset + 1)}–${
+      fmtCount(last)} 对</span>${step(page.offset + page.limit, '下一页', last < total)}</span>` : '';
+    const whole = (verdict, label) => `<button type="button" class="btn small" data-same-side-group-verdict="${verdict}"
+      data-group="${key}">${label}</button>`;
+    const latest = (group.group_verdicts || [])[0];
+    const wholeActions = (group.open ? whole('separate', '其余全部不是同一笔') : '')
+      + (latest ? whole('open', '撤回整组认定') : '');
+    const wholeNote = latest ? `<p class="sg-judgment">${esc(`整组认定（第 ${latest.seq} 项，${latest.created_at} UTC）：组内各笔互不相同`)}</p>` : '';
+    return `<div class="sg-entry" data-same-side-group="${key}"><p class="sg-pairs-head">同一账本、同时同额同对手的 ${
+      fmtCount(group.member_ids.length)} 条记录，规则无法证明是否同一笔，暂按原始记录分别计 · ${fmtCount(total)} 对${
+      group.open ? '' : ' · 均已认定'}</p>
+      ${wholeActions ? `<span class="sg-pair-actions sg-group-actions">${wholeActions}</span>` : ''}${wholeNote}
+      <ol class="sg-pair-list">${pairs}</ol>${pager}${dormant}</div>`;
+  }).join('');
+  return `<section class="sgroup"><h3 class="sg-title">同侧</h3>
+    <div class="sg-items" tabindex="0" role="region" aria-label="同侧列表">${items}</div></section>`;
+}
+
+/* Another page of a same-side group's pairs, bound to this modal's case and
+ * analysis revision; a page from a newer revision is not shown. */
+async function loadSameSidePairPage(selection, key, offset) {
+  const context = selection.context, group = (selection.data?.same_side_groups || []).find(item => item.group_key === key);
+  if (!group?.pair_page || selection.mirrorSubmitting || selection.mirrorPaging) return;
+  selection.mirrorPaging = true; syncContextSelection();
+  try {
+    const params = new URLSearchParams({ offset: String(Math.max(0, offset)), limit: String(group.pair_page.limit || 20) });
+    if (group.pair_page.anchor) params.set('anchor', group.pair_page.anchor);
+    const page = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/same-side-groups/${encodeURIComponent(key)}/pairs?${params}`);
+    if (!contextIsCurrent(selection, context) || state.ctx !== selection) return;
+    if (page?.group_key !== key || page.analysis_revision !== selection.data.analysis_revision) {
+      toast('分析已更新，请重新打开追踪核对', 'err'); return;
+    }
+    group.pair_page = page;
+    renderSuggestions(visibleContextRows(selection));
+    // Keep the new page in view inside the 同侧 column.
+    const list = [...document.querySelectorAll('#ctxSuggest [data-same-side-group]')]
+      .find(node => node.dataset.sameSideGroup === key)?.querySelector('.sg-pair-list');
+    const box = list?.closest('.sg-items');
+    if (list?.getBoundingClientRect && box) box.scrollTop += list.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  } catch (error) {
+    if (contextIsCurrent(state.ctx, context)) toast(error.message || '候选配对未读取', 'err');
+  } finally {
+    selection.mirrorPaging = false;
+    if (state.ctx && !state.ctx.closed) syncContextSelection();
+  }
+}
+
+/* One answer about two flows of a same-side group (or, with scope "group",
+ * every open pair of it); the counts change, so the graph and this modal
+ * reload as after a same-pair answer, on the page the user was reading. */
+async function submitSameSideDecision(selection, key, verdict, pair, scope = 'pair') {
+  const context = selection.context, group = (selection.data?.same_side_groups || []).find(item => item.group_key === key);
+  if (!group || selection.mirrorSubmitting || selection.mirrorPaging) return;
+  selection.mirrorSubmitting = true; syncContextSelection();
+  const offset = group.pair_page?.offset || 0;
+  try {
+    const result = await api(`/api/v1/cases/${encodeURIComponent(context.caseId)}/same-side-decisions`, {
+      method: 'POST', ...jsonOpts({ group_key: key, verdict, scope, analysis_revision: selection.data.analysis_revision,
+        member_ids: (scope === 'group' ? group.member_ids : pair).map(String) }) });
+    if (result?.group_key !== key) return;
+    await loadGraph();
+    await refreshMirrorRows(context);
+    if (!contextIsCurrent(selection, context)) return;
+    if (selection.edge) Object.assign(selection.edge, { view: state.graphView, revision: state.graphView.revision,
+      analysis_revision: state.lastGraph.analysis_revision, membership_digest: state.lastGraph.membership_digest });
+    const scroll = $('#ctxTableScroll').scrollTop;
+    await loadContext();
+    if (state.ctx && !state.ctx.closed && contextIsCurrent(state.ctx, context)) {
+      $('#ctxTableScroll').scrollTop = scroll;
+      const again = (state.ctx.data?.same_side_groups || []).find(item => item.group_key === key);
+      if (offset && again?.pair_page && offset < again.pair_page.total) {
+        state.ctx.mirrorSubmitting = false;
+        await loadSameSidePairPage(state.ctx, key, offset);
+      }
+    }
+  } catch (error) {
+    if (contextIsCurrent(state.ctx, context)) toast(error.message || '认定未完成', 'err');
+  } finally {
+    selection.mirrorSubmitting = false;
+    if (state.ctx) state.ctx.mirrorSubmitting = false;
+    if (state.ctx && !state.ctx.closed) syncContextSelection();
+  }
+}
+
 function mirrorGroupMarkup(selection, visible) {
   const groups = selection.data.mirror_groups || [];
   if (!groups.length) return '';
@@ -5144,7 +5367,8 @@ function mirrorGroupMarkup(selection, visible) {
           : (verdict === 'same' && group.facts?.rule ? '规则已判同一笔 · ' : '') + mirrorGroupBasis(group) + (verdict === 'same' ? together : '')}</span></button>`;
     return `<div class="sg-entry" data-mirror-group="${esc(group.group_key)}">
       ${option('same', multi ? '同一批' : '同一笔', score)}${option('separate', multi ? '各自独立' : '两笔', 100 - score)}
-      <p class="sg-judgment" role="status">${complete || group.oversize ? '' : '筛选后只显示部分相关流水。'}</p>${mirrorPairsMarkup(group)}</div>`;
+      <p class="sg-judgment" role="status">${complete || group.oversize ? '' : '筛选后只显示部分相关流水。'}</p>${
+        group.facts?.dormant ? `<p class="sg-judgment">${esc(group.facts.dormant)}</p>` : ''}${mirrorPairsMarkup(group)}</div>`;
   }).join('');
   return `<section class="sgroup"><h3 class="sg-title">同笔</h3>
     <div class="sg-items" tabindex="0" role="region" aria-label="同笔列表">${items}</div></section>`;
@@ -5305,7 +5529,8 @@ function syncContextSelection() {
       || !group?.member_ids.every(id => visible.has(String(id)))
       || button.dataset.mirrorVerdict === 'same' && mirrorSameUnavailable(group);
   });
-  $$('#ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page]').forEach(button => {
+  $$('#ctxSuggest [data-mirror-pair], #ctxSuggest [data-mirror-page], #ctxSuggest [data-same-side], '
+    + '#ctxSuggest [data-same-side-page], #ctxSuggest [data-same-side-group-verdict]').forEach(button => {
     button.disabled = !ready || !!selection?.mirrorSubmitting || !!selection?.mirrorPaging || button.dataset.locked === 'true';
   });
   $$('#ctxSuggest .sg-item').filter(button => !button.dataset.mirrorVerdict).forEach(button => {
@@ -5649,7 +5874,26 @@ function renderSuggestions(rows) {
     return `<section class="sgroup"><h3 class="sg-title">${title}</h3>
       <div class="sg-items" tabindex="0" role="region" aria-label="${title}列表">${observed}${list || (observed ? '' : `<p class="sg-empty">${empty}</p>`)}</div></section>`;
   };
-  wrap.innerHTML = mirrorGroupMarkup(selection, visible) + group('source', '来源') + group('target', '去向');
+  wrap.innerHTML = mirrorGroupMarkup(selection, visible) + sameSideGroupMarkup(selection, visible)
+    + group('source', '来源') + group('target', '去向');
+  wrap.querySelectorAll('[data-same-side]').forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      void submitSameSideDecision(selection, button.dataset.group, button.dataset.sameSide, [button.dataset.left, button.dataset.right]);
+    };
+  });
+  wrap.querySelectorAll('[data-same-side-group-verdict]').forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      void submitSameSideDecision(selection, button.dataset.group, button.dataset.sameSideGroupVerdict, null, 'group');
+    };
+  });
+  wrap.querySelectorAll('[data-same-side-page]').forEach(button => {
+    button.onclick = () => {
+      if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;
+      void loadSameSidePairPage(selection, button.dataset.group, Number(button.dataset.sameSidePage));
+    };
+  });
   [...wrap.querySelectorAll('.sg-item')].filter(button => button.dataset.mirrorVerdict).forEach(button => {
     button.onclick = () => {
       if (!contextIsCurrent(selection, context) || selection.phase !== 'ready' || !button.isConnected || button.disabled) return;

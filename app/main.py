@@ -6,6 +6,7 @@
 import base64
 import datetime
 from . import transaction_time
+from collections import defaultdict
 from contextlib import asynccontextmanager, contextmanager
 from html import escape
 import shutil
@@ -496,13 +497,20 @@ def flows(account: str = "", name: str = "", counter: str = "", kw: str = "",
             member = memberships.get(str(row["id"]), {})
             # Internal fold keys never reach this DTO. Mirror fields appear only
             # on rows of a two-ledger pair whose both records are listed.
-            for key in ("fact_kept_id", "fact_mirror_peer_id", "fact_mirror_rule"):
+            for key in ("fact_rep_id", "fact_same_side_kept", "fact_mirror_peer_id", "fact_mirror_rule"):
                 row.pop(key, None)
             if row.get("mirror_role") is None:
                 row.pop("mirror_role", None)
                 row.pop("mirror_peer_id", None)
             else:
                 row["mirror_peer_id"] = str(row["mirror_peer_id"])
+            # Same-side fields likewise only on a payment judged one with
+            # two or more of its records listed.
+            if row.get("same_side_role") is None:
+                row.pop("same_side_role", None)
+                row.pop("same_side_kept_id", None)
+            else:
+                row["same_side_kept_id"] = str(row["same_side_kept_id"])
             row.update(event_id=member.get("event_id"), event_state=member.get("status", "unknown"),
                        observation_ids=row.get("observation_ids", [str(row["id"])]),
                        granularity="observation" if granularity == "observations" else "confirmed_event" if row["fact_status"] == "confirmed" else "unresolved_observation")
@@ -752,12 +760,28 @@ def _graph(case_id: int, canvas_id: int, view=None):
     empty = funds_projection.summarize_rows([])
     sources = funds_projection.account_summaries(source, params, selected=True)
     source_empty = funds_projection.empty_source_summary()
+    # A payment counts once, on its representative record's edge. Records whose
+    # representative sits on another edge (a same-side pair judged one whose two
+    # records resolve to different endpoints) count nothing on their own edge,
+    # which names the edges they are counted on.
+    elsewhere, counted_on = defaultdict(int), defaultdict(set)
+    for row in funds_projection.observation_edges(case_id, source, params):
+        elsewhere[(row["payer_account"], row["payee_account"])] += 1
+        counted_on[(row["payer_account"], row["payee_account"])].add((row["rep_payer"], row["rep_payee"]))
     for edge in edges:
         # The selected rows' own names; several are a stated conflict, not one of them.
         for side in ("source", "target"):
             edge[side + "_name"], edge[side + "_names"] = evidence_resolution.reported_names(edge[side + "_names"])
-        funds = rollups[(0, edge["source"], edge["target"])]
-        edge.update(funds=funds, **sources[(0, edge["source"], edge["target"])])
+        key, moved = (0, edge["source"], edge["target"]), elsewhere.get((edge["source"], edge["target"]), 0)
+        if key not in rollups and moved == len(edge["ids"]):
+            funds, own = empty, source_empty
+        else:
+            funds, own = rollups[key], sources[key]
+        edge.update(funds=funds, **own)
+        if moved:
+            edge["counted_elsewhere"] = moved
+            edge["counted_on"] = [{"source": payer, "target": payee}
+                                  for payer, payee in sorted(counted_on[(edge["source"], edge["target"])], key=str)]
         edge["currencies"] = [item["currency"] for item in edge["amount_totals"] if item["currency"]]
         if edge.get("pending_observation_count"):
             edge["funds_pending"] = True
@@ -825,6 +849,9 @@ def _graph(case_id: int, canvas_id: int, view=None):
     source_ledger.attach_graph(case_id, canvas_id, result, view)
     # Pending same-pair groups with both sides on this canvas (ticket P0-2).
     result["mirror_pending"] = mirror_pairs.pending_on_canvas(case_id, canvas_id)
+    # Same-side rows no rule proves one payment or two (app/same_side_pairs.py).
+    from . import same_side_pairs
+    result["same_side_pending"] = same_side_pairs.pending_on_canvas(case_id, canvas_id)
     return result
 
 
@@ -2132,7 +2159,8 @@ _HTML_NODE_FACTS = ("out_cnt", "in_cnt", "out_amt", "in_amt", "out_totals", "in_
                     "out_observation_count", "in_observation_count", "is_main", "is_same_name", "source_ledger")
 _HTML_EDGE_FACTS = ("cnt", "ids", "amount_totals", "total", "currencies", "funds", "event_summary",
                     "pending_observation_count", "pending_pair_observation_count", "funds_pending",
-                    "time_basis_pending", "kind", "source_ledger", "source_ledger_label")
+                    "time_basis_pending", "kind", "source_ledger", "source_ledger_label", "counted_elsewhere",
+                    "counted_on")
 
 
 def _record_id(value):
@@ -2176,6 +2204,9 @@ def _html_edge_label(facts):
     count = "—" if cnt is None else (re.sub(r"\B(?=(?:[0-9]{3})+$)", ",", text) if not isinstance(cnt, bool)
                                      and re.fullmatch(r"-?[0-9]+", text) else "—") + "笔"
     pending = bool(facts.get("source_observation_notice"))
+    moved = facts.get("counted_elsewhere")
+    if type(cnt) is int and cnt == 0 and type(moved) is int and moved > 0:
+        return "已计入另一连线"  # every record counted on another edge; a mixed edge keeps its label
     if rows:
         amounts = "\n".join(_html_money(row.get("amount"), row.get("currency", "CNY")) for row in rows)
     else:
@@ -2202,6 +2233,29 @@ def _html_node_size(row):
         return value if type(value) is int else 0
     mark = 6 if _flag(row.get("is_main")) else 3 if _flag(row.get("is_same_name")) else 0
     return 28 + min(24, (seen("in_observation_count", "in_cnt") + seen("out_observation_count", "out_cnt")) * 2) + mark
+
+
+def _html_relation_text(source, target, nodes):
+    """graphRelationText (static/app.js): each end by name and number, never an internal entity ID,
+    and whether the ends are accounts resolved from evidence or raw account numbers."""
+    def end(account):
+        node = nodes.get(str(account), {})
+        data = node.get("data") if isinstance(node.get("data"), dict) else {}
+        number = (node.get("display_account") or node.get("account_number") or data.get("display_account")
+                  or data.get("account_number") or ("" if str(account).startswith("fte_") else str(account)))
+        return " ".join(str(part) for part in (node.get("name"), number) if part) or "—"
+    resolved = any(str(account).startswith("fte_") for account in (source, target))
+    return f"{end(source)} → {end(target)}，{'证据解析的账户' if resolved else '原始账号'}"
+
+
+def _html_counted_on_text(facts, nodes):
+    """countedElsewhereText (static/app.js): where an edge's records are counted, for the export tooltip."""
+    moved, places = facts.get("counted_elsewhere"), facts.get("counted_on")
+    if type(moved) is not int or moved <= 0 or not isinstance(places, list):
+        return None
+    named = [f"「{_html_relation_text(place.get('source'), place.get('target'), nodes)}」"
+             for place in places if isinstance(place, dict)]
+    return f"本连线有 {moved} 条记录计入另一连线{'、'.join(named)}，此处不重复计。"
 
 
 def _html_snapshot_models(nodes, edges, width, height):
@@ -2236,6 +2290,8 @@ def _html_snapshot_models(nodes, edges, width, height):
             model["x"], model["y"] = ring[index]
         model["data"] = {key: row[key] for key in _HTML_NODE_FACTS if key in row}
         models[index] = model
+    by_account = {str(node.get("account") if "account" in node else node.get("id")): node
+                  for node in nodes if isinstance(node, dict)}
     relations = []
     for edge in edges:
         if not isinstance(edge, dict):
@@ -2265,6 +2321,8 @@ def _html_snapshot_models(nodes, edges, width, height):
         shown = model["data"] if isinstance(model.get("data"), dict) else {}
         if model.get("label") is None and (label := _html_edge_label({**edge, **shown})):
             model["label"] = label
+        if isinstance(model.get("data"), dict) and (text := _html_counted_on_text({**edge, **shown}, by_account)):
+            model["data"]["counted_on_text"] = text
         relations.append(model)
     return models, relations
 
@@ -2301,12 +2359,18 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         raise HTTPException(422, "带分析修订或画布成员摘要的导出必须指定案件")
     if case_id is None:
         return ""
-    from . import analysis_snapshot, mirror_pairs
+    from . import analysis_snapshot, mirror_pairs, same_side_pairs
     with db._lock:
         if expected is not None:
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership)
-        return mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)) if note else ""
+        if not note:
+            return ""
+        # Two-ledger groups, then same-side groups (D8): both still counted as recorded.
+        return "；".join(text for text in (
+            mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)),
+            same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, flow_ids),
+                                 same_side_pairs.outside_count(case_id, canvas_id, flow_ids))) if text)
 
 
 def _graph_png_bytes(image: str) -> bytes:
@@ -2438,6 +2502,9 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
             row.update(event_id=member.get("event_id", ""), event_state=member.get("status", "unknown"))
         # Inside the same lock as the rows it describes.
         mirror_note = mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id))
+        from . import same_side_pairs
+        same_side_note = same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id),
+                                              same_side_pairs.outside_count(case_id, canvas_id))
         registry = {}
         if resolution:
             wanted = {row[side + "_account"] for row in rows for side in ("payer", "payee")
@@ -2450,7 +2517,8 @@ def export_tracked(case_id: int, canvas_id: int = 0, expected_revision: Optional
                 params=[case_id, canvas_id, case_id])
             registry = {item["account"]: item for item in metadata}
     snapshot = {"analysis_revision": revision, "case_event_summary": events, "funds": funds, "observations": original_rows}
-    return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note)
+    return _tracked_workbook(case_id, rows, pending, coverage, resolution, registry, snapshot, mirror_note=mirror_note,
+                             same_side_note=same_side_note)
 
 
 def _tracked_export_data(case_id, canvas_id):
@@ -2468,7 +2536,8 @@ def _tracked_export_data(case_id, canvas_id):
     return rows, _pending_accounts(case_id, canvas_id)
 
 
-def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, registry, snapshot=None, mirror_note=""):
+def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, registry, snapshot=None, mirror_note="",
+                      same_side_note=""):
     cols = {"trade_time": "交易时间", "trade_no": "交易流水号",
             "payer_name": "付款户名", "payer_account": "付款账号", "payer_bank": "付款开户行",
             "payee_name": "收款户名", "payee_account": "收款账号", "payee_bank": "收款开户行",
@@ -2582,6 +2651,7 @@ def _tracked_workbook(case_id, rows, pending, coverage, current_resolution, regi
                 ("未确定记录", "资金效果未确定的记录未计入流水统计；非资金事件单独保留，不计入金额与交易笔数。"),
                 ("统计策略", "evidence-bounded-funds-v1"),
             ] + ([("同笔待认定", mirror_note)] if mirror_note else [])
+              + ([("同侧待认定", same_side_note)] if same_side_note else [])
               + ([("解析修订", current_resolution["revision"]),
                    ("账务记录口径", "相同有据原件副本共享记录；两侧账本的同一笔（120 秒内或按日期规则）计一次；其余双方反馈未证明同一经济事件时分别保留，不宣称事件净额。")] if current_resolution else []), columns=["项目", "说明"]).to_excel(w, index=False, sheet_name="统计口径")
         # openpyxl otherwise interprets user strings beginning '=' as formulas
@@ -2739,6 +2809,7 @@ font-size:11px;color:#aeb6c2;pointer-events:none}
 #amountWidthLegend{flex-basis:100%;color:#c7d3dc;overflow-wrap:anywhere}
 .wm{position:fixed;right:14px;bottom:10px;color:rgba(255,255,255,.14);font-size:12px;z-index:9;pointer-events:none}
 #watermark{position:fixed;inset:0;z-index:8;pointer-events:none;background-repeat:repeat}
+.g6-tooltip{z-index:11;max-width:320px;background:#1b1e24;border:1px solid #2a2e37;border-radius:6px;padding:6px 10px;color:#e8ebf0;font-size:12px}
 </style></head>
 <body>
 <header id="exportHeader"><div id="topbar"><b>资金图谱</b><span class="sub">__CASE__ · FundsTrace</span>
@@ -2819,7 +2890,11 @@ buildWM();
     return Math.max(1,window.innerHeight-top);
   }
   var graph=new G6.Graph({container:'mount',width:window.innerWidth,height:graphHeight(),
-    modes:{default:['drag-canvas','zoom-canvas','drag-node']},
+    modes:{default:['drag-canvas','zoom-canvas','drag-node',
+      // An edge whose records are counted on another edge names it on hover.
+      {type:'edge-tooltip',offset:12,shouldBegin:function(e){var d=e.item&&e.item.getModel().data;return !!(d&&d.counted_on_text);},
+       formatText:function(m){return '<div class="edge-tip">'+String(m.data.counted_on_text).replace(/[&<>"]/g,function(c){
+         return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];})+'</div>';}}]},
     defaultNode:{type:'circle',size:32,labelCfg:{position:'bottom',offset:6,style:presentation.effectiveLabel('node')}},
     defaultEdge:{type:'quadratic',style:edgeStyle(),labelCfg:{autoRotate:false,style:presentation.effectiveLabel('edge')}}});
   graph.data({nodes:nodes,edges:edges});

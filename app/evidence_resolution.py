@@ -1005,22 +1005,48 @@ def _subject_aliases(entities):
     return sorted((alias, next(iter(targets))) for alias, targets in candidates.items() if len(targets) == 1)
 
 
+# Early development builds (never released) split one account number into an
+# entity per bank written beside it, or marked a number whose banks they could
+# not tell apart. Only they wrote these endpoint reasons and entity statuses,
+# and they kept the card projection version main still writes, so these rows
+# themselves name the cases to rebuild.
+_FORMER_INSTITUTION_REASON = "conflicting_stated_institution"
+_FORMER_INSTITUTION_STATUSES = ("institution_separated", "institution_pending")
+
+
 def ensure_card_projection():
-    """Upgrade derived endpoint/display state once when an old DB opens."""
+    """Upgrade derived endpoint/display state once when an old DB opens.
+
+    A case is rebuilt when its card projection version is stale or when it
+    still holds rows of the former bank split. Both scans read the projection
+    tables only; a database without such rows rebuilds nothing.
+    """
     stale = db.q_raw("""select s.case_id from resolution_state s
         left join resolution_projection_versions v on v.case_id=s.case_id
         where coalesce(v.card_version,'')<>?""", [CARD_PROJECTION])
-    if stale:
-        from . import analysis_snapshot, mirror_pairs
+    former = {row["case_id"] for row in db.q_raw("""select case_id from resolved_endpoints where reason=?
+        union select case_id from resolution_entities where json_extract_string(details_json,'$.status') in (?,?)""",
+        [_FORMER_INSTITUTION_REASON, *_FORMER_INSTITUTION_STATUSES])}
+    cases = sorted({row["case_id"] for row in stale} | former)
+    if cases:
+        from . import analysis_snapshot, mirror_pairs, same_side_pairs
         # One case per transaction: a startup stopped midway keeps the cases
         # already done (their version mark commits with them).
-        for row in stale:
+        for case_id in cases:
             with db.transaction():
-                rebuild(row["case_id"])
+                if case_id in former:
+                    # The rebuild below replaces every projection row of a case
+                    # with typed sources and leaves any other case untouched.
+                    db.x("delete from resolved_endpoints where case_id=? and reason=?", [case_id, _FORMER_INSTITUTION_REASON])
+                    db.x("delete from resolution_entities where case_id=? and json_extract_string(details_json,'$.status') in (?,?)",
+                         [case_id, *_FORMER_INSTITUTION_STATUSES])
+                rebuild(case_id)
                 # Endpoints changed: two-ledger folds depend on them, and a
                 # changed fold changes the counts, so the revision moves too.
-                if mirror_pairs.rebuild(row["case_id"]):
-                    analysis_snapshot.invalidate(row["case_id"], refresh_source_index=False)
+                # A repaired split always moves it: its nodes are other nodes.
+                same_side = same_side_pairs.rebuild(case_id)
+                if mirror_pairs.rebuild(case_id) or same_side or case_id in former:
+                    analysis_snapshot.invalidate(case_id, refresh_source_index=False)
         db.con().execute("checkpoint")
 
 

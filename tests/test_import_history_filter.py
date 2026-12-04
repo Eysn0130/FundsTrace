@@ -151,7 +151,10 @@ def test_standalone_history_filter_preserves_scalar_python_equality(
     assert observed['queries'] == 1 and observed['rows'] == (0 if added else 1)
 
 
-@pytest.mark.parametrize('variant,added,duplicates', [('same', 0, 5), ('partial', 1, 3), ('moved', 3, 0), ('container', 0, 5)])
+# An archive member is a file (coordinator ruling, 2026-12-03): the same bytes under
+# another member path ('moved') are the same file imported again, 3 duplicates and no
+# new row, as an unchanged member in another container is ('same', 'container').
+@pytest.mark.parametrize('variant,added,duplicates', [('same', 0, 5), ('partial', 1, 3), ('moved', 0, 3), ('container', 0, 5)])
 @pytest.mark.parametrize('chunk', [1, 2])
 def test_public_shared_members_paths_and_chunks_keep_exact_supports(client, database, make_case, monkeypatch, variant, added, duplicates, chunk):
     monkeypatch.setattr(importer, 'WRITE_CHUNK', chunk)
@@ -166,6 +169,7 @@ def test_public_shared_members_paths_and_chunks_keep_exact_supports(client, data
     assert (receipt['ok'], receipt['rows_dup']) == (added, duplicates)
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()['items']
     assert sum(r['disposition'] == 'duplicate' for r in records) == duplicates
+    # 'moved': 5 rows of amount 5, as before the second import.
     assert database.q_raw('select count(*) n,sum(amount) amount from flows where case_id=?', [cid]) == [
         {'n': 5 + added, 'amount': Decimal(5 + added)}]
 

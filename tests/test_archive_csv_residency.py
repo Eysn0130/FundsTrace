@@ -68,12 +68,14 @@ def test_public_ordinary_preview_stages_each_member_before_the_next(client, data
         # flow per member record, and differing originals hold the row).
         assert prior_records == [0, 2, 3, 3]
         job = complete(client, cid, view)
-        assert job["stage"] == "done" and job["result"]["ok"] == 3, job
+        # The second member repeats the first's second row: members of one
+        # archive meet as separate files would, so it is that payment
+        # (same-side review of 6f70b3c, item 2), recorded as its duplicate.
+        assert job["stage"] == "done" and (job["result"]["ok"], job["result"]["rows_dup"]) == (2, 1), job
         facts = database.q_raw("select payer_account,payee_account,amount,currency,balance,trade_time,summary from flows where case_id=? order by id", [cid])
         assert [(row["payer_account"], row["payee_account"], row["amount"], row["currency"], row["balance"],
                  row["trade_time"].microsecond, row["summary"]) for row in facts] == [
             ("000SYN-A", "000SYN-B", Decimal("90071992547409.91"), "CNY", None, 123456, ROWS[0][-1]),
-            ("000SYN-C", "000SYN-D", Decimal("0.03"), "USD", Decimal("0.00"), 654321, ROWS[1][-1]),
             ("000SYN-C", "000SYN-D", Decimal("0.03"), "USD", Decimal("0.00"), 654321, ROWS[1][-1]),
         ]
         assert database.q_raw("select member_path,source_row from import_records where case_id=? order by record_no", [cid]) == [

@@ -501,3 +501,13 @@ test('pairs listed for one anchor name the clocks of their two records', () => {
   const [other] = markup([pair('n', '4', '2026-01-03 09:00:00', null, 'separate', { decided: true })]);
   assert.equal(other.basis, '付 2026-01-02 10:00:00 · 收 2026-01-03 09:00:00 · CNY 100.00');
 });
+
+// Ruling on 479c9dd, Q4: an answer the payment cannot hold now says so in the 同笔 column.
+test('a dormant same-pair answer reads as such in the column', () => {
+  const dormant = { group_key: 'd', payer_ids: ['1'], payee_ids: ['2'], member_ids: ['1', '2'], score_same: 90, verdict: 'same',
+    oversize: false, facts: { payer_count: 1, payee_count: 1, amount: '100.00', currency: 'CNY', pair_count: 1, decided: true,
+      pairs: [{ kept: '1', folded: '2', gap_seconds: 20, dates: ['2026-01-02'] }], times: ['2026-01-02 10:00:00', '2026-01-02 10:00:20'],
+      dormant: '这项认定暂不生效：示例原因' } };
+  assert.match(markupHtml([dormant]), /<p class="sg-judgment">这项认定暂不生效：示例原因<\/p>/);
+  assert.doesNotMatch(markupHtml([{ ...dormant, facts: { ...dormant.facts, dormant: undefined } }]), /暂不生效/);
+});

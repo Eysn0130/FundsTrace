@@ -107,8 +107,10 @@ def test_record_pages_keep_duplicate_sources_exact_previews_and_all_filters(clie
     first_page = page(client, base, "records", params, report_queries)
     assert first_page["total"] == 3 and [item["source_row"] for item in first_page["items"]] == [2, 3]
     assert [item["disposition"] for item in first_page["items"]] == ["duplicate", "duplicate"]
-    # Equal fields on different physical source rows remain distinct observations.
-    assert len({item["flow_id"] for item in first_page["items"]}) == 2
+    # Equal fields on two rows of one member: one payment, as the same table
+    # imported alone reads them (same-side review of 4720ea7, item 3; formerly
+    # an archive kept each physical row as an observation of its own).
+    assert len({item["flow_id"] for item in first_page["items"]}) == 1
     for item in first_page["items"]:
         assert isinstance(item["flow_id"], str) and item["member_path"] == "selected.csv"
         assert item["preview"]["amount"] == "9999999999999999.99"
