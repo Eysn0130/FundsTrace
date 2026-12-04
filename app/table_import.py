@@ -419,7 +419,7 @@ PROFILE = VOUCHER_REFERENCE_PROFILE
 # preview asks for it; trial, archive, registered and confirmed layouts keep
 # their own readings.
 STRUCTURE_PROFILES = frozenset({VOUCHER_REFERENCE_PROFILE, VOUCHER_REFERENCE_XLS_PROFILE, COMPACT_DATED_CLOCK_PROFILE,
-                                DEPOSIT_AMOUNT_PROFILE})
+                                DEPOSIT_AMOUNT_PROFILE, TYPED_ENDPOINT_PROFILE, SPLIT_AMOUNT_ENDPOINT_PROFILE})
 # A ZIP member or directory file is read like the same table alone: the
 # current archive member profiles take the reading for ordinary members;
 # registered feedback families and frozen archive versions keep theirs.
@@ -2200,16 +2200,22 @@ def _footer_total_check(row, candidates, sums):
     return differences
 
 
-def _registered_member_family(sheets, profile):
-    """Whether a container member's first header is a registered feedback family."""
-    from . import feedback_import
-    families = (BANK_FEEDBACK_31_COLUMNS, BANK_FEEDBACK_32_COLUMNS, BANK_FEEDBACK_39_COLUMNS,
-                UNIFORM_FEEDBACK_37_COLUMNS, UNIFORM_FEEDBACK_35_COLUMNS, frozenset(feedback_import.COLUMNS))
+def _dedicated_member_family(sheets, profile):
+    """Whether a container member's first header is a family that alone takes a dedicated profile.
+
+    Alone, the 31-column and complete 37-column bank feedback and the
+    39-column workbook are read by their own closed profiles, outside the
+    structure reading; the 28-, 32- and 35-column forms are read with it.
+    """
+    families = (BANK_FEEDBACK_31_COLUMNS, BANK_FEEDBACK_39_COLUMNS, UNIFORM_FEEDBACK_37_COLUMNS)
     for sheet in sheets:
         header_no = _locate_header(sheet["rows"], profile)[0]
         if header_no is not None:
-            names = frozenset(_text(_header_value(cell, profile)) for cell in sheet["rows"][header_no]) - {""}
-            return any(names == family or names == family - {"Unnamed: 35", "Unnamed: 36"} for family in families)
+            header = sheet["rows"][header_no]
+            names = frozenset(_text(_header_value(cell, profile)) for cell in header)
+            # The uniform-37 workbook copy: 35 headings then two blank ones (v186 alone).
+            workbook37 = len(header) == 37 and names - {""} == UNIFORM_FEEDBACK_35_COLUMNS
+            return workbook37 or any(names == family for family in families)
     return False
 
 
@@ -2513,7 +2519,7 @@ def _strict_source_csv(text, profile, trimmed_cells=None, misaligned_rows=None):
         valid = not (auxiliary_rows and header is not None)
         # A width difference anywhere else keeps the existing rule.
         trimmed, closing, misaligned, last_full = {}, (), [], 0
-        if structure and header is not None and not known_auxiliary:
+        if structure and header is not None:
             closing = _closing_notes(rows, start)
             if middle:
                 last_full = max((number for number, row in enumerate(rows[start + 1:], start + 2)
@@ -6101,7 +6107,9 @@ def _reported_endpoint_scope(rows):
         # An untyped instrument alongside a bank number needs a separate
         # disposition, not a second assertion that it is a bank number.
         return bool(groups["账卡号"] and len(present) > 1)
-    return any(affected(row, groups) for row in rows[1:] for groups in sides)
+    # Footer and note lines (打印时间, 以下空白) are never endpoint evidence.
+    return any(affected(row, groups) for row in rows[1:]
+               if not (table_structure_reading.active() and _closing_note(row) is not None) for groups in sides)
 
 
 def _checked_endpoint_profile(rows):
@@ -7408,10 +7416,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             if any(column not in {original_columns[item["index"]] for item in native.get(field, ())}
                    for field, column in mapping.items() if field in ACCOUNT_CARD_FIELDS):
                 raise TableImportError("原表明确区分账号和卡号，不能改作其他端点")
-    if profile not in READING_PROFILES or archive_member and _registered_member_family(sheets, profile):
-        # A selected special layout, or a registered feedback family inside a
-        # container, keeps its own reading for the rest of the parse, as its
-        # saved sessions replay it.
+    if profile not in READING_PROFILES or archive_member and _dedicated_member_family(sheets, profile):
+        # A selected special layout, or a container member that alone would be
+        # read by a dedicated profile, keeps its own reading for the rest of the
+        # parse, as its saved sessions replay it.
         table_structure_reading.pause()
     # Auto-selection is confined to a fresh ordinary delimited preview. Saved
     # sessions replay the parser profile stored with their original preview.

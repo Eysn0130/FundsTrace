@@ -951,3 +951,73 @@ def test_carriers_read_a_workbook_member_of_a_zip_alike(client, make_case):
                       carriers=("alone", "zip", "directory"))
     assert_same_everywhere(results, 2)
 
+
+
+# Review fixes -----------------------------------------------------------
+
+CARD_HEAD = ["交易时间", "交易卡号", "交易账号", "对方账号", "收付标志", "交易金额", "币种", "摘要"]
+CARD_ROWS = [["2024-01-05 09:00:00", "SYN-C1", "SYN-A1", "SYN-X1", "收", "100.00", "CNY", "转账"],
+             ["2024-01-06 09:00:00", "SYN-C1", "SYN-A1", "SYN-X2", "付", "20.00", "CNY", "转账"]]
+
+
+def test_b1_a_footer_is_no_endpoint_evidence_on_any_carrier(client, make_case):
+    closing = ["打印时间：2024-02-01 10:00:00"]
+    for name, payload in (("card-footer.csv", lines(CARD_HEAD, *CARD_ROWS, closing)),
+                          ("card-blank-below.csv", lines(CARD_HEAD, CARD_ROWS[0], ["以下空白"], CARD_ROWS[1]))):
+        results = carried(client, make_case, name, payload)
+        assert_same_everywhere(results, 2)
+        assert results["alone"][2] == {"transaction_valid": 2, table_structure_reading.FOOTER_REASON: 1}
+        assert results["alone"][3] == {"CNY": "120.00"}
+    head = ["交易时间", "交易卡号", "交易账号", "对方账号", "存入金额", "支出金额", "币种", "摘要"]
+    rows = [["2024-01-05 09:00:00", "SYN-C1", "SYN-A1", "SYN-X1", "100.00", "", "CNY", "转账"],
+            ["2024-01-06 09:00:00", "SYN-C1", "SYN-A1", "SYN-X2", "", "20.00", "CNY", "转账"]]
+    results = carried(client, make_case, "deposit-footer.csv", lines(head, *rows, closing))
+    assert_same_everywhere(results, 2)
+    assert results["alone"][3] == {"CNY": "120.00"}
+
+
+def test_b1_an_endpoint_table_with_a_footer_commits_what_it_previewed(client, make_case):
+    # A row with the card but no account is genuine endpoint evidence (v158).
+    rows = [CARD_ROWS[0], ["2024-01-06 09:00:00", "SYN-C1", "", "SYN-X2", "付", "20.00", "CNY", "转账"]]
+    case = make_case()
+    view = preview(client, case, lines(CARD_HEAD, *rows, ["打印时间：2024-02-01 10:00:00"]))
+    summary = view["table_summary"]
+    assert summary["profile"] == table_import.TYPED_ENDPOINT_PROFILE
+    assert summary["reason_counts"].get(table_structure_reading.FOOTER_REASON) == 1
+    base = f"/api/v1/cases/{case}/imports/{view['import_id']}"
+    again = client.post(base + "/preview", json={"mode": view["mode"], "mapping": view["mapping"]})
+    assert again.status_code == 200, again.text
+    again = again.json()
+    assert again["table_summary"]["reason_counts"] == summary["reason_counts"]
+    body = {"mode": again["mode"], "mapping": again["mapping"], "mark_accounts": [],
+            "ready_revision": again["layout_review"]["revision"]}
+    committed_response = client.post(base + "/commit", json=body)
+    assert committed_response.status_code == 200, committed_response.text
+    from test_reported_endpoint_refresh import poll
+    job = poll(client, case, view["import_id"])
+    assert job["stage"] == "done" and job["result"]["ok"] == summary["accepted"], job
+
+
+def feedback_table(columns, footer):
+    import csv
+    rows = [{"交易卡号": "SYN-CARD", "交易账号": "SYN-A", "交易时间": f"2026-01-0{number} 10:00:00", "交易金额": amount,
+             "交易余额": "100.00", "收付标志": direction, "交易对手账卡号": f"SYN-B{number}", "对手户名": "张三",
+             "交易币种": "CNY", "交易是否成功": "1", "交易流水号": f"SYN-T{number}", "摘要说明": "转账",
+             "查询反馈结果原因": "成功"} for number, direction, amount in ((1, "进", "100.00"), (2, "出", "20.00"))]
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream)
+    writer.writerow(columns)
+    writer.writerows([row.get(column, "") for column in columns] for row in rows)
+    if footer:
+        writer.writerow(["打印时间：2026-02-01 10:00:00"])
+    return stream.getvalue().encode()
+
+
+def test_l8_registered_28_and_32_column_layouts_read_alike_alone_and_in_containers(client, make_case):
+    from app.feedback_import import COLUMNS
+    for label, columns in (("28", list(COLUMNS)), ("32", sorted(table_import.BANK_FEEDBACK_32_COLUMNS))):
+        for footer in (False, True):
+            results = carried(client, make_case, f"feedback-{label}-{footer}.csv", feedback_table(columns, footer))
+            assert_same_everywhere(results, 2)
+            assert results["alone"][2].get(table_structure_reading.FOOTER_REASON) == (1 if footer else None), label
+            assert results["alone"][3] == {"CNY": "120.00"}
