@@ -14,8 +14,9 @@ from .cases import ServiceError
 
 _WITNESS_PATH = "/read_source_witness"
 _MCP_PATH = "/mcp"
-# One plain JSON reply per POST reads the same under each of these revisions.
-# A client asking for any other is offered the second. The pinned client first
+# One plain JSON reply per POST reads the same under each of these revisions,
+# latest first. A client asking for any other is offered the latest, as the
+# specification recommends. The pinned client first
 # probes with server/discover offering 2026-07-28, a revision without an
 # initialize handshake; the gate refuses the probe and the client falls back to
 # initialize with 2025-11-25 (run with the pinned host on 2026-12-03). The
@@ -174,7 +175,7 @@ class _ReviewExchange:
             asked = params.get("protocolVersion")
             if type(asked) is not str or not _MCP_VERSION.fullmatch(asked):
                 raise ValueError("Unapproved MCP handshake")
-            answered = asked if asked in _MCP_VERSIONS else _MCP_VERSIONS[1]
+            answered = asked if asked in _MCP_VERSIONS else _MCP_VERSIONS[0]
             self.mcp_versions.append({"method": method, "asked": asked, "answered": answered})
             return {"protocolVersion": answered,
                     "capabilities": {"tools": {"listChanged": False}},

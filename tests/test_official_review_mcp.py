@@ -584,7 +584,7 @@ def test_version_probe_before_the_handshake_is_answered_without_failing_the_revi
     assert seen["initialize"] == (200, {"jsonrpc": "2.0", "id": 2, "result": {
         "protocolVersion": "2025-11-25", "capabilities": {"tools": {"listChanged": False}},
         "serverInfo": {"name": "fundstrace", "version": "1"}}})
-    assert seen["newer"] == "2025-06-18"
+    assert seen["newer"] == "2025-11-25"
     assert seen["initialized"] == (202, b"")
     assert seen["stream"] == seen["end"] == (405, b"")
     assert seen["ping"] == (200, {"jsonrpc": "2.0", "id": 4, "result": {}})
@@ -597,12 +597,12 @@ def test_version_probe_before_the_handshake_is_answered_without_failing_the_revi
     assert done.receipt["mcp_versions"] == [
         {"method": "server/discover", "offered": None, "error": -32601},
         {"method": "initialize", "asked": "2025-11-25", "answered": "2025-11-25"},
-        {"method": "initialize", "asked": "2026-01-01", "answered": "2025-06-18"}]
+        {"method": "initialize", "asked": "2026-01-01", "answered": "2025-11-25"}]
 
 
 def test_handshake_asking_the_probe_only_revision_lands_on_a_listed_revision_and_is_recorded():
     # 2026-07-28 has no initialize handshake. A client that asks for it there is
-    # offered a listed revision, as for any version outside the list.
+    # offered the latest listed revision, as for any version outside the list.
     answered = []
 
     def script(session):
@@ -614,10 +614,29 @@ def test_handshake_asking_the_probe_only_revision_lands_on_a_listed_revision_and
 
     done = _review([says(ANSWER)], script)
 
-    assert answered[0][1]["result"]["protocolVersion"] == "2025-06-18"
+    assert answered[0][1]["result"]["protocolVersion"] == "2025-11-25"
     assert (done.answer, done.stage) == (ANSWER, "terminal_matched")
     assert done.receipt["mcp_versions"] == [
-        LANDING[0], {"method": "initialize", "asked": "2026-07-28", "answered": "2025-06-18"}]
+        LANDING[0], {"method": "initialize", "asked": "2026-07-28", "answered": "2025-11-25"}]
+
+
+@pytest.mark.parametrize("asked, answered", [
+    ("2025-11-25", "2025-11-25"), ("2025-06-18", "2025-06-18"), ("2025-03-26", "2025-03-26"),
+    ("2024-11-05", "2024-11-05"), ("2024-10-07", "2025-11-25"), ("2026-01-01", "2025-11-25"),
+    ("2026-07-28", "2025-11-25"), ("9999-12-31", "2025-11-25"),
+])
+def test_handshake_echoes_a_listed_revision_and_answers_any_other_with_the_latest(asked, answered):
+    replies = []
+
+    def script(session):
+        replies.append(session.rpc("initialize", {"protocolVersion": asked, "capabilities": {},
+                                                  "clientInfo": {"name": "synthetic-host", "version": "0"}}))
+        return ""
+
+    done = _review([], script)
+
+    assert replies[0][1]["result"]["protocolVersion"] == answered
+    assert done.stage == "review_unavailable" and done.seen == []
 
 
 @pytest.mark.parametrize("params", [
