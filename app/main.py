@@ -1260,6 +1260,11 @@ def track_bulk(body: BulkTrackIn):
                 "is_main": acct in mains,
                 "ordering": {key: navigation[key] for key in ("status", "reasons")},
             })
+            if not picked:
+                # Why nothing extends this anchor (F28): not a main account, the
+                # ledger cannot say (ordering.reasons) or no record on that side.
+                detail[-1]["reason"] = ("not_main" if navigation["status"] == "not_main" else
+                                        "undetermined" if navigation["reasons"] else "no_candidates")
             if acct in mains and destination is None:
                 from . import principal_evidence
                 detail[-1]["principal"] = principal_evidence.tracking_result(body.case_id, acct, f, rows, body.direction)

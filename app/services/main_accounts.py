@@ -4,9 +4,10 @@ HTTP adapters own case guards and transaction boundaries. Import callers retain
 their existing import transaction when recording automatic evidence.
 """
 
+import json
 import unicodedata
 
-from app import db, evidence_resolution
+from app import counterparty, db, evidence_resolution
 from .cases import ServiceError
 
 
@@ -52,22 +53,52 @@ def _auto_detect_main(batch_id: int, case_id: int):
             marked.append({**mark_automatic(case_id, d["acct"], d["nm"]), "flows": d["c"], "total": total})
         return {"accounts": marked, "account": marked[0]["account"], "name": marked[0]["name"],
                 "flows": total, "total": total}
-    # 2) 占比后备
+    return _share_rule(batch_id, case_id, total)
+
+
+def _share_rule(batch_id: int, case_id: int, total=None):
+    """2) 占比后备：无本方列的流水（含每行写付款方、收款方的双边表），一个账号在
+    ≥90% 的行里出现在付或收一端即为本表主账号，依据写明所在原列（F28）。"""
+    if total is None:
+        total = db.q("select count(*) c from flows where batch_id = ? and case_id = ?", [batch_id, case_id])[0]["c"]
+    if not total:
+        return None
     candidates = db.q("""
-        select acct, count(distinct id) c, max(nm) nm from (
-            select id, trim(payer_account) acct, payer_name nm from flows
+        select acct, count(distinct id) c, max(nm) nm, bool_or(side = 'payer') as payer_side,
+               bool_or(side = 'payee') as payee_side from (
+            select id, trim(payer_account) acct, payer_name nm, 'payer' side from flows
               where batch_id = ? and case_id = ? and payer_account is not null and trim(payer_account) <> ''
             union all
-            select id, trim(payee_account), payee_name from flows
+            select id, trim(payee_account), payee_name, 'payee' from flows
               where batch_id = ? and case_id = ? and payee_account is not null and trim(payee_account) <> ''
-        ) group by acct order by c desc, acct limit 2
+        ) where not """ + counterparty.sql_is_placeholder("acct") + """
+        group by acct order by c desc, acct limit 2
     """, [batch_id, case_id, batch_id, case_id])
     if not candidates or candidates[0]["c"] < total * 0.9:
-        return None   # 双边流水/多户混合批次，无法可靠识别
+        return None   # 多户混合批次，没有账号达到占比，无法可靠识别
     cand = candidates[0]
     if len(candidates) > 1 and candidates[1]["c"] == cand["c"]:
         return None  # 同等占比没有可辨别的本方，不按字母顺序任意选一个。
-    return {**mark_automatic(case_id, cand["acct"], cand["nm"]), "flows": cand["c"], "total": total}
+    basis = {"rule": "endpoint_share", "rows": cand["c"], "total": total,
+             "columns": _endpoint_columns(batch_id, case_id, [side for side in ("payer", "payee") if cand[side + "_side"]])}
+    return {**mark_automatic(case_id, cand["acct"], cand["nm"]), "flows": cand["c"], "total": total, "basis": basis}
+
+
+def _endpoint_columns(batch_id, case_id, sides):
+    """The original headings the batch's endpoint roles were read from; the role names otherwise."""
+    headings = {}
+    for row in db.q("""select distinct s.mapping_json from import_sources s
+            join flow_sources fs on fs.case_id=s.case_id and fs.source_id=s.source_id
+            join flows f on f.case_id=fs.case_id and f.id=fs.flow_id
+            where f.case_id=? and f.batch_id=?""", [case_id, batch_id]):
+        try:
+            mapping = json.loads(row["mapping_json"] or "{}")
+        except ValueError:
+            continue
+        for side in sides:
+            if isinstance(mapping, dict) and isinstance(mapping.get(side + "_account"), str):
+                headings.setdefault(side, mapping[side + "_account"])
+    return [headings.get(side, side + "_account") for side in sides]
 
 
 _CASE_ACCOUNTS_SQL = """
@@ -88,11 +119,12 @@ _CASE_ACCOUNTS_SQL = """
 
 
 def auto_detect_all(case_id: int):
-    """扫描当前案件的全部单账户（模式B）批次，自动识别主账号（存量数据一键识别）"""
-    batches = db.q("select id, filename from batches where case_id = ? and mode = 'B' order by id", [case_id])
+    """扫描当前案件的全部批次，自动识别主账号（存量数据一键识别）：单账户（模式B）批次先按
+    本方声明再按占比；双边表等其他批次只按占比（F28）。"""
+    batches = db.q("select id, filename, mode from batches where case_id = ? order by id", [case_id])
     detected, seen = [], set()
     for b in batches:
-        d = _auto_detect_main(b["id"], case_id)
+        d = _auto_detect_main(b["id"], case_id) if b["mode"] == "B" else _share_rule(b["id"], case_id)
         for account in (d.get("accounts", [d]) if d else []):
             if account["account"] not in seen:
                 seen.add(account["account"])
