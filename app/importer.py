@@ -69,6 +69,8 @@ READING_SYNONYMS = {
     "payer_name": ["汇款人名称", "汇款人户名"],
     "payer_account": ["汇款人账号"],
     "amount": ["发生额", "人民币金额", "trx_amt", "txn_amt"],
+    # 可用余额 stays out: the balance chain does not read an available balance.
+    "balance": ["联机余额"],
     "currency": ["货币代号"],
     "summary": ["交易说明"],
     "self_account": ["主账号", "账户账号", "支付账号", "支付账户", "支付账户号"],

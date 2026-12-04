@@ -468,6 +468,17 @@ def test_an_own_account_name_and_an_available_balance_are_not_misplaced(client, 
     assert view["mapping"]["amount"] == "交易金额" and "可用余额" not in view["mapping"].values()
 
 
+def test_an_online_balance_is_the_balance_and_an_available_balance_is_not(client, make_case):
+    case = make_case()
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "联机余额", "可用余额"]
+    rows = [["2024-01-05 09:00:00", "SYN-0001", "SYN-0002", "收", "100.00", "1100.00", "1050.00"]]
+    view = preview(client, case, lines(head, *rows))
+    assert view["table_summary"]["accepted"] == 1 and view["mapping"]["balance"] == "联机余额"
+    assert "可用余额" not in view["mapping"].values()
+    _job, flows, _stats = committed(client, case, view)
+    assert flows[0]["balance"] == "1100.00"
+
+
 def test_a_remitter_account_of_a_two_party_table_is_the_payer(client, make_case):
     case = make_case()
     head = ["交易时间", "汇款人账号", "汇款人名称", "收款人账号", "收款人名称", "交易金额"]
