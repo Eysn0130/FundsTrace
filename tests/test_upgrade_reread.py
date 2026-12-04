@@ -9,6 +9,7 @@ since. Synthetic statements only.
 """
 from decimal import Decimal
 import json
+import time
 
 import pytest
 
@@ -368,3 +369,33 @@ def test_a_same_side_verdict_survives_the_reread(client, database, make_case, mo
     assert database.q("select count(*) n from import_sessions where case_id=? and request_json like '%_upgrade_reread%'",
                       [cid])[0]["n"] == 4
     assert open_pairs() == judged
+
+
+def test_an_original_a_fresh_upload_would_not_preview_alike_waits_for_review(client, database, old_case, monkeypatch):
+    cid = old_case
+    [session] = database.q_raw("select import_id,request_json from import_sessions where case_id=?", [cid])
+    # Previewed in an intake trial: a plain upload of the same bytes takes other inputs.
+    request = {**json.loads(session["request_json"]), imports._NARRATIVE_DECISIONS: True}
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), session["import_id"]])
+    before = facts(database, cid)
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert facts(database, cid) == before
+    [waiting] = status(client, cid)["needs_review"]
+    assert waiting["reason"] == "reread_needs_review"
+
+
+def test_on_the_desktop_the_reread_begins_after_the_workbench_first_screen(client, old_case, monkeypatch):
+    cid = old_case
+    monkeypatch.setattr(imports, "_activity", {"page": None, "expected": False, "done": set()})
+    monkeypatch.setattr(imports, "_FIRST_SCREEN_LIMIT", 30.0)
+    imports.expect_first_screen()
+    upgrade(monkeypatch)
+    upgrade_reread.start_background()
+    time.sleep(1.0)
+    assert status(client, cid)["state"] == "none" and counted(client, cid) == (2, "130.00")
+    for path in ("/", "/api/cases", "/api/stats"):
+        imports.note_request(path)
+        imports.note_response(path)
+    upgrade_reread.wait_idle()
+    assert status(client, cid)["state"] == "current"

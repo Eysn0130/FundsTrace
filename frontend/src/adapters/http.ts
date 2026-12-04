@@ -66,6 +66,10 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
     run(signal, combined => importIntakePage(caseId, sourceId, member, page, combined));
   if (downloadIntakeMember) client.downloadIntakeMember = (sourceId, member, filename, signal) =>
     run(signal, combined => downloadIntakeMember(caseId, sourceId, member, filename, combined));
+  const { reread, revertReread, applyReread } = transport;
+  if (reread) client.reread = signal => run(signal, combined => reread(caseId, combined));
+  if (revertReread) client.revertReread = signal => run(signal, combined => revertReread(caseId, combined));
+  if (applyReread) client.applyReread = signal => run(signal, combined => applyReread(caseId, combined));
   const { importSourceMetadata, withdrawImportSource } = transport;
   if (importSourceMetadata) client.importSourceMetadata = (sourceId, signal) => run(signal, combined => importSourceMetadata(caseId, sourceId, combined));
   if (withdrawImportSource) client.withdrawImportSource = (sourceId, batchId, signal) => run(signal, combined => withdrawImportSource(caseId, sourceId, batchId, combined));

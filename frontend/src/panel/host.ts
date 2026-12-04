@@ -1,6 +1,7 @@
 import type { CaseStats, CleanupResult, CommitRequest, FlowPage, FlowSourceList, ImportJob, ImportPreview, ImportSourceMetadata, ImportRecordPage, ImportReviewPage, ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSessionList, RepreviewRequest, WithdrawnImport, ImportAssistanceRequest, ImportBalanceRoleTrialRequest, ImportPostingRoleTrialRequest, ModelTrialResult } from '../../../contracts/api-v1';
 import type { ImportReferenceTrialRequest, ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview } from '../../../contracts/api-v1';
 import type { ImportColumnEvidence, ImportColumnEvidenceRequest, IntakeReceipt, ModelTrialStatus } from '../../../contracts/api-v1';
+import type { RereadStatus } from '../../../contracts/api-v1';
 
 export const FUNDS_PANEL_VERSION = 'funds-panel.v1' as const;
 
@@ -45,6 +46,10 @@ export interface FundsCaseClientV1 {
   importReportAccounts?(sourceId: string, query: FundsReportAccountQueryV1, signal?: AbortSignal): Promise<ImportReportAccountOptions>;
   sources(flowId: string, page?: number, signal?: AbortSignal): Promise<FlowSourceList>;
   cleanup(dryRun: boolean, signal?: AbortSignal): Promise<CleanupResult>;
+  /** Re-reading retained originals after an upgrade (P5); a host may leave these out. */
+  reread?(signal?: AbortSignal): Promise<RereadStatus>;
+  revertReread?(signal?: AbortSignal): Promise<RereadStatus>;
+  applyReread?(signal?: AbortSignal): Promise<RereadStatus>;
 }
 
 export interface FundsHostActionsV1 {

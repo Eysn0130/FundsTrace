@@ -1,0 +1,89 @@
+import { useEffect, useRef, useState } from 'react';
+import type { RereadFact, RereadStatus } from '../../../contracts/api-v1';
+import type { FundsCaseClientV1 } from '../panel/host';
+import { linkAbortSignal } from '../panel/cancellation';
+
+const changes = { added: '新增', removed: '移除', changed: '金额变化' } as const;
+
+// Exact decimal strings as the service gives them; never converted to numbers.
+const fact = (value: RereadFact | null) => value
+  ? `${value.amount} ${value.currency ?? ''} ${value.payer_account ?? '—'}→${value.payee_account ?? '—'}` : '不计入';
+
+/** The revision an upgrade re-read wrote for this case (decision P5): what changed, and one-click revert. */
+export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, interval = 1500 }: {
+  client: FundsCaseClientV1; caseId: string; scopeSignal: AbortSignal; onChanged?: () => void; interval?: number;
+}) {
+  const [status, setStatus] = useState<RereadStatus | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [reload, setReload] = useState(0);
+  const lifetime = useRef(new AbortController());
+  useEffect(() => {
+    if (lifetime.current.signal.aborted) lifetime.current = new AbortController();
+    const controller = lifetime.current;
+    const unlink = linkAbortSignal(scopeSignal, controller);
+    return () => { unlink(); controller.abort(); };
+  }, [scopeSignal]);
+  useEffect(() => {
+    const read = client.reread;
+    if (!read) return;
+    const controller = new AbortController(); let active = true; let timer: ReturnType<typeof setTimeout>;
+    const unlink = linkAbortSignal(scopeSignal, controller);
+    const load = async () => {
+      try {
+        const value = await read(controller.signal);
+        if (!active || controller.signal.aborted) return;
+        if (value.case_id !== caseId) throw new Error('升级重读状态与当前案件不一致。');
+        setStatus(value); setError('');
+        if (value.state === 'running' || value.state === 'pending') timer = setTimeout(() => void load(), interval);
+      } catch (reason) { if (active && !controller.signal.aborted && (reason as Error).name !== 'AbortError') setError((reason as Error).message); }
+    };
+    void load();
+    return () => { active = false; clearTimeout(timer); unlink(); controller.abort(); };
+  }, [client, caseId, scopeSignal, reload, interval]);
+  const act = async (method?: (signal?: AbortSignal) => Promise<RereadStatus>) => {
+    const signal = lifetime.current.signal;
+    if (!method || busy || signal.aborted) return;
+    setBusy(true); setError(''); setConfirming(false);
+    try {
+      const value = await method(signal);
+      if (signal.aborted) return;
+      if (value.case_id !== caseId) throw new Error('升级重读状态与当前案件不一致。');
+      setStatus(value); onChanged?.(); setReload(count => count + 1);
+    } catch (reason) { if (!signal.aborted) setError((reason as Error).message); }
+    finally { if (!signal.aborted) setBusy(false); }
+  };
+  if (!client.reread) return null;
+  const alert = error ? <div role="alert" className="error-banner">{error}</div> : null;
+  if (!status || status.case_id !== caseId) return alert;
+  const { state, summary, progress, needs_review: review } = status;
+  if (state === 'none' && !review.length) return alert;
+  return <section className="upgrade-reread" aria-label="升级后重读">
+    <h3>升级后按新版本重读</h3>
+    {(state === 'running' || state === 'pending') && <p role="status">{progress && progress.total
+      ? `正在按新版本重读本案保存的原文件（${progress.done}/${progress.total}）…` : '已排队按新版本重读本案保存的原文件；有导入进行中时，下次启动再重读。'}</p>}
+    {state === 'current' && status.message && <p>{status.message}</p>}
+    {state === 'current' && summary && summary.by_currency.map(entry => <p key={entry.currency} className="source-note">
+      {`${entry.currency || '未知币种'}：新增 ${entry.added} 笔（${entry.added_amount}），移除 ${entry.removed} 笔（${entry.removed_amount}），金额变化 ${entry.changed} 笔`}</p>)}
+    {state === 'current' && summary && summary.rows.length > 0 && <details>
+      <summary>{`查看变化的原行（${summary.rows.length}${summary.total > summary.rows.length ? ` / 共 ${summary.total}` : ''}）`}</summary>
+      <ul>{summary.rows.map(row => <li key={`${row.member_path}:${row.source_row}:${row.change}`}>
+        {`${row.member_path} 第 ${row.source_row} 行 · ${changes[row.change]} · ${fact(row.before)} → ${fact(row.after)}`}</li>)}</ul>
+    </details>}
+    {state === 'current' && (status.revert_available
+      ? (confirming
+        ? <div className="upgrade-reread-confirm"><p>退回后本案恢复到升级前的流水和认定，画布布局不变；之后可以重新应用升级。</p>
+          <button className="button secondary" disabled={busy} onClick={() => void act(client.revertReread)}>确认退回</button>
+          <button className="text-button" disabled={busy} onClick={() => setConfirming(false)}>取消</button></div>
+        : <button className="button secondary" disabled={busy || !client.revertReread} onClick={() => setConfirming(true)}>退回上一修订</button>)
+      : status.revert_blocked && <p className="source-note">{status.revert_blocked}</p>)}
+    {state === 'reverted' && <><p>已退回升级前的修订；之后启动不再自动重读这一版本。</p>
+      <button className="button secondary" disabled={busy || !client.applyReread} onClick={() => void act(client.applyReread)}>重新应用升级</button></>}
+    {state === 'failed' && <><p>按新版本重读没有完成，案件保持原样。</p>
+      <button className="button secondary" disabled={busy || !client.applyReread} onClick={() => void act(client.applyReread)}>重新尝试</button></>}
+    {review.length > 0 && <div className="source-note"><p>以下原件按新版本读法需要重新预览确认，没有自动重读：</p>
+      <ul>{review.map(item => <li key={item.source_id}>{item.filename}</li>)}</ul></div>}
+    {alert}
+  </section>;
+}

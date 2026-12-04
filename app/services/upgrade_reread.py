@@ -264,20 +264,28 @@ def _prepare(case_id, old):
     """A new session reading this original as a new upload would, committed but not yet written."""
     from . import imports
     from ..api.models import CommitRequest
-    with imports._source(old, snapshot=True) as stream:
-        preview = imports._upload_sync(threading.Event(), case_id, stream, old["filename"], "v1")
+    # As for an import redone after an update (F45): the original is previewed as
+    # a fresh upload of it would be, and committed only when that upload would
+    # commit on its own and maps it as its import did.
+    frozen = json.loads(old["request_json"] or "{}")
+    if not imports._fresh_upload_reproduces(old, frozen):
+        raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
+    surface = old["surface"]
+    with imports._source(old, snapshot=True) as stream, imports._preview_lock:
+        preview = imports._upload_sync(threading.Event(), case_id, stream, old["filename"], surface)
     new_id = preview["import_id"]
     try:
-        # As for an import redone after an update (F45): only a preview that needs
-        # no confirmation and maps the original as its import did is committed.
-        frozen = json.loads(old["request_json"] or "{}")
-        if (not preview.get("automatic") or preview.get("mode") != frozen.get("mode")
+        if (preview.get("automatic") is not True or preview.get("mode") != frozen.get("mode")
                 or preview.get("mapping") != frozen.get("mapping")):
             raise ServiceError(409, "reread_needs_review", "新版本读法需要人工核对这份原件的映射")
-        revision = (preview.get("layout_review") or {}).get("revision")
+        evidence = preview.get("ready_evidence") or preview.get("layout_review") or {}
+        revision = evidence.get("revision") if surface == "v1" else None
+        # The user's own-account choice is read again; main marks are kept as they are.
         body = CommitRequest(mode=preview["mode"], mapping=preview["mapping"], mark_accounts=[],
-                             **({"ready_revision": revision} if revision else {}))
-        imports._commit(case_id, new_id, body, "v1", start=False, extra={imports.UPGRADE_REREAD_KEY: old["import_id"]})
+                             self_accounts=frozen.get("self_accounts") or [],
+                             **({"ready_revision": revision} if revision else {}),
+                             **({"reference_policy": frozen["reference_policy"]} if frozen.get("reference_policy") else {}))
+        imports._commit(case_id, new_id, body, surface, start=False, extra={imports.UPGRADE_REREAD_KEY: old["import_id"]})
         with db._lock:
             session = db.q_raw("select * from import_sessions where import_id=?", [new_id])[0]
         return new_id, imports._parse_committed(session, json.loads(session["request_json"]))
@@ -414,6 +422,7 @@ def run_pending():
         return counts
     from . import imports
     imports.wait_resumed()  # interrupted imports are redone first (F45)
+    imports._await_first_screen()  # and the workbench's first screen is answered first
     cleanup()
     for case_id in _due():
         outcome = reread_case(case_id)
