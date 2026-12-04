@@ -59,7 +59,7 @@ def test_transaction_time_is_not_conflicted_by_independent_posting_time(client, 
 
 
 @pytest.mark.parametrize("route", ["single", "directory", "zip"])
-def test_posting_only_does_not_become_transaction_time(client, make_case, route):
+def test_a_posting_time_alone_gives_the_transaction_day_never_its_clock(client, make_case, route):
     cid = make_case("Synthetic posting only")
     view = upload(client, cid, payload({"记账时间": "2026-01-03 02:03:04.000005"}), route)
     # Ruling P1 (table-structure-reading-v1): an ordinary table whose only
@@ -76,6 +76,7 @@ def test_posting_only_does_not_become_transaction_time(client, make_case, route)
     assert evidence["ordinary_time_role"] == "unspecified"
     assert evidence["values"][0]["role"] == "posting"
     assert evidence["values"][0]["raw"] == "2026-01-03 02:03:04.000005"
+    assert json.loads(record["details"]["table_structure_basis"])["time"] == "交易时间取自记账时间"
 
 
 @pytest.mark.parametrize("value,utc,offset", [
@@ -137,7 +138,7 @@ def test_two_explicit_transaction_times_still_conflict(client, make_case):
     assert journal(client, cid, view)["reason_code"] == "conflicting_time"
 
 
-def test_mapping_explicit_receipt_time_cannot_make_it_transaction_time(client, make_case):
+def test_an_acceptance_time_alone_gives_the_transaction_day_even_when_mapped(client, make_case):
     cid = make_case("Synthetic explicit receipt time")
     view = upload(client, cid, payload({"受理时间": "2026-01-03 02:03:04.000005"}))
     # Ruling P1: the acceptance time alone gives the transaction day by rule;
@@ -151,6 +152,7 @@ def test_mapping_explicit_receipt_time_cannot_make_it_transaction_time(client, m
     assert complete(client, cid, repreviewed)["stage"] == "done"
     [flow] = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
     assert flow["trade_time"].replace("T", " ")[:19] in ("2026-01-03", "2026-01-03 00:00:00")
+    assert "02:03:04" not in flow["trade_time"]
 
 
 def test_closed_receipt_declaration_is_scoped_to_its_own_row(client, make_case):

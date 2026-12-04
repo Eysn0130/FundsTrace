@@ -7913,6 +7913,11 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         row, headers, row_candidates, outcome, declarations, header_row=document["header_rows"][-1],
                         source_row=index, error_cells=direction_error_cells, interpreter=interpreter, options=options)
                 result, disposition, reason, parsed_details = outcome
+                if structure and result is not None and (posted := next((
+                        item for item in candidates.get("trade_time", ())
+                        if item.get("posting_date_only") and _time(_value(row, item)) is not None), None)):
+                    # Ruling P1: the record names the column that gave its day (L11).
+                    structure_notes["time"] = f"交易时间取自{_text(_header_value(headers[posted['index']], profile))}"
                 if own_account and "source_account_column" in parsed_details:
                     parsed_details["source_account_column"] = own_account["source"]
                 if money_problem and disposition not in {"non_transaction", "auxiliary"}:

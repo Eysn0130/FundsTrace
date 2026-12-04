@@ -368,6 +368,10 @@ def test_trial_template_direction_uses_existing_enums_on_the_registered_source(
     assert complete(client, cid, view)["result"]["ok"] == 2
     assert complete(client, ordinary, old)["result"]["ok"] == ordinary_rows
     expected = {("00023456", "00012345", "8.34"), ("00012345", "00023456", "2.15")}
+    # The ordinary reading books 进 as received by the own card and 出 as paid.
+    ordinary_flows = client.get(f"/api/v1/cases/{ordinary}/flows").json()["items"]
+    assert {(row["payer_account"], row["payee_account"], row["amount"]) for row in ordinary_flows} == (
+        expected if ordinary_rows else set())
     with database._lock:
         database._con.close()
         database._con = None
