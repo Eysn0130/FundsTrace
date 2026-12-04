@@ -78,24 +78,23 @@ licensing.machine_code=lambda:'SYNTHETIC-CRASH-TEST'
 licensing.save_key(licensing.issue(licensing.machine_code()))
 from app.main import app
 with TestClient(app) as client:
-    response=client.get(f'/api/v1/cases/{cid}/imports/{iid}')
-    assert response.status_code==200,response.text
-    job=response.json()
+    # No user action: an interrupted commit is redone once from its retained original.
+    for _ in range(2000):
+        response=client.get(f'/api/v1/cases/{cid}/imports/{iid}')
+        assert response.status_code==200,response.text
+        job=response.json()
+        if job['stage'] in ('done','error'):
+            break
+        time.sleep(.005)
     assert client.get(f'/api/v1/cases/1/imports/{iid}').status_code==404
-assert imports.recover_interrupted()=={'recovered':0}
+assert imports.recover_interrupted()=={'recovered':0,'resumed':0}
 assert imports.list_sessions(cid)['items'][0]['filename']=='合成 流水.csv'
 initial_stage=job['stage']
-if initial_stage=='error':
-    assert job['error_code']=='import_interrupted' and job['recoverable']
-    for table in ('flows','batches','main_accounts','import_sources','flow_sources'):
-        assert db.q(f'select count(*) n from {table}')[0]['n']==0,table
-    assert job['result'] is None
-else:
-    assert initial_stage=='done' and job['result']['ok']==1
+assert initial_stage=='done' and job['result']['ok']==1
 request=imports.list_sessions(cid)['items'][0]['request']
 assert request['mark_accounts']==[]
 started=imports.commit(cid,iid,CommitRequest(**request))['started']
-assert started==(initial_stage=='error')
+assert started is False
 for _ in range(1000):
     job=imports.progress(cid,iid)
     if job['stage'] in ('done','error'): break
@@ -109,7 +108,7 @@ assert db.q_raw('select cast(amount as varchar) amount from flows')[0]['amount']
 if os.environ['LEGACY_SCHEMA']=='1':
     assert db.q('select scale from focus_nodes where case_id=0')[0]['scale']==1.6
     assert {'crop_cx','crop_cy','crop_r'} <= {r['name'] for r in db.q("pragma table_info('account_photos')")}
-print(json.dumps({'initial_stage':initial_stage,'started':started,'final_stage':job['stage']}))
+print(json.dumps({'initial_stage':initial_stage,'resumed':job['resumed_after_restart'],'started':started,'final_stage':job['stage']}))
 db._con.close()
 db._con=None
 '''
@@ -134,7 +133,7 @@ import json
 from app import db
 from app.services import imports
 db._start_ckpt=lambda:None
-assert imports.recover_interrupted()=={'recovered':0}
+assert imports.recover_interrupted()=={'recovered':0,'resumed':0}
 assert db.q('select count(*) n from import_sessions')[0]['n']==0
 assert not list((db.DATA_DIR/'uploads').glob('*')), 'Parser interruption left an unregistered original upload'
 for table in ('flows','batches','main_accounts','import_sources','flow_sources'):
@@ -158,10 +157,10 @@ def test_preview_parser_process_exit_never_persists_an_unregistered_original(tmp
     assert reopened.returncode == 0, reopened.stdout + reopened.stderr
 
 
-@pytest.mark.parametrize("phase,exit_code,initial", [("during_write", 79, "error"), ("after_receipt", 80, "done"),
-                                                     ("after_data_commit", 82, "done")])
+@pytest.mark.parametrize("phase,exit_code,resumed", [("during_write", 79, True), ("after_receipt", 80, False),
+                                                     ("after_data_commit", 82, False)])
 @pytest.mark.parametrize("legacy_schema", [False, True], ids=["fresh", "upgraded"])
-def test_real_process_interruption_and_committed_receipt_reopen(tmp_path, phase, exit_code, initial, legacy_schema):
+def test_real_process_interruption_and_committed_receipt_reopen(tmp_path, phase, exit_code, resumed, legacy_schema):
     runtime = tmp_path / "中文 空格 任务"
     env = {**os.environ, "FUND_DATA_DIR": str(runtime), "MPLCONFIGDIR": str(tmp_path / "mpl"),
            "FUNDS_TRACE_LICENSE_SECRET": "synthetic-crash-key-not-for-use", "CRASH_PHASE": phase,
@@ -172,4 +171,6 @@ def test_real_process_interruption_and_committed_receipt_reopen(tmp_path, phase,
     recovered = subprocess.run([sys.executable, "-c", RECOVER], cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30)
     assert recovered.returncode == 0, recovered.stdout + recovered.stderr
     result = json.loads(recovered.stdout)
-    assert result == {"initial_stage": initial, "started": initial == "error", "final_stage": "done"}
+    # A write interrupted mid-commit is redone once at startup (decision P6); a committed
+    # receipt only has its completion reported. Either way one batch, never two.
+    assert result == {"initial_stage": "done", "resumed": resumed, "started": False, "final_stage": "done"}

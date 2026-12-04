@@ -167,17 +167,19 @@ def test_case_surface_isolation_and_legacy_single_bind(database, make_case):
     assert imports.list_sessions(str(other))["items"] == []
 
 
-def test_restart_recovery_marks_old_owner_only_and_does_not_replay(database, make_case):
+def test_restart_recovery_marks_old_owner_only_and_does_not_replay_an_unconfirmed_session(database, make_case):
+    # Only a frozen commit request is redone (test_import_auto_resume); a session
+    # never confirmed by the user waits for that confirmation.
     cid = make_case()
     old = upload(cid)["import_id"]
     current = upload(cid)["import_id"]
     database.x("update import_sessions set stage='importing',owner_token='previous-process',done=1 where import_id=?", [old])
     database.x("update import_sessions set stage='parsing',owner_token=? where import_id=?", [imports.OWNER_TOKEN, current])
-    assert imports.recover_interrupted() == {"recovered": 1}
+    assert imports.recover_interrupted() == {"recovered": 1, "resumed": 0}
     job = imports.progress(str(cid), old)
     assert job["stage"] == "error" and job["error_code"] == "import_interrupted" and job["recoverable"]
     assert imports.progress(str(cid), current)["stage"] == "parsing"
-    assert imports.recover_interrupted() == {"recovered": 0}
+    assert imports.recover_interrupted() == {"recovered": 0, "resumed": 0}
     assert database.q("select count(*) n from batches")[0]["n"] == 0
 
 
@@ -202,7 +204,7 @@ def test_restart_completes_a_committed_receipt_and_progress_hides_it_until_done(
         assert job["stage"] == "importing" and job["result"] is None
     assert all(item["result"] is None for item in imports.list_sessions(str(cid))["items"]
                if item["import_id"] in (old, current))
-    assert imports.recover_interrupted() == {"recovered": 0}
+    assert imports.recover_interrupted() == {"recovered": 0, "resumed": 0}
     job = imports.progress(str(cid), old)
     assert job["stage"] == "done" and job["error_code"] is None and job["result"] == finished["result"]
     assert imports.progress(str(cid), current)["stage"] == "importing"
@@ -247,7 +249,7 @@ def test_a_completion_report_that_keeps_failing_stays_hidden_until_restart(datab
     monkeypatch.setattr(database, "x", real_x)
     imports._unreported.clear()
     database.x("update import_sessions set owner_token='previous-process' where import_id=?", [iid])
-    assert imports.recover_interrupted() == {"recovered": 0}
+    assert imports.recover_interrupted() == {"recovered": 0, "resumed": 0}
     job = imports.progress(str(cid), iid)
     assert job["stage"] == "done" and job["result"]["ok"] == flows
     assert database.q("select count(*) n from flows where case_id=?", [cid])[0]["n"] == flows
