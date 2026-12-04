@@ -2167,16 +2167,40 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums):
     return kind if index > bound["row"] else None
 
 
+def _sum_side(row, candidates):
+    """The written direction a row's amounts are summed under, else "" (L10)."""
+    return next((table_structure_reading.plain(_text(_value(row, item))) for item in candidates.get("direction", ())
+                 if _text(_value(row, item))), "")
+
+
+def _add_to_sums(sums, row, candidates):
+    """Add a row's amounts to the page and region sums of each column, by direction and in all."""
+    side = _sum_side(row, candidates)
+    for field in _FOOTER_MONEY_FIELDS:
+        for item in candidates.get(field, ()):
+            if (value := _money(_value(row, item), item)[0]) is not None:
+                for key in {(item["index"], None), (item["index"], side)}:
+                    page, region = sums.get(key, (Decimal(0), Decimal(0)))
+                    sums[key] = (page + value, region + value)
+
+
 def _summary_total(row, candidates, sums):
+    """Whether a row written like a transaction is the total of the rows it closes.
+
+    Its amount must be the page's sum of the rows written with the same
+    direction (a 付 total sums the 付 rows); a total with no direction is
+    compared with the whole column (L10).
+    """
     if not any(table_structure_reading.total_cell(_text(_value(row, item))) for item in candidates.get("summary", ())):
         return None
     if any(_text(_value(row, item)) for field in ("counter_account", "counter_card", "counter_name", "trade_no")
            for item in candidates.get(field, ())):
         return None
+    side = _sum_side(row, candidates) or None
     stated = [(item["index"], _money(_value(row, item), item)[0]) for field in _FOOTER_MONEY_FIELDS
               for item in candidates.get(field, ())]
     stated = [(column, value) for column, value in stated if value is not None]
-    if not stated or any(value != sums.get(column, (None,))[0] for column, value in stated):
+    if not stated or any(value != sums.get((column, side), (None,))[0] for column, value in stated):
         return None
     return "total"
 
@@ -2193,7 +2217,7 @@ def _footer_total_check(row, candidates, sums):
             stated = _money(_value(row, item), item)[0]
             if stated is None:
                 continue
-            page, region = sums.get(item["index"], (Decimal(0), Decimal(0)))
+            page, region = sums.get((item["index"], None), (Decimal(0), Decimal(0)))
             if stated not in (page, region):
                 differences.append({"column": item["index"] + 1, "stated": format(stated, ".2f"),
                                     "computed": format(page, ".2f")})
@@ -7871,11 +7895,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     money_problem, unit_origin = "unknown_unit", workbook_money_issues[sheet["path"]]
                 interpreted = True
                 if structure:
-                    for field in ("amount", "income_amt", "expense_amt"):
-                        for item in candidates.get(field, ()):
-                            if (value := _money(_value(row, item), item)[0]) is not None:
-                                page, region = page_sums.get(item["index"], (Decimal(0), Decimal(0)))
-                                page_sums[item["index"]] = (page + value, region + value)
+                    _add_to_sums(page_sums, row, candidates)
                 if own_account:
                     # The own account stated above the header (F3), cited per row.
                     row_money_candidates = {**row_money_candidates, **own_account["candidates"]}

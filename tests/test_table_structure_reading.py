@@ -894,7 +894,8 @@ def test_carriers_read_split_headings_alike(client, make_case):
 
 
 def test_carriers_read_footer_lines_alike(client, make_case):
-    total = ["2024-01-07 10:02:00", "SYN-0001", "张三", "", "", "付", "120.00", "CNY", "", "本页合计"]
+    # A 付 total sums the 付 rows (L10); the worded 本页合计 below sums the column.
+    total = ["2024-01-07 10:02:00", "SYN-0001", "张三", "", "", "付", "20.00", "CNY", "", "本页合计"]
     payload = lines(HEAD, *ROWS, total, *footer_rows())
     assert_same_everywhere(carried(client, make_case, "footer.csv", payload), 2)
 
@@ -1140,3 +1141,30 @@ def test_m7_rows_sharing_an_original_order_number_are_not_joined(client, make_ca
     summary = preview(client, make_case(), payload)["table_summary"]
     assert (summary["accepted"], summary["currency_totals"]) == (0, {})
     assert table_structure_reading.ROW_GROUP_REASON not in summary["reason_counts"]
+
+
+# L10 totals by direction -------------------------------------------------
+
+def test_l10_a_total_line_must_sum_the_rows_of_its_own_direction(client, make_case):
+    """A 付 line of 120.00 beside a 收 100.00 and a 付 20.00 is no 付 total: it is a payment."""
+    total = ["2024-01-07 10:02:00", "SYN-0001", "张三", "", "", "付", "120.00", "CNY", "", "本页合计"]
+    results = carried(client, make_case, "mixed.csv", lines(HEAD, *ROWS, total))
+    assert_same_everywhere(results, 3)
+    assert results["alone"][1:4] == (0, {"transaction_valid": 3}, {"CNY": "240.00"})
+    same_side = [["2024-01-05 09:00:00", "SYN-0001", "张三", "SYN-0002", "李四", "付", "20.00", "CNY", "", "转账"],
+                 ["2024-01-06 09:00:00", "SYN-0001", "张三", "SYN-0003", "王五", "付", "30.00", "CNY", "", "转账"],
+                 ["2024-01-07 09:00:00", "SYN-0001", "张三", "", "", "付", "50.00", "CNY", "", "本页合计"]]
+    results = carried(client, make_case, "paid.csv", lines(HEAD, *same_side))
+    assert_same_everywhere(results, 2)
+    assert results["alone"][1:4] == (0, {"transaction_valid": 2, table_structure_reading.FOOTER_REASON: 1},
+                                      {"CNY": "50.00"})
+
+
+def test_l10_a_debit_or_credit_total_with_a_time_stays_a_transaction(client, make_case):
+    for word in ("借方合计", "贷方合计"):
+        rows = [["2024-01-05 09:00:00", "SYN-0001", "张三", "SYN-0002", "李四", "付", "20.00", "CNY", "", "转账"],
+                ["2024-01-06 09:00:00", "SYN-0001", "张三", "SYN-0003", "王五", "付", "30.00", "CNY", "", "转账"],
+                ["2024-01-07 09:00:00", "SYN-0001", "张三", "", "", "付", "50.00", "CNY", "", word]]
+        results = carried(client, make_case, f"{word}.csv", lines(HEAD, *rows))
+        assert_same_everywhere(results, 3)
+        assert results["alone"][3] == {"CNY": "100.00"}, word
