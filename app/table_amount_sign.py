@@ -375,18 +375,28 @@ def _read(fact, majorities):
 
 _PAIRABLE_REASONS = frozenset((None, CONFLICT, "conflicting_direction", "negative_amount", "missing_direction",
                                "balance_direction_conflict"))
+_BLANK_NUMBERS = frozenset(("无", "空", "n/a", "na", "null", "none", "nil", "-", "--", "/", "—", "——"))
+
+
+def placeholder_number(number):
+    """Whether an issued number is a placeholder, not an identity: blank, a
+    blank substitute (无, N/A, -), one character repeated (0000, ----) or
+    only zeros and separators. A placeholder is no evidence for D6."""
+    text = (number or "").strip().lower()
+    return (not text or text in _BLANK_NUMBERS or len(set(text)) == 1
+            or not text.strip("0-_./ "))
 
 
 def _pairs(facts, majorities):
     """D6: rows of one own ledger, counterparty and currency, one issued number
-    and absolute amount, read in opposite directions (M5: by the directions read, so a
+    (never a placeholder such as 0000) and absolute amount, read in opposite directions (M5: by the directions read, so a
     收入/支出 pair pairs alike whether its expense is written -100 or 100)."""
     groups = defaultdict(list)
     for fact in facts:
         # Only rows whose fields are otherwise valid pair: a row held for an
         # invalid time or amount never excludes another row's money.
-        if (fact["number"] and fact["own"] and fact["time"] and fact["sign"] in {"+", "-"} and fact["status"] != "other"
-                and fact["reason"] in _PAIRABLE_REASONS):
+        if (not placeholder_number(fact["number"]) and fact["own"] and fact["time"] and fact["sign"] in {"+", "-"}
+                and fact["status"] != "other" and fact["reason"] in _PAIRABLE_REASONS):
             # One counterparty too: two movements with other parties are no
             # reversal of each other, whatever number they share ("0000").
             groups[fact["path"], fact["header"], fact["own"], fact.get("counter", ""), fact["currency"], fact["number"],

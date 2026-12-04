@@ -415,6 +415,19 @@ def test_m1_rows_with_other_counterparties_never_pair_on_a_shared_number(client,
     assert _money_flows(client, case_id) == [(A, B, "20.00"), (C, A, "20.00")]
 
 
+@pytest.mark.parametrize("number", ["0000", "----", "无", " "])
+def test_m1_a_placeholder_number_is_no_evidence_for_d6(client, make_case, number):
+    """20.00 出 and 20.00 进 with the same counterparty share only a
+    placeholder number: it is read as no number, so nothing pairs them and
+    both count (a real shared number pairs them, as M1 requires)."""
+    case_id = make_case(f"M1 placeholder {number!r}")
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易流水号"]
+    view, job = _import(client, case_id, "placeholder.csv", _csv(headers, [
+        ["2030-06-01 09:00:00", A, B, "20.00", "出", "CNY", number],
+        ["2030-06-01 10:00:00", A, B, "20.00", "进", "CNY", number]]))
+    assert _money_flows(client, case_id) == [(A, B, "20.00"), (B, A, "20.00")]
+
+
 # Review M2: a split row with only its column follows its own balances (L1C).
 
 def test_m2_l1c_a_split_row_without_a_flag_follows_its_same_entry_balances(client, make_case):

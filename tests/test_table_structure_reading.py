@@ -249,8 +249,11 @@ def test_a_posted_amount_beside_the_transaction_amount_is_not_a_second_payment(c
     head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易币种", "交易流水号", "入账金额", "入账币种"]
     rows = [["2026-01-05 10:00:00", "SYN-SRC", "000123", "出", "10.00", "USD", "SYN-X", "71.20", "CNY"]]
     view = preview(client, case, lines(head, *rows))
-    # F53 (2026-12-04, merged with the amount-sign reading): the booked amount
-    # and currency count once; 10.00 USD stays on the record as evidence.
+    # Ruling (F53, confirmed 2026-12-04): where 入账金额/入账币种 stand beside
+    # 交易金额/交易币种, statistics count the booked amount in the booked
+    # currency once; the transaction amount stays on the record as traceable
+    # evidence and is never counted again. A table's own booked (or account)
+    # currency is used; without one the booked amount is CNY.
     assert view["table_summary"]["accepted"] == 1 and view["table_summary"]["currency_totals"] == {"CNY": "71.20"}
     assert "income_amt" not in view["mapping"]
 
