@@ -1468,6 +1468,8 @@ class _WorkbookValue:
     formula: bool = False
     date_only: bool = False
     invalid_type: bool = False
+    # A formula cell read by the result Excel stored keeps its formula text (F24).
+    formula_text: str = ""
 
 
 class _XlsxError(str):
@@ -3016,7 +3018,7 @@ def _excel(raw, suffix, *, mark_errors=False):
         from openpyxl import load_workbook
         from openpyxl.styles.numbers import is_datetime
         workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
-        sheets = []
+        sheets, stored_books = [], []
         try:
             digest = hashlib.sha256(raw).hexdigest()
             count = 0
@@ -3027,6 +3029,7 @@ def _excel(raw, suffix, *, mark_errors=False):
                 # rows/columns and must not authorize silent source truncation.
                 sheet.reset_dimensions()
                 direction_error_cells = set()
+                stored = _StoredResults(raw, stored_books, index)
 
                 def values():
                     for row_no, cells in enumerate(sheet.iter_rows(values_only=False), 1):
@@ -3035,18 +3038,24 @@ def _excel(raw, suffix, *, mark_errors=False):
                             value = cell.value
                             cell_type = getattr(cell, "data_type", "")
                             formula = cell_type == "f"
+                            citation = ""
+                            if formula and (result := stored.result(row_no, column_index)) is not None:
+                                # A formula is read by the result Excel stored; its text stays the citation (F24).
+                                citation = value if isinstance(value, str) and value else "="
+                                value, formula = result, False
+                                _read_spelling(4)
                             if cell_type == "e" and table_direction_recheck.could_be_literal(value):
                                 # Preserve historical cell values while withholding
                                 # declaration authority from typed Excel errors.
                                 direction_error_cells.add((row_no, column_index))
                             if mark_errors and cell_type == "e" and isinstance(value, str):
                                 value = _XlsxError(value)
-                            if formula or isinstance(value, (int, float, dt.date, dt.time)):
+                            if formula or citation or isinstance(value, (int, float, dt.date, dt.time)):
                                 fmt = getattr(cell, "number_format", "General")
                                 # Excel format codes ignore letter case (YYYY-MM-DD, DD/MM/YYYY), as the XLS reader reads them.
                                 date_only = (isinstance(value, dt.date) and not isinstance(value, dt.datetime)) or (
                                     isinstance(value, dt.datetime) and value.time() == dt.time() and is_datetime((fmt or "").lower()) == "date")
-                                value = _WorkbookValue(value, fmt, formula, date_only)
+                                value = _WorkbookValue(value, fmt, formula, date_only, formula_text=citation)
                             row.append(value)
                         yield row
 
@@ -3063,6 +3072,8 @@ def _excel(raw, suffix, *, mark_errors=False):
                                "direction_error_cells": direction_error_cells})
         finally:
             workbook.close()
+            for book in stored_books:
+                book.close()
         return sheets
     except TableImportError:
         raise
@@ -3070,14 +3081,47 @@ def _excel(raw, suffix, *, mark_errors=False):
         raise TableImportError("Excel工作簿损坏、加密或格式不受支持") from None
 
 
+class _StoredResults:
+    """The results Excel stored for one worksheet's formula cells (F24).
+
+    The workbook is read once more for them, only when a formula is met. A
+    stored result counts when it is text, a number or a date or time: an
+    error, a boolean or no stored value (a file a program wrote and Excel never
+    recalculated) leaves the formula unread.
+    """
+
+    def __init__(self, raw, books, index):
+        self.raw, self.books, self.index = raw, books, index
+        self.rows, self.number, self.cells = None, 0, ()
+
+    def result(self, row_no, column):
+        if self.rows is None:
+            if not self.books:
+                from openpyxl import load_workbook
+                self.books.append(load_workbook(io.BytesIO(self.raw), read_only=True, data_only=True, keep_links=False))
+            sheet = self.books[0].worksheets[self.index - 1]
+            sheet.reset_dimensions()
+            self.rows = enumerate(sheet.iter_rows(values_only=False), 1)
+        while self.number < row_no:
+            self.number, self.cells = next(self.rows, (float("inf"), ()))
+        if self.number != row_no or column >= len(self.cells):
+            return None
+        cell = self.cells[column]
+        value = cell.value
+        if getattr(cell, "data_type", "") == "e" or isinstance(value, bool) or value is None or value == "":
+            return None
+        return value if isinstance(value, (str, int, float, dt.date, dt.time)) else None
+
+
 # Ordinary cell spellings read since a session reading version (maintainer
 # list 2026-12-04). A plan records the newest version whose spelling changed
 # how one of its cells reads; a ready saved under an earlier version is asked
 # for a new preview instead of booking such rows unseen. Parser versions are
 # unchanged; stored receipts are not reinterpreted.
-# Versions: 1 amounts (F8), 2 currencies (F9), 3 times (F10).
+# Versions: 1 amounts (F8), 2 currencies (F9), 3 times (F10), 4 the stored
+# results of workbook formulas (F24).
 CELL_READING_KEY = "_cell_reading_interpretation"
-CELL_READING_VERSION = 3
+CELL_READING_VERSION = 4
 CELL_READING_USED = "_cell_reading_used"
 _CELL_READING = contextvars.ContextVar("funds_trace_cell_reading", default=None)
 
@@ -3695,6 +3739,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     critical_fields = set(candidates) - {"summary", "channel", "feedback_reason"}
     if any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula for field in critical_fields for item in candidates[field]):
         return None, "unresolved", "formula_value", {"financial_effect": "undetermined", "validation_issues": "formula_value"}
+    formula_columns = sorted({item["index"] + 1 for field in critical_fields for item in candidates[field]
+                              if "index" in item and isinstance(value := _value(row, item), _WorkbookValue) and value.formula_text})
     if any((isinstance(value := _value(row, item), _WorkbookValue) and value.invalid_type)
            or (isinstance(value, _XlsxError) and any("region_parent_row" in claim
                for items in candidates.values() for claim in items))
@@ -4162,6 +4208,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     result.update(zoned_fields)
     if retain_endpoint_role:
         notes["_resolved_own_side"] = "payee" if direction == "in" else "payer" if direction == "out" else ""
+    if formula_columns and "reason" not in notes:
+        notes["reason"] = f"原表第 {'、'.join(map(str, formula_columns))} 列为公式，按工作簿保存的计算结果读；公式原文见原格。"
     return result, "accepted", "transaction_valid", {**notes, "financial_effect": "source_reported", "flow_sha256": flow_digest(result)}
 
 
