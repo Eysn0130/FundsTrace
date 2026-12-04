@@ -4278,13 +4278,24 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     result.update(zoned_fields)
     if retain_endpoint_role:
         notes["_resolved_own_side"] = "payee" if direction == "in" else "payer" if direction == "out" else ""
-    if formula_columns and "reason" not in notes:
+    if formula_columns:
         # An XLSX cell keeps its formula text for the original view; a BIFF8 one cannot show it ("=").
         shown = any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula_text not in ("", "=")
                     for field in critical_fields for item in candidates[field] if "index" in item)
-        notes["reason"] = (f"原表第 {'、'.join(map(str, formula_columns))} 列为公式，按工作簿保存的计算结果读"
-                           + ("；公式原文见原格。" if shown else "。"))
+        basis = (f"原表第 {'、'.join(map(str, formula_columns))} 列{_FORMULA_BASIS}"
+                 + ("；公式原文见原格。" if shown else "。"))
+        # Another reason does not drop the formula basis: both are recorded.
+        notes["reason"] = f"{notes['reason']} {basis}" if notes.get("reason") else basis
     return result, "accepted", "transaction_valid", {**notes, "financial_effect": "source_reported", "flow_sha256": flow_digest(result)}
+
+
+_FORMULA_BASIS = "为公式，按工作簿保存的计算结果读"
+
+
+def _beside_formula_basis(details, reason):
+    """``reason`` followed by the formula basis the row already records (review of F24, low 5)."""
+    previous = details.get("reason", "")
+    return f"{reason} {previous}" if _FORMULA_BASIS in previous else reason
 
 
 def _role_conflict(outcome):
@@ -7559,9 +7570,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if money_problem and disposition not in {"non_transaction", "auxiliary"}:
                     result, disposition, reason = None, "unresolved", money_problem
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
-                                      "reason": unit_origin}
+                                      "reason": _beside_formula_basis(parsed_details, unit_origin)}
                 elif unit_origin and result is not None:
-                    parsed_details["reason"] = "交易金额依据原表尺度核定：" + unit_origin
+                    parsed_details["reason"] = _beside_formula_basis(parsed_details, "交易金额依据原表尺度核定：" + unit_origin)
                 # An Excel amount format showing another currency (€, US$, $)
                 # contradicts a CNY reading no cell writes out: the default, a
                 # blank or a ¥ currency cell.
