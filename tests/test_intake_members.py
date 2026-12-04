@@ -134,7 +134,7 @@ def test_an_upload_with_nothing_to_keep_is_a_file_failure(client, database, make
 
 
 @pytest.mark.parametrize("members", [
-    [("INN32011588ZM_999999999999901", b"S22 99999991 000000001234\r\n")],
+    [("scan.tif", b"II*\x00synthetic scanned page")],
     [("statement.pdf", b"%PDF-1.4\nsynthetic page\n%%EOF\n")],
     [("letter.docx", docx_with_paragraph())],
     [("statement.pdf", b"%PDF-1.4\nsynthetic page\n%%EOF\n"), ("c.csv", b""), (".DS_Store", b"\x00\x00\x00\x01Bud1")],

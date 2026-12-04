@@ -58,14 +58,20 @@ def _registered_sheets(stream, suffix, profile, wanted, decoded=None):
     # Only the already registered leaves of competing rows are touched.
     # An inner worksheet has its own member path and logical digest.
     leaves = {table.archive_workbook_path(path) or path for path in wanted}
+    from app import table_xls
     for leaf in sorted(leaves):
-        kind = PurePosixPath(leaf).suffix.lower()
-        if kind not in _TABLE_SUFFIXES:
-            continue
         try:
             stream.seek(0)
             with import_originals._member(stream, leaf) as payload:
-                sheets = sheets_of(leaf, payload.read, kind)
+                # A member is read as the archive reading read it: by its leading
+                # bytes, not its name (an .et, .html or statement member is a
+                # workbook; a name without a suffix is CSV).
+                data = payload.read()
+            kind = table_xls.detected_suffix(data[:4096], PurePosixPath(leaf).suffix.lower() or ".csv",
+                                             whole=len(data) <= 4096)
+            if kind not in _TABLE_SUFFIXES:
+                continue
+            sheets = sheets_of(leaf, lambda data=data: data, kind)
         except (table.TableImportError, ValueError, OSError, BadZipFile):
             continue
         for sheet in sheets:

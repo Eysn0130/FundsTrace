@@ -12,7 +12,7 @@ import pytest
 
 from app import table_statements
 from test_folder_evidence import complete
-from test_intake_resilience import committed_total, directory, failures, upload, zipped
+from test_intake_resilience import committed_total, csv_bytes, directory, failures, upload, zipped
 
 MT940 = (":20:SYNMT940\r\n:25:SYN-BOOK\r\n:28C:1/1\r\n:60F:C260104CNY100,00\r\n"
          ":61:2601050105C20,25NTRFSYNCREDIT//SYNREF01\r\n:86:SYNTHETIC CREDIT\r\n"
@@ -225,17 +225,20 @@ def test_statement_balances_are_checked_and_shown_never_refused(client, make_cas
 
 
 @pytest.mark.parametrize("name, raw", [("99999991_999999999999901_out", UP_OUT), ("INN32011588ZM_999999999999901", UP_ZM)])
-@pytest.mark.parametrize("route", ["single", "zip"])
-def test_unionpay_templates_are_off_and_their_files_are_never_read_in_cents(client, make_case, name, raw, route):
-    # Review H1: until checked against the specifications, the files are read by
-    # the ordinary rules or kept as attachments; no amount is read from them.
-    cid = make_case("SYN unionpay off")
-    response = upload(client, cid, name, raw) if route == "single" else upload(client, cid, "pay.zip", zipped([("a.csv", b"x,y\n1,2\n"), (name, raw)]))
-    if response.status_code == 200:
-        view = response.json()
-        assert view["table_summary"]["accepted"] == 0 and view["table_summary"]["currency_totals"] == {}
-    else:
-        assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
+def test_unionpay_templates_are_off_and_their_files_read_alike_alone_or_in_a_container(client, make_case, name, raw):
+    # Review H1: until checked against the specifications, no amount is read from
+    # these files. Review L-b: a member is read as the same file alone (a name
+    # without a suffix as CSV), not set aside as an attachment.
+    single = upload(client, make_case("SYN unionpay off"), name, raw)
+    packed = upload(client, make_case("SYN unionpay off zip"), "pay.zip", zipped([(name, raw)]))
+    if single.status_code != 200:
+        assert single.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
+        assert packed.status_code == 400 or name in failures(packed.json())
+        return
+    alone, member = single.json()["table_summary"], packed.json()["table_summary"]
+    assert alone["accepted"] == member["accepted"] == 0 and alone["currency_totals"] == member["currency_totals"] == {}
+    assert member["unresolved"] == alone["unresolved"]
+    assert "格式尚未适配" not in str(member.get("member_failures", []))
 
 
 def zm_records(count):
@@ -341,10 +344,126 @@ def test_mt940_details_bic_accounts_slashed_references_and_statement_notes(clien
     rows = {row["trade_no"]: row for row in view["preview"]}
     assert rows["INV/2024"]["summary"] == "SYNTHETIC CREDIT"
     assert all(row["payee_account"] == "SYN-BOOK" or row["payer_account"] == "SYN-BOOK" for row in view["preview"])
-    assert "MT940账单级附注" in view["table_summary"]["documents"][0]["columns"]
+    assert {":25:原文", "MT940账单级附注"} <= set(view["table_summary"]["documents"][0]["columns"])
 
 
 def test_a_utf16_xbrl_statement_is_read(client, make_case):
     text = XBRL.decode().replace("<xbrli:xbrl", '<?xml version="1.0" encoding="UTF-16"?><xbrli:xbrl', 1)
     view = upload(client, make_case("SYN utf16 xbrl"), "statement.xml", text.encode("utf-16")).json()
     assert view["table_summary"]["accepted"] == 1
+
+
+TWIN_MT940 = (":20:SYNTWIN\r\n:25:SYN-BOOK\r\n:60F:C260104CNY0,00\r\n"
+              ":61:2601050105C100,00NTRFSYNA//SYNREF11\r\n:86:SYNTHETIC ONE\r\n"
+              ":61:2601050105C100,00NTRFSYNA//SYNREF12\r\n:86:SYNTHETIC TWO\r\n"
+              ":62F:C260105CNY200,00\r\n").encode()
+_TWIN_TUPLE = ('<bkrs:InformationOfReconcileDetailsTuple><bkrs:DateOfBookkeeping contextRef="d">2026-01-05</bkrs:DateOfBookkeeping>'
+               '<bkrs:IdentificationOfCreditOrDebit contextRef="d">贷</bkrs:IdentificationOfCreditOrDebit>'
+               '<bkrs:TransactionAmount contextRef="d" unitRef="cny" decimals="2">100.00</bkrs:TransactionAmount>'
+               '<bkrs:AccountOfCounterparty contextRef="d">SYN-B</bkrs:AccountOfCounterparty></bkrs:InformationOfReconcileDetailsTuple>')
+TWIN_XBRL = XBRL.decode().replace(XBRL.decode()[XBRL.decode().index("<bkrs:InformationOfReconcileDetailsTuple>"):
+                                                 XBRL.decode().index("</bkrs:InformationOfReconcileDetailsTuple>") + len("</bkrs:InformationOfReconcileDetailsTuple>")],
+                                  _TWIN_TUPLE + _TWIN_TUPLE.replace("SYN-B", "SYN-C")).encode()
+
+
+@pytest.mark.parametrize("name, raw", [("twins.sta", TWIN_MT940), ("twins.xml", TWIN_XBRL)], ids=["mt940", "xbrl"])
+@pytest.mark.parametrize("route", ["single", "zip", "directory"])
+def test_two_identical_looking_statement_rows_count_twice_in_every_carrier(client, make_case, name, raw, route):
+    # Review H-a: same day, direction and amount; each row is its own physical line.
+    cid = make_case("SYN statement twins")
+    response = (upload(client, cid, name, raw) if route == "single"
+                else upload(client, cid, "twins.zip", zipped([(name, raw)])) if route == "zip"
+                else directory(client, cid, [(name, raw)]))
+    assert response.status_code == 200, response.text[:300]
+    view = response.json()
+    assert view["table_summary"]["accepted"] == 2, view["table_summary"]["reason_counts"]
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == 2, job
+    assert committed_total(client, cid) == (2, Decimal("200.00"))
+
+
+def cut_mt940(encoding):
+    """An MT940 whose byte 4096 falls inside a Chinese character in this encoding."""
+    for pad in range(400):
+        lines = [":20:SYNCUT", ":25:SYN-BOOK", ":60F:C260104CNY0,00"]
+        for n in range(60):
+            lines += [f":61:2601050105C1,00NTRFSYN//SYNREF{n:03d}", ":86:合成说明" + ("X" * pad if n == 0 else "") + "中文附言"]
+        lines.append(":62F:C260105CNY60,00")
+        raw = ("\r\n".join(lines) + "\r\n").encode(encoding)
+        try:
+            raw[:4096].decode(encoding)
+        except UnicodeDecodeError:
+            return raw
+    raise AssertionError("no cut inside a character")
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "gb18030"])
+@pytest.mark.parametrize("route", ["single", "zip"])
+def test_a_head_cut_inside_a_character_still_reads_the_statement(client, database, make_case, encoding, route):
+    # Review H-b: exactly 4096 bytes is not the whole file; a cut character is left for the next read.
+    raw = cut_mt940(encoding)
+    assert len(raw) > 4096
+    cid = make_case("SYN cut head")
+    response = upload(client, cid, "cut.sta", raw) if route == "single" else upload(client, cid, "cut.zip", zipped([("cut.sta", raw)]))
+    assert response.status_code == 200, response.text[:300]
+    view = response.json()
+    assert view["table_summary"]["accepted"] == 60 and failures(view) == {}
+
+
+def test_ofd_entries_are_parsed_once_and_bounded_in_time(client, make_case):
+    # Review M-a: repeated DocRoot and Attachments entries re-parsed the same parts.
+    ns = 'xmlns:ofd="http://www.ofdspec.org/2016"'
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w", zipfile.ZIP_DEFLATED) as package:
+        package.writestr("OFD.xml", f'<ofd:OFD {ns}><ofd:DocBody>' + "<ofd:DocRoot>Doc_0/Document.xml</ofd:DocRoot>" * 8
+                         + "</ofd:DocBody></ofd:OFD>")
+        package.writestr("Doc_0/Document.xml", f'<ofd:Document {ns}>' + "<ofd:Attachments>Attachments.xml</ofd:Attachments>" * 64
+                         + "</ofd:Document>")
+        package.writestr("Doc_0/Attachments.xml", f'<ofd:Attachments {ns}>' + "<ofd:FileLoc>Attachments/page.xml</ofd:FileLoc>" * 64
+                         + "</ofd:Attachments>")
+        package.writestr("Doc_0/Attachments/page.xml", "<page>" + "<p>合成</p>" * 20000 + "</page>")
+    started = __import__("time").monotonic()
+    response = upload(client, make_case("SYN ofd repeats"), "repeats.ofd", stream.getvalue())
+    assert __import__("time").monotonic() - started < 10
+    assert response.status_code == 400 and "没有可读取的电子对账单" in response.json()["error"]["message"]
+
+
+def xbrl_with(tuples, opening="2000.00", closing="987.66"):
+    body = "".join('<bkrs:InformationOfReconcileDetailsTuple><bkrs:DateOfBookkeeping contextRef="d">2026-01-05</bkrs:DateOfBookkeeping>'
+                   f'<bkrs:IdentificationOfCreditOrDebit contextRef="d">{side}</bkrs:IdentificationOfCreditOrDebit>'
+                   + (f'<bkrs:TransactionAmount contextRef="d" unitRef="cny" decimals="2">{amount}</bkrs:TransactionAmount>' if amount else "")
+                   + '<bkrs:AccountOfCounterparty contextRef="d">SYN-B</bkrs:AccountOfCounterparty></bkrs:InformationOfReconcileDetailsTuple>'
+                   for side, amount in tuples)
+    return ('<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:bkrs="http://xbrl.mof.gov.cn/taxonomy/2023-12-31/bkrs">'
+            '<bkrs:Currency contextRef="d">人民币</bkrs:Currency>'
+            '<bkrs:CustomerSettlementBankAccount contextRef="d">SYN-A</bkrs:CustomerSettlementBankAccount>'
+            f'<bkrs:AccountBalanceAtTheBeginningOfReconciliationCycleAmount contextRef="d">{opening}</bkrs:AccountBalanceAtTheBeginningOfReconciliationCycleAmount>'
+            + body +
+            f'<bkrs:AccountBalanceAtTheEndOfReconciliationCycleAmount contextRef="d">{closing}</bkrs:AccountBalanceAtTheEndOfReconciliationCycleAmount>'
+            '</xbrli:xbrl>').encode()
+
+
+@pytest.mark.parametrize("tuples, accepted", [
+    ([("借方", "1,012.34")], 1), ([("D", "1012.34")], None), ([("借", "1012.34"), ("借", None)], 1),
+], ids=["jie-fang-thousands", "d-mark", "row-without-amount"])
+def test_xbrl_balances_follow_the_rows_the_rules_read_and_never_refuse(client, make_case, tuples, accepted):
+    # Review M-b: the net is the ordinary reading's amounts and directions; anything unread leaves it unchecked.
+    response = upload(client, make_case("SYN xbrl rules"), "rules.xml", xbrl_with(tuples))
+    assert response.status_code == 200, response.text[:300]
+    summary = response.json()["table_summary"]
+    [check] = summary["statement_balances"]
+    if accepted is not None:
+        assert summary["accepted"] == accepted
+    if summary["unresolved"] == 0:
+        assert check["status"] == "closed" and check["net"] == "-1012.34", check
+    else:
+        assert check["status"] == "unchecked" and "未核" in check["note"], check
+
+
+def test_a_member_retained_as_unreadable_keeps_no_balance_check(client, make_case):
+    # Review L-a: a statement read in part, then refused, leaves no check on another member.
+    broken = MT940 + b":20:SYNSECOND\r\n:25:SYN-BOOK\r\n:60F:C260105CNY112,34\r\n:61:BROKEN LINE\r\n"
+    view = upload(client, make_case("SYN partial statement"), "mixed.zip",
+                  zipped([("a-broken.sta", broken), ("b.csv", csv_bytes())])).json()
+    assert list(failures(view)) == ["a-broken.sta"]
+    assert view["table_summary"].get("statement_balances", []) == []

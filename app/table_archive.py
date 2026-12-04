@@ -457,7 +457,8 @@ def _leaf_suffixes(stream, depth=0, budget=None, *, peek=False):
             budget["bytes"] += info.file_size
             if budget["bytes"] > MAX_BATCHED_EXPANDED_BYTES:
                 raise _ProfileLimit("profile_expanded_size_limit")
-            suffix = PurePosixPath(name).suffix.lower()
+            # A name without a suffix is read as CSV, as the same file uploaded alone is.
+            suffix = PurePosixPath(name).suffix.lower() or ".csv"
             if suffix in {".zip", ".rar", ".7z"}:
                 if depth >= MAX_DEPTH:
                     raise _ProfileLimit("profile_depth_limit")
@@ -482,7 +483,8 @@ def _leaf_suffixes(stream, depth=0, budget=None, *, peek=False):
                 yield from nested
             elif peek and suffix in table_xls.READING_NAMES:
                 with archive.open(info) as leaf:
-                    yield table_xls.detected_suffix(leaf.read(4096), suffix)
+                    head = leaf.read(4097)
+                    yield table_xls.detected_suffix(head[:4096], suffix, whole=len(head) <= 4096)
             else:
                 # WPS .et, HTML and DOCX tables are read behind BIFF, .xlsm as XLSX, DAT as text.
                 yield {".et": ".xls", ".xlsm": ".xlsx", ".html": ".xls", ".htm": ".xls", ".docx": ".xls", ".dat": ".txt",
@@ -2439,7 +2441,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     metadata = bool(member_isolation) and system_metadata(name)
                     if books and path != books.part:
                         continue
-                    suffix = PurePosixPath(name).suffix.lower()
+                    # A name without a suffix is read as CSV, as the same file uploaded alone is.
+                    suffix = PurePosixPath(name).suffix.lower() or (".csv" if member_isolation else "")
                     if profile not in EVIDENCE_PROFILES and suffix not in (".csv", ".zip", ".rar") and not metadata:
                         raise table_import.TableImportError("反馈包包含尚未适配的成员类型，整包未接纳")
                     if not 0 <= info.file_size <= MAX_MEMBER_BYTES:
@@ -2463,7 +2466,8 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                         # A workbook is read by its leading bytes; the name stays the member path.
                         if reading := table_xls.reading_kind(io.BytesIO(payload), suffix):
                             plan.setdefault("_member_readings", {})[path] = reading
-                        suffix = table_xls.detected_suffix(payload, suffix)
+                        # Read by its first 4 KiB, as a single file is; the member's length says if that is all.
+                        suffix = table_xls.detected_suffix(payload[:4096], suffix, whole=len(payload) <= 4096)
                     if metadata:
                         # Never read as a table: retained without a flow or a failure.
                         retained[path] = SYSTEM_METADATA_REASON
@@ -2591,6 +2595,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                             if member_retention == MEMBER_RETENTION_POLICY and str(error) in _UNREADABLE_MEMBER_ERRORS:
                                 part = _unreadable_member(payload, path)
                             elif member_isolation and str(error) not in _PACKAGE_MEMBER_ERRORS:
+                                table_statements.drop_untagged()  # Its balance check, if any, goes with it.
                                 retained[path] = str(error)
                                 part = _unreadable_member(payload, path, reason=str(error), policy=member_isolation)
                             else:

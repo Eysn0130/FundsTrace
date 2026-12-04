@@ -59,6 +59,13 @@ def tag_member(path):
         check.setdefault("member_path", path)
 
 
+def drop_untagged():
+    """A member that was not read after all (retained as unreadable) keeps no balance check."""
+    checks = _BALANCES.get()
+    if checks is not None:
+        checks[:] = [check for check in checks if "member_path" in check]
+
+
 def _record_balance(account, currency, opening, net, closing):
     """Opening plus the period's net against closing, in exact decimals, for one account and currency.
 
@@ -67,10 +74,15 @@ def _record_balance(account, currency, opening, net, closing):
     checks = _BALANCES.get()
     if checks is None:
         return
-    check = {"account": account or "", "currency": currency or "", "net": _money(net)}
-    if opening is None or closing is None:
-        check.update(status="unchecked", note="缺少期初或期末余额，未核余额闭合")
+    checks.append(_check(account, currency, opening, net, closing))
+
+
+def _check(account, currency, opening, net, closing, reason="缺少期初或期末余额，未核余额闭合"):
+    check = {"account": account or "", "currency": currency or ""}
+    if opening is None or closing is None or net is None:
+        check.update(status="unchecked", note=reason, net=_money(net) if net is not None else "")
     else:
+        check["net"] = _money(net)
         difference = opening + net - closing
         check.update(opening=_money(opening), closing=_money(closing), difference=_money(difference),
                      status="closed" if difference == 0 else "open")
@@ -78,24 +90,80 @@ def _record_balance(account, currency, opening, net, closing):
                          if difference == 0 else
                          f"余额不闭合：期初 {check['opening']} + 本期净额 {check['net']} ≠ 期末 {check['closing']}"
                          f"（差额 {check['difference']}）")
-    checks.append(check)
+    return check
+
+
+def _balance(text):
+    """A statement balance as written (thousands separators allowed), or None when it cannot be read."""
+    try:
+        return Decimal(text.replace(",", "").replace("，", "").strip()) if text and text.strip() else None
+    except ArithmeticError:
+        return None
+
+
+def settle(checks, plan):
+    """Finish the balance checks that wait for the rows the ordinary rules read.
+
+    The net is the sum of the amounts and directions those rules accepted for
+    the statement's own rows; any row they could not read, or a balance that
+    cannot be read, leaves the check unchecked. It never refuses anything.
+    """
+    settled = []
+    for check in checks:
+        if not check.get("pending"):
+            settled.append(check)
+            continue
+        scope = check.get("member_path")
+
+        def mine(path):
+            return scope is None or path == scope or path.startswith(scope + "/")
+
+        opening, closing = _balance(check["opening_text"]), _balance(check["closing_text"])
+        reason = "缺少期初或期末余额，未核余额闭合" if opening is None or closing is None else None
+        net = Decimal(0)
+        if reason is None:
+            records = plan["records"]
+            if any(mine(record["member_path"]) and record["disposition"] not in ("accepted", "imported", "duplicate")
+                   for record in records):
+                reason = "有明细未读出金额或方向，未核余额闭合"
+            else:
+                for row in plan["rows"]:
+                    if not mine(records[row["_source_row"] - 1]["member_path"]):
+                        continue
+                    own = row.get("self_account")
+                    sign = 1 if own and row.get("payee_account") == own else -1 if own and row.get("payer_account") == own else 0
+                    if not sign:
+                        reason = "有明细未读出金额或方向，未核余额闭合"
+                        break
+                    net += sign * Decimal(str(row["amount"]))
+        result = _check(check["account"], check["currency"], opening, None if reason else net, closing,
+                        reason or "")
+        if scope is not None:
+            result["member_path"] = scope
+        settled.append(result)
+    return settled
 
 
 def _money(value):
     return format(value.quantize(Decimal("0.01")) if value == value.quantize(Decimal("0.01")) else value, "f")
 
 
-def _text(head):
+def _text(head, final=True):
+    """Strict UTF-8 or GB18030; a head cut inside a character leaves that character out (final=False)."""
+    import codecs
     for encoding in ("utf-8-sig", "gb18030"):
         try:
-            return head.decode(encoding)
+            return codecs.getincrementaldecoder(encoding)(errors="strict").decode(head, final=final)
         except UnicodeDecodeError:
             continue
     return None
 
 
 def _complete_lines(head, whole):
-    text = _text(head if whole else head[:head.rfind(b"\n") + 1] if b"\n" in head else head)
+    """The complete lines of a head; when it is not the whole file its last, cut line is left out."""
+    if not whole:
+        head = head[:head.rfind(b"\n") + 1] if b"\n" in head else head
+    text = _text(head, final=whole)
     return None if text is None else [line for line in text.replace("\r\n", "\n").split("\n") if line.strip()]
 
 
@@ -122,7 +190,9 @@ def kind(head, suffix="", *, whole=False):
     Only the head decides, for a member of an archive as for a single file;
     the reader then checks the whole layout.
     """
-    whole = whole or len(head) <= 4096
+    # Only a head shorter than 4 KiB is known to be the whole file; callers
+    # that know the real length (an archive member) say so through whole.
+    whole = whole or len(head) < 4096
     head = head[:4096]
     if head.startswith(b"PK\x03\x04"):
         return OFD if suffix == ".ofd" else None
@@ -211,7 +281,7 @@ def read_mt940(raw):
     opening, net, statement = None, Decimal(0), False
     block, notes, last = 0, [], None  # first row of the statement, its statement-level notes, previous tag
     header = ["交易时间", "起息日", "本方账号", "收付标志", "交易金额", "币种", "交易流水号", "摘要", "MT940原文",
-              "MT940账户字段", "MT940账单级附注"]
+              ":25:原文", "MT940账单级附注"]
 
     def end_block():
         nonlocal notes
@@ -319,13 +389,11 @@ def read_xbrl(raw, reading=XBRL):
             state["text"].append(text)
 
     table_markup._parse_xml(raw, start, end, data)
-    try:
-        net = sum(((Decimal(row["TransactionAmount"]) * (-1 if row.get("IdentificationOfCreditOrDebit") == "借" else 1))
-                   for row in rows), Decimal(0))
-        opening, closing = (Decimal(statement[name]) if statement.get(name) else None for name in _XBRL_BALANCES)
-    except (KeyError, ArithmeticError, ValueError):
-        raise table_markup._error("电子对账单金额或余额格式无效，文件未接纳") from None
-    _record_balance(statement.get("CustomerSettlementBankAccount"), statement.get("Currency"), opening, net, closing)
+    # The net comes from the rows as the ordinary rules read them (settle()).
+    if (checks := _BALANCES.get()) is not None:
+        checks.append({"pending": True, "account": statement.get("CustomerSettlementBankAccount") or "",
+                       "currency": statement.get("Currency") or "", "opening_text": statement.get(_XBRL_BALANCES[0]),
+                       "closing_text": statement.get(_XBRL_BALANCES[1])})
     extra = sorted({field for row in rows for field in row} - set(_XBRL_COLUMNS))
     known = [field for field in _XBRL_COLUMNS if any(field in row for row in rows)]
     header = ["本方账号", "币种", *(_XBRL_COLUMNS[field] for field in known), *extra]
@@ -338,10 +406,18 @@ _OFD_ENTRIES = 64  # DocRoot, Attachments and FileLoc entries each
 
 
 class _OfdParts:
-    """Parts of one OFD package: each path read once, all parts within one byte budget."""
+    """Parts of one OFD package: each path read and parsed once, all parts within one byte budget."""
 
     def __init__(self, package):
-        self.package, self.names, self.read, self.total = package, set(package.namelist()), {}, 0
+        self.package, self.names, self.read, self.total, self.parsed = package, set(package.namelist()), {}, 0, {}
+
+    def values(self, path, wanted):
+        """The wanted entries of one part, parsed once, without repeats."""
+        key = (str(PurePosixPath(path)), wanted)
+        if key not in self.parsed:
+            found = _xml_values(self(path), set(wanted))
+            self.parsed[key] = {name: list(dict.fromkeys(items)) for name, items in found.items()}
+        return self.parsed[key]
 
     def __call__(self, path):
         path = str(PurePosixPath(path))
@@ -391,13 +467,17 @@ def read_ofd(raw):
     """The XBRL statement attached to an OFD document; the page drawing itself is not read."""
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as package:
-            part = _OfdParts(package)
-            for document in _xml_values(part("OFD.xml"), {"DocRoot"}).get("DocRoot", []):
+            part, tried = _OfdParts(package), set()
+            for document in part.values("OFD.xml", ("DocRoot",)).get("DocRoot", []):
                 base = PurePosixPath(document).parent
-                for listing in _xml_values(part(document), {"Attachments"}).get("Attachments", []):
+                for listing in part.values(document, ("Attachments",)).get("Attachments", []):
                     listing_path = base / listing
-                    for location in _xml_values(part(str(listing_path)), {"FileLoc"}).get("FileLoc", []):
-                        attachment = part(str(listing_path.parent / location))
+                    for location in part.values(str(listing_path), ("FileLoc",)).get("FileLoc", []):
+                        target = str(PurePosixPath(listing_path.parent / location))
+                        if target in tried:
+                            continue
+                        tried.add(target)
+                        attachment = part(target)
                         if kind(attachment[:4096], whole=len(attachment) <= 4096) == XBRL:
                             return read_xbrl(attachment, OFD)
     except zipfile.BadZipFile:

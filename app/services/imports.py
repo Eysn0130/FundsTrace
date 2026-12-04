@@ -479,7 +479,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                 if statement_balances:
                     # A package read twice (another member's currency note) reports its checks twice.
                     unique = {tuple(sorted(check.items())): check for check in statement_balances}
-                    plan["_statement_balances"] = list(unique.values())
+                    plan["_statement_balances"] = table_statements.settle(list(unique.values()), plan)
             try:
                 if plan["profile"] in evidence_resolution.PROFILES and "_plan_store" not in plan:
                     from app.import_staging import stage_plan
@@ -1759,7 +1759,8 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     # The display name keeps the real extension.
     from app import table_xls
     reading = None if suffix in {".zip", ".rar", ".7z", ".pdf"} else table_xls.reading_kind(source, suffix)
-    suffix = table_xls.detected_suffix(source.read(4096), suffix)
+    head = source.read(4097)
+    suffix = table_xls.detected_suffix(head[:4096], suffix, whole=len(head) <= 4096)
     source.seek(0)
     if suffix == ".xml":
         raise ServiceError(400, "unsupported_file_type", "XML 文件不是可读取的电子对账单或 Excel 2003 工作簿，格式尚未适配")

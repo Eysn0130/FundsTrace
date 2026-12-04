@@ -238,19 +238,20 @@ FIXED_WIDTH = ("S22 99999991    99999992    000001 0115100100 999999000000000000
                "S30 99999991    99999992    000002 0115100200 9999990000000000000 000000000234 5999 08\r\n").encode("ascii")
 
 
-def test_zip_member_without_suffix_is_listed_as_not_imported(client, make_case):
-    # With nothing else readable the upload is a file failure naming the
-    # member (review L1); test_intake_members covers that case.
+def test_zip_member_without_suffix_is_read_as_the_same_file_alone(client, make_case):
+    # Review L-b (supersedes "listed as not imported"): a member without a suffix
+    # is read as CSV, as the same file uploaded alone is; its rows stay visible
+    # and are not counted.
     cid = make_case("SYN suffixless member")
     members, accepted = [("a.csv", csv_bytes()), ("INN32011588ZM_999999999999901", FIXED_WIDTH)], 3
     response = upload(client, cid, "settlement.zip", zipped(members))
     assert response.status_code == 200, response.text
     view = response.json()
-    assert view["table_summary"]["accepted"] == accepted
-    assert list(failures(view)) == ["INN32011588ZM_999999999999901"]
+    assert view["table_summary"]["accepted"] == accepted and failures(view) == {}
+    alone = upload(client, make_case("SYN suffixless alone"), "INN32011588ZM_999999999999901", FIXED_WIDTH).json()
+    assert view["table_summary"]["unresolved"] == alone["table_summary"]["unresolved"] > 0
     job = complete(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == accepted, job
-    assert list(failures(job["result"])) == ["INN32011588ZM_999999999999901"]
 
 
 def test_zip_whose_only_member_is_broken_is_a_file_failure_naming_it(client, make_case):

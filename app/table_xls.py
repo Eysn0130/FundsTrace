@@ -309,7 +309,7 @@ def _rows(sheet, book, metadata):
             pending_empty += 1
 
 
-def detected_suffix(head, suffix):
+def detected_suffix(head, suffix, *, whole=False):
     """The reader of a spreadsheet chosen by its leading bytes, not its name.
 
     OLE storage is BIFF (``.xls``, WPS ``.et``); a ZIP package is OOXML
@@ -320,7 +320,7 @@ def detected_suffix(head, suffix):
     """
     if suffix in STATEMENT_NAMES:
         from . import table_statements
-        if table_statements.kind(head, suffix):
+        if table_statements.kind(head[:4096], suffix, whole=whole or len(head) < 4096):
             return ".xls"  # Read as sheets by the statement readers.
     if suffix == ".xml":
         from . import table_markup
@@ -396,13 +396,14 @@ def _reading_kind(source, suffix):
     Archives and other names return None.
     """
     source.seek(0)
-    head = source.read(4096)
+    head = source.read(4097)
     source.seek(0)
+    whole, head = len(head) <= 4096, head[:4096]
     if suffix in STATEMENT_NAMES:
         from . import table_statements
-        if statement := table_statements.kind(head, suffix):
+        if statement := table_statements.kind(head, suffix, whole=whole):
             return statement
-    reading = detected_suffix(head, suffix)
+    reading = detected_suffix(head, suffix, whole=whole)
     if reading in {".csv", ".tsv", ".txt"}:
         return "text"
     if reading == ".xlsx":
