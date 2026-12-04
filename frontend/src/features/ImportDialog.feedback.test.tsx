@@ -212,4 +212,17 @@ describe('bank feedback ZIP import dialog', () => {
     expect(within(article).getByText('本案有 1 条留存来源流水未计入有效统计。')).toBeTruthy();
     expect(within(article).queryByText(/跳过|待复核|需复核/)).toBeNull();
   });
+
+  it('says in one line that an import interrupted by the last stop completed at startup', async () => {
+    const record: ImportSession = { case_id: '1', import_id: 'SYN-IMPORT', filename: 'synthetic.zip', surface: 'v1', mode: 'B', mapping: preview.mapping,
+      stage: 'done', source_state: 'retained', source_available: true, recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null,
+      error_code: null, attempt: 2, resumed_after_restart: true, request: null, result: result() };
+    const client = clientFor(); client.imports = vi.fn(async () => ({ case_id: '1', items: [record, { ...record, import_id: 'SYN-OTHER', filename: 'other.zip', resumed_after_restart: false }] }));
+    render(<ImportHistoryDialog target={{ caseId: '1', name: '合成案件' }} client={client} scopeSignal={new AbortController().signal} onClose={vi.fn()} onOpen={vi.fn()} />);
+    const article = (await screen.findByText('synthetic.zip')).closest('article')!;
+    expect(within(article).getByText('上次中断的导入已在本次启动后按留存原件自动完成。')).toBeTruthy();
+    expect(within(article).getByText(/已尝试 2 次/)).toBeTruthy();
+    const other = screen.getByText('other.zip').closest('article')!;
+    expect(within(other).queryByText(/自动完成/)).toBeNull();
+  });
 });

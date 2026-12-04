@@ -54,12 +54,36 @@
       if (value.case_id !== String(context.caseId)) throw new Error('导入记录与当前案件不一致');
       const item = importId ? value.items.find(row => row.import_id === importId && row.case_id === String(context.caseId))
         : value.items.find(row => row.case_id === String(context.caseId) && (['parsing', 'importing'].includes(row.stage) || row.stage === 'error' && row.error_code === 'import_interrupted'));
+      // A commit interrupted by the last stop is redone once at startup; say so once when it has completed.
+      const resumed = importId ? null : value.items.find(row => row.case_id === String(context.caseId) && row.resumed_after_restart
+        && ['parsing', 'importing', 'done'].includes(row.stage) && !resumeNoticed(row.import_id));
       if (item) {
         if (['parsing', 'importing'].includes(item.stage)) await window.FundsImportWorkflow.observeExternal(context, item.import_id, item.surface);
         if (token === intent && current(context)) await display(context, item);
       }
       else if (importId) toast('未找到当前案件的导入记录，请从导入记录中核对。', 'err');
+      if (resumed && token === intent && current(context)) await noticeResumed(context, resumed, token);
     } catch (failure) { if (token === intent && current(context)) toast(String(failure.message).slice(0, 180), 'err'); }
+  }
+  const RESUMED_NOTICES = 'fundsTrace.resumedImportNotices';
+  function resumeNoticed(importId) {
+    try { return JSON.parse(localStorage.getItem(RESUMED_NOTICES) || '[]').includes(importId); } catch { return false; }
+  }
+  async function noticeResumed(context, row, token) {
+    let stage = row.stage;
+    for (let wait = 0; stage !== 'done' && stage !== 'error' && wait < 600; wait++) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      if (token !== intent || !current(context)) return;
+      const response = await fetch('/api/v1/cases/' + encodeURIComponent(context.caseId) + '/imports/' + encodeURIComponent(row.import_id));
+      if (!response.ok) return;
+      stage = (await response.json()).stage;
+    }
+    if (stage !== 'done' || token !== intent || !current(context)) return;
+    toast('上次中断的导入已在本次启动后按留存原件自动完成：' + row.filename.slice(0, 80));
+    try {
+      const seen = JSON.parse(localStorage.getItem(RESUMED_NOTICES) || '[]').filter(id => id !== row.import_id).slice(-49);
+      localStorage.setItem(RESUMED_NOTICES, JSON.stringify([...seen, row.import_id]));
+    } catch { /* the notice may repeat when storage is unavailable */ }
   }
   function open() {
     if (view && current(view.context)) return;

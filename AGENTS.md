@@ -18,7 +18,7 @@
 
 - 保持案件隔离、方向、交易时间和来源可追溯性。会话／进度绑定案件，图谱及异步入口保留 case/canvas、session/generation 和修订约束，换案或撤销使旧请求／显示失效。原件、原观察、身份、经济事件和条件本金分层；派生重算不改原件或以显示合并推定事实。
 - 金额用原始 Decimal 或明确尺度的精确整数，按币种计算；v1 ID／金额为字符串，legacy 金额十进制字符串及既有 ID wire 形态兼容，React 不用 Number 转 v1 ID／金额，未知余额为 null。精确总和与均值／评分／几何分开，未知／冲突／范围／限制不补零或确定值，详见 `docs/money-contract.md`。
-- `app/services/imports.py` 编排导入，HTTP 适配它；流水、账户、来源及持久回执同事务，导入、案件包及多表删除保持原子性，失败不留半案／半批／孤儿照片。启动恢复不自动重放；操作时间显式 UTC，不重解释交易时间。清理仅处理已登记到期项并复查活动／来源引用，扫描文件不授予删除权。见 `docs/import-lifecycle.md`。
+- `app/services/imports.py` 编排导入，HTTP 适配它；流水、账户、来源及持久回执同事务，导入、案件包及多表删除保持原子性，失败不留半案／半批／孤儿照片。启动恢复补标回执已提交的任务；已确认提交、原件留存且案件仍在的中断导入从原件自动重做一次（P6），仍整笔原子写入、依现有去重不重复记账，再次中断或其余情形不重放；操作时间显式 UTC，不重解释交易时间。清理仅处理已登记到期项并复查活动／来源引用，扫描文件不授予删除权。见 `docs/import-lifecycle.md`。
 - 保留 FUND_DATA_DIR、FUND_PORT、数据库／文件名及 .fundcase 边界。schema、解析版本或包格式变化需兼容／回滚证据；旧会话／来源按冻结版本解释，不改旧回执。当前派生可按 policy/analysis_revision 重建但不改原观察。归档拒绝格式外路径，临时状态按操作隔离清理；私有数据边界见 `docs/source-boundaries.md`。
 - `contracts/` 只从 Python schema 生成；v1 变更执行 `.venv/bin/python scripts/export_api_contract.py --check`，有意 schema 改变同步生成两份输出，不手改类型。后端与 React 共守无损 ID／金额契约。
 - `desktop/` 与根 `desktop_backend.py` 共守独立 FundsTrace 身份、数据及进程所有权，不借用 Analytix 的 appId、目录、认证或清理权。bootstrap token 只经父进程 stdin 和 Main 持有的精确 origin 请求头传递，不进 URL、renderer、IPC、日志或导出。冻结／分发后端拒绝 source-only synthetic，不带 seed／业务数据。

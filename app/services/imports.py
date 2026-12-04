@@ -48,6 +48,8 @@ _INTAKE_KEY = "_intake_policy"
 _INTAKE_ITEMS = "_intake_items_v1"
 _PDF_MEMBER_OBSERVATIONS = "_pdf_member_observations_v1"
 _NARRATIVE_DECISIONS = "_narrative_decisions_v1"
+# Set on a frozen commit request when startup redoes it once (maintainer decision P6).
+_RESUMED_AFTER_RESTART = "_resumed_after_restart"
 _ACCOUNT_USE_CODE_TRIAL = "_account_use_code_trial_v1"
 _REFERENCE_COLUMNS_TRIAL = "_verified_reference_columns_v1"
 _TRANSACTION_STATUS_POLICY = "_transaction_status_policy"
@@ -3014,6 +3016,13 @@ def legacy_commit(body):
     return _commit(body.case_id, body.import_id, body, "legacy")
 
 
+_RESUMED_NOTICE = "上次中断的导入已在本次启动后按留存原件自动完成"
+
+
+def _resumed(session):
+    return bool(session["request_json"] and json.loads(session["request_json"]).get(_RESUMED_AFTER_RESTART))
+
+
 def _progress(case_id, import_id, surface):
     session = _session(case_id, import_id, surface)
     if session["stage"] == "ready":
@@ -3025,10 +3034,13 @@ def _progress(case_id, import_id, surface):
               "result": json.loads(session["result_json"]) if session["result_json"] and stage == "done" else None,
               "error": error, "error_code": error_code,
               "source_available": _source_available(session),
-              "recoverable": stage == "error" and _source_available(session)}
+              "recoverable": stage == "error" and _source_available(session),
+              "resumed_after_restart": _resumed(session)}
     feedback = (result["result"] or {}).get("feedback")
     if stage == "done" and feedback:
         result["message"] = f"自动处理完成，全部 {feedback['record_total']} 条来源记录已保存"
+    if stage == "done" and result["resumed_after_restart"]:
+        result["message"] = _RESUMED_NOTICE
     if stage == "done" and (result["result"] or {}).get("source_id"):
         # Read only committed journal facts. In-flight writes have no per-file
         # completion receipt and must not be presented as successful imports.
@@ -3744,6 +3756,7 @@ def list_sessions(case_id, limit=100, import_id=None):
                       "expires_at": row["expires_at"].isoformat(timespec="seconds") + "Z" if row["expires_at"] else None,
                       "error_code": row["error_code"], "attempt": row["attempt"],
                       "source_available": available, "recoverable": row["stage"] == "error" and available,
+                      "resumed_after_restart": _resumed(row),
                       "request": {k: v for k, v in json.loads(row["request_json"]).items() if not k.startswith("_")}
                                  if row["request_json"] and "mode" in json.loads(row["request_json"]) else None,
                       "result": json.loads(row["result_json"]) if row["result_json"] and row["stage"] == "done" else None})
@@ -3751,23 +3764,50 @@ def list_sessions(case_id, limit=100, import_id=None):
 
 
 def recover_interrupted():
-    """Call once during startup, after the single database owner is established."""
+    """Call once during startup, after the single database owner is established.
+
+    An interrupted commit committed nothing: its data, receipt and provenance
+    share one transaction. When its frozen request, its retained original and
+    its case remain, it is redone once from that original (maintainer decision
+    P6), as the same session with its next attempt; a redo interrupted again
+    waits for the user. A committed receipt only has its completion reported.
+    """
     import_preview_cache.discard()
+    resumed = []
     with db.transaction():
         now = _now()
         # The receipt and its facts committed together; only the completion
         # report was lost. Never replay writes.
         db.x("""update import_sessions set stage='done',updated_at=? where stage='importing' and result_json is not null
                 and (owner_token is null or owner_token<>?)""", [now, OWNER_TOKEN])
-        interrupted = db.q_raw("""select import_id,stage from import_sessions where stage in ('parsing','importing')
-                                  and (owner_token is null or owner_token<>?)""", [OWNER_TOKEN])
+        interrupted = db.q_raw("""select s.*,exists(select 1 from cases c where c.id=s.case_id) case_exists
+                                  from import_sessions s where s.stage in ('parsing','importing')
+                                  and (s.owner_token is null or s.owner_token<>?)""", [OWNER_TOKEN])
+        for row in interrupted:
+            request = json.loads(row["request_json"] or "{}")
+            if ("mode" not in request or request.get(_RESUMED_AFTER_RESTART) or not row["case_exists"]
+                    or not _source_available(row)):
+                continue
+            db.x("""update import_sessions set request_json=?,stage='parsing',done=0,total=0,result_json=null,
+                      error_code=null,attempt=attempt+1,owner_token=?,updated_at=? where import_id=?""",
+                 [_json({**request, _RESUMED_AFTER_RESTART: True}), OWNER_TOKEN, now, row["import_id"]])
+            resumed.append(row["import_id"])
         rows = db.q_raw("""update import_sessions set stage='error',done=0,result_json=null,error_code='import_interrupted',
                            updated_at=?,expires_at=? where stage in ('parsing','importing')
                            and (owner_token is null or owner_token<>?) returning import_id""",
                         [now, now + dt.timedelta(days=30), OWNER_TOKEN])
     for row in interrupted:
         diagnostics.record("import_interrupted", import_id=row["import_id"], stage=row["stage"])
-    return {"recovered": len(rows)}
+    for import_id in resumed:
+        try:
+            threading.Thread(target=_run, args=(import_id,), daemon=True, name=f"import-{import_id[:8]}").start()
+        except Exception:
+            with db.transaction():
+                now = _now()
+                db.x("""update import_sessions set stage='error',error_code='import_interrupted',updated_at=?,expires_at=?
+                          where import_id=? and owner_token=? and stage='parsing'""",
+                     [now, now + dt.timedelta(days=30), import_id, OWNER_TOKEN])
+    return {"recovered": len(rows), "resumed": len(resumed)}
 
 
 def cleanup_uploads(case_id=None, now=None, dry_run=True):
