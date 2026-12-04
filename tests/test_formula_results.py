@@ -330,3 +330,31 @@ def test_an_xls_formula_row_shows_its_stored_result_in_the_source_review(client)
     assert cells[3][3] == ("7.5", "text")
     assert "=" not in json.dumps(cells, ensure_ascii=False)
 
+
+@pytest.mark.parametrize("route", ["directory", "upload"])
+def test_a_fixed_feedback_layout_never_reads_a_stored_formula_result(client, route):
+    """Review of 6a27b30 (medium 4): a fixed feedback layout (here the 28
+    feedback columns as XLSX) holds a formula as formula_value even when the
+    workbook stored a valid result, through the closed adapter or not."""
+    from app import feedback_import
+    from test_folder_evidence import complete, preview, transaction
+
+    cid = _case(client, f"Synthetic fixed feedback formula {route}")
+    source = transaction()
+    rows = [list(feedback_import.COLUMNS), [source.get(column, "") for column in feedback_import.COLUMNS]]
+    column = feedback_import.COLUMNS.index("交易金额")
+    rows[1][column] = "=10+0.25"
+    letter = chr(ord("A") + column) if column < 26 else "A" + chr(ord("A") + column - 26)
+    blob = _workbook(rows, {f"{letter}2": ("", "10.25")})
+    if route == "directory":
+        view = preview(client, cid, [("feedback.xlsx", blob)], scope_bank=None)
+        job = complete(client, cid, view)
+    else:
+        view = _preview(client, cid, blob)
+        job = _commit(client, cid, view)
+    assert job["stage"] == "done", job
+    records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
+    assert [(record["source_row"], record["disposition"], record["reason_code"]) for record in records] == [
+        (2, "unresolved", "formula_value")]
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["items"] == []
+

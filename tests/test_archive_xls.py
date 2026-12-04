@@ -250,8 +250,9 @@ def test_xls_closed_feedback_adapter_keeps_xls_typed_rejection(client, database,
         row["交易金额"] = xlwt.Formula("1+2")
     data = payload([{column: row.get(column, "") for column in feedback_import.COLUMNS}])
     if formula:
-        # A stored number would be read (maintainer list F24); an empty result is not.
-        data = formula_workbook(data, cache_kind="empty", cached=None)
+        # A registered feedback layout never trusts a formula, even with a valid
+        # stored number (review of the F24 change, medium 4).
+        data = formula_workbook(data, cache_kind="number", cached=10.25)
     _, job, records = commit_directory(client, cid, data)
     assert job["result"]["ok"] == (0 if formula else 1)
     assert records[0]["reason_code"] == ("formula_value" if formula else "transaction_valid")

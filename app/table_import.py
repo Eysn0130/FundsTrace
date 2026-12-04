@@ -10,6 +10,7 @@ from bisect import bisect_left
 from collections import Counter
 import contextvars
 import csv
+import dataclasses
 import datetime as dt
 from dataclasses import dataclass
 from decimal import Decimal, DecimalException, localcontext
@@ -6634,6 +6635,29 @@ def parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vou
                   report_currency_notes=_report_currency_notes)
 
 
+def _registered_feedback_layout(headers, profile):
+    """A fixed feedback layout (28, 31, 32, 35, 37 or 39 columns).
+
+    These layouts never read a formula's stored result, whatever route or
+    format reaches them (review of the F24 change, medium 4): a formula in
+    such a row stays pending as formula_value.
+    """
+    from . import feedback_import
+    names = [_text(_header_value(header, profile)) for header in headers]
+    signature = frozenset(names)
+    if len(names) != len(signature):
+        return _uniform37_workbook_header(headers, profile)
+    return (signature in {frozenset(feedback_import.COLUMNS), BANK_FEEDBACK_31_COLUMNS, BANK_FEEDBACK_32_COLUMNS,
+                          UNIFORM_FEEDBACK_35_COLUMNS, UNIFORM_FEEDBACK_37_COLUMNS, BANK_FEEDBACK_39_COLUMNS})
+
+
+def _without_stored_results(row):
+    if not any(isinstance(cell, _WorkbookValue) and cell.stored is not None for cell in row):
+        return row
+    return [dataclasses.replace(cell, stored=None) if isinstance(cell, _WorkbookValue) and cell.stored is not None else cell
+            for cell in row]
+
+
 def _region_row_headers(headers, profile):
     """Immutable header-only inputs for rows in one active table region."""
     names = tuple(_text(_header_value(header, profile)) for header in headers) if profile in EVIDENCE_PROFILES or profile in SOURCE_CONTRACT_PROFILES else ()
@@ -7277,6 +7301,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         verified_empty_rows = set(verified_reference.get("fallback_rows", ())) if verified_reference else set()
         source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
         header_names, feedback_header_names = _region_row_headers(headers, profile)
+        fixed_layout = _registered_feedback_layout(headers, profile)
         combined_column = table_counterparty.source_column(header_names) if profile == BANK_COMPONENT_TRIAL_PROFILE else None
         movement_units = table_movement_units.collect(
             raw_rows, header_no, candidates, profile, sections, sheet.get("included_positions"),
@@ -7351,6 +7376,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if initial_tier and initial_tier["status"] == "verified":
                         tier_binding = table_tiered_headers.binding(sheet["sha256"], initial_tier)
                 continue
+            if fixed_layout:
+                row = _without_stored_results(row)
             number = len(plan["records"]) + 1
             key = record_key(sheet["path"], sheet["sha256"], index)
             details = {"sheet": sheet["name"], "source_row": str(index), "financial_effect": "not_a_flow"}
@@ -7386,6 +7413,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
                 source_contract = table_contracts.compile_contract(candidates)
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
+                fixed_layout = _registered_feedback_layout(headers, profile)
                 declarations = _direction_declarations(headers, pending_leaf, direction_error_cells, recheck_enabled)
                 ambiguous_layouts.clear()
                 plan["mapping_evidence"].extend(_region_evidence(headers, candidates, labels, sheet["path"], pending_leaf))
@@ -7446,6 +7474,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
                 source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
+                fixed_layout = _registered_feedback_layout(headers, profile)
                 combined_column = table_counterparty.source_column(header_names) if profile == BANK_COMPONENT_TRIAL_PROFILE else None
                 if profile == PAYMENT_SOURCE_PROFILE:
                     if headers != payer_header or any(candidates.get(f, ()) != cols for f, cols in initial_money_columns.items()):
