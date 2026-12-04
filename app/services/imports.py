@@ -2237,7 +2237,8 @@ def _receipt(raw):
             "bad_examples": raw.get("bad_examples", []), "self_accounts": raw.get("self_accounts", []),
             "self_accounts_count": raw.get("self_accounts_count", 0), "main_matched": raw.get("main_matched", []),
             "accounts_in_batch": raw.get("accounts_in_batch", 0), "main_detected": raw.get("main_detected", [])}
-    for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections"):
+    for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections",
+                "readings"):
         if key in raw:
             result[key] = raw[key]
     return result
@@ -2446,6 +2447,12 @@ def _run(import_id):
                           "size_bytes": session["size_bytes"], "mode": mode, "mapping": mapping,
                           "sheet": sheet, "parser_version": (plan or table_plan)["profile"] if plan or table_plan else getattr(importer, "PARSER_VERSION", "funds-trace-import-v1"),
                           "row_kind": _frame.attrs.get("source_row_kind", "unknown")}
+            # The session's reading is recorded with the source, so imported
+            # data says which reading produced it after the session expires.
+            if (request.get(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION
+                    and table_plan is not None and table_plan["profile"] in (
+                        *table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)):
+                provenance["readings"] = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY}
             summary_snapshot = {}
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 if plan is not None:
@@ -2479,6 +2486,8 @@ def _run(import_id):
                                            refresh_source_index=not (pdf_source_only or plan is None and table_plan is not None
                                                and table_plan["profile"] in table_import.SOURCE_LEDGER_PROFILES))
             receipt["source_id"] = import_id
+            if "readings" in provenance:
+                receipt["readings"] = provenance["readings"]
             db.x("insert into import_source_operations(case_id,source_id,batch_id,active) values (?,?,?,true)",
                  [session["case_id"], import_id, receipt["batch_id"]])
             if provenance["parser_version"] in evidence_resolution.PROFILES:
@@ -3506,7 +3515,10 @@ def list_records(case_id, source_id, page=1, page_size=100, disposition=None, me
             params.append(str(pdf_page))
         total = db.q_raw(f"select count(*) n from import_records where case_id=? and source_id=?{condition}",
                          [cid, source_id, *params])[0]["n"]
+        stored = db.q_raw("select readings_json from import_sources where case_id=? and source_id=?", [cid, source_id])
+        readings = json.loads(stored[0]["readings_json"]) if stored and stored[0]["readings_json"] else {}
         return {"case_id": str(cid), "source_id": source_id, "total": total, "page": page, "page_size": page_size,
+                "readings": readings,
                 "items": _record_items(cid, source_id, disposition=disposition, member_path=member_path, source_row=source_row, pdf_page=pdf_page, include_preview=include_preview,
                                        limit=page_size, offset=(page - 1) * page_size)}
 

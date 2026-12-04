@@ -48,6 +48,9 @@ import unicodedata
 
 POLICY = "table-structure-reading-v1"
 SESSION_KEY = "_table_structure_reading"
+# The name under which a committed source records this reading (its receipt
+# and provenance), with POLICY as its version.
+RECEIPT_KEY = "table_structure"
 VERSION = 1
 REPREVIEW = "table_structure_repreview"
 REPREVIEW_MESSAGE = "表头、表尾和本方账号的读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。"

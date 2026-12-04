@@ -1216,3 +1216,27 @@ def test_b4_a_former_session_read_alike_by_both_readings_commits(client, databas
     view = former_ready(client, database, case, "plain.csv", lines(STANDARD, *STANDARD_ROWS), carrier)
     job = complete(client, case, view)
     assert (job["stage"], job["result"]["ok"]) == ("done", 3), job
+
+
+# The reading recorded with each committed source ------------------------
+
+def test_a_committed_source_records_its_reading_through_a_package_round_trip(client, database, make_case):
+    case = make_case()
+    view = preview(client, case, lines(HEAD, *ROWS))
+    job = complete(client, case, view)
+    expected = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY}
+    assert job["stage"] == "done" and job["result"]["readings"] == expected, job
+    page = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()
+    assert page["readings"] == expected
+    # The session expiring leaves the source's own record.
+    database.x("delete from import_sessions where import_id=?", [view["import_id"]])
+    assert client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()["readings"] == expected
+    archive = client.get(f"/api/cases/{case}/export").content
+    restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", archive)})
+    assert restored.status_code == 200, restored.text
+    restored_case = restored.json()["case_id"]
+    [source] = database.q("select source_id, readings_json from import_sources where case_id=?", [restored_case])
+    assert json.loads(source["readings_json"]) == expected
+    page = client.get(f"/api/v1/cases/{restored_case}/imports/{source['source_id']}/records").json()
+    assert page["readings"] == expected and page["total"] == 2
+

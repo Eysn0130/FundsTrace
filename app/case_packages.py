@@ -41,6 +41,10 @@ JOURNAL_PKG_COLS = {
     "import_members": "source_id, member_path, role, sha256, size_bytes, encoding, row_count",
     "import_records": "source_id, record_no, member_path, source_row, record_key, disposition, reason_code, details_json",
 }
+# A source's session-level readings (importer.SOURCE_READINGS) travel as one
+# more import_sources column, present only when a source of the case records
+# one; a package without it restores sources that record none.
+SOURCE_READINGS_COL = "readings_json"
 EVIDENCE_PKG_COLS = {"evidence_sources": "source_id, batch_id, active"}
 OPERATION_PKG_COLS = {"import_source_operations": "source_id, batch_id, active"}
 # Same-pair decisions are case facts (ticket P0-2). Present only in format 8,
@@ -168,9 +172,13 @@ def export_package(case_id):
             has_journals = any(con.execute(f"select 1 from {table} where case_id=? limit 1", [case_id]).fetchone()
                                for table in JOURNAL_PKG_COLS)
             rows = 0
+            has_readings = bool(con.execute("select 1 from import_sources where case_id=? and readings_json is not null limit 1",
+                                            [case_id]).fetchone())
             for table, cols in _ALL_PKG_COLS.items():
                 if table == "flows" and has_zoned:
                     cols = ZONED_FLOW_COLS
+                if table == "import_sources" and has_readings:
+                    cols = f"{cols}, {SOURCE_READINGS_COL}"
                 if table in OPERATION_PKG_COLS and not has_operations:
                     continue
                 if table in EVIDENCE_PKG_COLS and not has_resolution:
@@ -2020,6 +2028,8 @@ def _validate_package(content, directory):
             for table, path in paths.items():
                 cols = [c.strip() for c in (ZONED_FLOW_COLS if table == "flows" and meta["format"] == 7 else _ALL_PKG_COLS[table]).split(",")]
                 actual = [r[0] for r in check.execute("describe select * from read_parquet(?)", [str(path)]).fetchall()]
+                if table == "import_sources" and SOURCE_READINGS_COL in actual:
+                    cols.append(SOURCE_READINGS_COL)
                 if len(actual) != len(cols) or set(actual) != set(cols):
                     _invalid(f"{table} 列不符合格式")
                 _check_integer_columns(check, path, table, cols)
@@ -2030,6 +2040,16 @@ def _validate_package(content, directory):
                             _invalid(f"{table} 整数字段无效")
                 casts = ",".join(f"cast({c} as {_TYPES.get(c, 'varchar')}) as {c}" for c in cols)
                 check.execute(f"create table {table} as select {casts} from read_parquet(?)", [str(path)])
+                if table == "import_sources" and SOURCE_READINGS_COL in cols:
+                    from .importer import valid_readings
+                    for (value,) in check.execute(
+                            f"select distinct {SOURCE_READINGS_COL} from import_sources where {SOURCE_READINGS_COL} is not null").fetchall():
+                        try:
+                            readings = json.loads(value)
+                        except (TypeError, ValueError, RecursionError):
+                            readings = None
+                        if not valid_readings(readings):
+                            _invalid("来源读法版本无效")
                 if table == "flows":
                     if meta["format"] != 7:
                         for field in ("trade_time_utc", "trade_time_original", "trade_time_offset"):
@@ -2373,6 +2393,9 @@ def import_package(content):
                         mappings["import_sources"] = mapping
                         con.execute(f"create temp table {mapping} as select source_id old_id, replace(cast(uuid() as varchar),'-','') new_id from read_parquet(?)", [str(paths["import_sources"])])
                         cols = [c.strip() for c in PROVENANCE_PKG_COLS["import_sources"].split(",") if c.strip() != "source_id"]
+                        if SOURCE_READINGS_COL in {r[0] for r in con.execute(
+                                "describe select * from read_parquet(?)", [str(paths["import_sources"])]).fetchall()}:
+                            cols.append(SOURCE_READINGS_COL)
                         con.execute(f"insert into import_sources(source_id,case_id,{','.join(cols)},origin) select m.new_id,?,{','.join('p.'+c for c in cols)},'package' from read_parquet(?) p join {mapping} m on p.source_id=m.old_id", [new_cid, str(paths["import_sources"])])
                         con.execute(f"insert into flow_sources(case_id,source_id,source_row,flow_id,disposition) select ?,s.new_id,p.source_row,f.new_id,p.disposition from read_parquet(?) p join {mapping} s on p.source_id=s.old_id join {mappings['flows']} f on p.flow_id=f.old_id", [new_cid, str(paths["flow_sources"])])
                         for table, fields in JOURNAL_PKG_COLS.items():
