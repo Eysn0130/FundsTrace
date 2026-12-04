@@ -71,3 +71,15 @@ test('an import redone at start and still running at load is announced once, whe
   await again.api.restore(); await settle();
   assert.equal(again.warnings.length, 0);
 });
+
+test('an import redone after an update is announced with the line the service gives it', async () => {
+  const updated = '该导入曾因程序关闭中断，重启后已按当前版本的读法用保存的原文件自动完成，未重复入账';
+  const resumed = { case_id: '1', import_id: 'c'.repeat(32), surface: 'v1', filename: '合成 更新后.csv', stage: 'done',
+    resumed_after_restart: true, resumed_notice: updated };
+  const store = new Map(), storage = { getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value) };
+  const ports = { localStorage: storage, fetch: () => ({ ok: true, json: async () => ({ case_id: '1', items: [resumed] }) }) };
+  const settle = async () => { for (let turn = 0; turn < 20; turn++) await new Promise(done => setImmediate(done)); };
+  const h = harness(undefined, undefined, ports);
+  await h.api.restore(); await settle();
+  assert.deepEqual(h.warnings.filter(text => text.startsWith('该导入曾因')), [updated + '：合成 更新后.csv']);
+});

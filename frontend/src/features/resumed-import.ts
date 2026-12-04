@@ -36,7 +36,8 @@ export async function announceResumedImports(
       found = (await imports(signal, item.import_id)).items.find(row => row.import_id === item.import_id && row.case_id === caseId);
     }
     if (signal.aborted || found?.stage !== 'done' || noticed(caseId, item.import_id)) continue;
-    show(`${RESUMED_LINE}：${item.filename}`);
+    // The service words the line: a redo after an update used the current version's reading.
+    show(`${found.resumed_notice ?? RESUMED_LINE}：${item.filename}`);
     remember(caseId, item.import_id);
   }
 }

@@ -2781,9 +2781,10 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 async def static_no_cache(request, call_next):
     """静态资源每次回源校验（304 也极快）：版本升级后刷新即生效，
     避免浏览器长时间缓存旧 JS 导致新功能『看不见』。"""
-    # An import redone at start writes only after the workbench's first requests (F45).
+    # An import redone at start begins after the workbench's first screen (F45).
     import_service.note_request(request.url.path)
     resp = await call_next(request)
+    import_service.note_response(request.url.path)
     if request.url.path.startswith("/static/"):
         resp.headers["Cache-Control"] = "no-cache"
     return resp
