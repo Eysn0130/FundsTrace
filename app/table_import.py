@@ -3744,10 +3744,13 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         candidates, financial_issues = _financial_candidates(row, candidates)
         issues.extend(financial_issues)
     critical_fields = set(candidates) - {"summary", "channel", "feedback_reason"}
-    if any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula for field in critical_fields for item in candidates[field]):
+    if any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula and not value.formula_text
+           for field in critical_fields for item in candidates[field]):
         return None, "unresolved", "formula_value", {"financial_effect": "undetermined", "validation_issues": "formula_value"}
     formula_columns = sorted({item["index"] + 1 for field in critical_fields for item in candidates[field]
                               if "index" in item and isinstance(value := _value(row, item), _WorkbookValue) and value.formula_text})
+    if formula_columns:
+        _read_spelling(4)
     if any((isinstance(value := _value(row, item), _WorkbookValue) and value.invalid_type)
            or (isinstance(value, _XlsxError) and any("region_parent_row" in claim
                for items in candidates.values() for claim in items))
@@ -4219,7 +4222,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     if retain_endpoint_role:
         notes["_resolved_own_side"] = "payee" if direction == "in" else "payer" if direction == "out" else ""
     if formula_columns and "reason" not in notes:
-        notes["reason"] = f"原表第 {'、'.join(map(str, formula_columns))} 列为公式，按工作簿保存的计算结果读；公式原文见原格。"
+        # An XLSX cell keeps its formula text for the original view; a BIFF8 one cannot show it ("=").
+        shown = any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula_text not in ("", "=")
+                    for field in critical_fields for item in candidates[field] if "index" in item)
+        notes["reason"] = (f"原表第 {'、'.join(map(str, formula_columns))} 列为公式，按工作簿保存的计算结果读"
+                           + ("；公式原文见原格。" if shown else "。"))
     return result, "accepted", "transaction_valid", {**notes, "financial_effect": "source_reported", "flow_sha256": flow_digest(result)}
 
 

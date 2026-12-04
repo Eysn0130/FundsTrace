@@ -139,3 +139,45 @@ def test_a_ready_saved_before_formula_results_were_read_asks_for_a_new_preview(c
     job = _commit(client, cid, view)
     assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
     assert _flows(client, cid) == {}
+
+
+XLS_HEADERS = ["date", "payer_account", "payee_account", "amount", "currency"]
+
+
+@pytest.mark.parametrize("range_kind", [None, "shared"], ids=["ordinary", "shared"])
+def test_xls_formula_cells_with_stored_results_are_read_by_those_results(client, range_kind):
+    import xlwt
+    from test_table_xls_reader import formula_workbook
+    from xls_fixtures import workbook
+
+    cid = _case(client, f"Synthetic XLS formula results {range_kind}")
+    raw = workbook([("Formulas", [XLS_HEADERS,
+                                  ["2026-04-03", "SYN-A", "SYN-B", xlwt.Formula("100+20"), "CNY"],
+                                  ["2026-04-04", "SYN-A", "SYN-C", xlwt.Formula("100+20"), "CNY"]])])
+    blob = formula_workbook(raw, cache_kind="number", cached=120.0, range_kind=range_kind)
+    response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("formulas.xls", blob)})
+    assert response.status_code == 200, response.text
+    view = response.json()
+    assert view["stats"]["reason_counts"] == {"transaction_valid": 2}, view["stats"]
+    assert view["stats"]["currency_totals"] == {"CNY": "240.00"}
+    job = _commit(client, cid, view)
+    assert job["stage"] == "done", job
+    items = client.get(f"/api/v1/cases/{cid}/flows", params={"page_size": 10}).json()["items"]
+    assert sorted((flow["payee_account"], flow["amount"]) for flow in items) == [("SYN-B", "120.00"), ("SYN-C", "120.00")]
+    # BIFF8 keeps no readable formula text: the record names the formula column only.
+    record = _records(client, cid, job)[2]
+    assert record["details"]["reason"] == "原表第 4 列为公式，按工作簿保存的计算结果读。"
+
+
+@pytest.mark.parametrize("cache_kind,cached", [("boolean", True), ("error", 7), ("empty", None)])
+def test_an_xls_formula_without_a_legal_stored_result_stays_pending(client, cache_kind, cached):
+    import xlwt
+    from test_table_xls_reader import formula_workbook
+    from xls_fixtures import workbook
+
+    cid = _case(client, f"Synthetic XLS formula {cache_kind}")
+    raw = workbook([("Formulas", [XLS_HEADERS, ["2026-04-03", "SYN-A", "SYN-B", xlwt.Formula("1+2"), "CNY"]])])
+    response = client.post(f"/api/v1/cases/{cid}/imports/preview",
+                           files={"file": ("formulas.xls", formula_workbook(raw, cache_kind=cache_kind, cached=cached))})
+    assert response.status_code == 200, response.text
+    assert response.json()["stats"]["reason_counts"] == {"formula_value": 1}
