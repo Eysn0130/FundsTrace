@@ -78,8 +78,10 @@ def _workbook(number, name):
 
 
 def test_a_long_number_a_workbook_stored_as_a_number_counts_and_is_read_on_its_account(client, make_case):
-    """F12: on a837b9e the row was held as unsafe_account_number and its 100 never counted."""
+    """F12: on a837b9e the row was held as unsafe_account_number; only Li Si's record of it was there."""
     cid = _case(client, make_case, _workbook(int(LI), "李四"), PAYEE)
+    records = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
+    assert sorted(item["payee_display_account"] for item in records) == ["6.22200003333444E+15", LI]
     assert _graph(client, cid) == (1, [(ZHANG, LI, 1)], 0)
 
 
