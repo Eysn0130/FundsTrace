@@ -22,10 +22,11 @@ export function importState(item: ImportItem, node?: ImportTreeNode) {
   if (item.phase === 'unknown' || item.queryingOnly) return { label: '结果待核对', icon: 'import-clock', tone: 'warning', active: false };
   if (item.phase === 'skipped') return { label: '跳过 · 未上传', icon: 'import-circle-minus', tone: 'muted', active: false };
   if (item.phase === 'done') {
+    // The receipt already lists a member that could not be read: never "pending" for it.
+    if (node?.failure) return { label: '未导入', icon: 'import-circle-x', tone: 'danger', active: false };
     if (item.loadingMembers && node?.memberPaths.length) return { label: '读取中', icon: 'import-loader', tone: 'muted', active: false };
     if (node?.memberPaths.length && item.job?.member_results === undefined) return { label: '成员处置待核对', icon: 'import-clock', tone: 'warning', active: false };
     const counts = node?.dispositions ?? {}, unresolved = (counts.unresolved ?? 0) + (counts.review ?? 0);
-    if (node?.failure) return { label: '未导入', icon: 'import-circle-x', tone: 'danger', active: false };
     if (node?.attachment) {
       const retained = !unresolved && counts.auxiliary;
       return { label: retained ? '附件已保留' : '附件待核对', icon: retained ? 'import-circle-check' : 'import-clock',

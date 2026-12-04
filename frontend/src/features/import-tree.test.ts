@@ -110,3 +110,21 @@ it('names an unreadable folder member as not imported with its reason, never as 
   expect(row.textContent).toContain('未导入');
   expect(row.textContent).not.toContain('待核');
 });
+
+it('shows a failed member as not imported before its member results arrive', () => {
+  // Review L5: never 「成员处置待核对」 for a member that could not be read.
+  const item = workbook(true), summary = item.preview!.table_summary!;
+  summary.members = [{ member_path: 'folder/a.csv', role: 'table', sha256: '', size_bytes: 1, encoding: 'utf-8', row_count: 3 },
+    { member_path: 'folder/b.xls', role: 'attachment', sha256: '', size_bytes: 1, encoding: 'binary', row_count: 1 }];
+  summary.documents = [];
+  summary.member_failures = [{ member_path: 'folder/b.xls', reason: '文件损坏、加密或不是能识别的表格', detail: 'XLS工作簿损坏、加密或格式不受支持' }];
+  item.phase = 'done';
+  item.job = { case_id: '1', import_id: 'synthetic', stage: 'done', done: 4, total: 4, message: '完成', error: null,
+    result: { total: 4, ok: 3, skipped: 1, rows_dup: 0, batch_id: '1', bad_examples: [], self_accounts: [], self_accounts_count: 0, main_matched: [], accounts_in_batch: 0, main_detected: [], table_summary: summary } };
+  const [root] = buildImportTree([item]);
+  render(createElement(ImportTree, { roots: [root], items: [item], onOpen: () => {}, showMetadata: true }));
+  const row = screen.getAllByRole('treeitem').find(element => element.textContent?.includes('b.xls'))!;
+  expect(row.textContent).toContain('未导入');
+  expect(row.textContent).toContain('文件损坏、加密或不是能识别的表格');
+  expect(row.textContent).not.toContain('待核对');
+});

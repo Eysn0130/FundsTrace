@@ -101,7 +101,7 @@ export function TableSummary({ summary, complete = false, uncertain = false }: {
   return <section className="resume-summary" aria-label="表格自动识别与全量校验汇总">
     <p><strong>表格自动识别 · 全量校验</strong></p>
     <p>来源记录 {summary.record_total} 条 · 可靠识别流水 {summary.accepted} 条 · 已配对冲正/撤销 {summary.cancelled ?? 0} 条（双方均不计有效资金） · 未计入资金流水 {summary.unresolved} 条 · 无资金变动 {summary.non_monetary} 条 · 非交易记录 {summary.non_transaction} 条 · 辅助资料 {summary.auxiliary} 条</p>
-    {(summary.member_failures ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未导入的文件">{summary.member_failures!.map(failure => <li key={failure.member_path}>未导入：{failure.member_path}（{failure.reason}）</li>)}</ul>}
+    {(summary.member_failures ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未导入的文件">{summary.member_failures!.map(failure => <li key={failure.member_path}>未导入：{failure.member_path}（{failure.reason}）{failure.detail && <span className="ft-member-failure-detail">读取提示：{failure.detail}</span>}</li>)}</ul>}
     {(summary.reason_counts.unsupported_attachment ?? 0) > 0 && <p role="note">有 {summary.reason_counts.unsupported_attachment} 份附件格式尚未适配，已保留原件。每份按一个来源条目登记，内部交易数量与金额未知，不能将此结果理解为整个目录已完整解析。</p>}
     <p>{complete ? '自动处理已完成，未计入资金流水的记录已' : uncertain ? '处理结果待核实。未计入资金流水的记录按规则' : '未计入资金流水的记录按规则'}保留来源和原因，无需逐条确认；这些记录不参与金额、交易笔数和关系统计。</p>
     {(summary.cancelled ?? 0) > 0 && <p>已配对记录保留来源和核验依据，双方退出有效资金统计；退款、退货或仅有负号的记录不据此排除。</p>}

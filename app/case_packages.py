@@ -961,7 +961,7 @@ def _table_journals(check, paths):
                 or encoding == "xls" and source_profiles[source_id] not in table_import.XLS_READER_PROFILES
                 or source_profiles[source_id] in table_import.STANDALONE_XLS_PROFILES and encoding != "xls"
                 or encoding == "xls" and source_profiles[source_id] in table_import.XLS_EVIDENCE_ARCHIVE_PROFILES
-                   and not re.search(r"\.(?:xls|et|html?|docx)/worksheets/[0-9]{4}$", path, re.IGNORECASE)):
+                   and table_import.archive_workbook_path(path) is None):
             _invalid("自动表格成员元数据无效")
         if encoding == "xls":
             xls_members.add((source_id, path))
@@ -1703,9 +1703,9 @@ def _table_journals(check, paths):
                 if reason == table_archive.UNREADABLE_REASON:
                     policy = details.get(table_archive.RETENTION_DETAIL)
                     if (not (policy == table_archive.MEMBER_RETENTION_POLICY and source_profiles[source_id] in table_archive.EVIDENCE_PROFILES
-                             or policy == table_archive.MEMBER_ISOLATION_POLICY and source_profiles[source_id] in table_archive.SUPPORTED_PROFILES)
-                            or details.get("attachment_kind") not in (table_archive.ISOLATED_MEMBER_KINDS if policy == table_archive.MEMBER_ISOLATION_POLICY
-                                                                      else (".csv", ".tsv", ".txt", ".xls", ".xlsx"))):
+                             and details.get("attachment_kind") in (".csv", ".tsv", ".txt", ".xls", ".xlsx")
+                             or policy == table_archive.MEMBER_ISOLATION_POLICY and source_profiles[source_id] in table_archive.SUPPORTED_PROFILES
+                             and details.get("attachment_kind") in table_archive.ISOLATED_MEMBER_KINDS)):
                         _invalid("不可读成员处置与来源版本不一致")
                     expected = table_archive.UNREADABLE_REASON
                 if source_profiles[source_id] not in evidence_resolution.PROFILES or details.get("source_role") != "attachment" or reason != expected or disposition != ("auxiliary" if expected == "non_business_attachment" else "unresolved"):

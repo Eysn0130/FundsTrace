@@ -20,6 +20,7 @@ ZIP_MAGIC = b"PK\x03\x04"
 # not decide. HTML and DOCX tables are read behind the BIFF name; DAT is text.
 _NAMED_READERS = {".xls": ".xls", ".et": ".xls", ".xlsx": ".xlsx", ".xlsm": ".xlsx",
                   ".html": ".xls", ".htm": ".xls", ".docx": ".xls", ".dat": ".txt"}
+READING_NAMES = frozenset(_NAMED_READERS)
 
 _BOF = 0x0809
 _EOF = 0x000A
@@ -359,6 +360,35 @@ def _delimited_text(head):
         if used:
             return len(used) == 1
     return False
+def reading_kind(source, suffix):
+    """How a workbook-named or text file is read: biff, ooxml, html, spreadsheetml, docx or text.
+
+    Recorded with the source so a later change to one reader can be versioned.
+    Archives and other names return None.
+    """
+    source.seek(0)
+    head = source.read(4096)
+    source.seek(0)
+    reading = detected_suffix(head, suffix)
+    if reading in {".csv", ".tsv", ".txt"}:
+        return "text"
+    if reading == ".xlsx":
+        return "ooxml"
+    if reading != ".xls":
+        return None
+    if head.startswith(OLE_MAGIC):
+        return "biff"
+    if head.startswith(ZIP_MAGIC):
+        import zipfile
+        try:
+            with zipfile.ZipFile(source) as package:
+                return "docx" if "word/document.xml" in package.namelist() else "ooxml"
+        except (zipfile.BadZipFile, OSError, ValueError, RuntimeError):
+            return "ooxml"
+        finally:
+            source.seek(0)
+    from . import table_markup
+    return table_markup.kind(head) or "biff"
 
 
 def read_workbook(raw):

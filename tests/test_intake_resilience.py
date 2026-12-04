@@ -238,12 +238,11 @@ FIXED_WIDTH = ("S22 99999991    99999992    000001 0115100100 999999000000000000
                "S30 99999991    99999992    000002 0115100200 9999990000000000000 000000000234 5999 08\r\n").encode("ascii")
 
 
-@pytest.mark.parametrize("members, accepted", [
-    ([("INN32011588ZM_999999999999901", FIXED_WIDTH)], 0),
-    ([("a.csv", csv_bytes()), ("INN32011588ZM_999999999999901", FIXED_WIDTH)], 3),
-], ids=["only-suffixless", "with-csv"])
-def test_zip_member_without_suffix_is_listed_as_not_imported(client, make_case, members, accepted):
+def test_zip_member_without_suffix_is_listed_as_not_imported(client, make_case):
+    # With nothing else readable the upload is a file failure naming the
+    # member (review L1); test_intake_members covers that case.
     cid = make_case("SYN suffixless member")
+    members, accepted = [("a.csv", csv_bytes()), ("INN32011588ZM_999999999999901", FIXED_WIDTH)], 3
     response = upload(client, cid, "settlement.zip", zipped(members))
     assert response.status_code == 200, response.text
     view = response.json()
@@ -254,8 +253,10 @@ def test_zip_member_without_suffix_is_listed_as_not_imported(client, make_case, 
     assert list(failures(job["result"])) == ["INN32011588ZM_999999999999901"]
 
 
-def test_zip_whose_only_member_is_broken_is_listed_instead_of_refused(client, make_case):
+def test_zip_whose_only_member_is_broken_is_a_file_failure_naming_it(client, make_case):
+    # Review L1: nothing readable at all is a file failure, as for a standalone file.
     cid = make_case("SYN only broken member")
     response = upload(client, cid, "broken.zip", zipped([("c.csv", b"")]))
-    assert response.status_code == 200, response.text
-    assert failures(response.json()) == {"c.csv": "空文件"}
+    assert response.status_code == 400, response.text
+    assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
+    assert "c.csv（空文件）" in response.json()["error"]["message"]

@@ -1488,3 +1488,12 @@ to {
   cursor: pointer;
 }
 :where(.funds-trace) .import-progress progress { accent-color: var(--accent); }
+
+/* A member that could not be read: plain reason first, the reader's message after it. */
+:where(.funds-trace) .ft-member-failure-detail {
+  display: block;
+  color: var(--muted);
+  font-size: var(--font-size-meta);
+  line-height: var(--line-height-meta);
+  overflow-wrap: anywhere;
+}

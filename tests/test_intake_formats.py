@@ -237,6 +237,74 @@ def test_seven_zip_keeps_the_archive_safety_limits(client, database, make_case, 
     assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
 
 
+def _count_decoder_runs(monkeypatch):
+    runs = []
+    start = rar_archive.subprocess.Popen
+
+    def counted(command, *args, **options):
+        runs.append(command[1])
+        return start(command, *args, **options)
+
+    monkeypatch.setattr(rar_archive.subprocess, "Popen", counted)
+    return runs
+
+
+@needs_decoder
+def test_a_solid_seven_zip_is_decoded_once_however_many_members_it_has(client, make_case, monkeypatch, tmp_path):
+    # Review M3: one decoder run per member made a solid archive quadratic.
+    def members(count):
+        return [(f"m{n:03d}.csv", csv_bytes(f"M{n:03d}", ("1.00",))) for n in range(count)]
+
+    decodes = {}
+    for count in (3, 60):
+        folder = tmp_path / str(count)
+        folder.mkdir()
+        raw = seven_zip(folder, members(count))
+        cid = make_case(f"SYN solid 7z {count}")
+        with monkeypatch.context() as patch:
+            runs = _count_decoder_runs(patch)
+            view = upload(client, cid, "solid.7z", raw).json()
+            assert view["table_summary"]["accepted"] == count and failures(view) == {}
+            assert view["table_summary"]["currency_totals"] == {"CNY": f"{count}.00"}
+            job = complete(client, cid, view)
+        assert job["stage"] == "done" and job["result"]["ok"] == count, job
+        assert committed_total(client, cid) == (count, Decimal(count))
+        decodes[count] = runs.count("x")
+    assert decodes[60] == decodes[3], decodes
+
+
+@needs_decoder
+def test_seven_zip_listing_stops_at_the_member_limit(client, database, make_case, monkeypatch, tmp_path):
+    # Review L3: the listing is refused as soon as it passes the limit.
+    raw = seven_zip(tmp_path, [(f"m{n}.csv", csv_bytes(f"M{n}", ("1.00",))) for n in range(8)])
+    monkeypatch.setattr(rar_archive, "MAX_MEMBERS", 3)
+    read = []
+    members = rar_archive._SevenZipArchive._members
+
+    def parsed(text):
+        read.append(text.count("Path = "))
+        return members(text)
+
+    monkeypatch.setattr(rar_archive._SevenZipArchive, "_members", staticmethod(parsed))
+    cid = make_case("SYN 7z member limit")
+    response = upload(client, cid, "many.7z", raw)
+    assert response.status_code == 400, response.text
+    assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
+    assert read == []
+    assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
+
+
+@needs_decoder
+def test_a_seven_zip_with_a_damaged_member_is_refused_whole(client, make_case, tmp_path):
+    raw = bytearray(seven_zip(tmp_path, [("a.csv", csv_bytes()), ("b.csv", csv_bytes("B"))]))
+    # Corrupt the packed stream right after the 32-byte signature header.
+    raw[40] ^= 0xFF
+    cid = make_case("SYN damaged 7z member")
+    response = upload(client, cid, "damaged.7z", bytes(raw))
+    assert response.status_code == 400, response.text
+    assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file", response.text
+
+
 def test_damaged_seven_zip_is_a_classified_file_failure(client, make_case):
     cid = make_case("SYN damaged 7z")
     response = upload(client, cid, "damaged.7z", b"7z\xbc\xaf\x27\x1c" + b"\x00" * 64)

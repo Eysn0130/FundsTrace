@@ -76,3 +76,39 @@ def test_a_waiting_preview_that_disconnects_leaves_the_queue():
     assert calls == ["behind"]
     assert imports._preview_lock.acquire(blocking=False)
     imports._preview_lock.release()
+
+
+def test_the_slot_is_released_when_admission_fails_after_taking_it(monkeypatch):
+    # Review L2: a failure between taking the slot and running the preview
+    # (here: while admission stops its disconnect watcher) must release it.
+    from app.services import imports as module
+
+    shield = module.anyio.CancelScope
+
+    class Failing:
+        def __init__(self, *args, **options):
+            self.inner = shield(*args, **options)
+
+        def __enter__(self):
+            raise RuntimeError("synthetic failure after admission")
+
+        def __exit__(self, *args):
+            return False
+
+    async def receive():
+        await asyncio.sleep(3600)
+
+    async def scenario():
+        monkeypatch.setattr(module.anyio, "CancelScope", Failing)
+        try:
+            await module._execute_preview(lambda cancelled: "never", waiting=receive)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("the synthetic failure must surface")
+        finally:
+            monkeypatch.setattr(module.anyio, "CancelScope", shield)
+
+    asyncio.run(scenario())
+    assert module._preview_lock.acquire(blocking=False), "the preview slot leaked"
+    module._preview_lock.release()

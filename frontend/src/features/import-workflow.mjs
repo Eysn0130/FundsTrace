@@ -1,19 +1,18 @@
 /* Shared import state for both entry points. Hosts own HTTP, leases and refresh. */
 // One folder request carries at most these (the server's multipart and size
-// bounds); a larger folder goes as several folder batches of whole files.
+// bounds). A folder is never split here: separate requests would lose readings
+// that belong to the whole upload, such as another file's currency note. The
+// server splits an over-limit ZIP into batches itself and keeps them, so a
+// larger folder is refused with that advice. A file the server must refuse on
+// its own still goes alone, so it never takes its neighbours with it.
 const FOLDER_FILES = 1000, FOLDER_BYTES = 300 * 1024 * 1024, FOLDER_FILE_BYTES = 256 * 1024 * 1024;
+export const FOLDER_LIMIT_MESSAGE = '所选文件夹超过 1000 个文件或 300 MB，不能作为一次导入读取。请压缩为 ZIP（不超过 300 MB）后上传，系统会自动分批并按整份资料判断币种；也可以分成较小的文件夹分别导入。';
 
 export function folderBatches(files) {
-  const batches = [];
-  let current = [], size = 0;
-  for (const file of files) {
-    // A file the server must refuse on its own never takes its neighbours with it.
-    if (file.size > FOLDER_FILE_BYTES) { batches.push([file]); continue; }
-    if (current.length && (current.length >= FOLDER_FILES || size + file.size > FOLDER_BYTES)) { batches.push(current); current = []; size = 0; }
-    current.push(file); size += file.size;
-  }
-  if (current.length) batches.push(current);
-  return batches;
+  const alone = files.filter(file => file.size > FOLDER_FILE_BYTES);
+  const rest = files.filter(file => !(file.size > FOLDER_FILE_BYTES));
+  if (rest.length > FOLDER_FILES || rest.reduce((total, file) => total + (file.size ?? 0), 0) > FOLDER_BYTES) return null;
+  return [...alone.map(file => [file]), ...(rest.length ? [rest] : [])];
 }
 
 export function hasFixedPdfLayout(preview) {
@@ -226,7 +225,10 @@ export function createImportWorkflow(options) {
       if (directory && !options.client.previewDirectory) throw new Error('当前宿主不支持文件夹导入，请选择文件或压缩包。');
       const directoryPath = files[0].webkitRelativePath || files[0].name;
       const folder = directoryPath.includes('/') ? directoryPath.split('/')[0] : '所选文件夹';
-      const accepted = directory ? folderBatches(files).map((group, index, all) => makeItem(all.length > 1 ? `${folder}（第${index + 1}批）` : folder, group, true))
+      const parts = directory ? folderBatches(files) : null;
+      if (directory && !parts) throw new Error(FOLDER_LIMIT_MESSAGE);
+      const accepted = directory ? parts.map(group => makeItem(group.length === 1 && group[0].size > FOLDER_FILE_BYTES
+        ? (group[0].webkitRelativePath || group[0].name) : folder, group, true))
         : files.map(file => makeItem(file.name, [file]));
       const materialGroupId = crypto.randomUUID().replaceAll('-', '');
       for (const item of accepted) item.materialGroupId = materialGroupId;

@@ -51,16 +51,21 @@ def test_a_corrupted_nested_archive_is_listed_and_the_rest_imports(client, make_
     assert restored.status_code == 200, restored.text
 
 
-@pytest.mark.parametrize("nested", ["too-deep", "encrypted"])
-def test_nested_safety_rules_still_refuse_the_whole_upload(client, database, make_case, nested):
+def test_nested_safety_rules_still_refuse_the_whole_upload(client, database, make_case):
     cid = make_case("SYN unsafe nested archive")
-    inner = (zipped([("two.zip", zipped([("three.zip", zipped([("x.csv", csv_bytes("X"))]))]))]) if nested == "too-deep"
-             else encrypted(zipped([("x.csv", csv_bytes("X"))])))
+    inner = zipped([("two.zip", zipped([("three.zip", zipped([("x.csv", csv_bytes("X"))]))]))])
     response = upload(client, cid, "outer.zip", zipped([("a.csv", csv_bytes()), ("inner.zip", inner)]))
     assert response.status_code == 400, response.text
-    if nested == "encrypted":
-        assert "密码" in response.json()["error"]["message"]
     assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
+
+
+def test_an_encrypted_nested_archive_is_listed_as_needing_a_password(client, make_case):
+    # Review M1: a locked nested archive is listed with its reason; the rest imports.
+    cid = make_case("SYN locked nested archive")
+    inner = encrypted(zipped([("x.csv", csv_bytes("X"))]))
+    view = upload(client, cid, "outer.zip", zipped([("a.csv", csv_bytes()), ("inner.zip", inner)])).json()
+    assert list(failures(view)) == ["inner.zip"] and "需要密码" in failures(view)["inner.zip"]
+    assert view["table_summary"]["accepted"] == 3
 
 
 @pytest.mark.parametrize("name", ["wps.et", "页面.html", "协查.docx", "旧.xlsm"])
