@@ -551,6 +551,7 @@ REASONS = {
     "preamble": "表头前说明记录不计入资金统计",
     "repeated_header": "重复表头不计入资金统计",
     table_structure_reading.FOOTER_REASON: table_structure_reading.FOOTER_TEXT,
+    table_structure_reading.TOTAL_REASON: table_structure_reading.TOTAL_TEXT,
     table_structure_reading.UPPER_HEADER_REASON: table_structure_reading.UPPER_HEADER_TEXT,
     table_structure_reading.ROW_GROUP_REASON: table_structure_reading.ROW_GROUP_TEXT,
     "unknown_status": "交易状态尚未适配，未计入资金统计",
@@ -2154,11 +2155,14 @@ def _footer_line(row, index, candidates, rows, header_no, bound, sums):
     it closes (``sums``); a real transfer is never read so.
     """
     found = _closing_note(row)
-    if found is None:
-        return _summary_total(row, candidates, sums)
+    timed = any(_time(_value(row, item)) is not None for item in candidates.get("trade_time", ()))
+    if found is None or found == ("total", True) and timed:
+        # A total word in any text column, the first included, is judged
+        # alike (X23 ruling).
+        return _summary_total(row, candidates, sums, timed)
     kind, worded = found
     if worded and kind == "total":
-        return None if any(_time(_value(row, item)) is not None for item in candidates.get("trade_time", ())) else kind
+        return kind
     if worded:
         return None if any(_money_cell(_value(row, item)) for field in _FOOTER_MONEY_FIELDS
                            for item in candidates.get(field, ())) else kind
@@ -2184,20 +2188,32 @@ def _add_to_sums(sums, row, candidates):
                     sums[key] = (page + value, region + value)
 
 
-def _summary_total(row, candidates, sums):
-    """"total_row" when a row written like a transaction is the total of the rows it closes.
+def _total_word_cell(row, candidates):
+    """The text of a cell outside the time and money columns that says only 合计, 小计 or 本页合计, else None."""
+    taken = {item["index"] for field in ("trade_time", "time_part", *_FOOTER_MONEY_FIELDS, "balance")
+             for item in candidates.get(field, ())}
+    return next((_text(cell) for index, cell in enumerate(row or ())
+                 if index not in taken and table_structure_reading.total_cell(_text(cell))), None)
 
-    Its summary says 合计, 小计 or 本页合计 outright, it names no counterparty
-    or number, it writes a direction, and each amount it states equals the
-    page's sum of the rows written with that direction (a 付 total sums the
-    付 rows; L10 and the X23 ruling). Every other row with a time is a
-    transaction.
+
+def _summary_total(row, candidates, sums, timed=True):
+    """The total kind of a row that states a total in a text column, else None.
+
+    A text cell (摘要, 交易类型 ...) says only 合计, 小计 or 本页合计, and the row
+    names no counterparty or number. Without a time it is a total line,
+    checked against the page and the region like a worded one ("total"). With
+    a time (X23 ruling) it is "total_row" only when it writes a direction and
+    each amount it states equals the page's sum of the rows written with that
+    direction (a 付 total sums the 付 rows; L10); every other row with a time
+    is a transaction.
     """
-    if not any(table_structure_reading.total_cell(_text(_value(row, item))) for item in candidates.get("summary", ())):
+    if _total_word_cell(row, candidates) is None:
         return None
     if any(_text(_value(row, item)) for field in ("counter_account", "counter_card", "counter_name", "trade_no")
            for item in candidates.get(field, ())):
         return None
+    if not timed:
+        return "total"
     if not (side := _sum_side(row, candidates)):
         return None
     stated = _total_row_amounts(row, candidates, sums, side)
@@ -2216,8 +2232,7 @@ def _total_row_amounts(row, candidates, sums, side):
 def _total_row_note(row, candidates, sums):
     """The basis and the reason text of a total row that is not counted (X23 ruling)."""
     side = _sum_side(row, candidates)
-    word = next(_text(_value(row, item)) for item in candidates.get("summary", ())
-                if table_structure_reading.total_cell(_text(_value(row, item))))
+    word = _total_word_cell(row, candidates)
     columns = [{"column": column + 1, "stated": format(value, ".2f"), "rows_sum": format(page, ".2f")}
                for column, value, page in _total_row_amounts(row, candidates, sums, side)]
     text = table_structure_reading.TOTAL_ROW_TEXT.format(
@@ -2322,26 +2337,19 @@ def _merged_row_balance_closes(row, candidates):
     return bool(before and after) and all(_money(_value(row, item), item)[0] is not None for item in (*before, *after))
 
 
-_PARTY_FIELDS = ("counter_account", "counter_card", "counter_name", "payer_account", "payer_name",
-                 "payee_account", "payee_name")
+def _dated_money_rows(rows, header_no, profile):
+    """Whether a row below a header writes a time and an amount in its columns.
 
-
-def _dated_party_rows(rows, header_no, profile):
-    """Whether rows below a header hold a time, an amount and a counterparty together.
-
-    Without a header, a row holding a time, an amount and other text counts.
+    Without a header, a row holding a time cell and an amount cell counts.
     """
     if header_no is None:
         return any(any(_time(cell) is not None for cell in row or ()) and any(_money_cell(cell) for cell in row or ())
-                   and sum(bool(_text(cell)) and _time(cell) is None and not _money_cell(cell) for cell in row or ()) >= 1
                    for row in rows)
     found = _candidates(rows[header_no], profile)
     times = found.get("trade_time", ())
     money = [item for field in ("amount", "income_amt", "expense_amt") for item in found.get(field, ())]
-    parties = [item for field in _PARTY_FIELDS for item in found.get(field, ())]
     return any(any(_time(_value(row, item)) is not None for item in times)
                and any(_money_cell(_value(row, item)) for item in money)
-               and any(_text(_value(row, item)) for item in parties)
                for row in rows[header_no + 1:] if row)
 
 
@@ -2359,7 +2367,8 @@ def _own_account_named(sheet_name, rows, header_no, candidates, profile, headers
                 for item in candidates.get("counter_account", ())}
     for source, name in (("工作表名", sheet_name), ("文件名", table_structure_reading.source_name())):
         numbers = table_structure_reading.named_accounts(name)
-        if len(numbers) > 1 or numbers and (numbers[0]["masked"] or numbers[0]["value"] in counters):
+        if len(numbers) > 1 or numbers and (numbers[0]["masked"] or numbers[0]["doubtful"]
+                                            or numbers[0]["value"] in counters):
             return None, {"field": "self_account", "reason": table_structure_reading.PENDING_OWN_ACCOUNT,
                           "cells": [{"source": source, "value": number["value"]} for number in numbers]}
         if numbers:
@@ -5443,9 +5452,9 @@ def _auxiliary_header(rows, profile, tiers, *, sheet_name="", workbook=False):
         located = _locate_header(rows, profile)[0]
         if located is None:
             role = table_structure_reading.auxiliary_role(names, sheet_name, workbook)
-            if role == "summary" and _dated_party_rows(rows, None, profile):
+            if role == "summary" and _dated_money_rows(rows, None, profile):
                 role = None
-        elif workbook and table_structure_reading.summary_sheet(sheet_name) and not _dated_party_rows(rows, located, profile):
+        elif workbook and table_structure_reading.summary_sheet(sheet_name) and not _dated_money_rows(rows, located, profile):
             return located, "summary"
     if role not in {"account", "client", "subaccount", "account_inquiry", *table_structure_reading.AUXILIARY_ROLES}:
         return None
@@ -7825,7 +7834,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     details["validation_issues"] = reason
             elif (structure and index > header_no + 1
                   and (footer := _footer_line(row, index, candidates, raw_rows, header_no, last_entry, page_sums))):
-                disposition, reason = "non_transaction", table_structure_reading.FOOTER_REASON
+                disposition, reason = "non_transaction", (
+                    table_structure_reading.TOTAL_REASON if footer in {"total", "total_row"}
+                    else table_structure_reading.FOOTER_REASON)
                 if footer == "total_row":
                     # A total written like a transaction stays visible: its
                     # record says why it is not counted (X23 ruling).
@@ -8161,6 +8172,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                          region_mapping, profile, index, row, result, details)
             if source_contract and reason in {"ambiguous_region_header", CSV_TAIL_INCOMPLETE_REASON,
                                               table_structure_reading.FOOTER_REASON,
+                                              table_structure_reading.TOTAL_REASON,
                                               table_structure_reading.UPPER_HEADER_REASON,
                                               table_structure_reading.ROW_GROUP_REASON}:
                 details.update(source_contract.details())

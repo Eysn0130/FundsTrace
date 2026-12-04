@@ -2244,22 +2244,24 @@ def _receipt(raw):
     return result
 
 
-_READING_FACTS = ("self_account", "self_name", "trade_time", "amount", "currency", "payer_account", "payee_account",
-                  "payer_name", "payee_name", "trade_no")
-
-
 def _structure_reading_profile(parsed):
     plan = parsed[0].attrs.get("table_plan") or {}
     return plan.get("profile") in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)
 
 
 def _reading_outcome(parsed):
-    """Each record's disposition and each written row's facts, in source order."""
+    """Each record's disposition and each written row, whole, in source order.
+
+    A row is compared by every field it writes (all but the parser's private
+    keys), with its source sheet and row.
+    """
     frame, _sheet, _mode, _mapping, rows, _stats = parsed
     plan = frame.attrs.get("table_plan") or {}
     records = sorted((record["member_path"], record["source_row"], record["disposition"], record["reason_code"])
                      for record in plan.get("records", ()))
-    facts = sorted(tuple(str(row.get(field) or "") for field in ("_source_sheet", "_source_row", *_READING_FACTS))
+    facts = sorted(json.dumps({key: str(value) for key, value in row.items()
+                               if not key.startswith("_") or key in ("_source_sheet", "_source_row")},
+                              ensure_ascii=False, sort_keys=True)
                    for row in rows)
     return records, facts
 
@@ -2337,15 +2339,28 @@ def _run(import_id):
                         parsed = import_preview_cache.take(import_preview_cache.key(session, _table_profile(session), overrides))
                 except (OSError, ValueError):
                     raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
+                former_session = (is_table and request.get(table_structure_reading.SESSION_KEY)
+                                  != table_structure_reading.VERSION)
+                former = lambda: _parse(source, run_mode, run_mapping, **{**run_options, "structure_reading": False})
                 if parsed is None:
-                    parsed = _parse(source, run_mode, run_mapping, **run_options)
-                if (is_table and request.get(table_structure_reading.SESSION_KEY) != table_structure_reading.VERSION
-                        and _structure_reading_profile(parsed)):
+                    try:
+                        parsed = _parse(source, run_mode, run_mapping, **run_options)
+                    except ServiceError:
+                        if not former_session or profile not in (*table_import.READING_PROFILES,
+                                                                 *table_import.ARCHIVE_STRUCTURE_PROFILES):
+                            raise
+                        # The current reading no longer reads what the former
+                        # one previewed (B4): a new preview, unless the former
+                        # reading fails too.
+                        source.seek(0)
+                        _close_staging(former())
+                        raise ServiceError(409, table_structure_reading.REPREVIEW,
+                                           _errors[table_structure_reading.REPREVIEW]) from None
+                if former_session and _structure_reading_profile(parsed):
                     # A ready saved before the structure reading commits only
                     # what its own reading previewed (B4).
                     source.seek(0)
-                    _refuse_changed_reading(parsed, lambda: _parse(source, run_mode, run_mapping,
-                                                                   **{**run_options, "structure_reading": False}))
+                    _refuse_changed_reading(parsed, former)
             evidence_resolution.operation_context(parsed, session["sha256"])
             _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")

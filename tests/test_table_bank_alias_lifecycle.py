@@ -18,6 +18,7 @@ from test_table_mapping_coverage import coverage
 from test_table_mapping_versions import profile_preview
 from test_table_source_role_lifecycle import csv_bytes, transaction
 from test_table_source_roles import TRANSACTION_EXPLICIT
+from package_formats import layered
 
 
 def workbook(headers, rows):
@@ -88,7 +89,7 @@ def test_bank_alias_automatic_commit_retains_full_source_mapping_and_facts(
     assert client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}").json()["result"] == job["result"]
     package = case_packages.export_package(cid)[0]
     with zipfile.ZipFile(io.BytesIO(package)) as archive:
-        assert json.loads(archive.read("meta.json"))["format"] == 6
+        assert layered(json.loads(archive.read("meta.json"))) == 6
     restored = case_packages.import_package(package)["case_id"]
     assert facts(database, restored) == before and coverage(client, restored) == coverage(client, cid)
     restored_source = database.q_raw(

@@ -42,9 +42,10 @@ JOURNAL_PKG_COLS = {
     "import_records": "source_id, record_no, member_path, source_row, record_key, disposition, reason_code, details_json",
 }
 # A source's session-level readings (importer.SOURCE_READINGS) travel as one
-# more import_sources column. A package carrying it is format 10, over the
-# base format it records like 8 and 9 (and it may carry their tables); a
-# package without it restores sources that record none.
+# more import_sources column. A package carrying it is format 10: it records
+# its base format, and as readings_layer the format 8 or 9 it would otherwise
+# be, whose rules then apply unchanged. A package without the column restores
+# sources that record none.
 SOURCE_READINGS_COL = "readings_json"
 READINGS_FORMAT = 10
 LATEST_FORMAT = READINGS_FORMAT
@@ -148,12 +149,15 @@ def export_package(case_id):
                                             [case_id]).fetchone())
             metadata={
                 "name": case_name, "exported_at": datetime.datetime.now().isoformat(),
-                "format": (READINGS_FORMAT if has_readings else 9 if same_side or has_cells else 8 if decisions
-                           else base_format),
+                "format": 9 if same_side or has_cells else 8 if decisions else base_format,
                 "source_files": "not_included",
             }
-            if has_readings or decisions or same_side or has_cells:
+            if decisions or same_side or has_cells:
                 metadata["base_format"] = base_format
+            if has_readings:
+                if metadata["format"] != base_format:
+                    metadata["readings_layer"] = metadata["format"]
+                metadata.update(format=READINGS_FORMAT, base_format=base_format)
             from .services import materials
             material_metadata=materials.package_metadata(case_id)
             if material_metadata is not None:
@@ -1662,6 +1666,7 @@ def _table_journals(check, paths):
                     or disposition == "non_transaction" and reason not in (
                         "blank_record", "repeated_header", "feedback_only", "failed_transaction", table_tiered_headers.PARENT_REASON,
                         table_import.table_structure_reading.FOOTER_REASON,
+                        table_import.table_structure_reading.TOTAL_REASON,
                         table_import.table_structure_reading.UPPER_HEADER_REASON,
                         table_import.table_structure_reading.ROW_GROUP_REASON)
                     or disposition == "auxiliary" and reason not in ("preamble", "auxiliary_table", "non_business_attachment")
@@ -1984,21 +1989,31 @@ def _validate_package(content, directory):
             if not isinstance(meta, dict) or type(meta.get("format")) is not int or meta["format"] not in range(1, LATEST_FORMAT + 1):
                 _invalid("不支持的格式版本")
             readings_format = meta["format"] == READINGS_FORMAT
+            if readings_format:
+                # Source readings over the format the package would otherwise
+                # have; that format's own rules follow unchanged.
+                layer = meta.pop("readings_layer", None)
+                if (layer not in (None, 8, 9) or type(meta.get("base_format")) is not int
+                        or meta["base_format"] not in (2, 3, 4, 5, 6, 7)):
+                    _invalid("格式 10 缺少有效的基础格式")
+                if "import_sources.parquet" not in names:
+                    _invalid("格式 10 须带来源追溯表")
+                meta["format"] = layer if layer is not None else meta.pop("base_format")
+            elif "readings_layer" in meta:
+                _invalid("读法层只属于格式 10")
             mirror_members = {f"{table}.parquet" for table in MIRROR_PKG_COLS} & set(names)
             same_side_members = {f"{table}.parquet" for table in SAME_SIDE_PKG_COLS} & set(names)
-            if meta["format"] in (8, 9, READINGS_FORMAT):
-                # Same-pair (8) and same-side (9) data, and source readings
-                # (10, which may also carry 8 and 9's tables), over an ordinary
-                # base format; every other rule below reads the base format.
+            if meta["format"] in (8, 9):
+                # Same-pair (8) and same-side (9) data over an ordinary base
+                # format; every other rule below reads the base format unchanged.
                 if type(meta.get("base_format")) is not int or meta["base_format"] not in (2, 3, 4, 5, 6, 7):
                     _invalid(f"格式 {meta['format']} 缺少有效的基础格式")
                 if len(mirror_members) not in ((2,) if meta["format"] == 8 else (0, 2)):
                     _invalid("同笔认定表必须成对提供")
                 decided = {f"{table}.parquet" for table in ("same_side_decisions", "same_side_decision_members")} & set(names)
-                if meta["format"] == 8 and same_side_members or meta["format"] == 9 and not same_side_members or len(decided) == 1:
+                if meta["format"] == 8 and same_side_members or meta["format"] == 9 and (
+                        not same_side_members or len(decided) == 1):
                     _invalid("同侧待核数据只属于格式 9，认定表须成对提供")
-                if readings_format and "import_sources.parquet" not in names:
-                    _invalid("格式 10 须带来源追溯表")
                 meta["format"] = meta["base_format"]
             elif mirror_members or same_side_members or "base_format" in meta:
                 _invalid("同笔认定表只属于格式 8，同侧待核数据只属于格式 9")

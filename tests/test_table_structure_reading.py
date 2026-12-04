@@ -302,7 +302,8 @@ def test_a_two_row_header_under_a_balance_parent_is_not_read_as_movements(client
 def test_case_packages_restore_the_rows_this_reading_wrote(client, database, make_case):
     case = make_case()
     for payload, filename in (
-            (lines(["户名：张三", "账号：0000222233334444"], OWN_HEAD, *OWN_ROWS, ["打印时间：2024-02-01 10:00:00"]), "own.csv"),
+            (lines(["户名：张三", "账号：0000222233334444"], OWN_HEAD, *OWN_ROWS, ["合计", "", "", "", "120.00"],
+                   ["打印时间：2024-02-01 10:00:00"]), "own.csv"),
             (tiered_workbook("发生额", "收入", "支出"), "tiered.xlsx")):
         job = complete(client, case, preview(client, case, payload, filename))
         assert job["stage"] == "done" and job["result"]["ok"] == 2, job
@@ -311,7 +312,7 @@ def test_case_packages_restore_the_rows_this_reading_wrote(client, database, mak
     ordered = lambda rows: sorted(rows, key=lambda row: tuple(map(str, row.values())))
     before, after = ordered(database.q(query, [case])), ordered(database.q(query, [restored]))
     assert after == before
-    assert {row["reason_code"] for row in after} >= {table_structure_reading.FOOTER_REASON,
+    assert {row["reason_code"] for row in after} >= {table_structure_reading.FOOTER_REASON, table_structure_reading.TOTAL_REASON,
                                                      table_structure_reading.UPPER_HEADER_REASON}
 
 
@@ -326,7 +327,7 @@ def test_footer_lines_are_notes_and_a_matching_total_records_nothing(client, mak
     view = preview(client, case, lines(HEAD, *ROWS, *footer_rows()))
     summary = view["table_summary"]
     assert (summary["accepted"], summary["unresolved"], summary["non_transaction"]) == (2, 0, 3)
-    assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.FOOTER_REASON: 3}
+    assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.TOTAL_REASON: 1, table_structure_reading.FOOTER_REASON: 2}
     _job, flows, stats = committed(client, case, view)
     assert_two_flows(flows, stats)
     found = records(client, case, view)
@@ -358,7 +359,7 @@ def test_workbook_footer_lines_are_notes(client, make_case):
     case = make_case()
     summary = preview(client, case, stream.getvalue(), "statement.xlsx")["table_summary"]
     assert (summary["accepted"], summary["unresolved"]) == (2, 0)
-    assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.FOOTER_REASON: 2}
+    assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.TOTAL_REASON: 1, table_structure_reading.FOOTER_REASON: 1}
 
 
 def test_a_transaction_whose_summary_mentions_a_total_is_still_a_transaction(client, make_case):
@@ -378,7 +379,7 @@ def test_a_total_line_written_like_a_transaction_is_not_a_payment(client, make_c
             ["2026-01-05 10:02:00", "SYN-SRC", "", "出", "40.00", "CNY", "", "本页合计"]]
     summary = preview(client, case, lines(head, *rows))["table_summary"]
     assert (summary["accepted"], summary["unresolved"]) == (2, 0)
-    assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.FOOTER_REASON: 1}
+    assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.TOTAL_REASON: 1}
     assert summary["currency_totals"] == {"CNY": "40.00"}
 
 
@@ -405,7 +406,7 @@ def test_a_print_date_line_with_its_date_in_the_time_column_is_a_note(client, ma
     book.save(stream)
     summary = preview(client, case, stream.getvalue(), "statement.xlsx")["table_summary"]
     assert (summary["accepted"], summary["unresolved"]) == (2, 0)
-    assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.FOOTER_REASON: 2}
+    assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.TOTAL_REASON: 1, table_structure_reading.FOOTER_REASON: 1}
 
 
 # F21 --------------------------------------------------------------------
@@ -1070,11 +1071,13 @@ def test_b3_a_summary_sheet_never_inherits_the_file_name_account(client, make_ca
     book = workbook_bytes([("明细", [OWN_HEAD, *OWN_ROWS]), ("每日汇总", DAILY)])
     results = carried(client, make_case, "0000222233334444.xlsx", book)
     assert_same_everywhere(results, 2)
-    assert results["alone"][3] == {"CNY": "120.00"} and results["alone"][1] == 0
+    # The summary rows count nothing; they may stay pending (second review, ruling 1).
+    assert results["alone"][3] == {"CNY": "120.00"}
     noted = workbook_bytes([("明细", [OWN_HEAD, *OWN_ROWS]), ("每日汇总", [["账号：0000999988887777"], *DAILY])])
     results = carried(client, make_case, "0000222233334444-noted.xlsx", noted)
     assert_same_everywhere(results, 2)
-    assert results["alone"][3] == {"CNY": "120.00"} and results["alone"][1] == 0
+    # The summary rows count nothing; they may stay pending (second review, ruling 1).
+    assert results["alone"][3] == {"CNY": "120.00"}
 
 
 def test_b5_a_statistics_sheet_with_real_rows_stays_pending(client, make_case):
@@ -1156,7 +1159,7 @@ def test_l10_a_total_line_must_sum_the_rows_of_its_own_direction(client, make_ca
                  ["2024-01-07 09:00:00", "SYN-0001", "张三", "", "", "付", "50.00", "CNY", "", "本页合计"]]
     results = carried(client, make_case, "paid.csv", lines(HEAD, *same_side))
     assert_same_everywhere(results, 2)
-    assert results["alone"][1:4] == (0, {"transaction_valid": 2, table_structure_reading.FOOTER_REASON: 1},
+    assert results["alone"][1:4] == (0, {"transaction_valid": 2, table_structure_reading.TOTAL_REASON: 1},
                                       {"CNY": "50.00"})
 
 
@@ -1257,7 +1260,7 @@ def test_x23_an_uncounted_total_row_says_why_on_its_record(client, make_case):
     assert stats["amount_totals"] == [{"currency": "CNY", "amount": "40.00"}]
     record = records(client, case, view)[2]
     assert (record["source_row"], record["disposition"], record["reason_code"]) == (
-        4, "non_transaction", table_structure_reading.FOOTER_REASON)
+        4, "non_transaction", table_structure_reading.TOTAL_REASON)
     assert record["details"]["reason"] == "合计行，未计入：摘要写明「本页合计」，金额等于本页收付为「出」的各行之和（40.00）"
     assert basis(record)["total_row"] == {"direction": "出", "columns": [{"column": 5, "stated": "40.00", "rows_sum": "40.00"}]}
     assert "total_check" not in basis(record)
@@ -1269,7 +1272,7 @@ def test_x23_only_a_stated_total_with_a_direction_is_left_out(client, make_case)
         total = ["2026-01-05 10:02:00", "SYN-SRC", "", direction, "40.00", "CNY", "", word]
         summary = preview(client, make_case(word + direction), lines(X23_HEAD, *X23_ROWS, total))["table_summary"]
         assert summary["accepted"] == booked, (word, direction, summary["reason_counts"])
-        assert table_structure_reading.FOOTER_REASON not in summary["reason_counts"], word
+        assert table_structure_reading.TOTAL_REASON not in summary["reason_counts"], word
 
 
 def rewritten_meta(archive, **changes):
@@ -1314,5 +1317,115 @@ def test_a_package_carrying_source_readings_is_format_10_and_older_ones_restore(
     for payload, message in ((rewritten_meta(archive, format=6, base_format=None), "来源读法列只属于格式 10"),
                              (rewritten_meta(old_archive, format=10, base_format=6), "来源读法列只属于格式 10"),
                              (rewritten_meta(archive, format=11), "案件包版本较新")):
+        refused = client.post("/api/cases/import", files={"file": ("tampered.fundcase", payload)})
+        assert refused.status_code == 400 and message in refused.text, refused.text
+
+
+# Second review ----------------------------------------------------------
+
+def test_r2_a_transaction_sheet_is_never_auxiliary_by_its_name(client, make_case):
+    """Ruling 1: a recognised transaction header with dated amounts is never a summary by name."""
+    head = ["交易时间", "本方账号", "收入", "支出", "余额", "摘要"]
+    rows = [["2024-01-05 09:00:00", "SYN-0001", "100.00", "", "1100.00", "转账"],
+            ["2024-01-06 09:00:00", "SYN-0001", "", "20.00", "1080.00", "转账"]]
+    for title in ("交易明细报表", "资金汇总", "收支统计"):
+        results = carried(client, make_case, f"{title}.xlsx", workbook_bytes([(title, [head, *rows])]))
+        assert_same_everywhere(results, 2)
+        assert results["alone"][1:4] == (0, {"transaction_valid": 2}, {"CNY": "120.00"}), title
+
+
+def test_r2_phone_numbers_timestamps_and_old_id_numbers_in_a_name_are_no_account(client, make_case):
+    """Ruling 2: 12-25 digits; no mobile number, 2000-2100 Unix time or 15-digit ID number is selected."""
+    for name in ("张三_13800138000.csv", "export_1704418200.csv", "export_1704418200123.csv", "张三_110101900101123.csv"):
+        summary = preview(client, make_case(name), lines(OWN_HEAD, *OWN_ROWS), name)["table_summary"]
+        assert (summary["accepted"], summary["currency_totals"]) == (0, {}), (name, summary["reason_counts"])
+
+
+def test_r2_a_former_session_differing_only_in_its_balance_needs_a_new_preview(client, database, make_case):
+    """Item 4: every written field is compared, the balance included (联机余额)."""
+    for carrier in ("alone", "zip"):
+        case = make_case(carrier)
+        head = list(STANDARD) + ["联机余额"]
+        rows = [row + [balance] for row, balance in zip(STANDARD_ROWS, ("1100.00", "1080.00", "1050.00"))]
+        view = former_ready(client, database, case, "balance.csv", lines(head, *rows), carrier)
+        job = complete(client, case, view)
+        assert (job["stage"], job["error_code"]) == ("error", table_structure_reading.REPREVIEW), (carrier, job)
+        assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
+
+
+def test_r2_a_former_session_the_reading_cannot_parse_needs_a_new_preview(client, database, make_case, monkeypatch):
+    """Item 5: a former table-v158 session whose endpoint scope this reading reads otherwise is refused as 409.
+
+    The former reading took the closing print-time line as endpoint evidence
+    and pinned table-v158; this reading no longer does.
+    """
+    from contextlib import contextmanager
+    current = table_structure_reading.reading
+
+    @contextmanager
+    def former(enabled, source_name=""):
+        with current(False, source_name):
+            yield
+
+    case = make_case()
+    with monkeypatch.context() as patch:
+        patch.setattr(table_structure_reading, "reading", former)
+        view = preview(client, case, lines(CARD_HEAD, *CARD_ROWS, ["打印时间：2024-02-01 10:00:00"]))
+    assert view["table_summary"]["profile"] == table_import.TYPED_ENDPOINT_PROFILE
+    stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
+                                   [view["import_id"]])[0]["request_json"])
+    stored.pop(table_structure_reading.SESSION_KEY)
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
+    base = f"/api/v1/cases/{case}/imports/{view['import_id']}"
+    response = client.post(base + "/commit", json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": [],
+                                                   "ready_revision": view["layout_review"]["revision"]})
+    assert response.status_code == 200, response.text
+    from test_reported_endpoint_refresh import poll
+    job = poll(client, case, view["import_id"])
+    assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", table_structure_reading.REPREVIEW, True), job
+    assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
+
+
+def test_r2_a_total_word_in_the_first_or_another_text_column_is_judged_alike(client, make_case):
+    """Items 6 and 9: 本页合计 in the first column or in 交易类型 is the same total row."""
+    head = ["摘要", "交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易币种", "交易流水号"]
+    rows = [["合成消费甲", "2026-01-05 10:00:00", "SYN-SRC", "000123", "出", "24.50", "CNY", "SYN-01"],
+            ["合成消费乙", "2026-01-05 10:01:00", "SYN-SRC", "SYN-DST", "出", "15.50", "CNY", "SYN-02"],
+            ["本页合计", "2026-01-05 10:02:00", "SYN-SRC", "", "出", "40.00", "CNY", ""]]
+    results = carried(client, make_case, "first.csv", lines(head, *rows))
+    assert_same_everywhere(results, 2)
+    assert results["alone"][2:4] == ({"transaction_valid": 2, table_structure_reading.TOTAL_REASON: 1}, {"CNY": "40.00"})
+    typed = ["交易类型", *X23_HEAD]
+    rows = [["消费", *X23_ROWS[0]], ["消费", *X23_ROWS[1]],
+            ["本页合计", "2026-01-05 10:02:00", "SYN-SRC", "", "出", "40.00", "CNY", "", ""],
+            ["消费", "2026-01-05 10:03:00", "SYN-SRC", "", "出", "9.00", "CNY", "", "本页合计说明"]]
+    results = carried(client, make_case, "typed.csv", lines(typed, *rows))
+    # A long text merely containing the word is no total: that row is a payment.
+    assert_same_everywhere(results, 3)
+    assert results["alone"][2:4] == ({"transaction_valid": 3, table_structure_reading.TOTAL_REASON: 1}, {"CNY": "49.00"})
+
+
+def test_r2_a_total_line_without_a_time_or_direction_is_checked_not_pending(client, make_case):
+    """Item 7 (X24): a dateless, directionless total line is checked against the rows and recorded."""
+    for total, check in (("120.00", None), ("130.00", [{"column": 7, "stated": "130.00", "computed": "120.00"}])):
+        case = make_case(total)
+        view = preview(client, case, lines(HEAD, *ROWS, ["", "", "", "", "", "", total, "", "", "本页合计"]))
+        summary = view["table_summary"]
+        assert (summary["accepted"], summary["unresolved"]) == (2, 0), summary["reason_counts"]
+        assert summary["reason_counts"] == {"transaction_valid": 2, table_structure_reading.TOTAL_REASON: 1}
+        committed(client, case, view)
+        record = records(client, case, view)[2]
+        assert (record["disposition"], record["reason_code"]) == ("non_transaction", table_structure_reading.TOTAL_REASON)
+        assert basis(record).get("total_check") == check, total
+
+
+def test_r2_the_readings_layer_belongs_to_format_10_over_8_or_9_only(client, make_case):
+    case = make_case()
+    complete(client, case, preview(client, case, lines(HEAD, *ROWS)))
+    archive = client.get(f"/api/cases/{case}/export").content
+    assert "readings_layer" not in package_meta(archive)
+    for payload, message in ((rewritten_meta(archive, readings_layer=7), "格式 10 缺少有效的基础格式"),
+                             (rewritten_meta(archive, base_format=None), "格式 10 缺少有效的基础格式"),
+                             (rewritten_meta(archive, format=6, base_format=None, readings_layer=8), "读法层只属于格式 10")):
         refused = client.post("/api/cases/import", files={"file": ("tampered.fundcase", payload)})
         assert refused.status_code == 400 and message in refused.text, refused.text

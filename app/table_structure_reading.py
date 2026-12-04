@@ -60,7 +60,9 @@ SYNONYM_BASIS = "reading_header_alias"
 QUERY_OWNER_BASIS = "query_condition_owner"
 NAMED_ACCOUNT_BASIS = "own_account_in_name"
 FOOTER_REASON = "footer_note"
-FOOTER_TEXT = "表尾说明（合计、打印时间、以下空白等）不计入资金统计"
+FOOTER_TEXT = "表尾说明（打印时间、以下空白等）不计入资金统计"
+TOTAL_REASON = "total_line"
+TOTAL_TEXT = "合计行，未计入资金统计；金额与本页或整表各行之和的核对见依据"
 
 _ACTIVE = ContextVar("table_structure_reading", default=False)
 _SOURCE_NAME = ContextVar("table_structure_source_name", default="")
@@ -196,23 +198,43 @@ def _calendar(digits):
     return False
 
 
-def named_accounts(name):
-    """The account-shaped numbers a file or sheet name holds (F25), each {"value", "masked"}.
+_MOBILE = re.compile(r"1[3-9]\d{9}")
 
-    A candidate is one contiguous run of 10-25 digits, possibly masked; a
-    date, a date and time, a date range, an ID-number shape (18 digits) and a
-    run joined to letters are no accounts.
+
+def _doubtful(digits):
+    """Whether a run may be other than an account: a millisecond Unix time in
+    2000-2100 (13 digits) or a first-generation ID number (15 digits: a
+    region, a valid YYMMDD, three digits)."""
+    import datetime as dt
+    if len(digits) == 13 and 946684800000 <= int(digits) < 4102444800000:
+        return True
+    if len(digits) == 15:
+        try:
+            return bool(dt.date(1900 + int(digits[6:8]), int(digits[8:10]), int(digits[10:12])))
+        except ValueError:
+            return False
+    return False
+
+
+def named_accounts(name):
+    """The account-shaped numbers a file or sheet name holds (F25), each {"value", "masked", "doubtful"}.
+
+    A candidate is one contiguous run of 12-25 digits, possibly masked; a
+    date, a date and time, a date range, an 18-digit ID number, a mobile
+    number and a run joined to letters are no accounts. A run that may be a
+    millisecond time or a first-generation ID number is listed as doubtful,
+    never selected.
     """
     found = []
     for match in _NAMED_RUN.finditer(unicodedata.normalize("NFKC", name or "")):
         value = match[0]
         digits = value.replace("*", "")
-        if not 10 <= len(value) <= 25 or len(digits) < 4 or not value[0].isdigit() or not value[-1].isdigit():
+        if not 12 <= len(value) <= 25 or len(digits) < 4 or not value[0].isdigit() or not value[-1].isdigit():
             continue
-        if "*" not in value and (len(digits) == 18 or _calendar(digits)):
+        if "*" not in value and (len(digits) == 18 or _calendar(digits) or _MOBILE.fullmatch(digits)):
             continue
         if all(value != item["value"] for item in found):
-            found.append({"value": value, "masked": "*" in value})
+            found.append({"value": value, "masked": "*" in value, "doubtful": "*" not in value and _doubtful(digits)})
     return found
 
 
@@ -222,7 +244,7 @@ def third_party_bill(headings, name=""):
     return bool(_THIRD_PARTY_NAMES.search(name or "")) or ("收/支" in names and len(names & _THIRD_PARTY_FIELDS) >= 2)
 
 
-SUMMARY_SHEET = re.compile("汇总|统计|合计|报表")
+SUMMARY_SHEET = re.compile("汇总|统计|合计")
 
 
 def summary_sheet(name):
