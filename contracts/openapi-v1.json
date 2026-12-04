@@ -3264,6 +3264,17 @@
         "additionalProperties": false,
         "description": "A directory or archive member that was retained but could not be read.",
         "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
           "member_path": {
             "title": "Member Path",
             "type": "string"

@@ -159,7 +159,8 @@ def test_late_csv_damage_is_isolated_and_releases_staging(client, database, make
     assert response.status_code == 200, response.text
     failures = response.json()["table_summary"]["member_failures"]
     assert [failure["member_path"] for failure in failures] == ["damaged.csv"]
-    assert "CSV引号或记录结构损坏" in failures[0]["reason"]
+    # Review L5: plain wording in the list, the reader's message as detail.
+    assert "CSV引号或记录结构损坏" in failures[0]["detail"]
     assert prior_records == [0, 2]
     imports.import_preview_cache.discard()
     assert stores and all(store._closed for store in stores)

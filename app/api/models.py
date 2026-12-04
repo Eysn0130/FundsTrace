@@ -349,7 +349,9 @@ class ImportSourceColumnRegion(ContractModel):
 class ImportMemberFailure(ContractModel):
     """A directory or archive member that was retained but could not be read."""
     member_path: str
+    # Plain wording; detail keeps the reader's own message when it differs.
     reason: str
+    detail: str | None = Field(default=None, exclude_if=lambda detail: detail is None)
 
 
 class TableSummary(ContractModel):

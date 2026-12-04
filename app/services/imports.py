@@ -1179,12 +1179,15 @@ def _table_summary(plan):
     # Retained members that were not read: unreadable ones with their own
     # reason, and those of a format not yet supported.
     attachments = {member["member_path"] for member in plan["members"] if member["role"] == "attachment"}
-    failures = [{"member_path": record["member_path"],
-                 "reason": record["details"]["reason"] if record["reason_code"] == table_archive.UNREADABLE_REASON else "格式尚未适配，原件已保留"}
-                for record in (plan["records"].select(disposition="unresolved") if isinstance(plan["records"], StagedSequence)
-                               else plan["records"])
-                if record["member_path"] in attachments
-                and record["reason_code"] in {table_archive.UNREADABLE_REASON, "unsupported_attachment"}] if attachments else []
+    # The list reads plainly; the reader's own message stays as the detail.
+    failures = []
+    for record in ((plan["records"].select(disposition="unresolved") if isinstance(plan["records"], StagedSequence)
+                    else plan["records"]) if attachments else ()):
+        if record["member_path"] in attachments and record["reason_code"] in {table_archive.UNREADABLE_REASON, "unsupported_attachment"}:
+            detail = (record["details"]["reason"] if record["reason_code"] == table_archive.UNREADABLE_REASON
+                      else table_archive.UNADAPTED_MEMBER_REASON)
+            reason = table_archive.plain_member_reason(detail)
+            failures.append({"member_path": record["member_path"], "reason": reason, **({"detail": detail} if detail != reason else {})})
     return {"profile": plan["profile"], "record_total": len(plan["records"]),
             "accepted": len(plan["rows"]),
             "cancelled": stats.get("cancelled", 0), "excluded_flows": 0, "effective_added": None,

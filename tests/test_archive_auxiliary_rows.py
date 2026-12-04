@@ -219,7 +219,8 @@ def test_public_financial_damage_is_atomic(client, database, make_case):
     assert response.status_code == 200, response.text
     failures = response.json()["table_summary"]["member_failures"]
     assert [failure["member_path"] for failure in failures] == ["ledger.csv"]
-    assert "CSV已识别表头与数据列数不一致" in failures[0]["reason"]
+    # Review L5: plain wording in the list, the reader's message as detail.
+    assert "CSV已识别表头与数据列数不一致" in failures[0]["detail"]
     assert response.json()["table_summary"]["accepted"] == 0
     for table in ("flows", "batches", "import_sources", "import_members", "import_records"):
         assert database.q_raw(f"select count(*) n from {table} where case_id=?", [cid]) == [{"n": 0}]

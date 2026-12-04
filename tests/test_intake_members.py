@@ -119,3 +119,34 @@ def test_an_upload_without_any_readable_member_is_a_file_failure(client, databas
     assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
     assert members[0][0] in response.json()["error"]["message"]
     assert database.q_raw("select count(*) n from import_sessions where case_id=?", [cid])[0]["n"] == 0
+
+
+PLAIN = {
+    "damaged.xls": (b"this is neither BIFF nor HTML nor XML, only synthetic damaged bytes\n" * 4, "文件损坏、加密或不是能识别的表格"),
+    "quoted.csv": (b'date,amount\n"unterminated', "文件损坏或不完整，无法读取"),
+    "mixed.csv": ("交易时间,本方账号\t交易对手账卡号,交易金额\t收付标志\r\n2026-01-01 10:00:00,A\tB,1.00\t出\r\n".encode(),
+                  "无法确定各列的分隔方式"),
+    "encoding.csv": (b"\xd5\xe2,b\n\x81\x20,\x81\x20\n", "文字编码无法识别"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(PLAIN))
+def test_member_failures_read_plainly_and_keep_the_reader_detail(client, make_case, name):
+    # Review L5: the list shows plain wording; the reader's own message stays as detail.
+    raw, plain = PLAIN[name]
+    cid = make_case("SYN plain member failure")
+    view = directory(client, cid, [("a.csv", csv_bytes()), (name, raw)]).json()
+    [failure] = view["table_summary"]["member_failures"]
+    assert failure["member_path"] == name
+    assert failure["reason"] == plain, failure
+    assert failure["detail"] and failure["detail"] != plain
+    job = complete(client, cid, view)
+    assert job["result"]["table_summary"]["member_failures"] == [failure]
+
+
+def test_plain_member_reasons_stay_as_they_are(client, make_case):
+    cid = make_case("SYN plain reasons")
+    view = directory(client, cid, [("a.csv", csv_bytes()), ("c.csv", b""), ("x.bin", b"\x00synthetic")]).json()
+    assert {failure["member_path"]: (failure["reason"], failure.get("detail")) for failure in view["table_summary"]["member_failures"]} == {
+        "c.csv": ("空文件", None), "x.bin": ("格式尚未适配，原件已保留", None)}
+

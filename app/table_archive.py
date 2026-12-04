@@ -2187,6 +2187,33 @@ def _unreadable_member(payload, path, *, reason="该成员无法安全读入，�
     return part
 
 
+UNADAPTED_MEMBER_REASON = "格式尚未适配，原件已保留"
+_PLAIN_MEMBER_REASONS = frozenset((EMPTY_MEMBER_REASON, DAMAGED_CONTAINER_REASON, ENCRYPTED_MEMBER_REASON, UNADAPTED_MEMBER_REASON))
+
+
+def plain_member_reason(reason):
+    """Plain wording for why a member was not imported; the reader's own message stays the detail."""
+    if reason in _PLAIN_MEMBER_REASONS:
+        return reason
+    if "损坏" in reason and "加密" in reason:
+        return "文件损坏、加密或不是能识别的表格"
+    if "密码" in reason or "加密" in reason:
+        return "文件已加密，需要密码"
+    if "编码" in reason:
+        return "文字编码无法识别"
+    if "分隔符" in reason:
+        return "无法确定各列的分隔方式"
+    if "超出" in reason or "超过" in reason:
+        return "超出单个文件的处理上限"
+    if "列数不一致" in reason:
+        return "表头与数据的列数不一致"
+    if any(word in reason for word in ("损坏", "不完整", "校验", "签名不符", "结构")):
+        return "文件损坏或不完整，无法读取"
+    if any(word in reason for word in ("表头", "缺少", "字段", "映射")):
+        return "没有找到可识别的流水表头"
+    return "无法作为流水表格读取"
+
+
 def _note_rows(payload, suffix):
     """Rows of a text member for note reading only (never for money)."""
     for encoding in ("utf-8-sig", "gb18030"):
