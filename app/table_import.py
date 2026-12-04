@@ -2334,8 +2334,10 @@ def _row_groups(raw, position, rows, header_no, candidates, suffix, accepted):
 
     Two or three adjacent rows, none complete alone (a time and an amount),
     share one group key: the same written number, or a number cell merged
-    down over them in a workbook. Their written cells must not disagree, and
-    together they must be accepted as exactly one transaction.
+    down over them in a workbook. Their written cells must not disagree, each
+    later row must supply a field the earlier ones lack, the group ends once
+    it is accepted, and together they must be accepted as exactly one
+    transaction.
     """
     keys = candidates.get("trade_no", ())
     if len(keys) != 1:
@@ -2365,21 +2367,27 @@ def _row_groups(raw, position, rows, header_no, candidates, suffix, accepted):
     eligible, groups, parts, number = set(numbers), {}, {}, header_no + 2
     while number <= len(rows):
         label = _text(_value(rows[number - 1], key)) if number in eligible else ""
-        members = [number]
+        members, joined = [number], None
+        # Extend a group only while it is incomplete, and only by a row that
+        # supplies a field the group lacks: two transactions under one number
+        # stay two (M7).
         while label and len(members) < 3 and members[-1] + 1 in eligible:
             following = members[-1] + 1
             value = _text(_value(rows[following - 1], key))
-            if value == label or not value and spans.get(following) == number:
-                members.append(following)
-            else:
+            if not (value == label or not value and spans.get(following) == number):
                 break
-        if len(members) > 1 and (joined := _joined_row(rows, members, candidates)) is not None:
+            extended = _joined_row(rows, [*members, following], candidates)
+            if extended is None or all(origin != following for origin, _column in extended[1].values()):
+                break
+            members, joined = [*members, following], extended
+            if accepted(joined[0]) is not None:
+                break
+        if joined is not None and accepted(joined[0]) is not None:
             merged, fields = joined
-            if accepted(merged) is not None:
-                groups[number] = {"row": merged, "note": {"rows": members, "key": label, "fields": fields}}
-                parts.update((member, number) for member in members[1:])
-                number = members[-1] + 1
-                continue
+            groups[number] = {"row": merged, "note": {"rows": members, "key": label, "fields": fields}}
+            parts.update((member, number) for member in members[1:])
+            number = members[-1] + 1
+            continue
         number += 1
     return groups, parts
 

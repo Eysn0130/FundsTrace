@@ -1102,3 +1102,41 @@ def test_m6_a_row_without_its_transaction_time_does_not_take_the_posting_day(cli
     booked, unresolved, _reasons, totals, flows = results["alone"]
     assert (unresolved, totals) == (1, {"CNY": "100.00"})
     assert [flow[2:4] for flow in flows] == [("100.00", "2024-01-05 09:00:00")]
+
+
+# M7 row groups ---------------------------------------------------------
+
+def group_rows(*transactions, key_heading="交易流水号"):
+    """Each transaction written over two rows: time and parties, then amount and balance."""
+    head = [key_heading if name == "交易流水号" else name for name in GROUP_HEAD]
+    rows = []
+    for time, amount, direction, balance, key in transactions:
+        rows.append(["SYN-SELF", time, "", direction, "", "合成甲户", "SYN-CREDIT", "合成", key, "CNY"])
+        rows.append(["", "", amount, "", balance, "", "", "", key, ""])
+    return lines(head, *rows)
+
+
+def test_m7_two_identical_transactions_under_one_number_are_two(client, make_case):
+    payload = group_rows(*[("2025-01-03 10:12:13", "100.00", "入", "", "SYN-CLR-1")] * 2)
+    results = carried(client, make_case, "twice.csv", payload)
+    assert_same_everywhere(results, 2)
+    assert results["alone"][1:4] == (0, {"transaction_valid": 2, table_structure_reading.ROW_GROUP_REASON: 2},
+                                      {"CNY": "200.00"})
+
+
+def test_m7_transactions_of_one_number_at_different_times_are_all_read(client, make_case):
+    payload = group_rows(("2025-01-03 10:12:13", "100.00", "入", "1100.00", "SYN-CLR-1"),
+                         ("2025-01-03 11:00:00", "20.00", "出", "1080.00", "SYN-CLR-1"))
+    results = carried(client, make_case, "times.csv", payload)
+    assert_same_everywhere(results, 2)
+    booked, unresolved, _reasons, totals, flows = results["alone"]
+    assert (unresolved, totals) == (0, {"CNY": "120.00"})
+    assert sorted(flow[2:4] for flow in flows) == [("100.00", "2025-01-03 10:12:13"), ("20.00", "2025-01-03 11:00:00")]
+
+
+def test_m7_rows_sharing_an_original_order_number_are_not_joined(client, make_case):
+    """An original order number links a refund to a purchase; it is no row-group key (F47)."""
+    payload = group_rows(("2025-01-03 10:12:13", "100.00", "入", "", "SYN-ORDER-1"), key_heading="原订单号")
+    summary = preview(client, make_case(), payload)["table_summary"]
+    assert (summary["accepted"], summary["currency_totals"]) == (0, {})
+    assert table_structure_reading.ROW_GROUP_REASON not in summary["reason_counts"]
