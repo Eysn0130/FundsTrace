@@ -127,7 +127,9 @@ def test_a_cut_inside_a_day_with_a_midnight_names_its_boundary(client, make_case
                                                     "direction": "source", "x": 2})
     [detail] = response.json()["detail"]
     assert sorted(detail["candidate_ids"], key=int) == sorted([imported["SYN-B-TEN"]["id"], imported["SYN-B-ELEVEN"]["id"]], key=int)
-    assert detail["ordering"] == {"status": "partial", "reasons": ["neighbor_boundary_order_unknown"]}
+    # The cut through the two listed credits does not bear on the rule's own window (L5);
+    # the review still names it below.
+    assert detail["ordering"] == {"status": "ok", "reasons": []}
     # Three credits leave no cut inside 01-02.
     response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(imported["SYN-B-NEXT"]["id"])],
                                                     "direction": "source", "x": 3})
@@ -165,7 +167,8 @@ def test_a_cut_after_the_anchor_names_its_boundary_in_the_window_as_in_tracking(
     boundary = {"status": "partial", "reasons": ["neighbor_boundary_order_unknown"]}
     response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor)], "direction": "target", "x": 1})
     [detail] = response.json()["detail"]
-    assert (detail["candidate_ids"], detail["ordering"]) == ([midnight], boundary)
+    # Tracking decides on its own window, so the cut is not reported there (L5); the review names it.
+    assert (detail["candidate_ids"], detail["ordering"]) == ([midnight], {"status": "ok", "reasons": []})
     body = client.get(f"/api/context/{anchor}", params={"case_id": cid, "side": "payee", "x": 1}).json()
     relations = {str(item["id"]): item["context_relation"] for item in body["rows"]}
     assert (relations, body["ordering"]) == ({anchor: "anchor", midnight: "after"}, boundary)

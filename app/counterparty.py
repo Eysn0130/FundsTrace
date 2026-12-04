@@ -29,29 +29,37 @@ def _core(value):
     return "".join(character for character in value if character.isalnum())
 
 
-def is_placeholder(value):
-    """True when a cell is filled but names no counterparty."""
+# A name column may hold a real name NA, Na or N.A.: there only N/A itself is
+# the placeholder (L2). Account columns read the whole list.
+NAME_WORDS = tuple(word for word in WORDS if word != "na")
+
+
+def is_placeholder(value, *, name=False):
+    """True when a cell is filled but names no counterparty (``name``: a name column)."""
     if not isinstance(value, str) or not value.strip(_SPACE):
         return False
     core = _core(value)
+    if name and core.casefold() == "na":
+        return "".join(character for character in value if character not in _SPACE).casefold() == "n/a"
     return all(character in _ZEROS for character in core) or core.casefold() in WORDS
 
 
-def sql_is_placeholder(expression):
+def sql_is_placeholder(expression, *, name=False):
     """The SQL twin of ``is_placeholder`` for a VARCHAR expression."""
-    words = "|".join(WORDS)
+    words = "|".join(NAME_WORDS if name else WORDS)
     value = f"coalesce({expression},'')"
+    slash = rf" or regexp_full_match({value},'[{_SQL_SPACE}]*(?i:n)[{_SQL_SPACE}]*/[{_SQL_SPACE}]*(?i:a)[{_SQL_SPACE}]*')" if name else ""
     return (rf"(regexp_matches({value},'[^{_SQL_SPACE}]')"
-            rf" and regexp_full_match(regexp_replace({value},'[^\pL\pN]','','g'),'(?i:[{_ZEROS}]*|{words})'))")
+            rf" and (regexp_full_match(regexp_replace({value},'[^\pL\pN]','','g'),'(?i:[{_ZEROS}]*|{words})'){slash}))")
 
 
-def given(value):
+def given(value, *, name=False):
     """A counterparty value that names something: not blank, not a placeholder."""
-    return isinstance(value, str) and bool(value.strip(_SPACE)) and not is_placeholder(value)
+    return isinstance(value, str) and bool(value.strip(_SPACE)) and not is_placeholder(value, name=name)
 
 
-def sql_given(expression):
-    return f"(coalesce(trim({expression}),'')<>'' and not {sql_is_placeholder(expression)})"
+def sql_given(expression, *, name=False):
+    return f"(coalesce(trim({expression}),'')<>'' and not {sql_is_placeholder(expression, name=name)})"
 
 
 # A record of the effective projection (alias ``f``) the canvas can draw: an

@@ -153,7 +153,7 @@ UNAVAILABLE = ("pending", "insufficient", "original_unavailable")
 
 
 def test_a_package_round_trip_keeps_dots_marks_and_membership(client, make_case):
-    """Verification evidence travels in the package (format 10); the dot is derived again."""
+    """Verification evidence travels in the package (the trace_state layer); the dot is derived again."""
     from test_proven_destinations import E
     cid = traced_case(client, make_case, "SYN carried verification")
     before = state(client, cid)
@@ -161,7 +161,7 @@ def test_a_package_round_trip_keeps_dots_marks_and_membership(client, make_case)
                       {(A, D, "100.00"): VERIFIED, (E, A, "50.00"): None})
     package = client.get(f"/api/cases/{cid}/export").content
     meta, carried = receipts(package)
-    assert meta["format"] == 10 and meta["base_format"] in range(2, 8) and len(carried) == 1
+    assert (meta["format"], meta["layers"]) == (11, ["trace_state"]) and meta["base_format"] in range(2, 8) and len(carried) == 1
     restored = restore(client, package)
     assert state(client, restored) == before
     restored_ids = rows_by(client, restored)
@@ -169,15 +169,16 @@ def test_a_package_round_trip_keeps_dots_marks_and_membership(client, make_case)
     assert written["restored_from_package"] is True and written["anchor_id"] == restored_ids[(B, A, "100.00")]
     # Export -> restore -> export carries the same evidence again.
     again = client.get(f"/api/cases/{restored}/export").content
-    assert receipts(again) == (receipts(again)[0], carried) and receipts(again)[0]["format"] == 10
+    assert receipts(again) == (receipts(again)[0], carried) and receipts(again)[0]["layers"] == ["trace_state"]
     assert state(client, restore(client, again)) == before
 
 
-TRACE_MEMBERS = {"trace_verifications.parquet", "trace_pending.parquet", "untracked_flows.parquet", "trace_judgments.parquet"}
+TRACE_MEMBERS = {"trace_verifications.parquet", "trace_pending.parquet", "untracked_flows.parquet", "trace_judgments.parquet",
+                 "trace_requests.parquet"}
 
 
 def older_package(content):
-    """The same case as a package before format 10: no tracing tables, the base format."""
+    """The same case as a package before the trace_state layer: no tracing tables, the base format."""
     import json
 
     def older(name, data):
@@ -185,6 +186,7 @@ def older_package(content):
             return None
         if name == "meta.json":
             meta = json.loads(data)
+            meta.pop("layers", None)
             meta["format"] = meta.pop("base_format", meta["format"])
             return json.dumps(meta).encode()
         return data
@@ -224,27 +226,42 @@ def test_a_tampered_receipt_is_not_trusted(client, make_case, database):
     assert marks == {**before[2], (A, D, "100.00"): UNAVAILABLE}
 
 
-def test_receipts_belong_to_format_ten_only(client, make_case, database):
+def test_tracing_state_is_a_declared_layer(client, make_case, database):
+    """H3: the trace_state layer is declared in meta.json; declared, it brings all its tables,
+    undeclared, none; a number below its own, an unknown layer, a missing declaration from
+    format 10 on and a format newer than this program are refused."""
     import json
-    cid = traced_case(client, make_case, "SYN receipt format")
+    cid = traced_case(client, make_case, "SYN trace layer")
     package = client.get(f"/api/cases/{cid}/export").content
 
-    def as_format(number):
+    def meta_change(**values):
         def change(name, data):
             if name != "meta.json":
                 return data
             meta = json.loads(data)
-            meta["format"] = number
+            for key, value in values.items():
+                if value is None:
+                    meta.pop(key, None)
+                else:
+                    meta[key] = value
             return json.dumps(meta).encode()
         return change
 
-    def without_receipts(name, data):
-        return None if name in TRACE_MEMBERS else data
+    def without(members):
+        return lambda name, data: None if name in members else data
     cases = database.q_raw("select count(*) n from cases")[0]["n"]
-    for broken in (rewrite(package, as_format(9)), rewrite(package, without_receipts)):
-        response = client.post("/api/cases/import", files={"file": ("broken.fundcase", broken)})
+    broken = [rewrite(package, meta_change(format=9)), rewrite(package, meta_change(layers=None)),
+              rewrite(package, meta_change(layers=["trace_state", "unknown"])),
+              rewrite(package, meta_change(layers=[])),
+              rewrite(package, without(TRACE_MEMBERS)), rewrite(package, without({"trace_judgments.parquet"}))]
+    for content in broken:
+        response = client.post("/api/cases/import", files={"file": ("broken.fundcase", content)})
         assert response.status_code == 400, response.text
+    newer = client.post("/api/cases/import", files={"file": ("newer.fundcase", rewrite(package, meta_change(format=12)))})
+    assert newer.status_code == 400 and "较新" in newer.json()["detail"]
     assert database.q_raw("select count(*) n from cases")[0]["n"] == cases
+    # The layer's own number carries it.
+    assert client.post("/api/cases/import", files={"file": ("ahead.fundcase", rewrite(package, meta_change(format=11)))}).status_code == 200
 
 
 def chain_case(client, make_case, name):

@@ -238,11 +238,21 @@ _DRAWABLE = counterparty.SQL_DRAWABLE
 
 
 def _require_graphable(case_id, ids):
-    if ids:
-        marks = ",".join("?" for _ in ids)
-        if db.q(f"select f.id from effective_visible_flows f where f.case_id=? and f.id in ({marks}) "
-                f"and not {_DRAWABLE} limit 1", [case_id, *ids]):
-            raise HTTPException(422, "所选流水没有可显示的账号，原始事实仍保留在明细中")
+    if _undrawable(case_id, ids):
+        raise HTTPException(422, "所选流水没有可显示的账号，原始事实仍保留在明细中")
+
+
+def _undrawable(case_id, ids):
+    """The records with no account to draw (placeholders at both ends)."""
+    if not ids:
+        return set()
+    return {row["id"] for row in db.q(f"""select f.id from effective_visible_flows f where f.case_id=?
+        and f.id in (select unnest(?::bigint[])) and not {_DRAWABLE}""", [case_id, sorted({int(i) for i in ids})])}
+
+
+def _undrawable_note(count):
+    """How many asked-for records were not drawn, and why (L6)."""
+    return {"undrawable": {"count": count, "reason": "no_displayable_account"}} if count else {}
 
 
 @app.post("/api/cases")
@@ -669,7 +679,7 @@ def _name_leaf_source(source):
     from . import counterparty
 
     def side(blank, own, name):
-        return (f"case when coalesce(f.{blank},'')='' and coalesce(f.{own},'')<>'' and {counterparty.sql_given('f.' + name)}"
+        return (f"case when coalesce(f.{blank},'')='' and coalesce(f.{own},'')<>'' and {counterparty.sql_given('f.' + name, name=True)}"
                 f" then {counterparty.sql_leaf_key('f.' + own, 'f.' + name)} else f.{blank} end as {blank}")
     return (f"select f.* replace({side('payer_account', 'payee_account', 'payer_name')},"
             f"{side('payee_account', 'payer_account', 'payee_name')}) from ({source}) f")
@@ -682,7 +692,7 @@ def _decorate_name_leaves(nodes, source, params):
     for row in db.q(f"""select distinct coalesce(nullif(f.payer_account,''),f.payee_account) as own_account,
             trim(case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end) as leaf_name
             from ({source}) f where (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
-              and {counterparty.sql_given("case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end")}""",
+              and {counterparty.sql_given("case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end", name=True)}""",
                     params):
         leaves[counterparty.leaf_key(row["own_account"], row["leaf_name"])] = row
     for node in nodes:
@@ -705,7 +715,7 @@ def _terminal_records(source):
             case when coalesce(f.payer_account,'')<>'' then 'out' else 'in' end _terminal_direction,
             {counterparty.sql_terminal_kind('f.summary', 'f.channel')} _terminal_kind
         from ({source}) f where (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
-          and not {counterparty.sql_given(absent)}"""
+          and not {counterparty.sql_given(absent, name=True)}"""
 
 
 def _terminal_dots(source, params, anchor_ids):
@@ -1118,6 +1128,7 @@ def canvas_delete(canvas_id: int, case_id: int = 1):
         db.x("delete from tracked_flows where case_id = ? and canvas_id = ?", [case_id, canvas_id])
         db.x("delete from trace_pending where case_id = ? and canvas_id = ?", [case_id, canvas_id])
         db.x("delete from untracked_flows where case_id = ? and canvas_id = ?", [case_id, canvas_id])
+        db.x("delete from trace_requests where case_id = ? and canvas_id = ?", [case_id, canvas_id])
         return {"ok": True}
 
 @app.post("/api/focus-nodes/set")
@@ -1145,7 +1156,9 @@ def track(body: TrackIn):
                 raise HTTPException(403,"仅限所选原行")
             books.bind_live(body.case_id, body.canvas_id, body.flow_ids[0])
         ids = _require_flows(body.case_id, body.flow_ids, effective=True)
-        _require_graphable(body.case_id, ids)
+        # What can be drawn is drawn; records with no account at either end are counted, not drawn (L6).
+        undrawable = _undrawable(body.case_id, ids)
+        ids = [flow_id for flow_id in ids if flow_id not in undrawable]
         if ids:
             marks = ",".join("?" for _ in ids)
             before = db.q("select count(*) n from tracked_flows where case_id=? and canvas_id=?", [body.case_id, body.canvas_id])[0]["n"]
@@ -1156,8 +1169,8 @@ def track(body: TrackIn):
             tracing.restored(body.case_id, body.canvas_id, ids)
             tracing.reconsider(body.case_id, body.canvas_id, ids)
             after = db.q("select count(*) n from tracked_flows where case_id=? and canvas_id=?", [body.case_id, body.canvas_id])[0]["n"]
-            return {"ok": True, "added": after - before}
-        return {"ok": True, "added": 0}
+            return {"ok": True, "added": after - before, **_undrawable_note(len(undrawable))}
+        return {"ok": True, "added": 0, **_undrawable_note(len(undrawable))}
 
 
 @app.delete("/api/track")
@@ -1196,7 +1209,9 @@ def restore_track_state(body: TrackStateIn):
         if body.review_token is not None:
             review = trace_review.verify_selection(body.review_token, body.case_id, body.canvas_id, removed, added)
         _require_flows(body.case_id, added, effective=True)
-        _require_graphable(body.case_id, added)
+        undrawable = _undrawable(body.case_id, added)
+        added = [flow_id for flow_id in added if flow_id not in undrawable]
+        desired -= undrawable
         if removed:
             marks = ",".join("?" for _ in removed)
             db.x(f"delete from tracked_flows where case_id=? and canvas_id=? and flow_id in ({marks})",
@@ -1214,7 +1229,7 @@ def restore_track_state(body: TrackStateIn):
         if review is not None:
             tracing.judged(body.case_id, body.canvas_id, review.anchor_id, added)
         tracing.reconsider(body.case_id, body.canvas_id, added)
-        return {"ok": True, "tracked_ids": sorted(desired)}
+        return {"ok": True, "tracked_ids": sorted(desired), **_undrawable_note(len(undrawable))}
 
 
 @app.delete("/api/graph")
@@ -1227,6 +1242,7 @@ def clear_graph(case_id: int, canvas_id: int = 0):
             "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])])
         db.x("delete from tracked_flows where case_id = ? and canvas_id = ?", [case_id, canvas_id])
         db.x("delete from trace_pending where case_id = ? and canvas_id = ?", [case_id, canvas_id])
+        db.x("delete from trace_requests where case_id = ? and canvas_id = ?", [case_id, canvas_id])
         return {"ok": True}
 
 class BulkTrackIn(BaseModel):
@@ -1236,6 +1252,18 @@ class BulkTrackIn(BaseModel):
     x: int = 5              # 每笔锚点取最近 X 笔
     canvas_id: int = 0
     expected_ids: Optional[List[int]] = None
+
+
+def _ordering(navigation, decision):
+    """The ledger's ordering notes on the listed nearest records.
+
+    With a decision the rule read its own window, so a cut through the N
+    listed records says nothing about it and is not reported (L5)."""
+    reasons = list(navigation["reasons"])
+    if decision is None or "neighbor_boundary_order_unknown" not in reasons:
+        return {"status": navigation["status"], "reasons": reasons}
+    reasons.remove("neighbor_boundary_order_unknown")
+    return {"status": navigation["status"] if reasons or navigation["status"] != "partial" else "ok", "reasons": reasons}
 
 
 @app.post("/api/track/bulk")
@@ -1268,7 +1296,9 @@ def track_bulk(body: BulkTrackIn):
             row["trade_time"] = row.get("trade_time_original") or precise
         if not anchors:
             raise HTTPException(404, "未找到所选流水")
-        _require_graphable(body.case_id, [row["id"] for row in anchors])
+        # Anchors with no account at either end are not traced, only counted (L6).
+        undrawable = _undrawable(body.case_id, [row["id"] for row in anchors])
+        anchors = [row for row in anchors if row["id"] not in undrawable]
         mains = {r["account"] for r in db.q("select account from effective_main_accounts where case_id = ?",
                                             [body.case_id])}
 
@@ -1320,6 +1350,7 @@ def track_bulk(body: BulkTrackIn):
                 # undecided step draws nothing and marks its anchor for review.
                 navigation, decision = steps[f["id"]]
                 tracing.record(body.case_id, body.canvas_id, f["id"], body.direction, decision, navigation["rows"])
+                tracing.requested(body.case_id, body.canvas_id, f["id"], body.direction, decision)
                 rows = decision["rows"]
                 for r in rows:
                     pick_ids.add(r["id"])
@@ -1334,12 +1365,13 @@ def track_bulk(body: BulkTrackIn):
                 "picked": picked,
                 "picked_ids": [str(row["id"]) for row in rows],
                 "is_main": acct in mains,
-                "ordering": {key: navigation[key] for key in ("status", "reasons")},
+                "ordering": _ordering(navigation, decision),
             })
             if decision is not None:
                 # The nearest candidates the ledger orders, and the rule's answer on them.
                 detail[-1]["candidate_ids"] = [str(row["id"]) for row in navigation["rows"]]
-                detail[-1]["decision"] = {key: decision[key] for key in ("status", "rule")}
+                detail[-1]["decision"] = {key: decision[key] for key in ("status", "rule", "note") if decision.get(key)}
+                detail[-1]["decision"].setdefault("rule", None)
             if not picked:
                 # Why nothing extends this anchor (F28): not a main account, an
                 # undecided step (F31), the ledger cannot say (ordering.reasons)
@@ -1373,7 +1405,7 @@ def track_bulk(body: BulkTrackIn):
             [body.case_id, body.canvas_id])]
         return {"ok": True, "tracked": len(pick_ids), "anchors": len(anchors),
                 "detail": detail, "skipped_not_main": skipped_main, "tracked_ids": tracked_ids,
-                **({"recorded_destination": destination} if destination else {})}
+                **({"recorded_destination": destination} if destination else {}), **_undrawable_note(len(undrawable))}
 
 @app.get("/api/context/{flow_id}")
 def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", case_id: int = 1,

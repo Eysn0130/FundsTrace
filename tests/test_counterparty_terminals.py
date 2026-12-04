@@ -159,8 +159,8 @@ def test_trace_from_an_inflow_reaches_cash_name_and_account_terminals(client, ma
     assert [(step["from"], step["to"]) for step in path["path"]] == [(WANG, ZHANG), (ZHANG, leaf["account"])]
 
 
-def test_a_flow_with_no_displayable_endpoint_is_refused_and_counted_when_tracked(client, database, make_case, flow_row):
-    """B1: placeholders at both ends leave nothing to draw; tracking refuses them, the graph counts any already on it."""
+def test_a_flow_with_no_displayable_endpoint_is_skipped_and_counted_when_tracked(client, database, make_case, flow_row):
+    """B1, L6: placeholders at both ends leave nothing to draw; tracking draws the rest and counts them, the graph counts any already on it."""
     cid = make_case("SYN undrawn placeholders")
     kept = [insert_flow(database, cid, flow_row, trade_no=f"SYN-K{amount}", payer_account=ZHANG, payer_name="张三",
                         payee_account=LI, payee_name="李四", self_account=ZHANG, amount=amount)
@@ -170,10 +170,12 @@ def test_a_flow_with_no_displayable_endpoint_is_refused_and_counted_when_tracked
               for no, payer, payee, amount in (("SYN-H1", "--", "--", "12.00"), ("SYN-H2", "/", "无", "4.00"))]
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert stats["amount_totals"] == [{"currency": "CNY", "amount": "146.00"}]
-    for flow_id in hidden:
-        refused = client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [flow_id]})
-        assert refused.status_code == 422, refused.text
-    assert client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": kept}).status_code == 200
+    # L6: one request with both kinds draws what can be drawn and counts the rest.
+    response = client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [*kept, *hidden]})
+    assert response.status_code == 200, response.text
+    assert (response.json()["added"], response.json()["undrawable"]) == (2, {"count": 2, "reason": "no_displayable_account"})
+    assert sorted(graph(client, cid)["tracked_ids"]) == sorted(kept)
+    assert graph(client, cid)["undrawn"]["count"] == 0
     # Records put on the canvas before this check are still counted, not silently lost.
     for flow_id in hidden:
         database.x("insert into tracked_flows(case_id,flow_id,canvas_id) values (?,?,0)", [cid, flow_id])
@@ -182,7 +184,7 @@ def test_a_flow_with_no_displayable_endpoint_is_refused_and_counted_when_tracked
     assert value["undrawn"] == {"count": 2, "amount_totals": [{"currency": "CNY", "amount": "16.00"}]}
 
 
-def test_a_two_ended_table_with_placeholder_ends_is_refused_on_the_canvas(client, make_case):
+def test_a_two_ended_table_with_placeholder_ends_is_never_drawn(client, make_case):
     """B1 through a real two-ended import: the placeholder rows stay in the statistics, never on the canvas."""
     cid = make_case("SYN two-ended placeholders")
     content = ("交易时间,付款方账号,付款方户名,收款方账号,收款方户名,交易金额,交易币种,摘要\n"
@@ -193,9 +195,13 @@ def test_a_two_ended_table_with_placeholder_ends_is_refused_on_the_canvas(client
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"] == [{"currency": "CNY", "amount": "116.00"}]
     rows = {row["amount"]: int(row["id"]) for row in flows(client, cid)}
     for amount in ("12.00", "4.00"):
-        refused = client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [rows[amount]]})
-        assert refused.status_code == 422, refused.text
-    assert client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [rows["100.00"]]}).status_code == 200
+        skipped = client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [rows[amount]]})
+        assert skipped.status_code == 200, skipped.text
+        assert (skipped.json()["added"], skipped.json()["undrawable"]["count"]) == (0, 1)
+    state = client.put("/api/track/state", json={"case_id": cid, "canvas_id": 0, "expected_ids": [],
+                                                 "desired_ids": [rows["100.00"], rows["12.00"]]})
+    assert state.status_code == 200, state.text
+    assert (state.json()["tracked_ids"], state.json()["undrawable"]["count"]) == ([rows["100.00"]], 1)
     value = graph(client, cid)
     assert [edge_money(edge) for edge in value["edges"]] == [Decimal("100.00")]
     assert value["undrawn"] == {"count": 0, "amount_totals": []}
@@ -287,3 +293,21 @@ def test_another_candidate_on_the_canvas_keeps_the_dot_also_after_a_package_roun
     restored = client.post("/api/cases/import", files={"file": ("dot.fundcase", client.get(f"/api/cases/{cid}/export").content)})
     assert restored.status_code == 200, restored.text
     assert dot(restored.json()["case_id"])
+
+
+@pytest.mark.parametrize("name", ["NA", "Na", "N.A."])
+def test_a_name_that_could_be_real_is_a_counterparty_but_na_in_an_account_column_is_not(client, make_case, name):
+    """L2: in a name column NA, Na and N.A. may be someone's name (a grey leaf); N/A is not; an account NA is no account."""
+    cid = make_case(f"SYN name {name}")
+    imported(client, cid, statement(
+        ["2026-03-07 09:00:00", ZHANG, "张三", "", name, "出", "10.00", "CNY", "转账"],
+        ["2026-03-07 10:00:00", ZHANG, "张三", "", "N/A", "出", "20.00", "CNY", "转账"],
+        ["2026-03-07 11:00:00", ZHANG, "张三", "NA", "", "出", "30.00", "CNY", "转账"],
+    ))
+    track_all(client, cid)
+    value = graph(client, cid)
+    leaves = [node for node in value["nodes"] if node.get("name_leaf")]
+    assert [leaf["name"] for leaf in leaves] == [name]
+    assert [edge_money(edge) for edge in value["edges"]] == [Decimal("10.00")]
+    nodes = {node["account"]: node for node in value["nodes"]}
+    assert subtotal_lines(nodes[ZHANG]) == {("other", "out"): Decimal("50.00")}

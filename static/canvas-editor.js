@@ -550,6 +550,7 @@
         const uncertain = (result.detail || []).filter(item => item.ordering?.reasons?.length && item.reason !== 'pending').length;
         const zero = (result.detail || []).filter(item => item.picked === 0 && item.is_main && !item.ordering?.reasons?.length && item.reason !== 'pending').length;
         let message = `${dirLabel}追踪完成：已处理 ${result.anchors ?? ids.length} 条原始锚点记录`;
+        if (result.undrawable?.count) message += `；${result.undrawable.count} 条两端都没有可显示的账号，未追踪`;
         if (notMain) message += `；${notMain} 项锚点的${direction === 'source' ? '付款' : '收款'}方不是主账号，保留锚点但未延伸`;
         if (zero) message += `；${zero} 项锚点在本方账单中无${dirLabel}候选`;
         if (pending) message += `；${pending} 项锚点的${dirLabel}未能唯一认定，未上图，已在${dotPlace}标出小黄点`;
@@ -611,7 +612,11 @@
       } });
       if (result && isCurrentCase(context)) {
         if (remove) closeDrawer();
-        toast(remove ? `已移除 ${ids.length} 条记录` : `已上图 ${ids.length} 条记录`);
+        // Records with no account at either end are counted, not drawn (L6).
+        const undrawable = remove ? 0 : Number(result.undrawable?.count || 0);
+        toast(remove ? `已移除 ${ids.length} 条记录` : undrawable
+          ? `已上图 ${ids.length - undrawable} 条记录；${undrawable} 条两端都没有可显示的账号，未上图（原始流水仍在明细中）`
+          : `已上图 ${ids.length} 条记录`, undrawable ? 'warn' : 'ok');
       }
     });
   }

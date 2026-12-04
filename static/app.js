@@ -512,11 +512,13 @@ function syncFlowCkCount() {
 async function trackFlows(ids) {
   if (!ids || !ids.length) return toast('未选择流水', 'err');
   const context=caseContext();
-  await api('/api/track', { method: 'POST', ...jsonOpts({ case_id: context.caseId, flow_ids: ids, canvas_id: context.canvasId || 0 }) });
+  const result = await api('/api/track', { method: 'POST', ...jsonOpts({ case_id: context.caseId, flow_ids: ids, canvas_id: context.canvasId || 0 }) });
   if(!isCurrentCase(context))return;
   state.justAdded = new Set(ids);
   state.forceFit = false;  // 追加保持相机；首批无坐标图谱由初布局适配。
-  toast(`已上图 ${ids.length} 条记录${state.canvasName ? `（画布「${state.canvasName}」）` : ''}`);
+  // Records with no account at either end are counted, not drawn (L6).
+  const undrawable = Number(result?.undrawable?.count || 0);
+  toast(`已上图 ${ids.length - undrawable} 条记录${state.canvasName ? `（画布「${state.canvasName}」）` : ''}${undrawable ? `；${undrawable} 条两端都没有可显示的账号，未上图` : ''}`, undrawable ? 'warn' : 'ok');
   await loadGraph();
 }
 
@@ -7741,6 +7743,7 @@ function bindUI() {
       const dotPlace = onLines.length && onEdges ? `该记录连线（${onEdges} 条）和本方账户节点的${lineNames}小计行（${onLines.length} 条）`
         : onLines.length ? `本方账户节点的${lineNames}小计行` : '该记录连线';
       let msg = `批量追踪完成：${r.anchors} 条起点记录及其${dirLabel}记录共上图 ${r.tracked} 条`;
+      if (r.undrawable?.count) msg += `；${r.undrawable.count} 条两端都没有可显示的账号，未追踪`;
       if (notMain) msg += `；${notMain} 条起点记录被跳过（${dirLabel === '来源' ? '付款' : '收款'}方不是主账号，无法追踪）`;
       if (zero) msg += `；${zero} 条起点记录在本方账单中无${dirLabel}流水（仅上图了该记录）`;
       if (pending) msg += `；${pending} 条起点记录的${dirLabel}未能唯一认定，未上图，已在${dotPlace}标出小黄点`;

@@ -2522,7 +2522,10 @@ def _run(import_id):
         try:
             from . import tracing
             with db.transaction():
-                traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]))
+                traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
+                                               [item["account"] for item in receipt.get("main_detected", [])])
+                # Steps the user traced whose ledgers this batch changed are decided again (M1).
+                tracing.after_import(session["case_id"], int(receipt["batch_id"]))
                 if traced["skipped"] is not None:
                     receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": tracing.BATCH_STEP_LIMIT}
                     db.x("update import_sessions set result_json=? where import_id=? and owner_token=?",
@@ -3191,6 +3194,8 @@ def _withdraw_batch(case_id, batch_id):
     # Unlinked legacy imports keep their existing deletion behavior; never
     # infer another operation from filenames or resurrect removed facts.
     removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
+    touched = {value for row in db.q("select payer_account,payee_account from effective_flows where batch_id=? and case_id=?",
+                                     [batch_id, case_id]) for value in row.values()}
     db.x("delete from tracked_flows where case_id=? and flow_id in "
          "(select id from flows where batch_id=? and case_id=?)", [case_id, batch_id, case_id])
     from app import source_ledger
@@ -3217,7 +3222,7 @@ def _withdraw_batch(case_id, batch_id):
     # The dots and receipts that name a withdrawn record go with it; the
     # anchors they left are decided again on the remaining ledger (F31, F32).
     from . import tracing
-    tracing.forget_flows(case_id, removed)
+    tracing.forget_flows(case_id, removed, touched)
 
 
 def get_source_file(case_id, source_id):

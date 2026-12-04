@@ -374,7 +374,10 @@ def proven(case_id, account, anchor, direction):
     if exact:
         chosen, rule = exact, "exact_amount"
     else:
-        runs, split = _exact_runs(_blocks(case_id, window), amounts, amount)
+        runs, split = _exact_runs(_blocks(case_id, window, dated), amounts, amount)
+        if split is None:
+            # Too many unordered records to weigh every order (L4).
+            return {**pending("order_unknown", window), "note": "tie_budget_exceeded"}
         if split:
             return pending("order_unknown", window)
         if len(runs) != 1 or runs[0][0] != 0:
@@ -389,9 +392,13 @@ def proven(case_id, account, anchor, direction):
     return {"status": "proven", "rule": rule, "rows": chosen, "candidates": window}
 
 
-def _blocks(case_id, window):
-    """The window's positions in blocks: a same-time group whose sources state
-    no order is one block of unknown inner order, every other record its own."""
+def _blocks(case_id, window, dated=frozenset()):
+    """The window's positions in blocks of unknown inner order.
+
+    A same-time group whose sources state no order is one block; a record
+    that states only its date (``dated``) may fall anywhere in its day, so it
+    and every record of that day form one block (H1). Every other record is
+    its own block."""
     metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in window])
     blocks = []
     for _, group in groupby(enumerate(window), key=lambda item: transaction_time.clock(item[1])):
@@ -401,10 +408,21 @@ def _blocks(case_id, window):
             blocks.append([index for index, _ in group])
         else:
             blocks.extend([index] for index, _ in group)
-    return blocks
+    dated_days = {transaction_time.clock(row).date() for row in window if int(row["id"]) in dated}
+    if not dated_days:
+        return blocks
+    merged = []
+    for block in blocks:
+        day = transaction_time.clock(window[block[0]]).date()
+        if day in dated_days and merged and transaction_time.clock(window[merged[-1][0]]).date() == day:
+            merged[-1] = merged[-1] + block
+        else:
+            merged.append(list(block))
+    return merged
 
 
-_BLOCK_LIMIT = 12
+# The work weighing every order of the unordered blocks may take (L4).
+_TIE_BUDGET = 100_000
 
 
 def _exact_runs(blocks, amounts, amount):
@@ -415,10 +433,13 @@ def _exact_runs(blocks, amounts, amount):
     Returns ``(runs, split)``: the runs of whole blocks as ``(start, stop)``
     positions, the same in every order, and whether some order of a block
     makes a run through part of it, so that the answer depends on an order
-    nobody stated (B2). A block too large to enumerate counts as such."""
+    nobody stated (B2). When weighing every order would exceed _TIE_BUDGET,
+    ``split`` is None: undecided, and said so (L4)."""
     from itertools import combinations
-    if any(len(block) > _BLOCK_LIMIT for block in blocks):
-        return [], True
+    from math import comb
+    counts = [sum(comb(len(block), size) for size in range(1, min(len(block), EXACT_SUM_LIMIT) + 1)) for block in blocks]
+    if sum(count * (1 + sum(counts[index + 1:index + EXACT_SUM_LIMIT + 1])) for index, count in enumerate(counts)) > _TIE_BUDGET:
+        return [], None
     sums = [{(size, sum(amounts[index] for index in chosen))
              for size in range(1, min(len(block), EXACT_SUM_LIMIT) + 1) for chosen in combinations(block, size)}
             for block in blocks]

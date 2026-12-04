@@ -441,9 +441,9 @@ def set_db(q):
 def _name_leaf(flow):
     """(payer, payee) with a name-only counterparty keyed by its leaf under the own account (F37)."""
     payer, payee = flow["payer_account"], flow["payee_account"]
-    if not payer and payee and counterparty.given(flow.get("payer_name")):
+    if not payer and payee and counterparty.given(flow.get("payer_name"), name=True):
         return counterparty.leaf_key(payee, flow["payer_name"]), payee
-    if not payee and payer and counterparty.given(flow.get("payee_name")):
+    if not payee and payer and counterparty.given(flow.get("payee_name"), name=True):
         return payer, counterparty.leaf_key(payer, flow["payee_name"])
     return None
 

@@ -53,6 +53,15 @@ async function viewResults() {
 }
 
 describe('automatic table import', () => {
+  it('says when steps between main accounts were too many to trace automatically', async () => {
+    const client = clientFor();
+    client.job = vi.fn(async (): Promise<ImportJob> => ({ case_id: '1', import_id: preview.import_id, stage: 'done', done: 3, total: 3,
+      message: '完成', error: null, result: { ...result, trace_skipped: { steps: 201, limit: 200 } } }));
+    show(client); upload();
+    await screen.findByRole('status', { name: '导入完成' });
+    expect(screen.getByText(/主账号之间的自动追踪未执行：本批有 201 笔入账.*超过上限 200 笔/)).toBeTruthy();
+  });
+
   it.each(['selection', 'drop'])('processes ordinary multiple files from %s in one sequential workflow', async source => {
     const client = clientFor(), previewDirectory = vi.fn(async () => preview);
     const oldJob = client.job;

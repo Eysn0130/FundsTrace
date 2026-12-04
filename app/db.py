@@ -281,6 +281,18 @@ create table if not exists untracked_flows (
     primary key (case_id, canvas_id, flow_id)
 );
 
+-- A step the user traced (anchor and direction on a canvas) and the records
+-- it last drew: a ledger change (a withdrawal, an import) decides it again.
+create table if not exists trace_requests (
+    case_id integer not null,
+    canvas_id bigint not null,
+    anchor_id bigint not null,
+    direction varchar not null,
+    drawn_ids varchar not null default '[]',
+    requested_at timestamp default (current_timestamp at time zone 'UTC'),
+    primary key (case_id, canvas_id, anchor_id, direction)
+);
+
 -- The user's judgment on an undecided traced step: the record chosen in the
 -- review opened at the anchor, both bound to their original rows (or their
 -- content, without one). It precedes the rule. When a chosen record is gone

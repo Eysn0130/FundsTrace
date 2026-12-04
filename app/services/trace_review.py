@@ -2170,8 +2170,12 @@ def packaged_verifications(case_id):
     for flow_id, receipt in sorted(held.items()):
         record = receipt.get("record")
         anchor = int(receipt["anchor_id"]) if receipt.get("anchor_id") else 0
-        if not record or receipt.get("verifier") != VERIFIER or anchor and anchor not in flows:
+        if not record or receipt.get("verifier") != VERIFIER:
             continue
+        if anchor and anchor not in flows:
+            # The anchor that led to the check was withdrawn; the check rests on
+            # the record's own original row and travels without it (L3).
+            anchor, receipt = 0, {**receipt, "anchor_id": None}
         carried.append({"flow_id": flow_id, "anchor_id": anchor, "verifier": VERIFIER,
                         "source_sha256": record[0], "member_path": record[1], "member_sha256": record[2],
                         "source_row": int(record[3]), "receipt_json": json.dumps(receipt, ensure_ascii=False)})
