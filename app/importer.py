@@ -777,8 +777,11 @@ def _provenance_metadata(provenance, filename, mode, rows, *, _row_refs=None):
     # Extensionless uploads use CSV in the service; preserve that same format
     # contract without inventing an extension in the recorded source name.
     suffix = (Path(filename).suffix.lower() or ".csv") if isinstance(filename, str) else ""
-    if table_source and suffix == ".dat":
+    if table_source and suffix in {".dat", ".sta", ".940", ".mt940"}:
         suffix = ".txt"  # DAT is read as text when its encoding and delimiter are certain.
+    if (table_source and source.get("sheet") and suffix in {".csv", ".tsv", ".txt", ".xml", ".ofd"}
+            and source["parser_version"] in table_import.XLS_READER_PROFILES):
+        suffix = ".xls"  # An electronic statement or UnionPay file, read as sheets behind BIFF.
     if table_source and suffix in {".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm", ".docx"}:
         # A workbook is read by its leading bytes and keeps its real name; a
         # sheet-less source was read as text, otherwise the parser version

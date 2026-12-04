@@ -19,8 +19,12 @@ ZIP_MAGIC = b"PK\x03\x04"
 # Spreadsheet and document names and the reader each implies when the bytes do
 # not decide. HTML and DOCX tables are read behind the BIFF name; DAT is text.
 _NAMED_READERS = {".xls": ".xls", ".et": ".xls", ".xlsx": ".xlsx", ".xlsm": ".xlsx",
-                  ".html": ".xls", ".htm": ".xls", ".docx": ".xls", ".dat": ".txt"}
-READING_NAMES = frozenset(_NAMED_READERS)
+                  ".html": ".xls", ".htm": ".xls", ".docx": ".xls", ".dat": ".txt",
+                  # Electronic statements: XML and OFD are read behind BIFF; MT940 names are text otherwise.
+                  ".xml": ".xls", ".ofd": ".xls", ".sta": ".txt", ".940": ".txt", ".mt940": ".txt"}
+# Names whose leading bytes may hold an electronic statement (suffixless UnionPay files included).
+STATEMENT_NAMES = frozenset((".csv", ".txt", ".tsv", ".dat", "", ".xml", ".ofd", ".sta", ".940", ".mt940"))
+READING_NAMES = frozenset(_NAMED_READERS) | STATEMENT_NAMES
 
 _BOF = 0x0809
 _EOF = 0x000A
@@ -313,6 +317,10 @@ def detected_suffix(head, suffix):
     readers behind ``.xls``. Other names are returned unchanged; unknown bytes
     keep the reader the name implies, which then refuses them.
     """
+    if suffix in STATEMENT_NAMES:
+        from . import table_statements
+        if table_statements.kind(head, suffix):
+            return ".xls"  # Read as sheets by the statement readers.
     if suffix not in _NAMED_READERS:
         return suffix
     if suffix == ".dat":
@@ -369,6 +377,10 @@ def reading_kind(source, suffix):
     source.seek(0)
     head = source.read(4096)
     source.seek(0)
+    if suffix in STATEMENT_NAMES:
+        from . import table_statements
+        if statement := table_statements.kind(head, suffix):
+            return statement
     reading = detected_suffix(head, suffix)
     if reading in {".csv", ".tsv", ".txt"}:
         return "text"
@@ -407,6 +419,11 @@ def read_workbook(raw):
         if not isinstance(raw, bytes) or len(raw) > MAX_BYTES:
             raise TableImportError("XLS文件大小超出安全处理范围")
         if not raw.startswith(OLE_MAGIC):
+            from . import table_statements
+            statement = (table_statements.OFD if raw.startswith(ZIP_MAGIC) and table_statements.is_ofd(raw)
+                         else table_statements.kind(raw[:4096], whole=len(raw) <= 4096))
+            if statement:
+                return table_statements.read(raw, statement)
             markup = table_markup.kind(raw)
             if markup == "html":
                 return table_markup.read_html(raw)

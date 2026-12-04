@@ -2148,8 +2148,11 @@ def _validate_package(content, directory):
                     mapping = json.loads(mapping_json) if isinstance(mapping_json, str) else None
                     suffix = Path(filename).suffix.lower() if isinstance(filename, str) else ""
                     from . import pdf_import, pdf_text_import, pdf_text_observations, table_import, table_archive
-                    if suffix == ".dat" and parser_version in table_import.SUPPORTED_PROFILES:
+                    if suffix in {".dat", ".sta", ".940", ".mt940"} and parser_version in table_import.SUPPORTED_PROFILES:
                         suffix = ".txt"  # Read as text.
+                    if (sheet and suffix in {"", ".csv", ".tsv", ".txt", ".xml", ".ofd"}
+                            and parser_version in table_import.XLS_READER_PROFILES):
+                        suffix = ".xls"  # An electronic statement or UnionPay file read as sheets.
                     if suffix in {".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm", ".docx"} and parser_version in table_import.SUPPORTED_PROFILES:
                         # Read by its leading bytes: text when sheet-less, else the BIFF or XLSX reading.
                         suffix = (".txt" if not sheet else

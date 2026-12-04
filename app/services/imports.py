@@ -65,7 +65,7 @@ _PDF_TEXT_READERS = {
 _PDF_PROFILES = (pdf_import.PROFILE, *_PDF_TEXT_READERS)
 _extensions = {".csv", ".txt", ".tsv", ".xlsx", ".xls", ".zip", ".rar", ".7z"}
 # Spreadsheet names whose reader is chosen by the leading bytes (table_xls.detected_suffix).
-_workbook_names = {".xlsm", ".et", ".html", ".htm", ".docx", ".dat"}
+_workbook_names = {".xlsm", ".et", ".html", ".htm", ".docx", ".dat", ".xml", ".ofd", ".sta", ".940", ".mt940"}
 _max_upload = 300 * 1024 * 1024
 _preview_lock = threading.Lock()
 # First previews waiting for the one admitted slot, in arrival order.
@@ -1737,7 +1737,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
     is_pdf = suffix == ".pdf" and intake_trial and surface == "v1"
     pdf_member_observations = intake_trial and suffix in {".zip", ".rar", ".7z"}
     if suffix not in _extensions | _workbook_names and not is_pdf:
-        raise ServiceError(400, "unsupported_file_type", "请上传 CSV、TXT、TSV、DAT、Excel、WPS 表格、网页或 Word 表格、ZIP、RAR 或 7z 文件")
+        raise ServiceError(400, "unsupported_file_type", "请上传 CSV、TXT、TSV、DAT、Excel、WPS 表格、网页或 Word 表格、电子对账单（MT940、XML、OFD）、ZIP、RAR 或 7z 文件")
     # A workbook is read by its leading bytes: HTML or XML saved as .xls, a
     # renamed XLSX, macro-enabled .xlsm (macros are never run) and WPS .et.
     # The display name keeps the real extension.

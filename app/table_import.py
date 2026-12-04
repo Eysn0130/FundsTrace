@@ -2975,7 +2975,9 @@ def xlsx_member_digest(workbook_digest, index, title):
 
 
 def archive_workbook_path(member_path):
-    worksheet = re.fullmatch(r"(.+\.(?:xls|xlsx|xlsm|et|html?|docx))/worksheets/[0-9]{4}", member_path, re.IGNORECASE)
+    # Workbook names, electronic statement names, and the registered suffixless UnionPay file names.
+    worksheet = re.fullmatch(r"(.+\.(?:xls|xlsx|xlsm|et|html?|docx|xml|ofd|sta|940|mt940|txt|csv|tsv|dat)"
+                             r"|(?:.+/)?[^/.]*(?:_out|ZM_\d+))/worksheets/[0-9]{4}", member_path, re.IGNORECASE)
     return worksheet[1] if worksheet else None
 
 
