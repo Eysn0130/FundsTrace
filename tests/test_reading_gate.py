@@ -182,3 +182,24 @@ def test_a_session_the_current_cell_reading_cannot_parse_is_previewed_again(clie
     job = _commit(client, cid, view)
     assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+
+
+_PAYMENT = "SYN-1,2024-01-05 09:05:03,SYN-A,SYN-B,12.30,合成摘要"
+_EXPORTS = {"a.csv": f"交易流水号,交易时间,付款账号,收款账号,交易金额,摘要\n{_PAYMENT}\n",
+            "b.csv": f"交易流水号,交易时间,付款账号,收款账号,交易金额,摘要,交易说明\n{_PAYMENT},合成说明\n"}
+
+
+@pytest.mark.parametrize("route", ["upload", "directory"])
+@pytest.mark.parametrize("order", [("a.csv", "b.csv"), ("b.csv", "a.csv")], ids=["plain-first", "described-first"])
+def test_two_exports_differing_by_a_description_column_book_one_payment(client, order, route):
+    """Review of dcd789e (high 2), after the re-read hot fix merged from main:
+    one payment of 12.30 in two exports, one with a further 交易说明 column,
+    is one flow of 12.30 by single uploads and by a directory one file after
+    the other, in either order."""
+    from test_overlap_reading_context import directory, single
+    cid = _case(client, f"Synthetic description column {route} {order[0]}")
+    for name in order:
+        (single if route == "upload" else lambda c, k, n, p: directory(c, k, (n, p)))(
+            client, cid, name, _EXPORTS[name].encode())
+    amounts = [flow["amount"] for flow in client.get(f"/api/v1/cases/{cid}/flows").json()["items"]]
+    assert amounts == ["12.30"]
