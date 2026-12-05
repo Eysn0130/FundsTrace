@@ -358,6 +358,16 @@ class ImportSourceColumnRegion(ContractModel):
     aligned_count: int
 
 
+class ImportMemberFailure(ContractModel):
+    """A directory or archive member that was retained but could not be read."""
+    member_path: str
+    # Plain wording; detail keeps the reader's own message when it differs.
+    reason: str
+    detail: str | None = Field(default=None, exclude_if=lambda detail: detail is None)
+    # Source records this failure stands for (1 for a file; a sheet's rows for an unrecognised sheet).
+    rows: int = 1
+
+
 class TableSummary(ContractModel):
     unsupported_attachments: int = 0
     non_business_attachments: int = 0
@@ -378,6 +388,9 @@ class TableSummary(ContractModel):
     documents: list[dict[str, Any]] = Field(default_factory=list)
     mapping_evidence: list[dict[str, str]] = Field(default_factory=list)
     column_regions: list[ImportSourceColumnRegion] = Field(default_factory=list, exclude_if=lambda regions: not regions)
+    member_failures: list[ImportMemberFailure] = Field(default_factory=list, exclude_if=lambda failures: not failures)
+    # Files not read as transactions but kept as documents (PDFs, letters, other attachments).
+    documents_kept: int = Field(default=0, exclude_if=lambda count: not count)
 
 
 ReadyEvidenceRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
@@ -729,6 +742,14 @@ class ImportLayoutReviewIssue(ContractModel):
 ReferencePolicyBasis = Literal["uniform35_source_header", "model_verified_source_columns", "rule_verified_source_columns"]
 
 
+class ImportBatch(ContractModel):
+    """One batch of whole members of an upload that exceeded a package limit."""
+    index: int
+    count: int | None = None
+    original_filename: str
+    original_sha256: str
+
+
 class ImportPreview(ContractModel):
     source_balance_binding: ImportBalanceBinding | None = Field(default=None, exclude_if=lambda binding: binding is None)
     resolution: ResolutionSummary | None = None
@@ -755,6 +776,9 @@ class ImportPreview(ContractModel):
     layout_model_trial_conflict: bool = False
     layout_rule_evidence: ImportRuleLayoutEvidence | None = None
     layout_review_issue: ImportLayoutReviewIssue | None = Field(default=None, exclude_if=lambda issue: issue is None)
+    batch: ImportBatch | None = Field(default=None, exclude_if=lambda batch: batch is None)
+    # The remaining batches of the same upload, each already a ready import.
+    next_batches: list["ImportPreview"] = Field(default_factory=list, exclude_if=lambda batches: not batches)
 
 
 class IntakeMaterial(ContractModel):
@@ -888,6 +912,11 @@ class ImportResult(ContractModel):
     rows_corrected: int = Field(default=0, exclude_if=lambda count: not count)
     source_corrections: list[ImportSourceCorrection] = Field(default_factory=list, exclude_if=lambda items: not items)
     trace_skipped: TraceSkipped | None = Field(default=None, exclude_if=lambda value: value is None)
+    # One batch of an upload that exceeded a package limit: atomic on its own.
+    batch: ImportBatch | None = Field(default=None, exclude_if=lambda batch: batch is None)
+    # How the file, or each member, was read, as a versioned label (biff-v1, html-v2, text-v1, ...).
+    reading: str | None = Field(default=None, exclude_if=lambda reading: reading is None)
+    member_readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings)
     readings: dict[str, str] = Field(default_factory=dict, exclude_if=lambda readings: not readings,
                                      description="Session-level readings this source was read by, name to version.")
 
@@ -900,7 +929,8 @@ class ImportMemberResult(ContractModel):
 class ImportJob(ContractModel):
     case_id: Identifier
     import_id: str
-    stage: Literal["parsing", "importing", "done", "error"]
+    # "previewing": a first preview still reading; done counts rows read, total is 0.
+    stage: Literal["previewing", "parsing", "importing", "done", "error"]
     done: int
     total: int
     message: str

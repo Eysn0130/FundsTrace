@@ -20,8 +20,12 @@ export function importState(item: ImportItem, node?: ImportTreeNode) {
   if (item.job?.withdrawn) return { label: '已撤回', icon: 'import-circle-minus', tone: 'muted', active: false };
   if (item.phase === 'failed') return { label: '失败', icon: 'import-circle-x', tone: 'danger', active: false };
   if (item.phase === 'unknown' || item.queryingOnly) return { label: '结果待核对', icon: 'import-clock', tone: 'warning', active: false };
-  if (item.phase === 'skipped') return { label: '跳过 · 未上传', icon: 'import-circle-minus', tone: 'muted', active: false };
+  if (item.phase === 'skipped') return item.batch
+    ? { label: `未提交（第${item.batch.index}批${item.batch.count ? `，共${item.batch.count}批` : ''}），可在导入记录中继续`, icon: 'import-circle-minus', tone: 'muted', active: false }
+    : { label: '跳过 · 未上传', icon: 'import-circle-minus', tone: 'muted', active: false };
   if (item.phase === 'done') {
+    // The receipt already lists a member that could not be read: never "pending" for it.
+    if (node?.failure) return { label: '未导入', icon: 'import-circle-x', tone: 'danger', active: false };
     if (item.loadingMembers && node?.memberPaths.length) return { label: '读取中', icon: 'import-loader', tone: 'muted', active: false };
     if (node?.memberPaths.length && item.job?.member_results === undefined) return { label: '成员处置待核对', icon: 'import-clock', tone: 'warning', active: false };
     const counts = node?.dispositions ?? {}, unresolved = (counts.unresolved ?? 0) + (counts.review ?? 0);
@@ -35,7 +39,9 @@ export function importState(item: ImportItem, node?: ImportTreeNode) {
   }
   if (item.phase === 'ready') return { label: '待确认', icon: 'import-clock', tone: 'accent', active: false };
   if (item.phase === 'queued') return { label: '排队中', icon: 'import-clock', tone: 'muted', active: false };
-  return { label: item.phase === 'uploading' || item.phase === 'previewing' ? '识别中' : item.job?.stage === 'importing' ? '导入中' : '识别中', icon: 'import-loader', tone: 'accent', active: true };
+  const reading = item.phase === 'uploading' && item.rowsRead ? `识别中 · 已读 ${item.rowsRead.toLocaleString('zh-CN')} 行`
+    : item.phase === 'uploading' && item.previewNote ? item.previewNote : '识别中';
+  return { label: item.phase === 'uploading' || item.phase === 'previewing' ? reading : item.job?.stage === 'importing' ? '导入中' : '识别中', icon: 'import-loader', tone: 'accent', active: true };
 }
 const metadataHeadings = ['数据大小', '数据行数', '处理摘要', '导入时长'];
 const notIncluded = ['non_monetary', 'cancelled', 'non_transaction', 'auxiliary', 'removed'];
@@ -51,6 +57,7 @@ function reviewMetadata(item: ImportItem, node: ImportTreeNode, canReview: boole
   const counts = receipt && item.job?.member_results !== undefined && node.memberPaths.length ? node.dispositions : undefined;
   const legacy = node.id === item.id && !node.memberPaths.length && !receipt?.table_summary && !receipt?.feedback ? receipt : undefined;
   const pending = counts ? (counts.unresolved ?? 0) + (counts.review ?? 0) : legacy?.skipped;
+  if (node.failure) return { tone: 'danger', summary: `未导入：${node.failure}` };
   if (node.attachment) {
     if (pending) return { tone: 'warning', summary: '附件格式未适配', destination: { kind: 'preview' } };
     return counts?.auxiliary ? { summary: '非业务附件 · 原件已保留' } : {};
@@ -74,7 +81,7 @@ function reviewMetadata(item: ImportItem, node: ImportTreeNode, canReview: boole
   const duplicate = counts?.duplicate ?? legacy?.rows_dup;
   const other = counts && notIncluded.reduce((sum, key) => sum + (counts[key] ?? 0), 0);
   const summary = [
-    pendingSummary, imported ? `${countText(imported)} 条已导入` : '',
+    pendingSummary, counts?.not_imported ? `${countText(counts.not_imported)} 个文件未导入` : '', imported ? `${countText(imported)} 条已导入` : '',
     duplicate ? `${countText(duplicate)} 条重复` : '', other ? `${countText(other)} 条未计入` : '',
   ].filter(Boolean).join(' · ');
   const confirmed = legacy || counts && (node.dataRows === 0 || Object.keys(counts).length > 0);
@@ -164,7 +171,7 @@ export function ImportTree({ roots, items, selectedId, onOpen, onContext, query 
       onContextMenu={onContext ? event => { event.preventDefault(); event.stopPropagation(); context(node, event.currentTarget, { x: event.clientX, y: event.clientY }); } : undefined}>
       {level > 1 && <span className="ft-tree-guides" aria-hidden="true"><span className="ft-tree-elbow" />{ancestorLines.slice(1).map((continues, ancestor) => continues ? <span key={ancestor} className="ft-tree-ancestor" style={{ left: `${ancestor * 24 + 16 - ((level - 1) * 24 + (!node.children.length ? 24 : 0))}px` }} /> : null)}</span>}
       <div className="ft-tree-line"><div className="ft-tree-label">{node.children.length ? <button type="button" className="ft-tree-toggle" tabIndex={-1} aria-label={`${isOpen ? '收起' : '展开'}${node.name}`} onClick={event => { event.stopPropagation(); toggle(node.id); }}><ImportIcon name="chevron-right" className={isOpen ? 'is-expanded' : ''} /></button> : node.kind === 'folder' || node.kind === 'archive' || level === 1 ? <span className="ft-tree-toggle" /> : null}
-        <ImportIcon name={importIcon(node.name, node.kind)} className={`ft-file-icon ${node.kind === 'sheet' || /\.(xls|xlsx|csv)$/i.test(node.name) ? 'is-spreadsheet' : ''}`} />
+        <ImportIcon name={importIcon(node.name, node.kind)} className={`ft-file-icon ${node.kind === 'sheet' || /\.(xls|xlsx|xlsm|et|csv)$/i.test(node.name) ? 'is-spreadsheet' : ''}`} />
         <ImportFileName className="ft-tree-name" name={node.name} path={node.path || node.name} />
         <span className="ft-tree-state">{showTerminal ? <>
           <span className="ft-tree-terminal" data-tone={failed ? 'danger' : 'success'} aria-hidden={!metadataActive || undefined} title={state.label}>

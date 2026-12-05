@@ -949,8 +949,8 @@ def test_carriers_read_a_transaction_over_three_rows_alike(client, make_case):
     assert_same_everywhere(carried(client, make_case, "keyed.xlsx", grouped_workbook()), 2)
 
 
-@pytest.mark.xfail(strict=True, reason="A plain ZIP refuses workbook members until F20 (intake group) lands")
 def test_carriers_read_a_workbook_member_of_a_zip_alike(client, make_case):
+    # F20 landed: a workbook member of a plain ZIP is read like the same workbook alone.
     results = carried(client, make_case, "tiered.xlsx", tiered_workbook("发生额", "收入", "支出"),
                       carriers=("alone", "zip", "directory"))
     assert_same_everywhere(results, 2)

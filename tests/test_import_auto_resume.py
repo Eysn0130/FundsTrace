@@ -334,17 +334,25 @@ def test_the_notice_is_given_only_once_the_redo_is_done(database, make_case, mon
     assert (item["resumed_after_restart"], item["resumed_notice"]) == (True, None)
 
 
-def test_a_preview_while_a_redo_holds_the_preview_slot_says_so(database, make_case, monkeypatch):
+@pytest.mark.parametrize("holder", ["redo", "preview"])
+def test_a_preview_while_the_preview_slot_is_held_waits_its_turn(database, make_case, monkeypatch, holder):
+    # With the preview queue (F43) a preview no longer fails while a redo or
+    # another preview holds the slot (previously 409 preview_busy): it waits,
+    # then runs. The redo itself still takes the slot directly.
     cid = make_case()
-    with imports._redo_preview():
-        with pytest.raises(imports.ServiceError) as refused:
-            upload(cid)
-    assert (refused.value.status, refused.value.code) == (409, "preview_busy")
-    assert str(refused.value.message) == "正在自动完成上次中断的导入，请稍后再预览"
-    with imports._preview_lock:
-        with pytest.raises(imports.ServiceError) as busy:
-            upload(cid)
-    assert busy.value.message == "另一个文件正在预览，请等待完成后重试"
+    results = []
+
+    def send():
+        results.append(upload(cid))
+
+    hold = imports._redo_preview() if holder == "redo" else imports._preview_lock
+    with hold:
+        waiting = threading.Thread(target=send, daemon=True)
+        waiting.start()
+        time.sleep(0.5)
+        assert waiting.is_alive() and results == []
+    waiting.join(30)
+    assert not waiting.is_alive() and results and results[0]["import_id"]
 
 
 def test_a_commit_frozen_by_this_version_records_its_code_identity(database, make_case, monkeypatch):
