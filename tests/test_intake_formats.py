@@ -340,6 +340,7 @@ def test_a_seven_zip_over_the_callers_budget_is_refused_before_decoding(monkeypa
         assert "x" not in runs
 
 
+@needs_decoder
 def test_damaged_seven_zip_is_a_classified_file_failure(client, make_case):
     cid = make_case("SYN damaged 7z")
     response = upload(client, cid, "damaged.7z", b"7z\xbc\xaf\x27\x1c" + b"\x00" * 64)
