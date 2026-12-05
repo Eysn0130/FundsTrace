@@ -347,11 +347,7 @@ def apply(plan, payload, *, allow_feedback28=False, csv_format=None):
         failure, original, witness = (_pair_failure(observation, references, prior, unlocated, proved)
                                        if eligible else ("cancellation_structure", None, None))
         if failure:
-            observation["record"].update(disposition="unresolved", reason_code=failure)
-            observation["record"]["details"].update(reason=REASONS[failure], financial_effect="undetermined")
-            prior_issues = [issue for issue in observation["record"]["details"].get("validation_issues", "").split(",")
-                            if issue and issue != failure]
-            observation["record"]["details"]["validation_issues"] = ",".join((failure, *prior_issues))
+            _refuse(observation["record"], failure)
             continue
         pair = {"original_record_no": original["number"], "cancellation_record_no": observation["number"], "witness_record_no": witness["number"]}
         plan["cancellations"].append(pair)
@@ -374,6 +370,8 @@ def apply(plan, payload, *, allow_feedback28=False, csv_format=None):
 
 
 _KEPT_FAILURES = frozenset(("cancellation_unlocated_record", "cancellation_missing_scope"))
+# No original found: no evidence against a pair (review F69, 乙).
+_NO_ORIGINAL = frozenset(("cancellation_missing_reference", "cancellation_reference_not_unique"))
 
 
 def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, csv_format=None):
@@ -409,14 +407,31 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
         roles[original], roles[cancellation] = "reversed", "reversal"
     path = next((key[0] for key in (*fallback["extra"], *fallback["candidates"], *fallback["base"]["direction"])),
                 next((record_["member_path"] for record_ in observed["records"]), ""))
+    def failure(row):
+        found = by_row.get(row)
+        issues = [issue for issue in (found["details"].get("validation_issues", "") if found else "").split(",")
+                  if issue.startswith("cancellation_")]
+        return issues[0] if issues else None
+    # Review (F69, 乙): a pairing that found no original (no number, or one
+    # not shared by exactly two rows) proves nothing against a pair; the
+    # one reversal recognition's other steps may pair the row then.
+    rescued = {}
+    for key, partner in fallback.get("rescue", {}).items():
+        reasons = {failure(key[1]), failure(partner)} - {None}
+        if (key[1] not in paired and partner not in paired and reasons and reasons <= _NO_ORIGINAL
+                and key[1] not in rescued and partner not in rescued):
+            rescued[key[1]], rescued[partner] = partner, key[1]
+    rescue_roles = {}
+    for row, partner in rescued.items():
+        rescue_roles[row] = "reversal" if failure(row) else "reversed" if failure(partner) else None
     extra, suspects = {}, {}
     for key, outcome in fallback["extra"].items():
         issues = set(by_row[key[1]]["details"].get("validation_issues", "").split(",")) if key[1] in by_row else set()
-        if key[1] not in paired and not issues & _KEPT_FAILURES:
+        if key[1] not in paired and key[1] not in rescued and not issues & _KEPT_FAILURES:
             extra[key] = outcome
     for key, partner in fallback["candidates"].items():
         found = by_row.get(key[1])
-        if found is None or key[1] in paired:
+        if found is None or key[1] in paired or key[1] in rescued or partner in rescued:
             continue
         issues = [issue for issue in found["details"].get("validation_issues", "").split(",")
                   if issue.startswith("cancellation_")]
@@ -426,18 +441,23 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
             why = REASONS.get(issues[0], issues[0])
             suspects[key], suspects[key[0], partner] = (partner, why), (key[1], why)
     pairs = {} if record else {(path, row): ("pair", partner) for row, partner in paired.items()}
+    pairs.update({(path, row): ("pair", partner) for row, partner in rescued.items()})
+    taken = {**paired, **rescued}
     # F69: the strict pairing's rows carry the one reversal marking too. A
     # row it left unpaired keeps the reading's mark for it (an unmatched
     # reversal and the row beside it); a refused pair marks its partner as
     # possibly reversed.
     held = {key: mark for key, mark in fallback.get("marks", {}).items()
-            if key[1] not in paired and (mark.get("suspect") or (None,))[0] not in paired}
+            if key[1] not in taken and (mark.get("suspect") or (None,))[0] not in taken}
     marks = {**fallback["base"].get("marks", {}), **held}
     for key, (partner, _why) in suspects.items():
         marks[key] = {"role": "reversal" if key in fallback["candidates"] else "possibly_reversed"}
     if not record:
         marks.update({(path, row): {"role": role} for row, role in roles.items()})
+    marks.update({(path, row): {"role": role} for row, role in rescue_roles.items() if role})
+    kept = {} if record else {row: reason for row in by_row if (reason := failure(row)) in _KEPT_FAILURES}
     if not extra and not suspects and not pairs and not held:
+        _keep_failures(part, kept)
         return part
     new = reparse({"direction": {**fallback["base"]["direction"], **extra, **pairs},
                    "status": fallback["base"]["status"], "suspect": suspects, "marks": marks})
@@ -445,7 +465,25 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
     if record:
         apply(new, payload, allow_feedback28=allow_feedback28, csv_format=csv_format)
         _mark_pairs(new)
+    _keep_failures(new, kept)
     return new
+
+
+def _refuse(record, failure):
+    """The strict pairing's finding on a row it could not pair."""
+    record.update(disposition="unresolved", reason_code=failure)
+    record["details"].update(reason=REASONS[failure], financial_effect="undetermined")
+    prior_issues = [issue for issue in record["details"].get("validation_issues", "").split(",")
+                    if issue and issue != failure]
+    record["details"]["validation_issues"] = ",".join((failure, *prior_issues))
+
+
+def _keep_failures(part, kept):
+    """A standalone table's row the pairing could not place keeps that
+    finding, as the same row of an archive does (review Low 3)."""
+    for record in part["records"]:
+        if record["source_row"] in kept and record["disposition"] == "unresolved":
+            _refuse(record, kept[record["source_row"]])
 
 
 def _mark_pairs(part):

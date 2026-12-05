@@ -96,9 +96,12 @@ ROLE_NOTE_FIELD = "reversal_note"
 PAIR_ROW_FIELD = "reversal_pair_row"
 ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
 UNMATCHED_NOTE = "冲正行，原交易未定"
+# Detail keys the reading gate compares (what a preview shows as dots,
+# pairs and questions); explanatory text is not compared.
 DETAILS_FIELDS = frozenset(("source_signed_amount", QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD,
                             SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD))
+COMPARED_DETAILS = frozenset((ROLE_FIELD, PAIR_ROW_FIELD, SUSPECT_FIELD, QUESTION, BOOK_KIND_FIELD))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
 AFFECTED = "_amount_sign_affected"
@@ -133,7 +136,13 @@ _ACTION_IN = re.compile("|".join(ACTION_IN))
 # A column marking reversals (D6) and the values that mark one.
 REVERSAL_MARK_HEADINGS = frozenset(("是否冲正", "冲正标志", "冲正标识", "冲正标记", "是否冲正交易", "是否沖正"))
 REVERSAL_MARK_VALUES = frozenset(("是", "y", "yes"))
-_REVERSAL = re.compile("|".join(REVERSAL_WORDS))
+# 撤销 alone names many business actions (撤销冻结, 撤销预约): it reverses a
+# transaction only beside a transaction word, or as a whole cell (review M1).
+_REVOKE = ("撤销", "撤銷")
+_REVERSAL = re.compile("|".join(word for word in REVERSAL_WORDS if word not in _REVOKE))
+_TRANSACTION_WORDS = r"(?:交易|转账|轉賬|轉帳|支付|汇款|匯款|消费|消費|付款)"
+_REVOKED = re.compile(rf"(?:撤销|撤銷){_TRANSACTION_WORDS}|{_TRANSACTION_WORDS}(?:撤销|撤銷)")
+_CELLS = re.compile(r"[；;,，、\s]+")
 _REFUND = re.compile("|".join(REFUND_WORDS))
 _NEGATED = re.compile(r"(?:未|非|不|无|無|没有|沒有|没|沒|并未|尚未|未经|未經|未被)\s*(?:" + "|".join(REVERSAL_WORDS + REFUND_WORDS) + ")")
 # F69: the original a reversal names in its own text (原交易流水号：…, 原流水号…).
@@ -148,8 +157,14 @@ UNDECIDED = "undecided"
 
 
 def reversal(text):
-    """Whether text names a reversal (F69: never a negated one)."""
-    return bool(_REVERSAL.search(_NEGATED.sub(" ", text or "")))
+    """Whether text names a reversal (F69: never a negated one, nor a row
+    table_status reads as a hold or another limit action)."""
+    from . import table_status
+    text = _NEGATED.sub(" ", text or "")
+    if table_status.action(text) in {"hold", "unclear"}:
+        return False
+    return bool(_REVERSAL.search(text) or _REVOKED.search(text)
+                or any(cell in _REVOKE for cell in _CELLS.split(text)))
 
 
 def refund(text):
@@ -162,13 +177,15 @@ def original_number(text):
     return found.group(1) if found and not placeholder_number(found.group(1)) else ""
 
 
-def reversal_marks(details):
+def reversal_marks(details, amount=None):
     """(role, partner_row, proven) of a record's details (F69, read-only).
 
     role: "reversal", "reversed", "possibly_reversed" or None (no reversal).
     partner_row: the partner's source row, or None. proven: the pair is
     proven (reversal_pair_row) rather than possible (possible_reversal_pair).
-    A strict pair recorded before the marks reads from its cancellation role.
+    A strict pair recorded before the marks reads from its cancellation role;
+    a v1 D6 pair (a partner, no role) from the row's signed amount (amount,
+    else source_signed_amount): negative reversal, positive reversed.
     """
     if not isinstance(details, dict):
         return None, None, False
@@ -178,7 +195,14 @@ def reversal_marks(details):
         return int(value) if isinstance(value, str) and value.isdigit() else None
     if role not in ROLES:
         legacy = {"cancellation": "reversal", "original": "reversed"}.get(details.get("cancellation_role"))
-        return (legacy, None, True) if legacy else (None, None, False)
+        if legacy:
+            return legacy, None, True
+        if row(details.get(PAIR_ROW_FIELD)) is not None:
+            # A v1 D6 pair: the negative row reversed the positive one.
+            signed = str(amount if amount is not None else details.get("source_signed_amount") or "").strip()
+            role = ("reversal" if signed.startswith("-") else "reversed") if signed else None
+            return role, row(details[PAIR_ROW_FIELD]), True
+        return None, None, False
     if row(details.get(PAIR_ROW_FIELD)) is not None:
         return role, row(details[PAIR_ROW_FIELD]), True
     return role, row(details.get(SUSPECT_FIELD)), False
@@ -789,8 +813,14 @@ def decide(facts, unlocated):
              if PAIRS else {})
     # Marks for the strict pairing's own rows, if it leaves them unpaired.
     held_marks = _unmatched_marks(facts, paired, outcomes, watched) if PAIRS else {}
+    # The original each strict-read reversal would have by the steps after
+    # the shared number, if the strict pairing finds none (review F69, 乙).
+    by_fact = {(fact["path"], fact["row"]): fact for fact in facts}
+    rescue = ({key: partner for key, partner in _reversal_pairs(facts, majorities, paired).items()
+               if watched(by_fact[key]) or watched(by_fact[key[0], partner])} if PAIRS else {})
     overrides, fallback = changed(final), changed(fallback)
-    if not overrides and not status_final and not fallback and not candidates and not marks and not held_marks:
+    if (not overrides and not status_final and not fallback and not candidates and not marks and not held_marks
+            and not rescue):
         return None
     return {"direction": overrides, "status": status_final, "fallback": fallback, "candidates": candidates,
-            "marks": marks, "held_marks": held_marks}
+            "marks": marks, "held_marks": held_marks, "rescue": rescue}

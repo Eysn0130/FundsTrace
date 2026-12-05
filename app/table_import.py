@@ -8900,16 +8900,18 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             fallback = overrides.pop("fallback", None) if overrides else None
             candidates = overrides.pop("candidates", None) if overrides else None
             held_marks = overrides.pop("held_marks", None) if overrides else None
+            rescue = overrides.pop("rescue", None) if overrides else None
             if not overrides and any(fact.get("strict") for fact in sign_facts):
                 # A strict-pairing format always meets its pairing, whatever
                 # the reading changed (review: NOFALL).
                 overrides = {"direction": {}, "status": {}, "marks": {}}
-            if fallback or candidates or held_marks or any(fact.get("strict") for fact in sign_facts):
+            if fallback or candidates or held_marks or rescue or any(fact.get("strict") for fact in sign_facts):
                 # B3: the strict pairing reads its held rows first; the rows it
                 # leaves unpaired take these decisions (table_cancellations.resolve_strict).
                 fallback = {"base": {"direction": overrides["direction"], "status": overrides["status"],
                                      "marks": overrides.get("marks", {})},
-                            "extra": fallback or {}, "candidates": candidates or {}, "marks": held_marks or {}}
+                            "extra": fallback or {}, "candidates": candidates or {}, "marks": held_marks or {},
+                            "rescue": rescue or {}}
             if overrides and (overrides["direction"] or overrides["status"] or overrides.get("marks")):
                 plan["rows"].clear()
                 plan["records"].clear()

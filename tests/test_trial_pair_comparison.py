@@ -1415,19 +1415,22 @@ def test_selected_cross_source_card_pair_counts_once_only_with_complete_unique_o
 
     _, first = register(a)
     source_b, second = register(b)
-    if competition == "reversal_with_original":
+    named = competition == "reversal_with_original"
+    if named:
         records = client.get(base + f"/imports/{source_b['source_id']}/records",
                              params={"member_path": "table.csv"}).raise_for_status().json()["items"]
         assert [(item["source_row"], item["reason_code"], item["flow_id"]) for item in records[:2]] == [
             (2, "reversal_pair", None), (3, "reversal_pair", None)]
         assert [item["details"]["reversal_role"] for item in records[:2]] == ["reversed", "reversal"]
-        return
     anchor, peer, near = first[1], second[1], second[-2 if competition == "late_card" else -1]
     ctx = client.get(f"/api/context/{anchor}", params={"case_id": case, "review": "true"}).raise_for_status().json()
     review = ctx["review"]
     pair = review["pair"]
     if not reversal:
         assert (pair["candidate_ids"], pair["candidate_total"], pair["candidate_total_exact"]) == ([peer], 1, True)
+    if named:
+        # A1 stands alone: B's 20.00 in is half of B's own reversal pair.
+        assert not pair.get("candidate_ids"), pair
     assert ("ledger_correspondence" in pair) == (not competitive and not reversal)
     if not competitive and not reversal:
         assert [item["source_row"] for item in pair["ledger_correspondence"]["origins"]] == [3, 3]
@@ -1448,10 +1451,10 @@ def test_selected_cross_source_card_pair_counts_once_only_with_complete_unique_o
 
     track(anchor)
     assert graph()["transaction_count"] == 1
-    track(peer, near)
+    track(*(flow for flow in (peer, near) if flow))
     both = graph()
-    assert both["funds"]["observation_count"] == 3 and both["funds"]["confirmed_event_count"] == 0
-    assert both["transaction_count"] == 3
+    assert both["funds"]["observation_count"] == 3 - named and both["funds"]["confirmed_event_count"] == 0
+    assert both["transaction_count"] == 3 - named
     if competitive or reversal:
         assert not both.get("ledger_summary")
     else:

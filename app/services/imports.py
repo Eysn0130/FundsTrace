@@ -2627,15 +2627,24 @@ def _structure_reading_profile(parsed):
     return plan.get("profile") in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)
 
 
+# Record detail keys each reading registers for the comparison: what the
+# preview shows (dots, pairs, questions) must be what the commit writes.
+# Explanatory text (direction_basis, reversal_note) is not compared.
+READING_COMPARED_DETAILS = {"amount_sign": table_amount_sign.COMPARED_DETAILS}
+
+
 def _reading_outcome(parsed):
     """Each record's disposition and each written row, whole, in source order.
 
     A row is compared by every field it writes (all but the parser's private
-    keys), with its source sheet and row.
+    keys), with its source sheet and row; a record by its disposition, reason
+    and the detail keys the readings register (READING_COMPARED_DETAILS).
     """
     frame, _sheet, _mode, _mapping, rows, _stats = parsed
     plan = frame.attrs.get("table_plan") or {}
-    records = sorted((record["member_path"], record["source_row"], record["disposition"], record["reason_code"])
+    compared = sorted(set().union(*READING_COMPARED_DETAILS.values()))
+    records = sorted((record["member_path"], record["source_row"], record["disposition"], record["reason_code"],
+                      *(str((record.get("details") or {}).get(key, "")) for key in compared))
                      for record in plan.get("records", ()))
     facts = sorted(json.dumps({key: str(value) for key, value in row.items()
                                if not key.startswith("_") or key in ("_source_sheet", "_source_row")},
