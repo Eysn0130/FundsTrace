@@ -66,13 +66,13 @@ def case_flows(database, cid):
     return database.q_raw("select * from flows where case_id=? order by id", [cid])
 
 
-def assert_pending(record):
+def assert_pending(record, reason="conflicting_field"):
     """A comparable original row without proof: kept and reported, never money."""
     assert (record["disposition"], record["reason_code"], record["flow_id"]) == (
-        "unresolved", "conflicting_field", None)
+        "unresolved", reason, None)
     assert record["details"]["counterparty_basis"] == import_posting_overlap.BASIS
     assert record["details"]["financial_effect"] == "undetermined"
-    assert "conflicting_field" in record["details"]["validation_issues"].split(",")
+    assert reason in record["details"]["validation_issues"].split(",")
 
 
 def supporting_sources(client, cid, flow_id):
@@ -403,10 +403,11 @@ def test_legacy_excel_labelled_format4_source_stays_readable_but_cannot_supply_c
     view, job = ingest(client, restored, content, "synthetic.zip")
     # No fallback links the labelled source, and its original row cannot be
     # read back to prove the comparable archive row either: the same posting
-    # is neither reused nor counted as a second 1.23.
+    # is neither reused nor counted as a second 1.23. Its registered numbers
+    # are unknown (a restored case holds no original), which the hold names.
     assert (job["result"]["ok"], job["result"]["rows_dup"]) == (0, 0)
     assert case_flows(database, restored) == before
-    assert_pending(source_records(client, restored, view["import_id"])[0])
+    assert_pending(source_records(client, restored, view["import_id"])[0], import_posting_overlap.NUMBER_UNKNOWN_REASON)
     assert supporting_sources(client, restored, before[0]["id"]) == [old_source["source_id"]]
     assert source_snapshot(database, restored, old_source["source_id"]) == frozen
 
