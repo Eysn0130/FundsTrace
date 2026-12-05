@@ -355,3 +355,60 @@ def test_two_readings_that_changed_a_former_session_are_named_together(client, d
     job = complete(client, cid, view)
     assert (job["stage"], job["error_code"]) == ("error", long_number_reading.BOTH_REPREVIEW), job
     assert "表头、表尾" in job["error"] and "超过 15 位" in job["error"], job
+
+
+# Ruling of 2026-12-04 on reversals: a reversal never folds with the other ledger by rule ----------
+
+REV_HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号,交易类型,摘要\n"
+
+
+def _reversal_books(with_original):
+    """A pays B 20.00 at 08:00:09. B's ledger pays A 20.00 at 08:00:05 (SYN-B0) and books 20.00 from A at
+    08:00:15 typed 转账冲正, the reversal of SYN-B0 when ``with_original`` says so in its summary."""
+    a = ("a.csv", (REV_HEAD + "2041-03-02 08:00:09,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,100.00,SYN-A1,转账,\n").encode())
+    note = "冲正原交易流水号：SYN-B0" if with_original else ""
+    b = ("b.csv", (REV_HEAD + "2041-03-02 08:00:05,SYN-B-0002,乙,SYN-A-0001,甲,借,20.00,80.00,SYN-B0,转账,\n"
+                   f"2041-03-02 08:00:15,SYN-B-0002,乙,SYN-A-0001,甲,贷,20.00,100.00,SYN-B1,转账冲正,{note}\n").encode())
+    return a, b
+
+
+@pytest.mark.parametrize("with_original,expected", [
+    # The reversal's original is B's own SYN-B0: it is that original's reversal, no candidate. A's payment has
+    # no other record of B within 120 seconds or 3 days: one payment of its own, no dot. 3 records, 3 counted.
+    (True, (3, [("CNY", "60.00")], 0)),
+    # No original named: the reversal and A's payment, 6 seconds apart, wait with a dot instead of folding.
+    (False, (3, [("CNY", "60.00")], 1)),
+])
+def test_a_reversal_never_folds_with_the_other_ledger(client, make_case, with_original, expected):
+    """Accounts written directly (no card, no F34): on 5b449de the 120-second rule folded A's payment with
+    B's 转账冲正 receipt: 2 payments, 40.00, no dot."""
+    a, b = _reversal_books(with_original)
+    cid = make_case(f"Synthetic reversal {with_original}")
+    register(client, cid, a)
+    upload = register(client, cid, b)
+    track_all(client, cid)
+    count, totals, _, dots = _state(client, cid)
+    assert (count, totals, dots) == expected
+    # Withdrawn and added again, and carried by a package: the same.
+    assert withdraw(client, cid, upload) == 200
+    register(client, cid, b)
+    track_all(client, cid)
+    count, totals, _, dots = _state(client, cid)
+    assert (count, totals, dots) == expected
+    package = client.get(f"/api/cases/{cid}/export")
+    restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    restored_id = restored.json()["case_id"]
+    track_all(client, restored_id)
+    count, totals, _, dots = _state(client, restored_id)
+    assert (count, totals, dots) == expected
+
+
+def test_a_same_answer_folds_a_reversal_the_rules_left(client, make_case):
+    """The reversal waiting with A's payment is the user's to judge: "same" folds them."""
+    a, b = _reversal_books(False)
+    cid = _case(client, make_case, a, b, title="Synthetic reversal answered")
+    [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]
+    assert _answer(client, cid, "same", group).status_code == 200
+    count, totals, _, dots = _state(client, cid)
+    assert (count, totals, dots) == (2, [("CNY", "40.00")], 0)

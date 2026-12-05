@@ -74,8 +74,55 @@ DAY = timedelta(days=1)
 _CURRENCIES_SQL = "(" + ",".join("'" + value + "'" for value in sorted(_ISO_CURRENCIES)) + ")"
 
 
+# A reversal names the transaction it reverses after one of these labels.
+_REVERSED_NUMBER = re.compile(r"(?:冲正|撤销)?原(?:交易)?(?:流水号|交易号|流水|单号)\s*[:：]?\s*([0-9A-Za-z][0-9A-Za-z_.-]*)")
+
+
+def _reversals(case_id):
+    """``(reversals, with_original)``: records the source states as a reversal or revocation (its type or
+    summary written in the closed grammar of feedback_cancellations, or a summary naming the original
+    transaction it reverses), and those whose original the same ledger holds: a record of the number it
+    names, the same amount and currency, on the other side of the same own account.
+
+    A reversal undoes a transaction of its own account; the two-ledger rules never fold it with the other
+    ledger's record by time (ruling of 2026-12-04 on S2b). One whose original is found is that original's
+    reversal and no candidate at all; one whose original is not found waits for judgment with a dot."""
+    from .feedback_cancellations import cancellation_text
+    rows = db.q_raw("""select id,self_account,payer_account,payee_account,amount,currency,trade_no,
+            coalesce(summary,'') summary,coalesce(channel,'') channel
+        from effective_flows where case_id=? and regexp_matches(coalesce(summary,'')||'|'||coalesce(channel,''),'冲正|撤销')""",
+        [case_id])
+    reversals, references = set(), {}
+    for row in rows:
+        named = _REVERSED_NUMBER.search(unicodedata.normalize("NFKC", row["summary"]))
+        if (named or cancellation_text({"摘要说明": "", "备注": "", "交易类型": row["channel"]})
+                or cancellation_text({"摘要说明": row["summary"], "备注": "", "交易类型": ""})):
+            reversals.add(row["id"])
+            if named:
+                references[row["id"]] = named.group(1)
+    with_original = set()
+    if references:
+        wanted = sorted(set(references.values()))
+        originals = db.q_raw("""select id,self_account,payer_account,payee_account,amount,currency,trade_no
+            from effective_flows where case_id=? and trade_no in (select unnest(?::varchar[]))""", [case_id, wanted])
+        by_id = {row["id"]: row for row in rows}
+        for flow_id, number in references.items():
+            mine = by_id[flow_id]
+            paying = mine["self_account"] == mine["payer_account"]
+            if any(other["trade_no"] == number and other["id"] != flow_id and other["self_account"] == mine["self_account"]
+                   and other["amount"] == mine["amount"] and other["currency"] == mine["currency"]
+                   and (other["self_account"] == other["payer_account"]) != paying for other in originals):
+                with_original.add(flow_id)
+    return reversals, with_original
+
+
 def _candidates(case_id):
-    """Only keys with records from at least two different own ledgers."""
+    """Only keys with records from at least two different own ledgers; never a reversal (_reversals)."""
+    reversals, _ = _reversals(case_id)
+    return [row for row in _rule_candidates(case_id) if row["id"] not in reversals]
+
+
+def _rule_candidates(case_id):
     return db.q_raw(f"""with base as (
             select f.id,f.payer_account,f.payee_account,f.self_account,f.amount,f.currency,
                 f.trade_time,f.trade_time_utc,f.summary,f.trade_no,f.balance,
@@ -1217,7 +1264,12 @@ def _pending_candidates(case_id, used):
             and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency)
           or b.id in (select partial_id from opposite) or b.id in (select id from opposite)
         order by b.trade_time,b.id""", [case_id, case_id, case_id, case_id, case_id])
-    return [row for row in rows if row["id"] not in used]
+    # A reversal whose original its own ledger holds is that original's, no candidate; any other reversal
+    # waits for judgment and never folds by rule (_reversals).
+    reversals, with_original = _reversals(case_id)
+    for row in rows:
+        row["reversal"] = row["id"] in reversals
+    return [row for row in rows if row["id"] not in used and row["id"] not in with_original]
 
 
 class _Union:
@@ -1349,7 +1401,8 @@ def _three_day(buckets, rules, boundary, spans=None):
     never folds here either. The two records share a time basis; a record
     linked to the other ledger by its counterparty's name only
     (_pending_candidates), or one sharing a scoped reference whose facts
-    disagree (no rule pairs it), still competes but never folds. A date-only
+    disagree (no rule pairs it), or a reversal (_reversals), still competes
+    but never folds. A date-only
     record on a boundary day of either ledger (``boundary(row)``) waits, as
     under the same-day rule. A record with more than RULE_SCAN records in
     its window is read as contested.
@@ -1385,7 +1438,8 @@ def _three_day(buckets, rules, boundary, spans=None):
         if (first == payer["cls"] and near[first] == {second} and near[second] == {first}
                 and payer["basis"] == payee["basis"] and not boundary(payer) and not boundary(payee)
                 and _covered(payer, payee, spans or {})
-                and not any(node["link_payer"] or node["link_payee"] or node["event_conflict"] for node in (payer, payee))):
+                and not any(node["link_payer"] or node["link_payee"] or node["event_conflict"] or node.get("reversal")
+                            for node in (payer, payee))):
             pairs.append((payer, payee))
     return pairs
 

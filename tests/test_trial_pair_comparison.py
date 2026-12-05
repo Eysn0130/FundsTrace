@@ -1470,15 +1470,21 @@ def test_selected_cross_source_card_pair_counts_once_only_with_complete_unique_o
     # relation. Worked from the rows: A's payment of 20.00 at 08:00:09 and B's receipt at 08:00:15 are 6
     # seconds apart. Every other record of 20.00 from A in B's ledger is farther: the late card at 08:02:20
     # (131 s, beyond 120 s), the account-written one at 08:00:19 (10 s, a larger squared gap), the failed one
-    # (no posting). So the two-ledger rule folds the pair in every variant: three records, two counted, and
-    # the canvas ledger folds nothing more. Known limit: the rule does not read a reversal type, so in the
-    # reversal variants B's 转账冲正 receipt folds with A's payment as well.
-    assert (both["transaction_count"], both["funds"]["folded_observation_count"]) == (2, 1)
+    # (no posting). So the two-ledger rule folds the pair: three records, two counted, and the canvas ledger
+    # folds nothing more. In the reversal variants B's 08:00:15 receipt is typed 转账冲正, and a reversal
+    # never folds with the other ledger by rule (ruling of 2026-12-04): naming its original SYN-B0, a
+    # payment of 20.00 on B's own account, it is that original's reversal and no candidate, so A's payment
+    # stands alone without a dot; naming none, it waits with A's payment with a dot. Three counted either way.
+    if reversal:
+        expected = (3, 0, 0 if competition == "reversal_with_original" else 1)
+    else:
+        expected = (2, 1, 0)
+    assert (both["transaction_count"], both["funds"].get("folded_observation_count", 0), len(both["mirror_pending"])) == expected
     assert not both.get("ledger_summary")
     with database._lock:
         database._con.close()
         database._con = None
-    assert graph()["transaction_count"] == 2 and not graph().get("ledger_summary")
+    assert graph()["transaction_count"] == expected[0] and not graph().get("ledger_summary")
     assert client.delete(base + f"/sources/{source_b['source_id']}/operation",
                          params={"expected_batch_id": source_b["batch_id"]}).status_code == 200
     assert (graph()["transaction_count"], graph().get("ledger_summary")) == (1, None)
