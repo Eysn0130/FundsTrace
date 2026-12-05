@@ -285,13 +285,24 @@ def test_a_stored_own_transaction_number_decides_without_the_original(client, ma
     assert _paid(client, restored) == (2, "200.00", [])
 
 
-# L3: each committed table source records the duplicate reading it was committed under.
-def test_a_receipt_names_the_duplicate_reading_it_was_committed_under(client, make_case):
+# L3: each committed table source records the duplicate reading it was committed under, through the
+# readings of T1 (importer.SOURCE_READINGS): the receipt, the records page and a package round trip.
+def test_a_receipt_names_the_duplicate_reading_it_was_committed_under(client, make_case, database):
+    from app import importer
     from app.services import import_posting_overlap
+    from test_mirror_pending_groups import export_import
+    reading = import_posting_overlap.POSTING_IDENTITY_READING
+    assert reading == (f"posting-identity-v{import_posting_overlap.POSTING_IDENTITY_VERSION}"
+                       f"+{import_posting_overlap.SOURCE_REFERENCE_POLICY}")
+    assert reading in importer.SOURCE_READINGS["posting_identity"]
     case_id = make_case("Synthetic receipt stamp")
-    _, receipt = _upload(client, case_id, "SYN-A.csv", _table([PAYMENT_HEAD, PAYMENT_ROW], "csv"))
-    assert receipt["posting_identity"] == {"version": import_posting_overlap.POSTING_IDENTITY_VERSION,
-                                           "policy": import_posting_overlap.SOURCE_REFERENCE_POLICY}
+    view, receipt = _upload(client, case_id, "SYN-A.csv", _table([PAYMENT_HEAD, PAYMENT_ROW], "csv"))
+    assert receipt["readings"]["posting_identity"] == reading
+    page = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()
+    assert page["readings"]["posting_identity"] == reading
+    _, restored = export_import(client, case_id)
+    [stored] = database.q_raw("select readings_json from import_sources where case_id=?", [restored])
+    assert json.loads(stored["readings_json"])["posting_identity"] == reading
 
 
 # Item 2: a session previewed under an older duplicate reading commits only when both readings read its

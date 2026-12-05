@@ -349,6 +349,9 @@ SOURCE_REFERENCE_POLICY = "unmapped-source-reference-v5"
 # row a special source cannot prove a copy is pending, not held (item 1).
 POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
 POSTING_IDENTITY_VERSION = 6
+# The reading a committed table source records (importer.SOURCE_READINGS,
+# "posting_identity"): the duplicate reading and the unmapped-cell rule.
+POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
 _REFERENCE_HOLDS = "_source_reference_holds"
 # Plan entries a staged preview plan must encode, so their keys are strings
 # (``number_key``) and their values lists:

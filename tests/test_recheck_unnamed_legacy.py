@@ -15,7 +15,8 @@ lists the member; ``source_number_cells`` (case_id, source_id, member_path,
 source_row, header_row, header_width, column_index, heading, literal, kind)
 holds no cell of it; ``source_number_unnamed`` did not exist; and
 ``same_side_state`` (case_id, policy, numbers_version) records
-``same-side-pending-v4`` and numbers version ``2``.
+``same-side-pending-v4`` and numbers version ``2``; ``import_sources`` records
+no readings (``readings_json``, format 10, came later).
 """
 import pytest
 
@@ -28,6 +29,7 @@ OTHER_ROW = ["2026-03-04 10:00:00", *PAYMENT_ROW[1:3], "70.00", *PAYMENT_ROW[4:]
 JAN = ("SYN-jan.csv", _table([[*PAYMENT_HEAD, ""], [*PAYMENT_ROW, "x"]], "csv"))
 # U2: another export of the same payment without the unnamed column.
 PJ = ("SYN-pj.csv", _table([PAYMENT_HEAD, PAYMENT_ROW], "csv"))
+assert PJ[1] != JAN[1]
 # U1: the same payment with the same unnamed text, and another payment.
 JANFEB = ("SYN-janfeb.csv", _table([[*PAYMENT_HEAD, ""], [*PAYMENT_ROW, "x"], [*OTHER_ROW, "y"]], "csv"))
 # What a new database counts (df74368 too): U2 two payments and a dot, U1 the same payment once.
@@ -38,6 +40,10 @@ def _as_former_build(database, case_id):
     database.x("delete from source_number_cells where case_id=? and kind='unnamed'", [case_id])
     if database.q_raw("select count(*) n from information_schema.tables where table_name='source_number_unnamed'")[0]["n"]:
         database.x("delete from source_number_unnamed where case_id=?", [case_id])
+    # 99d0198 recorded no session-level readings (format 10's readings_json came later).
+    if database.q_raw("""select count(*) n from information_schema.columns
+                         where table_name='import_sources' and column_name='readings_json'""")[0]["n"]:
+        database.x("update import_sources set readings_json=null where case_id=?", [case_id])
     database.x("""insert into same_side_state(case_id,policy,numbers_version) values (?,'same-side-pending-v4','2')
                   on conflict(case_id) do update set policy=excluded.policy,numbers_version=excluded.numbers_version""",
                [case_id])

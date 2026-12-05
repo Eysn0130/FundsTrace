@@ -1,6 +1,6 @@
 """Order original observations in an active, registered single bank statement."""
 import csv
-from datetime import timedelta
+from datetime import time, timedelta
 from decimal import Decimal
 from hashlib import file_digest
 import re
@@ -33,6 +33,7 @@ _MAX_ROWS = 100_000
 _MAX_INPUT_BYTES = 32 * 1024 * 1024
 _XLSX_VALUE_BUDGET = 16 * 1024 * 1024
 _MAX_QUOTED_ROWS = 12
+_DAY = timedelta(days=1)
 _FAILED_SOURCE_VALUES = frozenset(("失败", "交易失败", "failed", "failure", "不成功"))
 
 
@@ -60,8 +61,14 @@ def _roles(document, evidence, schema, expected, *, blank_tail=False):
 
 
 def _wall_clock(value, extra_date=None):
+    """(start, length) of a reported clock without an offset.
+
+    A date, or a 00:00:00 that may be a dropped time of day (time_precision.of),
+    spans its whole day: against a record of that day its order is unknown.
+    """
     text = value.strip()
-    if not table_import._TRADE_DATED_SECONDS.search(text):
+    dated = table_import._date_only(text)
+    if not dated and not table_import._TRADE_DATED_SECONDS.search(text):
         return None
     stamp = table_import._time(text)
     if stamp is None:
@@ -70,6 +77,8 @@ def _wall_clock(value, extra_date=None):
         date = table_import._time(extra_date)
         if not table_import._date_only(extra_date) or date is None or date.date() != stamp.date():
             return None
+    if dated or stamp.time() == time.min:
+        return stamp, _DAY
     fraction = _EXPLICIT_FRACTION.search(text)
     resolution = len(fraction[1]) if fraction else 0
     return stamp, timedelta(microseconds=10 ** (6 - resolution))
@@ -122,6 +131,7 @@ def _scan(records, physical, kinds, col, declared_times, position, account, curr
     selected = []
     pending = []
     equal_clock_rows = []
+    outflows = {}
     matched = 0
     for number, (disposition, reason) in records.items():
         # Compound status text can be unresolved upstream. Exclude a row on
@@ -149,28 +159,44 @@ def _scan(records, physical, kinds, col, declared_times, position, account, curr
             if number != position and when == anchor:
                 equal_clock_rows.append(number)
             continue
-        if when and (when[0] + when[1] <= since or when == anchor):
+        # One reported second stays an equal clock; a whole day (a date or an
+        # unproved midnight) is not one: a record of that day may follow the anchor.
+        if when and (when[0] + when[1] <= since or when == anchor and when[1] < _DAY):
             if number != position and when == anchor and match:
                 equal_clock_rows.append(number)
             continue
-        if (match and when and when[2] and when[0] >= since + anchor_precision and side in table_import._OUT
-                and disposition in {"imported", "duplicate"} and not issue and amount is not None):
+        outflow = (match and when and when[2] and side in table_import._OUT
+                   and disposition in {"imported", "duplicate"} and not issue and amount is not None)
+        if outflow:
+            outflows[number] = when
+        if outflow and when[0] >= since + anchor_precision:
             selected.append((when[0], when[1], number, amount))
         else:
             pending.append((number, when[0] if when else None))
     selected.sort()
     barriers = []
+    target, precision = None, None
     if selected:
         at, precision, target, amount = selected[0]
-        barriers.extend(n for n, start in pending if start is None or start < at + precision)
-        barriers.extend(n for start, _, n, _ in selected[1:] if start < at + precision)
-        if barriers:
-            barriers = sorted({target, *barriers})
+        early = [n for n, start in pending if start is None or start < at + precision]
+        tied = [n for start, _, n, _ in selected[1:] if start < at + precision]
+        if early or tied:
+            barriers = sorted({target, *early, *tied})
     else:
-        barriers = sorted({n for n, _ in pending})
+        early, tied = [n for n, _ in pending], []
+        barriers = sorted(set(early))
+    # A proved outflow left unordered only because it, the anchor, or the first
+    # outflow it ties with spans a day: its order inside that day is unknown.
+    # Any other barrier keeps its own reason.
+    day_bound = {n for n in early if n in outflows and _DAY in (outflows[n][1], anchor_precision)}
+    day_bound |= {n for n in tied if _DAY in (outflows[n][1], precision)}
+    days = {"only": bool(day_bound) and all(n in day_bound for n in barriers if n != target),
+            "rows": sorted(n for n in day_bound | ({target} if day_bound and target else set()) if outflows[n][1] == _DAY),
+            "anchor": anchor_precision == _DAY and any(n in day_bound for n in early)}
     notes = [{"source_row": n, "clock_column": col["clock"], "note_columns": withheld_clocks[n]} for n in barriers
              if n in withheld_clocks][:_MAX_QUOTED_ROWS]
-    return (selected[0] if selected and not barriers else None), barriers, matched, sorted(equal_clock_rows), notes
+    return ((selected[0] if selected and not barriers else None), barriers, matched, sorted(equal_clock_rows), notes,
+            days)
 
 
 def read(case_id, own, locator, rows, *, workbook):
@@ -210,11 +236,11 @@ def read(case_id, own, locator, rows, *, workbook):
              "anchor_row": position, "clock_column": columns["clock"], "source_columns": sorted(columns.values()),
              "source_sha256": locator["sha256"], "member_sha256": locator["member_sha256"]}
 
-    def pending(reason, positions=()):
+    def pending(reason, positions=(), **details):
         return {"source_recorded_destination_pending": {**scope, "reason": reason,
                  "physical_source_rows": list(positions[:_MAX_QUOTED_ROWS]), "position_count": len(positions),
                  "full_coverage_verified": reason not in {"source_unavailable", "scope_incomplete"},
-                 "financial_admission": False}}
+                 "financial_admission": False, **details}}
 
     bindings = db.q_raw("""select fs.source_id, r.member_path, r.source_row
         from flow_sources fs join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id
@@ -273,13 +299,15 @@ def read(case_id, own, locator, rows, *, workbook):
     result = _scan(dispositions, physical, kinds, columns, declared_times, position, account, currency, stamp, Decimal(str(own["amount"])))
     if result is None:
         return pending("anchor_source_role_unproved", [position])
-    found, barriers, count, same_clock, clock_notes = result
+    found, barriers, count, same_clock, clock_notes, days = result
     scope.update(matching_rows=count, same_anchor_reported_clock_rows=same_clock[:_MAX_QUOTED_ROWS],
                  same_anchor_reported_clock_count=len(same_clock), financial_admission=False)
     if barriers:
         if clock_notes:
             scope["uncomparable_clock_originals"] = clock_notes
-        return pending("clock_or_source_role_competition", barriers)
+        return pending("time_of_day_order_unknown" if days["only"] else "clock_or_source_role_competition", barriers,
+                       time_of_day_unknown_rows=days["rows"][:_MAX_QUOTED_ROWS],
+                       anchor_time_of_day_unknown=days["anchor"])
     if found is None:
         return {"recorded_destination_absence": {**scope, "basis": "完整原表中同一明确本账、同币未见原报交易钟严格在后的正额出账。"}}
     clock, _, target, amount = found

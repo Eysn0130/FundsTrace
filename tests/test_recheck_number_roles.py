@@ -185,10 +185,8 @@ def test_two_alipay_orders_of_one_file_are_two_payments(client, make_case):
 
 
 # Mapping 交易订单号 to the transaction number is a heading synonym of the
-# table parser (checklist F21); it changes which facts the same bytes give,
-# so it needs a table profile of its own and a decision on files already
-# imported without it. Left to the coordinator; the expectation stands.
-@pytest.mark.xfail(strict=True, reason="F21: 交易订单号 is not yet a transaction-number heading of the table parser")
+# table parser (checklist F21), merged with main (00be631): the strict xfail
+# this expectation carried until then has flipped.
 def test_an_alipay_order_number_is_the_transaction_number_with_its_leading_zeros(client, make_case):
     case_id = make_case("Synthetic F47 AL-ID")
     view = _send(client, case_id, "SYN-AL.csv", _csv(ALIPAY_HEAD, _alipay(0), _alipay(1)))
