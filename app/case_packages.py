@@ -1019,7 +1019,7 @@ def _table_journals(check, paths):
                 or encoding == "xls" and source_profiles[source_id] not in table_import.XLS_READER_PROFILES
                 or source_profiles[source_id] in table_import.STANDALONE_XLS_PROFILES and encoding != "xls"
                 or encoding == "xls" and source_profiles[source_id] in table_import.XLS_EVIDENCE_ARCHIVE_PROFILES
-                   and not re.search(r"\.xls/worksheets/[0-9]{4}$", path, re.IGNORECASE)):
+                   and table_import.archive_workbook_path(path) is None):
             _invalid("自动表格成员元数据无效")
         if encoding == "xls":
             xls_members.add((source_id, path))
@@ -1760,11 +1760,15 @@ def _table_journals(check, paths):
                 if wrong_scope is None:
                     field_description_members.add((source_id, path))
             if role == "attachment":
-                expected = "non_business_attachment" if details.get("attachment_kind") == "finder_metadata" else "unsupported_attachment"
+                expected = ("non_business_attachment" if details.get("attachment_kind") == "finder_metadata"
+                            or details.get("attachment_kind") == "system_metadata" and source_profiles[source_id] in table_archive.SUPPORTED_PROFILES
+                            else "unsupported_attachment")
                 if reason == table_archive.UNREADABLE_REASON:
-                    if (source_profiles[source_id] not in table_archive.EVIDENCE_PROFILES
-                            or details.get(table_archive.RETENTION_DETAIL) != table_archive.MEMBER_RETENTION_POLICY
-                            or details.get("attachment_kind") not in (".csv", ".tsv", ".txt", ".xls", ".xlsx")):
+                    policy = details.get(table_archive.RETENTION_DETAIL)
+                    if (not (policy == table_archive.MEMBER_RETENTION_POLICY and source_profiles[source_id] in table_archive.EVIDENCE_PROFILES
+                             and details.get("attachment_kind") in (".csv", ".tsv", ".txt", ".xls", ".xlsx")
+                             or policy == table_archive.MEMBER_ISOLATION_POLICY and source_profiles[source_id] in table_archive.SUPPORTED_PROFILES
+                             and details.get("attachment_kind") in table_archive.ISOLATED_MEMBER_KINDS)):
                         _invalid("不可读成员处置与来源版本不一致")
                     expected = table_archive.UNREADABLE_REASON
                 if source_profiles[source_id] not in evidence_resolution.PROFILES or details.get("source_role") != "attachment" or reason != expected or disposition != ("auxiliary" if expected == "non_business_attachment" else "unresolved"):
@@ -2228,6 +2232,11 @@ def _validate_package(content, directory):
                     mapping = json.loads(mapping_json) if isinstance(mapping_json, str) else None
                     suffix = Path(filename).suffix.lower() if isinstance(filename, str) else ""
                     from . import pdf_import, pdf_text_import, pdf_text_observations, table_import, table_archive
+                    if suffix == ".dat" and parser_version in table_import.SUPPORTED_PROFILES:
+                        suffix = ".txt"  # Read as text.
+                    if suffix in {".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm", ".docx"} and parser_version in table_import.SUPPORTED_PROFILES:
+                        # Read by its leading bytes; the parser version records BIFF or XLSX.
+                        suffix = ".xls" if parser_version in table_import.XLS_READER_PROFILES else ".xlsx"
                     pdf_profiles = {pdf_import.PROFILE: pdf_import, pdf_text_import.PROFILE: pdf_text_import,
                                     **dict.fromkeys(pdf_text_observations.PROFILES, pdf_text_observations)}
                     pdf_source = parser_version in pdf_profiles
@@ -2260,7 +2269,7 @@ def _validate_package(content, directory):
                                                and (parser_version not in {table_tiered_headers.PROFILE, *table_import.TRIAL_XLSX_PROFILES}
                                                     or suffix == ".xlsx")
                                                and (parser_version != table_import.CODED_BANK_CSV_TRIAL_PROFILE or suffix == ".csv")
-                                               and ((suffix in (".zip", ".rar") and parser_version in table_archive.SUPPORTED_PROFILES and sheet == ""
+                                               and ((suffix in (".zip", ".rar", ".7z") and parser_version in table_archive.SUPPORTED_PROFILES and sheet == ""
                                                      and (suffix == ".zip" or parser_version in table_import.NATIVE_OBSERVATION_PROFILES))
                                                     or (suffix in (".csv", ".tsv", ".txt", ".xlsx", ".xls")
                                                         and parser_version in table_import.SUPPORTED_PROFILES

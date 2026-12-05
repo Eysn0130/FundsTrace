@@ -2798,7 +2798,7 @@ def _csv(raw, suffix, profile=IDENTITY_PROFILE):
                 reader = csv.reader(stream, delimiter=delimiter, strict=True)
                 for index, row in enumerate(reader):
                     if index >= MAX_RECORDS:
-                        raise TableImportError("表格记录数或列数超出安全处理范围")
+                        raise table_size_error()
                     sample.append(row)
                     if index >= 99:
                         break
@@ -2847,19 +2847,29 @@ class _DecodedCSV:
         return sheets
 
 
+def table_size_error():
+    """One table over the row or column limit cannot be split into batches."""
+    return TableImportError(f"表格记录数或列数超出安全处理范围（超过{MAX_RECORDS:,}行或{MAX_COLUMNS}列）；"
+                            "单个表格无法自动分批，请按工作表或时间段拆分后上传")
+
+
 def _check_row(row, count):
     if count > MAX_RECORDS or len(row) > MAX_COLUMNS:
-        raise TableImportError("表格记录数或列数超出安全处理范围")
+        raise table_size_error()
     if any(len(_text(value)) > MAX_FIELD for value in row):
         raise TableImportError("表格字段超出安全处理大小")
 
 
 def _collect_rows(iterator, *, previous_count=0):
+    from . import import_progress
     rows = []
     for row in iterator:
         row = list(row)
         _check_row(row, previous_count + len(rows) + 1)
         rows.append(row)
+        if not len(rows) % 4096:
+            import_progress.rows_read(previous_count + len(rows))
+    import_progress.rows_read(previous_count + len(rows))
     return rows
 
 
@@ -3625,7 +3635,7 @@ def xlsx_member_digest(workbook_digest, index, title):
 
 
 def archive_workbook_path(member_path):
-    worksheet = re.fullmatch(r"(.+\.(?:xls|xlsx))/worksheets/[0-9]{4}", member_path, re.IGNORECASE)
+    worksheet = re.fullmatch(r"(.+\.(?:xls|xlsx|xlsm|et|html?|docx))/worksheets/[0-9]{4}", member_path, re.IGNORECASE)
     return worksheet[1] if worksheet else None
 
 
