@@ -53,13 +53,14 @@ async function viewResults() {
 }
 
 describe('automatic table import', () => {
-  it('says when steps between main accounts were too many to trace automatically', async () => {
+  it('says when steps between main accounts were owed to the background or taken off the canvas', async () => {
     const client = clientFor();
     client.job = vi.fn(async (): Promise<ImportJob> => ({ case_id: '1', import_id: preview.import_id, stage: 'done', done: 3, total: 3,
-      message: '完成', error: null, result: { ...result, trace_skipped: { steps: 201, limit: 200 } } }));
+      message: '完成', error: null, result: { ...result, trace_skipped: { steps: 201, limit: 200 }, trace_withdrawn: { steps: 2 } } }));
     show(client); upload();
     await screen.findByRole('status', { name: '导入完成' });
-    expect(screen.getByText(/主账号之间的自动追踪未执行：本批有 201 笔入账.*超过上限 200 笔/)).toBeTruthy();
+    expect(screen.getByText(/主账号之间的自动追踪转入后台分批完成：本批有 201 笔入账.*超过单次上限 200 笔/)).toBeTruthy();
+    expect(screen.getByText('有 2 条自动追踪的去向因新数据不再唯一，已撤下。')).toBeTruthy();
   });
 
   it.each(['selection', 'drop'])('processes ordinary multiple files from %s in one sequential workflow', async source => {

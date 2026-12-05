@@ -239,77 +239,103 @@ def _anchor(row):
     return row
 
 
-def between_mains(case_id, batch_id, accounts=()):
-    """After an import, draw on the default canvas the proven steps between main accounts that touch the batch.
+def between_mains(case_id, batch_id, accounts=(), *, limit=None, import_id=None):
+    """Register and draw on the default canvas the automatic steps between main accounts that touch the batch.
 
     A step is an inflow of a main account and its proven destinations, all of
-    them paid to main accounts. It touches the batch when the inflow or a
-    destination is a record of the batch (or folded with one), or a record of
-    an account the batch names as main (``accounts``): a step whose records
-    came in other files is then decided at whichever import completes it, so
-    the canvas does not depend on the order of the files (H2). A payment by a
-    main account, in whichever ledger it is read, starts the search at the
-    payer's last inflow. Destinations to other accounts wait for the user's
-    trace; a record the user removed from the default canvas is never put
-    back. Only inflows that could start a step between main accounts count:
-    a batch with more than BATCH_STEP_LIMIT of them draws nothing and says how
-    many. Returns ``{"added": [ids], "skipped": count or None}``.
+    them paid to main accounts. It touches the batch when the inflow is a
+    record of the batch (or folded with one) or of an account the batch names
+    as main (``accounts``), or when the batch brings a payment by a main
+    account, in whichever ledger it is read: then every inflow of the payer
+    before it counts. Every inflow that could start a step
+    (``_possible_steps``) is registered as an automatic step (``origin``
+    'auto') whatever its decision now, proven or not, so that a later ledger
+    change decides it again and the canvas does not depend on the order of
+    files (High 1 of the review of 2a9c0a7). An inflow already registered is
+    left to ``rederive``. A record the user removed from the default canvas is
+    never put back. At import (``import_id``), a batch with more than
+    ``limit`` new steps is owed (``trace_unfinished``) and completed by the
+    refresh in chunks; otherwise at most ``limit`` steps are done.
+    Returns ``{"added": [ids], "skipped": count or None, "remaining": count}``.
     """
+    nothing = {"added": [], "skipped": None, "remaining": 0}
+    limit = BATCH_STEP_LIMIT if limit is None else limit
     mains = sorted(row["account"] for row in db.q(
         "select account from effective_main_accounts where case_id=?", [case_id]))
     if len(mains) < 2:
-        return {"added": [], "skipped": None}
+        return nothing
     named = sorted(set(accounts) & set(mains))
     considered = _fold_mates(case_id, [row["id"] for row in db.q(
         """select id from flows where case_id=? and batch_id=? union select id from effective_flows
            where case_id=? and (payer_account in (select unnest(?::varchar[])) or payee_account in (select unnest(?::varchar[])))""",
         [case_id, batch_id, case_id, named, named])])
     if not considered:
-        return {"added": [], "skipped": None}
+        return nothing
     related = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows f
         where f.case_id=? and f.id in (select unnest(?::bigint[])) and f.payee_account in (select unnest(?::varchar[]))
           and f.payer_account is distinct from f.payee_account""", [case_id, sorted(considered), mains])]
     credits = {int(row["id"]): row for row in related
                if row["self_account"] == row["payee_account"] or not row["self_account"]}
-    # A payment between main accounts, in whichever ledger it is read: the step
-    # that may carry it starts at the payer's last inflow before it.
-    credits.update(_last_inflows(case_id, [row for row in related if row["payer_account"] in mains]))
+    # A payment between main accounts, in whichever ledger it is read: any inflow
+    # of the payer before it may carry it, once the ones between are gone.
+    credits.update(_earlier_inflows(case_id, [row for row in related if row["payer_account"] in mains]))
     possible = _possible_steps(case_id, credits, mains)
-    credits = {key: row for key, row in credits.items() if key in possible}
-    if len(credits) > BATCH_STEP_LIMIT:
-        return {"added": [], "skipped": len(credits)}
-    removed_ids = {row["flow_id"] for row in db.q(
-        "select flow_id from untracked_flows where case_id=? and canvas_id=0", [case_id])}
-    main_set, found = set(mains), []
+    registered = {row["anchor_id"] for row in db.q(
+        "select anchor_id from trace_requests where case_id=? and canvas_id=0 and direction='target'", [case_id])}
     # Content order, never import IDs: every step is decided on its own anyway.
-    for credit in sorted(credits.values(), key=lambda row: (
-            str(row["trade_time"]), str(row["amount"]), row["payer_account"] or "", row["payee_account"] or "",
-            row.get("trade_no") or "")):
-        decision = decide(case_id, credit["payee_account"], credit, "target")
-        steps = decision["rows"]
-        ids = {int(credit["id"]), *(int(row["id"]) for row in steps)}
-        if (decision["status"] == "proven" and all(row["payee_account"] in main_set for row in steps)
-                and ids & considered and not _fold_mates(case_id, ids) & removed_ids):
-            found.append((credit, decision))
+    ordered = sorted((row for key, row in credits.items() if key in possible and key not in registered), key=lambda row: (
+        str(row["trade_time"]), str(row["amount"]), row["payer_account"] or "", row["payee_account"] or "",
+        row.get("trade_no") or "", int(row["id"])))
+    if import_id is not None and len(ordered) > limit:
+        # Owed, never dropped: the refresh completes it in chunks (High 1).
+        db.x("insert or replace into trace_unfinished(case_id,batch_id,import_id,accounts) values (?,?,?,?)",
+             [case_id, int(batch_id), import_id, json.dumps(sorted(set(filter(None, accounts))))])
+        return {"added": [], "skipped": len(ordered), "remaining": len(ordered)}
+    chunk = ordered[:limit]
+    removed = _removed(case_id, 0)
+    main_set = set(mains)
+    decisions = [_auto_decision(case_id, decide(case_id, credit["payee_account"], credit, "target"), main_set, removed)
+                 for credit in chunk]
+    decisions = adopt(case_id, decisions, [credit["id"] for credit in chunk])
     added = set()
-    adopted = adopt(case_id, [decision for _, decision in found], [credit["id"] for credit, _ in found])
-    for (credit, _), decision in zip(found, adopted):
-        if decision["status"] == "proven":
-            # Kept as an automatic step: a later ledger change decides it again (High 2 of the re-review).
-            requested(case_id, 0, credit["id"], "target", decision, origin="auto")
-            added.update([int(credit["id"]), *(int(row["id"]) for row in decision["rows"])])
+    for credit, decision in zip(chunk, decisions):
+        requested(case_id, 0, credit["id"], "target", decision, origin="auto")
+        added.update(_draw_auto(case_id, 0, credit, decision, removed))
     if added:
-        db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id)
-                select ?,f.id,0 from effective_visible_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))
-                  and {counterparty.SQL_DRAWABLE}""",
-             [case_id, case_id, sorted(added)])
         reconsider(case_id, 0, added)
-    return {"added": sorted(added), "skipped": None}
+    return {"added": sorted(added), "skipped": None, "remaining": len(ordered) - len(chunk)}
 
 
-def _last_inflows(case_id, payments):
-    """For each payment, its payer's own-ledger inflows of the latest time before (or at) it, by ID."""
-    from bisect import bisect_right
+def _removed(case_id, canvas_id):
+    return {row["flow_id"] for row in db.q(
+        "select flow_id from untracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
+
+
+def _auto_decision(case_id, decision, mains, removed):
+    """What an automatic step draws: its proven destinations when all are paid to main accounts,
+    less those the user removed (its inflow stays, as when the user removes one after it was drawn);
+    the import and the re-decision read it alike (High 1)."""
+    if decision["status"] != "proven":
+        return decision
+    if not all(row["payee_account"] in mains for row in decision["rows"]):
+        return {**decision, "status": "none", "rule": "destination_not_main", "rows": []}
+    return {**decision, "rows": [row for row in decision["rows"] if not _fold_mates(case_id, [row["id"]]) & removed]}
+
+
+def _draw_auto(case_id, canvas_id, anchor, decision, removed):
+    """Draw an automatic step's records and its inflow, less what the user removed."""
+    if decision["status"] not in ("proven", "judged"):
+        return set()
+    draw = [int(row["id"]) for row in [*decision["rows"], anchor] if not _fold_mates(case_id, [row["id"]]) & removed]
+    found = {row["id"] for row in db.q(f"""select f.id from effective_visible_flows f where f.case_id=?
+        and f.id in (select unnest(?::bigint[])) and {counterparty.SQL_DRAWABLE}""", [case_id, draw])}
+    db.x("""insert or ignore into tracked_flows(case_id,flow_id,canvas_id)
+            select ?,unnest(?::bigint[]),?""", [case_id, sorted(found), canvas_id])
+    return found
+
+
+def _earlier_inflows(case_id, payments):
+    """For each payment, its payer's own-ledger inflows of its currency at or before it, by ID."""
     from collections import defaultdict
     from app import transaction_time
     by_payer = defaultdict(list)
@@ -320,26 +346,27 @@ def _last_inflows(case_id, payments):
         inflows = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time
             from effective_flows f where case_id=? and (self_account=? or coalesce(self_account,'')='') and payee_account=?
               and payer_account is distinct from payee_account and trade_time is not null""", [case_id, account, account])]
-        inflows = [row for row in inflows if transaction_time.clock(row) is not None]
-        inflows.sort(key=lambda row: (transaction_time.clock(row), int(row["id"])))
-        clocks = [transaction_time.clock(row) for row in inflows]
+        latest = {}
         for payment in rows:
             at = transaction_time.clock(payment)
-            position = bisect_right(clocks, at) if at is not None else 0
-            if position:
-                latest = clocks[position - 1]
-                found.update((int(row["id"]), row) for row, clock in zip(inflows, clocks)
-                             if clock == latest and int(row["id"]) != int(payment["id"]))
+            if at is not None:
+                key = payment.get("currency")
+                latest[key] = max(latest.get(key, at), at)
+        for row in inflows:
+            clock, limit = transaction_time.clock(row), latest.get(row.get("currency"))
+            if clock is not None and limit is not None and clock <= limit:
+                found[int(row["id"])] = row
+        for payment in rows:
+            found.pop(int(payment["id"]), None)
     return found
 
 
 def _possible_steps(case_id, credits, mains):
-    """The inflows that could start a step between main accounts (M3).
+    """The inflows that could start a step between main accounts (M3, High 1 of the review of 2a9c0a7).
 
     An inflow can when its account pays another main account in its currency
-    before its next inflow of that currency arrives. Records of one time are not ordered here: an outflow at
-    the inflow's time counts, an inflow at it does not close the search."""
-    from bisect import bisect_left
+    at or after it, whatever comes between: a later withdrawal of the inflows
+    between can make it the step."""
     from collections import defaultdict
     from app import transaction_time
     by_account = defaultdict(list)
@@ -347,27 +374,19 @@ def _possible_steps(case_id, credits, mains):
         by_account[row["payee_account"]].append((key, row))
     found = set()
     for account, items in by_account.items():
-        ledger = ledger_navigation._query("""select f.id,f.payer_account,f.currency,f.trade_time_utc,cast(trade_time as varchar) _clock
+        latest = {}
+        for row in ledger_navigation._query("""select f.currency,f.trade_time_utc,cast(trade_time as varchar) _clock
             from effective_flows f where case_id=? and (self_account=? or coalesce(self_account,'')='')
-              and (payee_account=? or payer_account=? and payee_account in (select unnest(?::varchar[])) and payee_account<>?)
-              and payer_account is distinct from payee_account and trade_time is not null
-            order by trade_time,id""", [case_id, account, account, account, mains, account])
-        events = [(transaction_time.clock({**row, "trade_time": row["_clock"]}), row["payer_account"] == account, row["id"],
-                   row["currency"]) for row in ledger]
-        clocks = [event[0] for event in events]
+              and payer_account=? and payee_account in (select unnest(?::varchar[])) and payee_account<>?
+              and trade_time is not null""", [case_id, account, account, mains, account]):
+            clock = transaction_time.clock({**row, "trade_time": row["_clock"]})
+            if clock is not None and (row["currency"] not in latest or clock > latest[row["currency"]]):
+                latest[row["currency"]] = clock
         for key, credit in items:
-            at = transaction_time.clock(credit)
-            if at is None:
-                continue
+            at, until = transaction_time.clock(credit), latest.get(credit.get("currency"))
             # Only records of the credit's currency bear on its step (L1).
-            for clock, outflow, flow_id, currency in events[bisect_left(clocks, at):]:
-                if flow_id == key or currency != credit.get("currency"):
-                    continue
-                if outflow:
-                    found.add(key)
-                    break
-                if clock > at:
-                    break
+            if at is not None and until is not None and at <= until:
+                found.add(key)
     return found
 
 
@@ -408,16 +427,18 @@ def requested(case_id, canvas_id, anchor_id, direction, decision, origin="user")
     decisions plus what the user did, whatever the order of events (Mid 2).
     A step of the automatic tracing between main accounts (``origin`` 'auto',
     High 2 of the re-review) drew its inflow too, and takes it back with the
-    rest; a step the user traced stays the user's. Call it before drawing the
-    decision's records."""
-    before = db.q("""select drawn_ids,origin from trace_requests where case_id=? and canvas_id=? and anchor_id=?
+    rest; a step the user traced stays the user's. An automatic step that
+    drew and no longer does because its decision changed keeps why
+    (``withdrawn``, Mid 2 of the review of 2a9c0a7): returns True then. Call
+    it before drawing the decision's records."""
+    before = db.q("""select drawn_ids,origin,withdrawn from trace_requests where case_id=? and canvas_id=? and anchor_id=?
         and direction=?""", [case_id, canvas_id, int(anchor_id), direction])
     old = set(json.loads(before[0]["drawn_ids"])) if before else set()
     origin = "user" if origin == "user" or before and before[0]["origin"] == "user" else "auto"
     tracked = {row["flow_id"] for row in db.q(
         "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
     rows = {int(row["id"]) for row in decision["rows"]} if decision["status"] in ("proven", "judged") else set()
-    if origin == "auto" and rows:
+    if origin == "auto" and decision["status"] in ("proven", "judged"):
         rows.add(int(anchor_id))
     drawn = {flow for flow in rows if flow not in tracked or flow in old}
     others = db.q("""select anchor_id,drawn_ids,origin from trace_requests where case_id=? and canvas_id=?
@@ -429,9 +450,14 @@ def requested(case_id, canvas_id, anchor_id, direction, decision, origin="user")
     if retract:
         db.x("delete from tracked_flows where case_id=? and canvas_id=? and flow_id in (select unnest(?::bigint[]))",
              [case_id, canvas_id, retract])
-    db.x("""insert or replace into trace_requests(case_id,canvas_id,anchor_id,direction,drawn_ids,origin) values (?,?,?,?,?,?)""",
-         [case_id, canvas_id, int(anchor_id), direction, json.dumps(sorted(drawn)), origin])
+    withdrew = origin == "auto" and bool(old) and not drawn and decision["status"] not in ("proven", "judged")
+    withdrawn = (decision.get("rule") or decision["status"]) if withdrew else \
+        before[0]["withdrawn"] if before and not drawn else None
+    db.x("""insert or replace into trace_requests(case_id,canvas_id,anchor_id,direction,drawn_ids,origin,withdrawn)
+            values (?,?,?,?,?,?,?)""",
+         [case_id, canvas_id, int(anchor_id), direction, json.dumps(sorted(drawn)), origin, withdrawn])
     _current(case_id)
+    return withdrew
 
 
 def _current(case_id):
@@ -456,40 +482,101 @@ def mark_stale(case_id, batch_id=None, import_id=None, accounts=()):
     With ``batch_id``, the import's drawing between main accounts did not
     complete either: it is kept to be completed then, as the import would have."""
     db.x("""insert into trace_status(case_id,policy,stale) values (?,'',true)
-            on conflict (case_id) do update set stale=true""", [case_id])
+            on conflict (case_id) do update set stale=true,updated_at=now()""", [case_id])
     if batch_id is not None:
         db.x("insert or replace into trace_unfinished(case_id,batch_id,import_id,accounts) values (?,?,?,?)",
              [case_id, int(batch_id), import_id, json.dumps(sorted(set(filter(None, accounts))))])
 
 
-def _complete_drawing(case_id):
-    """Draw what the imports whose drawing failed would have drawn, in import order (and say what they skipped)."""
-    for row in db.q("select batch_id,import_id,accounts from trace_unfinished where case_id=? order by batch_id", [case_id]):
-        traced = between_mains(case_id, row["batch_id"], json.loads(row["accounts"]))
-        if traced["skipped"] is not None and row["import_id"]:
-            stored = db.q("select result_json from import_sessions where import_id=?", [row["import_id"]])
-            if stored and stored[0]["result_json"]:
-                receipt = json.loads(stored[0]["result_json"])
-                receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": BATCH_STEP_LIMIT}
-                db.x("update import_sessions set result_json=? where import_id=?",
-                     [json.dumps(receipt, ensure_ascii=False, separators=(",", ":")), row["import_id"]])
-        db.x("delete from trace_unfinished where case_id=? and batch_id=?", [case_id, row["batch_id"]])
+# A refresh commits this many steps at a time and lets other writers in between (Mid 1 of the review of 2a9c0a7).
+REFRESH_CHUNK = 5
+# A refresh whose case changes under it starts over at most this often; then it waits for the next opening.
+REFRESH_ATTEMPTS = 3
+
+
+def _owed_drawing(case_id):
+    """Complete one chunk of the drawing an import owes, in import order; False when nothing is owed."""
+    rows = db.q("select batch_id,accounts from trace_unfinished where case_id=? order by batch_id limit 1", [case_id])
+    if not rows:
+        return False
+    traced = between_mains(case_id, rows[0]["batch_id"], json.loads(rows[0]["accounts"]), limit=REFRESH_CHUNK)
+    if not traced["remaining"]:
+        db.x("delete from trace_unfinished where case_id=? and batch_id=?", [case_id, rows[0]["batch_id"]])
+    return True
+
+
+def _epoch(case_id):
+    """What a refresh decided against: the ledger, the main accounts and the tracing state's own marks."""
+    return json.dumps([
+        [row["revision"] for row in db.q("select revision from analysis_state where case_id=?", [case_id])],
+        [row["account"] for row in db.q("select account from effective_main_accounts where case_id=? order by account",
+                                        [case_id])],
+        [[row["policy"], row["stale"], row["marked"]] for row in db.q(
+            "select policy,stale,cast(updated_at as varchar) marked from trace_status where case_id=?", [case_id])],
+        [row["batch_id"] for row in db.q("select batch_id from trace_unfinished where case_id=? order by batch_id",
+                                         [case_id])]], default=str)
+
+
+def _decided_by_another(case_id):
+    row = db.q("select policy,stale from trace_status where case_id=?", [case_id])
+    return bool(row[0]["stale"]) or row[0]["policy"] != TRACE_POLICY if row else bool(db.q(
+        "select 1 from trace_requests where case_id=? union all select 1 from trace_pending where case_id=? limit 1",
+        [case_id, case_id]))
 
 
 def refresh(case_id):
-    """Complete unfinished drawing, decide every dot and traced step of the case again under this rule, then mark it current."""
-    _complete_drawing(case_id)
-    rejudge(case_id, [(row["canvas_id"], row["anchor_id"], row["direction"]) for row in db.q(
-        "select canvas_id,anchor_id,direction from trace_pending where case_id=?", [case_id])])
-    accounts = {row["account"] for row in db.q("""select case when r.direction='target' then a.payee_account
-        else a.payer_account end account from trace_requests r join effective_flows a on a.case_id=r.case_id and a.id=r.anchor_id
-        where r.case_id=?""", [case_id])}
-    rederive(case_id, accounts)
-    db.x("insert or replace into trace_status(case_id,policy,stale) values (?,?,false)", [case_id, TRACE_POLICY])
+    """Complete owed drawing and decide every dot and traced step of the case again under this rule.
+
+    Each chunk of REFRESH_CHUNK steps is its own transaction, so imports and
+    edits are not held up for the whole pass. When the case changes between
+    chunks (``_epoch``) the pass starts over, since the steps already decided
+    may read the change; it gives up after REFRESH_ATTEMPTS and the case
+    keeps waiting. Interrupted, the case keeps waiting too, and the next
+    refresh does it all again: the result is that of one complete pass.
+    Returns whether the case is current. Call it outside a transaction."""
+    while True:
+        with db.transaction():
+            if not _owed_drawing(case_id):
+                break
+    for _ in range(REFRESH_ATTEMPTS):
+        with db.transaction():
+            if not _decided_by_another(case_id):
+                return not needs_refresh(case_id)
+            # Waiting is written down first: a chunk never makes a half-decided case look current.
+            db.x("insert or ignore into trace_status(case_id,policy,stale) values (?,'',true)", [case_id])
+            epoch = _epoch(case_id)
+            dots = sorted({(row["canvas_id"], row["anchor_id"], row["direction"]) for row in db.q(
+                "select canvas_id,anchor_id,direction from trace_pending where case_id=?", [case_id])})
+            steps = sorted({(row["canvas_id"], row["anchor_id"], row["direction"], row["account"]) for row in db.q(
+                """select r.canvas_id,r.anchor_id,r.direction,case when r.direction='target' then a.payee_account
+                   else a.payer_account end account from trace_requests r
+                   join effective_flows a on a.case_id=r.case_id and a.id=r.anchor_id where r.case_id=?""", [case_id])},
+                key=lambda step: step[:3])
+        work = [("dot", dots[index:index + REFRESH_CHUNK]) for index in range(0, len(dots), REFRESH_CHUNK)] + \
+               [("step", steps[index:index + REFRESH_CHUNK]) for index in range(0, len(steps), REFRESH_CHUNK)]
+        changed = False
+        for kind, chunk in work:
+            with db.transaction():
+                if _epoch(case_id) != epoch:
+                    changed = True
+                    break
+                if kind == "dot":
+                    rejudge(case_id, chunk)
+                else:
+                    rederive(case_id, {step[3] for step in chunk}, only={step[:3] for step in chunk})
+                epoch = _epoch(case_id)
+        if changed:
+            continue
+        with db.transaction():
+            if _epoch(case_id) == epoch:
+                db.x("insert or replace into trace_status(case_id,policy,stale) values (?,?,false)",
+                     [case_id, TRACE_POLICY])
+                return not needs_refresh(case_id)
+    return False
 
 
 def refresh_all():
-    """On start: every case whose tracing state waits is decided again, each in its own transaction."""
+    """On start: every case whose tracing state waits is decided again, chunk by chunk (``refresh``)."""
     from app import diagnostics
     waiting = db.q("""select id from cases c where exists(select 1 from trace_unfinished u where u.case_id=c.id)
         or exists(select 1 from trace_status s where s.case_id=c.id and (s.stale or s.policy<>?))
@@ -498,9 +585,7 @@ def refresh_all():
                 or exists(select 1 from trace_pending p where p.case_id=c.id)) order by id""", [TRACE_POLICY])
     for row in waiting:
         try:
-            with db.transaction():
-                if needs_refresh(row["id"]):
-                    refresh(row["id"])
+            refresh(row["id"])
         except Exception as error:
             diagnostics.record("trace_refresh_failed", error=error, case_id=row["id"])
 
@@ -509,10 +594,13 @@ def traced_steps(case_id, canvas_id, anchor_id):
     """The current answer of each step the user traced from this anchor on this canvas, read only.
 
     A step with nothing to decide (no record of either kind past the anchor)
-    shows no dot; its basis is named so that it never reads as decided."""
-    directions = [row["direction"] for row in db.q(
-        "select direction from trace_requests where case_id=? and canvas_id=? and anchor_id=? order by direction",
-        [case_id, canvas_id, int(anchor_id)])]
+    shows no dot; its basis is named so that it never reads as decided. An
+    automatic step says so (``origin``), and one taken off the canvas since
+    keeps why (``withdrawn``, Mid 2 of the review of 2a9c0a7)."""
+    requests = {row["direction"]: row for row in db.q(
+        "select direction,origin,withdrawn from trace_requests where case_id=? and canvas_id=? and anchor_id=? order by direction",
+        [case_id, canvas_id, int(anchor_id)])}
+    directions = sorted(requests)
     rows = [_anchor(row) for row in db.q("""select f.*,cast(trade_time as varchar) _precise_time from effective_flows f
         where f.case_id=? and f.id=?""", [case_id, int(anchor_id)])] if directions else []
     if not rows:
@@ -531,6 +619,10 @@ def traced_steps(case_id, canvas_id, anchor_id):
         step = {"direction": direction, "status": decision["status"], "rule": decision["rule"]}
         if decision["status"] == "none":
             step["basis"] = "no_record_before" if direction == "source" else "no_record_after"
+        if requests[direction]["origin"] == "auto":
+            step["origin"] = "auto"
+            if requests[direction]["withdrawn"]:
+                step["withdrawn"] = requests[direction]["withdrawn"]
         found.append(step)
     return found
 
@@ -631,9 +723,11 @@ def _reachable(case_id, requests, changed, gone):
             low = start(prv) if prv else None
             if nxt is not None:
                 high = end(nxt)
-                # An empty window reads whether anything of the other kind follows at all (Mid 2).
-                if bisect_right(out_clocks, high) - bisect_right(out_clocks, at) == 0:
-                    high = None
+                # An empty window reads whether anything of the other kind follows at all (Mid 2):
+                # up to the day of the first one, or without end when there is none (Low 2).
+                first = bisect_right(out_clocks, at)
+                if bisect_right(out_clocks, high) - first == 0:
+                    high = end(out_clocks[first]) if first < len(out_clocks) else None
             else:
                 index = bisect_left(out_clocks, at) + reading - 1
                 high = end(out_clocks[index]) if index < len(out_clocks) else None
@@ -641,8 +735,9 @@ def _reachable(case_id, requests, changed, gone):
             high = end(nxt) if nxt else None
             if prv is not None:
                 low = start(prv)
-                if bisect_left(in_clocks, at) - bisect_left(in_clocks, low) == 0:
-                    low = None
+                last = bisect_left(in_clocks, at)
+                if last - bisect_left(in_clocks, low) == 0:
+                    low = start(in_clocks[last - 1]) if last else None
             else:
                 index = bisect_right(in_clocks, at) - reading
                 low = start(in_clocks[index]) if index >= 0 else None
@@ -653,7 +748,7 @@ def _reachable(case_id, requests, changed, gone):
     return found
 
 
-def rederive(case_id, accounts, gone=(), changed=None):
+def rederive(case_id, accounts, gone=(), changed=None, only=None):
     """Decide again the steps the user traced whose own ledger changed (M1).
 
     For each traced step on its canvas whose anchor's account is among
@@ -662,10 +757,12 @@ def rederive(case_id, accounts, gone=(), changed=None):
     the user removed; an undecided one shows its dot; one whose drawn records
     were withdrawn (``gone``) and has nothing now shows a dot saying so
     (``destination_withdrawn``). The steps' proven records are checked
-    against their originals in one pass."""
+    against their originals in one pass. With ``only``, just those
+    ``(canvas, anchor, direction)``. Returns how many automatic steps it
+    took off the canvas (Mid 2 of the review of 2a9c0a7)."""
     accounts, gone = sorted(set(filter(None, accounts))), set(map(int, gone))
     if not accounts:
-        return
+        return 0
     requests = db.q("""select r.canvas_id,r.anchor_id,r.direction,r.drawn_ids,r.origin from trace_requests r
         join effective_flows a on a.case_id=r.case_id and a.id=r.anchor_id
         where r.case_id=? and case when r.direction='target' then a.payee_account else a.payer_account end
@@ -683,37 +780,53 @@ def rederive(case_id, accounts, gone=(), changed=None):
         anchor = anchors.get(request["anchor_id"])
         if anchor is None or request["origin"] != "auto" and (request["canvas_id"], request["anchor_id"]) not in shown:
             continue
+        if only is not None and (request["canvas_id"], request["anchor_id"], request["direction"]) not in only:
+            continue
         account = anchor["payer_account" if request["direction"] == "source" else "payee_account"]
         if account in mains:
             steps.append((request, anchor, account))
     if NARROW and changed is not None:
         steps = _reachable(case_id, steps, changed, gone)
-    decisions = adopt(case_id, [decide(case_id, account, anchor, request["direction"]) for request, anchor, account in steps],
+    removals = {}
+
+    def removed_on(canvas_id):
+        if canvas_id not in removals:
+            removals[canvas_id] = _removed(case_id, canvas_id)
+        return removals[canvas_id]
+    # An automatic step draws what the import would have drawn (High 1 of the review of 2a9c0a7).
+    decisions = adopt(case_id, [_auto_decision(case_id, decide(case_id, account, anchor, request["direction"]), mains,
+                                               removed_on(request["canvas_id"]))
+                                if request["origin"] == "auto" else decide(case_id, account, anchor, request["direction"])
+                                for request, anchor, account in steps],
                       [request["anchor_id"] for request, _, _ in steps])
+    withdrawn = 0
     for (request, anchor, account), decision in zip(steps, decisions):
         canvas_id, anchor_id, direction = request["canvas_id"], request["anchor_id"], request["direction"]
         automatic = request["origin"] == "auto"
         if decision["status"] == "none" and gone & set(json.loads(request["drawn_ids"])) and not automatic:
             decision = {"status": "pending", "rule": "destination_withdrawn", "rows": [], "candidates": []}
         # What it no longer draws leaves the canvas first (Mid 2); then what it draws is drawn.
-        requested(case_id, canvas_id, anchor_id, direction, decision, origin=request["origin"])
-        if decision["status"] in ("proven", "judged"):
-            removed = {row["flow_id"] for row in db.q(
-                "select flow_id from untracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])}
-            draw = [int(row["id"]) for row in [*decision["rows"], *([anchor] if automatic else [])]
-                    if not _fold_mates(case_id, [row["id"]]) & removed]
+        withdrawn += requested(case_id, canvas_id, anchor_id, direction, decision, origin=request["origin"])
+        if automatic:
+            _draw_auto(case_id, canvas_id, anchor, decision, removed_on(canvas_id))
+        elif decision["status"] in ("proven", "judged"):
+            removed = removed_on(canvas_id)
+            draw = [int(row["id"]) for row in decision["rows"] if not _fold_mates(case_id, [row["id"]]) & removed]
             db.x(f"""insert or ignore into tracked_flows(case_id,flow_id,canvas_id)
                     select ?,f.id,? from effective_visible_flows f where f.case_id=? and f.id in (select unnest(?::bigint[]))
                       and {counterparty.SQL_DRAWABLE}""", [case_id, canvas_id, case_id, draw])
         # An automatic step shows only what is proven: no dot when it is not (it is simply not drawn).
         record(case_id, canvas_id, anchor_id, direction,
                {"status": "none", "rule": None, "rows": [], "candidates": []} if automatic else decision)
+    return withdrawn
 
 
 def after_import(case_id, batch_id):
-    """An import changed these accounts' ledgers: the steps the user traced on them are decided again (M1)."""
+    """An import changed these accounts' ledgers: the steps traced on them are decided again (M1).
+
+    Returns how many automatically drawn steps it took off the canvas."""
     changed = changed_records(case_id, "batch_id=?", [batch_id])
-    rederive(case_id, {account for item in changed for account in item["accounts"]}, changed=changed)
+    return rederive(case_id, {account for item in changed for account in item["accounts"]}, changed=changed)
 
 
 def forget_flows(case_id, flow_ids, accounts=(), changed=None):
@@ -823,29 +936,33 @@ def restore_judgments(con, case_id, path, flow_mapping):
 
 
 def packaged_requests(case_id):
-    return db.q("select canvas_id,anchor_id,direction,drawn_ids,origin from trace_requests where case_id=? "
+    return db.q("select canvas_id,anchor_id,direction,drawn_ids,origin,withdrawn from trace_requests where case_id=? "
                 "order by canvas_id,anchor_id,direction", [case_id])
 
 
 def restore_requests(con, case_id, path, flow_mapping, canvas_mapping):
     mapping = dict(con.execute(f"select old_id,new_id from {flow_mapping}").fetchall())
-    rows = con.execute(f"""select case when p.canvas_id=0 then 0 else c.new_id end,a.new_id,p.direction,p.drawn_ids,p.origin
-        from read_parquet(?) p join {flow_mapping} a on a.old_id=p.anchor_id left join {canvas_mapping} c on c.old_id=p.canvas_id
+    rows = con.execute(f"""select case when p.canvas_id=0 then 0 else c.new_id end,a.new_id,p.direction,p.drawn_ids,p.origin,
+            p.withdrawn from read_parquet(?) p join {flow_mapping} a on a.old_id=p.anchor_id left join {canvas_mapping} c on c.old_id=p.canvas_id
         order by p.canvas_id,p.anchor_id""", [str(path)]).fetchall()
-    for canvas_id, anchor_id, direction, drawn, origin in rows:
+    for canvas_id, anchor_id, direction, drawn, origin, withdrawn in rows:
         if canvas_id is None or direction not in {"source", "target"}:
             continue
         try:
             drawn = sorted({mapping[int(flow)] for flow in json.loads(drawn) if int(flow) in mapping})
         except (TypeError, ValueError):
             drawn = []
-        db.x("""insert or ignore into trace_requests(case_id,canvas_id,anchor_id,direction,drawn_ids,origin)
-                values (?,?,?,?,?,?)""", [case_id, canvas_id, anchor_id, direction, json.dumps(drawn),
-                                         "auto" if origin == "auto" else "user"])
+        db.x("""insert or ignore into trace_requests(case_id,canvas_id,anchor_id,direction,drawn_ids,origin,withdrawn)
+                values (?,?,?,?,?,?,?)""", [case_id, canvas_id, anchor_id, direction, json.dumps(drawn),
+                                           "auto" if origin == "auto" else "user",
+                                           str(withdrawn)[:64] if origin == "auto" and withdrawn else None])
 
 
 def packaged_status(case_id):
-    return db.q("select policy,stale from trace_status where case_id=?", [case_id])
+    """The case's tracing state as it stands: the rule that decided it and whether it waits (Low 1 of the
+    review of 2a9c0a7). A case never traced is current under this rule."""
+    row = db.q("select policy from trace_status where case_id=?", [case_id])
+    return [{"policy": row[0]["policy"] if row else TRACE_POLICY, "stale": needs_refresh(case_id)}]
 
 
 def packaged_unfinished(case_id):
@@ -854,14 +971,17 @@ def packaged_unfinished(case_id):
 
 def restore_status(con, case_id, paths, batch_mapping):
     """A restored case waits for a re-decision when its source did, owed a drawing, was decided by
-    another rule version, or does not say which (High 1 of the re-review); else it is current."""
-    if "trace_requests" not in paths:
-        _current(case_id)
-        return
+    another rule version, or carries tracing state without saying which rule decided it (High 1 of the
+    re-review); else it is current. What the package holds decides, not which files it has (Low 1)."""
     status = con.execute('select "policy","stale" from read_parquet(?)', [str(paths["trace_status"])]).fetchall() \
         if "trace_status" in paths else []
     unfinished = con.execute(f"""select b.new_id,p.accounts from read_parquet(?) p join {batch_mapping} b on b.old_id=p.batch_id
         order by b.new_id""", [str(paths["trace_unfinished"])]).fetchall() if "trace_unfinished" in paths else []
+    if not status and not unfinished and not any(
+            con.execute("select 1 from read_parquet(?) limit 1", [str(paths[table])]).fetchone()
+            for table in ("trace_requests", "trace_pending") if table in paths):
+        _current(case_id)
+        return
     for batch_id, accounts in unfinished:
         db.x("insert or replace into trace_unfinished(case_id,batch_id,import_id,accounts) values (?,?,null,?)",
              [case_id, batch_id, accounts])

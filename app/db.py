@@ -317,6 +317,8 @@ create table if not exists trace_requests (
 -- A step drawn by the automatic tracing between main accounts is kept as
 -- such ('auto'): it is decided again like a traced one, without a dot.
 alter table trace_requests add column if not exists origin varchar default 'user';
+-- Why an automatic step that drew no longer does (its decision changed), shown in its review.
+alter table trace_requests add column if not exists withdrawn varchar;
 
 -- The user's judgment on an undecided traced step: the record chosen in the
 -- review opened at the anchor, both bound to their original rows (or their

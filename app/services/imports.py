@@ -2606,7 +2606,7 @@ def _receipt(raw):
             "self_accounts_count": raw.get("self_accounts_count", 0), "main_matched": raw.get("main_matched", []),
             "accounts_in_batch": raw.get("accounts_in_batch", 0), "main_detected": raw.get("main_detected", [])}
     for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections",
-                "trace_skipped", "readings"):
+                "trace_skipped", "trace_withdrawn", "readings"):
         if key in raw:
             result[key] = raw[key]
     return result
@@ -2983,17 +2983,22 @@ def _run(import_id):
         # Destinations between main accounts the rule proves are drawn without a
         # click (F31). Its own transaction: a failure never undoes the import.
         # Only this batch's steps are considered, and a record the user removed
-        # from the canvas is never put back. A batch past the step limit draws
-        # nothing and its receipt says so.
+        # from the canvas is never put back. A batch past the step limit is
+        # owed and completed by the refresh in chunks; its receipt says so, and
+        # how many automatically drawn steps this batch took off the canvas.
         try:
             from . import tracing
             with db.transaction():
+                # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
+                withdrawn = tracing.after_import(session["case_id"], int(receipt["batch_id"]))
                 traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
-                                               [item["account"] for item in receipt.get("main_detected", [])])
-                # Steps the user traced whose ledgers this batch changed are decided again (M1).
-                tracing.after_import(session["case_id"], int(receipt["batch_id"]))
+                                               [item["account"] for item in receipt.get("main_detected", [])],
+                                               import_id=import_id)
                 if traced["skipped"] is not None:
                     receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": tracing.BATCH_STEP_LIMIT}
+                if withdrawn:
+                    receipt["trace_withdrawn"] = {"steps": withdrawn}
+                if traced["skipped"] is not None or withdrawn:
                     db.x("update import_sessions set result_json=? where import_id=? and owner_token=?",
                          [_json(receipt), import_id, OWNER_TOKEN])
         except Exception as error:

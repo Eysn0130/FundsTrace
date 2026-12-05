@@ -6,7 +6,7 @@ reports it, and the next start or opening of the case decides it again and
 clears the mark. A restored case is current: a restore is no re-decision.
 """
 from app.services import tracing
-from test_proven_destinations import A, B, D, E, graph, imported, rows_by, statement, trace
+from test_proven_destinations import A, B, C, D, E, graph, imported, rows_by, statement, trace
 
 
 def traced_case(client, make_case, name):
@@ -272,3 +272,173 @@ def test_a_judgment_answers_the_step_on_every_canvas_that_traced_it(client, data
     judge(client, cid, anchor, chosen)
     second = client.get("/api/graph", params={"case_id": cid, "canvas_id": other}).json()
     assert (sorted(second["tracked_ids"]), second["trace_pending"]) == (sorted([anchor, chosen]), [])
+
+
+# Review of 2a9c0a7 ------------------------------------------------------------
+
+COMPETITOR = statement(B, ("2026-06-17 09:30:00", E, "进", "100.00"))
+
+
+def withdrawn(client, cid, batch):
+    assert client.delete(f"/api/batches/{batch}", params={"case_id": cid}).status_code == 200
+
+
+def chain_rows(client, database, cid):
+    return {row[:3] for row in canvas(client, database, cid)[0]}
+
+
+def test_the_automatic_canvas_does_not_depend_on_the_order_of_the_files(client, database, make_case):
+    """High 1: B's competing inflow at 09:30 comes before or after the chain; withdrawn, the chain is drawn either way."""
+    from test_proven_destinations import C
+    chain = {(A, B, "100.00"), (B, C, "100.00")}
+    first = make_case("SYN chain then competitor")
+    seed_c(client, first)
+    chain_import(client, first)
+    batch = imported(client, first, COMPETITOR, "b2.csv", mark_own=True)["result"]["batch_id"]
+    second = make_case("SYN competitor then chain")
+    seed_c(client, second)
+    other = imported(client, second, COMPETITOR, "b2.csv", mark_own=True)["result"]["batch_id"]
+    chain_import(client, second)
+    assert canvas(client, database, first) == canvas(client, database, second) == ([], [])
+    withdrawn(client, first, batch)
+    withdrawn(client, second, other)
+    assert canvas(client, database, first) == canvas(client, database, second)
+    assert chain_rows(client, database, second) == chain
+
+
+def test_owed_drawing_completed_while_the_competitor_stands_is_drawn_once_it_goes(client, database, make_case, monkeypatch):
+    """High 1: the chain's drawing failed; it is completed with the competitor present, then the competitor is withdrawn."""
+    from test_proven_destinations import C
+    cid = make_case("SYN owed then withdrawn")
+    seed_c(client, cid)
+    working = tracing.between_mains
+    chain_import(client, cid, monkeypatch)
+    monkeypatch.setattr(tracing, "between_mains", working)
+    batch = imported(client, cid, COMPETITOR, "b2.csv", mark_own=True)["result"]["batch_id"]
+    refreshed(client, cid)
+    assert (graph(client, cid)["trace_stale"], canvas(client, database, cid)) == (False, ([], []))
+    withdrawn(client, cid, batch)
+    assert chain_rows(client, database, cid) == {(A, B, "100.00"), (B, C, "100.00")}
+
+
+def test_a_batch_past_the_step_limit_is_owed_and_drawn_by_the_refresh_in_chunks(client, database, make_case, monkeypatch):
+    """High 1: past the limit nothing is dropped; the receipt says the drawing waits, and the refresh draws it."""
+    reference = make_case("SYN within the limit")
+    seed_c(client, reference)
+    chain_import(client, reference)
+    cid = make_case("SYN past the limit")
+    seed_c(client, cid)
+    monkeypatch.setattr(tracing, "BATCH_STEP_LIMIT", 0)
+    monkeypatch.setattr(tracing, "REFRESH_CHUNK", 1)
+    job = imported(client, cid, statement(B, ("2026-06-17 09:00:00", A, "进", "100.00"),
+                                          ("2026-06-17 10:00:00", C, "出", "100.00")),
+                   "b.csv", mark_own=True)
+    assert job["result"]["trace_skipped"] == {"steps": 1, "limit": 0}
+    assert (graph(client, cid)["trace_stale"], canvas(client, database, cid)) == (True, ([], []))
+    refreshed(client, cid)
+    assert graph(client, cid)["trace_stale"] is False
+    assert canvas(client, database, cid) == canvas(client, database, reference)
+
+
+def test_an_automatic_step_taken_off_by_new_data_is_reported_and_keeps_why(client, database, make_case):
+    """Mid 2: the receipt counts it; the anchor's review keeps its status, basis and why it went; no dot."""
+    cid = make_case("SYN auto withdrawn")
+    seed_c(client, cid)
+    chain_import(client, cid)
+    job = imported(client, cid, COMPETITOR, "b2.csv", mark_own=True)
+    assert job["result"]["trace_withdrawn"] == {"steps": 1}
+    assert graph(client, cid)["trace_pending"] == []
+    anchor = rows_by(client, cid)[(A, B, "100.00")]
+    review = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 5, "review": "true"})
+    assert review.status_code == 200, review.text
+    assert review.json()["review"]["trace_steps"] == [{"direction": "target", "status": "pending", "rule": "window_empty",
+                                                       "origin": "auto", "withdrawn": "window_empty"}]
+
+
+def two_waiting_cases(client, database, make_case, name):
+    """A case with traced, undecided and automatic steps, decided by another rule version."""
+    cid = make_case(name)
+    seed_c(client, cid)
+    chain_import(client, cid)
+    imported(client, cid, statement(A, ("2026-06-20 09:00:00", B, "进", "100.00"), ("2026-06-20 10:00:00", D, "出", "100.00"),
+                                    ("2026-06-20 11:00:00", E, "出", "100.00"), ("2026-06-21 09:00:00", D, "进", "40.00"),
+                                    ("2026-06-21 10:00:00", E, "出", "40.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    ids = rows_by(client, cid)
+    trace(client, cid, ids[(B, A, "100.00")])
+    trace(client, cid, ids[(D, A, "40.00")])
+    database.x("update trace_status set policy='trace-window-v1' where case_id=?", [cid])
+    return cid
+
+
+def test_a_refresh_in_chunks_equals_one_complete_pass_and_survives_interruption(client, database, make_case, monkeypatch):
+    """Mid 1: chunks of one step, a change between chunks and an interruption all end as one complete pass."""
+    from app import analysis_snapshot
+    whole = two_waiting_cases(client, database, make_case, "SYN whole pass")
+    monkeypatch.setattr(tracing, "REFRESH_CHUNK", 10_000)
+    refreshed(client, whole)
+    expected = canvas(client, database, whole)
+    assert expected[0] and expected[1]
+
+    chunked = two_waiting_cases(client, database, make_case, "SYN chunked pass")
+    monkeypatch.setattr(tracing, "REFRESH_CHUNK", 1)
+    working, calls = tracing.rederive, []
+
+    def interrupted(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 2:
+            raise RuntimeError("synthetic interruption")
+        return working(*args, **kwargs)
+    monkeypatch.setattr(tracing, "rederive", interrupted)
+    try:
+        tracing.refresh(chunked)
+    except RuntimeError:
+        pass
+    assert graph(client, chunked)["trace_stale"] is True
+
+    monkeypatch.setattr(tracing, "rederive", lambda *args, **kwargs: calls.append(args) or working(*args, **kwargs))
+    reading, epochs = tracing._epoch, []
+
+    def changing(case_id):
+        epochs.append(case_id)
+        if len(epochs) == 4:                               # another writer, between the first and second chunk
+            analysis_snapshot.invalidate(chunked)
+        return reading(case_id)
+    monkeypatch.setattr(tracing, "_epoch", changing)
+    deciding, attempts = tracing._decided_by_another, []
+    monkeypatch.setattr(tracing, "_decided_by_another", lambda case_id: attempts.append(case_id) or deciding(case_id))
+    assert tracing.refresh(chunked) is True
+    assert len(attempts) == 2, "the change between chunks started the pass over"
+    assert graph(client, chunked)["trace_stale"] is False
+    assert canvas(client, database, chunked) == expected
+
+
+def test_a_case_with_only_removals_is_current_when_restored(client, make_case):
+    """Low 1: the user only took a record off the canvas; the package says the tracing state is current."""
+    cid = make_case("SYN removal only")
+    imported(client, cid, statement(A, ("2026-06-22 09:00:00", B, "进", "100.00")), "a.csv")
+    flow = int(rows_by(client, cid)[(B, A, "100.00")])
+    assert client.post("/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [flow]}).status_code == 200
+    assert client.request("DELETE", "/api/track", json={"case_id": cid, "canvas_id": 0, "flow_ids": [flow]}).status_code == 200
+    restored = restored_from(client, cid)
+    assert graph(client, restored)["trace_stale"] is False
+
+
+def test_an_empty_window_is_reached_only_up_to_the_first_record_of_the_other_kind(client, make_case, monkeypatch):
+    """Low 2: past the day of the first outflow after the anchor, a change cannot alter 'window_empty'."""
+    cid = make_case("SYN empty window reach")
+    imported(client, cid, statement(A, ("2026-08-01 09:00:00", B, "进", "100.00"), ("2026-08-01 10:00:00", C, "进", "5.00"),
+                                    ("2026-08-03 10:00:00", D, "出", "50.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    anchor = int(rows_by(client, cid)[(B, A, "100.00")])
+    assert trace(client, cid, anchor)["decision"]["rule"] == "window_empty"
+    working, decided = tracing.decide, []
+
+    def counted(case_id, account, row, direction):
+        decided.append(int(row["id"]))
+        return working(case_id, account, row, direction)
+    monkeypatch.setattr(tracing, "decide", counted)
+    imported(client, cid, statement(A, ("2026-08-05 10:00:00", E, "出", "7.00")), "late.csv")
+    assert anchor not in decided
+    imported(client, cid, statement(A, ("2026-08-02 10:00:00", E, "出", "8.00")), "between.csv")
+    assert anchor in decided

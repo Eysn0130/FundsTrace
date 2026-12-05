@@ -6076,6 +6076,16 @@
                 "type": "null"
               }
             ]
+          },
+          "trace_withdrawn": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TraceWithdrawn"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -10457,7 +10467,7 @@
       },
       "TraceSkipped": {
         "additionalProperties": false,
-        "description": "A batch whose steps between main accounts exceed the limit is not drawn automatically.",
+        "description": "A batch whose steps between main accounts exceed the limit is owed: the refresh draws it in chunks.",
         "properties": {
           "limit": {
             "title": "Limit",
@@ -10473,6 +10483,21 @@
           "limit"
         ],
         "title": "TraceSkipped",
+        "type": "object"
+      },
+      "TraceWithdrawn": {
+        "additionalProperties": false,
+        "description": "Automatically drawn steps this batch took off the canvas: their destinations are no longer proven.",
+        "properties": {
+          "steps": {
+            "title": "Steps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "title": "TraceWithdrawn",
         "type": "object"
       },
       "TrialBusinessReceipt": {

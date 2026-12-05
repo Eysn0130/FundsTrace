@@ -79,7 +79,7 @@ TRACE_PKG_COLS = {
     "trace_pending": "canvas_id, anchor_id, direction, reason, candidate_ids, identities",
     "untracked_flows": "canvas_id, flow_id",
     "trace_judgments": "anchor_id, direction, chosen_id, anchor_identity, chosen_identity, judged_at, state",
-    "trace_requests": "canvas_id, anchor_id, direction, drawn_ids, origin",
+    "trace_requests": "canvas_id, anchor_id, direction, drawn_ids, origin, withdrawn",
     # Which tracing rule decided this state, whether a re-decision waits, and
     # the imports whose drawing between main accounts is owed (High 1 of the
     # re-review). A package without them restores as waiting.

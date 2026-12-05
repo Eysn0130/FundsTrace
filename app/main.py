@@ -1414,11 +1414,12 @@ def track_bulk(body: BulkTrackIn):
 @app.post("/api/track/refresh")
 def track_refresh(body: CaseIdIn):
     """Decide the case's traced steps and dots again when they wait for it (another rule, or a failed re-decision)."""
+    from .services import tracing
     with _case_transaction(body.case_id):
-        from .services import tracing
-        if tracing.needs_refresh(body.case_id):
-            tracing.refresh(body.case_id)
-        return {"ok": True, "trace_stale": False}
+        waiting = tracing.needs_refresh(body.case_id)
+    # Chunk by chunk, each in its own transaction (Mid 1 of the review of 2a9c0a7).
+    current = tracing.refresh(body.case_id) if waiting else True
+    return {"ok": True, "trace_stale": not current}
 
 
 @app.get("/api/context/{flow_id}")

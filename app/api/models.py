@@ -887,9 +887,14 @@ class ImportSourceCorrection(ContractModel):
 
 
 class TraceSkipped(ContractModel):
-    """A batch whose steps between main accounts exceed the limit is not drawn automatically."""
+    """A batch whose steps between main accounts exceed the limit is owed: the refresh draws it in chunks."""
     steps: int
     limit: int
+
+
+class TraceWithdrawn(ContractModel):
+    """Automatically drawn steps this batch took off the canvas: their destinations are no longer proven."""
+    steps: int
 
 
 class ImportResult(ContractModel):
@@ -912,6 +917,7 @@ class ImportResult(ContractModel):
     rows_corrected: int = Field(default=0, exclude_if=lambda count: not count)
     source_corrections: list[ImportSourceCorrection] = Field(default_factory=list, exclude_if=lambda items: not items)
     trace_skipped: TraceSkipped | None = Field(default=None, exclude_if=lambda value: value is None)
+    trace_withdrawn: TraceWithdrawn | None = Field(default=None, exclude_if=lambda value: value is None)
     # One batch of an upload that exceeded a package limit: atomic on its own.
     batch: ImportBatch | None = Field(default=None, exclude_if=lambda batch: batch is None)
     # How the file, or each member, was read, as a versioned label (biff-v1, html-v2, text-v1, ...).
