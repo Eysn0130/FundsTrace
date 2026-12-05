@@ -559,6 +559,10 @@ create table if not exists case_rereads (
 alter table case_rereads add column if not exists tracked_digest varchar;
 alter table case_rereads add column if not exists attempts integer default 0;
 alter table case_rereads add column if not exists forced boolean default false;
+-- A read of originals that came back, added to this generation's revision (its snapshot stays
+-- the revert point), and the file mapping the case's flows back to those before this generation.
+alter table case_rereads add column if not exists restore_due boolean default false;
+alter table case_rereads add column if not exists mapping_file varchar;
 -- Revision folders no longer needed, deleted after the commit that released
 -- them and again at the next start: never found by scanning.
 create table if not exists reread_folder_gc (

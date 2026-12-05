@@ -1462,11 +1462,11 @@ def test_a_parse_whose_operation_context_fails_releases_its_staging(client, data
 LATER = HEADER + "2026-03-02 10:00:00,000101,000505,-5.00,支,CNY\n"
 
 
-def two_originals(client, database, make_case, name):
+def two_originals(client, database, make_case, name, later=LATER):
     """A case of two originals; the second one's retained original is moved away (returned: put it back)."""
     cid = make_case(name)
     load(client, cid, HEADER + ROWS)
-    load(client, cid, LATER, "later.csv")
+    load(client, cid, later, "later.csv")
     [session] = database.q_raw("select import_id,suffix from import_sessions where case_id=? and filename='later.csv'", [cid])
     path = imports._path(session["import_id"], session["suffix"])
     moved = path.with_name(path.name + ".moved")
@@ -1554,22 +1554,26 @@ def test_an_original_gone_for_good_is_not_read_again_at_every_start(client, data
 
 def test_a_native_crash_is_recorded_at_the_next_start_without_paths():
     from app import diagnostics
-    report = """Fatal Python error: Segmentation fault
+    root = Path(diagnostics.__file__).resolve().parent  # the app package itself
+    report = f"""Fatal Python error: Segmentation fault
 
 Thread 0x0000000171f87000 (most recent call first):
-  File "/Users/synthetic/funds-trace/app/services/upgrade_reread.py", line 300 in _sample
+  File "{root / 'services' / 'upgrade_reread.py'}", line 300 in _sample
 
 Current thread 0x00000001f6d5c240 (most recent call first):
-  File "/Users/synthetic/funds-trace/app/db.py", line 1039 in x
-  File "/Users/synthetic/funds-trace/app/services/upgrade_reread.py", line 342 in _diff
+  File "{root / 'db.py'}", line 1039 in x
+  File "{root / 'services' / 'upgrade_reread.py'}", line 342 in _diff
+  File "/Users/syntheticholder/app/casefolder/x.py", line 5 in helper
   File "/opt/python/lib/python3.11/threading.py", line 975 in run
 """
     entry = diagnostics._crash_entry(report)
     assert (entry["event"], entry["code"]) == ("process_crashed", "segmentation_fault")
+    # Only modules of the app package itself are named: a user's own "app" directory is not.
     assert entry["frames"] == [{"module": "app.db", "function": "x", "line": 1039},
                                {"module": "app.services.upgrade_reread", "function": "_diff", "line": 342},
+                               {"module": "?", "function": "helper", "line": 5},
                                {"module": "?", "function": "run", "line": 975}]
-    assert "synthetic" not in json.dumps(entry) and "/" not in json.dumps(entry["frames"])
+    assert "syntheticholder" not in json.dumps(entry) and "casefolder" not in json.dumps(entry)
 
 
 def test_the_start_records_what_faulthandler_left_and_removes_it(database):
@@ -1577,8 +1581,72 @@ def test_the_start_records_what_faulthandler_left_and_removes_it(database):
     crash = diagnostics.path().with_name("crash.txt")
     crash.parent.mkdir(parents=True, exist_ok=True)
     crash.write_text('Fatal Python error: Aborted\n\nCurrent thread 0x1 (most recent call first):\n'
-                     '  File "/x/app/db.py", line 7 in con\n', encoding="utf-8")
+                     f'  File "{Path(diagnostics.__file__).resolve().parent / "db.py"}", line 7 in con\n', encoding="utf-8")
     diagnostics.watch_crashes()
     [line] = [json.loads(text) for text in diagnostics.path().read_text().splitlines() if "process_crashed" in text]
     assert (line["code"], line["frames"]) == ("aborted", [{"module": "app.db", "function": "con", "line": 7}])
     assert not crash.exists() or not crash.read_text().strip()
+
+
+# Review of 02730b0..f075e50: a read of originals that came back is the same upgrade, with one revert point.
+def start(monkeypatch):
+    """A start as the program runs it: due cases marked before the first screen, then read."""
+    upgrade_reread._mark_due()
+    return upgrade_reread.run_pending()
+
+
+def test_a_read_of_an_original_back_that_changes_nothing_keeps_the_revert(client, database, make_case, monkeypatch):
+    cid, _, put_back = two_originals(client, database, make_case, "Synthetic case W1",
+                                     later=HEADER + "2026-03-02 10:00:00,000101,000505,5.00,支,CNY\n")
+    upgrade(monkeypatch)
+    assert start(monkeypatch) == {"reread": 1, "skipped": 0}
+    first = status(client, cid)
+    assert first["state"] == "current" and first["revert_available"] is True
+    snapshot = Path(database.q_raw("select snapshot_dir from case_rereads where case_id=?", [cid])[0]["snapshot_dir"])
+    put_back()
+    upgrade_reread._mark_due()
+    marked = status(client, cid)
+    # Marked apart: the state and the revert stay while it reads.
+    assert (marked["state"], marked["restoring"], marked["revert_available"]) == ("current", True, True)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    after = status(client, cid)
+    assert (after["state"], after["restoring"], after["revert_available"], after["needs_review"]) == ("current", False, True, [])
+    assert snapshot.exists() and database.q_raw("select snapshot_dir from case_rereads where case_id=?", [cid])[0][
+        "snapshot_dir"] == str(snapshot)
+
+
+def test_a_read_of_an_original_back_joins_the_revision_and_a_revert_undoes_both(client, database, make_case, monkeypatch):
+    cid, _, put_back = two_originals(client, database, make_case, "Synthetic case read in two passes")
+    flows = [row["id"] for row in database.q_raw("select id from flows where case_id=?", [cid])]
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": flows}).status_code == 200
+    put_back()
+    before, references = facts(database, cid), tracked(database, cid)
+    [session] = database.q_raw("select import_id,suffix from import_sessions where case_id=? and filename='later.csv'", [cid])
+    path = imports._path(session["import_id"], session["suffix"])
+    path.rename(path.with_name(path.name + ".moved"))
+    upgrade(monkeypatch)
+    assert start(monkeypatch) == {"reread": 1, "skipped": 0}
+    path.with_name(path.name + ".moved").rename(path)
+    assert start(monkeypatch) == {"reread": 1, "skipped": 0}
+    current = status(client, cid)
+    assert current["state"] == "current" and current["revert_available"] is True
+    assert current["summary"]["restored"] is True and current["summary"]["added"] == 2
+    assert "含恢复原件后的补读" in current["message"]
+    assert counted(client, cid) == (4, "155.00")
+    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    # Both reads of this generation are undone, and the canvas references come back.
+    assert facts(database, cid) == before and tracked(database, cid) == references
+    assert counted(client, cid) == (2, "130.00")
+
+
+def test_a_revert_while_originals_are_read_back_wins(client, database, make_case, monkeypatch):
+    cid, _, put_back = two_originals(client, database, make_case, "Synthetic case reverted during a read back")
+    upgrade(monkeypatch)
+    assert start(monkeypatch) == {"reread": 1, "skipped": 0}
+    put_back()
+    upgrade_reread._mark_due()
+    # The panel's revert works while the read back is due.
+    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    reverted = facts(database, cid)
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    assert status(client, cid)["state"] == "reverted" and facts(database, cid) == reverted

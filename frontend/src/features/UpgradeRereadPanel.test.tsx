@@ -76,6 +76,21 @@ describe('the case revision an upgrade re-read wrote', () => {
   });
 });
 
+describe('a read of originals that came back', () => {
+  it('keeps the revert while it runs and refreshes the records when it ends', async () => {
+    let calls = 0;
+    const reread = vi.fn(async () => ++calls < 2 ? status({ restoring: true }) : status({
+      message: '本次升级改了 3 笔流水（按不同流水计）：新增 2，移除 0，内容变化 1（含恢复原件后的补读）。' }));
+    const finished = vi.fn();
+    render(<UpgradeRereadPanel client={client({ reread, revertReread: vi.fn() })} caseId="7" scopeSignal={new AbortController().signal}
+      interval={0} onChanged={finished} />);
+    expect(await screen.findByText(/正在按新版本补读恢复的原件/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: '退回上一修订' })).toBeTruthy();
+    expect(await screen.findByText(/含恢复原件后的补读/)).toBeTruthy();
+    expect(finished).toHaveBeenCalledOnce();
+  });
+});
+
 describe('a re-read that waits for the user', () => {
   it('offers an immediate re-read for a large case and says the package limit', async () => {
     let current = status({ state: 'deferred', summary: null, message: '案件较大，待案件包分片功能上线后再重读' });

@@ -9505,6 +9505,11 @@
             ],
             "title": "Rereadable"
           },
+          "restoring": {
+            "default": false,
+            "title": "Restoring",
+            "type": "boolean"
+          },
           "revert_available": {
             "title": "Revert Available",
             "type": "boolean"
@@ -9599,6 +9604,11 @@
           "removed": {
             "title": "Removed",
             "type": "integer"
+          },
+          "restored": {
+            "default": false,
+            "title": "Restored",
+            "type": "boolean"
           },
           "rows": {
             "items": {

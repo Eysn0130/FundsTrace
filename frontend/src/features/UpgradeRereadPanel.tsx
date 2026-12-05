@@ -49,12 +49,12 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
         const value = await read(controller.signal);
         if (!active || controller.signal.aborted) return;
         if (value.case_id !== caseId) throw new Error('升级重读状态与当前案件不一致。');
-        const finished = (lastState.current === 'running' || lastState.current === 'pending')
-          && value.state !== 'running' && value.state !== 'pending';
-        lastState.current = value.state;
+        const busyNow = value.state === 'running' || value.state === 'pending' || value.restoring === true;
+        const finished = lastState.current === 'busy' && !busyNow;
+        lastState.current = busyNow ? 'busy' : value.state;
         setStatus(value); setError('');
         if (finished) onChanged?.();  // the re-read wrote receipts: the records list reads them
-        if (value.state === 'running' || value.state === 'pending') timer = setTimeout(() => void load(), interval);
+        if (value.state === 'running' || value.state === 'pending' || value.restoring) timer = setTimeout(() => void load(), interval);
       } catch (reason) { if (active && !controller.signal.aborted && (reason as Error).name !== 'AbortError') setError((reason as Error).message); }
     };
     void load();
@@ -105,6 +105,7 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
       ? `正在按新版本重读本案保存的原文件（${progress.done}/${progress.total}）…`
       : queued ? '已排队：其他案件正在重读，完成后自动开始。' : '已排队按新版本重读本案保存的原文件…'}</p>}
     {status.message && !['running', 'pending', 'reverted'].includes(state) && <p>{status.message}</p>}
+    {status.restoring && <p role="status">正在按新版本补读恢复的原件；这仍是同一次升级，退回照常可用。</p>}
     {state === 'current' && summary && summary.by_currency.map(entry => <p key={entry.currency} className="source-note">
       {`${entry.currency || '未知币种'}（按不同流水计）：新增 ${entry.added} 笔（${entry.added_amount}），移除 ${entry.removed} 笔（${entry.removed_amount}），内容变化 ${entry.changed} 笔`}</p>)}
     {state === 'current' && summary && summary.rows.length > 0 && <details>

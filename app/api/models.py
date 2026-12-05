@@ -975,6 +975,7 @@ class RereadSummary(ContractModel):
     skipped_sources: list[RereadSkippedSource]
     generation: int
     completed_at_utc: str
+    restored: bool = False
 
 
 class RereadApplyRequest(ContractModel):
@@ -1002,6 +1003,7 @@ class RereadStatus(ContractModel):
     queued: bool | None = None
     large: bool = False
     rereadable: int | None = None
+    restoring: bool = False
 
 
 class ImportSessionList(ContractModel):

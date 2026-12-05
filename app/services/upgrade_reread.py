@@ -213,8 +213,6 @@ _FACT_COLUMNS = ("trade_no", "trade_time", "payer_account", "payer_bank", "payee
                  "balance", "currency", "trade_time_utc", "trade_time_offset", "self_account")
 _DISPLAY_COLUMNS = ("trade_time_original", "payer_name", "payee_name", "self_name", "summary", "channel")
 _PAIR_COLUMNS = ("amount", "currency", "payer_account", "payee_account", "trade_time", "trade_time_utc", "balance")
-# The second seed of the 128-bit fingerprints (two 64-bit hashes under different seeds).
-_SEED = "'funds-trace-reread-seed-2'"
 # Original-row identity: original digest, member, member digest, physical row.
 _KEY = ("original", "member_path", "member", "source_row")
 _K = ",".join(_KEY)
@@ -252,8 +250,8 @@ def _follow(case_id):
     for side, source in (("b", "reread_before"), ("a", "reread_after")):
         db.x(f"""create temp table reread_{side}flows as
             select {_K}, flow_id, bool_or(counted) counted, any_value(fact_digest) fact_digest,
-                   any_value(fact_digest2) fact_digest2, any_value(display_digest) display_digest,
-                   any_value(display_digest2) display_digest2, any_value(pair_digest) pair_digest,
+                   any_value(fact_hi) fact_hi, any_value(fact_lo) fact_lo, any_value(display_digest) display_digest,
+                   any_value(both_hi) both_hi, any_value(both_lo) both_lo, any_value(pair_digest) pair_digest,
                    any_value(amount) amount, any_value(currency) currency, any_value(payer_account) payer_account,
                    any_value(payee_account) payee_account, any_value(trade_time) trade_time, any_value(balance) balance
             from {source} where flow_id is not null group by {_K}, flow_id""")
@@ -280,25 +278,27 @@ def _capture(name, case_id, side):
     """
     fact = ",".join(f"f.{column}" for column in _FACT_COLUMNS)
     display = ",".join(f"f.{column}" for column in _DISPLAY_COLUMNS)
-    pair = ",".join(f"f.{column}" for column in _PAIR_COLUMNS)
+    text = lambda columns: "to_json(struct_pack(" + ",".join(f"{column} := f.{column}" for column in columns) + "))"
+    facts, both, pair = text(_FACT_COLUMNS), text((*_FACT_COLUMNS, *_DISPLAY_COLUMNS)), text(_PAIR_COLUMNS)
+    record = ("to_json(struct_pack(k := r.record_key, d := case when r.disposition in ('imported','duplicate') then 'linked' "
+              "else r.disposition end, c := r.reason_code, j := r.details_json, hi := c.hi, lo := c.lo))")
     sources = f"(select {side} from reread_sources)"
     db.x(f"""create temp table {name} as
         with cells as (
-            select source_id, member_path, source_row,
-                   sum(hash(header_row, header_width, column_index, heading, literal, kind)) digest,
-                   sum(hash({_SEED}, header_row, header_width, column_index, heading, literal, kind)) digest2
-            from source_number_cells where case_id=? and source_id in {sources} group by all)
+            select source_id, member_path, source_row, sum(md5_number_upper(cell)) hi, sum(md5_number_lower(cell)) lo
+            from (select *, to_json(struct_pack(h := header_row, w := header_width, c := column_index, t := heading,
+                                                l := literal, k := kind)) cell
+                  from source_number_cells where case_id=? and source_id in {sources}) group by all)
         select s.sha256 original, r.member_path, m.sha256 member, r.source_row, r.source_id, r.record_no, s.filename,
-               hash(r.record_key, case when r.disposition in ('imported','duplicate') then 'linked' else r.disposition end,
-                    r.reason_code, r.details_json, c.digest) record_digest,
-               hash({_SEED}, r.record_key, case when r.disposition in ('imported','duplicate') then 'linked' else r.disposition end,
-                    r.reason_code, r.details_json, c.digest2) record_digest2,
+               md5_number_upper({record}) record_hi, md5_number_lower({record}) record_lo,
                f.id flow_id, e.id is not null counted,
                case when f.id is not null then hash({fact}) end fact_digest,
-               case when f.id is not null then hash({_SEED}, {fact}) end fact_digest2,
+               case when f.id is not null then md5_number_upper({facts}) end fact_hi,
+               case when f.id is not null then md5_number_lower({facts}) end fact_lo,
                case when f.id is not null then hash({display}) end display_digest,
-               case when f.id is not null then hash({_SEED}, {display}) end display_digest2,
-               case when f.id is not null then hash({pair}) end pair_digest,
+               case when f.id is not null then md5_number_upper({both}) end both_hi,
+               case when f.id is not null then md5_number_lower({both}) end both_lo,
+               case when f.id is not null then md5_number({pair}) end pair_digest,
                cast(f.amount as varchar) amount, f.currency, f.payer_account, f.payee_account,
                cast(f.trade_time as varchar) trade_time, cast(f.balance as varchar) balance
         from import_records r
@@ -324,7 +324,7 @@ def _capture(name, case_id, side):
                                                           o := x.origin_name))
                                   from import_materials x where x.case_id=i.case_id and x.source_id=i.source_id)) facts
             from import_sources i where i.case_id=? and i.source_id in {sources})
-        select source_id, reading, hash(facts) digest, hash({_SEED}, facts) digest2 from described""", [case_id])
+        select source_id, reading, md5_number(to_json(facts)) digest from described""", [case_id])
 
 
 def _drop_temp():
@@ -375,42 +375,40 @@ def _diff():
                        from both_sides group by {_K})
         select ranked.*, case when rank <= least(ub, ua) then 'changed' when side='a' then 'added' else 'removed' end kind
         from ranked join sizes using ({_K})""")
-    # Per original row, fixed-size fingerprints of its multisets (count and hash sum) and of its set
-    # of record digests: lists of every flow and record per row exceed the engine's 1 GiB budget on
-    # a million rows (measured) and cannot spill. Each fingerprint is 128 bits, two sums of hashes
-    # under different seeds compared together: a collision would leave the new reading unapplied
-    # (the write rolls back as unchanged), and that is never to happen silently.
+    # Per original row, fixed-size fingerprints instead of lists (lists of every flow and record per
+    # row exceed the engine's 1 GiB budget on a million rows, measured, and cannot spill): the count
+    # and the sums of both 64-bit halves of each element's MD5 over its canonical JSON, apart for
+    # counted and uncounted flows. Each element thus carries 128 independent bits; the 64-bit
+    # hash() digests elsewhere only pair flows. A collision here would leave the new reading
+    # unapplied (the write rolls back as unchanged), and that is never to happen silently.
+    multiset = lambda hi, lo: (f"struct_pack(n := count(*) filter (where counted), h := sum({hi}) filter (where counted), "
+                               f"l := sum({lo}) filter (where counted), un := count(*) filter (where not counted), "
+                               f"uh := sum({hi}) filter (where not counted), ul := sum({lo}) filter (where not counted))")
     db.x(f"""create temp table reread_keys as
-        with fb as (select {_K}, count(*) n, sum(hash(counted, fact_digest)) fi, sum(hash({_SEED}, counted, fact_digest2)) fi2,
-                           sum(hash(counted, fact_digest, display_digest)) di,
-                           sum(hash({_SEED}, counted, fact_digest2, display_digest2)) di2 from reread_bflows group by {_K}),
-             fa as (select {_K}, count(*) n, sum(hash(counted, fact_digest)) fi, sum(hash({_SEED}, counted, fact_digest2)) fi2,
-                           sum(hash(counted, fact_digest, display_digest)) di,
-                           sum(hash({_SEED}, counted, fact_digest2, display_digest2)) di2 from reread_aflows group by {_K}),
-             rb as (select {_K}, sum(distinct record_digest) ri, sum(distinct record_digest2) ri2 from reread_before group by {_K}),
-             ra as (select {_K}, sum(distinct record_digest) ri, sum(distinct record_digest2) ri2 from reread_after group by {_K}),
+        with fb as (select {_K}, {multiset('fact_hi', 'fact_lo')} fi, {multiset('both_hi', 'both_lo')} di
+                    from reread_bflows group by {_K}),
+             fa as (select {_K}, {multiset('fact_hi', 'fact_lo')} fi, {multiset('both_hi', 'both_lo')} di
+                    from reread_aflows group by {_K}),
+             rb as (select {_K}, struct_pack(n := count(*), h := sum(record_hi), l := sum(record_lo)) ri
+                    from (select distinct {_K}, record_hi, record_lo from reread_before) group by {_K}),
+             ra as (select {_K}, struct_pack(n := count(*), h := sum(record_hi), l := sum(record_lo)) ri
+                    from (select distinct {_K}, record_hi, record_lo from reread_after) group by {_K}),
              keys as (select {_K} from reread_before union select {_K} from reread_after),
              money as (select distinct {_K}, true is_content from reread_unmatched),
-             compared as (select keys.*, money.is_content, fb.n bn, fa.n an,
-                                 struct_pack(a := fb.fi, b := fb.fi2) bfi, struct_pack(a := fa.fi, b := fa.fi2) afi,
-                                 struct_pack(a := fb.di, b := fb.di2) bdi, struct_pack(a := fa.di, b := fa.di2) adi,
-                                 struct_pack(a := rb.ri, b := rb.ri2) bri, struct_pack(a := ra.ri, b := ra.ri2) ari
+             compared as (select keys.*, money.is_content, fb.fi bfi, fa.fi afi, fb.di bdi, fa.di adi, rb.ri bri, ra.ri ari
                           from keys left join money using ({_K}) left join fb using ({_K}) left join fa using ({_K})
                           left join rb using ({_K}) left join ra using ({_K}))
-        select {_K}, case when is_content then 'content' when bn is distinct from an or bfi is distinct from afi then 'other'
+        select {_K}, case when is_content then 'content' when bfi is distinct from afi then 'other'
                           when bdi is distinct from adi then 'display' else 'other' end kind
-        from compared where is_content or bn is distinct from an or bfi is distinct from afi
-           or bri is distinct from ari or bdi is distinct from adi""")
+        from compared where is_content or bfi is distinct from afi or bri is distinct from ari or bdi is distinct from adi""")
     counts = db.q_raw("""select count(distinct flow_id) filter (where kind='added' and side='a') added,
             count(distinct flow_id) filter (where kind='removed' and side='b') removed,
             count(distinct flow_id) filter (where kind='changed' and side='a') changed from reread_unmatched""")[0]
     rows = db.q_raw("select count(*) filter (where kind='display') display, count(*) filter (where kind='other') other from reread_keys")[0]
     elsewhere = abs(db.q_raw("""select coalesce(sum(case side when 'a' then n else -n end), 0) n
         from reread_elsewhere""")[0]["n"])
-    sources = db.q_raw("""select count(*) filter (where b.digest is distinct from a.digest or b.digest2 is distinct from a.digest2)
-                reread_by_reading,
-            count(*) filter (where b.digest is distinct from a.digest or b.digest2 is distinct from a.digest2
-                             or b.reading is distinct from a.reading) n
+    sources = db.q_raw("""select count(*) filter (where b.digest is distinct from a.digest) reread_by_reading,
+            count(*) filter (where b.digest is distinct from a.digest or b.reading is distinct from a.reading) n
         from reread_sources p
         left join reread_before_src b on b.source_id=p.old_source left join reread_after_src a on a.source_id=p.new_source""")[0]
     summary = {"added": counts["added"], "removed": counts["removed"], "changed": counts["changed"],
@@ -774,21 +772,33 @@ def _large(case_id):
 
 
 def reread_case(case_id):
-    """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``."""
+    """Re-read one case; returns ``current``, ``unchanged``, ``waiting``, ``review``, ``deferred`` or ``failed``.
+
+    A case this generation already read is read again only for originals that were unreadable
+    then and are back (``_due``): that is the same upgrade. It keeps the case's state, its
+    snapshot from before this generation and its revert, and a revert undoes both reads.
+    """
     from . import imports
     with db._lock:
         row = _row(case_id) or {}
+        restoring = (row.get("generation") or 0) >= REREAD_GENERATION
         if _busy(case_id):
-            _set(case_id, state="waiting")
+            if not restoring:
+                _set(case_id, state="waiting")
             return "waiting"
-        if not row.get("forced") and _large(case_id):
+        if not restoring and not row.get("forced") and _large(case_id):
             _set(case_id, state="deferred")
             return "deferred"
         sources, missing = _candidates(case_id)
         previous = row
+        # Added to the revision of this generation (its snapshot stays the one revert point).
+        appending = restoring and previous.get("state") == "current" and bool(previous.get("snapshot_dir"))
         with db.transaction():
-            _set(case_id, state="running", progress_done=0, progress_total=len(sources),
-                 attempts=(row.get("attempts") or 0) + 1)
+            if restoring:
+                _set(case_id, restore_due=True, progress_done=0, progress_total=len(sources))
+            else:
+                _set(case_id, state="running", progress_done=0, progress_total=len(sources),
+                     attempts=(row.get("attempts") or 0) + 1)
     # An original that cannot be read now is listed as unreadable under this generation; the case
     # records this generation as always (it schedules, and names what a revert declines). A start
     # reads such an original again once it is back, only after a re-read that finished (``_due``).
@@ -805,19 +815,26 @@ def reread_case(case_id):
             time.sleep(0)  # yield to request threads between originals
         if not prepared:
             raise _Unchanged()
-        staging = revision_root() / str(case_id) / uuid.uuid4().hex
-        with db.transaction():
-            _set(case_id, staging_dir=str(staging))
+        directory = Path(previous["snapshot_dir"]) if appending else revision_root() / str(case_id) / uuid.uuid4().hex
+        if not appending:
+            staging = directory
+            with db.transaction():
+                _set(case_id, staging_dir=str(staging))
         with db.import_transaction():
             old_ids = [old["import_id"] for old, *_ in prepared]
             new_ids = [new_id for _, new_id, *_ in prepared]
             still = db.q_raw("""select count(*) n from import_source_operations where case_id=? and active
                 and source_id in (select unnest(?::varchar[]))""", [case_id, old_ids])[0]["n"]
-            if _busy(case_id, new_ids) or still != len(old_ids):
+            now = _row(case_id) or {}
+            # A revert finished meanwhile wins: a reverted case is not read again (review M-4).
+            if (_busy(case_id, new_ids) or still != len(old_ids)
+                    or restoring and (now.get("state") != previous.get("state")
+                                      or (now.get("declined_generation") or 0) >= REREAD_GENERATION)):
                 raise _Moved()
             try:
                 _hold(case_id, dict(zip(old_ids, new_ids)))
-                _snapshot(case_id, staging)
+                if not appending:
+                    _snapshot(case_id, staging)
                 for old, *_ in prepared:
                     imports._withdraw_batch(case_id, old["batch_id"])
                 own_retained_flows(case_id)
@@ -840,8 +857,7 @@ def reread_case(case_id):
                     raise _Unchanged(_labels())
                 summary.pop("_read")
                 _carry_over(case_id)
-                db.con().execute(f"""copy (select new_id, old_id from reread_pairs where old_id<>new_id)
-                    to {_quoted(staging / 'mapping.parquet')} (format parquet, row_group_size {_ROW_GROUP})""")
+                mapping = _write_mapping(directory, previous.get("mapping_file") if appending else None)
                 lost = db.q_raw("""select count(distinct m.flow_id) n from mirror_decision_members m
                     where m.case_id=? and m.flow_id in (select flow_id from reread_bflows)
                       and not exists (select 1 from flows f where f.case_id=m.case_id and f.id=m.flow_id)""", [case_id])[0]["n"]
@@ -851,13 +867,16 @@ def reread_case(case_id):
             _release()
             summary.update(verdicts_to_confirm=lost, skipped_sources=skipped, generation=REREAD_GENERATION,
                            sessions=new_ids, completed_at_utc=_now().isoformat(timespec="seconds") + "Z")
+            if appending:
+                summary = _combined(json.loads(previous["summary_json"]), summary)
             analysis_snapshot.invalidate(case_id)
-            if previous.get("snapshot_dir"):
+            if previous.get("snapshot_dir") and not appending:
                 _queue_folder(previous["snapshot_dir"])
-            _set(case_id, generation=REREAD_GENERATION, state="current", snapshot_dir=str(staging), staging_dir=None,
+            _set(case_id, generation=REREAD_GENERATION, state="current", snapshot_dir=str(directory), staging_dir=None,
                  summary_json=json.dumps(summary, ensure_ascii=False), write_revision=analysis_snapshot.revision(case_id),
-                 progress_done=len(sources), code_identity=imports.code_identity(), attempts=0, forced=False,
-                 tracked_digest=_tracked_digest(case_id), review_json=json.dumps(skipped, ensure_ascii=False))
+                 progress_done=len(sources), attempts=0, forced=False, restore_due=False, mapping_file=mapping,
+                 tracked_digest=_tracked_digest(case_id), review_json=json.dumps(skipped, ensure_ascii=False),
+                 **({} if appending else {"code_identity": imports.code_identity()}))
         _drain_folders()
         return "current"
     except _Unchanged as unchanged:
@@ -867,34 +886,85 @@ def reread_case(case_id):
             # The originals read alike are marked read under this generation, in place; a source whose
             # reading label alone differs records the current one, without rewriting a record (review 中1).
             _mark_read(case_id, [old for old, *_ in prepared], unchanged.args[0] if unchanged.args else ())
-            state = previous.get("state") if previous.get("state") in ("current", "reverted") else "none"
-            _set(case_id, generation=REREAD_GENERATION, staging_dir=None, attempts=0, forced=False, state=state,
-                 progress_done=len(sources), review_json=json.dumps(skipped, ensure_ascii=False),
-                 **_unreachable(previous, state))
+            if restoring:  # the same upgrade: its state, snapshot and revert stay as they are
+                _set(case_id, restore_due=False, progress_done=len(sources), review_json=json.dumps(skipped, ensure_ascii=False))
+            else:
+                state = previous.get("state") if previous.get("state") in ("current", "reverted") else "none"
+                _set(case_id, generation=REREAD_GENERATION, staging_dir=None, attempts=0, forced=False, state=state,
+                     progress_done=len(sources), review_json=json.dumps(skipped, ensure_ascii=False),
+                     **_unreachable(previous, state))
         _drain_folders()
         return "unchanged"
     except _NeedsReview as reasons:
         _discard(prepared, staging)
         with db.transaction():
             # Not one source of the case is written: the user reviews before any new reading applies.
-            _set(case_id, generation=REREAD_GENERATION, staging_dir=None, state="review", attempts=0, forced=False,
-                 review_json=json.dumps([*skipped, *reasons.args[0]], ensure_ascii=False), **_unreachable(previous, "review"))
+            if appending:
+                _set(case_id, restore_due=False, review_json=json.dumps([*skipped, *reasons.args[0]], ensure_ascii=False))
+            else:
+                _set(case_id, generation=REREAD_GENERATION, staging_dir=None, state="review", attempts=0, forced=False,
+                     restore_due=False, review_json=json.dumps([*skipped, *reasons.args[0]], ensure_ascii=False),
+                     **_unreachable(previous, "review"))
         _drain_folders()
         return "review"
     except _Moved:
         _discard(prepared, staging)
         with db.transaction():
-            _set(case_id, staging_dir=None, state="waiting", attempts=0)
+            if restoring:
+                _set(case_id, restore_due=False)
+            else:
+                _set(case_id, staging_dir=None, state="waiting", attempts=0)
         return "waiting"
     except Exception as error:
         diagnostics.record("import_failed", error=error, code="upgrade_reread_failed")
         _discard(prepared, staging)
         with db.transaction():
-            _set(case_id, generation=REREAD_GENERATION, staging_dir=None, state="failed", attempts=0, forced=False,
-                 summary_json=json.dumps({"error": type(error).__name__}, ensure_ascii=False),
-                 **_unreachable(previous, "failed"))
+            if appending:
+                # The revision of this generation and its revert stay; the originals that came back are
+                # listed as not read again, and are not retried at every start.
+                _set(case_id, restore_due=False, review_json=json.dumps(
+                    [*skipped, *(_review_item(old, RESTORE_FAILED) for old, *_ in prepared)], ensure_ascii=False))
+            else:
+                _set(case_id, generation=REREAD_GENERATION, staging_dir=None, state="failed", attempts=0, forced=False,
+                     restore_due=False, summary_json=json.dumps({"error": type(error).__name__}, ensure_ascii=False),
+                     **_unreachable(previous, "failed"))
         _drain_folders()
         return "failed"
+
+
+def _write_mapping(directory, earlier):
+    """Inside the write: the file mapping every flow of the case now back to the flow it replaced
+    before this generation; a read added to the revision composes with the earlier mapping."""
+    name = f"mapping-{uuid.uuid4().hex}.parquet"
+    pairs = "select new_id, old_id from reread_pairs where old_id<>new_id"
+    if earlier:
+        first = _quoted(directory / earlier)
+        pairs = f"""with r as ({pairs}), m0 as (select new_id, old_id from read_parquet({first}))
+            select r.new_id, coalesce(m0.old_id, r.old_id) old_id from r left join m0 on m0.new_id=r.old_id
+            union all select new_id, old_id from m0 where new_id not in (select old_id from r)"""
+    db.con().execute(f"copy ({pairs}) to {_quoted(directory / name)} (format parquet, row_group_size {_ROW_GROUP})")
+    return name
+
+
+def _combined(earlier, later):
+    """The summary of this generation's revision with a read of originals that came back added."""
+    from decimal import Decimal
+    combined = {**earlier, "restored": True, "completed_at_utc": later["completed_at_utc"],
+                "skipped_sources": later["skipped_sources"],
+                "sessions": [*earlier.get("sessions", []), *later.get("sessions", [])]}
+    for key in ("added", "removed", "changed", "display", "other", "sources", "total", "verdicts_to_confirm"):
+        combined[key] = (earlier.get(key) or 0) + (later.get(key) or 0)
+    currencies = {entry["currency"]: dict(entry) for entry in earlier.get("by_currency", [])}
+    for entry in later.get("by_currency", []):
+        into = currencies.setdefault(entry["currency"], {"currency": entry["currency"], "added": 0, "removed": 0, "changed": 0,
+                                                         "added_amount": "0.00", "removed_amount": "0.00"})
+        for key in ("added", "removed", "changed"):
+            into[key] += entry[key]
+        for key in ("added_amount", "removed_amount"):
+            into[key] = format(Decimal(into[key]) + Decimal(entry[key]), ".2f")
+    combined["by_currency"] = [currencies[key] for key in sorted(currencies)]
+    combined["rows"] = [*earlier.get("rows", []), *later.get("rows", [])][:_SAMPLES]
+    return combined
 
 
 def _mark_read(case_id, originals, labels):
@@ -969,10 +1039,15 @@ def cleanup():
 
 
 def _mark_due():
-    """Before the first screen: the cases this start will re-read show as pending at once."""
+    """Before the first screen: the cases this start will re-read show as pending at once. A case
+    this generation already read, to be read again for originals that came back, keeps its state
+    (and its revert): it is marked apart (review M-1)."""
     with db.transaction():
         for case_id in _due():
-            if (_row(case_id) or {}).get("state") not in ("running", "failed"):
+            row = _row(case_id) or {}
+            if (row.get("generation") or 0) >= REREAD_GENERATION:
+                _set(case_id, restore_due=True)
+            elif row.get("state") not in ("running", "failed"):
                 _set(case_id, state="pending", progress_done=0, progress_total=len(_eligible(case_id)))
 
 
@@ -1097,7 +1172,8 @@ def status(case_id):
                 if state in ("running", "pending") else None,
                 "summary": summary, "message": message,
                 "revert_available": state == "current" and blocked is None, "revert_blocked": blocked,
-                "needs_review": review, "large": _large(case_id), "rereadable": rereadable}
+                "needs_review": review, "large": _large(case_id), "rereadable": rereadable,
+                "restoring": bool(row.get("restore_due"))}
 
 
 def _still_to_review(case_id, row):
@@ -1137,6 +1213,7 @@ DEFERRED = "案件较大，待案件包分片功能上线后再重读"
 # generation; listed as RESTORED once it can be read again.
 MISSING = "source_missing"
 RESTORED = "source_restored"
+RESTORE_FAILED = "restore_failed"
 REVIEWED = "待核原件已处理完"
 _STATES = {
     "deferred": DEFERRED,
@@ -1164,6 +1241,10 @@ def _blocked(case_id, row):
 
 
 def _message(summary):
+    return _summary_text(summary) + ("（含恢复原件后的补读）" if summary.get("restored") else "") + "。"
+
+
+def _summary_text(summary):
     # Counted as distinct flows, the unit of the currency lines (review L5); display
     # information and other persisted facts count original rows (review L6).
     text = (f"本次升级改了 {summary['total']} 笔流水（按不同流水计）：新增 {summary['added']}，"
@@ -1175,7 +1256,7 @@ def _message(summary):
         text += "；另有 " + "，".join(extra)
     if summary.get("verdicts_to_confirm"):
         text += f"；其中 {summary['verdicts_to_confirm']} 笔原有认定需重新确认"
-    return text + "。"
+    return text
 
 
 def revert(case_id):
@@ -1195,7 +1276,7 @@ def revert(case_id):
         for table, entry in manifest["tables"].items():
             if _file_digest(directory / f"{table}.parquet") != entry["sha256"]:
                 raise ServiceError(409, "reread_revert_unavailable", "上一修订的快照已损坏，不能退回")
-        mapping = _quoted(directory / "mapping.parquet")
+        mapping = _quoted(directory / (row.get("mapping_file") or "mapping.parquet"))
         db.x("create temp table reread_tracked as select flow_id,canvas_id,tracked_at from tracked_flows where case_id=?",
              [case_id])
         try:
@@ -1229,7 +1310,8 @@ def revert(case_id):
             db.x("update import_sessions set request_json=? where import_id=?", [imports._json(request), session["import_id"]])
         analysis_snapshot.invalidate(case_id)
         _queue_folder(row["snapshot_dir"])
-        _set(case_id, state="reverted", declined_generation=REREAD_GENERATION, snapshot_dir=None)
+        _set(case_id, state="reverted", declined_generation=REREAD_GENERATION, snapshot_dir=None, restore_due=False,
+             mapping_file=None)
     _drain_folders()
     return status(case_id)
 

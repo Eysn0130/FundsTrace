@@ -116,6 +116,22 @@ _FATAL = re.compile(r"Fatal Python error: ([A-Za-z ]{1,60})")
 _FRAME = re.compile(r'\s*File "(?P<file>[^"]*)", line (?P<line>\d+) in (?P<function>[A-Za-z0-9_<>.]{1,80})')
 
 
+def _module(source):
+    """This program's module a crash frame names, from the real root of the app package; anything else is ?.
+
+    A directory name of the user's (``…/app/…`` elsewhere) never enters a record."""
+    from pathlib import Path
+    root = Path(__file__).resolve().parent
+    try:
+        relative = Path(source).resolve().relative_to(root)
+    except (OSError, ValueError, RuntimeError):
+        return "?"
+    if relative.suffix != ".py":
+        return "?"
+    module = ".".join(("app", *relative.with_suffix("").parts))
+    return module if re.fullmatch(r"[A-Za-z0-9_.]{1,120}", module) else "?"
+
+
 def _crash_entry(text):
     """The kind of fatal error and the crashing thread's code locations (module, function, line); no paths."""
     fatal = _FATAL.search(text)
@@ -127,11 +143,7 @@ def _crash_entry(text):
             continue
         found = _FRAME.match(line)
         if current and found and len(frames) < _FRAMES:
-            source = found["file"].replace("\\", "/")
-            module = ("app." + source.rsplit("/app/", 1)[1][:-3].replace("/", ".") if "/app/" in source
-                      and source.endswith(".py") else "?")
-            frames.append({"module": module if re.fullmatch(r"[A-Za-z0-9_.]{1,120}", module) else "?",
-                           "function": found["function"], "line": int(found["line"])})
+            frames.append({"module": _module(found["file"]), "function": found["function"], "line": int(found["line"])})
     return {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "event": "process_crashed",
             "code": code if _FIELDS["code"].fullmatch(code or "") else "fatal_error", "frames": frames}
 
