@@ -455,7 +455,9 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
     if not record:
         marks.update({(path, row): {"role": role} for row, role in roles.items()})
     marks.update({(path, row): {"role": role} for row, role in rescue_roles.items() if role})
-    kept = {} if record else {row: reason for row in by_row if (reason := failure(row)) in _KEPT_FAILURES}
+    # Every row the pairing refused and nothing else decided keeps the
+    # pairing's own finding, as the same row of an archive does.
+    kept = {} if record else {row: reason for row in by_row if (reason := failure(row)) and row not in rescued}
     if not extra and not suspects and not pairs and not held:
         _keep_failures(part, kept)
         return part
@@ -479,8 +481,8 @@ def _refuse(record, failure):
 
 
 def _keep_failures(part, kept):
-    """A standalone table's row the pairing could not place keeps that
-    finding, as the same row of an archive does (review Low 3)."""
+    """A standalone table's row the pairing refused keeps that finding while
+    it stays unresolved, as the same row of an archive does."""
     for record in part["records"]:
         if record["source_row"] in kept and record["disposition"] == "unresolved":
             _refuse(record, kept[record["source_row"]])

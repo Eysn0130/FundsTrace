@@ -136,13 +136,20 @@ _ACTION_IN = re.compile("|".join(ACTION_IN))
 # A column marking reversals (D6) and the values that mark one.
 REVERSAL_MARK_HEADINGS = frozenset(("是否冲正", "冲正标志", "冲正标识", "冲正标记", "是否冲正交易", "是否沖正"))
 REVERSAL_MARK_VALUES = frozenset(("是", "y", "yes"))
-# 撤销 alone names many business actions (撤销冻结, 撤销预约): it reverses a
-# transaction only beside a transaction word, or as a whole cell (review M1).
+# 撤销 reverses a transaction unless it revokes one of a closed list of
+# non-transaction objects (撤销预约, 撤销挂失, …), is negated (未撤销, 不可撤销)
+# or sits in a row table_status reads as a limit action (撤销冻结,
+# 预授权撤销). A missed object only holds a negative for the balance chain or
+# 2+1; it never books a wrong amount (review of be8b34c).
 _REVOKE = ("撤销", "撤銷")
 _REVERSAL = re.compile("|".join(word for word in REVERSAL_WORDS if word not in _REVOKE))
-_TRANSACTION_WORDS = r"(?:交易|转账|轉賬|轉帳|支付|汇款|匯款|消费|消費|付款)"
-_REVOKED = re.compile(rf"(?:撤销|撤銷){_TRANSACTION_WORDS}|{_TRANSACTION_WORDS}(?:撤销|撤銷)")
-_CELLS = re.compile(r"[；;,，、\s]+")
+NON_TRANSACTION_REVOCATIONS = ("预约", "委托", "账户", "帐户", "挂失", "授权", "止付", "圈存", "冻结", "签约", "绑定",
+                               "申请", "登记")
+_NOT_REVOKED = re.compile(r"(?:不可|无法|不能)\s*(?:撤销|撤銷)|(?:撤销|撤銷)\s*[-—:：（(]?\s*(?:"
+                          + "|".join(NON_TRANSACTION_REVOCATIONS) + ")")
+_REVOKED = re.compile(r"撤销|撤銷")
+# A refund reversed (退货撤销) is a reversal, not a refund.
+_REFUND_REVOKED = re.compile("(?:" + "|".join(REFUND_WORDS) + r")\s*(?:撤销|撤銷)")
 _REFUND = re.compile("|".join(REFUND_WORDS))
 _NEGATED = re.compile(r"(?:未|非|不|无|無|没有|沒有|没|沒|并未|尚未|未经|未經|未被)\s*(?:" + "|".join(REVERSAL_WORDS + REFUND_WORDS) + ")")
 # F69: the original a reversal names in its own text (原交易流水号：…, 原流水号…).
@@ -163,12 +170,11 @@ def reversal(text):
     text = _NEGATED.sub(" ", text or "")
     if table_status.action(text) in {"hold", "unclear"}:
         return False
-    return bool(_REVERSAL.search(text) or _REVOKED.search(text)
-                or any(cell in _REVOKE for cell in _CELLS.split(text)))
+    return bool(_REVERSAL.search(text) or _REVOKED.search(_NOT_REVOKED.sub(" ", text)))
 
 
 def refund(text):
-    return bool(_REFUND.search(_NEGATED.sub(" ", text or "")))
+    return bool(_REFUND.search(_REFUND_REVOKED.sub(" ", _NEGATED.sub(" ", text or ""))))
 
 
 def original_number(text):
@@ -582,10 +588,11 @@ def _unmatched_marks(facts, paired, outcomes, included):
             beside = [item for item in members[max(index - 1, 0):index] + members[index + 1:index + 2]
                       if item["amount"] == fact["amount"] and not item.get("reversal")
                       and (item["path"], item["row"]) not in paired and undirected(item)]
-            mark = {"role": "reversal", "note": UNMATCHED_NOTE}
             why = "原交易未定，与冲正行相邻、金额相等"
-            if len(beside) == 1:
-                mark["suspect"] = (beside[0]["row"], why)
+            # Counted or waiting, an unmatched reversal is dotted and counted
+            # in exports (review of be8b34c), with its neighbour when unique.
+            mark = {"role": "reversal", "note": UNMATCHED_NOTE,
+                    "suspect": (beside[0]["row"], why) if len(beside) == 1 else (None, "原交易未定")}
             marks[key] = mark
             for item in beside:
                 marks.setdefault((item["path"], item["row"]), {

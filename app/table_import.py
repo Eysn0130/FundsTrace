@@ -4842,8 +4842,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # by its proven direction and both rows say so. F69: so is a reversal
         # whose original is not found and the row beside it.
         partner, why = reading.get("suspect") or reversal_role["suspect"]
-        notes[table_amount_sign.SUSPECT_FIELD] = str(partner)
-        notes[table_amount_sign.SUSPECT_REASON_FIELD] = f"可能为冲正对（与第 {partner} 行），未能证明：{why}"
+        notes[table_amount_sign.SUSPECT_FIELD] = "" if partner is None else str(partner)
+        notes[table_amount_sign.SUSPECT_REASON_FIELD] = (f"可能为冲正对（与第 {partner} 行），未能证明：{why}"
+                                                         if partner is not None else f"可能为冲正，未能证明：{why}")
     if reading is not None and reading.get("card"):
         # F53: a liability book; a deposit-type balance chain must not read it.
         notes[table_amount_sign.BOOK_KIND_FIELD] = table_amount_sign.LIABILITY_BOOK

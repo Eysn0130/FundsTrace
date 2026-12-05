@@ -1026,8 +1026,11 @@ def reversal_suspect_note(case_id, flow_id):
         order by r.source_id,r.record_no limit 1""", [case_id, int(flow_id)])
     if not rows:
         return None
-    reason = json.loads(rows[0]["details_json"]).get(SUSPECT_REASON_FIELD, "")
-    return f"原第 {rows[0]['source_row']} 行：{reason}。两条都按余额等证明的方向计入（证明不了的待判定）。"
+    details = json.loads(rows[0]["details_json"])
+    reason = details.get(SUSPECT_REASON_FIELD, "")
+    # An unmatched reversal has no partner row: only this row is stated.
+    rows_counted = "两条都" if details.get(SUSPECT_FIELD) else "本行"
+    return f"原第 {rows[0]['source_row']} 行：{reason}。{rows_counted}按余额等证明的方向计入（证明不了的待判定）。"
 
 
 def attach_graph(case_id, canvas_id, result, view=None):
