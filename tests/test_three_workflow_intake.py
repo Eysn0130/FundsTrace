@@ -478,7 +478,13 @@ def test_directory_retains_unreadable_member_and_writes_only_verified_observatio
     ]
     route = f"/api/v1/cases/{case}/imports/directory/preview"
     files = [("files", item) for item in sources]
-    assert client.post(route, files=files).status_code == 400
+    # Without the trial the damaged workbook (and the unsupported PDF) are
+    # listed as not imported; the rest of the folder previews (previously the
+    # whole folder got HTTP 400).
+    ordinary = client.post(route, files=files)
+    assert ordinary.status_code == 200, ordinary.text
+    assert [failure["member_path"] for failure in ordinary.json()["table_summary"]["member_failures"]] == [
+        "looks-like-ledger.pdf", "nested/damaged.xlsx"]
     enable(client, monkeypatch)
     res = client.post(route, files=files)
     assert res.status_code == 200, res.text

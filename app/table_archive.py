@@ -13,8 +13,9 @@ import re
 from pathlib import PurePosixPath
 import stat
 import zipfile
+import zlib
 
-from . import feedback_import, table_import, table_cancellations, import_attachments, pdf_text_observations, rar_archive
+from . import feedback_import, table_import, table_cancellations, import_attachments, import_progress, pdf_text_observations, rar_archive, table_xls
 
 
 IDENTITY_PROFILE = "funds-trace-table-archive-v1"
@@ -119,6 +120,39 @@ EVIDENCE_MAX_RECORDS = 2_000_000
 EVIDENCE_MAX_EXPANDED_BYTES = 1024 * 1024 * 1024
 MAX_DEPTH = 2
 MEMBER_RETENTION_POLICY = "archive-member-retention-v1"
+# Recorded per session: operating-system metadata is never read as a table (it
+# is retained as a non-business attachment) and a member that cannot be read is
+# retained as an unreadable member instead of failing the whole directory or
+# archive. Sessions without it keep their original reading.
+MEMBER_ISOLATION_POLICY = "archive-member-isolation-v1"
+EMPTY_MEMBER_REASON = "空文件"
+DAMAGED_CONTAINER_REASON = "压缩包损坏或不完整"
+ENCRYPTED_MEMBER_REASON = "压缩包已加密，需要密码"
+# Member names an isolated session reads, so it may retain them as unreadable.
+ISOLATED_MEMBER_KINDS = frozenset((".csv", ".tsv", ".txt", ".dat", ".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm",
+                                   ".docx", ".zip", ".rar", ".7z"))
+ENCRYPTED_ARCHIVE_MESSAGE = "压缩包已加密，需要密码；请解除密码后重新上传"
+# The currency notes and defaulted members one package read reports (never stored).
+UPLOAD_NOTES_KEY = "_upload_currency_notes"
+# Whether one package read kept anything (a table or a document), and what it could not read.
+UPLOAD_KEPT_KEY = "_upload_kept"
+
+
+def nothing_kept_message(unread):
+    listed = "；".join(f"{path}（{reason}）" for path, reason in unread[:5])
+    return f"压缩包或文件夹中的文件都已损坏、加密、为空或文字编码无法识别，没有可以收下的资料：{listed}"
+# Package limits an upload may exceed as a whole and still be imported in
+# batches of whole members, each batch keeping every limit.
+BATCH_LIMIT_ERRORS = frozenset(("反馈包成员数超出安全处理范围", "反馈包累计展开量超出安全处理范围", "反馈包记录数超出安全处理范围"))
+# Bounds on one upload split into batches: declared members and expansion.
+MAX_BATCHED_MEMBERS = 4 * EVIDENCE_MAX_MEMBERS
+MAX_BATCHED_EXPANDED_BYTES = 4 * EVIDENCE_MAX_EXPANDED_BYTES
+# Whole-package refusals raised while reading one member; isolating them would
+# change what the package as a whole is allowed to mean.
+_PACKAGE_MEMBER_ERRORS = frozenset((
+    "新反馈包包含需使用原规则的旧版交易表，整包未接纳；未降级解释资金记录",
+    "反馈包记录数超出安全处理范围",
+))
 UNREADABLE_REASON = "intake_member_unreadable"
 RETENTION_DETAIL = "member_retention_policy"
 INTAKE_ROLE_DETAIL = "intake_material_role"
@@ -201,9 +235,17 @@ def should_parse(source, *, native_observations=False, retain_opaque=False):
                 return True
             if any(info.filename.lower().endswith((".xlsx", ".xls", ".txt", ".tsv")) for info in infos):
                 return True
+            # A member of any other kind (PDF, image, a suffixless fixed-width
+            # file) is read like a directory member: retained and listed as
+            # not imported, never a reason to refuse the whole package.
+            if any(not info.is_dir() and not system_metadata(info.filename)
+                   and PurePosixPath(info.filename).suffix.lower() not in {".csv", ".zip", ".rar"} for info in infos):
+                return True
             legacy, ordinary = False, False
+            unreadable = False
             for info in infos:
-                if info.filename.lower().endswith(".csv") and not info.flag_bits & 1:
+                if (info.filename.lower().endswith(".csv") and not info.flag_bits & 1
+                        and not system_metadata(info.filename)):
                     with archive.open(info) as stream:
                         sample = stream.read(65536)
                     if retain_opaque:
@@ -213,9 +255,11 @@ def should_parse(source, *, native_observations=False, retain_opaque=False):
                     header, _ = _header(sample)
                     legacy = legacy or frozenset(header) == frozenset(feedback_import.COLUMNS)
                     ordinary = ordinary or bool(header and frozenset(header) not in {frozenset(value) for value in feedback_import.SCHEMAS.values()})
+                    # An empty or undecodable CSV is listed as not imported by the table reading.
+                    unreadable = unreadable or not header
             if native_observations and legacy:
                 return True
-            if ordinary and not legacy:
+            if (ordinary or unreadable) and not legacy:
                 return True
             if any(not info.is_dir() and info.filename.lower().endswith((".zip", ".rar")) for info in infos):
                 return True
@@ -232,52 +276,227 @@ def should_parse(source, *, native_observations=False, retain_opaque=False):
     return False
 
 
-def evidence_profile(source):
-    """Opt actual XLS members into the XLS-capable profile without reading business table payloads.
+def system_metadata(path):
+    """Finder/Explorer bookkeeping files carry no statement content."""
+    parts = path.split("/")
+    name = parts[-1]
+    return "__MACOSX" in parts[:-1] or name.startswith("._") or name.casefold() in {".ds_store", "thumbs.db"}
 
-    Only nested ZIP payloads are opened to inspect their member metadata. The
-    normal parser still validates every leaf and owns the public error. A
-    container by itself must not upgrade historical CSV interpretation.
+
+def encrypted(source):
+    """Whether a ZIP or 7z needs a password; malformed input is left to the reader."""
+    try:
+        source.seek(0)
+        if rar_archive.is_rar(source):
+            return False
+        with rar_archive.open_archive(source) as archive:
+            return any(info.flag_bits & 1 for info in archive.infolist())
+    except rar_archive.EncryptedArchive:
+        return True
+    except (OSError, ValueError, zipfile.BadZipFile, RuntimeError):
+        return False
+    finally:
+        source.seek(0)
+
+
+def leaf_readings(source):
+    """The reading of every leaf, by its name and leading bytes (nested containers opened).
+
+    A damaged or locked nested container stands as its own leaf: it is listed
+    as not imported. None means the listing itself breaks a limit or rule,
+    which the reading then reports for the whole upload.
     """
-    budget = {"members": 0, "bytes": 0}
+    try:
+        source.seek(0)
+        return set(_leaf_suffixes(source, peek=True))
+    except (OSError, ValueError, zipfile.BadZipFile, RuntimeError):
+        return None
+    finally:
+        source.seek(0)
 
-    def contains_xls(stream, depth=0):
-        with rar_archive.open_archive(stream) as archive:
-            names = set()
+
+def needs_directory_rules(source, readings=None):
+    """A table archive with a leaf the CSV-only reading cannot take is read like a directory."""
+    readings = leaf_readings(source) if readings is None else readings
+    return bool(readings) and any(reading != ".csv" for reading in readings)
+
+
+def member_batches(source):
+    """Top-level members in archive order, packed into batches within the CSV-only limits.
+
+    Only the listing is read. A nested container stays one member of its
+    batch. The batch reading re-validates every member and limit.
+    """
+    source.seek(0)
+    try:
+        with rar_archive.open_archive(source) as archive:
+            batches, current, size, total, count, names = [], [], 0, 0, 0, set()
             for info in archive.infolist():
-                budget["members"] += 1
-                if budget["members"] > EVIDENCE_MAX_MEMBERS:
-                    raise ValueError("profile_member_limit")
                 name = _path(info.orig_filename)
-                if name in names or info.flag_bits & 1 or stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK:
-                    raise ValueError("invalid_profile_member")
+                if name in names:
+                    raise table_import.TableImportError("反馈包包含重复成员路径")
                 names.add(name)
+                if info.flag_bits & 1:
+                    raise table_import.TableImportError(ENCRYPTED_ARCHIVE_MESSAGE)
+                if stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK:
+                    raise table_import.TableImportError("反馈包不接受加密成员或符号链接")
                 if info.is_dir():
                     continue
                 if not 0 <= info.file_size <= MAX_MEMBER_BYTES:
-                    raise ValueError("profile_member_size_limit")
-                budget["bytes"] += info.file_size
-                if budget["bytes"] > EVIDENCE_MAX_EXPANDED_BYTES:
-                    raise ValueError("profile_expanded_size_limit")
-                suffix = PurePosixPath(name).suffix.lower()
-                if suffix == ".xls":
-                    return True
-                if suffix in {".zip", ".rar"}:
-                    if depth >= MAX_DEPTH:
-                        raise ValueError("profile_depth_limit")
-                    with archive.open(info) as member:
-                        payload = member.read(MAX_MEMBER_BYTES + 1)
-                    if len(payload) != info.file_size:
-                        raise ValueError("profile_member_size_mismatch")
-                    if info.filename.lower().endswith(".rar") and not rar_archive.is_rar(io.BytesIO(payload)):
-                        continue  # Opaque historical attachments retain their own disposition.
-                    if contains_xls(io.BytesIO(payload), depth + 1):
-                        return True
-            return False
+                    raise table_import.TableImportError("反馈包单成员超出安全处理大小")
+                count, total = count + 1, total + info.file_size
+                if count > MAX_BATCHED_MEMBERS:
+                    raise table_import.TableImportError(_batched_limit_message("members"))
+                if total > MAX_BATCHED_EXPANDED_BYTES:
+                    raise table_import.TableImportError(_batched_limit_message("expanded"))
+                if current and (len(current) >= MAX_MEMBERS or size + info.file_size > MAX_EXPANDED_BYTES):
+                    batches.append(current)
+                    current, size = [], 0
+                current.append(info.orig_filename)
+                size += info.file_size
+            return batches + [current] if current else batches
+    except rar_archive.EncryptedArchive:
+        raise table_import.TableImportError(ENCRYPTED_ARCHIVE_MESSAGE) from None
+    except rar_archive.ArchiveLimitError as error:
+        # The same limits, in the same words, whatever the archive format.
+        raise table_import.TableImportError(_batched_limit_message(error.kind)) from None
+    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError) as error:
+        if isinstance(error, table_import.TableImportError):
+            raise
+        raise table_import.TableImportError("反馈包读取或完整性校验失败，整包未接纳") from None
+    finally:
+        source.seek(0)
 
+
+def write_batch(source, names, target):
+    """Copy the named top-level members, bytes and paths unchanged, into a new ZIP."""
+    source.seek(0)
+    try:
+        with rar_archive.open_archive(source, decoded_limit=MAX_BATCHED_EXPANDED_BYTES) as archive, \
+                zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as output:
+            members = {info.orig_filename: info for info in archive.infolist()}
+            for name in names:
+                info, size = members[name], 0
+                entry = zipfile.ZipInfo(_path(name), date_time=(1980, 1, 1, 0, 0, 0))
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                with archive.open(info) as leaf, output.open(entry, "w") as sink:
+                    while block := leaf.read(min(1024 * 1024, MAX_MEMBER_BYTES - size + 1)):
+                        size += len(block)
+                        if size > MAX_MEMBER_BYTES:
+                            raise table_import.TableImportError("反馈包单成员超出安全处理大小")
+                        sink.write(block)
+                if size != info.file_size:
+                    raise table_import.TableImportError("反馈包成员大小校验失败")
+    except (zipfile.BadZipFile, RuntimeError, OSError, ValueError) as error:
+        if isinstance(error, table_import.TableImportError):
+            raise
+        raise table_import.TableImportError("反馈包读取或完整性校验失败，整包未接纳") from None
+    finally:
+        source.seek(0)
+    target.seek(0)
+
+
+def _batched_limit_message(kind):
+    if kind == "expanded":
+        return f"压缩包声明展开量超过 {MAX_BATCHED_EXPANDED_BYTES // 1024 ** 3} GiB 的安全处理上限，请拆分后上传"
+    return f"压缩包成员数超过 {MAX_BATCHED_MEMBERS} 个的安全处理上限，请拆分后上传"
+
+
+_LIMIT_MESSAGES = {"members": "反馈包成员数超出安全处理范围", "member": "反馈包单成员超出安全处理大小",
+                   "expanded": "反馈包累计展开量超出安全处理范围"}
+
+
+def _open_nested(payload, decoded_limit, count_limit):
+    """A nested archive decoded once and verified: (reason it cannot be read, None) or (None, archive).
+
+    Damage and encryption are reasons to list it; a size or member limit, or
+    running out of time, is not: those refuse the upload with their own message.
+    """
+    try:
+        return None, rar_archive.SpooledArchive(io.BytesIO(payload), decoded_limit=decoded_limit,
+                                                member_limit=MAX_MEMBER_BYTES, count_limit=count_limit)
+    except rar_archive.EncryptedArchive:
+        return ENCRYPTED_MEMBER_REASON, None
+    except rar_archive.ArchiveLimitError as error:
+        raise table_import.TableImportError(_LIMIT_MESSAGES[error.kind]) from None
+    except rar_archive.ArchiveTimeout as error:
+        raise table_import.TableImportError(str(error)) from None
+    except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, OSError, RuntimeError, ValueError) as error:
+        if isinstance(error, table_import.TableImportError):
+            raise
+        return DAMAGED_CONTAINER_REASON, None
+
+
+class _ProfileLimit(ValueError):
+    """The listing breaks a limit; the reading reports it for the whole upload."""
+
+
+def _leaf_suffixes(stream, depth=0, budget=None, *, peek=False):
+    # The reading is chosen for the whole upload, also when it will be split
+    # into batches: list up to the batching bounds, not one reading's budget.
+    budget = {"members": 0, "bytes": 0} if budget is None else budget
+    with rar_archive.open_archive(stream, decoded_limit=max(MAX_BATCHED_EXPANDED_BYTES - budget["bytes"], 0)) as archive:
+        names = set()
+        for info in archive.infolist():
+            budget["members"] += 1
+            if budget["members"] > MAX_BATCHED_MEMBERS:
+                raise _ProfileLimit("profile_member_limit")
+            name = _path(info.orig_filename)
+            if name in names or stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK:
+                raise _ProfileLimit("invalid_profile_member")
+            if info.flag_bits & 1:
+                if depth == 0:
+                    raise _ProfileLimit("invalid_profile_member")
+                raise rar_archive.EncryptedArchive(ENCRYPTED_MEMBER_REASON)
+            names.add(name)
+            if info.is_dir() or system_metadata(name):
+                continue
+            if not 0 <= info.file_size <= MAX_MEMBER_BYTES:
+                raise _ProfileLimit("profile_member_size_limit")
+            budget["bytes"] += info.file_size
+            if budget["bytes"] > MAX_BATCHED_EXPANDED_BYTES:
+                raise _ProfileLimit("profile_expanded_size_limit")
+            suffix = PurePosixPath(name).suffix.lower()
+            if suffix in {".zip", ".rar", ".7z"}:
+                if depth >= MAX_DEPTH:
+                    raise _ProfileLimit("profile_depth_limit")
+                with archive.open(info) as member:
+                    payload = member.read(MAX_MEMBER_BYTES + 1)
+                if len(payload) != info.file_size:
+                    raise ValueError("profile_member_size_mismatch")
+                if suffix == ".rar" and not rar_archive.is_rar(io.BytesIO(payload)):
+                    continue  # An opaque historical attachment keeps its own disposition.
+                if suffix == ".7z" and not rar_archive.is_7z(io.BytesIO(payload)):
+                    yield suffix
+                    continue
+                try:
+                    nested = list(_leaf_suffixes(io.BytesIO(payload), depth + 1, budget, peek=peek))
+                except _ProfileLimit:
+                    raise
+                except (zipfile.BadZipFile, ValueError, OSError, RuntimeError):
+                    yield suffix  # A damaged or locked container is listed as one unreadable member.
+                    continue
+                if suffix == ".7z":
+                    yield suffix  # Only the directory reading opens a nested 7z.
+                yield from nested
+            elif peek and suffix in table_xls.READING_NAMES:
+                with archive.open(info) as leaf:
+                    yield table_xls.detected_suffix(leaf.read(4096), suffix)
+            else:
+                # WPS .et, HTML and DOCX tables are read behind BIFF, .xlsm as XLSX, DAT as text.
+                yield {".et": ".xls", ".xlsm": ".xlsx", ".html": ".xls", ".htm": ".xls", ".docx": ".xls", ".dat": ".txt"}.get(suffix, suffix)
+
+
+def evidence_profile(source):
+    """Opt actual XLS members into the XLS-capable profile without reading business table payloads.
+
+    Only nested container payloads are opened to inspect their member
+    metadata. The normal parser still validates every leaf and owns the public
+    error. A container by itself must not upgrade historical CSV interpretation.
+    """
     try:
         source.seek(0)
-        if contains_xls(source):
+        if any(suffix == ".xls" for suffix in _leaf_suffixes(source)):
             return BANK_SOURCE_XLS_PROFILE
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError):
         pass  # The normal parser owns archive validation and its public error.
@@ -1971,13 +2190,60 @@ def direct_intake_auxiliary(source, suffix, *, narrative_decisions=False, standa
     return plan
 
 
-def _unreadable_member(payload, path):
+def _unreadable_member(payload, path, *, reason="该成员无法安全读入，原件已保留", policy=MEMBER_RETENTION_POLICY):
     part = import_attachments.plan(payload, path)
     record = part["records"][0]
     record.update(disposition="unresolved", reason_code=UNREADABLE_REASON)
-    record["details"].update(financial_effect="undetermined", reason="该成员无法安全读入，原件已保留")
-    record["details"][RETENTION_DETAIL] = MEMBER_RETENTION_POLICY
+    record["details"].update(financial_effect="undetermined", reason=reason)
+    record["details"][RETENTION_DETAIL] = policy
     return part
+
+
+UNADAPTED_MEMBER_REASON = "格式尚未适配，原件已保留"
+_PLAIN_MEMBER_REASONS = frozenset((EMPTY_MEMBER_REASON, DAMAGED_CONTAINER_REASON, ENCRYPTED_MEMBER_REASON, UNADAPTED_MEMBER_REASON))
+
+
+def headerless_sheet_reason(workbook, number, sheet):
+    """「网银.xls 第1张表（交易明细）：未识别表头」: the workbook, the sheet's place, and its own name when it has one."""
+    named = f"（{sheet}）" if sheet and not re.fullmatch(r"表格\d+", sheet) else ""
+    return f"{PurePosixPath(workbook).name} 第{number}张表{named}：未识别表头"
+
+
+def plain_member_reason(reason):
+    """Plain wording for why a member was not imported; the reader's own message stays the detail."""
+    if reason in _PLAIN_MEMBER_REASONS or reason.endswith("：未识别表头"):
+        return reason
+    if "损坏" in reason and "加密" in reason:
+        return "文件损坏、加密或不是能识别的表格"
+    if "密码" in reason or "加密" in reason:
+        return "文件已加密，需要密码"
+    if "编码" in reason:
+        return "文字编码无法识别"
+    if "分隔符" in reason:
+        return "无法确定各列的分隔方式"
+    if "超出" in reason or "超过" in reason:
+        return "超出单个文件的处理上限"
+    if "列数不一致" in reason:
+        return "表头与数据的列数不一致"
+    if any(word in reason for word in ("损坏", "不完整", "校验", "签名不符", "结构")):
+        return "文件损坏或不完整，无法读取"
+    if any(word in reason for word in ("表头", "缺少", "字段", "映射")):
+        return "没有找到可识别的流水表头"
+    return "无法作为流水表格读取"
+
+
+# Plain reasons that mean nothing of the file can be kept: it is damaged,
+# locked, empty, or text in an encoding that cannot be told (unreadable).
+# Any other unread file is a document kept as an attachment.
+FAILED_MEMBER_REASONS = frozenset((EMPTY_MEMBER_REASON, DAMAGED_CONTAINER_REASON, ENCRYPTED_MEMBER_REASON,
+                                   "文件损坏、加密或不是能识别的表格", "文件已加密，需要密码", "文件损坏或不完整，无法读取",
+                                   "文字编码无法识别"))
+SYSTEM_METADATA_REASON = "系统元数据文件"
+
+
+def member_kept(reason):
+    """Whether a member that was not read is still a document worth keeping."""
+    return reason != SYSTEM_METADATA_REASON and plain_member_reason(reason) not in FAILED_MEMBER_REASONS
 
 
 def _note_rows(payload, suffix):
@@ -1994,7 +2260,7 @@ def _note_rows(payload, suffix):
     return list(csv.reader(io.StringIO(text), delimiter=delimiter))
 
 
-def parse(source, profile=PROFILE, *, structure_reading=False, **options):
+def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False, **options):
     """Parse a package; a second pass applies another member's currency note.
 
     A member table without a currency column keeps the CNY default only when
@@ -2003,35 +2269,47 @@ def parse(source, profile=PROFILE, *, structure_reading=False, **options):
     default, the package is parsed once more with that note, inside the same
     member and byte limits.
 
+    One batch of a larger upload passes upload_notes: the members of the whole
+    upload, in its order, that state a foreign currency. The plan reports this
+    package's own notes and defaulted members under UPLOAD_NOTES_KEY.
+
     ``structure_reading`` reads an ordinary member like the same table alone
     (table_structure_reading); trial members keep their own rules.
     """
     enabled = (structure_reading and profile in table_import.ARCHIVE_STRUCTURE_PROFILES
                and not options.get("_trial_members"))
     with table_import.table_structure_reading.reading(enabled):
-        return _parse_with_notes(source, profile, **options)
+        return _parse_with_notes(source, profile, upload_notes=upload_notes, **options)
 
 
-def _parse_with_notes(source, profile, **options):
+def _parse_with_notes(source, profile, upload_notes=None, **options):
     found = {"notes": {}, "defaulted": set()}
     plan = _parse(source, profile, _collect=found, **options)
-    needed = {path: next(other for other in found["notes"] if other != path)
-              for path in found["defaulted"] if any(other != path for other in found["notes"])}
+    notes = list(found["notes"]) if upload_notes is None else [
+        *upload_notes, *(path for path in found["notes"] if path not in upload_notes)]
+    needed = {path: next(other for other in notes if other != path)
+              for path in found["defaulted"] if any(other != path for other in notes)}
+    collected = {"notes": list(found["notes"]), "defaulted": sorted(found["defaulted"])}
     if not needed:
+        plan[UPLOAD_NOTES_KEY] = collected
         return plan
     if plan.get("_details_pool") is not None:
         plan["_details_pool"].close()
     if plan.get("_plan_store") is not None:
         plan["_plan_store"].close()
-    return _parse(source, profile, _member_notes=needed, **options)
+    plan = _parse(source, profile, _member_notes=needed, **options)
+    plan[UPLOAD_NOTES_KEY] = collected
+    return plan
 
 
 def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, member_retention=None,
            pdf_member_observations=False, narrative_decisions=False, _trial_members=False,
            transaction_status_policy=None, ordinary_source_posting=False, _collect=None, _member_notes=None,
-           amount_sign=False):
+           member_isolation=None, defer_unreadable=False, amount_sign=False):
     if profile not in SUPPORTED_PROFILES:
         raise table_import.TableImportError("不支持的反馈包解析规则")
+    if member_isolation not in (None, MEMBER_ISOLATION_POLICY):
+        raise table_import.TableImportError("不支持的目录成员隔离规则")
     if transaction_status_policy is not None and (transaction_status_policy != table_import.TRANSACTION_STATUS_POLICY
             or profile not in table_import.PRECISE_PROFILES):
         raise table_import.TableImportError("不支持的交易状态解释规则")
@@ -2060,6 +2338,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
     expanded_limit = EVIDENCE_MAX_EXPANDED_BYTES if profile in EVIDENCE_PROFILES else MAX_EXPANDED_BYTES
     seen = set()
     selected = False
+    retained = {}  # member path -> why it was retained without being read
     statistics = table_cancellations.Statistics() if profile in CANCELLATION_PROFILES else None
     from .import_staging import DetailsPool, PackedDetails
     details_pool = DetailsPool() if profile in EVIDENCE_PROFILES else None
@@ -2145,7 +2424,9 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
 
     def visit(stream, prefix="", depth=0):
         try:
-            with rar_archive.open_archive(stream) as archive:
+            # A nested archive arrives already decoded and verified (SpooledArchive).
+            with (stream if isinstance(stream, rar_archive.SpooledArchive)
+                  else rar_archive.open_archive(stream, decoded_limit=max(expanded_limit - budget["bytes"], 0))) as archive:
                 local = set()
                 for info in archive.infolist():
                     budget["members"] += 1
@@ -2157,7 +2438,9 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     if name in local:
                         raise table_import.TableImportError("反馈包包含重复成员路径")
                     local.add(name)
-                    if info.flag_bits & 1 or stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK:
+                    if info.flag_bits & 1:
+                        raise table_import.TableImportError(ENCRYPTED_ARCHIVE_MESSAGE)
+                    if stat.S_IFMT(info.external_attr >> 16) == stat.S_IFLNK:
                         raise table_import.TableImportError("反馈包不接受加密成员或符号链接")
                     if info.is_dir():
                         continue
@@ -2165,10 +2448,11 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     if path in seen:
                         raise table_import.TableImportError("反馈包成员来源位置冲突")
                     seen.add(path)
+                    metadata = bool(member_isolation) and system_metadata(name)
                     if books and path != books.part:
                         continue
                     suffix = PurePosixPath(name).suffix.lower()
-                    if profile not in EVIDENCE_PROFILES and suffix not in (".csv", ".zip", ".rar"):
+                    if profile not in EVIDENCE_PROFILES and suffix not in (".csv", ".zip", ".rar") and not metadata:
                         raise table_import.TableImportError("反馈包包含尚未适配的成员类型，整包未接纳")
                     if not 0 <= info.file_size <= MAX_MEMBER_BYTES:
                         raise table_import.TableImportError("反馈包单成员超出安全处理大小")
@@ -2186,16 +2470,42 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                     # The complete, size-checked payload owns these bytes now.
                     # Keep no second chunk buffer through member interpretation.
                     chunks.clear()
-                    if suffix == ".zip" or suffix == ".rar" and rar_archive.is_rar(io.BytesIO(payload)):
+                    import_progress.next_member()
+                    if member_isolation and not metadata:
+                        # A workbook is read by its leading bytes; the name stays the member path.
+                        if reading := table_xls.reading_kind(io.BytesIO(payload), suffix):
+                            plan.setdefault("_member_readings", {})[path] = reading
+                        suffix = table_xls.detected_suffix(payload, suffix)
+                    if metadata:
+                        # Never read as a table: retained without a flow or a failure.
+                        retained[path] = SYSTEM_METADATA_REASON
+                        merge(import_attachments.plan(payload, path, system_metadata=True), path, prefix)
+                    elif (suffix == ".zip" or suffix == ".rar" and rar_archive.is_rar(io.BytesIO(payload))
+                          or member_isolation and suffix == ".7z" and rar_archive.is_7z(io.BytesIO(payload))):
                         if depth >= MAX_DEPTH:
                             raise table_import.TableImportError("反馈包嵌套层数超出安全处理范围")
-                        visit(io.BytesIO(payload), path, depth + 1)
+                        nested = io.BytesIO(payload)
+                        if member_isolation:
+                            # Decoded once and verified before anything of it is
+                            # merged; read from those buffers. A damaged or locked
+                            # one is retained and listed, the rest imports.
+                            problem, nested = _open_nested(payload, max(expanded_limit - budget["bytes"], 0),
+                                                           max(member_limit - budget["members"], 0))
+                            if problem:
+                                retained[path] = problem
+                                merge(_unreadable_member(payload, path, reason=problem, policy=member_isolation), path, prefix)
+                                nested = None
+                        if nested is not None:
+                            visit(nested, path, depth + 1)
                     elif suffix == ".pdf" and pdf_member_observations and member_retention == MEMBER_RETENTION_POLICY:
                         part = pdf_text_observations.archive_plan(payload, path) or import_attachments.plan(payload, path)
                         merge(part, path, prefix)
                     elif suffix not in (".csv", ".tsv", ".txt", ".xlsx") and not (
                             suffix == ".xls" and profile in XLS_EVIDENCE_PROFILES):
                         merge(import_attachments.plan(payload, path), path, prefix)
+                    elif member_isolation and not payload:
+                        retained[path] = EMPTY_MEMBER_REASON
+                        merge(_unreadable_member(payload, path, reason=EMPTY_MEMBER_REASON, policy=member_isolation), path, prefix)
                     else:
                         try:
                             if not books and member_retention == MEMBER_RETENTION_POLICY and suffix in {".csv", ".tsv", ".txt"}:
@@ -2337,15 +2647,26 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 part.pop("_csv_format", None)
                                 part.pop(table_import.table_amount_sign.FALLBACK, None)
                         except table_import.TableImportError as error:
-                            if member_retention != MEMBER_RETENTION_POLICY or str(error) not in _UNREADABLE_MEMBER_ERRORS:
+                            if member_retention == MEMBER_RETENTION_POLICY and str(error) in _UNREADABLE_MEMBER_ERRORS:
+                                part = _unreadable_member(payload, path)
+                            elif member_isolation and str(error) not in _PACKAGE_MEMBER_ERRORS:
+                                retained[path] = str(error)
+                                part = _unreadable_member(payload, path, reason=str(error), policy=member_isolation)
+                            else:
                                 raise
-                            part = _unreadable_member(payload, path)
                         if (affected := part.pop(table_import.table_amount_sign.AFFECTED, None)) is not None:
                             # Present: the reading read a member; True: it changed one.
                             plan[table_import.table_amount_sign.AFFECTED] = (
                                 plan.get(table_import.table_amount_sign.AFFECTED, False) or affected)
                         merge(part, path, prefix)
                     payload = None
+        except rar_archive.EncryptedArchive:
+            raise table_import.TableImportError(ENCRYPTED_ARCHIVE_MESSAGE) from None
+        except rar_archive.ArchiveLimitError as error:
+            # The same limit messages as the reading's own checks (batching keys on them).
+            raise table_import.TableImportError(_LIMIT_MESSAGES[error.kind]) from None
+        except rar_archive.ArchiveTimeout as error:
+            raise table_import.TableImportError(str(error)) from None
         except (zipfile.BadZipFile, RuntimeError, OSError, ValueError) as error:
             if isinstance(error, table_import.TableImportError):
                 raise
@@ -2361,6 +2682,18 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
             visit = None
         if not plan["members"]:
             raise table_import.TableImportError("反馈包没有可处理的数据成员")
+        if member_isolation:
+            # Only damaged, locked, empty or system files: nothing to keep. A
+            # document not yet readable (PDF, letter, image) is kept as an
+            # attachment. One batch of a larger upload leaves the decision to
+            # the whole upload.
+            kept = [member["member_path"] for member in plan["members"]
+                    if member["member_path"] not in retained or member_kept(retained[member["member_path"]])]
+            unread = [(member["member_path"], retained[member["member_path"]]) for member in plan["members"]
+                      if member["member_path"] in retained][:5]
+            plan[UPLOAD_KEPT_KEY] = {"kept": bool(kept), "unread": unread}
+            if not kept and not defer_unreadable:
+                raise table_import.TableImportError(nothing_kept_message(unread))
         if replay_trial and plan["profile"] != TRIAL_MEMBER_PROFILE:
             raise table_import.TableImportError("目录叶成员与冻结解析版本不一致")
         if profile in CANCELLATION_PROFILES:

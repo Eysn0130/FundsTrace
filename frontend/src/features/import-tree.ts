@@ -4,6 +4,8 @@ export interface ImportTreeNode {
   id: string; itemId: string; name: string; path: string; kind: 'file' | 'folder' | 'archive' | 'sheet';
   children: ImportTreeNode[]; memberPaths: string[]; fileCount: number; dispositions: Record<string, number>;
   attachment?: boolean;
+  /** The member could not be read; it was retained and not imported. */
+  failure?: string;
   containsAttachments?: boolean;
   sizeBytes?: number;
   dataRows?: number;
@@ -11,14 +13,14 @@ export interface ImportTreeNode {
 const extension = (name: string) => name.split('.').at(-1)?.toLowerCase();
 export function importIcon(name: string, kind?: ImportTreeNode['kind']) {
   const type = extension(name);
-  return kind === 'folder' ? 'folder' : kind === 'archive' || type === 'zip' || type === 'rar' ? 'import-file-zip'
-    : kind === 'sheet' || type === 'xlsx' || type === 'xls' ? 'import-file-type-xls' : type === 'csv' ? 'import-file-type-csv' : type === 'tsv' ? 'import-file-type-tsv' : type === 'txt' ? 'import-file-type-txt'
+  return kind === 'folder' ? 'folder' : kind === 'archive' || type === 'zip' || type === 'rar' || type === '7z' ? 'import-file-zip'
+    : kind === 'sheet' || type === 'xlsx' || type === 'xls' || type === 'xlsm' || type === 'et' ? 'import-file-type-xls' : type === 'csv' ? 'import-file-type-csv' : type === 'tsv' ? 'import-file-type-tsv' : type === 'txt' ? 'import-file-type-txt'
       : type === 'pdf' ? 'import-file-type-pdf' : 'import-file-type-generic';
 }
 export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
   return items.map(item => {
     const root: ImportTreeNode = { id: item.id, itemId: item.id, name: item.filename, path: '',
-      kind: item.directory ? 'folder' : /\.(zip|rar)$/i.test(item.filename) ? 'archive' : 'file',
+      kind: item.directory ? 'folder' : /\.(zip|rar|7z)$/i.test(item.filename) ? 'archive' : 'file',
       children: [], memberPaths: [], fileCount: 0, dispositions: {} };
     const tableSummary = item.job?.result?.table_summary ?? item.preview?.table_summary;
     const summary = tableSummary ?? item.job?.result?.feedback ?? item.preview?.feedback;
@@ -27,6 +29,7 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
     const lookup = new Map<string, ImportTreeNode>([['', root]]);
     const members = summary?.members ?? [];
     const membersByPath = new Map(members.map(member => [member.member_path, member]));
+    const failures = new Map((tableSummary?.member_failures ?? []).map(failure => [failure.member_path, failure.reason]));
     for (const member of members) {
       const parts = root.kind === 'file' && ['table.csv', item.filename].includes(member.member_path) ? [] : member.member_path.split('/');
       if (root.kind === 'folder' && parts[0] === root.name) parts.shift();
@@ -38,10 +41,10 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
         path = path ? `${path}/${parts[index]}` : parts[index];
         let node = lookup.get(path);
         if (!node) {
-          const file = index === parts.length - 1 ? /\.[^./]+$/.test(parts[index]) : !!sheetName && index === parts.length - 2 && /\.(?:xls|xlsx)$/i.test(parts[index]);
+          const file = index === parts.length - 1 ? /\.[^./]+$/.test(parts[index]) : !!sheetName && index === parts.length - 2 && /\.(?:xls|xlsx|xlsm|et|html?|docx)$/i.test(parts[index]);
           const sheet = index === parts.length - 1 && sheetName;
           node = { id: `${item.id}:${path}`, itemId: item.id, name: sheet || parts[index], path,
-            kind: sheet ? 'sheet' : /\.(zip|rar)$/i.test(parts[index]) ? 'archive' : file ? 'file' : index === parts.length - 1 ? 'sheet' : 'folder',
+            kind: sheet ? 'sheet' : /\.(zip|rar|7z)$/i.test(parts[index]) ? 'archive' : file ? 'file' : index === parts.length - 1 ? 'sheet' : 'folder',
             children: [], memberPaths: [], fileCount: 0, dispositions: {} };
           parent.children.push(node); lookup.set(path, node);
         }
@@ -55,6 +58,7 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
       if (!node.children.length && soleMember?.role === 'attachment') {
         node.kind = 'file';
         node.attachment = true;
+        node.failure = failures.get(soleMember.member_path);
       }
       const descendants = node.children.reduce((total, child) => total + finish(child), 0);
       node.fileCount = node.kind === 'file' ? 1 : node.children.length ? descendants : node.kind === 'sheet' ? 1 : 0;
@@ -62,7 +66,9 @@ export function buildImportTree(items: ImportItem[]): ImportTreeNode[] {
         const member = membersByPath.get(path);
         if (member?.role === 'attachment') node.containsAttachments = true;
         else if (member) node.dataRows = (node.dataRows ?? 0) + member.row_count;
-        for (const [key, count] of Object.entries(outcomes.get(path) ?? {})) {
+        for (const [disposition, count] of Object.entries(outcomes.get(path) ?? {})) {
+          // A member that could not be read is not imported; it is not a row awaiting review.
+          const key = failures.has(path) && disposition === 'unresolved' ? 'not_imported' : disposition;
           node.dispositions[key] = (node.dispositions[key] ?? 0) + count;
         }
       }
