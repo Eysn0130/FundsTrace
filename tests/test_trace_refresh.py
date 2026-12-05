@@ -516,3 +516,65 @@ def test_a_refresh_stops_when_its_case_is_deleted(client, database, make_case, m
     assert tracing.refresh(cid) is False
     assert len(calls) == 1
     assert database.q_raw("select count(*) n from trace_status where case_id=?", [cid])[0]["n"] == 0
+
+
+# Review of d1151cd ------------------------------------------------------------
+
+def test_a_package_exported_while_a_withdrawal_owes_drawing_restores_and_ends_alike(client, database, make_case, monkeypatch):
+    """High: withdrawing the inflows between makes eleven steps possible, past the limit; the drawing it owes
+    names accounts only, so the package exported meanwhile restores, and both cases end with the same canvas."""
+    monkeypatch.setattr(tracing, "refresh_later", lambda case_id: None)      # the background waits, held
+    cid = make_case("SYN owed by a withdrawal")
+    seed_c(client, cid)
+    groups = [(f"2026-06-27 {8 + index:02d}:00:00", f"2026-06-27 {8 + index:02d}:10:00", f"2026-06-27 {8 + index:02d}:20:00",
+               f"{200 + index}.00") for index in range(11)]
+    between = imported(client, cid, statement(B, *[(middle, E, "进", "1.00") for _, middle, _, _ in groups]), "between.csv",
+                       mark_own=True)["result"]["batch_id"]
+    imported(client, cid, statement(B, *[row for paid, _, sent, amount in groups
+                                         for row in ((paid, A, "进", amount), (sent, C, "出", amount))]), "main.csv", mark_own=True)
+    withdrawn(client, cid, between)
+    owed = database.q_raw("select batch_id from trace_unfinished where case_id=?", [cid])
+    assert 0 in {row["batch_id"] for row in owed}
+    restored = restored_from(client, cid)
+    assert graph(client, restored)["trace_stale"] is True
+    refreshed(client, cid)
+    refreshed(client, restored)
+    assert canvas(client, database, restored) == canvas(client, database, cid)
+    assert len(canvas(client, database, cid)[0]) == 22
+
+
+def test_marking_a_main_account_before_or_after_the_ledger_draws_alike(client, database, make_case):
+    """Mid: C marked after B's ledger, or before it, draws the same chain; unmarked, the chain goes and the
+    answer says so; marked again, it returns."""
+    chain = {(A, B, "100.00"), (B, C, "100.00")}
+    before = make_case("SYN marked before")
+    seed_c(client, before)
+    chain_import(client, before)
+    after = make_case("SYN marked after")
+    imported(client, after, statement(C, ("2026-06-01 08:00:00", E, "进", "1.00")), "c0.csv")
+    chain_import(client, after)
+    assert canvas(client, database, after) == ([], [])
+    marked = client.post("/api/main-accounts", json={"case_id": after, "account": C})
+    assert marked.status_code == 200, marked.text
+    assert canvas(client, database, after) == canvas(client, database, before)
+    assert chain_rows(client, database, after) == chain
+    unmarked = client.request("DELETE", "/api/main-accounts", json={"case_id": after, "account": C})
+    assert unmarked.status_code == 200, unmarked.text
+    assert unmarked.json()["trace_withdrawn"] == {"steps": 1}
+    assert canvas(client, database, after) == ([], [])
+    assert client.post("/api/main-accounts", json={"case_id": after, "account": C}).status_code == 200
+    assert chain_rows(client, database, after) == chain
+
+
+def test_an_asked_for_refresh_waits_for_one_under_way_only_so_long(client, make_case, monkeypatch):
+    """Low 2: a refresh under way holds the case; the asked-for one answers that the case still waits."""
+    cid = traced_case(client, make_case, "SYN refresh under way")
+    tracing.mark_stale(cid)
+    monkeypatch.setattr(tracing, "REFRESH_WAIT", 0.2)
+    lock = tracing._case_lock(cid)
+    assert lock.acquire()
+    try:
+        assert client.post("/api/track/refresh", json={"case_id": cid}).json() == {"ok": True, "trace_stale": True}
+    finally:
+        lock.release()
+    assert client.post("/api/track/refresh", json={"case_id": cid}).json()["trace_stale"] is False

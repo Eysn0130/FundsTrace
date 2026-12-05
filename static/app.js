@@ -648,7 +648,9 @@ function updateGraphLedgerSummary(summary, observationNote, undrawn, traceStale)
   // Tracked records with no account to draw (placeholders at both ends) are counted, not lost.
   const missing = undrawn?.count ? `未绘制 ${fmtCount(undrawn.count)} 笔 · ${totalLabel(undrawn.amount_totals).replaceAll('\n', ' / ')}（无可显示账号）` : '';
   // Traced steps waiting for a re-decision (a new rule, or one that failed) are named until it is done.
-  const text = [ledger, missing, traceStale ? '追踪结果待更新' : ''].filter(Boolean).join(' · ');
+  // A refresh that failed is told apart from one still waiting (it is retried after a pause).
+  const failed = traceStale && state.traceRefreshFailures > 0;
+  const text = [ledger, missing, failed ? '追踪结果更新失败，稍后重试' : traceStale ? '追踪结果待更新' : ''].filter(Boolean).join(' · ');
   if (node.textContent !== text) node.textContent = text;
 }
 function graphMetric(phase, extra = {}) {
@@ -2989,18 +2991,25 @@ function traceWithdrawnNotice(answer, context) {
   if (steps > 0 && isCurrentCase(context, false)) toast(`有 ${steps} 条自动追踪的去向因新数据不再唯一，已撤下。`, 'info');
 }
 
+const TRACE_REFRESH_BACKOFF = [10000, 30000, 60000];
+
 function refreshStaleTracing(graph, context) {
-  // The refresh answers once the case is current (it waits for a background one under way);
-  // a case still waiting afterwards is asked again after a pause, never in a tight loop.
+  // The refresh answers once the case is current, or after at most 20 seconds of a background one
+  // under way; a case still waiting is asked again after 10 seconds, and failures back off to 30
+  // and 60 seconds, never in a tight loop.
   const key = `${context.caseId}:${context.generation}`;
-  if (!graph?.trace_stale || state.traceRefreshing === key) return;
-  const pause = state.traceRefreshTried === key ? 10000 : 0;
+  if (!graph?.trace_stale) { if (state.traceRefreshFailureKey === key) state.traceRefreshFailures = 0; return; }
+  if (state.traceRefreshing === key) return;
+  if (state.traceRefreshFailureKey !== key) { state.traceRefreshFailureKey = key; state.traceRefreshFailures = 0; }
+  const failures = state.traceRefreshFailures;
+  const pause = failures ? TRACE_REFRESH_BACKOFF[Math.min(failures, TRACE_REFRESH_BACKOFF.length) - 1]
+    : state.traceRefreshTried === key ? TRACE_REFRESH_BACKOFF[0] : 0;
   state.traceRefreshing = key;
   setTimeout(() => {
     if (!isCurrentCase(context)) { if (state.traceRefreshing === key) state.traceRefreshing = null; return; }
     void api('/api/track/refresh', { method: 'POST', ...jsonOpts({ case_id: context.caseId }) })
-      .then(answer => traceWithdrawnNotice(answer, context))
-      .catch(() => {})
+      .then(answer => { if (state.traceRefreshFailureKey === key) state.traceRefreshFailures = 0; traceWithdrawnNotice(answer, context); })
+      .catch(() => { if (state.traceRefreshFailureKey === key) state.traceRefreshFailures += 1; })
       .finally(() => {
         if (state.traceRefreshing === key) state.traceRefreshing = null;
         state.traceRefreshTried = key;
@@ -7127,7 +7136,9 @@ async function deleteBatch(batch, context) {
     batchView.rows = batchView.rows.filter(row => String(row.id) !== String(batch.id));
     batchView.phase = batchView.rows.length ? 'ready' : 'empty'; renderBatchRows(context);
     toast('批次已删除');
-    traceWithdrawnNotice(answer, context);
+    // Automatically drawn steps the withdrawal took off the canvas are said, as on import.
+    const withdrawnSteps = Number(answer?.trace_withdrawn?.steps || 0);
+    if (withdrawnSteps) toast(`有 ${withdrawnSteps} 条自动追踪的去向因新数据不再唯一，已撤下。`, 'info');
     try { if(window.FundsAppNavigation) await window.FundsAppNavigation.dataChanged(); else await refreshAll(); }
     catch (_) {
       if (current()) showBatchFeedback('批次已删除，工作区刷新未完成。', async () => {
@@ -7479,7 +7490,11 @@ async function refreshMainAccountRoles(context, rows) {
   if (!isCurrentCase(context, false) || !isCurrentCase(binding) || state.graph !== graph || state.graphView !== view || view.revision !== revision) return;
   if (!Array.isArray(fresh.nodes)) throw new Error('图谱账号资料未能读取');
   const roles = new Map(fresh.nodes.map(node => [String(node.account), node]));
-  if (roles.size !== state.lastGraph.nodes.length || state.lastGraph.nodes.some(node => !roles.has(String(node.account)))) throw new Error('图谱已变化，请重新读取主账号资料');
+  if (roles.size !== state.lastGraph.nodes.length || state.lastGraph.nodes.some(node => !roles.has(String(node.account)))) {
+    // Marking or unmarking a main account draws or takes off automatic steps: the canvas is read anew,
+    // and nothing of the old graph is patched.
+    return loadGraph(true, binding);
+  }
   const selected = [...(state.graphSelection?.ids || [])];
   const nodeDetail = nodeWorkspaceIsCurrent(nodeWorkspace) ? nodeWorkspace : null;
   const edgeDetail = edgeWorkspaceIsCurrent(edgeWorkspace) ? edgeWorkspace : null;

@@ -190,8 +190,10 @@
         const body = { case_id: value.context.caseId };
         if (value.action === 'manual' || value.action === 'remove') Object.assign(body, { account: target.account, name: target.name });
         value.sent = true; view.phase = 'working'; sync();
-        value.result = receipt(value.action, await options.request(path, { method: value.action === 'remove' ? 'DELETE' : 'POST',
-          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), target);
+        const answer = await options.request(path, { method: value.action === 'remove' ? 'DELETE' : 'POST',
+          headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+        value.result = receipt(value.action, answer, target);
+        value.withdrawn = Number(answer?.trace_withdrawn?.steps || 0);
         value.committed = true;
         if (!current(value.context)) {
           // A returning case is a new binding. Only an explicit fresh read can
@@ -212,6 +214,8 @@
             view.candidates = []; view.total = 0; view.message = value.action === 'manual' ? '已设为手动主账号'
               : value.action === 'remove' ? '已取消该账号的主账号标记' : value.action === 'clear-auto' ? `已清除 ${value.result.cleared} 个自动标记`
                 : `新增 ${value.result.added_count} 个 · 已有自动 ${value.result.existing_auto_count} 个 · 保留手动 ${value.result.manual_preserved} 个`;
+            // Automatically drawn steps the change took off the canvas are said, as on import.
+            if (value.withdrawn) view.message += `；有 ${value.withdrawn} 条自动追踪的去向因新数据不再唯一，已撤下。`;
           }
         } catch (error) {
           recovery(value, '', '操作已完成，主账号资料未能刷新。请核对当前标记，无需再次提交。');

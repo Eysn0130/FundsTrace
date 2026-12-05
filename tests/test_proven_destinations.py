@@ -322,15 +322,18 @@ def test_withdrawing_a_batch_drops_its_dots_and_receipts_and_decides_again(clien
     assert database.q_raw("select count(*) n from trace_verifications where case_id=?", [cid])[0]["n"] == 0
 
 
-def test_an_import_draws_only_the_steps_of_its_own_batch(client, make_case):
-    """Low 1: an unrelated batch does not draw an older step that became provable meanwhile."""
+def test_marking_a_main_account_draws_its_steps_and_an_unrelated_batch_changes_nothing(client, make_case):
+    """Low 1, ruling on d1151cd: C marked by hand makes B's step provable and draws it, as an import
+    would; an unrelated batch afterwards leaves the canvas as it is."""
     cid = make_case("SYN batch scoped")
     imported(client, cid, statement(B, ("2026-05-19 09:00:00", A, "进", "100.00"),
                                     ("2026-05-19 10:00:00", C, "出", "100.00")), "b.csv", mark_own=True)
-    # C becomes a main account by hand: B's step is provable now, but no import of it ran.
-    assert client.post("/api/main-accounts", json={"case_id": cid, "account": C}).status_code == 200
-    imported(client, cid, statement(D, ("2026-05-19 12:00:00", E, "进", "5.00")), "d.csv", mark_own=True)
     assert graph(client, cid)["tracked_ids"] == []
+    assert client.post("/api/main-accounts", json={"case_id": cid, "account": C}).status_code == 200
+    drawn = sorted(graph(client, cid)["tracked_ids"])
+    assert len(drawn) == 2
+    imported(client, cid, statement(D, ("2026-05-19 12:00:00", E, "进", "5.00")), "d.csv", mark_own=True)
+    assert sorted(graph(client, cid)["tracked_ids"]) == drawn
 
 
 def test_a_batch_past_the_step_limit_is_owed_and_says_so(client, make_case):

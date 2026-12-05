@@ -2219,7 +2219,8 @@ def _validate_package(content, directory):
                     or (select count(*) from trace_status) > 1 limit 1""",
                 "trace_unfinished": f"""select 1 from trace_unfinished where batch_id is null or accounts is null
                     or not json_valid(accounts) or json_type(accounts) <> 'ARRAY'
-                    or batch_id not in {"(select id from batches)" if "batches" in paths else "(select 0 where false)"} limit 1""",
+                    or batch_id <> 0 and batch_id not in {"(select id from batches)" if "batches" in paths else "(select 0 where false)"}
+                    limit 1""",
                 "trace_requests": f"""select 1 from trace_requests where direction not in ('source','target')
                     or origin not in ('user','auto')
                     or drawn_ids is null or not json_valid(drawn_ids) or json_type(drawn_ids) <> 'ARRAY'

@@ -1418,7 +1418,8 @@ def track_refresh(body: CaseIdIn):
     with _case_transaction(body.case_id):
         waiting = tracing.needs_refresh(body.case_id)
     # Chunk by chunk, each in its own transaction (Mid 1 of the review of 2a9c0a7).
-    current = tracing.refresh(body.case_id) if waiting else True
+    # A refresh under way (in the background) is waited for at most 20 seconds; the page asks again later.
+    current = tracing.refresh(body.case_id, wait=tracing.REFRESH_WAIT) if waiting else True
     # Automatically drawn steps this or a background refresh took off the canvas, said once (Mid 1).
     withdrawn = tracing.take_withdrawn(body.case_id)
     return {"ok": True, "trace_stale": not current, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}

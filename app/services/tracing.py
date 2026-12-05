@@ -289,8 +289,7 @@ def between_mains(case_id, batch_id, accounts=(), *, limit=None, owe=False, impo
         row.get("trade_no") or "", int(row["id"])))
     if owe and len(ordered) > limit:
         # Owed, never dropped: the refresh completes it in chunks (High 1).
-        db.x("insert or replace into trace_unfinished(case_id,batch_id,import_id,accounts) values (?,?,?,?)",
-             [case_id, int(batch_id), import_id, json.dumps(sorted(set(filter(None, accounts))))])
+        _owe(case_id, batch_id, import_id, accounts)
         return {"added": [], "skipped": len(ordered), "remaining": len(ordered)}
     chunk = ordered[:limit]
     removed = _removed(case_id, 0)
@@ -305,6 +304,41 @@ def between_mains(case_id, batch_id, accounts=(), *, limit=None, owe=False, impo
     if added:
         reconsider(case_id, 0, added)
     return {"added": sorted(added), "skipped": None, "remaining": len(ordered) - len(chunk)}
+
+
+# Drawing owed by a change that is no import (a withdrawal, a main account marked or unmarked):
+# it names accounts only, never a batch, so that a package carries it (High of the review of d1151cd).
+ACCOUNTS_ONLY = 0
+
+
+def _owe(case_id, batch_id, import_id, accounts):
+    """Keep drawing owed for a batch (or ACCOUNTS_ONLY), adding to what is owed already."""
+    before = db.q("select accounts from trace_unfinished where case_id=? and batch_id=?", [case_id, int(batch_id)])
+    named = set(filter(None, accounts)) | {account for row in before for account in json.loads(row["accounts"])}
+    db.x("insert or replace into trace_unfinished(case_id,batch_id,import_id,accounts) values (?,?,?,?)",
+         [case_id, int(batch_id), import_id, json.dumps(sorted(named))])
+
+
+def mains_changed(case_id, accounts):
+    """Main accounts were marked or unmarked: register and decide again as an import does (Mid of the
+    review of d1151cd). The automatic steps are decided again, those of an account no longer main or
+    paid to one are taken off; the marked accounts' steps are registered. Past the limit, the whole
+    case waits for the background refresh. Returns how many automatic steps it took off."""
+    accounts = sorted(set(filter(None, accounts)))
+    if not accounts:
+        return 0
+    steps = db.q("""select r.canvas_id,r.anchor_id,r.direction,a.payee_account account from trace_requests r
+        join effective_flows a on a.case_id=r.case_id and a.id=r.anchor_id where r.case_id=? and r.origin='auto'""", [case_id])
+    if len(steps) > BATCH_STEP_LIMIT:
+        mark_stale(case_id)
+        _owe(case_id, ACCOUNTS_ONLY, None, accounts)
+        refresh_later(case_id)
+        return 0
+    withdrawn = rederive(case_id, {row["account"] for row in steps},
+                         only={(row["canvas_id"], row["anchor_id"], row["direction"]) for row in steps}) if steps else 0
+    if between_mains(case_id, ACCOUNTS_ONLY, accounts, owe=True)["skipped"] is not None:
+        refresh_later(case_id)
+    return withdrawn
 
 
 def _removed(case_id, canvas_id):
@@ -504,6 +538,8 @@ def mark_stale(case_id, batch_id=None, import_id=None, accounts=()):
 REFRESH_CHUNK = 5
 # A refresh whose case changes under it starts over at most this often; then it waits for the next opening.
 REFRESH_ATTEMPTS = 3
+# How long an asked-for refresh waits for one under way before it answers that the case still waits.
+REFRESH_WAIT = 20
 
 
 def _owed_drawing(case_id):
@@ -578,10 +614,17 @@ def refresh_later(case_id):
     threading.Thread(target=run, name=f"trace-refresh-{case_id}", daemon=True).start()
 
 
-def refresh(case_id):
-    """One refresh of the case at a time: a caller waits for one under way, then finds the case current."""
-    with _case_lock(case_id):
+def refresh(case_id, wait=None):
+    """One refresh of the case at a time: a caller waits for one under way, then finds the case current.
+
+    With ``wait`` (seconds), a caller gives up waiting after that and finds the case still waiting (Low 2)."""
+    lock = _case_lock(case_id)
+    if not lock.acquire(timeout=-1 if wait is None else wait):
+        return False
+    try:
         return _refresh(case_id)
+    finally:
+        lock.release()
 
 
 def _refresh(case_id):
@@ -852,7 +895,7 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None):
         if only is not None and (request["canvas_id"], request["anchor_id"], request["direction"]) not in only:
             continue
         account = anchor["payer_account" if request["direction"] == "source" else "payee_account"]
-        if account in mains:
+        if account in mains or request["origin"] == "auto":
             steps.append((request, anchor, account))
     if NARROW and changed is not None:
         steps = _reachable(case_id, steps, changed, gone)
@@ -863,7 +906,10 @@ def rederive(case_id, accounts, gone=(), changed=None, only=None):
             removals[canvas_id] = _removed(case_id, canvas_id)
         return removals[canvas_id]
     # An automatic step draws what the import would have drawn (High 1 of the review of 2a9c0a7).
-    decisions = adopt(case_id, [_auto_decision(case_id, decide(case_id, account, anchor, request["direction"]), mains,
+    # An automatic step whose account is no main account any more draws nothing.
+    decisions = adopt(case_id, [{"status": "none", "rule": "not_main_account", "rows": [], "candidates": []}
+                                if account not in mains else
+                                _auto_decision(case_id, decide(case_id, account, anchor, request["direction"]), mains,
                                                removed_on(request["canvas_id"]))
                                 if request["origin"] == "auto" else decide(case_id, account, anchor, request["direction"])
                                 for request, anchor, account in steps],
@@ -934,7 +980,7 @@ def forget_flows(case_id, flow_ids, accounts=(), changed=None, batch_id=None):
     rejudge(case_id, affected)
     withdrawn = rederive(case_id, accounts, gone, changed)
     if batch_id is not None:
-        traced = between_mains(case_id, batch_id, sorted(set(filter(None, accounts))), owe=True)
+        traced = between_mains(case_id, ACCOUNTS_ONLY, sorted(set(filter(None, accounts))), owe=True)
         if traced["skipped"] is not None:
             refresh_later(case_id)
     return withdrawn
@@ -1057,8 +1103,9 @@ def restore_status(con, case_id, paths, batch_mapping):
     re-review); else it is current. What the package holds decides, not which files it has (Low 1)."""
     status = con.execute('select "policy","stale" from read_parquet(?)', [str(paths["trace_status"])]).fetchall() \
         if "trace_status" in paths else []
-    unfinished = con.execute(f"""select b.new_id,p.accounts from read_parquet(?) p join {batch_mapping} b on b.old_id=p.batch_id
-        order by b.new_id""", [str(paths["trace_unfinished"])]).fetchall() if "trace_unfinished" in paths else []
+    unfinished = con.execute(f"""select case when p.batch_id=0 then 0 else b.new_id end,p.accounts from read_parquet(?) p
+        left join {batch_mapping} b on b.old_id=p.batch_id where p.batch_id=0 or b.new_id is not null
+        order by 1""", [str(paths["trace_unfinished"])]).fetchall() if "trace_unfinished" in paths else []
     if not status and not unfinished and not any(
             con.execute("select 1 from read_parquet(?) limit 1", [str(paths[table])]).fetchone()
             for table in ("trace_requests", "trace_pending") if table in paths):
