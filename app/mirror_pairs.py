@@ -78,7 +78,35 @@ _CURRENCIES_SQL = "(" + ",".join("'" + value + "'" for value in sorted(_ISO_CURR
 _REVERSED_NUMBER = re.compile(r"(?:冲正|撤销)?原(?:交易)?(?:流水号|交易号|流水|单号)\s*[:：]?\s*([0-9A-Za-z][0-9A-Za-z_.-]*)")
 
 
+def _reversal_marks(case_id):
+    """``{record: (role, proven)}`` from S0's import marks (table_amount_sign.reversal_marks on each
+    record's details), or None while that reader is not in this build."""
+    try:
+        from .table_amount_sign import reversal_marks
+    except ImportError:
+        return None
+    found = {}
+    for row in db.q_raw("""select fs.flow_id,r.details_json from flow_sources fs
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            where fs.case_id=? and r.disposition<>'removed' and contains(r.details_json,'reversal')""", [case_id]):
+        role, _, proven = reversal_marks(json.loads(row["details_json"] or "{}"))
+        if role:
+            found[int(row["flow_id"])] = (role, bool(proven))
+    return found
+
+
 def _reversals(case_id):
+    """``(reversals, with_original)`` (see _summary_reversals). With S0's marks present they decide
+    (ruling of 2026-12-04): any role keeps a record out of the rules; a proven reversal pair is no
+    two-ledger candidate at all; a possible one, or a reversal whose original is undecided, waits."""
+    marks = _reversal_marks(case_id)
+    if marks is None:
+        return _summary_reversals(case_id)
+    return set(marks), {flow_id for flow_id, (role, proven) in marks.items()
+                        if proven and role in ("reversal", "reversed")}
+
+
+def _summary_reversals(case_id):
     """``(reversals, with_original)``: records the source states as a reversal or revocation (its type or
     summary written in the closed grammar of feedback_cancellations, or a summary naming the original
     transaction it reverses), and those whose original the same ledger holds: a record of the number it

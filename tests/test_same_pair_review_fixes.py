@@ -524,3 +524,32 @@ def test_the_reading_gate_compares_each_reading_and_all_together(monkeypatch):
     imports._refuse_changed_readings("now", [first, second], former, lambda: None)
     assert set(session_readings.MESSAGE.split("（")[1].split("）")[0].split("；")) == {
         reading.label for reading in session_readings.REGISTRY}
+
+
+def test_the_rules_read_s0_reversal_marks_when_present(client, make_case, monkeypatch):
+    """The interface S0 provides (table_amount_sign.reversal_marks): a proven reversal is no candidate (A's
+    payment stands alone, no dot); a possibly reversed record waits with a dot. Faked here until S0 lands."""
+    import json
+    import sys
+    import types
+    a = ("a.csv", (REV_HEAD + "2041-03-02 08:00:09,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,100.00,SYN-A1,转账,\n").encode())
+    b = ("b.csv", (REV_HEAD + "2041-03-02 08:00:15,SYN-B-0002,乙,SYN-A-0001,甲,贷,20.00,100.00,SYN-B1,转账,\n").encode())
+    for role, proven, expected in (("reversal", True, (2, [("CNY", "40.00")], 0)),
+                                   ("possibly_reversed", False, (2, [("CNY", "40.00")], 1))):
+        fake = types.ModuleType("app.table_amount_sign")
+        fake.reversal_marks = lambda details, role=role, proven=proven: (
+            (role, None, proven) if details.get("reversal_role") else (None, None, False))
+        monkeypatch.setitem(sys.modules, "app.table_amount_sign", fake)
+        cid = make_case(f"Synthetic marks {role}")
+        register(client, cid, a)
+        register(client, cid, b)
+        from app import db, mirror_pairs
+        flow = db.q_raw("select id from flows where case_id=? and self_account='SYN-B-0002'", [cid])[0]["id"]
+        db.x("""update import_records set details_json=json_merge_patch(details_json, ?) where case_id=? and
+                (source_id,record_no) in (select source_id,source_row from flow_sources where case_id=? and flow_id=?)""",
+             [json.dumps({"reversal_role": role}), cid, cid, flow])
+        with db.transaction():
+            mirror_pairs.rebuild(cid)
+        track_all(client, cid)
+        count, totals, _, dots = _state(client, cid)
+        assert (count, totals, dots) == expected, role
