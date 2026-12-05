@@ -546,6 +546,8 @@ REASONS = {
     "conflicting_income_expense": "收入与支出同时非零，未计入资金统计",
     "missing_identity": "缺少必要的本方或双边身份，未计入资金统计",
     "conflicting_field": "同一字段的多个候选列不一致，未计入资金统计",
+    "overlap_number_unknown": "已登记的同一行缺少编号证据，无法判断是否同一笔，未计入资金统计",
+    "registered_original_unreadable": "已登记原件按其读法回读失败，无法比对，未计入资金统计",
     "invalid_currency": "币种不能唯一识别，未计入资金统计",
     "invalid_balance": "余额不能精确解释，未计入资金统计",
     "balance_amount_conflict": "本笔交易前后账面余额差与金额不一致，未计入资金统计",
@@ -3843,8 +3845,31 @@ RETIRED_CELL_READINGS = frozenset(range(1, 7))
 CELL_READING_RECEIPT_KEY = "cell_reading"
 
 
+# Set on a parsed plan: whether its cells were read by the current cell
+# reading, so the source records it and a later re-read reads alike.
+CELL_PLAN_FLAG = "_cell_reading_read"
+
+
 def cell_reading_policy(version):
     return f"cell-reading-v{version}"
+
+
+def cell_reading_on():
+    """Whether cells are read by the current cell reading (not inside historical_cell_reading)."""
+    return not table_time_formats.READINGS_OFF.get()
+
+
+def source_readings(plan):
+    """The session-level readings a parsed plan was read by, as a source records them (name -> version)."""
+    readings = dict(table_structure_reading.readings_of(plan))
+    if plan.get(CELL_PLAN_FLAG):
+        readings[CELL_READING_RECEIPT_KEY] = cell_reading_policy(CELL_READING_VERSION)
+    return readings
+
+
+def cell_read(readings):
+    """Whether a source's recorded readings include the current cell reading."""
+    return (readings or {}).get(CELL_READING_RECEIPT_KEY) == cell_reading_policy(CELL_READING_VERSION)
 def _read_spelling(version):
     """Whether this read applies cell reading ``version``'s new spelling or rule.
 
@@ -7349,7 +7374,11 @@ def parse(source, *, _structure_reading=False, _source_name="", **options):
     enabled = _structure_reading and profile in READING_PROFILES and not any(options.get(key) for key in (
         "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout"))
     with table_structure_reading.reading(enabled, _source_name):
-        return _parse_entry(source, **options)
+        plan = _parse_entry(source, **options)
+    if isinstance(plan, dict):
+        plan[table_structure_reading.PLAN_FLAG] = enabled
+        plan[CELL_PLAN_FLAG] = cell_reading_on()
+    return plan
 
 
 def _parse_entry(source, *, suffix, mode=None, mapping=None, reference_policy=None, voucher_reference=False,
