@@ -197,3 +197,19 @@ test('a pair whose amounts differ says which amount counts once judged one payme
   assert.doesNotMatch(equal, /sg-pair-amounts/, 'equal amounts: no line');
   assert.match(equal, /同一账本、同时同额同对手的 2 条记录/);
 });
+
+test('an answer that does not apply now is shown on the record, also without a pending group (H1)', () => {
+  const h = harness();
+  const note = { decision_id: 'd1', verdict: 'same', reason: 'rule_changed',
+    message: '规则已改（同一文件两行按两笔），原认定未采用', member_ids: ['1', '2'] };
+  const alone = h.sameSideGroupMarkup({ data: { same_side_groups: [], same_side_dormant: [note] } });
+  assert.match(alone, /“同一笔”认定暂不生效：规则已改（同一文件两行按两笔），原认定未采用/);
+  assert.match(alone, /data-same-side-dormant="d1"/);
+  assert.equal(h.sameSideGroupMarkup({ data: { same_side_groups: [], same_side_dormant: [] } }), '');
+  const row = id => ({ id, trade_time: '2026-03-04 09:10:11', amount: '100.00', currency: 'CNY', number_cells: [] });
+  const grouped = h.sameSideGroupMarkup({ data: { same_side_dormant: [note], same_side_groups: [{ group_key: 'g',
+    member_ids: ['1', '2'], open: true, dormant: [{ ...note }],
+    pair_page: { total: 1, offset: 0, limit: 20, items: [{ left: row('1'), right: row('2'), relation: 'ordinal', judged: null }] } }] } });
+  assert.equal(grouped.split('原认定未采用').length - 1, 1, 'a note a group lists is shown once');
+  assert.match(grouped, /只差逐行编号（旧版读法，重读后按现行规则）/);
+});

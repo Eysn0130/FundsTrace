@@ -1277,6 +1277,8 @@ def read(case_id, canvas_id, anchor_id, count, first, context_reader, *, overvie
     mirror_groups = _mirror_groups(case_id, rows, anchor_id)
     from .. import same_side_pairs
     same_side_groups = same_side_pairs.groups_for_rows(case_id, [int(key) for key in rows])
+    # Answers that do not apply now, listed on the records themselves (H1).
+    same_side_dormant = same_side_pairs.dormant_for_flows(case_id, [int(key) for key in rows])
 
     accounts = [anchor[key] for key in ("payer_account", "payee_account") if anchor.get(key)]
     undated = db.q("""with accounts as (select unnest(?::varchar[]) account)
@@ -1312,6 +1314,7 @@ def read(case_id, canvas_id, anchor_id, count, first, context_reader, *, overvie
             "ordering": {"status": "partial" if reasons else "ok", "reasons": sorted(reasons)},
             "suggestions": _public_clues(suggestions),
             "mirror_groups": mirror_groups, "same_side_groups": same_side_groups,
+            "same_side_dormant": same_side_dormant,
             "review": {"token": token, "directional_funds": directional_funds, "pair": pair, "principal": principal,
                        "cards": cards, **({"recorded_destination": destination} if destination else {}),
                        **recorded_scope}}
@@ -1439,6 +1442,7 @@ def edge(body, context_reader, *, product=False):
     mirror_groups = _mirror_groups(case_id, rows)
     from .. import same_side_pairs
     same_side_groups = same_side_pairs.groups_for_rows(case_id, [int(key) for key in rows])
+    same_side_dormant = same_side_pairs.dormant_for_flows(case_id, [int(key) for key in rows])
     _decorate_rows(case_id, rows, roles)
     _edge_pair_badges(case_id, rows)
     front_money = [row for row in forward if not row.get("source_ledger")]
@@ -1469,6 +1473,7 @@ def edge(body, context_reader, *, product=False):
                    trace_cards=suggestions)
     return {"anchor": {**forward[0], "id": None}, "analysis_revision": revision, "rows": _wire_rows(rows),
             "mirror_groups": mirror_groups, "same_side_groups": same_side_groups,
+            "same_side_dormant": same_side_dormant,
             "ordering": {"status": "partial" if limited else "ok", "reasons": ["edge_context_limit"] if limited else []},
             "suggestions": _public_clues(suggestions), "review": {"token": token, "kind": "edge", "reference": reference, "cards": cards,
                                                    "directional_funds": directional_funds,

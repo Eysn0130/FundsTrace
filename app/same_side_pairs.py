@@ -69,6 +69,11 @@ VERDICTS = ("same", "separate", "open")
 # originals and trial tables take part; "unproved": the same numbers on rows
 # of two files that such a source's originals do not prove one row.
 RELATIONS = {"possible": "编号写法可能相同", "related": "关联编号对应、事实部分相符",
+             # Former relations (same-side policy v4), between two rows of
+             # sources committed before ruling D3 only (H1): kept until the
+             # F44 reread, so their answers keep the effect they had.
+             "ordinal": "只差逐行编号（旧版读法）", "same_number": "同一编号分列于两份清单（旧版读法）",
+             "historical": "旧版导入时各自成笔、编号原格相同（旧版读法）",
              "unproved": "编号相同、原件比对未能证明是同一行"}
 # F47 ruling item 4: two observations a related number links are one payment
 # when the times are at most this many seconds apart (and the rest equal).
@@ -131,7 +136,7 @@ def _rows(case_id, flow_ids):
     found = defaultdict(list)
     for row in db.q_raw(f"""
             select fs.flow_id,fs.source_id,r.member_path,r.source_row,m.sha256 member_sha256,m.size_bytes member_size,
-                   s.sha256 source_sha256,s.size_bytes source_size,s.filename,s.sheet,s.parser_version,
+                   s.sha256 source_sha256,s.size_bytes source_size,s.filename,s.sheet,s.parser_version,s.readings_json,
                    json_exists(r.details_json,'$.{table_import.VERIFIED_REFERENCE_OCCURRENCE}') verified,
                    json_extract_string(r.details_json,'$.occurrence_scope') as scope
             from flow_sources fs
@@ -144,6 +149,10 @@ def _rows(case_id, flow_ids):
         row["identity"] = (row["source_sha256"], int(row["source_size"]), row["member_path"], row["member_sha256"],
                            int(row["source_row"]))
         row["kind"] = import_posting_overlap.same_side_kind(row["parser_version"])
+        # A row of a source committed before ruling D3 (H1): until the F44
+        # reread replaces it, its relations to other such rows are read as
+        # then (same-side policy v4), so an upgrade changes no money.
+        row["legacy"] = bool(row["kind"]) and import_posting_overlap.former_reading(row.pop("readings_json"))
         row["verified"] = bool(row["verified"])
         row["scope"] = row["scope"] if import_posting_overlap._declared(row["scope"]) else None
         found[row["flow_id"]].append(row)
@@ -316,6 +325,31 @@ def _links(case_id):
     return full, pairs - full, rows
 
 
+def _former_relation(left, right):
+    """The relation of two rows of sources committed before ruling D3, as same-side policy v4 read it (H1).
+
+    Numbers that differ part by part are ``"distinct"``, that may be one
+    ``"possible"``; one number on two rows of one table region is
+    ``"ordinal"``, of two regions or files ``"same_number"``. Rows whose
+    cells cannot be read, of a source v4 left out (a source read through its
+    originals, a trial table), with a verified voucher or of institutions
+    declared apart link nothing. Until the F44 reread replaces such sources
+    these relations stand, and the answers given on them apply (an upgrade
+    changes no money by itself).
+    """
+    if left["issued"] is None or right["issued"] is None:
+        return None
+    relation = vector_relation(left["issued"], right["issued"])
+    if relation == "distinct":
+        return "distinct"
+    if (left["kind"] in (None, "special") or right["kind"] in (None, "special") or left["verified"] or right["verified"]
+            or left["scope"] and right["scope"] and left["scope"] != right["scope"]):
+        return None
+    if relation == "possible":
+        return "possible"
+    return "ordinal" if left["region"] is not None and left["region"] == right["region"] else "same_number"
+
+
 def _row_relation(left, right):
     """``"distinct"``, ``"possible"``, or ``None`` when nothing links the two rows.
 
@@ -333,6 +367,8 @@ def _row_relation(left, right):
     same flow). Rows a rule keeps apart on other grounds link nothing (M4): a
     verified voucher, institutions declared apart.
     """
+    if left.get("legacy") and right.get("legacy"):
+        return _former_relation(left, right)
     if left["issued"] is None and right["issued"] is None:
         return None
     if left["issued"] is None or right["issued"] is None:
@@ -365,7 +401,11 @@ def _row_relation(left, right):
     return None
 
 
-_RANK = {"possible": 1, "unproved": 2}
+_RANK = {"ordinal": 0, "same_number": 0.5, "possible": 1, "unproved": 2}
+# Policies before ruling D3 (v6): their answers were given on relations D3 no
+# longer forms between rows read anew (H1).
+FORMER_POLICIES = frozenset({"same-side-pending-v1", "same-side-pending-v2", "same-side-pending-v3",
+                             "same-side-pending-v4", "same-side-pending-v5"})
 
 
 def _flow_relation(left_rows, right_rows):
@@ -387,7 +427,7 @@ def _bucket(row):
         return ("unread", row["identity"])
     return ("cells", row["region"], tuple(sorted(row["issued"].items())), row["kind"],
             row["verified"], row["scope"], row["member_sha256"] if row["kind"] == "special" or row["unnamed"] else None,
-            row["unnamed"])
+            row["unnamed"], row.get("legacy", False))
 
 
 def _number_key(reading):
@@ -574,15 +614,28 @@ def _with_links(groups, full, partial, rows):
 
 
 def _pair_relation(group, left, right, rows=None):
-    """The pending relation of two members, or None. ``rows`` is no longer read (v6 has no ``historical``)."""
-    return group["links"].get(frozenset((left, right))) or group["relation"].get(
+    """The pending relation of two members, or None.
+
+    With ``rows``, two rows of sources committed before ruling D3 of one
+    region that differ in no number cell, their row ordinal included, read
+    ``historical`` as same-side policy v4 read them (H1): a former import kept
+    them apart. Rows read anew never form it (v6 has no ``historical``).
+    """
+    found = group["links"].get(frozenset((left, right))) or group["relation"].get(
         (group["signature"][left], group["signature"][right]))
+    if found == "ordinal" and rows is not None and any(
+            first.get("legacy") and second.get("legacy")
+            and first["region"] is not None and first["region"] == second["region"]
+            and first["issued"] == second["issued"] and first["ordinals"] == second["ordinals"]
+            for first in rows[left] for second in rows[right]):
+        return "historical"
+    return found
 
 
 def _decisions(case_id):
     """Every decision, in order, with the original rows of each side (``group``: all of them)."""
     decisions = {row["decision_id"]: {**row, "left": set(), "right": set(), "group": set()} for row in db.q_raw(
-        """select decision_id,seq,verdict,actor,created_at_utc,supersedes,coalesce(scope,'pair') as scope
+        """select decision_id,seq,verdict,actor,policy,created_at_utc,supersedes,coalesce(scope,'pair') as scope
            from same_side_decisions where case_id=? order by seq""", [case_id])}
     for row in db.q_raw("""select decision_id,side,source_sha256,source_size,member_path,member_sha256,source_row
             from same_side_decision_members where case_id=?""", [case_id]):
@@ -600,7 +653,37 @@ DORMANT = {
     "other_group": "两条记录现已不在同一待核组",
     "event": "参考号已确认为事件，按事件计",
     "conflict": "与编号逐段不同的记录或“不是同一笔”的认定相冲突，须先撤回那项认定",
+    # H1 (review of 8fd8bad): an answer given before ruling D3 on rows read
+    # anew under it that contradicts D3 or whose relation no longer forms.
+    "rule_changed": "规则已改（同一文件两行按两笔），原认定未采用",
 }
+
+
+def _note_message(note):
+    """The modal's text of a dormant note ``(reason, verdict, flows[, detail])``."""
+    return DORMANT[note[0]] + (note[3] if len(note) > 3 and note[3] else "")
+
+
+def _former(decision):
+    """Whether an answer was given before ruling D3 (same-side policy v6)."""
+    return decision.get("policy") in FORMER_POLICIES
+
+
+def _former_flow_relation(left_rows, right_rows):
+    """The relation two flows had under same-side policy v4: what an answer given then was given on."""
+    found = None
+    for left in left_rows:
+        for right in right_rows:
+            relation = _former_relation(left, right)
+            if relation == "distinct":
+                return "distinct"
+            if relation is not None and (found is None or _RANK[relation] > _RANK[found]):
+                found = relation
+    if found == "ordinal" and any(first["region"] is not None and first["region"] == second["region"]
+                                  and first["issued"] == second["issued"] and first["ordinals"] == second["ordinals"]
+                                  for first in left_rows for second in right_rows):
+        return "historical"
+    return found
 
 
 def _standing(case_id, rows):
@@ -625,13 +708,17 @@ def _standing(case_id, rows):
     rows now lie on different flows; two sides sharing a flow are dormant,
     never expanded over their copies.
     """
+    decisions = _decisions(case_id)
+    stored = {identity for decision in decisions for side in ("left", "right", "group") for identity in decision[side]}
+    # The flows holding a decision's rows though no pending group holds them
+    # now (ruling D3 made the two rows one flow, or two flows of no relation):
+    # an answer is still read on them, to say why it does not apply (H1).
+    rows = {**rows, **_rows(case_id, sorted(_holding_flows(case_id, stored) - rows.keys()))}
     owner, copies = defaultdict(set), defaultdict(set)
     for flow_id, found in rows.items():
         for row in found:
             owner[row["identity"]].add(flow_id)
             copies[row["identity"][3], row["identity"][4]].add(flow_id)
-    decisions = _decisions(case_id)
-    stored = {identity for decision in decisions for side in ("left", "right", "group") for identity in decision[side]}
     existing = _existing(case_id, stored - owner.keys())
 
     def holders(identities):
@@ -664,6 +751,13 @@ def _standing(case_id, rows):
             reason = "ambiguous"
         elif sides[0] & sides[1]:
             reason = "same_flow"
+            if _former(decision):
+                # Ruling D3 made the two rows one payment: an answer "same"
+                # given before agrees and says nothing; "separate" does not
+                # apply (H1).
+                if decision["verdict"] == "same":
+                    continue
+                reason = "rule_changed"
         else:
             for left in sides[0]:
                 for right in sides[1]:
@@ -752,6 +846,7 @@ def _resolve(case_id, groups, rows):
     group verdict tells apart the flows of different classes it held then.
     """
     standing, cliques, notes = _standing(case_id, rows)
+    former = {decision["decision_id"] for decision in _decisions(case_id) if _former(decision)}
     in_group = {flow_id: group for group in groups for flow_id in group["members"]}
     confirmed = _confirmed(case_id, in_group)
     classes, apart = _Classes(), _Apart()
@@ -770,8 +865,25 @@ def _resolve(case_id, groups, rows):
             apart.add_clique(decision_id, {flow_id: classes.find(flow_id) for flow_id in subject})
             continue
         left, right = sorted(subject)
+        if decision_id in former and in_group.get(left) is not None and in_group.get(left) is in_group.get(right):
+            # An answer given before ruling D3 applies only to the relation it
+            # was given on (H1): the rows of sources not read anew keep it;
+            # rows read anew whose relation differs leave it dormant, shown,
+            # until that very relation forms again.
+            group = in_group[left]
+            then = _former_flow_relation(rows[left], rows[right])
+            now = _pair_relation(group, left, right, rows)
+            if then != now:
+                notes.setdefault(decision_id, ("rule_changed", verdict, [left, right], (
+                    f"；原认定针对“{RELATIONS.get(then, '无待核关系')}”，现为“{RELATIONS.get(now, '无待核关系')}”，须重新认定")))
+                continue
         if verdict == "separate":
             apart.add_pair(left, right, decision_id)
+            continue
+        if decision_id in former and (in_group.get(left) is None or in_group.get(left) is not in_group.get(right)):
+            # No pending relation joins the two now: ruling D3 counts them as
+            # two payments, so a former "same" does not apply (H1).
+            notes.setdefault(decision_id, ("rule_changed", verdict, [left, right]))
             continue
         reason = ("other_group" if in_group.get(left) is None or in_group.get(left) is not in_group.get(right) else
                   "event" if left in confirmed or right in confirmed else
@@ -1311,10 +1423,10 @@ def groups_for_rows(case_id, flow_ids):
         anchor = next((int(value) for value in sorted(flow_ids, key=int) if str(value) in members), None)
         page = pair_page(case_id, key, anchor=anchor, analysis=(groups, rows, resolved))
         # Standing answers that do not apply now, with the reason (M6, L5).
-        dormant = [{"decision_id": decision_id, "verdict": verdict, "reason": reason, "message": DORMANT[reason],
-                    "member_ids": [str(flow_id) for flow_id in touched]}
-                   for decision_id, (reason, verdict, touched) in sorted(notes.items())
-                   if {str(flow_id) for flow_id in touched} & set(members)]
+        dormant = [{"decision_id": decision_id, "verdict": note[1], "reason": note[0], "message": _note_message(note),
+                    "member_ids": [str(flow_id) for flow_id in note[2]]}
+                   for decision_id, note in sorted(notes.items())
+                   if {str(flow_id) for flow_id in note[2]} & set(members)]
         if stored and stored[0]["oversize"]:
             open_left = not stored[0]["settled"]
         else:
@@ -1324,6 +1436,43 @@ def groups_for_rows(case_id, flow_ids):
                        "pair_page": page, "dormant": dormant,
                        "group_verdicts": _group_verdicts(case_id, rows, [int(flow_id) for flow_id in members])})
     return result
+
+
+def dormant_for_flows(case_id, flow_ids):
+    """Standing answers touching these records that do not apply now, each with why (H1).
+
+    Listed on the record itself, whether or not a pending group holds it:
+    an answer given before ruling D3 on rows read anew may touch records
+    no group joins any more (the two rows one flow, or two flows of no
+    relation), and it is never left unseen.
+    """
+    wanted = {int(value) for value in flow_ids}
+    if not wanted or not db.q_raw("select 1 from same_side_decisions where case_id=? limit 1", [case_id]):
+        return []
+    groups, rows = _groups(case_id)
+    notes = _resolve(case_id, groups, rows)[3]
+    return [{"decision_id": decision_id, "verdict": note[1], "reason": note[0], "message": _note_message(note),
+             "member_ids": [str(flow_id) for flow_id in note[2]]}
+            for decision_id, note in sorted(notes.items()) if wanted & set(note[2])]
+
+
+def _holding_flows(case_id, identities):
+    """The flows whose active sources hold these stored rows (full identity) now."""
+    if not identities:
+        return set()
+    wanted = sorted(identities)
+    return {row["flow_id"] for row in db.q_raw("""
+        select distinct fs.flow_id
+        from (select unnest(?::varchar[]) k_sha,unnest(?::bigint[]) k_size,unnest(?::varchar[]) k_path,
+                     unnest(?::varchar[]) k_member,unnest(?::bigint[]) k_row) k
+        join import_sources s on s.case_id=? and s.sha256=k.k_sha and s.size_bytes=k.k_size
+        join import_source_operations op on op.case_id=s.case_id and op.source_id=s.source_id and op.active
+        join import_records r on r.case_id=s.case_id and r.source_id=s.source_id and r.member_path=k.k_path
+            and r.source_row=k.k_row and r.disposition in ('imported','duplicate')
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+            and m.sha256=k.k_member
+        join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no""",
+        [*map(list, zip(*wanted)), case_id])}
 
 
 def _mirror_conflict(case_id, groups, rows, classes, left, right, apart):

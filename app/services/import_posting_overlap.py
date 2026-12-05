@@ -352,6 +352,22 @@ POSTING_IDENTITY_VERSION = 6
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
+# The duplicate reading version from which rows of one file are counted by
+# ruling D3; a table source recording none, or an older one, is a former
+# source whose rows keep the relations and answers they had (H1, review of
+# 8fd8bad; the F44 reread replaces such a source with one of this reading).
+D3_POSTING_IDENTITY = 4
+_POSTING_IDENTITY_VERSION = re.compile(r"posting-identity-v(\d+)")
+
+
+def former_reading(readings_json):
+    """Whether a table source's stored readings (``import_sources.readings_json``) predate ruling D3."""
+    try:
+        readings = json.loads(readings_json) if readings_json else {}
+    except (TypeError, ValueError):
+        readings = {}
+    found = _POSTING_IDENTITY_VERSION.match(readings.get("posting_identity") or "") if isinstance(readings, dict) else None
+    return found is None or int(found.group(1)) < D3_POSTING_IDENTITY
 _REFERENCE_HOLDS = "_source_reference_holds"
 # Plan entries a staged preview plan must encode, so their keys are strings
 # (``number_key``) and their values lists:

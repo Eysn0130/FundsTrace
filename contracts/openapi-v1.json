@@ -9671,7 +9671,10 @@
             "enum": [
               "possible",
               "related",
-              "unproved"
+              "unproved",
+              "ordinal",
+              "same_number",
+              "historical"
             ],
             "title": "Relation",
             "type": "string"

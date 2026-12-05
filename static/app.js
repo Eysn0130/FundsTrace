@@ -5204,7 +5204,11 @@ function mirrorPairsMarkup(group) {
  * naming another row's own number with the other facts matching only in part
  * is left to the user (F47). */
 const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', related: '关联编号对应、事实部分相符',
-  unproved: '编号相同、原件比对未能证明是同一行' };
+  unproved: '编号相同、原件比对未能证明是同一行',
+  /* H1: policy v4's relations between rows of sources committed before
+   * ruling D3, until the F44 reread reads them anew. */
+  ordinal: '只差逐行编号（旧版读法，重读后按现行规则）', same_number: '同一编号分列于两份清单（旧版读法，重读后按现行规则）',
+  historical: '旧版导入时各自成笔、编号原格相同（旧版读法，重读后按现行规则）' };
 
 /* 同侧: rows of one ledger side with equal facts that no rule proves one
  * payment or two (two spellings that may be one number, or a row beside one
@@ -5240,7 +5244,17 @@ function sameSideRecordPlace(id, visible) {
 
 function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPlace) {
   const groups = selection.data.same_side_groups || [];
-  if (!groups.length) return '';
+  /* H1: answers that do not apply now are shown on the records themselves,
+   * also when no pending group holds them any more (an answer given before
+   * ruling D3 on rows read anew); those a group lists are shown there. */
+  const listed = new Set(groups.flatMap(group => (group.dormant || []).map(note => note.decision_id)));
+  const loose = (selection.data.same_side_dormant || []).filter(note => !listed.has(note.decision_id));
+  const looseMarkup = loose.map(note => `<p class="sg-judgment" data-same-side-dormant="${esc(note.decision_id)}">${esc(
+    `${note.verdict === 'same' ? '“同一笔”' : '“不是同一笔”'}认定暂不生效：${note.message}`)}</p>`).join('');
+  if (!groups.length) {
+    return looseMarkup ? `<section class="sgroup"><h3 class="sg-title">同侧</h3>
+    <div class="sg-items" tabindex="0" role="region" aria-label="同侧列表">${looseMarkup}</div></section>` : '';
+  }
   const origin = row => row.source_file && row.source_row != null
     ? ` · ${esc([row.source_file, row.source_sheet].filter(Boolean).join(' · '))} · 原行 ${esc(row.source_row)}` : '';
   const cells = row => (row.number_cells || []).map(cell => ` · ${esc(cell.heading)} ${esc(cell.value)}`).join('');
@@ -5294,7 +5308,7 @@ function sameSideGroupMarkup(selection, visible = null, place = sameSideRecordPl
       <ol class="sg-pair-list">${pairs}</ol>${pager}${dormant}</div>`;
   }).join('');
   return `<section class="sgroup"><h3 class="sg-title">同侧</h3>
-    <div class="sg-items" tabindex="0" role="region" aria-label="同侧列表">${items}</div></section>`;
+    <div class="sg-items" tabindex="0" role="region" aria-label="同侧列表">${items}${looseMarkup}</div></section>`;
 }
 
 /* Another page of a same-side group's pairs, bound to this modal's case and
