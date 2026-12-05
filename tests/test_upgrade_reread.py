@@ -1410,7 +1410,8 @@ def test_a_case_queued_whose_original_went_meanwhile_is_settled_by_the_worker(cl
     upgrade_reread.wait_idle()
     settled = status(client, cid)
     assert gone and settled["state"] == "none" and [item["reason"] for item in settled["needs_review"]] == ["source_missing"]
-    assert database.q_raw("select generation from case_rereads where case_id=?", [cid])[0]["generation"] == 0
+    # The case records this generation; the original is listed as unreadable under it.
+    assert database.q_raw("select generation from case_rereads where case_id=?", [cid])[0]["generation"] == NEXT
 
 
 def test_a_review_whose_originals_were_all_handled_says_so_and_finishes(client, database, make_case, monkeypatch):
@@ -1455,3 +1456,129 @@ def test_a_parse_whose_operation_context_fails_releases_its_staging(client, data
     plan = parsed[0].attrs.get("table_plan") or {}
     assert "_plan_store" not in plan and "_details_pool" not in plan  # released, not left to a later collection
     assert status(client, cid)["state"] == "failed"
+
+
+# Review of 718ebbe..02730b0: an original unreadable under this generation never undoes the user's answer.
+LATER = HEADER + "2026-03-02 10:00:00,000101,000505,-5.00,支,CNY\n"
+
+
+def two_originals(client, database, make_case, name):
+    """A case of two originals; the second one's retained original is moved away (returned: put it back)."""
+    cid = make_case(name)
+    load(client, cid, HEADER + ROWS)
+    load(client, cid, LATER, "later.csv")
+    [session] = database.q_raw("select import_id,suffix from import_sessions where case_id=? and filename='later.csv'", [cid])
+    path = imports._path(session["import_id"], session["suffix"])
+    moved = path.with_name(path.name + ".moved")
+    path.rename(moved)
+    return cid, session["import_id"], lambda: moved.rename(path)
+
+
+def test_a_revert_made_while_an_original_was_unreadable_is_kept_when_it_is_back(client, database, make_case, monkeypatch):
+    cid, later, put_back = two_originals(client, database, make_case, "Synthetic case reverted while one original is away")
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    current = status(client, cid)
+    assert current["state"] == "current" and [(item["source_id"], item["reason"]) for item in current["needs_review"]] == [
+        (later, "source_missing")]
+    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    reverted = facts(database, cid)
+    put_back()
+    assert upgrade_reread._due() == [] and upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    assert facts(database, cid) == reverted and status(client, cid)["state"] == "reverted"
+    # The panel says the original is back; reading it again is the user's choice.
+    assert [item["reason"] for item in status(client, cid)["needs_review"]] == ["source_restored"]
+
+
+def test_a_failure_while_an_original_was_unreadable_waits_for_the_user_when_it_is_back(
+        client, database, make_case, monkeypatch):
+    cid, _, put_back = two_originals(client, database, make_case, "Synthetic case failed while one original is away")
+    upgrade(monkeypatch)
+    withdraw = imports._withdraw_batch
+    monkeypatch.setattr(imports, "_withdraw_batch", lambda *args: (_ for _ in ()).throw(RuntimeError("synthetic")))
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 1}
+    monkeypatch.setattr(imports, "_withdraw_batch", withdraw)
+    put_back()
+    for _ in range(2):  # every later start
+        assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    assert status(client, cid)["state"] == "failed"
+
+
+def test_a_review_while_an_original_was_unreadable_waits_for_the_user_when_it_is_back(
+        client, database, make_case, monkeypatch):
+    from app.services import import_posting_overlap
+    cid, _, put_back = two_originals(client, database, make_case, "Synthetic case held while one original is away")
+    real = import_posting_overlap.held_rows
+
+    def holds(case, plan, rows, session, snapshot, *, commit=False, excluded=()):
+        found = real(case, plan, rows, session, snapshot, commit=commit, excluded=excluded)
+        return found | {1} if commit and excluded else found
+
+    monkeypatch.setattr(import_posting_overlap, "held_rows", holds)
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 1}
+    assert status(client, cid)["state"] == "review"
+    monkeypatch.setattr(import_posting_overlap, "held_rows", real)
+    put_back()
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    assert status(client, cid)["state"] == "review"
+
+
+def test_a_finished_reread_reads_an_original_back_at_the_next_start_under_the_same_generation(
+        client, database, make_case, monkeypatch):
+    cid, later, put_back = two_originals(client, database, make_case, "Synthetic case read while one original is away")
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert counted(client, cid) == (3, "150.00")  # the later original keeps its old reading meanwhile
+    # The case records this generation (it names what a revert would decline); the original is listed.
+    assert database.q_raw("select generation from case_rereads where case_id=?", [cid])[0]["generation"] == NEXT
+    put_back()
+    assert upgrade_reread._due() == [cid]
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    current = status(client, cid)
+    assert (current["state"], current["generation"], current["needs_review"]) == ("current", NEXT, [])
+    assert database.q_raw("select generation from case_rereads where case_id=?", [cid])[0]["generation"] == NEXT
+    assert counted(client, cid) == (4, "155.00")
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+
+
+def test_an_original_gone_for_good_is_not_read_again_at_every_start(client, database, make_case, monkeypatch):
+    cid, later, _ = two_originals(client, database, make_case, "Synthetic case one of whose originals is gone")
+    upgrade(monkeypatch)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert database.q_raw("select generation from case_rereads where case_id=?", [cid])[0]["generation"] == NEXT
+    for _ in range(3):
+        assert upgrade_reread._due() == [] and upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+    assert [item["reason"] for item in status(client, cid)["needs_review"]] == ["source_missing"]
+
+
+def test_a_native_crash_is_recorded_at_the_next_start_without_paths():
+    from app import diagnostics
+    report = """Fatal Python error: Segmentation fault
+
+Thread 0x0000000171f87000 (most recent call first):
+  File "/Users/synthetic/funds-trace/app/services/upgrade_reread.py", line 300 in _sample
+
+Current thread 0x00000001f6d5c240 (most recent call first):
+  File "/Users/synthetic/funds-trace/app/db.py", line 1039 in x
+  File "/Users/synthetic/funds-trace/app/services/upgrade_reread.py", line 342 in _diff
+  File "/opt/python/lib/python3.11/threading.py", line 975 in run
+"""
+    entry = diagnostics._crash_entry(report)
+    assert (entry["event"], entry["code"]) == ("process_crashed", "segmentation_fault")
+    assert entry["frames"] == [{"module": "app.db", "function": "x", "line": 1039},
+                               {"module": "app.services.upgrade_reread", "function": "_diff", "line": 342},
+                               {"module": "?", "function": "run", "line": 975}]
+    assert "synthetic" not in json.dumps(entry) and "/" not in json.dumps(entry["frames"])
+
+
+def test_the_start_records_what_faulthandler_left_and_removes_it(database):
+    from app import diagnostics
+    crash = diagnostics.path().with_name("crash.txt")
+    crash.parent.mkdir(parents=True, exist_ok=True)
+    crash.write_text('Fatal Python error: Aborted\n\nCurrent thread 0x1 (most recent call first):\n'
+                     '  File "/x/app/db.py", line 7 in con\n', encoding="utf-8")
+    diagnostics.watch_crashes()
+    [line] = [json.loads(text) for text in diagnostics.path().read_text().splitlines() if "process_crashed" in text]
+    assert (line["code"], line["frames"]) == ("aborted", [{"module": "app.db", "function": "con", "line": 7}])
+    assert not crash.exists() or not crash.read_text().strip()

@@ -9,6 +9,11 @@ const reasons: Record<string, string> = {
   reread_held_at_write: '写入时出现预览时没有的待核行',
   source_missing: '保存的原件暂时读不到（被移走或所在磁盘未连接），放回原处后下次启动会按新版本重读',
 };
+// An original back after it could not be read: read again at a start only after a re-read that
+// finished; after a revert, a failure or a review, the user decides.
+const restored = (state: string) => ['current', 'none', 'pending', 'waiting'].includes(state)
+  ? '保存的原件已恢复可读，下次启动时按新版本重读'
+  : '保存的原件已恢复可读，可点下方按钮按新版本重读';
 
 // Exact decimal strings as the service gives them; never converted to numbers.
 const fact = (value: RereadFact | null) => value
@@ -124,8 +129,8 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
     {state === 'deferred' && applyButton('立即重读')}
     {review.length > 0 && <div className="source-note"><p>以下原件按新版本读法需要核对，没有自动重读：</p>
       <ul>{review.map((item, index) => <li key={`${item.source_id}:${item.reason}:${index}`}>
-        {`${item.filename} · ${reasons[item.reason] ?? item.reason}${item.rows ? `（${item.rows} 行）` : ''}`}
-        {client.reviewRereadSource && onReview && item.reason !== 'source_missing' && <> <button className="text-button" disabled={busy}
+        {`${item.filename} · ${item.reason === 'source_restored' ? restored(state) : reasons[item.reason] ?? item.reason}${item.rows ? `（${item.rows} 行）` : ''}`}
+        {client.reviewRereadSource && onReview && !item.reason.startsWith('source_') && <> <button className="text-button" disabled={busy}
           onClick={() => void openReview(item.source_id)}>重新预览</button></>}</li>)}</ul></div>}
     {alert}
   </section>;

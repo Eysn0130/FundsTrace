@@ -120,6 +120,16 @@ describe('a re-read that waits for the user', () => {
     await waitFor(() => expect(applyReread).toHaveBeenCalledOnce());
   });
 
+  it('says an original is back and who reads it again, after a revert', async () => {
+    render(<UpgradeRereadPanel client={client({ reread: async () => status({ state: 'reverted', summary: null, message: null,
+      needs_review: [{ source_id: 'a'.repeat(32), filename: '合成 放回.csv', reason: 'source_restored' }] }),
+      reviewRereadSource: vi.fn(), imports: vi.fn(), applyReread: vi.fn() })} caseId="7" scopeSignal={new AbortController().signal}
+      onReview={vi.fn()} />);
+    expect(await screen.findByText('合成 放回.csv · 保存的原件已恢复可读，可点下方按钮按新版本重读')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重新预览' })).toBeNull();
+    expect(screen.getByRole('button', { name: '重新应用升级' })).toBeTruthy();
+  });
+
   it('lists an original it cannot read now without offering a preview of it', async () => {
     render(<UpgradeRereadPanel client={client({ reread: async () => status({ state: 'none', summary: null, message: null,
       needs_review: [{ source_id: 'a'.repeat(32), filename: '合成 移走.csv', reason: 'source_missing' }] }),

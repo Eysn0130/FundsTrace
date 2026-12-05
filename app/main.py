@@ -57,6 +57,8 @@ async def application_lifespan(application):
         raise
     # After the interrupted imports above (F45): re-read originals an upgrade reads
     # differently (P5), in the background, skipping cases with an import in flight.
+    # A crash of the previous run (in native code too) is recorded, and this run is watched.
+    diagnostics.watch_crashes()
     from .services import upgrade_reread
     upgrade_reread.start_background()
     yield

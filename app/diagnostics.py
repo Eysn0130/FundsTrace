@@ -8,6 +8,7 @@ source cells or session tokens, so the file can be shared for support
 without exposing case data.
 """
 import datetime as dt
+import faulthandler
 import json
 import re
 import sys
@@ -90,13 +91,71 @@ def record(event, *, error=None, **fields):
             entry.update(_describe(error))
             if causes := _causes(error):
                 entry["causes"] = causes
-        line = json.dumps(entry, ensure_ascii=True, sort_keys=True) + "\n"
-        target = path()
-        with _lock:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if target.exists() and target.stat().st_size + len(line) > _LIMIT_BYTES:
-                target.replace(target.with_name(target.name + ".1"))
-            with target.open("a", encoding="ascii", newline="\n") as stream:
-                stream.write(line)
+        _append(entry)
+    except Exception:
+        pass
+
+
+def _append(entry):
+    line = json.dumps(entry, ensure_ascii=True, sort_keys=True) + "\n"
+    target = path()
+    with _lock:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists() and target.stat().st_size + len(line) > _LIMIT_BYTES:
+            target.replace(target.with_name(target.name + ".1"))
+        with target.open("a", encoding="ascii", newline="\n") as stream:
+            stream.write(line)
+
+
+# A fatal error of the process (a crash in native code, such as the database engine) cannot be
+# caught: faulthandler writes the stack of every thread to a file beside the diagnostics, and the
+# next start turns the crashing thread's report into one value-free record, then deletes it.
+_CRASH_FILE = "crash.txt"
+_crash_stream = None
+_FATAL = re.compile(r"Fatal Python error: ([A-Za-z ]{1,60})")
+_FRAME = re.compile(r'\s*File "(?P<file>[^"]*)", line (?P<line>\d+) in (?P<function>[A-Za-z0-9_<>.]{1,80})')
+
+
+def _crash_entry(text):
+    """The kind of fatal error and the crashing thread's code locations (module, function, line); no paths."""
+    fatal = _FATAL.search(text)
+    code = re.sub(r"[^a-z0-9]+", "_", fatal.group(1).strip().lower()).strip("_")[:64] if fatal else "fatal_error"
+    frames, current = [], False
+    for line in text.splitlines():
+        if line.startswith(("Current thread", "Thread ")):
+            current = line.startswith("Current thread")
+            continue
+        found = _FRAME.match(line)
+        if current and found and len(frames) < _FRAMES:
+            source = found["file"].replace("\\", "/")
+            module = ("app." + source.rsplit("/app/", 1)[1][:-3].replace("/", ".") if "/app/" in source
+                      and source.endswith(".py") else "?")
+            frames.append({"module": module if re.fullmatch(r"[A-Za-z0-9_.]{1,120}", module) else "?",
+                           "function": found["function"], "line": int(found["line"])})
+    return {"at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), "event": "process_crashed",
+            "code": code if _FIELDS["code"].fullmatch(code or "") else "fatal_error", "frames": frames}
+
+
+def watch_crashes():
+    """At start: record a crash of the previous run, then arm faulthandler for this one.
+
+    Left alone when another owner already reports fatal errors (a test runner, or ``-X faulthandler``).
+    """
+    global _crash_stream
+    try:
+        target = path().with_name(_CRASH_FILE)
+        if target.exists():
+            text = target.read_text(encoding="utf-8", errors="replace")[:65536]
+            if text.strip():
+                _append(_crash_entry(text))
+            target.unlink()
+        if faulthandler.is_enabled() and _crash_stream is None:
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        stream = target.open("w", encoding="utf-8")
+        faulthandler.enable(stream, all_threads=True)
+        if _crash_stream is not None:
+            _crash_stream.close()
+        _crash_stream = stream
     except Exception:
         pass
