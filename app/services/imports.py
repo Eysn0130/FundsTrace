@@ -737,17 +737,19 @@ def _remember_history_admission(request, plan):
 
 
 def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_import.HISTORY_CONFLICT_BASIS,
-                             reason="同一来源已存在不同资金解释，本次未新增流水，防止重复累计"):
+                             reason="同一来源已存在不同资金解释，本次未新增流水，防止重复累计", named=None):
+    """Hold rows as unresolved; ``named`` gives some their own (reason code, text) instead of conflicting_field."""
     if not conflicting:
         return
     _note_history_admission(plan, conflicting, basis, rows)
     for number in conflicting:
+        code, text = (named or {}).get(number, ("conflicting_field", reason))
         record = plan["records"][number - 1]
-        record.update(disposition="unresolved", reason_code="conflicting_field")
+        record.update(disposition="unresolved", reason_code=code)
         record["details"].pop("flow_sha256", None)
-        record["details"].update(financial_effect="undetermined", validation_issues="conflicting_field",
+        record["details"].update(financial_effect="undetermined", validation_issues=code,
                                  counterparty_basis=basis,
-                                 reason=reason)
+                                 reason=text)
     from app.import_staging import StagedSequence
     if isinstance(rows, StagedSequence):
         rows.remove_numbers(conflicting)
@@ -1046,7 +1048,13 @@ def _bind_table_plan(case_id, parsed, *, source=None, retained_holds=(), commit=
                 reason = ("有原币额、原交易时钟和收付两端相同的原行，原行同异待核。已保留原格。"
                           if plan["profile"] in table_import.CSV_DIRECT_ORIGINAL_PROFILES else
                           "本案已有可比原行，来源范围或原行同异待核。原件已保留，本行不新增资金。")
-                _table_history_conflicts(plan, rows, stats, holds, basis=import_posting_overlap.BASIS, reason=reason)
+                # A hold the overlap check names (a registered row without
+                # number evidence, an original that no longer decodes) keeps
+                # its own reason: no field is in conflict.
+                named = {number: (code, import_posting_overlap.HOLD_TEXTS[code])
+                         for number, code in plan.get(import_posting_overlap.HOLD_REASONS, {}).items() if number in holds}
+                _table_history_conflicts(plan, rows, stats, holds, basis=import_posting_overlap.BASIS, reason=reason,
+                                         named=named)
             for number,note in plan.get("_card_conflict_notes",{}).items():
                 if number in holds:
                     details=plan["records"][number-1]["details"]
@@ -2830,10 +2838,8 @@ def _run(import_id):
                           "row_kind": _frame.attrs.get("source_row_kind", "unknown")}
             # The session's reading is recorded with the source, so imported
             # data says which reading produced it after the session expires.
-            if (request.get(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION
-                    and table_plan is not None and table_plan["profile"] in (
-                        *table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)):
-                provenance["readings"] = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY}
+            if table_plan is not None and (readings := table_structure_reading.readings_of(table_plan)):
+                provenance["readings"] = readings
             summary_snapshot = {}
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 if plan is not None:
@@ -3045,7 +3051,9 @@ def _previous_money_equivalent(session, stored, columns, profile, manifest):
         with _source(session, snapshot=True) as original:
             plan = table_import.parse(original, suffix=session["suffix"], profile=profile,
                                       mode=session["mode"] if overrides else None, mapping=mapping if overrides else None,
-                                      _auto_event_profile=True, _manual_mapping_evidence=overrides, _prove_previous_money=True)
+                                      _auto_event_profile=True, _manual_mapping_evidence=overrides, _prove_previous_money=True,
+                                      _structure_reading=stored.get(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION,
+                                      _source_name=session["filename"])
     except table_import.TableImportError:
         return False
     document = plan["documents"][0] if plan.get("_previous_money_equivalent") else None
@@ -3188,6 +3196,8 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
     mapping = json.loads(session["mapping_json"]) if overrides else None
     mode = session["mode"] if overrides else None
     options = dict(suffix=session["suffix"], mode=mode, mapping=mapping,
+                   _structure_reading=stored.get(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION,
+                   _source_name=session["filename"],
                    voucher_reference=stored.get("reference_policy") is not None,
                    reference_policy=stored.get("reference_policy"), _manual_mapping_evidence=overrides)
     try:
