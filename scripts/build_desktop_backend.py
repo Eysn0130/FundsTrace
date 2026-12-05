@@ -134,6 +134,14 @@ def main() -> None:
     for location in (BUILD, BUILD / "backend", BUILD / "work", BUILD / "spec"):
         if location.is_symlink():
             raise SystemExit("Desktop build paths must not be symlinks")
+    # The packaged backend has no sources: it reads the program identity that
+    # decides whether an interrupted import is redone as frozen from this file.
+    # It is generated, not a project file, so it is listed apart from the resources.
+    from app import code_identity
+    BUILD.mkdir(parents=True, exist_ok=True)
+    program = code_identity.build_manifest(ROOT)
+    identity = BUILD / code_identity.MANIFEST
+    identity.write_text(json.dumps(program, sort_keys=True) + "\n", encoding="utf-8")
     args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--console",
             "--name", "funds-trace-backend", "--distpath", str(BUILD / "backend"),
             "--workpath", str(BUILD / "work"), "--specpath", str(BUILD / "spec"), "--paths", str(ROOT),
@@ -146,12 +154,13 @@ def main() -> None:
         destination = str(Path(relative).parent)
         binary = source.name in {"7zz", "7z.exe", "7z.dll"}
         args.extend(["--add-binary" if binary else "--add-data", f"{source}:{destination}"])
+    args.extend(["--add-data", f"{identity}:."])
     args.append(str(entry))
     subprocess.run(args, cwd=ROOT, check=True)
     copy_decoder_resources(decoder_files, BUILD / "backend" / "funds-trace-backend")
     manifest = {"protocol": 1, "platform": sys.platform, "arch": arch,
                 "python": platform.python_version(), "pyinstaller": "6.22.3",
-                "sourceEntrySha256": hashlib.sha256(entry.read_bytes()).hexdigest(),
+                "sourceEntrySha256": hashlib.sha256(entry.read_bytes()).hexdigest(), "codeIdentity": program,
                 "resources": {relative.replace("\\", "/"): hashlib.sha256(source.read_bytes()).hexdigest()
                               for source, relative in resources}}
     target = BUILD / "backend" / "funds-trace-backend" / "build-manifest.json"

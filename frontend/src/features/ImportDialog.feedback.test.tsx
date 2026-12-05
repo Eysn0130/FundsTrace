@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { FeedbackSummary, ImportJob, ImportPreview, ImportSession } from '../../../contracts/api-v1';
 import type { FundsCaseClientV1, FundsHostActionsV1 } from '../panel/host';
@@ -141,6 +141,31 @@ describe('bank feedback ZIP import dialog', () => {
     expect(screen.getByText(/普通退款按来源记账方向与金额处理/)).toBeTruthy();
   });
 
+  it('adds one line to the finish view of an import redone after a stop, keeping its normal result', async () => {
+    const source: ImportSession = { case_id: '1', import_id: 'SYN-IMPORT', filename: 'synthetic.zip', surface: 'v1', mode: 'B', mapping: preview.mapping,
+      stage: 'done', source_state: 'retained', source_available: true, recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null,
+      error_code: null, attempt: 2, resumed_after_restart: true, request: null, result: result() };
+    show(clientFor(), { resume: source });
+    await screen.findByRole('status', { name: '导入完成' });
+    expect(screen.getByText('该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账。')).toBeTruthy();
+    expect(screen.getByRole('status', { name: '导入完成' }).textContent).toContain('自动处理完成');
+  });
+
+  it('shows the line the service gives an import redone after an update', async () => {
+    const updated = '该导入曾因程序关闭中断，重启后已按当前版本的读法用保存的原文件自动完成，未重复入账';
+    const source: ImportSession = { case_id: '1', import_id: 'SYN-IMPORT', filename: 'synthetic.zip', surface: 'v1', mode: 'B', mapping: preview.mapping,
+      stage: 'done', source_state: 'retained', source_available: true, recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null,
+      error_code: null, attempt: 2, resumed_after_restart: true, resumed_notice: updated, request: null, result: result() };
+    show(clientFor(), { resume: source });
+    await screen.findByRole('status', { name: '导入完成' });
+    expect(screen.getByText(`${updated}。`)).toBeTruthy();
+    const client = clientFor(); client.imports = vi.fn(async () => ({ case_id: '1', items: [source] }));
+    cleanup();
+    render(<ImportHistoryDialog target={{ caseId: '1', name: '合成案件' }} client={client} scopeSignal={new AbortController().signal} onClose={vi.fn()} onOpen={vi.fn()} />);
+    const article = (await screen.findByText('synthetic.zip')).closest('article')!;
+    expect(within(article).getByText(`${updated}。`)).toBeTruthy();
+  });
+
   it('disables missing host download actions and aborts an in-flight report when the case binding is revoked', async () => {
     const source: ImportSession = { case_id: '1', import_id: 'SYN-IMPORT', filename: 'synthetic.zip', surface: 'v1', mode: 'B', mapping: preview.mapping,
       stage: 'done', source_state: 'retained', source_available: true, recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null,
@@ -211,5 +236,18 @@ describe('bank feedback ZIP import dialog', () => {
     expect(within(article).getByText(/新增流水记录 0 条 · 重复 0 条 · 已配对冲正\/撤销 2 条（双方均不计有效资金）/)).toBeTruthy();
     expect(within(article).getByText('本案有 1 条留存来源流水未计入有效统计。')).toBeTruthy();
     expect(within(article).queryByText(/跳过|待复核|需复核/)).toBeNull();
+  });
+
+  it('says in one line that an import interrupted by the last stop completed at startup', async () => {
+    const record: ImportSession = { case_id: '1', import_id: 'SYN-IMPORT', filename: 'synthetic.zip', surface: 'v1', mode: 'B', mapping: preview.mapping,
+      stage: 'done', source_state: 'retained', source_available: true, recoverable: false, created_at: '2026-01-01T00:00:00Z', expires_at: null,
+      error_code: null, attempt: 2, resumed_after_restart: true, request: null, result: result() };
+    const client = clientFor(); client.imports = vi.fn(async () => ({ case_id: '1', items: [record, { ...record, import_id: 'SYN-OTHER', filename: 'other.zip', resumed_after_restart: false }] }));
+    render(<ImportHistoryDialog target={{ caseId: '1', name: '合成案件' }} client={client} scopeSignal={new AbortController().signal} onClose={vi.fn()} onOpen={vi.fn()} />);
+    const article = (await screen.findByText('synthetic.zip')).closest('article')!;
+    expect(within(article).getByText('该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账。')).toBeTruthy();
+    expect(within(article).getByText(/已尝试 2 次/)).toBeTruthy();
+    const other = screen.getByText('other.zip').closest('article')!;
+    expect(within(other).queryByText(/自动完成/)).toBeNull();
   });
 });

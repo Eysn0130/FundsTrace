@@ -29,6 +29,7 @@ from test_event_import import csv_rows, transaction
 from test_folder_evidence import accepted
 from test_ledger_mirror_pairs import listing
 from test_mirror_free_text_orders import book
+from package_formats import layered
 
 _names = itertools.count()
 A, B = "SYN-A-0001", "SYN-B-0002"
@@ -270,7 +271,7 @@ def test_a_split_rule_pair_travels_in_the_case_package(client, make_case):
     assert decide(client, cid, group, "separate").status_code == 200
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
-    assert meta["format"] == 8 and "mirror_decisions.parquet" in names
+    assert layered(meta) == 8 and "mirror_decisions.parquet" in names
     assert edges(track_all(client, restored)) == [(2, "200.00")]
 
 
@@ -405,7 +406,7 @@ def test_a_package_exported_while_the_records_read_as_own_transfers_keeps_the_ve
     assert sum(edge["cnt"] for edge in looped["edges"]) == 2
     content, restored = export_import(client, cid)
     meta, names = package_meta(content)
-    assert meta["format"] == 8 and "mirror_decisions.parquet" in names
+    assert layered(meta) == 8 and "mirror_decisions.parquet" in names
     track_all(client, restored)
     # In both cases the swap is withdrawn and the original list imported again.
     for case in (cid, restored):
@@ -441,7 +442,7 @@ def test_a_previous_policy_database_is_recounted_and_keeps_its_verdicts(client, 
     assert analysis_snapshot.revision(cid) != before
     assert edges(graph(client, judged)) == [(1, "100.00")]
     assert {row["policy"] for row in database.q_raw("select policy from mirror_state where case_id in (?,?)", [cid, judged])} == {
-        "ledger-mirror-pairs-v14"}
+        "ledger-mirror-pairs-v15"}
 
 
 # Review of 143a228, item 5: a verdict the rules worked around stays listed --

@@ -102,7 +102,8 @@ def test_a_table_beyond_the_member_limit_travels_in_ordered_parts_and_round_trip
     before = facts(client, database, cid)
     package = exported(client, cid)
     meta, members = contents(package)
-    assert (meta["format"], meta["layers"]) == (case_packages.CHUNKED_FORMAT, ["mirror", "chunked_members"])
+    # The synthetic statements record the table structure reading: the readings layer travels too.
+    assert (meta["format"], meta["layers"]) == (case_packages.CHUNKED_FORMAT, ["mirror", "readings", "chunked_members"])
     assert meta["base_format"] in (2, 3, 4, 5, 6, 7)
     parts = meta["parts"]["import_records"]
     assert len(parts) >= 3 and "import_records.parquet" not in members
@@ -123,7 +124,8 @@ def test_a_table_beyond_the_member_limit_travels_in_ordered_parts_and_round_trip
 def test_a_case_within_the_member_limit_keeps_its_format_and_members(client, database, make_case):
     cid = build(client, make_case, rows=40)
     meta, members = contents(exported(client, cid))
-    assert meta["format"] == 8 and not {"parts", "layers"} & set(meta)
+    # As the exporter without parts writes it: the same-pair and readings layers, no parts.
+    assert (meta["format"], meta["layers"]) == (case_packages.READINGS_FORMAT, ["mirror", "readings"]) and "parts" not in meta
     assert "import_records.parquet" in members and not any(".part-" in name for name in members)
 
 
@@ -169,7 +171,7 @@ def tamper(meta, members, how):
     elif how == "unknown_layer":
         meta["layers"].append("synthetic_layer")
     elif how == "low_format":
-        meta["format"] = case_packages.LAYERED_FORMAT
+        meta["format"] = case_packages.READINGS_FORMAT
     elif how == "no_layers":
         meta.pop("layers")
     elif how == "too_many_parts":
@@ -226,9 +228,9 @@ def test_a_package_the_disk_cannot_hold_is_refused_with_the_space_it_needs(clien
 
 
 def test_parts_travel_beside_the_mirror_and_same_side_layers(client, database, make_case, small_members, monkeypatch):
-    """Every layer this version knows, in one package: parts, same-pair and same-side decisions.
+    """Every layer this version knows, in one package: parts, same-pair and same-side decisions, readings.
 
-    The readings (T1) and trace state (U2) layers join this regression when they merge.
+    The trace state layer (U2) joins this regression when it merges.
     """
     import test_same_side_pending
     from test_same_side_pending import A2, C2, REVIEW_FILES, _decide, _import, _numbered
@@ -242,17 +244,19 @@ def test_parts_travel_beside_the_mirror_and_same_side_layers(client, database, m
     judged = database.q_raw("select verdict,scope from same_side_decisions where case_id=? order by seq", [cid])
     before = facts(client, database, cid)
     meta, members = contents(exported(client, cid))
-    assert meta["layers"] == ["mirror", "same_side", "chunked_members"]
+    assert meta["layers"] == ["mirror", "same_side", "readings", "chunked_members"]
     restored = imported(client, rebuilt(meta, members))
     assert restored.status_code == 200, restored.text
     new_case = int(restored.json()["case_id"])
     assert facts(client, database, new_case) == before
     assert database.q_raw("select verdict,scope from same_side_decisions where case_id=? order by seq", [new_case]) == judged
     cases = database.q("select count(*) n from cases")[0]["n"]
-    # Each layer on its own: same-side tables without their declaration, or the declaration without them.
-    undeclared = {**meta, "layers": ["mirror", "chunked_members"]}
+    # Each layer on its own: same-side tables without their declaration, or the declaration without them;
+    # the readings column without its declaration.
+    undeclared = {**meta, "layers": ["mirror", "readings", "chunked_members"]}
     missing = {name: data for name, data in members.items() if not name.startswith(("same_side_", "source_number_"))}
-    for broken in (rebuilt(undeclared, members), rebuilt(meta, missing)):
+    unread = {**meta, "layers": ["mirror", "same_side", "chunked_members"]}
+    for broken in (rebuilt(undeclared, members), rebuilt(meta, missing), rebuilt(unread, members)):
         refused = imported(client, broken)
         assert refused.status_code == 400, refused.text
     assert database.q("select count(*) n from cases")[0]["n"] == cases
