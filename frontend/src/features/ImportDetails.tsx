@@ -53,6 +53,8 @@ const feedbackReasons: Record<string, string> = {
   negative_amount: '来源未明确负号含义', missing_direction: '缺少可确定的收支方向',
   conflicting_direction: '收付方向依据相互矛盾', conflicting_income_expense: '收入与支出同时非零',
   missing_identity: '缺少必要的本方或双边身份', conflicting_field: '同一字段的多个候选列不一致',
+  overlap_number_unknown: '已登记的同一行缺少编号证据，无法判断是否同一笔，本行待核',
+  registered_original_unreadable: '已登记原件按其读法回读失败，无法与本行比对，本行待核',
   row_width: '来源记录列数与表头不同', column_count_mismatch: '来源记录列数与表头不同',
   blank_record: '空白记录，未作为交易', preamble: '表头前说明，未作为交易',
   footer_note: '表尾说明行（打印时间、以下空白等），未作为交易',

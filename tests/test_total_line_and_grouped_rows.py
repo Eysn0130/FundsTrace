@@ -394,3 +394,36 @@ def test_m2_a_total_never_cites_rows_downgraded_later(client, make_case):
     if total["reason_code"] == "total_line":
         basis = json.loads(total["details"]["table_structure_basis"])["total_row"]
         assert basis.get("uncounted_rows") == [3, 4], basis
+
+
+@pytest.mark.parametrize("carrier", ["alone", "zip", "directory"])
+def test_a_source_recorded_by_v1_meets_the_same_export_read_by_v2(client, database, make_case, carrier):
+    """The re-read takes a v1 source's recorded reading: its shared rows are duplicates, never booked twice or held."""
+    import zipfile
+    payload = lines(HEAD, *SPENT)
+    case = make_case(carrier)
+
+    def upload():
+        base = f"/api/v1/cases/{case}/imports"
+        if carrier == "directory":
+            response = client.post(base + "/directory/preview", files=[("files", ("spent.csv", payload))])
+        elif carrier == "zip":
+            stream = io.BytesIO()
+            with zipfile.ZipFile(stream, "w") as target:
+                target.writestr("spent.csv", payload)
+            response = client.post(base + "/preview", files={"file": ("spent.zip", stream.getvalue())})
+        else:
+            response = client.post(base + "/preview", files={"file": ("spent.csv", payload)})
+        assert response.status_code == 200, response.text
+        view = response.json()
+        committed(client, case, view)
+        return records(client, case, view)
+
+    upload()
+    database.x("update import_sources set readings_json=? where case_id=?",
+               [json.dumps({"table_structure": "table-structure-reading-v1"}), case])
+    again = upload()
+    stats = client.get(f"/api/v1/cases/{case}/stats").json()
+    assert (stats["flows"], stats["amount_totals"]) == (
+        2, [{"currency": "CNY", "amount": "14.37"}, {"currency": "USD", "amount": "2.81"}])
+    assert {record["disposition"] for record in again} == {"duplicate"}, [r["reason_code"] for r in again]

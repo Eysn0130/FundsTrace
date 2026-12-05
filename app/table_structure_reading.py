@@ -51,6 +51,23 @@ SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
 RECEIPT_KEY = "table_structure"
+# Set on a parsed plan: whether its tables were read by this reading, so a
+# later re-read of the same original's headers reads them alike.
+PLAN_FLAG = "_table_structure_read"
+# Every version a source may record. Versions differ in how a table's rows
+# are read (v2: totals, row groups, reprinted headers); an original's decoding
+# and header roles, which a re-read uses, are the same in all of them.
+POLICIES = ("table-structure-reading-v1", POLICY)
+
+
+def readings_of(plan):
+    """The session-level readings a parsed plan was read by, as a source records them (name -> version)."""
+    return {RECEIPT_KEY: POLICY} if plan.get(PLAN_FLAG) else {}
+
+
+def structured(readings):
+    """Whether a source's recorded readings include this reading, in any of its versions."""
+    return (readings or {}).get(RECEIPT_KEY) in POLICIES
 VERSION = 2
 REPREVIEW = "table_structure_repreview"
 REPREVIEW_MESSAGE = "表头、表尾和本方账号的读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。"
