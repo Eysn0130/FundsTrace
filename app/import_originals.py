@@ -160,7 +160,7 @@ def _member(source, path, depth=0):
             payload.seek(0)
             if path == name:
                 yield payload
-            elif name.lower().endswith(('.zip', '.rar')):
+            elif name.lower().endswith(('.zip', '.rar', '.7z')):
                 with _member(payload, path[len(name) + 1:], depth + 1) as nested:
                     yield nested
             else:
@@ -360,6 +360,25 @@ def _xls_rows(source, sheet_index, sheet_name, wanted):
     raw = source.read(table_import.MAX_BYTES + 1)
     if len(raw) > table_import.MAX_BYTES:
         raise ValueError('工作簿超出来源阅览范围')
+    if not raw.startswith(table_xls.OLE_MAGIC):
+        # An HTML table, Excel 2003 XML or OOXML saved under a BIFF name is
+        # read back through the same reader that registered it.
+        sheets = table_xls.read_workbook(raw)
+        if not 1 <= sheet_index <= len(sheets) or sheet_name and sheets[sheet_index - 1]['name'] != sheet_name:
+            raise ValueError('工作表与冻结来源不一致')
+        result, kinds = {}, {}
+        for number, row in enumerate(sheets[sheet_index - 1]['rows'], 1):
+            if number in wanted:
+                if any(isinstance(value, table_import._WorkbookValue) and value.formula for value in row):
+                    raise ValueError('XLS公式原文暂无法读取')
+                result[number] = [_scalar(table_import._raw(value)) for value in row]
+                for column, value in enumerate(row, 1):
+                    item = table_import._raw(value)
+                    kinds[number, column] = ('boolean' if isinstance(item, bool) else 'error' if isinstance(value, table_import._WorkbookValue) and value.invalid_type
+                                             else 'date' if isinstance(item, (dt.date, dt.time)) else 'number' if isinstance(item, (int, float)) else 'text')
+            if number >= max(wanted):
+                break
+        return result, kinds
     with olefile.OleFileIO(io.BytesIO(raw), write_mode=False, raise_defects=olefile.DEFECT_INCORRECT) as container:
         paths = [p for p in container.listdir() if len(p) == 1 and p[0].casefold() in {'workbook', 'book'}]
         if len(paths) != 1 or container.get_size(paths[0]) > table_import.MAX_BYTES:
@@ -427,7 +446,7 @@ def read_cells(source, suffix, member, document, evidence, positions, profile, *
             return reader(stream, int(match[1]), document.get('sheet', ''), wanted)
         return _csv_rows(stream, member['encoding'], document, wanted, profile, for_layout=for_layout), {}
 
-    if suffix in {'.zip', '.rar'}:
+    if suffix in {'.zip', '.rar', '.7z'}:
         with _member(source, physical) as stream:
             rows, kinds = read(stream)
     else:

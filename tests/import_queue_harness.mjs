@@ -275,3 +275,85 @@ test('case revocation clears displayed facts and ignores a late submitted receip
   assert.equal(h.queue.snapshot().dataVersion, 0);
   assert.equal(h.queue.snapshot().items.length, 0);
 });
+
+test('an upload split into batches commits every batch without another upload', async () => {
+  const commits = [];
+  const h = harness({
+    preview: async file => { h.calls.push(file.name);
+      return { ...preview('batch-1'), filename: 'many（第1批）.zip', batch: { index: 1, count: 3 },
+        next_batches: [2, 3].map(n => ({ ...preview(`batch-${n}`), filename: `many（第${n}批）.zip`, batch: { index: n, count: 3 } })) }; },
+    commit: async (id, body) => { commits.push([id, body.material_group_id]); return { case_id: '1', import_id: id }; } });
+  await h.queue.upload(() => files().slice(0, 1));
+  assert.deepEqual(h.calls, ['first.zip']);
+  assert.deepEqual(commits.map(([id]) => id), ['batch-1', 'batch-2', 'batch-3']);
+  assert.equal(new Set(commits.map(([, group]) => group)).size, 1);
+  assert.deepEqual(h.queue.snapshot().items.map(item => [item.filename, item.phase]),
+    [['many（第1批）.zip', 'done'], ['many（第2批）.zip', 'done'], ['many（第3批）.zip', 'done']]);
+});
+
+test('a folder over the request limits is not split: the user is asked for a ZIP', async () => {
+  // Review B4: separate folder requests would lose upload-wide readings such
+  // as another file's currency note; the server batches a ZIP itself.
+  const sent = [];
+  const folder = Array.from({ length: 1001 }, (_, n) => ({ name: `f${n}.csv`, size: 10, webkitRelativePath: `folder/f${n}.csv` }));
+  const h = harness({ previewDirectory: async picked => { sent.push(picked); return preview(`directory-${sent.length}`); } });
+  await h.queue.upload(() => folder, true);
+  assert.equal(sent.length, 0);
+  assert.equal(h.queue.snapshot().items.length, 0);
+  assert.match(h.queue.snapshot().error, /ZIP/);
+  const bytes = [{ name: 'a.csv', size: 200 * 1024 * 1024, webkitRelativePath: 'folder/a.csv' },
+    { name: 'b.csv', size: 200 * 1024 * 1024, webkitRelativePath: 'folder/b.csv' }];
+  await h.queue.upload(() => bytes, true);
+  assert.equal(sent.length, 0);
+  assert.match(h.queue.snapshot().error, /ZIP/);
+});
+
+test('a file the server refuses on its own goes alone and the rest stays one folder', async () => {
+  const sent = [];
+  const big = 257 * 1024 * 1024;
+  const folder = [{ name: 'a.csv', size: 10, webkitRelativePath: 'folder/a.csv' },
+    { name: 'huge.csv', size: big, webkitRelativePath: 'folder/huge.csv' },
+    { name: 'b.csv', size: 10, webkitRelativePath: 'folder/b.csv' }];
+  const h = harness({ previewDirectory: async picked => { sent.push(picked.map(file => file.name)); return preview(`directory-${sent.length}`); } });
+  await h.queue.upload(() => folder, true);
+  assert.deepEqual(sent, [['huge.csv'], ['a.csv', 'b.csv']]);
+  assert.deepEqual(h.queue.snapshot().items.map(item => item.filename), ['folder/huge.csv', 'folder']);
+});
+
+test('a running first preview shows the rows its progress channel has read', async () => {
+  const gate = deferred(), seen = [];
+  let previewId, rows = 0;
+  const h = harness({ reportsPreviewProgress: true,
+    preview: async (file, signal, id) => { previewId = id; h.calls.push(file.name); await gate.promise; return preview(file.name); },
+    job: async id => {
+      if (id === previewId) { rows += 4096; return { case_id: '1', import_id: id, stage: 'previewing', done: rows, total: 0, result: null }; }
+      return complete(id);
+    } });
+  h.queue.subscribe(() => { const item = h.queue.snapshot().items[0]; if (item?.rowsRead) seen.push(item.rowsRead); });
+  const pending = h.queue.upload(() => files().slice(0, 1));
+  await new Promise(resolve => setTimeout(resolve, 1100));
+  assert.match(previewId, /^[a-f0-9]{32}$/);
+  assert.ok(seen.length >= 2 && seen.every((value, index) => index === 0 || value > seen[index - 1]), String(seen));
+  gate.resolve(); await pending;
+  const settled = rows;
+  await new Promise(resolve => setTimeout(resolve, 400));
+  assert.equal(rows, settled, 'the channel is no longer read once the preview has returned');
+  assert.equal(h.queue.snapshot().items[0].phase, 'done');
+});
+
+test('a preview waiting behind a startup redo says why it has not started', async () => {
+  const gate = deferred(), seen = new Set();
+  let previewId;
+  const waiting = '正在自动完成上次中断的导入，完成后开始预览';
+  const h = harness({ reportsPreviewProgress: true,
+    preview: async (file, signal, id) => { previewId = id; await gate.promise; return preview(file.name); },
+    job: async id => id === previewId
+      ? { case_id: '1', import_id: id, stage: 'previewing', done: 0, total: 0, message: waiting, result: null }
+      : complete(id) });
+  h.queue.subscribe(() => { const note = h.queue.snapshot().items[0]?.previewNote; if (note) seen.add(note); });
+  const pending = h.queue.upload(() => files().slice(0, 1));
+  await new Promise(resolve => setTimeout(resolve, 700));
+  assert.deepEqual([...seen], [waiting]);
+  gate.resolve(); await pending;
+  assert.equal(h.queue.snapshot().items[0].phase, 'done');
+});

@@ -14,6 +14,14 @@ import struct
 from dataclasses import dataclass
 
 
+OLE_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+ZIP_MAGIC = b"PK\x03\x04"
+# Spreadsheet and document names and the reader each implies when the bytes do
+# not decide. HTML and DOCX tables are read behind the BIFF name; DAT is text.
+_NAMED_READERS = {".xls": ".xls", ".et": ".xls", ".xlsx": ".xlsx", ".xlsm": ".xlsx",
+                  ".html": ".xls", ".htm": ".xls", ".docx": ".xls", ".dat": ".txt"}
+READING_NAMES = frozenset(_NAMED_READERS)
+
 _BOF = 0x0809
 _EOF = 0x000A
 _BOUNDSHEET = 0x0085
@@ -296,16 +304,99 @@ def _rows(sheet, book, metadata):
             pending_empty += 1
 
 
+def detected_suffix(head, suffix):
+    """The reader of a spreadsheet chosen by its leading bytes, not its name.
+
+    OLE storage is BIFF (``.xls``, WPS ``.et``); a ZIP package is OOXML
+    (``.xlsx``, macro-enabled ``.xlsm`` whose macros are never run); an HTML
+    table or Excel 2003 XML saved under a workbook name is read by the markup
+    readers behind ``.xls``. Other names are returned unchanged; unknown bytes
+    keep the reader the name implies, which then refuses them.
+    """
+    if suffix not in _NAMED_READERS:
+        return suffix
+    if suffix == ".dat":
+        return ".txt"  # Text is read only when its encoding and delimiter are certain.
+    from . import table_markup
+    if head.startswith(OLE_MAGIC):
+        return ".xls"
+    if head.startswith(ZIP_MAGIC):
+        return ".xls" if suffix == ".docx" else ".xlsx"
+    if table_markup.kind(head):
+        return ".xls"
+    return _NAMED_READERS[suffix]
+
+
+# Recorded reading labels carry the version of the reader's behaviour: the
+# markup readers moved from "the first table" to "every table" (v2).
+READING_VERSIONS = {"biff": "biff-v1", "ooxml": "ooxml-v1", "text": "text-v1",
+                    "html": "html-v2", "spreadsheetml": "spreadsheetml-v2", "docx": "docx-v2"}
+
+
+def reading_kind(source, suffix):
+    """How a workbook-named or text file is read, as a versioned label; None for archives and other names.
+
+    Recorded with the source session and its receipt so a later change to one
+    reader can be told apart.
+    """
+    reading = _reading_kind(source, suffix)
+    return READING_VERSIONS.get(reading, reading)
+
+
+def _reading_kind(source, suffix):
+    """The reader of a workbook-named or text file: biff, ooxml, html, spreadsheetml, docx or text.
+
+    Recorded with the source so a later change to one reader can be versioned.
+    Archives and other names return None.
+    """
+    source.seek(0)
+    head = source.read(4096)
+    source.seek(0)
+    reading = detected_suffix(head, suffix)
+    if reading in {".csv", ".tsv", ".txt"}:
+        return "text"
+    if reading == ".xlsx":
+        return "ooxml"
+    if reading != ".xls":
+        return None
+    if head.startswith(OLE_MAGIC):
+        return "biff"
+    if head.startswith(ZIP_MAGIC):
+        import zipfile
+        try:
+            with zipfile.ZipFile(source) as package:
+                return "docx" if "word/document.xml" in package.namelist() else "ooxml"
+        except (zipfile.BadZipFile, OSError, ValueError, RuntimeError):
+            return "ooxml"
+        finally:
+            source.seek(0)
+    from . import table_markup
+    return table_markup.kind(head) or "biff"
+
+
 def read_workbook(raw):
-    """Return XLSX-compatible sheet dictionaries from unencrypted BIFF8 bytes."""
+    """Return XLSX-compatible sheet dictionaries from unencrypted BIFF8 bytes.
+
+    A file named as BIFF whose bytes are an HTML table, Excel 2003 XML or an
+    OOXML package is read by that format's reader instead.
+    """
     import olefile
     import xlrd
-    from .table_import import MAX_BYTES, TableImportError, _collect_rows
+    from . import table_markup
+    from .table_import import MAX_BYTES, TableImportError, _collect_rows, _excel
 
     book = None
     try:
         if not isinstance(raw, bytes) or len(raw) > MAX_BYTES:
             raise TableImportError("XLS文件大小超出安全处理范围")
+        if not raw.startswith(OLE_MAGIC):
+            markup = table_markup.kind(raw)
+            if markup == "html":
+                return table_markup.read_html(raw)
+            if markup == "spreadsheetml":
+                return table_markup.read_spreadsheetml(raw)
+            if raw.startswith(ZIP_MAGIC):
+                return table_markup.read_docx(raw) if table_markup.is_docx(raw) else _excel(raw, ".xlsx")
         with olefile.OleFileIO(io.BytesIO(raw), write_mode=False,
                                raise_defects=olefile.DEFECT_INCORRECT) as container:
             candidates = [path for path in container.listdir(streams=True, storages=False)
