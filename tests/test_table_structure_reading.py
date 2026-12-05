@@ -1512,7 +1512,8 @@ def test_r3_packages_written_by_the_former_exporter_restore_unchanged(client, da
     ("format8", {"format": 10}, "格式 10 须声明所带的层"),
     ("format8", {"format": 10, "layers": []}, "格式 10 须声明所带的层"),
     ("format6", {"format": 10, "base_format": 6, "layers": ["readings"]}, "来源读法列须随读法层声明提供"),
-    ("format9", {"format": 11}, "案件包版本较新，请升级"),
+    # The format after the latest this program knows (12 with chunked package members).
+    ("format9", {"format": case_packages.LATEST_FORMAT + 1}, "案件包版本较新，请升级"),
 ])
 def test_r3_tampered_former_packages_are_refused(client, name, changes, message):
     content = rewritten_meta((FIXTURES / f"{name}.package.zip").read_bytes(), **changes)
