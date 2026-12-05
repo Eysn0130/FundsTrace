@@ -129,7 +129,9 @@ PENDING_FIELD = "balance_chain_row"
 # record whose details name one of these roles or a pair partner breaks the
 # chain in place and is never settled by it.
 REVERSAL_ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
-REVERSAL_DETAILS = ("reversal_role", "reversal_pair_row", "possible_reversal_pair")
+# cancellation_role: records imported before the reading carry only that; the
+# reading still names their role, with no partner row.
+REVERSAL_DETAILS = ("reversal_role", "reversal_pair_row", "possible_reversal_pair", "cancellation_role")
 _REVERSAL_MARKS = []
 ACCOUNT_KEY_POLICY = "balance-chain-account-v1"
 _ORDINARY = frozenset(("余额", "账户余额", "交易余额", "交易后余额", "账面余额", "联机余额", "当前余额", "结存余额",
