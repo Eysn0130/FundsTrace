@@ -186,7 +186,7 @@ describe('automatic table import', () => {
   it('keeps every existing file suffix and advertises XLS and RAR in the file picker', () => {
     show(clientFor());
     const input = screen.getByLabelText('选择流水文件') as HTMLInputElement;
-    expect(input.accept.split(',')).toEqual(['.csv', '.tsv', '.txt', '.xlsx', '.xls', '.zip', '.rar']);
+    expect(input.accept.split(',')).toEqual(['.csv', '.tsv', '.txt', '.dat', '.xlsx', '.xls', '.xlsm', '.et', '.html', '.htm', '.docx', '.zip', '.rar', '.7z']);
     expect(screen.getByText('Excel · CSV · ZIP · RAR')).toBeTruthy();
   });
 
