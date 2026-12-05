@@ -1,4 +1,4 @@
-"""CI-only literal import fixtures and public format-6 package inspection.
+"""CI-only literal import fixtures and public format-6 package inspection (format 10 with only the readings layer over base 6 is the same export).
 
 No application imports or live database access. xlwt is a development dependency.
 """
@@ -167,10 +167,10 @@ def inspect_package(package):
         if any(entry.file_size > 32 * 1024 * 1024 for entry in archive.infolist()):
             raise ValueError('Oversized synthetic package')
         meta = json.loads(archive.read('meta.json'))
-        # Format 6, or format 10 over base 6 when the sources record their readings
-        # (import_sources then carries readings_json).
-        if ((meta.get('format'), meta.get('base_format')) not in ((6, None), (10, 6))
-                or meta.get('source_files') != 'not_included'):
+        # A source read under a session reading (table structure) is exported as
+        # format 10 with the readings layer over the same format-6 base.
+        layered = meta.get('format') == 10 and meta.get('base_format') == 6 and meta.get('layers') == ['readings']
+        if (meta.get('format') != 6 and not layered) or meta.get('source_files') != 'not_included':
             raise ValueError('Expected public format-6 export')
         tables = {}
         # Only fixed literal basenames are written; no archive extraction/path use.

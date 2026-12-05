@@ -15,6 +15,7 @@ from test_table_contract_lifecycle import facts, source_records
 from test_table_currency_region_v17 import FIRST, HEADERS, OLD_PROFILE, OVERLAP, SECOND
 from test_table_mapping_coverage import coverage
 from test_table_region_headers import payload
+from package_formats import layered
 
 
 NEW_PROFILE = "funds-trace-table-v69"
@@ -61,7 +62,7 @@ def restore_and_replay(client, database, cid, data, view, records, expected_dupl
     before, before_coverage = facts(database, cid), coverage(client, cid)
     package = case_packages.export_package(cid)[0]
     with zipfile.ZipFile(io.BytesIO(package)) as archive:
-        assert (meta := json.loads(archive.read("meta.json")))["format"] == 10 and meta["base_format"] == 6
+        assert layered(json.loads(archive.read("meta.json"))) == 6
     restored = case_packages.import_package(package)["case_id"]
     assert facts(database, restored) == before
     assert coverage(client, restored) == before_coverage

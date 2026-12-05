@@ -2700,6 +2700,22 @@
               }
             ]
           },
+          "resumed_after_restart": {
+            "default": false,
+            "title": "Resumed After Restart",
+            "type": "boolean"
+          },
+          "resumed_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resumed Notice"
+          },
           "source_available": {
             "default": false,
             "title": "Source Available",
@@ -7235,6 +7251,22 @@
                 "type": "null"
               }
             ]
+          },
+          "resumed_after_restart": {
+            "default": false,
+            "title": "Resumed After Restart",
+            "type": "boolean"
+          },
+          "resumed_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resumed Notice"
           },
           "source_available": {
             "title": "Source Available",

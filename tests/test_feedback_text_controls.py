@@ -12,6 +12,7 @@ from app import case_packages, feedback_import as feedback
 from test_cancellation_import_lifecycle import count, import_version, paired_source
 from test_feedback_import_api import archive, complete, mixed_rows, preview, transaction
 from test_feedback_package import _archive, _members, _mutate
+from package_formats import layered
 
 # These regressions exercise historical feedback profiles, not new native28 intake.
 pytestmark = pytest.mark.usefixtures("legacy_feedback_reader")
@@ -174,7 +175,7 @@ def test_v4_larger_resource_cap_round_trips_mixed_versions_per_source(
         assert complete(client, cid, response.json())["stage"] == "done"
     package = case_packages.export_package(cid)[0]
     members = _members(package)
-    assert (json.loads(members["meta.json"])["format"], json.loads(members["meta.json"]).get("base_format")) == ((10, 6) if with_table else (6, None))
+    assert layered(json.loads(members["meta.json"])) == 6
     restored = case_packages.import_package(package)["case_id"]
     assert count(database, "import_records", restored) == (6 if with_table else 5)
     assert database.q_raw("""select s.parser_version,sum(m.row_count) n from import_sources s
@@ -310,7 +311,7 @@ def test_v4_cancellation_package_preserves_existing_format_rules(client, databas
         assert response.status_code == 200, response.text
         assert complete(client, cid, response.json())["stage"] == "done"
     package = case_packages.export_package(cid)[0]
-    assert (meta := json.loads(_members(package)["meta.json"]))["format"] == (10 if with_table else 6) and meta.get("base_format", 6) == 6
+    assert layered(json.loads(_members(package)["meta.json"])) == 6
     restored = case_packages.import_package(package)["case_id"]
     assert count(database, "effective_flows", restored) == (2 if with_table else 1)
     assert count(database, "import_records", restored) == count(database, "import_records", cid)

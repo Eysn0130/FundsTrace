@@ -5,6 +5,7 @@ import pytest
 
 from app import table_import
 from app.services import imports
+from package_formats import layered
 
 
 CSV = ("交易时间,付款账号,收款账号,交易金额\n"
@@ -167,25 +168,15 @@ def test_mixed_parser_operations_do_not_change_profile_or_support(client, databa
 
 
 def as_prior_format(members, version):
-    """``members`` as a client before formats 8, 9 and 10 wrote them: no same-pair or same-side members, no
-    source readings and no base format. A real package of that format never carried number cells, decisions
-    or readings."""
+    """``members`` as a client before formats 8 and 9 wrote them: no same-pair or same-side members and no
+    base format. A real package of that format never carried number cells or decisions, nor the source
+    readings of format 10."""
     import json
-    import tempfile
-    from pathlib import Path
-    import duckdb
     from app import case_packages
+    from package_formats import without_readings
+    without_readings(members)
     for table in (*case_packages.MIRROR_PKG_COLS, *case_packages.SAME_SIDE_PKG_COLS):
         members.pop(f"{table}.parquet", None)
-    if "import_sources.parquet" in members:
-        with tempfile.TemporaryDirectory() as directory:
-            source, target = Path(directory) / "in.parquet", Path(directory) / "out.parquet"
-            source.write_bytes(members["import_sources.parquet"])
-            with duckdb.connect(config={"threads": 1}) as connection:
-                columns = [row[0] for row in connection.execute("describe select * from read_parquet(?)", [str(source)]).fetchall()]
-                kept = ",".join(column for column in columns if column != case_packages.SOURCE_READINGS_COL)
-                connection.sql(f"select {kept} from read_parquet('{source}')").write_parquet(str(target))
-            members["import_sources.parquet"] = target.read_bytes()
     meta = json.loads(members["meta.json"])
     meta.pop("base_format", None)
     meta["format"] = version
@@ -214,7 +205,7 @@ def test_operation_package_rejects_invalid_support_atomically(client, database, 
     cid = client.post('/api/cases', json={'name': 'Synthetic tampered operation package'}).json()['id']
     import_csv(client, cid)
     members = package_members(client.get(f'/api/cases/{cid}/export').content)
-    assert (meta := json.loads(members['meta.json']))['format'] == 10 and meta['base_format'] == 6
+    assert layered(json.loads(members['meta.json'])) == 6
     if defect == 'missing':
         del members['import_source_operations.parquet']
     elif defect == 'old_version':

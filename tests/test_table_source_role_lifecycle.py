@@ -17,6 +17,7 @@ from test_table_contract_lifecycle import facts, source_records
 from test_table_mapping_coverage import coverage
 from test_table_mapping_versions import profile_preview
 from test_table_source_roles import ACCOUNT, CLIENT, SUBACCOUNT, TRANSACTION_EXPLICIT, TRANSACTION_QUERY_ONLY
+from package_formats import layered
 
 
 @pytest.fixture(autouse=True)
@@ -107,7 +108,7 @@ def test_explicit_source_roles_automatically_import_exact_money_and_validate_las
     assert coverage(client, cid)["unresolved_records"] == 1
     package = case_packages.export_package(cid)[0]
     with zipfile.ZipFile(io.BytesIO(package)) as archive:
-        assert (meta := json.loads(archive.read("meta.json")))["format"] == 10 and meta["base_format"] == 6
+        assert layered(meta := json.loads(archive.read("meta.json"))) == 6 and "readings" in meta["layers"]
     restored = case_packages.import_package(package)["case_id"]
     assert facts(database, restored) == before
     assert coverage(client, restored) == coverage(client, cid)

@@ -11,6 +11,7 @@ from test_cancellation_import_lifecycle import count, import_version
 from test_feedback_cancellations import round_trip
 from test_feedback_import_api import archive, complete, preview, transaction
 from test_feedback_package import _archive, _members, _mutate
+from package_formats import layered
 
 # These regressions exercise historical feedback profiles, not new native28 intake.
 pytestmark = pytest.mark.usefixtures("legacy_feedback_reader")
@@ -108,7 +109,7 @@ def test_v5_public_exact_totals_repeat_original_history_and_format_round_trip(
         assert response.status_code == 200, response.text
         assert complete(client, cid, response.json())["stage"] == "done"
     package = case_packages.export_package(cid)[0]
-    assert (meta := json.loads(_members(package)["meta.json"]))["format"] == (10 if with_table else 6) and meta.get("base_format", 6) == 6
+    assert layered(json.loads(_members(package)["meta.json"])) == 6
     restored = case_packages.import_package(package)["case_id"]
     assert database.q_raw("select currency,sum(amount) amount from effective_flows where case_id=? group by currency order by currency", [restored]) == [
         {"currency": "AUD", "amount": Decimal("90071992547409.91")},

@@ -24,6 +24,7 @@ import pytest
 
 from test_identity_dedup_p0 import PAYMENT_HEAD, PAYMENT_ROW, _commit, _flows, _graph, _import, _send, _sources, _table
 from test_mirror_pending_groups import export_import
+from package_formats import layered
 
 NUMBER_HEAD = [*PAYMENT_HEAD, "支付唯一编号"]
 LISTED_HEAD = [*NUMBER_HEAD, "行号"]
@@ -740,8 +741,7 @@ def test_a_format_nine_package_with_an_empty_or_forged_same_side_value_is_refuse
     case_id = _judged_list(client, make_case)
     content = client.get(f"/api/cases/{case_id}/export").content
     meta, names = package_meta(content)
-    # Format 10: the same-side data over a table source that records its cell reading.
-    assert meta["format"] == 10 and {f"{table}.parquet" for table in NULLABLE} <= names
+    assert layered(meta) == 9 and {f"{table}.parquet" for table in NULLABLE} <= names
     cases_before = database.q_raw("select count(*) n from cases")[0]["n"]
     forged = [_rewritten(content, table, f"select * replace (case when true then null else {column} end as {column}) from {{rows}}")
               for table, columns in NULLABLE.items() for column in columns]

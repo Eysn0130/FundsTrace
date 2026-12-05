@@ -1,6 +1,6 @@
 """Read-only evidence packets and positional replies for a local adviser."""
 from contextlib import closing
-from datetime import timedelta
+from datetime import time, timedelta
 from hashlib import file_digest, sha256
 from io import RawIOBase
 import json
@@ -1038,7 +1038,9 @@ def _selected_order_bound(case_id, selected, sources, targets, currency, *, allo
         if archive:
             clock_text = cells[columns["trade_time"] - 1]["value"].strip()
             fractional_digits = len(clock_text.partition(".")[2])
-            row["clock_span"] = timedelta(microseconds=10 ** (6 - fractional_digits))
+            # A midnight without an offset spans its day, as trace_review._reported_span reads it.
+            row["clock_span"] = (timedelta(days=1) if row["clock"].time() == time.min
+                                 else timedelta(microseconds=10 ** (6 - fractional_digits)))
         postings.append(row)
     if archive and any(-debit["clock_span"] < debit["clock"] - credit["clock"] < credit["clock_span"]
                        for credit in postings if credit["direction"] == "in"

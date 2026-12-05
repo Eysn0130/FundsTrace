@@ -14,6 +14,7 @@ from test_automatic_table_import import preview
 from test_feedback_import_api import complete
 from test_table_contract_lifecycle import facts, source_records
 from test_table_mapping_coverage import coverage
+from package_formats import layered
 
 
 HEADERS = ["date", "payer_account", "payee_account", "amount", "unused"]
@@ -128,7 +129,7 @@ def test_automatic_region_import_persists_exact_facts_source_positions_and_forma
     assert client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}").json()["result"] == job["result"]
     package = case_packages.export_package(cid)[0]
     with zipfile.ZipFile(io.BytesIO(package)) as archive:
-        assert (meta := json.loads(archive.read("meta.json")))["format"] == 10 and meta["base_format"] == 6
+        assert layered(json.loads(archive.read("meta.json"))) == 6
     restored = case_packages.import_package(package)["case_id"]
     assert facts(database, restored) == before and coverage(client, restored) == coverage(client, cid)
     restored_source = database.q_raw(

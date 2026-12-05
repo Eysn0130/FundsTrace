@@ -9,9 +9,10 @@ source column stays traceable and the preview shows the value the commit
 books. The revision locks the layout, not where fields go.
 
 Ruling (2026-12-04): the summary is also a duplicate and pairing input, so
-no new summary heading is read here. 交易说明, 备注1 and 备注2 stay outside
-the summary (their text stays in the original row) until a display-only
-summary is stored apart from the identity one (F59).
+no new summary heading is read here. 备注1 and 备注2 stay outside the summary
+(their text stays in the original row) until a display-only summary is
+stored apart from the identity one (F59). 交易说明 is read as a summary by the
+table structure reading merged from main (READING_SYNONYMS).
 """
 import io
 import json
@@ -80,9 +81,11 @@ def _split(first, second):
     (DEBIT_CREDIT, {"2031-06-03 08:14:30": "虚构收入；演示", "2031-06-04 14:55:13": "虚构支出；演示"}),
     (_split("摘要", "备注"), {"SYN-P1": "合成用途甲；合成附注甲", "SYN-P2": "合成用途乙；合成附注乙"}),
     (_split("用途", "附言"), {"SYN-P1": "合成用途甲；合成附注甲", "SYN-P2": "合成用途乙；合成附注乙"}),
-    # Not summary headings (F59 brings them back): no summary, or only 备注's.
+    # Not summary headings (F59 brings them back): no summary.
     (_split("备注1", "备注2"), {"SYN-P1": "", "SYN-P2": ""}),
-    (_split("交易说明", "备注"), {"SYN-P1": "合成附注甲", "SYN-P2": "合成附注乙"}),
+    # 交易说明 is a summary heading of the table structure reading (main,
+    # READING_SYNONYMS), so it joins 备注 like any summary column.
+    (_split("交易说明", "备注"), {"SYN-P1": "合成用途甲；合成附注甲", "SYN-P2": "合成用途乙；合成附注乙"}),
 ], ids=["debit-credit", "summary-remark", "purpose-postscript", "remark1-remark2", "description-remark"])
 def test_summary_columns_are_joined_in_preview_and_either_commit(client, rows, expected, with_revision):
     cid = _case(client, f"Synthetic summary columns {rows[0][5]} {with_revision}")
@@ -90,7 +93,7 @@ def test_summary_columns_are_joined_in_preview_and_either_commit(client, rows, e
     assert sorted(row["summary"] for row in view["preview"]) == sorted(expected.values())
     assert _summaries(client, cid) == expected
     # Each source column of a joined summary stays traceable on the record.
-    columns = [index + 1 for index, heading in enumerate(rows[0]) if heading in {"摘要", "备注", "用途", "附言"}]
+    columns = [index + 1 for index, heading in enumerate(rows[0]) if heading in {"摘要", "备注", "用途", "附言", "交易说明"}]
     if with_revision and len(columns) > 1:
         [document] = job["result"]["table_summary"]["documents"]
         records = client.get(f"/api/v1/cases/{cid}/imports/{job['import_id']}/records",
@@ -257,3 +260,21 @@ def test_both_commit_routes_read_formula_text_cells_and_two_channel_columns_alik
     assert {item["trade_no"]: (item["summary"], item["channel"]) for item in items} == expected
     assert sorted((row["summary"], row["channel"]) for row in view["preview"]) == sorted(expected.values())
     assert "=" not in json.dumps([item["summary"] for item in items])
+
+
+@pytest.mark.parametrize("tamper", ["older_reading", "no_reading"])
+def test_a_joined_binding_needs_the_cell_reading_that_writes_it(client, tmp_path, tamper):
+    """Review of 9874ead (low 2): a joined summary binding is written only by
+    cell reading v6; a package whose source records an older reading, or
+    none, with such a binding is refused."""
+    from test_feedback_package import _archive, _members, _mutate
+    cid = _case(client, f"Synthetic joined binding reading {tamper}")
+    _import(client, cid, _split("摘要", "备注"), with_revision=True)
+    members = _members(client.get(f"/api/cases/{cid}/export").content)
+    sql = ("update entries set readings_json=replace(readings_json,'cell-reading-v6','cell-reading-v3')"
+           if tamper == "older_reading" else "update entries set readings_json=null")
+    _mutate(members, "import_sources", sql, tmp_path)
+    response = client.post("/api/cases/import", files={"file": ("joined.fundcase", _archive(members))})
+    assert response.status_code == 400, response.text
+    if tamper == "older_reading":
+        assert "拼接的说明原列依据须由单元格读法 v6 或更高写入" in response.text

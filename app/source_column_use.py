@@ -16,6 +16,13 @@ TEXT_FIELDS = ("summary", "channel")
 # one ("rule"/"manual") in column order, joined by JOIN_SEPARATOR (F54).
 TEXT_STATES = {"rule", "manual", "joined", "retained", "excluded", "pending", "corroborating"}
 JOIN_SEPARATOR = "；"
+# The cell reading (table_import.CELL_READING_VERSION) that writes joined bindings.
+JOINED_CELL_READING = 6
+
+
+def joined(fields):
+    """Whether read_text_detail's ``fields`` join a further column."""
+    return any(state == "joined" for group in fields.values() for _, state in group)
 TEXT_DETAIL_LIMIT = 8192
 
 

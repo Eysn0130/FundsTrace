@@ -12,6 +12,7 @@ import pytest
 from app import case_packages, table_import
 from test_feedback_package import _archive, _journal, _members, _mutate, _seed as _seed_feedback
 from test_feedback_import_api import complete
+from package_formats import layered
 
 
 def _source_auxiliary_package(client, make_case, monkeypatch, profile):
@@ -154,7 +155,7 @@ def test_table_journal_format4_round_trip_without_source_files(database, make_ca
                                               profile=profile, filename=filename, sheet=sheet)
     content = case_packages.export_package(case_id)[0]
     members = _members(content)
-    assert json.loads(members["meta.json"])["format"] == 4
+    assert layered(json.loads(members["meta.json"])) == 4
     assert json.loads(members["meta.json"])["source_files"] == "not_included"
     assert all(not path.endswith((".csv", ".xlsx", ".zip")) for path in members)
     new_case = case_packages.import_package(content)["case_id"]
@@ -204,7 +205,7 @@ def test_public_automatic_table_import_then_package_round_trip(client, database,
     assert job["stage"] == "done", job
     assert job["result"]["ok"] == 1
     content = case_packages.export_package(case_id)[0]
-    assert (meta := json.loads(_members(content)["meta.json"]))["format"] == 10 and meta["base_format"] == 6
+    assert layered(json.loads(_members(content)["meta.json"])) == 6
     restored = case_packages.import_package(content)["case_id"]
     fields = ",".join(table_import.FLOW_FIELDS)
     assert database.q(f"select {fields} from flows where case_id=?", [restored]) == database.q(
@@ -221,7 +222,7 @@ def test_feedback_and_table_journals_are_partitioned_and_both_validated(database
     case_id, _, _ = _seed_feedback(database, make_case, flow_row, profile=profile)
     _seed_table(database, make_case, flow_row, case_id=case_id)
     content = case_packages.export_package(case_id)[0]
-    assert json.loads(_members(content)["meta.json"])["format"] == 4
+    assert layered(json.loads(_members(content)["meta.json"])) == 4
     imported = case_packages.import_package(content)["case_id"]
     assert database.q("select count(*) n from import_sources where case_id=?", [imported]) == [{"n": 2}]
     assert database.q("select count(*) n from flows where case_id=?", [imported]) == [{"n": 2}]

@@ -161,7 +161,9 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
         # An interim build's reading is never committed: preview again.
         assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
         return
-    expected = {"cell_reading": f"cell-reading-v{stored or table_import.CELL_READING_VERSION}"}
+    # The structure reading records itself beside it in the same layer.
+    expected = {"cell_reading": f"cell-reading-v{stored or table_import.CELL_READING_VERSION}",
+                "table_structure": "table-structure-reading-v1"}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     records = f"/api/v1/cases/{cid}/imports/{view['import_id']}/records"
     assert client.get(records).json()["readings"] == expected
@@ -171,7 +173,8 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
     package = client.get(f"/api/cases/{cid}/export")
     assert package.status_code == 200, package.text
     with zipfile.ZipFile(io.BytesIO(package.content)) as archive:
-        assert json.loads(archive.read("meta.json"))["format"] == 10
+        meta = json.loads(archive.read("meta.json"))
+        assert (meta["format"], meta["layers"]) == (10, ["readings"])
     restored = client.post("/api/cases/import", files={"file": ("reading.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
     [source] = db.q_raw("select source_id, readings_json from import_sources where case_id=?", [restored.json()["case_id"]])

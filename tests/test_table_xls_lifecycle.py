@@ -19,6 +19,7 @@ from test_table_write_integrity import persisted
 from test_feedback_package import _archive, _members, _mutate
 from test_table_xls_reader import formula_workbook, sheet_types_workbook
 from xls_fixtures import Cell, Error, workbook
+from package_formats import layered, without_readings
 
 
 XLS_PROFILE = "funds-trace-table-v18"
@@ -628,7 +629,7 @@ def test_xls_v18_format4_public_export_restores_to_clean_database_and_replay_add
     assert response.status_code == 200
     package = response.content
     members = _members(package)
-    assert (meta := json.loads(members["meta.json"]))["format"] == 10 and meta["base_format"] == 6
+    assert layered(json.loads(members["meta.json"])) == 6
     assert json.loads(members["meta.json"])["source_files"] == "not_included"
     assert not any(name.endswith(".xls") for name in members)
     with database._lock:
@@ -737,21 +738,22 @@ def test_new_xls_support_keeps_each_existing_package_format_readable(
     expected = facts(database, cid)
     members = _members(case_packages.export_package(cid)[0])
     if format_version in (3, 4):
-        from test_public_csv_support import as_prior_format
         meta = json.loads(members["meta.json"])
-        # A table source records its cell reading: format 10 over base 6.
-        assert (meta["format"], meta.get("base_format")) == ((10, 6) if format_version == 4 else (6, None))
+        assert layered(meta) == 6
+        # A real package of that format carried no source readings.
+        meta = json.loads(without_readings(members)["meta.json"])
         members.pop("import_source_operations.parquet")
-        as_prior_format(members, format_version)
+        meta["format"] = format_version
+        members["meta.json"] = json.dumps(meta).encode()
     if format_version == 1:
         meta = json.loads(members["meta.json"])
-        assert meta["format"] == 2
+        assert layered(meta) == 2
         meta["format"] = 1
         meta.pop("source_files")
         members["meta.json"] = json.dumps(meta).encode()
         for table in case_packages.PROVENANCE_PKG_COLS:
             members.pop(f"{table}.parquet")
-    assert json.loads(members["meta.json"])["format"] == format_version
+    assert layered(json.loads(members["meta.json"])) == format_version
     response = client.post("/api/cases/import", files={"file": ("historical.fundcase", _archive(members))})
     assert response.status_code == 200, response.text
     assert facts(database, response.json()["case_id"]) == expected

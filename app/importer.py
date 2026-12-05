@@ -60,6 +60,27 @@ FIELD_SYNONYMS = {
     "expense_amt": ["借方发生额", "支出金额", "支出发生额", "转出金额", "付方发生额", "借方金额"],
 }
 
+# 常见表头的另一些写法（table-structure-reading-v1）。只由表格解析在该读法下读取；
+# 旧会话按冻结版本解释，旧读表规则仍只用上表。查询账号、查询卡号是查询条件，不在此列。
+READING_SYNONYMS = {
+    "trade_no": ["交易订单号"],
+    "trade_time": ["入账日期", "入账时间", "会计日期", "交易日", "受理时间", "处理时间",
+                   "txn_date", "trx_date", "txn_time", "trx_time"],
+    "payer_name": ["汇款人名称", "汇款人户名"],
+    "payer_account": ["汇款人账号"],
+    "amount": ["发生额", "人民币金额", "trx_amt", "txn_amt"],
+    # 可用余额 stays out: the balance chain does not read an available balance.
+    "balance": ["联机余额"],
+    "currency": ["货币代号"],
+    "summary": ["交易说明"],
+    "self_account": ["主账号", "账户账号", "支付账号", "支付账户", "支付账户号"],
+    "self_name": ["账户名", "帐户名"],
+    "counter_name": ["收/付方名称", "收付方名称", "收/付方户名", "对方账户名", "对方帐户名", "对方帐户名称", "cpty_name"],
+    "counter_account": ["收/付方账号", "收付方账号", "对方账户账号", "对方帐户账号", "cpty_acct", "cpty_account"],
+    "counter_bank": ["对方开户机构"],
+    "direction": ["资金流向", "进出标志", "dr_cr"],
+}
+
 # 模式 B 中，带收支标志的流水常把收/付款人列当作交易对手
 B_EXTRA = {
     "counter_name": ["收款人名称", "付款人名称", "收款人", "付款人", "收款户名", "付款户名"],
@@ -768,10 +789,12 @@ def _ledger_key(books, r, default_currency=""):
 
 # Session-level readings a committed source records with its provenance:
 # {name: the versions it may state}. A reading not named here is never stored.
-# "cell_reading": the cell reading (amount, currency, time spellings, formula
-# results and joined summaries) of table_import.CELL_READING_KEY; versions 4
-# and 5 were interim builds and are never committed.
-SOURCE_READINGS = {"cell_reading": frozenset({"cell-reading-v1", "cell-reading-v2", "cell-reading-v3", "cell-reading-v6"})}
+# "table_structure": table_structure_reading.POLICY. "cell_reading": the cell
+# reading (amount, currency, time spellings, formula results and joined
+# summaries) of table_import.CELL_READING_KEY; versions 4 and 5 were interim
+# builds and are never committed.
+SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1"}),
+                   "cell_reading": frozenset({"cell-reading-v1", "cell-reading-v2", "cell-reading-v3", "cell-reading-v6"})}
 
 
 def valid_readings(readings):
@@ -1439,7 +1462,7 @@ def _commit_staged_evidence(filename, mode, rows, stats, progress_cb, case_id, s
         con.execute("insert into import_sources(source_id,case_id,filename,sha256,size_bytes,mode,mapping_json,sheet,parser_version,row_kind,origin,imported_at,readings_json) values (?,?,?,?,?,?,?,?,?,?,'upload',current_timestamp at time zone 'UTC',?)",
                     [source["source_id"], case_id, filename, source["sha256"], source["size_bytes"], mode,
                      json.dumps(source["mapping"], ensure_ascii=False, sort_keys=True), source["sheet"], source["parser_version"], source["row_kind"],
-                         readings_json(source)])
+                     readings_json(source)])
         batch_id = con.execute("select nextval('batch_seq')").fetchone()[0]
         con.execute("insert into batches(id,case_id,filename,mode,rows_total,rows_imported,rows_skipped,rows_dup) values (?,?,?,?,?,0,?,0)",
                     [batch_id, case_id, filename, mode, (stats or {}).get("total", len(rows)), (stats or {}).get("skipped", 0)])

@@ -10,6 +10,7 @@ import pytest
 from app import feedback_import, table_archive, table_import
 from test_feedback_import_api import archive as feedback_zip, preview as zip_preview
 from test_folder_evidence import account, archive, complete, preview, scoped, table, transaction
+from package_formats import layered
 
 
 @pytest.fixture(autouse=True)
@@ -299,7 +300,7 @@ def test_real_biff28_public_profile_and_portable_precision(client, make_case, mo
     package = client.get(f"/api/cases/{cid}/export")
     with zipfile.ZipFile(io.BytesIO(package.content)) as packed:
         meta = json.loads(packed.read("meta.json"))
-        assert meta["format"] == 10 and meta["base_format"] == 6 and meta["source_files"] == "not_included"
+        assert layered(meta) == 6 and "readings" in meta["layers"] and meta["source_files"] == "not_included"
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
     assert flows(client, restored.json()["case_id"])["funds"] == page["funds"]
