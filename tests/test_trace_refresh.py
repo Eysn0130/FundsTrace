@@ -143,3 +143,132 @@ def test_a_step_with_nothing_after_it_says_so_in_its_review(client, make_case):
     assert review.status_code == 200, review.text
     assert review.json()["review"]["trace_steps"] == [{"direction": "target", "status": "none", "rule": None,
                                                        "basis": "no_record_after"}]
+
+
+# Re-review of 7a1bee5 ---------------------------------------------------------
+
+def broken(*args, **kwargs):
+    raise RuntimeError("synthetic failure")
+
+
+def restored_from(client, cid):
+    response = client.post("/api/cases/import", files={"file": ("waiting.fundcase", client.get(f"/api/cases/{cid}/export").content)})
+    assert response.status_code == 200, response.text
+    return response.json()["case_id"]
+
+
+def refreshed(client, cid):
+    assert client.post("/api/track/refresh", json={"case_id": cid}).status_code == 200
+
+
+def test_a_restored_case_still_waits_when_its_source_waited_for_a_re_decision(client, database, make_case, monkeypatch):
+    """High 1 (a): the re-decision after an import failed; the package keeps that, and both cases end alike."""
+    from test_proven_destinations import C
+    cid = make_case("SYN waiting decision")
+    imported(client, cid, statement(A, ("2026-06-14 09:00:00", B, "进", "100.00"), ("2026-06-14 10:00:00", D, "出", "100.00"),
+                                    ("2026-06-14 12:00:00", E, "出", "100.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    assert trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])["decision"]["rule"] == "several_exact_amounts"
+    working = tracing.after_import
+    monkeypatch.setattr(tracing, "after_import", broken)
+    imported(client, cid, statement(A, ("2026-06-14 11:00:00", C, "进", "5.00")), "c.csv")
+    monkeypatch.setattr(tracing, "after_import", working)
+    assert graph(client, cid)["trace_stale"] is True
+    restored = restored_from(client, cid)
+    assert graph(client, restored)["trace_stale"] is True
+    refreshed(client, cid)
+    refreshed(client, restored)
+    assert canvas(client, database, restored) == canvas(client, database, cid)
+    assert any(row[:3] == (A, D, "100.00") for row in canvas(client, database, cid)[0])
+
+
+def test_a_restored_case_still_owes_the_drawing_its_source_owed(client, database, make_case, monkeypatch):
+    """High 1 (b): the drawing between main accounts failed; the package carries the batch it owes."""
+    from test_proven_destinations import C
+    cid = make_case("SYN owed drawing")
+    seed_c(client, cid)
+    working = tracing.between_mains
+    monkeypatch.setattr(tracing, "between_mains", broken)
+    imported(client, cid, statement(B, ("2026-06-15 09:00:00", A, "进", "100.00"),
+                                    ("2026-06-15 10:00:00", C, "出", "100.00")), "b.csv", mark_own=True)
+    monkeypatch.setattr(tracing, "between_mains", working)
+    restored = restored_from(client, cid)
+    assert graph(client, restored)["trace_stale"] is True
+    refreshed(client, cid)
+    refreshed(client, restored)
+    assert canvas(client, database, restored) == canvas(client, database, cid)
+    assert {row[:3] for row in canvas(client, database, cid)[0]} == {(A, B, "100.00"), (B, C, "100.00")}
+
+
+def test_a_package_with_no_tracing_rule_version_waits(client, make_case):
+    """High 1: a package that does not say which rule decided its tracing state is decided again."""
+    import duckdb
+    from test_destination_verification import rewrite
+    cid = make_case("SYN unknown version")
+    imported(client, cid, statement(A, ("2026-06-16 09:00:00", B, "进", "100.00"), ("2026-06-16 10:00:00", D, "出", "100.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])
+    package = rewrite(client.get(f"/api/cases/{cid}/export").content,
+                      lambda name, data: None if name in {"trace_status.parquet", "trace_unfinished.parquet"} else data)
+    response = client.post("/api/cases/import", files={"file": ("unknown.fundcase", package)})
+    assert response.status_code == 200, response.text
+    assert graph(client, response.json()["case_id"])["trace_stale"] is True
+
+
+def seed_c(client, cid):
+    """C is a main account: its own statement, with a record unrelated to the chain."""
+    from test_proven_destinations import C
+    imported(client, cid, statement(C, ("2026-06-01 08:00:00", E, "进", "1.00")), "c0.csv", mark_own=True)
+
+
+def chain_import(client, cid, monkeypatch=None):
+    from test_proven_destinations import C
+    if monkeypatch is not None:
+        monkeypatch.setattr(tracing, "between_mains", broken)
+    imported(client, cid, statement(B, ("2026-06-17 09:00:00", A, "进", "100.00"),
+                                    ("2026-06-17 10:00:00", C, "出", "100.00")), "b.csv", mark_own=True)
+
+
+def test_an_automatically_drawn_step_is_decided_again_like_a_traced_one(client, database, make_case, monkeypatch):
+    """High 2: an inflow of B at 09:30 empties the window of A→B; the drawn chain goes, as the
+    completed drawing would never have drawn it; withdrawn and imported again, it returns and goes."""
+    from test_proven_destinations import C
+    later = statement(B, ("2026-06-17 09:30:00", E, "进", "100.00"))
+    once = make_case("SYN auto once")
+    seed_c(client, once)
+    chain_import(client, once)
+    chain = {(A, B, "100.00"), (B, C, "100.00")}
+    assert {row[:3] for row in canvas(client, database, once)[0]} == chain
+    batch = imported(client, once, later, "b2.csv", mark_own=True)["result"]["batch_id"]
+    assert canvas(client, database, once) == ([], [])
+    late = make_case("SYN auto late")
+    seed_c(client, late)
+    working = tracing.between_mains
+    chain_import(client, late, monkeypatch)
+    monkeypatch.setattr(tracing, "between_mains", working)
+    imported(client, late, later, "b2.csv", mark_own=True)
+    refreshed(client, late)
+    assert canvas(client, database, late) == canvas(client, database, once) == ([], [])
+    assert client.delete(f"/api/batches/{batch}", params={"case_id": once}).status_code == 200
+    assert {row[:3] for row in canvas(client, database, once)[0]} == chain
+    imported(client, once, later, "b2.csv", mark_own=True)
+    assert canvas(client, database, once) == ([], [])
+
+
+def test_a_judgment_answers_the_step_on_every_canvas_that_traced_it(client, database, make_case):
+    """Low 2: the step was traced on the default canvas and on another; the judgment draws its choice on both."""
+    from test_proven_destinations import judge
+    cid = make_case("SYN judged everywhere")
+    imported(client, cid, statement(A, ("2026-06-18 09:00:00", B, "进", "100.00"), ("2026-06-18 10:00:00", D, "出", "100.00"),
+                                    ("2026-06-18 11:00:00", E, "出", "100.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    other = client.post("/api/canvases/save", json={"case_id": cid, "name": "第二画布", "snapshot": {}}).json()["canvas_id"]
+    ids = rows_by(client, cid)
+    anchor, chosen = int(ids[(B, A, "100.00")]), int(ids[(A, E, "100.00")])
+    for canvas_id in (0, other):
+        response = client.post("/api/track/bulk", json={"case_id": cid, "canvas_id": canvas_id, "flow_ids": [anchor],
+                                                         "direction": "target", "x": 5})
+        assert response.status_code == 200, response.text
+    judge(client, cid, anchor, chosen)
+    second = client.get("/api/graph", params={"case_id": cid, "canvas_id": other}).json()
+    assert (sorted(second["tracked_ids"]), second["trace_pending"]) == (sorted([anchor, chosen]), [])

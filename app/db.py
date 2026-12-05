@@ -311,8 +311,12 @@ create table if not exists trace_requests (
     direction varchar not null,
     drawn_ids varchar not null default '[]',
     requested_at timestamp default (current_timestamp at time zone 'UTC'),
+    origin varchar not null default 'user',
     primary key (case_id, canvas_id, anchor_id, direction)
 );
+-- A step drawn by the automatic tracing between main accounts is kept as
+-- such ('auto'): it is decided again like a traced one, without a dot.
+alter table trace_requests add column if not exists origin varchar default 'user';
 
 -- The user's judgment on an undecided traced step: the record chosen in the
 -- review opened at the anchor, both bound to their original rows (or their

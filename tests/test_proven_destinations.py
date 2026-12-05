@@ -710,3 +710,38 @@ def test_only_the_records_in_the_window_count_toward_its_bound(client, make_case
     from app import db
     anchor = db.q("select id from flows where case_id=? and payee_account=? and amount=100000", [cid, A])[0]["id"]
     assert trace(client, cid, anchor)["decision"] == {"status": "pending", "rule": rule}
+
+
+@pytest.mark.parametrize(("day", "expected"), [("2026-05-01", {"status": "proven", "rule": "exact_amount"}),
+                                               ("2026-05-02", {"status": "proven", "rule": "exact_amount"})])
+def test_an_unordered_record_of_the_anchor_day_that_changes_nothing_does_not_block_the_proof(client, make_case, day, expected):
+    """Mid 1 of the re-review: a date-only 3.00 on the anchor's day may come before or after it; either way D's 100 is the destination."""
+    cid = make_case(f"SYN anchor day {day}")
+    imported(client, cid, dated_statement(A, ("2026-05-01", B, "进", "100.00"), (day, C, "出", "3.00"),
+                                           ("2026-05-03", D, "出", "100.00")), "dated.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    assert trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])["decision"] == expected
+
+
+def test_an_unordered_record_of_the_anchor_day_that_changes_the_answer_is_order_unknown(client, make_case):
+    cid = make_case("SYN anchor day matters")
+    imported(client, cid, dated_statement(A, ("2026-05-01", B, "进", "100.00"), ("2026-05-01", C, "出", "100.00"),
+                                           ("2026-05-03", D, "出", "100.00")), "dated.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    assert trace(client, cid, rows_by(client, cid)[(B, A, "100.00")])["decision"] == {"status": "pending", "rule": "order_unknown"}
+
+
+def test_nothing_of_the_other_kind_after_the_anchor_is_nothing_to_decide(client, make_case):
+    """Mid 2 of the re-review: a later inflow but no outflow at all: no dot, the basis is named."""
+    cid = make_case("SYN nothing to spend")
+    imported(client, cid, statement(A, ("2026-05-04 09:00:00", B, "进", "100.00"), ("2026-05-04 10:00:00", E, "进", "50.00")), "a.csv")
+    client.post("/api/main-accounts", json={"case_id": cid, "account": A})
+    anchor = rows_by(client, cid)[(B, A, "100.00")]
+    detail = trace(client, cid, anchor)
+    assert (detail["decision"], detail["reason"]) == ({"status": "none", "rule": None}, "no_candidates")
+    assert graph(client, cid)["trace_pending"] == []
+    review = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 5, "review": "true"}).json()
+    assert review["review"]["trace_steps"][0]["basis"] == "no_record_after"
+    # An outflow after the next inflow: there is something to decide, and the window is empty.
+    imported(client, cid, statement(A, ("2026-05-04 11:00:00", D, "出", "100.00")), "d.csv")
+    assert trace(client, cid, anchor)["decision"] == {"status": "pending", "rule": "window_empty"}

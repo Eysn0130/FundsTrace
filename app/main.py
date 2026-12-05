@@ -55,12 +55,18 @@ async def application_lifespan(application):
         # The startup failure otherwise reaches only stderr, which the desktop discards.
         diagnostics.record("startup_failed", error=error)
         raise
-    # Tracing decided by another rule, or whose re-decision failed, is decided again.
+    # Tracing decided by another rule, or whose re-decision failed, is decided again
+    # in the background; the first screen does not wait, and opening a case does
+    # it first for that case (its canvas shows 追踪结果待更新 meanwhile).
+    import threading
     from .services import tracing
-    try:
-        tracing.refresh_all()
-    except Exception as error:
-        diagnostics.record("trace_refresh_failed", error=error)
+
+    def refresh():
+        try:
+            tracing.refresh_all()
+        except Exception as error:
+            diagnostics.record("trace_refresh_failed", error=error)
+    threading.Thread(target=refresh, name="trace-refresh", daemon=True).start()
     yield
 
 
