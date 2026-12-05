@@ -1229,8 +1229,7 @@ def _table_summary(plan, filename=None):
     headerless = {document["member_path"]: document["sheet"] for document in plan["documents"]
                   if document.get("sheet") and "role" not in document and document.get("header_row") is None}
     # Rows counted with a question attached (a total its rows do not make, F75).
-    questions = sum(table_import.table_structure_reading.TOTAL_QUESTION_FIELD in record["details"]
-                    for record in plan["records"] if record["disposition"] == "accepted")
+    questions = plan.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT, 0)
     if headerless:
         counts = dict.fromkeys(headerless, 0)
         for record in plan["records"]:

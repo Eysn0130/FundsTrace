@@ -552,6 +552,7 @@ REASONS = {
     "repeated_header": "重复表头不计入资金统计",
     table_structure_reading.FOOTER_REASON: table_structure_reading.FOOTER_TEXT,
     table_structure_reading.TOTAL_REASON: table_structure_reading.TOTAL_TEXT,
+    table_structure_reading.TOTAL_PENDING_REASON: "像合计行但金额与本页各行之和对不上，本页另有未计入的行，待核",
     table_structure_reading.SUMMARY_ROW_REASON: table_structure_reading.SUMMARY_ROW_DEFAULT,
     table_structure_reading.UPPER_HEADER_REASON: table_structure_reading.UPPER_HEADER_TEXT,
     table_structure_reading.ROW_GROUP_REASON: table_structure_reading.ROW_GROUP_TEXT,
@@ -2191,28 +2192,56 @@ def _sum_category(row, candidates, field):
     return "in" if text in _IN else "out" if text in _OUT else ""
 
 
+def _written_currency(row, candidates):
+    """The currency a row's currency cell names, read as each row's own currency is (¥ and 人民幣 are CNY), else ""."""
+    written = next((_text(_value(row, item)) for item in candidates.get("currency", ()) if _text(_value(row, item))), "")
+    return _source_currency(written) if written else ""
+
+
+# Page sums (F75): (currency, normalised direction) -> {"counted": [page,
+# region] of the rows whose money is counted, "listed": [page, region] of every
+# readable amount, "rows": the page's rows, "uncounted": the page's rows read
+# but not counted}. Only the keys a total checks are restarted.
+def _sum_entry(sums, key):
+    return sums.setdefault(key, {"counted": [Decimal(0), Decimal(0)], "listed": [Decimal(0), Decimal(0)],
+                                 "rows": 0, "uncounted": []})
+
+
+def _page_currencies(sums):
+    """The currencies of the rows on this page (by its rows, not by a sum being non-zero)."""
+    return {key[0] for key, entry in sums.items() if entry["rows"]}
+
+
 def _row_currency(row, candidates, sums):
     """The currency a total line states, or the page's only currency; None when it cannot be told."""
-    written = next((_text(_value(row, item)) for item in candidates.get("currency", ()) if _text(_value(row, item))), "")
-    if written:
-        return _CURRENCY.get(written, written.upper())
-    currencies = {key[0] for key in sums}
+    if written := _written_currency(row, candidates):
+        return written
+    currencies = _page_currencies(sums)
     return next(iter(currencies)) if len(currencies) == 1 else None
 
 
-def _add_to_sums(sums, row, candidates, currency):
-    """Add a counted row's amounts to the page and region sums of its currency, by normalised direction and in all.
+def _add_to_sums(sums, row, candidates, currency, number, counted):
+    """Add a data row's readable amounts to the page and region sums of its currency and direction.
 
-    Only a row whose money is counted is summed: a failed, invalid or pending
-    row never enters a total (F75).
+    A counted row enters the counted and the listed sums; a row read but not
+    counted (failed, invalid, pending) only the listed ones, and is named.
     """
     for field in _FOOTER_MONEY_FIELDS:
         for item in candidates.get(field, ()):
             if (value := _money(_value(row, item), item)[0]) is not None:
-                category = _sum_category(row, candidates, field)
-                for key in {(currency, None), (currency, category)}:
-                    page, region = sums.get(key, (Decimal(0), Decimal(0)))
-                    sums[key] = (page + value, region + value)
+                entry = _sum_entry(sums, (currency, _sum_category(row, candidates, field)))
+                entry["listed"] = [entry["listed"][0] + value, entry["listed"][1] + value]
+                entry["rows"] += 1
+                if counted:
+                    entry["counted"] = [entry["counted"][0] + value, entry["counted"][1] + value]
+                elif number not in entry["uncounted"]:
+                    entry["uncounted"].append(number)
+
+
+def _page_sum(sums, currency, category, kind, part=0):
+    """A page (part 0) or region (part 1) sum of one currency, of one direction or, for None, of all."""
+    return sum((entry[kind][part] for key, entry in sums.items()
+                if key[0] == currency and (category is None or key[1] == category)), Decimal(0))
 
 
 def _total_word_cell(row, candidates):
@@ -2230,32 +2259,11 @@ def _total_candidate(row, candidates):
                         for item in candidates.get(field, ())))
 
 
-def _summary_total(row, candidates, sums, timed=True):
-    """The total kind of a row that states a total in a text column, else None.
-
-    A text cell (摘要, 交易类型 ...) says only 合计, 小计 or 本页合计, and the row
-    names no counterparty or number. Without a time it is a total line,
-    checked within its currency like a worded one ("total"). With a time (X23
-    ruling) it is "total_row" only when each amount it states equals the
-    page's sum of the counted rows of its currency and normalised direction
-    (出 and 付 alike; F75); every other row with a time is a transaction.
-    """
-    if not _total_candidate(row, candidates):
-        return None
-    if not timed:
-        return "total"
-    stated = _total_row_amounts(row, candidates, sums)
-    if not stated or any(page is None or value != page for _column, value, page, _key in stated):
-        return None
-    return "total_row"
-
-
 def _total_row_amounts(row, candidates, sums):
-    """(column index, stated amount, page sum or None, (currency, direction)) of each amount a total row states.
+    """Each amount a total row states: {column, value, key (currency, direction), counted, listed, uncounted}.
 
-    The sum is of the counted rows of the total's currency and normalised
-    direction; None when the direction is unwritten or the currency cannot be
-    told (a total without a currency on a page of several).
+    The sums are the page's for the total's currency and normalised direction;
+    None when the direction is unwritten or the currency cannot be told.
     """
     currency = _row_currency(row, candidates, sums)
     found = []
@@ -2265,81 +2273,140 @@ def _total_row_amounts(row, candidates, sums):
                 continue
             category = _sum_category(row, candidates, field)
             key = (currency, category)
-            page = sums.get(key, (Decimal(0), Decimal(0)))[0] if currency is not None and category else None
-            found.append((item["index"], value, page, key))
+            known = currency is not None and category
+            entry = sums.get(key) if known else None
+            found.append({"column": item["index"], "value": value, "key": key,
+                          "counted": (entry["counted"][0] if entry else Decimal(0)) if known else None,
+                          "listed": (entry["listed"][0] if entry else Decimal(0)) if known else None,
+                          "uncounted": list(entry["uncounted"]) if entry else []})
     return found
 
 
-def _total_row_note(row, candidates, sums, headers):
-    """The basis and the reason text of a total row that is not counted (X23 ruling).
+def _total_match(stated):
+    """How a total row's amounts meet its page: "counted", "listed" (with rows not counted), or None."""
+    if stated and all(item["counted"] is not None and item["value"] == item["counted"] for item in stated):
+        return "counted"
+    if stated and all(item["listed"] is not None and item["value"] == item["listed"] for item in stated):
+        return "listed"
+    return None
 
-    The text names the column whose cell states the total word.
+
+def _summary_total(row, candidates, sums, timed=True):
+    """The total kind of a row that states a total in a text column, else None.
+
+    A text cell (摘要, 交易类型 ...) says only 合计, 小计 or 本页合计, and the row
+    names no counterparty or number. Without a time it is a total line,
+    checked within its currency ("total"). With a time (X23, F75) it is
+    "total_row", not counted, when each amount it states equals the page's
+    counted rows of its currency and normalised direction (出 and 付 alike),
+    or every readable row of them, counted or not; when it equals neither and
+    the page holds rows read but not counted, "total_pending"; otherwise it is
+    a transaction (None), marked by _total_question.
+    """
+    if not _total_candidate(row, candidates):
+        return None
+    if not timed:
+        return "total"
+    stated = _total_row_amounts(row, candidates, sums)
+    if _total_match(stated):
+        return "total_row"
+    if stated and any(entry["uncounted"] for entry in sums.values()):
+        return "total_pending"
+    return None
+
+
+def _total_row_note(row, candidates, sums, headers):
+    """The basis and the reason text of a total row that is not counted, or held (X23, F75).
+
+    The text names the column whose cell states the total word, and the rows
+    read but not counted that a total of every listed row includes.
     """
     side = _sum_side(row, candidates)
     word = _total_word_cell(row, candidates)
     index = next(index for index, cell in enumerate(row) if _text(cell) == word)
     heading = _text(headers[index]) if index < len(headers) else ""
     stated = _total_row_amounts(row, candidates, sums)
-    columns = [{"column": column + 1, "stated": format(value, ".2f"), "rows_sum": format(page, ".2f")}
-               for column, value, page, _key in stated]
-    text = table_structure_reading.TOTAL_ROW_TEXT.format(
-        heading=heading or f"第 {index + 1} 列", word=word, side=side,
-        amounts="、".join(item["stated"] for item in columns))
-    return {"direction": side, "currency": stated[0][3][0], "word_column": index + 1, "columns": columns}, text
+    match = _total_match(stated)
+    if not side:
+        side = "、".join(dict.fromkeys({"in": "收入", "out": "支出"}.get(item["key"][1], "") for item in stated)) or "未写"
+    columns = [{"column": item["column"] + 1, "stated": format(item["value"], ".2f"),
+                "rows_sum": None if item[match or "counted"] is None else format(item[match or "counted"], ".2f")}
+               for item in stated]
+    uncounted = sorted({number for item in stated for number in item["uncounted"]})
+    note = {"direction": side, "currency": stated[0]["key"][0], "word_column": index + 1, "columns": columns}
+    if match == "listed":
+        note["uncounted_rows"] = uncounted
+    amounts = "、".join(item["stated"] for item in columns)
+    if match is None:
+        text = table_structure_reading.TOTAL_PENDING_TEXT.format(heading=heading or f"第 {index + 1} 列", word=word,
+                                                                 amounts=amounts)
+        note["uncounted_rows"] = uncounted
+    else:
+        text = table_structure_reading.TOTAL_ROW_TEXT.format(
+            heading=heading or f"第 {index + 1} 列", word=word, side=side, amounts=amounts)
+        if match == "listed":
+            text += f"（含未计入的第 {'、'.join(map(str, uncounted))} 行）"
+    return note, text
 
 
 def _total_question(row, candidates, sums):
     """The question a counted row with a time raises when it reads like a total its rows do not make, else None.
 
-    It states a total word, names no counterparty or number, and its amount
-    matches no sum of its currency and normalised direction: it is counted as
+    It states a total word, names no counterparty or number, and its amounts
+    match no sum of their currency and normalised direction: it is counted as
     a transaction and marked (total_mismatch_counted), never silently (F75).
     """
     if not _total_candidate(row, candidates):
         return None
     stated = _total_row_amounts(row, candidates, sums)
-    if not stated or all(page is not None and value == page for _column, value, page, _key in stated):
+    if not stated or _total_match(stated):
         return None
-    column, value, page, (currency, direction) = stated[0]
-    return {"code": table_structure_reading.TOTAL_QUESTION_CODE, "column": column + 1, "stated": format(value, ".2f"),
-            "currency": currency, "direction": direction,
-            "computed": None if page is None else format(page, ".2f")}
+    return {"code": table_structure_reading.TOTAL_QUESTION_CODE,
+            "columns": [{"column": item["column"] + 1, "stated": format(item["value"], ".2f"),
+                         "currency": item["key"][0], "direction": item["key"][1],
+                         "computed": None if item["counted"] is None else format(item["counted"], ".2f")}
+                        for item in stated]}
 
 
-def _restart_page(sums):
-    for key, (_page, region) in sums.items():
-        sums[key] = (Decimal(0), region)
+def _restart_keys(sums, keys):
+    """Close the page of the keys a total checked; the other keys' rows run on (F75)."""
+    for key in keys:
+        if key in sums:
+            entry = sums[key]
+            entry["counted"][0] = entry["listed"][0] = Decimal(0)
+            entry["rows"], entry["uncounted"] = 0, []
 
 
 def _footer_total_check(row, candidates, sums):
     """The money columns whose stated total differs from the counted rows it closes.
 
     A total is compared within its currency (the one it states, else the
-    page's only one), with the rows since the previous total and with the
-    whole region; either agreeing is a match. A total of no tellable currency
-    on a page of several gives no match: each currency's page sum is recorded.
-    ``sums`` restarts for the page.
+    page's only one), with the counted rows since the previous total and with
+    the whole region; either agreeing is a match. A total of no tellable
+    currency on a page of several gives no match: each currency's page sum is
+    recorded. The checked keys' page restarts.
     """
-    differences = []
+    differences, checked = [], set()
     currency = _row_currency(row, candidates, sums)
     for field in _FOOTER_MONEY_FIELDS:
         for item in candidates.get(field, ()):
             stated = _money(_value(row, item), item)[0]
             if stated is None:
                 continue
-            category = _sum_category(row, candidates, field) if field != "amount" else None
+            category = _sum_category(row, candidates, field) or None
             if currency is None:
                 differences.append({"column": item["index"] + 1, "stated": format(stated, ".2f"),
-                                    "computed_by_currency": {key[0]: format(page, ".2f")
-                                                             for key, (page, _region) in sorted(
-                                                                 (item for item in sums.items() if item[0][1] == category),
-                                                                 key=lambda item: item[0][0])}})
+                                    "computed_by_currency": {
+                                        written: format(_page_sum(sums, written, category, "counted"), ".2f")
+                                        for written in sorted(_page_currencies(sums), key=str)}})
                 continue
-            page, region = sums.get((currency, category), (Decimal(0), Decimal(0)))
+            checked.update(key for key in sums if key[0] == currency and (category is None or key[1] == category))
+            page, region = (_page_sum(sums, currency, category, "counted"),
+                            _page_sum(sums, currency, category, "counted", 1))
             if stated not in (page, region):
                 differences.append({"column": item["index"] + 1, "stated": format(stated, ".2f"),
                                     "computed": format(page, ".2f"), "currency": currency})
-    _restart_page(sums)
+    _restart_keys(sums, checked)
     return differences
 
 
@@ -2482,10 +2549,38 @@ def _summary_rows(watch):
     return marked
 
 
-def _reprint_continues(between, candidates, profile, headers, own_account):
-    """Whether the lines between two equal headers state no other own account or book (F75)."""
-    stated, pending = _own_account_above(between, candidates, profile, headers) if between else (None, None)
-    return pending is None and (stated is None or stated["cell"]["value"] == own_account["cell"]["value"])
+_LEDGER_LABEL = re.compile("账号|帐号|卡号|户名|账户|帐户|账簿|帐簿")
+_PAGE_LINES = None
+
+
+def _reprint_continues(since, candidates, profile, headers, own_account):
+    """(continues, statements): whether the lines between two equal headers prove one statement (F75).
+
+    Every line other than a counted transaction is checked in all its cells:
+    a pending transaction row, a total, a footer note or a blank line keeps
+    the statement; a line repeating the same own account (and no other
+    holder's name) is a region note; any other line naming an account,
+    card, holder or book, or a line that reads as nothing, starts a new
+    region.
+    """
+    statements = []
+    quiet = {table_structure_reading.TOTAL_REASON, table_structure_reading.FOOTER_REASON,
+             table_structure_reading.TOTAL_PENDING_REASON, "blank_record"}
+    own_name = (own_account["candidates"].get("self_name") or [{}])[0].get("source_component")
+    for record, texts, interpreted in since:
+        if record["reason_code"] in quiet:
+            continue
+        if any(_LEDGER_LABEL.search(text) for text in texts):
+            stated, pending = _own_account_above([texts], candidates, profile, headers)
+            name = ((stated or {}).get("candidates", {}).get("self_name") or [{}])[0].get("source_component")
+            if (pending is None and stated is not None and stated["cell"]["value"] == own_account["cell"]["value"]
+                    and (name is None or name == own_name)):
+                statements.append(record)
+                continue
+            return False, []
+        if not interpreted:
+            return False, []
+    return True, statements
 
 
 def _dated_money_rows(rows, header_no, profile):
@@ -2573,44 +2668,64 @@ def _row_groups(raw, position, rows, header_no, candidates, suffix, accepted):
                 if left == right == key["index"] + 1 and first < last:
                     spans.update((row, first) for row in range(first, last + 1))
     eligible, groups, parts, number = set(numbers), {}, {}, header_no + 2
-    while number <= len(rows):
-        label = _text(_value(rows[number - 1], key)) if number in eligible else ""
-        members, joined = [number], None
-        # Extend a group only while it is incomplete, and only by a row that
-        # supplies a field the group lacks: two transactions under one number
-        # stay two (M7).
-        while label and len(members) < 3 and members[-1] + 1 in eligible:
+
+    def grown(start, label):
+        """(members, joined row) of the group starting at ``start``: extended only
+        while incomplete and by a row that supplies a field the group lacks (M7);
+        inside a merged number cell, through every row of the merge (F75)."""
+        members, joined = [start], None
+        while len(members) < 3 and members[-1] + 1 in eligible:
             following = members[-1] + 1
             value = _text(_value(rows[following - 1], key))
-            if not (value == label or not value and spans.get(following) == number):
+            if not (value == label or not value and spans.get(following) == start):
                 break
             extended = _joined_row(rows, [*members, following], candidates)
             if extended is None or all(origin != following for origin, _column in extended[1].values()):
                 break
             members, joined = [*members, following], extended
-            # Inside a merged number cell every complementary row of the
-            # merge is read before the transaction is (F75).
-            if accepted(joined[0]) is not None and spans.get(members[-1] + 1) != number:
+            if accepted(joined[0]) is not None and spans.get(members[-1] + 1) != start:
                 break
-        if joined is not None and accepted(joined[0]) is not None:
-            following = members[-1] + 1
-            if (spans.get(number) is None and following in eligible
-                    and _text(_value(rows[following - 1], key)) == label
-                    and (more := _joined_row(rows, [*members, following], candidates)) is not None
-                    and any(origin == following for origin, _column in more[1].values())):
-                # Without a merge, a later row of the number still supplies a
-                # field (a currency) the group lacks: its parts cannot be bound,
-                # so no part is booked (never as the CNY default); each row
-                # stays pending for what it misses (F75).
-                number += 1
-                continue
-            merged, fields = joined
-            groups[number] = {"row": merged, "note": {"rows": members, "key": label, "fields": fields}}
-            parts.update((member, number) for member in members[1:])
-            number = members[-1] + 1
+        return members, joined
+
+    while number <= len(rows):
+        label = _text(_value(rows[number - 1], key)) if number in eligible else ""
+        if not label:
+            number += 1
             continue
-        number += 1
+        members, joined = grown(number, label)
+        merge = sorted(row for row, first in spans.items() if first == number)
+        if merge and members != merge:
+            # A merged number cell is one transaction only when every row of
+            # the merge joins it (no conflict, no fourth row): never in part.
+            number = merge[-1] + 1
+            continue
+        if joined is None or accepted(joined[0]) is None:
+            number += 1
+            continue
+        following = members[-1] + 1
+        if (not merge and following in eligible and _text(_value(rows[following - 1], key)) == label
+                and (more := _joined_row(rows, [*members, following], candidates)) is not None
+                and _MONEY_GROUP_FIELDS.intersection(field for field, (origin, _column) in more[1].items()
+                                                     if origin == following)
+                and not ((after := grown(following, label))[1] is not None and accepted(after[1][0]) is not None)):
+            # Without a merge, a later row of the number supplies a field that
+            # changes the money (currency, amount, direction, counterparty)
+            # and makes no transaction of its own: the parts cannot be bound.
+            # No row of the run is booked (never as the CNY default); each
+            # stays pending for what it misses, and no group starts inside it.
+            while following in eligible and _text(_value(rows[following - 1], key)) == label:
+                following += 1
+            number = following
+            continue
+        merged, fields = joined
+        groups[number] = {"row": merged, "note": {"rows": members, "key": label, "fields": fields}}
+        parts.update((member, number) for member in members[1:])
+        number = members[-1] + 1
     return groups, parts
+
+
+_MONEY_GROUP_FIELDS = frozenset(("currency", "amount", "income_amt", "expense_amt", "direction",
+                                 "counter_account", "counter_card", "counter_name"))
 
 
 def _joined_row(rows, members, candidates):
@@ -7909,11 +8024,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         # (F75): a container releases its rows as they are read.
         region_header, since_header = None, []
         for index, row in enumerate(raw_rows, start=1):
-            interpreted = False
+            interpreted = summable = False
             if included is not None and index not in included:
                 continue
-            if structure and own_account and row and sum(bool(_text(cell)) for cell in row) <= 2:
-                since_header.append(list(row))
             if profile in EVIDENCE_PROFILES or profile in {SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES}:
                 # A source row is consumed once. Keep the active header object,
                 # but release processed cells as the immutable plan is built.
@@ -8024,12 +8137,18 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 disposition, reason = "non_transaction", (
                     table_structure_reading.TOTAL_REASON if footer in {"total", "total_row"}
                     else table_structure_reading.FOOTER_REASON)
-                if footer == "total_row":
+                if footer == "total_pending":
+                    # A total its page's counted and listed rows both miss,
+                    # beside rows read but not counted, is held (F75).
+                    disposition, reason = "unresolved", table_structure_reading.TOTAL_PENDING_REASON
+                    structure_notes["total_row"], details["reason"] = _total_row_note(row, candidates, page_sums, headers)
+                    details.update(financial_effect="undetermined", validation_issues=reason)
+                elif footer == "total_row":
                     # A total written like a transaction stays visible: its
                     # record says why it is not counted (X23 ruling).
                     structure_notes["footer"] = "total"
                     structure_notes["total_row"], details["reason"] = _total_row_note(row, candidates, page_sums, headers)
-                    _restart_page(page_sums)
+                    _restart_keys(page_sums, {item["key"] for item in _total_row_amounts(row, candidates, page_sums)})
                 else:
                     structure_notes["footer"] = footer
                 if footer == "total" and (differences := _footer_total_check(row, candidates, page_sums)):
@@ -8075,12 +8194,18 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 # The same header printed again, with no other account or book
                 # stated since, continues the statement: it keeps the own
                 # account stated above the first header (F75).
-                if not (own_account and structure and region_header is not None
-                        and [_text(cell) for cell in row] == region_header
-                        and _reprint_continues(since_header, candidates, profile, headers, own_account)):
+                continues, statements = ((_reprint_continues(since_header, candidates, profile, headers, own_account))
+                                         if own_account and structure and region_header is not None
+                                         and [_text(cell) for cell in row] == region_header else (False, []))
+                if not continues:
                     own_account = None
                 else:
                     actual_mode = "B"
+                    for note in statements:
+                        # The same account printed again with its page is a region note.
+                        note["details"].pop("validation_issues", None)
+                        note["details"].update(financial_effect="not_a_flow", reason="同一本方账号的续页说明，不计入资金统计")
+                        note.update(disposition="auxiliary", reason_code="preamble")
                 region_header, since_header = [_text(cell) for cell in row], []
                 page_sums = {}
                 document["header_rows"].append(index)
@@ -8149,13 +8274,15 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         row, headers, row_candidates, outcome, declarations, header_row=document["header_rows"][-1],
                         source_row=index, error_cells=direction_error_cells, interpreter=interpreter, options=options)
                 result, disposition, reason, parsed_details = outcome
+                summable = structure
                 if structure and result is not None and disposition == "accepted":
                     # A counted row with a time that reads like a total its
                     # rows do not make is counted and marked (F75).
                     if question := _total_question(row, candidates, page_sums):
                         details[table_structure_reading.TOTAL_QUESTION_FIELD] = json.dumps(
                             question, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-                    _add_to_sums(page_sums, row, candidates, result.get("currency") or "CNY")
+                        plan[table_structure_reading.TOTAL_QUESTION_COUNT] = (
+                            plan.get(table_structure_reading.TOTAL_QUESTION_COUNT, 0) + 1)
                 if structure and result is not None and (posted := next((
                         item for item in candidates.get("trade_time", ())
                         if item.get("posting_date_only") and _time(_value(row, item)) is not None), None)):
@@ -8373,6 +8500,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                          region_mapping, profile, index, row, result, details)
             if source_contract and reason in {"ambiguous_region_header", CSV_TAIL_INCOMPLETE_REASON,
                                               table_structure_reading.FOOTER_REASON,
+                                              table_structure_reading.TOTAL_PENDING_REASON,
                                               table_structure_reading.TOTAL_REASON,
                                               table_structure_reading.UPPER_HEADER_REASON,
                                               table_structure_reading.ROW_GROUP_REASON}:
@@ -8460,6 +8588,18 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 posting_evidence.observe(sheet["path"], section, headers, row, index, is_header=index == section,
                                         bound_columns=(*bound_scale, *direct_endpoint_notes.get(index, ())))
             plan["records"].append(record)
+            if (structure and own_account and region_header is not None and record["disposition"] != "accepted"
+                    and index != document["header_rows"][-1]):
+                # Kept to prove a reprinted header continues the statement (F75).
+                since_header.append((record, [_text(cell) for cell in row or ()], interpreted))
+            if summable:
+                # Summed once its disposition is final: a row downgraded for
+                # its currency, unit or direction is not counted (F75).
+                counted = record["disposition"] == "accepted"
+                _add_to_sums(page_sums, row, candidates,
+                             (result.get("currency") or "CNY") if counted and result is not None
+                             else (_written_currency(row, candidates) or ("" if candidates.get("currency") else "CNY")) or None,
+                             index, counted)
             if day_watch is not None and header_no is not None and index > header_no + 1:
                 _watch_day_totals(day_watch, sheet, record, row, candidates)
             if (result is not None and profile in SOURCE_CONTRACT_PROFILES

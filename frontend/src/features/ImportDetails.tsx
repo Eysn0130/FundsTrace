@@ -56,6 +56,7 @@ const feedbackReasons: Record<string, string> = {
   row_width: '来源记录列数与表头不同', column_count_mismatch: '来源记录列数与表头不同',
   blank_record: '空白记录，未作为交易', preamble: '表头前说明，未作为交易',
   footer_note: '表尾说明行（打印时间、以下空白等），未作为交易',
+  total_line_pending: '像合计行但金额与本页各行之和对不上，本页另有未计入的行，本行待核',
   total_line: '合计行，未计入（金额与本页或同方向各行之和的核对见依据）',
   summary_row: '汇总行，未计入（与同一工作簿明细表当天同方向同币种各行之和相等）',
   row_group_part: '与同组首行合读为一笔交易的续行，不另计入',
@@ -111,6 +112,7 @@ export function TableSummary({ summary, complete = false, uncertain = false }: {
     <p>来源记录 {summary.record_total} 条 · 可靠识别流水 {summary.accepted} 条 · 已配对冲正/撤销 {summary.cancelled ?? 0} 条（双方均不计有效资金） · 未计入资金流水 {summary.unresolved} 条 · 无资金变动 {summary.non_monetary} 条 · 非交易记录 {summary.non_transaction} 条 · 辅助资料 {summary.auxiliary} 条</p>
     {summary.accepted === 0 && (summary.documents_kept ?? 0) > 0 && <p role="status">已收下 {summary.documents_kept} 份资料，暂不能读取为流水。</p>}
     {(summary.member_failures ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未导入的文件">{summary.member_failures!.map(failure => <li key={failure.member_path}>未导入：{/(^|\/)worksheets\/\d{4}$/.test(failure.member_path) ? failure.reason : `${failure.member_path}（${failure.reason}）`}{failure.detail && <span className="ft-member-failure-detail">读取提示：{failure.detail}</span>}</li>)}</ul>}
+    {(summary.question_counts?.total_line_question ?? 0) > 0 && <p role="note" className="ft-total-question">有 {summary.question_counts!.total_line_question} 行疑似合计但金额对不上，已按交易计入，请核对；逐行依据见来源追溯。</p>}
     {(summary.reason_counts.unsupported_attachment ?? 0) > 0 && <p role="note">有 {summary.reason_counts.unsupported_attachment} 份附件格式尚未适配，已保留原件。每份按一个来源条目登记，内部交易数量与金额未知，不能将此结果理解为整个目录已完整解析。</p>}
     <p>{complete ? '自动处理已完成，未计入资金流水的记录已' : uncertain ? '处理结果待核实。未计入资金流水的记录按规则' : '未计入资金流水的记录按规则'}保留来源和原因，无需逐条确认；这些记录不参与金额、交易笔数和关系统计。</p>
     {(summary.cancelled ?? 0) > 0 && <p>已配对记录保留来源和核验依据，双方退出有效资金统计；退款、退货或仅有负号的记录不据此排除。</p>}

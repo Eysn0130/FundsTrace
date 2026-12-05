@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v1).
+"""Ordinary statement structures read by rule (table-structure-reading-v2).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -65,6 +65,12 @@ TOTAL_REASON = "total_line"
 # A counted row with a time that reads like a total its rows do not make (F75).
 TOTAL_QUESTION_FIELD = "total_line_question"
 TOTAL_QUESTION_CODE = "total_mismatch_counted"
+TOTAL_QUESTION_COUNT = "_total_line_questions"
+# A total its page's counted and listed rows both miss, beside rows read but
+# not counted: held, never counted (F75).
+TOTAL_PENDING_REASON = "total_line_pending"
+TOTAL_PENDING_TEXT = ("像合计行待核：{heading}写明「{word}」，金额（{amounts}）与本页计入行和列示行之和都对不上，"
+                      "本页另有未计入的行，本行不计入")
 SUMMARY_ROW_REASON = "summary_row"
 SUMMARY_ROW_DEFAULT = "汇总行，未计入：与同一工作簿明细表当天同方向同币种各行之和相等"
 SUMMARY_ROW_TEXT = "汇总行，未计入：金额等于同一工作簿明细表当天同方向同币种各行之和（{items}）"

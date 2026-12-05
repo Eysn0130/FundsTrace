@@ -57,8 +57,8 @@ def test_1b_a_total_matching_no_currency_is_a_payment(client, make_case):
     total = records(client, case, view)[2]
     assert total["disposition"] == "imported"
     assert json.loads(total["details"][table_structure_reading.TOTAL_QUESTION_FIELD]) == {
-        "code": "total_mismatch_counted", "column": 5, "stated": "17.18", "currency": "CNY", "direction": "out",
-        "computed": "14.37"}
+        "code": "total_mismatch_counted", "columns": [
+            {"column": 5, "stated": "17.18", "currency": "CNY", "direction": "out", "computed": "14.37"}]}
     # The mark survives a case package round trip.
     restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
     query = "select source_row, details_json from import_records where case_id=? and source_row=4"
@@ -106,18 +106,38 @@ def test_3a_a_failed_row_is_not_in_the_total(client, make_case):
         1, 0, {"failed_transaction": 1, "transaction_valid": 1, "total_line": 1}, {"CNY": "2.81"})
 
 
-def test_3b_a_total_including_a_failed_row_is_a_payment(client, make_case):
-    # 本页合计 17.18 成功 counts the failed 14.37: it matches no counted sum, so it is a payment (2.81 + 17.18 = 19.99).
+def test_3b_a_total_including_a_failed_row_is_not_counted(client, make_case):
+    # Ruling H1: 本页合计 17.18 equals every listed row (failed 14.37 + 2.81): a total, not counted; 1 flow 2.81.
     payload = lines(STATUS, row(0, "000123", "出", "14.37", "CNY", "SYN-01", "合成消费甲") + ["失败"],
                     row(1, "SYN-DST", "出", "2.81", "CNY", "SYN-02", "合成消费乙") + ["成功"],
                     row(2, "", "出", "17.18", "CNY", "", "本页合计") + ["成功"])
-    booked, _unresolved, _reasons, totals = money(carried(client, make_case, "3b.csv", payload))
-    assert (booked, totals) == (2, {"CNY": "19.99"})
-    case = make_case("marked")
+    assert money(carried(client, make_case, "3b.csv", payload)) == (
+        1, 0, {"failed_transaction": 1, "transaction_valid": 1, "total_line": 1}, {"CNY": "2.81"})
+    case = make_case("basis")
     view = preview(client, case, payload)
     committed(client, case, view)
-    question = json.loads(records(client, case, view)[2]["details"][table_structure_reading.TOTAL_QUESTION_FIELD])
-    assert (question["stated"], question["computed"]) == ("17.18", "2.81")
+    total = records(client, case, view)[2]
+    assert json.loads(total["details"]["table_structure_basis"])["total_row"]["uncounted_rows"] == [2]
+    assert total["details"]["reason"].endswith("（含未计入的第 2 行）")
+
+
+@pytest.mark.parametrize("bad", ["invalid_time", "negative_amount", "invalid_currency", "failed"])
+def test_h1_a_total_beside_an_uncounted_row_is_never_counted(client, make_case, bad):
+    # One row not counted for its own reason, 2.81 counted, a timed 本页合计 17.18: only 2.81 is money.
+    first = row(0, "000123", "出", "14.37", "CNY", "SYN-01", "合成消费甲") + ["成功"]
+    if bad == "invalid_time":
+        first[0] = "2026-13-45 10:00:00"
+    elif bad == "negative_amount":
+        first[4] = "-14.37"
+    elif bad == "invalid_currency":
+        first[5] = "XYZ"
+    else:
+        first[-1] = "失败"
+    payload = lines(STATUS, first, row(1, "SYN-DST", "出", "2.81", "CNY", "SYN-02", "合成消费乙") + ["成功"],
+                    row(2, "", "出", "17.18", "CNY", "", "本页合计") + ["成功"])
+    booked, _unresolved, reasons, totals = money(carried(client, make_case, f"h1-{bad}.csv", payload))
+    assert (booked, totals) == (1, {"CNY": "2.81"}), reasons
+    assert reasons.get("total_line", 0) + reasons.get("total_line_pending", 0) == 1, reasons
 
 
 GROUP = ["客户账号", "交易时间", "收付标志", "对方户名", "对方账号", "交易金额", "交易流水号", "交易币种"]
@@ -153,7 +173,7 @@ def test_4b_an_unmerged_repeated_number_never_books_the_first_part_as_cny(client
     assert set(reasons) <= {"missing_amount", "missing_time"}, reasons
 
 
-OWN = ["账号：6222000011112222"]
+OWN = ["账号：0000111122223333"]
 ABOVE = ["交易时间", "交易金额", "收付标志", "对方户名", "对方账号", "交易流水号", "交易币种"]
 
 
@@ -221,3 +241,156 @@ def test_a_ready_session_of_the_first_reading_version_needs_a_new_preview(client
     job = complete(client, case, view)
     assert (job["stage"], job["error_code"]) == ("error", table_structure_reading.REPREVIEW), job
     assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
+
+
+# Independent review of dd415fc --------------------------------------------
+
+def reprint_with(middle, first=OWN):
+    return lines(first, REPRINT, ["2025-01-03 10:00:00", "SYN-CP1", "出", "14.37", "CNY"], middle,
+                 REPRINT, ["2025-01-04 10:00:00", "SYN-CP2", "出", "2.81", "USD"])
+
+
+@pytest.mark.parametrize("middle,first", [
+    (["户名：合成乙", "账号：0000999988887777", "币种：人民币"], OWN),
+    (["户名", "合成乙", "账号", "0000999988887777"], OWN),
+    (["户名", "合成乙", "账号", "0000999988887777", "人民币"], OWN),
+    (["账号：SYN-OTHER"], OWN),
+    (["户名：合成乙"], ["户名：合成甲", "账号：0000111122223333"]),
+    (["账号 0000999988887777"], OWN),
+    (["以下为账号0000999988887777的交易明细"], OWN),
+], ids=["labelled", "four-cells", "full-width", "unread-account", "other-holder", "no-colon", "sentence"])
+def test_b1_a_reprint_after_another_account_is_a_new_region(client, make_case, middle, first):
+    # Only R3 is the first account's: 1 flow CNY 14.37; the second page waits for its own account.
+    booked, unresolved, _reasons, totals = money(carried(client, make_case, "other.csv", reprint_with(middle, first)))
+    assert (booked, totals) == (1, {"CNY": "14.37"}) and unresolved >= 1
+
+
+def test_b1_a_reprint_in_a_workbook_after_split_labels_is_a_new_region(client, make_case):
+    book = Workbook()
+    for values in (["账号", "0000111122223333", None, None, None], REPRINT,
+                   ["2025-01-03 10:00:00", "SYN-CP1", "出", "14.37", "CNY"], ["账号", "0000999988887777", None, None, None],
+                   REPRINT, ["2025-01-04 10:00:00", "SYN-CP2", "出", "2.81", "USD"]):
+        book.active.append(values)
+    stream = io.BytesIO()
+    book.save(stream)
+    booked, _unresolved, _reasons, totals = money(carried(client, make_case, "other.xlsx", stream.getvalue(),
+                                                          carriers=WORKBOOK_CARRIERS))
+    assert (booked, totals) == (1, {"CNY": "14.37"})
+
+
+def test_b1_the_same_account_reprinted_is_a_region_note(client, make_case):
+    # The page repeats 账号：0000111122223333 above its header: one statement, 2 flows, nothing pending.
+    assert money(carried(client, make_case, "same.csv", reprint_with(OWN))) == (
+        2, 0, {"preamble": 2, "transaction_valid": 2, "repeated_header": 1}, {"CNY": "14.37", "USD": "2.81"})
+
+
+B2_HEAD = ["客户账号", "交易时间", "收付标志", "对方户名", "对方账号", "交易金额", "交易流水号", "交易币种", "摘要"]
+
+
+def test_b2_two_transactions_under_one_unmerged_number_stay_two(client, make_case):
+    # R2+R3 (USD, 3.19, no counterparty) and R4+R5 (to SYN-CQ, USD, 5.00): 2 flows, USD 8.19.
+    payload = lines(B2_HEAD, ["SYN-SELF", "2025-01-03 10:12:13", "出", "", "", "", "SYN-G1", "USD", ""],
+                    ["", "", "", "", "", "3.19", "SYN-G1", "", ""],
+                    ["SYN-SELF", "2025-01-03 10:12:13", "出", "合成乙户", "SYN-CQ", "", "SYN-G1", "USD", ""],
+                    ["", "", "", "", "", "5.00", "SYN-G1", "", ""])
+    booked, unresolved, _reasons, totals = money(carried(client, make_case, "b2.csv", payload))
+    assert (booked, unresolved, totals) == (2, 0, {"USD": "8.19"})
+
+
+def test_m4_a_later_summary_alone_does_not_unbind_a_group(client, make_case):
+    # R2 (USD) + R3 (3.19) make the transaction; R4 adds only a summary: 1 flow USD 3.19.
+    payload = lines(B2_HEAD, ["SYN-SELF", "2025-01-03 10:12:13", "出", "合成甲户", "SYN-CP", "", "SYN-G1", "USD", ""],
+                    ["", "", "", "", "", "3.19", "SYN-G1", "", ""], ["", "", "", "", "", "", "SYN-G1", "", "合成补记"])
+    booked, _unresolved, _reasons, totals = money(carried(client, make_case, "m4.csv", payload))
+    assert (booked, totals) == (1, {"USD": "3.19"})
+
+
+@pytest.mark.parametrize("spelling", ["￥", "¥", "人民幣"])
+def test_b3_a_total_reads_its_currency_like_its_rows(client, make_case, spelling):
+    # 出 10.00 and 20.00 CNY; 本页合计 出 30.00 with the currency written as ¥, ￥ or 人民幣: 2 flows CNY 30.00.
+    payload = lines(HEAD, row(0, "000123", "出", "10.00", spelling, "SYN-01", "合成消费甲"),
+                    row(1, "SYN-DST", "出", "20.00", spelling, "SYN-02", "合成消费乙"),
+                    row(2, "", "出", "30.00", spelling, "", "本页合计"))
+    assert money(carried(client, make_case, f"b3-{len(spelling)}.csv", payload))[::3] == (2, {"CNY": "30.00"})
+
+
+def test_b4_only_this_pages_currencies_tell_a_bare_total(client, make_case):
+    # Page 1: USD 2.81 and its USD total; page 2: CNY 10 + 20 and a 本页合计 30.00 without a currency: 3 flows.
+    payload = lines(HEAD, row(0, "SYN-DST", "出", "2.81", "USD", "SYN-01", "合成消费甲"),
+                    row(1, "", "出", "2.81", "USD", "", "本页合计"),
+                    row(2, "000123", "出", "10.00", "CNY", "SYN-02", "合成消费乙"),
+                    row(3, "000124", "出", "20.00", "CNY", "SYN-03", "合成消费丙"),
+                    row(4, "", "出", "30.00", "", "", "本页合计"))
+    booked, _unresolved, reasons, totals = money(carried(client, make_case, "b4.csv", payload))
+    assert (booked, totals) == (3, {"CNY": "30.00", "USD": "2.81"}) and reasons["total_line"] == 2
+
+
+@pytest.mark.parametrize("order", ["CNY first", "USD first"])
+def test_h2_two_totals_on_one_page_in_either_order(client, make_case, order):
+    totals_rows = [row(2, "", "出", "14.37", "CNY", "", "本页合计"), row(3, "", "出", "2.81", "USD", "", "本页合计")]
+    if order == "USD first":
+        totals_rows.reverse()
+    booked, _unresolved, reasons, totals = money(carried(client, make_case, f"h2-{order}.csv",
+                                                        lines(HEAD, *SPENT, *totals_rows)))
+    assert (booked, totals, reasons["total_line"]) == (2, {"CNY": "14.37", "USD": "2.81"}, 2)
+
+
+SPLIT = ["交易时间", "本方账号", "对方账号", "收入", "支出", "币种", "交易流水号", "摘要"]
+
+
+@pytest.mark.parametrize("order", ["expense first", "income first"])
+def test_h2_split_totals_in_either_order(client, make_case, order):
+    # 支出 35.00 and 收入 8.00, each closed by its own timed 本页合计: 2 flows, CNY 43.00.
+    totals_rows = [["2026-01-05 10:02:00", "SYN-SRC", "", "", "35.00", "CNY", "", "本页合计"],
+                   ["2026-01-05 10:03:00", "SYN-SRC", "", "8.00", "", "CNY", "", "本页合计"]]
+    if order == "income first":
+        totals_rows.reverse()
+    payload = lines(SPLIT, ["2026-01-05 10:00:00", "SYN-SRC", "000123", "", "35.00", "CNY", "SYN-01", "合成消费甲"],
+                    ["2026-01-05 10:01:00", "SYN-SRC", "SYN-DST", "8.00", "", "CNY", "SYN-02", "合成收款乙"], *totals_rows)
+    booked, _unresolved, reasons, totals = money(carried(client, make_case, f"split-{order}.csv", payload))
+    assert (booked, totals, reasons["total_line"]) == (2, {"CNY": "43.00"}, 2)
+    case = make_case("reason")
+    view = preview(client, case, payload)
+    committed(client, case, view)
+    reasons_text = {record["details"]["reason"] for record in records(client, case, view)
+                    if record["reason_code"] == "total_line"}
+    assert any("支出" in text for text in reasons_text) and any("收入" in text for text in reasons_text), reasons_text
+
+
+def merged_workbook(rows, merge):
+    book = Workbook()
+    sheet = book.active
+    sheet.append(GROUP)
+    for values in rows:
+        sheet.append(values)
+    sheet.merge_cells(merge)
+    stream = io.BytesIO()
+    book.save(stream)
+    return stream.getvalue()
+
+
+def test_m1_a_merge_whose_rows_do_not_all_join_books_nothing(client, make_case):
+    # A currency conflict inside the merge (CNY, then USD), or a fourth row: no part of the merge is booked.
+    conflict = merged_workbook([GROUP_ROWS[0][:7] + ["CNY"], GROUP_ROWS[1], GROUP_ROWS[2]], "G2:G4")
+    four = merged_workbook([*GROUP_ROWS, [None] * 7 + [None]], "G2:G5")
+    for name, payload in (("conflict.xlsx", conflict), ("four.xlsx", four)):
+        booked, _unresolved, _reasons, totals = money(carried(client, make_case, name, payload,
+                                                              carriers=WORKBOOK_CARRIERS))
+        assert (booked, totals) == (0, {}), name
+
+
+def test_m2_a_total_never_cites_rows_downgraded_later(client, make_case):
+    # 币种：美元 above a table without a currency column: the rows are not counted, nor summed as counted.
+    payload = lines(["币种：美元"], ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "摘要"],
+                    ["2026-01-05 10:00:00", "SYN-SRC", "000123", "出", "10.00", "合成消费甲"],
+                    ["2026-01-05 10:01:00", "SYN-SRC", "SYN-DST", "出", "20.00", "合成消费乙"],
+                    ["2026-01-05 10:02:00", "SYN-SRC", "", "出", "30.00", "本页合计"])
+    case = make_case()
+    view = preview(client, case, payload)
+    committed(client, case, view)
+    found = records(client, case, view)
+    assert view["table_summary"]["accepted"] == 0
+    total = found[-1]
+    if total["reason_code"] == "total_line":
+        basis = json.loads(total["details"]["table_structure_basis"])["total_row"]
+        assert basis.get("uncounted_rows") == [3, 4], basis
