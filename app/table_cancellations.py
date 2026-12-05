@@ -100,7 +100,10 @@ def _observation(record, source, *, fractional_feedback=False):
     account = source[column]
     account_hash = hash_value(account)
     scope = scope_digest(column, account_hash, currency) if account and currency else ""
-    quality = ("accepted" if record["disposition"] == "accepted" else
+    # A row the balance chain settled (its source wrote no direction, or more
+    # than cents) is no verified fund record here: never an original or witness.
+    quality = ("other" if record["details"].get("balance_chain_basis") else
+               "accepted" if record["disposition"] == "accepted" else
                "valid_zero" if record["disposition"] == "non_monetary" and record["reason_code"] == "zero_amount" else
                "negative_only" if record["disposition"] == "unresolved" and record["details"].get("validation_issues") == "negative_amount" else "other")
     if record["reason_code"] == "repeated_header":
@@ -170,7 +173,8 @@ def _pair_failure(cancellation, references, prior, unlocated, proved):
     if len(matches) != 2:
         return "cancellation_reference_not_unique", None, None
     original = next(item for item in matches if item is not cancellation)
-    if original["quality"] != "accepted" or original["amount"] is None or original["amount"] <= 0:
+    if (original["quality"] != "accepted" or original["amount"] is None or original["amount"] <= 0
+            or original["status"] not in {"code_success", "text_success"}):
         return "cancellation_original_invalid", None, None
     if original["action"] == "conflict":
         return "cancellation_action_unproven", None, None
@@ -189,7 +193,11 @@ def _pair_failure(cancellation, references, prior, unlocated, proved):
         return "cancellation_time_ambiguous", None, None
     if any(item["balance"] is None for item in (original, cancellation, witness)):
         return "cancellation_missing_balance", None, None
-    if witness["quality"] not in {"accepted", "valid_zero"} and witness["number"] not in proved:
+    # The same facts the commit check (validate_evidence) requires of a witness.
+    trusted = (witness["quality"] == "accepted" and witness["direction"] in {"in", "out"}
+               and witness["amount"] is not None and witness["amount"] > 0
+               or witness["quality"] == "valid_zero" and witness["amount"] == 0)
+    if (not trusted or witness["status"] not in {"code_success", "text_success"}) and witness["number"] not in proved:
         return "cancellation_witness_untrusted", None, None
     with localcontext() as context:
         context.prec = 50
@@ -362,6 +370,13 @@ def apply(plan, payload, *, allow_feedback28=False, csv_format=None):
                 item["record"]["details"].update(item["critical"])
         excluded = {pair["original_record_no"] for pair in plan["cancellations"]}
         plan["rows"] = [row for row in plan["rows"] if row["_source_row"] not in excluded]
+        # Preview and commit run the same proof check: a member whose pairs
+        # the commit would reject keeps no pair here either (fail closed).
+        try:
+            validate_evidence(plan["records"])
+        except (ValueError, KeyError, TypeError):
+            revoke_pairs(plan, [pair["original_record_no"] for pair in plan["cancellations"]],
+                         reason="cancellation_structure")
     refresh_stats(plan)
     return plan
 

@@ -130,9 +130,46 @@ def test_a_description_withholds_the_closed_segment_it_covers(client, make_case,
         intake(client, case, {LEDGER_PATH: SEGMENTED})
     else:
         intake(client, case, {LEDGER_PATH: SEGMENTED})
+        kinds(client, case)  # read (and cache) before the description arrives
         intake_note(client, case, note)
     if order == "package":
         case = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
     found = kinds(client, case)
     assert found.pop("OTHER-IN") == "unknown"  # alone between two breaks
     assert found == expected
+
+
+@pytest.mark.parametrize(("balance", "meaning"), [
+    ("表中“余额”为记账后的账面余额，不含授信额度。", "post_book"),
+    ("表中“余额”是账面余额，不包括可用额度。", "post_book"),
+    ("表中“余额”是账面余额，本账户无透支。", "post_book"),
+    ("表中“余额”是可用余额（含授信或冻结金额）。", "other"),
+    ("表中“余额”是非账面的可用余额。", "other"),
+])
+def test_the_meaning_is_what_the_sentence_affirms(balance, meaning):
+    """Review sentences: a denied 授信/可用/透支 beside an affirmed 账面余额 is
+    still a book balance; 或 inside a parenthesis hedges nothing; 非 denies only
+    the word after it."""
+    from app import balance_chain
+    from app.services import trial_trace_decision
+    data = balance_chain.read_statement(trial_trace_decision.balance_statement(declaration(balance=balance)))
+    assert data["meaning"] == meaning
+    assert data["extractor"] == trial_trace_decision.MEANING_EXTRACTOR and data["phrase"]
+    assert not any(char.isdigit() for char in data["phrase"])
+
+
+@pytest.mark.parametrize(("variant", "since", "until"), [
+    ("date-only", "09:00", "09:30"),  # a date-only record covers its whole day
+    ("zoned", "09:00", "09:10"),      # its written local time, not its UTC instant
+])
+def test_a_statement_period_reads_the_records_own_day_and_clock(client, make_case, trial, variant, since, until):
+    raw = ledger().decode()
+    raw = (raw.replace(f"{DAY} 09:00:00", DAY).replace(f"{DAY} 09:01:00", DAY).replace(f"{DAY} 09:02:00", DAY)
+           .replace(f"{DAY} 09:05:00", DAY).replace(f"{DAY} 09:06:00", DAY) if variant == "date-only"
+           else "\n".join(line.replace(":00,", ":00+08:00,", 1) if line.startswith(("SOURCE", "OTHER", "TARGET"))
+                           else line for line in raw.split("\n")))
+    case = make_case(f"Synthetic statement period {variant}")
+    intake(client, case, {LEDGER_PATH: raw.encode(), NOTE_PATH: declaration(since=since, until=until, balance=AVAILABLE)})
+    found = kinds(client, case)
+    assert set(found) == {"SOURCE", "OTHER-OUT", "OTHER-IN", "TARGET1", "TARGET2"}
+    assert set(found.values()) == {"unknown"}

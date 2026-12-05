@@ -1,0 +1,92 @@
+"""The balance chain beside reversals (冲正), whatever carries the table.
+
+Synthetic 32-column feedback rows (test_table_cancellations.transaction) for
+one own account, imported as a ZIP, as a directory and as a single CSV. A row
+the chain settles is never a reversal pair's witness or original, and a
+reversal candidate (a negative amount with a 冲正 action) and the row sharing
+its transaction number break the chain in place on every carrier. Expected
+totals follow by hand from the rows.
+"""
+from decimal import Decimal
+
+import pytest
+
+from test_feedback_import_api import complete
+from test_table_cancellations import source, transaction
+
+CARRIERS = ("zip", "directory", "csv")
+
+
+def pair(before, original=None, after=None):
+    """Witness 10:00 out 1.00 → 100.00; ``before`` at 10:00:30; the original
+    SYN-PAIR at 10:01; its reversal at 10:02; ``after`` at 10:03; SYN-LAST."""
+    rows = [transaction()]
+    if before:
+        rows.append(transaction(**{"交易时间": "2026-01-01 10:00:30", "交易流水号": "SYN-BEFORE", **before}))
+    rows += [transaction(**{"交易时间": "2026-01-01 10:01:00", "交易流水号": "SYN-PAIR", **original}),
+             transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "摘要说明": "冲正",
+                            "交易流水号": "SYN-PAIR", "交易余额": original["reversed_to"]})]
+    rows[-2].pop("reversed_to")
+    if after:
+        rows.append(transaction(**{"交易时间": "2026-01-01 10:03:00", "交易流水号": "SYN-AFTER", **after}))
+    rows.append(transaction(**{"交易时间": "2026-01-01 10:04:00", "交易金额": "2.00", "交易流水号": "SYN-LAST",
+                               "交易余额": str(Decimal(rows[-1]["交易余额"]) - 2)}))
+    return rows
+
+
+def carried(client, make_case, rows, carrier):
+    cid = make_case(f"Synthetic reversal {carrier}")
+    payload, package = source(rows)
+    base = f"/api/v1/cases/{cid}/imports"
+    if carrier == "zip":
+        response = client.post(base + "/preview", files={"file": ("synthetic.zip", package)})
+    elif carrier == "directory":
+        response = client.post(base + "/directory/preview", files=[("files", ("export/synthetic.csv", payload))])
+    else:
+        response = client.post(base + "/preview", files={"file": ("synthetic.csv", payload)})
+    assert response.status_code == 200, response.text
+    view = response.json()
+    job = complete(client, cid, view)
+    assert job["stage"] == "done", job  # the commit never fails where the preview passed
+    records = {(row["source_row"], row["disposition"], row["reason_code"])
+               for row in client.get(f"{base}/{view['import_id']}/records").json()["items"]}
+    totals = client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"]
+    return records, totals
+
+
+@pytest.mark.parametrize("carrier", CARRIERS)
+@pytest.mark.parametrize("before", [{"交易金额": "5.00", "交易余额": "95.00", "收付标志": ""},
+                                    {"交易金额": "5.005", "交易余额": "95.00", "收付标志": "出"}],
+                         ids=["direction-unwritten", "past-cents"])
+def test_x1_a_chain_settled_row_is_never_a_reversal_witness(client, make_case, carrier, before):
+    """100 → 95 settles SYN-BEFORE as out 5.00 by the chain alone; it then
+    cannot witness the pair, which stays pending: 1 + 5 + 10 + 2 = 18.00."""
+    rows = pair(before, {"交易金额": "10.00", "交易余额": "85.00", "reversed_to": "95.00"})
+    records, totals = carried(client, make_case, rows, carrier)
+    assert (3, "imported", "transaction_valid") in records and (4, "imported", "transaction_valid") in records
+    reason = "cancellation_witness_untrusted" if carrier != "csv" else "negative_amount"
+    assert any(row == 5 and disposition == "unresolved" and code == reason for row, disposition, code in records)
+    assert totals == [{"currency": "CNY", "amount": "18.00"}]
+
+
+@pytest.mark.parametrize("carrier", CARRIERS)
+def test_x2_a_reversed_original_is_never_settled_by_the_chain(client, make_case, carrier):
+    """SYN-PAIR writes no direction; 100 → 90 would settle it as out 10.00,
+    but a reversal names it: it stays pending, 1 + 2 = 3.00 on every carrier."""
+    rows = pair(None, {"交易金额": "10.00", "交易余额": "90.00", "收付标志": "", "reversed_to": "100.00"})
+    records, totals = carried(client, make_case, rows, carrier)
+    assert (3, "unresolved", "missing_direction") in records
+    assert not any(row == 4 and disposition != "unresolved" for row, disposition, _ in records)
+    assert totals == [{"currency": "CNY", "amount": "3.00"}]
+
+
+@pytest.mark.parametrize("carrier", CARRIERS)
+def test_mid1_the_chain_breaks_at_a_reversal_on_every_carrier(client, make_case, carrier):
+    """SYN-AFTER (no direction, 100 → 95) is never settled across the pair.
+    The archive pairs the reversal (1 + 2 = 3.00); a single CSV does not
+    (F65), so it also counts the original: 13.00. The chain adds nothing."""
+    rows = pair(None, {"交易金额": "10.00", "交易余额": "90.00", "reversed_to": "100.00"},
+                {"交易金额": "5.00", "交易余额": "95.00", "收付标志": ""})
+    records, totals = carried(client, make_case, rows, carrier)
+    assert (5, "unresolved", "missing_direction") in records
+    assert totals == [{"currency": "CNY", "amount": "13.00" if carrier == "csv" else "3.00"}]

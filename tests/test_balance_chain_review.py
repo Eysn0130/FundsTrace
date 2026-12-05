@@ -336,3 +336,42 @@ def test_a_cancelled_pair_breaks_the_chain_in_place_at_analysis(client, make_cas
     assert metadata[flows[("SYN-AFTER", "5.00")]["id"]]["chain_break"] is True
     value = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert value["amount_totals"] == [{"currency": "CNY", "amount": "8.00"}]
+
+
+def test_a_pending_rows_stored_facts_are_the_same_in_both_passes(client, make_case):
+    """100.005 between 1000.00 and 1100.02 closes as neither cent value and
+    stays pending; a later 7.005 the chain settles (+7.01) starts a second
+    pass, after which that row still shows the same facts (100.00, 1100.02)."""
+    rows = [("2026-07-11 09:00:00", "SYN-A", "收", "50.00", "1000.00"),
+            ("2026-07-11 09:10:00", "SYN-B", "收", "100.005", "1100.02"),
+            ("2026-07-11 09:20:00", "SYN-C", "付", "10.00", "1090.02")]
+    stored = []
+    for extra in ([], [("2026-07-11 09:30:00", "SYN-D", "收", "7.005", "1097.03")]):
+        cid = make_case(f"Synthetic pending facts {len(extra)}")
+        view, _ = imported(client, cid, statement(rows + extra))
+        found = records(client, cid, view)
+        assert found[3]["disposition"] == "unresolved"
+        stored.append(json.loads(found[3]["details"]["balance_chain_row"]))
+    assert stored[0] == stored[1]
+    assert (stored[0]["amount"], stored[0]["balance"]) == ("100.00", "1100.02")
+
+
+def test_a_reversal_without_a_flow_breaks_only_its_own_account(client, make_case):
+    """SYN-OTHER's reversal (no balance written) sits between SYN-OWN's 100.00
+    and 95.00: it breaks SYN-OTHER's stream only, so SYN-OWN's 5.00 is still
+    settled as out 5.00, with no break at analysis."""
+    from app import event_resolution
+    from test_table_cancellations import source, transaction
+    rows = [transaction(),
+            transaction(**{"交易时间": "2026-01-01 10:01:00", "交易账号": "SYN-OTHER", "交易金额": "-10.00",
+                           "交易余额": "", "摘要说明": "冲正", "交易流水号": "SYN-X"}),
+            transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "5.00", "交易余额": "95.00",
+                           "收付标志": "", "交易流水号": "SYN-AFTER"})]
+    cid = make_case("Synthetic reversal of another account")
+    view, _ = imported(client, cid, source(rows)[0])
+    found = records(client, cid, view)
+    assert found[3]["disposition"] == "unresolved" and found[4]["disposition"] == "imported"
+    flows = {row["trade_no"]: row for row in observations(client, cid)}
+    assert flows["SYN-AFTER"]["amount"] == "5.00" and flows["SYN-AFTER"]["payer_account"] == "SYN-OWN"
+    metadata = event_resolution.ledger_metadata(cid, [int(flows["SYN-AFTER"]["id"])])
+    assert metadata[flows["SYN-AFTER"]["id"]]["chain_break"] is False
