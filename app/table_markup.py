@@ -253,7 +253,7 @@ def _sheets(tables, raw, reading, absent):
     return [_sheet(raw, index, name, rows, reading) for index, (name, rows) in enumerate(data, 1)]
 
 
-# Elements whose content the HTML parser holds as raw text until their end tag.
+# Elements whose content is raw text up to their end tag (HTML5 raw text and RCDATA).
 _RAW_TEXT = ("script", "style", "xmp", "iframe", "noembed", "noframes", "textarea", "title")
 # A run of text and ordinary markup that is certainly small: a tag of at most
 # 1,024 parts of at most 4,096 characters (well under MAX_PENDING_MARKUP) with
@@ -325,8 +325,10 @@ def _refuse_oversized_markup(text):
             return
         if end - position > limit:
             raise _error(single)
+        # A raw-text start tag opens raw text even when written "<script/>",
+        # as in browsers: whatever follows is read up to its end tag.
         name = _TAG_NAME.match(text, position + 1)
-        if name and name.group().lower() in _RAW_END and text[end - 2] != "/":
+        if name and name.group().lower() in _RAW_END:
             closing = _RAW_END[name.group().lower()].search(text, end)
             if closing is None:
                 if size - end > limit:

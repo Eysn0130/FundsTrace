@@ -253,16 +253,33 @@ BOUND_PAGES = {
 }
 
 
-@pytest.mark.parametrize("chunk", ["chunked", "whole-page"])
+def _buffering(monkeypatch, buffering):
+    """Make the HTML parser buffer differently: other chunk sizes, or never keep anything between feeds."""
+    from html.parser import HTMLParser
+    from app import table_markup
+    if buffering == "small-chunks":
+        monkeypatch.setattr(table_markup, "_CHUNK", 4096)
+    elif buffering == "whole-page":
+        monkeypatch.setattr(table_markup, "_CHUNK", 1 << 30)
+    elif buffering == "cleared":
+        def feed(parser, data):
+            HTMLParser.feed(parser, data)
+            parser.rawdata = ""
+        monkeypatch.setattr(table_markup._Tables, "feed", feed)
+
+
+BUFFERINGS = ["chunked", "small-chunks", "whole-page", "cleared"]
+
+
+@pytest.mark.parametrize("buffering", BUFFERINGS)
 @pytest.mark.parametrize("name", list(BOUND_PAGES))
-def test_the_markup_bound_does_not_depend_on_how_the_parser_buffers(monkeypatch, name, chunk):
+def test_the_markup_bound_does_not_depend_on_how_the_parser_buffers(monkeypatch, name, buffering):
     # CI review: the decision read HTMLParser's buffer, which a Python patch
-    # release stopped growing. Feeding the whole page at once leaves nothing
-    # buffered, as such a parser does; the page is still decided alike.
+    # release stopped growing. Whatever the parser keeps between feeds
+    # (nothing, with "cleared"), the page is decided alike.
     from app import table_markup
     from app.table_import import TableImportError
-    if chunk == "whole-page":
-        monkeypatch.setattr(table_markup, "_CHUNK", 1 << 30)
+    _buffering(monkeypatch, buffering)
     large, message = BOUND_PAGES[name]
     raw = page((True, [HEADER, *rows("A", ("10.00", "20.00", "30.00"))])).replace(b"</body>", large.encode() + b"</body>")
     with pytest.raises(TableImportError, match=message) as refused:
@@ -281,3 +298,32 @@ def test_a_page_of_many_small_constructs_over_the_bound_is_read(client, make_cas
     cid = make_case("SYN many small constructs")
     view = upload(client, cid, "many.xls", raw).json()
     assert view["table_summary"]["accepted"] == 3 and view["table_summary"]["currency_totals"] == {"CNY": "60.00"}
+
+
+RAW_STARTS = ["<script src=a/>", "<script/>", '<SCRIPT src="a"/>']
+
+
+@pytest.mark.parametrize("closed", [True, False], ids=["closed", "unclosed"])
+@pytest.mark.parametrize("start", RAW_STARTS)
+def test_a_raw_text_start_written_as_self_closing_still_opens_raw_text(monkeypatch, start, closed):
+    # Review M1 of 01c7122: "/>" does not end a script, as in browsers; its
+    # body is bounded up to its end tag, or refused as unclosed without one.
+    from app import table_markup
+    from app.table_import import TableImportError
+    body = start + "var synthetic = '" + "x" * (9 * 1024 * 1024) + "';" + ("</script>" if closed else "")
+    raw = page((True, [HEADER, *rows("A", ("10.00", "20.00", "30.00"))])).replace(b"</body>", body.encode() + b"</body>")
+    for buffering in BUFFERINGS:
+        with monkeypatch.context() as patch:
+            _buffering(patch, buffering)
+            with pytest.raises(TableImportError, match="单个标签或脚本超过 8 MiB" if closed else "未闭合"):
+                table_markup.read_html(raw)
+
+
+@pytest.mark.parametrize("tag", ["<br/>", "<img src=a/>", '<IMG SRC="a"/>'])
+def test_an_ordinary_self_closing_tag_before_long_text_is_read(tag):
+    from app import table_markup
+    raw = page((True, [HEADER, *rows("A", ("10.00", "20.00", "30.00"))])).replace(
+        b"</body>", (tag + "合成说明" * (3 * 1024 * 1024)).encode() + b"</body>")
+    assert len(raw) > table_markup.MAX_PENDING_MARKUP
+    [sheet] = table_markup.read_html(raw)
+    assert [row[3] for row in sheet["rows"][1:]] == ["10.00", "20.00", "30.00"]
