@@ -149,16 +149,24 @@ def test_strict_csv_keeps_one_complete_choice_between_delimiters(monkeypatch):
     assert max(retained) <= 1
 
 
-def test_late_csv_damage_closes_staging_and_rejects_the_entire_public_batch(client, database, make_case, monkeypatch):
+def test_late_csv_damage_is_isolated_and_releases_staging(client, database, make_case, monkeypatch):
+    # Member isolation lists the damaged member as not imported (previously
+    # HTTP 400 for the whole batch); its staging is still released.
     stores, prior_records = observe_stores(monkeypatch)
     payload = archive([("first.csv", csv_bytes([HEAD, *ROWS])), ("damaged.csv", b'date,amount\n"unterminated')])
     cid = make_case("Synthetic late CSV damage")
     response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("synthetic.zip", payload)})
-    assert response.status_code == 400 and "CSV引号或记录结构损坏" in response.text
+    assert response.status_code == 200, response.text
+    failures = response.json()["table_summary"]["member_failures"]
+    assert [failure["member_path"] for failure in failures] == ["damaged.csv"]
+    # Review L5: plain wording in the list, the reader's message as detail.
+    assert "CSV引号或记录结构损坏" in failures[0]["detail"]
     assert prior_records == [0, 2]
+    imports.import_preview_cache.discard()
     assert stores and all(store._closed for store in stores)
-    for name in ("flows", "batches", "import_sources", "import_members", "import_records", "import_sessions"):
+    for name in ("flows", "batches", "import_sources", "import_members", "import_records"):
         assert database.q_raw(f"select count(*) n from {name} where case_id=?", [cid]) == [{"n": 0}]
+    assert database.q_raw("select stage from import_sessions where case_id=?", [cid]) == [{"stage": "ready"}]
 
 
 @pytest.mark.parametrize("profile", [table_import.IDENTITY_PROFILE, table_import.SOURCE_CONTRACT_PROFILE,

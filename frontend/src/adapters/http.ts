@@ -40,7 +40,9 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
     binding,
     stats: signal => run(signal, combined => transport.stats(caseId, combined)),
     flows: (filters, signal) => run(signal, combined => transport.flows(caseId, filters, combined)),
-    preview: (file, signal) => run(signal, combined => transport.preview(caseId, file, combined)),
+    reportsPreviewProgress: true,
+    preview: (file, signal, previewId) => run(signal, combined => previewId ? transport.preview(caseId, file, combined, previewId)
+      : transport.preview(caseId, file, combined)),
     repreview: (importId, body, signal) => run(signal, combined => transport.repreview(caseId, importId, body, combined)),
     commit: (importId, body, signal) => run(signal, combined => transport.commit(caseId, importId, body, combined)),
     job: (importId, signal) => run(signal, combined => transport.job(caseId, importId, combined)),
@@ -49,7 +51,8 @@ export function createHttpFundsSession({ context, scopeKey, generation, transpor
     cleanup: (dryRun, signal) => run(signal, combined => transport.cleanup(caseId, dryRun, combined)),
   };
   const previewDirectory = transport.previewDirectory;
-  if (previewDirectory) client.previewDirectory = (files, signal) => run(signal, combined => previewDirectory(caseId, files, combined));
+  if (previewDirectory) client.previewDirectory = (files, signal, previewId) => run(signal, combined => previewId
+    ? previewDirectory(caseId, files, combined, previewId) : previewDirectory(caseId, files, combined));
   const importModelTrial = transport.importModelTrial;
   if (importModelTrial) client.importModelTrial = (importId, body, signal) =>
     run(signal, combined => importModelTrial(caseId, importId, body, combined));

@@ -2093,6 +2093,42 @@
         "title": "ImportBalanceRoleTrialRequest",
         "type": "object"
       },
+      "ImportBatch": {
+        "additionalProperties": false,
+        "description": "One batch of whole members of an upload that exceeded a package limit.",
+        "properties": {
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Count"
+          },
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "original_filename": {
+            "title": "Original Filename",
+            "type": "string"
+          },
+          "original_sha256": {
+            "title": "Original Sha256",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index",
+          "original_filename",
+          "original_sha256"
+        ],
+        "title": "ImportBatch",
+        "type": "object"
+      },
       "ImportClockWitness": {
         "additionalProperties": false,
         "properties": {
@@ -2696,6 +2732,7 @@
           },
           "stage": {
             "enum": [
+              "previewing",
               "parsing",
               "importing",
               "done",
@@ -3239,6 +3276,42 @@
         "title": "ImportLayoutWindow",
         "type": "object"
       },
+      "ImportMemberFailure": {
+        "additionalProperties": false,
+        "description": "A directory or archive member that was retained but could not be read.",
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "rows": {
+            "default": 1,
+            "title": "Rows",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "member_path",
+          "reason"
+        ],
+        "title": "ImportMemberFailure",
+        "type": "object"
+      },
       "ImportMemberResult": {
         "additionalProperties": false,
         "properties": {
@@ -3396,6 +3469,16 @@
             "title": "Automatic",
             "type": "boolean"
           },
+          "batch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportBatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "case_id": {
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
@@ -3490,6 +3573,13 @@
             ],
             "title": "Mode",
             "type": "string"
+          },
+          "next_batches": {
+            "items": {
+              "$ref": "#/components/schemas/ImportPreview"
+            },
+            "title": "Next Batches",
+            "type": "array"
           },
           "preview": {
             "items": {
@@ -5803,6 +5893,16 @@
             "title": "Bad Examples",
             "type": "array"
           },
+          "batch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportBatch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "batch_id": {
             "pattern": "^[1-9][0-9]*$",
             "title": "Batch Id",
@@ -5842,9 +5942,27 @@
             "title": "Main Matched",
             "type": "array"
           },
+          "member_readings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Member Readings",
+            "type": "object"
+          },
           "ok": {
             "title": "Ok",
             "type": "integer"
+          },
+          "reading": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reading"
           },
           "readings": {
             "additionalProperties": {
@@ -10159,6 +10277,11 @@
             "title": "Documents",
             "type": "array"
           },
+          "documents_kept": {
+            "default": 0,
+            "title": "Documents Kept",
+            "type": "integer"
+          },
           "effective_added": {
             "anyOf": [
               {
@@ -10183,6 +10306,13 @@
               "type": "object"
             },
             "title": "Mapping Evidence",
+            "type": "array"
+          },
+          "member_failures": {
+            "items": {
+              "$ref": "#/components/schemas/ImportMemberFailure"
+            },
+            "title": "Member Failures",
             "type": "array"
           },
           "members": {
