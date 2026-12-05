@@ -1,7 +1,8 @@
 """Case package format expectations shared by the package tests.
 
 A case whose sources record a session-level reading (import_sources.
-readings_json) exports format 10 and declares its layers in meta.json:
+readings_json) exports format 10 (11 with the unnamed_numbers layer) and
+declares its layers in meta.json:
 "readings", with "mirror" (format 8's same-pair tables) and "same_side"
 (format 9's data) when it carries them, over its base format. The older
 tests state the format such a package would have had through layered().
@@ -23,10 +24,21 @@ def layered(meta):
 
 
 def without_readings(members):
-    """``members`` (name: bytes) as written before format 10: no readings column and no declared layers."""
+    """``members`` (name: bytes) as written before format 10: no readings column and no declared layers.
+
+    Nor the unnamed_numbers layer of format 11 (its two tables), which came later still."""
     import duckdb
     meta = json.loads(members["meta.json"])
     if "layers" not in meta:
+        return members
+    for table in ("source_number_unnamed", "source_number_unnamed_cells"):
+        members.pop(f"{table}.parquet", None)
+    if "import_sources.parquet" not in members or "readings" not in meta["layers"]:
+        meta["format"] = layered(meta)
+        meta.pop("layers")
+        if meta["format"] not in (8, 9):
+            meta.pop("base_format")
+        members["meta.json"] = json.dumps(meta).encode()
         return members
     with tempfile.TemporaryDirectory() as directory:
         source, target = Path(directory) / "in.parquet", Path(directory) / "out.parquet"

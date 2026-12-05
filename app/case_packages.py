@@ -50,7 +50,12 @@ JOURNAL_PKG_COLS = {
 # without the column restores sources that record none.
 SOURCE_READINGS_COL = "readings_json"
 READINGS_FORMAT = 10
-PACKAGE_LAYERS = {"mirror": 8, "same_side": 9, "readings": READINGS_FORMAT}
+# The cells no heading names and the members whose such cells were read
+# (review of df74368, H1; import_posting_overlap.UNNAMED): the
+# "unnamed_numbers" layer, format 11, beside the same-side layer. A package
+# without it restores members whose unnamed text is unknown.
+UNNAMED_FORMAT = 11
+PACKAGE_LAYERS = {"mirror": 8, "same_side": 9, "readings": READINGS_FORMAT, "unnamed_numbers": UNNAMED_FORMAT}
 LATEST_FORMAT = max(PACKAGE_LAYERS.values())
 EVIDENCE_PKG_COLS = {"evidence_sources": "source_id, batch_id, active"}
 OPERATION_PKG_COLS = {"import_source_operations": "source_id, batch_id, active"}
@@ -70,8 +75,13 @@ SAME_SIDE_PKG_COLS = {
     "same_side_decisions": "decision_id, seq, verdict, actor, policy, created_at_utc, supersedes, scope",
     "same_side_decision_members": "decision_id, side, source_sha256, source_size, member_path, member_sha256, source_row, flow_id",
 }
+# The unnamed_numbers layer: both tables together, declared or absent.
+UNNAMED_PKG_COLS = {
+    "source_number_unnamed": "source_id, member_path",
+    "source_number_unnamed_cells": SAME_SIDE_PKG_COLS["source_number_cells"],
+}
 _ALL_PKG_COLS = {**CASE_PKG_COLS, **PROVENANCE_PKG_COLS, **JOURNAL_PKG_COLS, **EVIDENCE_PKG_COLS, **OPERATION_PKG_COLS,
-                 **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS}
+                 **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS, **UNNAMED_PKG_COLS}
 _PHOTO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpg|jpeg|png|webp|bmp)", re.I)
 _TYPES = {
     "id": "bigint", "flow_id": "bigint", "batch_id": "bigint", "canvas_id": "bigint",
@@ -150,6 +160,11 @@ def export_package(case_id):
             base_format = 7 if has_zoned else 6 if has_operations else 5 if has_resolution else 4 if has_table_records else 3 if has_cancellation_rules else 2
             has_readings = bool(con.execute("select 1 from import_sources where case_id=? and readings_json is not null limit 1",
                                             [case_id]).fetchone())
+            # Unnamed cells and their read marks travel beside the number cells
+            # in their own layer, so a restored case reads them as the case did.
+            has_unnamed = has_cells and bool(con.execute("""select 1 from source_number_unnamed where case_id=?
+                    union all select 1 from source_number_cells where case_id=? and kind='unnamed' limit 1""",
+                                                         [case_id, case_id]).fetchone())
             metadata={
                 "name": case_name, "exported_at": datetime.datetime.now().isoformat(),
                 "format": 9 if same_side or has_cells else 8 if decisions else base_format,
@@ -157,9 +172,10 @@ def export_package(case_id):
             }
             if decisions or same_side or has_cells:
                 metadata["base_format"] = base_format
-            if has_readings:
-                metadata.update(format=READINGS_FORMAT, base_format=base_format, layers=[
-                    *(("mirror",) if decisions else ()), *(("same_side",) if same_side or has_cells else ()), "readings"])
+            if has_readings or has_unnamed:
+                metadata.update(format=UNNAMED_FORMAT if has_unnamed else READINGS_FORMAT, base_format=base_format, layers=[
+                    *(("mirror",) if decisions else ()), *(("same_side",) if same_side or has_cells else ()),
+                    *(("readings",) if has_readings else ()), *(("unnamed_numbers",) if has_unnamed else ())])
             from .services import materials
             material_metadata=materials.package_metadata(case_id)
             if material_metadata is not None:
@@ -200,6 +216,8 @@ def export_package(case_id):
                 if table.startswith("source_") and table in SAME_SIDE_PKG_COLS and not has_cells \
                         or table.startswith("same_side_") and not same_side:
                     continue
+                if table in UNNAMED_PKG_COLS and not has_unnamed:
+                    continue
                 path = Path(tmp) / f"{table}.parquet"
                 if table == "mirror_decisions":
                     con.sql("""select decision_id, seq, verdict, actor, score_same, basis_json, policy, created_at_utc,
@@ -233,6 +251,10 @@ def export_package(case_id):
                         from same_side_decision_members m left join flows f on f.case_id=m.case_id and f.id=m.flow_id
                         where m.case_id=? and m.decision_id in (select unnest(?::varchar[]))""",
                             params=[case_id, same_side]).write_parquet(str(path))
+                elif table in ("source_number_cells", "source_number_unnamed_cells"):
+                    con.sql(f"select {cols} from source_number_cells where case_id = ? and "
+                            + ("kind = 'unnamed'" if table == "source_number_unnamed_cells" else "kind <> 'unnamed'"),
+                            params=[case_id]).write_parquet(str(path))
                 else:
                     con.sql(f"select {cols} from {table} where case_id = ?", params=[case_id]).write_parquet(str(path))
                 rows += _parquet_row_count(con, path)
@@ -295,6 +317,10 @@ def _package_layers(meta, names, mirror_members, same_side_members):
         _invalid("同侧待核层的数据须随声明提供，认定表须成对提供")
     if "readings" in layers and "import_sources.parquet" not in names:
         _invalid("读法层须带来源追溯表")
+    unnamed = {f"{table}.parquet" for table in UNNAMED_PKG_COLS} & set(names)
+    if ("unnamed_numbers" in layers) != bool(unnamed) or unnamed and (
+            len(unnamed) != len(UNNAMED_PKG_COLS) or "same_side" not in layers):
+        _invalid("无列名原格层的两张表须随声明成对提供，且与同侧待核层同在")
     return frozenset(layers)
 
 
@@ -2053,6 +2079,8 @@ def _validate_package(content, directory):
                 meta["format"] = meta["base_format"]
             elif mirror_members or same_side_members or "base_format" in meta:
                 _invalid("同笔认定表只属于格式 8，同侧待核数据只属于格式 9")
+            if layers is None and {f"{table}.parquet" for table in UNNAMED_PKG_COLS} & set(names):
+                _invalid("无列名原格层须随声明提供")
             source_members = {f"{table}.parquet" for table in PROVENANCE_PKG_COLS} & set(names)
             if source_members and (meta["format"] not in (2, 3, 4, 5, 6, 7) or len(source_members) != 2):
                 _invalid("来源追溯表必须在格式 2、3、4 中成对提供")
@@ -2130,8 +2158,9 @@ def _validate_package(content, directory):
                        else "source_id,record_no" if table == "import_records"
                        else "decision_id" if table in ("mirror_decisions", "same_side_decisions")
                        else "decision_id,flow_id,source_id,source_row" if table == "mirror_decision_members"
-                       else "source_id,member_path,source_row,column_index" if table == "source_number_cells"
-                       else "source_id,member_path" if table == "source_number_members"
+                       else "source_id,member_path,source_row,column_index"
+                       if table in ("source_number_cells", "source_number_unnamed_cells")
+                       else "source_id,member_path" if table in ("source_number_members", "source_number_unnamed")
                        else "decision_id,side,source_sha256,source_size,member_path,member_sha256,source_row"
                        if table == "same_side_decision_members" else "account")
                 if check.execute(f"select 1 from {table} group by {key} having count(*) > 1 limit 1").fetchone():
@@ -2159,25 +2188,24 @@ def _validate_package(content, directory):
                 ]
                 if any(check.execute(query).fetchone() for query in checks):
                     _invalid("同笔认定表引用无效")
-            same_side_tables = {"source_number_cells", "source_number_members"} & paths.keys()
+            same_side_tables = {"source_number_cells", "source_number_members", *UNNAMED_PKG_COLS} & paths.keys()
             if same_side_tables and ("import_records" not in paths or "import_members" not in paths):
                 _invalid("同侧编号原格须与来源日志一同提供")
             # Every same-side column is required but a decision's supersedes:
             # a comparison with NULL would pass the checks below (review item 8).
-            for table in SAME_SIDE_PKG_COLS.keys() & paths.keys():
-                required = [column.strip() for column in SAME_SIDE_PKG_COLS[table].split(",") if column.strip() != "supersedes"]
+            for table in {**SAME_SIDE_PKG_COLS, **UNNAMED_PKG_COLS}.keys() & paths.keys():
+                required = [column.strip() for column in {**SAME_SIDE_PKG_COLS, **UNNAMED_PKG_COLS}[table].split(",")
+                            if column.strip() != "supersedes"]
                 if check.execute(f"select 1 from {table} where " + " or ".join(f"{column} is null" for column in required)
                                  + " limit 1").fetchone():
                     _invalid(f"{table} 含空值")
             if "source_number_cells" in paths:
                 # The kind of a cell is read from its heading on restore; a
-                # heading outside the closed lists is no number cell, unless
-                # it names an unnamed column (review of 3beacb1, H-b).
+                # heading outside the closed lists is no number cell.
                 from .services import import_posting_overlap
                 headings = [row[0] for row in check.execute("select distinct heading from source_number_cells").fetchall()]
                 if any(not isinstance(name, str) or not (import_posting_overlap._issued(name)
-                                                         or name in import_posting_overlap._ROW_ORDINAL
-                                                         or re.fullmatch(r"（无列名）C[1-9][0-9]{0,4}", name))
+                                                         or name in import_posting_overlap._ROW_ORDINAL)
                        for name in headings):
                     _invalid("同侧编号原格表头无效")
                 if check.execute("""select 1 from source_number_cells c
@@ -2188,6 +2216,29 @@ def _validate_package(content, directory):
                                         and r.member_path=c.member_path and r.source_row=c.source_row)
                         limit 1""").fetchone():
                     _invalid("同侧编号原格引用无效")
+            if "source_number_unnamed_cells" in paths:
+                # Cells no heading names: their heading names the column only
+                # (import_posting_overlap.unnamed_heading), the references as
+                # for the number cells.
+                if any(not isinstance(row[0], str) or not re.fullmatch(r"（无列名）C[1-9][0-9]{0,4}", row[0])
+                       or row[0] != f"（无列名）C{row[1]}" for row in check.execute(
+                            "select distinct heading,column_index from source_number_unnamed_cells").fetchall()):
+                    _invalid("无列名原格表头无效")
+                if check.execute("""select 1 from source_number_unnamed_cells c
+                        where length(c.literal) not between 1 and 512 or c.source_row < 2 or c.header_row < 1
+                          or c.header_row >= c.source_row or c.header_width not between 1 and 16384
+                          or c.column_index not between 1 and c.header_width
+                          or not exists(select 1 from import_records r where r.source_id=c.source_id
+                                        and r.member_path=c.member_path and r.source_row=c.source_row)
+                          or exists(select 1 from source_number_cells n where n.source_id=c.source_id
+                                    and n.member_path=c.member_path and n.source_row=c.source_row
+                                    and n.column_index=c.column_index)
+                        limit 1""").fetchone():
+                    _invalid("无列名原格引用无效")
+            if "source_number_unnamed" in paths and check.execute("""select 1 from source_number_unnamed n
+                    where not exists(select 1 from import_members m where m.source_id=n.source_id and m.member_path=n.member_path)
+                    limit 1""").fetchone():
+                _invalid("无列名原格的已读成员引用无效")
             if "source_number_members" in paths and check.execute("""select 1 from source_number_members n
                     where not exists(select 1 from import_members m where m.source_id=n.source_id and m.member_path=n.member_path)
                     limit 1""").fetchone():
@@ -2512,12 +2563,24 @@ def import_package(content):
                                     unnest(?::bigint[]),unnest(?::integer[]),unnest(?::varchar[]),unnest(?::varchar[]),
                                     unnest(?::varchar[])""",
                                 [new_cid, *map(list, zip(*rows)),
-                                 [import_posting_overlap.cell_kind(row[6]) for row in rows]])
+                                 ["issued" if import_posting_overlap._issued(row[6]) else "ordinal" for row in rows]])
                     if "source_number_members" in paths:
                         con.execute(f"""insert into source_number_members(case_id,source_id,member_path)
                             select ?,s.new_id,p.member_path from read_parquet(?) p
                             join {mappings['import_sources']} s on s.old_id=p.source_id""",
                             [new_cid, str(paths["source_number_members"])])
+                    if "source_number_unnamed" in paths:
+                        # The unnamed_numbers layer: read marks and the cells.
+                        con.execute(f"""insert into source_number_unnamed(case_id,source_id,member_path)
+                            select ?,s.new_id,p.member_path from read_parquet(?) p
+                            join {mappings['import_sources']} s on s.old_id=p.source_id""",
+                            [new_cid, str(paths["source_number_unnamed"])])
+                        con.execute(f"""insert into source_number_cells(case_id,source_id,member_path,source_row,header_row,
+                                header_width,column_index,heading,literal,kind)
+                            select ?,s.new_id,p.member_path,p.source_row,p.header_row,p.header_width,p.column_index,
+                                p.heading,p.literal,'unnamed'
+                            from read_parquet(?) p join {mappings['import_sources']} s on s.old_id=p.source_id""",
+                            [new_cid, str(paths["source_number_unnamed_cells"])])
                     if "same_side_decisions" in paths:
                         # Decisions name original rows; the rebuild below finds
                         # the restored flows holding them.
