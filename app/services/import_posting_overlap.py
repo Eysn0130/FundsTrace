@@ -1243,7 +1243,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         documents = {d["member_path"]:d for d in (receipt.get("table_summary") or {}).get("documents", ())}
         old[src] = _original_rows(saved[0], prior_members, documents, positions, profile, snapshot, exclusivity=True,
                                   unreadable=unreadable_old[src])
-    hold_reasons = plan.setdefault(HOLD_REASONS, {})
+    # Named holds only reach the plan when there are some: a plan this check
+    # leaves unchanged stays a pure preview, eligible for reuse at commit.
+    hold_reasons = {}
     roles=defaultdict(lambda: defaultdict(set))
     for column in plan.get("mapping_evidence",()):
         roles[column["member_path"],column["header_row"]][column["field"]].add(column["column_index"]-1)
@@ -1936,6 +1938,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         if _group_bijection(region, column, literal, members, old):
             for pos, fid, _, _ in members:
                 _support(plan, held, pos, fid)
+    if hold_reasons:
+        plan[HOLD_REASONS] = hold_reasons
     return held
 
 
