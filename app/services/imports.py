@@ -403,9 +403,10 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
            transaction_text_columns=False, member_isolation=None, upload_notes=None, defer_unreadable=False,
            structure_reading=True, source_name="", cell_reading=True):
-    if not cell_reading:
-        # The historical cell reading, for the reading gate's comparison.
-        with table_import.historical_cell_reading():
+    if cell_reading is not True:
+        # An earlier cell reading (its version, False or 0 before any), for
+        # the reading gate's comparison.
+        with table_import.historical_cell_reading(version=cell_reading or 0):
             return _parse(source, mode, mapping, suffix=suffix, feedback_profile=feedback_profile, table_profile=table_profile,
                           reference_policy=reference_policy, verified_reference=verified_reference,
                           _auto_event_profile=_auto_event_profile, manual_mapping_evidence=manual_mapping_evidence,
@@ -2698,20 +2699,38 @@ def _reading_outcome(parsed):
 
 
 # The session-level readings, by the name a committed source records them
-# (importer.SOURCE_READINGS): the current version, the code a session saved
-# before it gets when the reading changes its rows, and the parse options
-# that read the source without it. The structure reading's former parse runs
-# with the cell reading off too, so both compare against the same historical
-# baseline (review of dcd789e). S0 and S2b add their readings here.
+# (importer.SOURCE_READINGS): the current version, and the code a session
+# saved before it gets when the reading changes its rows. S0 and S2b add
+# their readings here.
 READINGS_KEY = "_readings"
 _READING_GATES = {
     table_import.CELL_READING_RECEIPT_KEY: (table_import.CELL_READING_VERSION, "cell_reading_repreview"),
     table_structure_reading.RECEIPT_KEY: (table_structure_reading.VERSION, table_structure_reading.REPREVIEW),
 }
-_READING_OFF = {
-    table_import.CELL_READING_RECEIPT_KEY: {"cell_reading": False},
-    table_structure_reading.RECEIPT_KEY: {"structure_reading": False, "cell_reading": False},
-}
+
+
+def _reading_off(name, request):
+    """The parse options that read the source by the session's own reading ``name``.
+
+    Each reading turns only itself back, so a change is attributed to the
+    reading that made it (review of 0f2fd7e). The cell reading returns to
+    the version the session recorded (0 before any).
+    """
+    if name == table_import.CELL_READING_RECEIPT_KEY:
+        version = _session_reading(request, name)
+        return {"cell_reading": version if isinstance(version, int) and not isinstance(version, bool)
+                and 0 < version < table_import.CELL_READING_VERSION else 0}
+    return {"structure_reading": False}
+
+
+def _readings_off(names, request):
+    """The options that read the source by all of the session's own readings ``names``."""
+    options = {}
+    for name in names:
+        options.update(_reading_off(name, request))
+    return options
+
+
 _READING_NAMES = {table_import.CELL_READING_RECEIPT_KEY: "单元格读法", table_structure_reading.RECEIPT_KEY: "表格结构读法"}
 _REPREVIEW_READINGS = "_repreview_readings"
 # Keys sessions saved before the readings dictionary carried.
@@ -2739,13 +2758,26 @@ def _pending_readings(request):
 def _refuse_changed_readings(parsed, request, pending, former, import_id):
     """One 409 when a reading the session predates reads the source otherwise (B4).
 
-    Each pending reading is compared on its own (every record's disposition
-    and every written fact), all before a code is chosen: one changed reading
-    gives its own code, several give reading_repreview naming them. A session
-    saved under a retired interim cell reading (4, 5) counts as changed.
+    Each pending reading is compared on its own, the others current (every
+    record's disposition and every written fact), and then all of them
+    together, all before a code is chosen: one changed reading gives its own
+    code; several, or only their combination, give reading_repreview naming
+    them. A session saved under a retired interim cell reading (4, 5) counts
+    as changed.
     """
-    changed = []
+    changed, compared = [], []
     plan = parsed[0].attrs.get("table_plan")
+
+    def differs(options):
+        try:
+            old = former(**options)
+        except ServiceError:
+            return True
+        try:
+            return _reading_outcome(old) != _reading_outcome(parsed)
+        finally:
+            _close_staging(old)
+
     for name in pending:
         if name == table_structure_reading.RECEIPT_KEY and not _structure_reading_profile(parsed):
             continue
@@ -2755,16 +2787,12 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
             if _session_reading(request, name) in table_import.RETIRED_CELL_READINGS:
                 changed.append(name)
                 continue
-        try:
-            old = former(**_READING_OFF[name])
-        except ServiceError:
+        compared.append(name)
+        if differs(_reading_off(name, request)):
             changed.append(name)
-            continue
-        try:
-            if _reading_outcome(old) != _reading_outcome(parsed):
-                changed.append(name)
-        finally:
-            _close_staging(old)
+    if not changed and len(compared) > 1 and differs(_readings_off(compared, request)):
+        # No reading changes the rows alone, but together they do.
+        changed = compared
     if len(changed) == 1:
         code = _READING_GATES[changed[0]][1]
         raise ServiceError(409, code, _errors[code])
@@ -2847,7 +2875,7 @@ def _run(import_id):
                         # The current reading no longer reads what the former
                         # one previewed (B4): a new preview, unless the former
                         # reading fails too.
-                        _close_staging(former(**_READING_OFF[table_structure_reading.RECEIPT_KEY]))
+                        _close_staging(former(**_readings_off(pending, request)))
                         raise ServiceError(409, table_structure_reading.REPREVIEW,
                                            _errors[table_structure_reading.REPREVIEW]) from None
                 if pending:

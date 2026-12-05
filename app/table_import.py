@@ -3847,21 +3847,18 @@ def cell_reading_policy(version):
 def _read_spelling(version):
     """Whether this read applies cell reading ``version``'s new spelling or rule.
 
-    False inside historical_cell_reading(), where the cell is read as the
-    historical reading read it (amounts 1, currencies 2, times 3, formula
-    results and joined summaries 6).
+    False inside historical_cell_reading() below that version, where the
+    cell is read as the earlier reading read it (amounts 1, currencies 2,
+    times 3, formula results and joined summaries 6).
     """
-    return not table_time_formats.READINGS_OFF.get()
-
-
-def cell_readings_on():
-    return not table_time_formats.READINGS_OFF.get()
+    cap = table_time_formats.READINGS_OFF.get()
+    return cap is None or version <= cap
 
 
 @contextlib.contextmanager
-def historical_cell_reading(off=True):
-    """Read every cell as before the cell reading (for the commit's reading gate)."""
-    token = table_time_formats.READINGS_OFF.set(bool(off))
+def historical_cell_reading(off=True, *, version=0):
+    """Read every cell as cell reading ``version`` did, 0 before any (for the commit's reading gate)."""
+    token = table_time_formats.READINGS_OFF.set(int(version or 0) if off else None)
     try:
         yield
     finally:

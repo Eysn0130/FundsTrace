@@ -55,7 +55,7 @@ class TransactionTextColumns:
         for field, group in region["groups"].items():
             columns, primary, edits = group
             eligible = [n for n in columns if not (n in edits and not edits[n]["fields"])]
-            if primary is None and parser.cell_readings_on():
+            if primary is None and parser._read_spelling(6):
                 # Every summary or channel column joins its field in column
                 # order, as a commit without the layout revision reads them
                 # (maintainer list F54): the first text "rule", each further
@@ -83,7 +83,7 @@ class TransactionTextColumns:
                         first[text] = n
                     bindings[field].append([n, state])
                 continue
-            if parser.cell_readings_on():
+            if parser._read_spelling(6):
                 texts = {n: parser._text_field_cell(row[n - 1]) for n in eligible}
             else:
                 # The historical reading: an Excel error or a formula cell is not read.

@@ -11,6 +11,8 @@ import io
 import json
 import time
 
+import pytest
+
 from app import db
 
 from test_amount_spellings import _case, _commit, _preview
@@ -93,3 +95,57 @@ def test_the_historical_cell_reading_reads_cells_as_before():
     assert outcomes[False] == [("accepted", "transaction_valid")] * 4
     assert outcomes[True] == [("unresolved", "invalid_amount"), ("unresolved", "invalid_time"),
                               ("unresolved", "invalid_currency"), ("unresolved", "formula_value")]
+    with table_import.historical_cell_reading(version=3):
+        plans = (table_import.parse(io.BytesIO(text), suffix=".csv"),
+                 table_import.parse(io.BytesIO(blob), suffix=".xlsx", profile=table_import.PROFILE))
+    assert [(record["disposition"], record["reason_code"]) for plan in plans for record in plan["records"]] == [
+        *[("accepted", "transaction_valid")] * 3, ("unresolved", "formula_value")]
+
+
+_HEAD = "交易流水号,交易时间,付款账号,收款账号,交易金额"
+_ROW = "SYN-1,2024-01-05 09:00:00,SYN-A,SYN-B"
+
+
+
+@pytest.mark.parametrize(("text", "code", "names"), [
+    (f"{_HEAD}\n{_ROW},100.00\n", None, ()),
+    (f"{_HEAD},交易说明\n{_ROW},100.00,合成说明\n", "table_structure_repreview", ()),
+    (f"{_HEAD}\n{_ROW},RMB100.00\n", "cell_reading_repreview", ()),
+    (f"{_HEAD},交易说明\n{_ROW},RMB100.00,合成说明\n", "reading_repreview", ("单元格读法", "表格结构读法")),
+], ids=["unchanged", "structure-only", "cell-only", "both"])
+def test_a_session_from_before_both_readings_is_refused_by_the_reading_that_changed(client, text, code, names):
+    """Review of 0f2fd7e (medium): the structure reading compared against a
+    baseline with the cell reading off too, so a change of the cell reading
+    alone was reported as reading_repreview. Each reading now turns only
+    itself back."""
+    cid = _case(client, f"Synthetic attribution {code}")
+    view = _preview(client, cid, text)
+    _saved_readings(view, {})
+    job = _commit(client, cid, view)
+    if code is None:
+        assert job["stage"] == "done", job
+        assert [flow["amount"] for flow in client.get(f"/api/v1/cases/{cid}/flows").json()["items"]] == ["100.00"]
+        return
+    assert (job["stage"], job["error_code"]) == ("error", code), job
+    assert all(name in job["error"] for name in names)
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+
+
+def test_a_session_compares_against_the_cell_reading_it_recorded(client):
+    """Review of 0f2fd7e (low 1): a session prepared under cell reading 3
+    reads RMB100.00 (reading 1) as the current reading does and commits; a
+    formula amount, read by its stored result only since reading 6, asks
+    for a new preview."""
+    from test_formula_results import HEAD, _workbook
+    cid = _case(client, "Synthetic recorded cell reading")
+    view = _preview(client, cid, f"{_HEAD}\n{_ROW},RMB100.00\n")
+    _saved_readings(view, {"cell_reading": 3, "table_structure": 1})
+    job = _commit(client, cid, view)
+    assert job["stage"] == "done", job
+    blob = _workbook([HEAD, ["SYN-4", "2024-01-05 09:00:00", "SYN-A", "SYN-B", "=100+20", "1000.00"]], {"E2": ("", "120")})
+    response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("formula.xlsx", blob)})
+    assert response.status_code == 200, response.text
+    view = response.json()
+    _saved_readings(view, {"cell_reading": 3, "table_structure": 1})
+    job = _commit(client, cid, view)
+    assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job

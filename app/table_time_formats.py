@@ -74,10 +74,11 @@ def validate(value, spec, date_only=False, *, precise=False):
     return not date_only or kind == "date"
 
 
-# While set, every cell reading of maintainer lists F8/F9/F10/F24/F54 is off:
-# a table reads its cells as the historical reading did (table_import
-# historical_cell_reading), so a reading gate can compare the two results.
-READINGS_OFF = contextvars.ContextVar("funds_trace_cell_readings_off", default=False)
+# None reads cells by the current cell reading. A version N reads them as
+# cell reading N did, 0 as before any (maintainer lists F8/F9/F10/F24/F54;
+# table_import.historical_cell_reading), so a reading gate can compare the
+# results of a session's own reading and the current one.
+READINGS_OFF = contextvars.ContextVar("funds_trace_cell_readings_off", default=None)
 
 
 def source_time_value(raw, *, compact_offset=None):
@@ -89,7 +90,8 @@ def source_time_value(raw, *, compact_offset=None):
     """
     result = {"wall_clock": raw, "offset": None, "utc": None, "basis": "source_wall_clock"}
     if compact_offset is None:
-        compact_offset = not READINGS_OFF.get()
+        cap = READINGS_OFF.get()
+        compact_offset = cap is None or cap >= 3  # cell reading 3 (times)
     offsets = r"Z|[+-]\d{2}:\d{2}|[+-]\d{4}" if compact_offset else r"Z|[+-]\d{2}:\d{2}"
     match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)(" + offsets + ")", raw)
     if match is None:
