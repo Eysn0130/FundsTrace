@@ -346,20 +346,21 @@ _DELIMITERS = ("\t", ",", ";", "|")
 
 
 def tabular_text(head, *, whole=False):
-    """Whether text without a suffix has a table's structure: at least two lines,
-    one column separator, and the same number (two or more) of fields on every line.
+    """Whether text without a suffix holds a table: a run of at least two
+    consecutive lines with the same number (two or more) of fields.
 
-    A few lines of prose that happen to hold a comma are no table. Only the
-    complete lines of the head are judged (all of it when whole).
+    Lines above or around that run (a title, an account line) and trailing
+    empty fields are left to the ordinary table rules, as for a .csv file.
+    Each candidate separator is tried; the longest run wins (ties: tab,
+    comma, semicolon, pipe). Only the complete lines of the head are judged
+    (all of it when whole). Prose without such a run is no table.
     """
     import codecs
     import csv
-    import io
-    if not _delimited_text(head):
-        return False
     if not whole:
         head = head[:head.rfind(b"\n") + 1] if b"\n" in head else b""
-    for encoding in ("utf-8-sig", "utf-16", "gb18030") if head.startswith((b"\xff\xfe", b"\xfe\xff")) else ("utf-8-sig", "gb18030"):
+    encodings = ("utf-16", "utf-8-sig", "gb18030") if head.startswith((b"\xff\xfe", b"\xfe\xff")) else ("utf-8-sig", "gb18030")
+    for encoding in encodings:
         try:
             text = codecs.getincrementaldecoder(encoding)(errors="strict").decode(head, final=True)
             break
@@ -367,12 +368,18 @@ def tabular_text(head, *, whole=False):
             continue
     else:
         return False
-    lines = [line for line in text.replace("\r\n", "\n").split("\n") if line.strip()]
-    if len(lines) < 2:
+    if any(ord(character) < 32 and character not in "\t\r\n" or character == "\x7f" for character in text):
         return False
-    delimiter = next(mark for mark in _DELIMITERS if mark in lines[0] or any(mark in line for line in lines))
-    widths = {len(row) for row in csv.reader(io.StringIO("\n".join(lines)), delimiter=delimiter)}
-    return len(widths) == 1 and min(widths) >= 2
+    lines = [line for line in text.replace("\r\n", "\n").split("\n") if line.strip()]
+    best = 0
+    for delimiter in _DELIMITERS:
+        run, previous = 0, None
+        for line in lines:
+            width = len(next(csv.reader([line], delimiter=delimiter), []))
+            run = run + 1 if width >= 2 and width == previous else (1 if width >= 2 else 0)
+            previous = width
+            best = max(best, run)
+    return best >= 2
 
 
 def _delimited_text(head):

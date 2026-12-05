@@ -287,3 +287,30 @@ def test_zip_whose_only_member_is_broken_is_a_file_failure_naming_it(client, mak
     assert response.status_code == 400, response.text
     assert response.headers["X-FundsTrace-Import-Failure-Kind"] == "file"
     assert "c.csv（空文件）" in response.json()["error"]["message"]
+
+
+def _export(variant):
+    lines = [",".join(HEADER), *(",".join(row) for row in rows("A", ("10.00", "20.00", "30.00")))]
+    if variant == "title":
+        lines = ["交易明细", *lines]
+    elif variant == "account":
+        lines = ["户名：合成甲,账号：A-OWN", *lines]
+    else:
+        lines = [line + "," for line in lines]
+    return ("\n".join(lines) + "\n").encode()
+
+
+@pytest.mark.parametrize("variant", ["title", "account", "trailing-comma"])
+@pytest.mark.parametrize("name", ["export", "export.csv", "export.txt"])
+@pytest.mark.parametrize("route", ["single", "directory", "zip"])
+def test_a_bank_export_reads_alike_whatever_its_name_or_carrier(client, make_case, variant, name, route):
+    # U1b M1: a title line, an account line or a trailing comma around a table
+    # is left to the ordinary rules; the name and the carrier change nothing.
+    raw, cid = _export(variant), make_case("SYN export alike")
+    response = (upload(client, cid, name, raw) if route == "single"
+                else directory(client, cid, [(name, raw)]) if route == "directory"
+                else upload(client, cid, "export.zip", zipped([(name, raw)])))
+    assert response.status_code == 200, response.text[:300]
+    view = response.json()
+    assert view["table_summary"]["accepted"] == 3 and failures(view) == {}, view["table_summary"]["reason_counts"]
+    assert view["table_summary"]["currency_totals"] == {"CNY": "60.00"}
