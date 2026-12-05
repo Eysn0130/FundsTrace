@@ -540,9 +540,28 @@ def _run_kind(run):
     return "9" if "0" <= run[0] <= "9" else "a" if "a" <= run[0] <= "z" else "x"
 
 
+# Texts a cell writes where it states no number (review of 8d51757 by the
+# external recheck, item C): one rule for the import, the startup backfill and
+# the same-side analysis, all of which read cells through ``_number_reading``.
+_PLACEHOLDERS = frozenset({"n/a", "na", "null", "none", "no", "nil", "无", "空", "无编号", "暂无"})
+
+
+def is_placeholder(text):
+    """Whether a cell's text states no number: blank, a dash or slash alone, N/A, No., 无, 空, a bare label."""
+    norm = unicodedata.normalize("NFKC", "" if text is None else str(text)).strip().casefold()
+    if not norm or norm in _PLACEHOLDERS:
+        return True
+    if not _unlabelled(norm).strip(" .:-_/\\"):
+        return True
+    return not any(char.isalnum() for char in norm)
+
+
 @lru_cache(maxsize=8192)
 def _number_reading(text):
     """The canonical spelling of an issued number or row ordinal: a tuple of runs.
+
+    A placeholder (``is_placeholder``: "-", "—", "/", "N/A", "No.", "无" ...)
+    reads ``()``, no number, as a blank cell does.
 
     NFKC and case folding; without a leading label (``no.``, ``no:``, ``no``
     and a separator, ``no`` right before a digit, ``编号``). The text is cut
@@ -558,6 +577,8 @@ def _number_reading(text):
     other character (a Chinese word, say) reads ``(("x", its text),)`` and
     compares by its text only.
     """
+    if is_placeholder(text):
+        return ()
     unlabelled = _unlabelled(text)
     pieces = [piece for piece in _NUMBER_SEPARATORS.split(unlabelled) if piece]
     runs = tuple((_run_kind(run), run) for piece in pieces for run in _NUMBER_RUNS.findall(piece))
@@ -648,6 +669,8 @@ def issued_readings(readings):
     other's key, neither "distinct" nor "same" (ruling item 2).
     """
     found = {}
+    # A placeholder states no number: the heading is missing on that row.
+    readings = {name: reading for name, reading in readings.items() if reading}
     for name, reading in readings.items():
         role = _inherited(readings, reading) if name in _GENERIC_NUMBER else OWN
         found[name if role == OWN else name + _ROLE_MARK + role] = reading

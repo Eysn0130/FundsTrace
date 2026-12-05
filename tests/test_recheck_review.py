@@ -491,3 +491,73 @@ def test_a_table_and_an_archive_reading_two_remarks_count_alike_in_either_order(
         assert _said_pending_has_a_dot(client, case_id)
     assert results[0] == results[1], results
     assert results[0] != (2, "200.00", []), results
+
+
+# External recheck of main 8d51757, item A: a repeated or blank heading never wipes out another column's
+# own number. Two rows of SYN-EX-11 and SYN-EX-22 under two columns named 支付唯一编号, or a blank
+# heading holding the same text: 2 payments, 36.44, in one file and split in two files either way
+# (main 8d51757: 1 payment, 18.22; fixed on this branch by H3, M-b and H1).
+AUDIT_HEAD = ["交易时间", "付款方账号", "收款方账号", "交易金额", "交易币种"]
+AUDIT_ROW = ["2026-04-13 13:47:18", "SYN-AUD-A", "SYN-AUD-B", "18.22", "CNY"]
+AUDIT_FILES = {
+    "repeated-number-heading": [[*AUDIT_HEAD, "支付唯一编号", "支付唯一编号"], [*AUDIT_ROW, "SYN-EX-11", "SYN-EX-11"],
+                                [*AUDIT_ROW, "SYN-EX-22", "SYN-EX-22"]],
+    "blank-heading-same-text": [[*AUDIT_HEAD, "支付唯一编号", ""], [*AUDIT_ROW, "SYN-EX-11", "abc"],
+                                [*AUDIT_ROW, "SYN-EX-22", "abc"]],
+}
+
+
+@pytest.mark.parametrize("split", ["one-file", "two-files", "two-files-reversed"])
+@pytest.mark.parametrize("kind", sorted(AUDIT_FILES))
+def test_a_repeated_or_blank_heading_never_wipes_out_an_own_number(client, make_case, kind, split):
+    head, first, second = AUDIT_FILES[kind]
+    case_id = make_case(f"Synthetic audit A {kind} {split}")
+    if split == "one-file":
+        _upload(client, case_id, "SYN-a.csv", _table([head, first, second], "csv"))
+    else:
+        files = [("SYN-a1.csv", _table([head, first], "csv")), ("SYN-a2.csv", _table([head, second], "csv"))]
+        for name, blob in files if split == "two-files" else files[::-1]:
+            _upload(client, case_id, name, blob)
+    assert _paid(client, case_id) == (2, "36.44", [])
+
+
+# External recheck, item C: a placeholder in a number cell (-, —, /, N/A, No., 无) states no number, as a
+# blank cell does: beside SYN-X5429 the rows may hold one number, two payments and a dot, in either order,
+# in a table or a ZIP, and after a package round trip (main 8d51757: no dot for -, /, N/A and No.).
+# Two real numbers stay two payments without a dot.
+C_ROW = ["2026-04-13 13:47:18", "SYN-AUD-A", "SYN-AUD-B", "35.75", "CNY"]
+
+
+def _c_file(number):
+    return _table([[*AUDIT_HEAD, "支付唯一编号"], [*C_ROW, number]], "csv")
+
+
+@pytest.mark.parametrize("carrier", ["table", "zip"])
+@pytest.mark.parametrize("placeholder_first", [True, False], ids=["placeholder-first", "number-first"])
+@pytest.mark.parametrize("placeholder", ["-", "—", "/", "N/A", "No.", "无"])
+def test_a_placeholder_number_is_no_number(client, make_case, placeholder, placeholder_first, carrier):
+    case_id = make_case(f"Synthetic placeholder {placeholder} {placeholder_first} {carrier}")
+    files = [("SYN-c1.csv", _c_file(placeholder)), ("SYN-c2.csv", _c_file("SYN-X5429"))]
+    for name, blob in files if placeholder_first else files[::-1]:
+        if carrier == "zip":
+            _upload(client, case_id, name.replace(".csv", ".zip"), _zip([(name, blob)]))
+        else:
+            _upload(client, case_id, name, blob)
+    assert _paid(client, case_id) == (2, "71.50", [1])
+
+
+def test_a_placeholder_number_reads_alike_after_a_package(client, make_case):
+    from test_mirror_pending_groups import export_import
+    original = make_case("Synthetic placeholder package")
+    _upload(client, original, "SYN-c1.csv", _c_file("-"))
+    _, restored = export_import(client, original)
+    for case_id in (original, restored):
+        _upload(client, case_id, "SYN-c2.csv", _c_file("SYN-X5429"))
+    assert _paid(client, restored) == _paid(client, original) == (2, "71.50", [1])
+
+
+def test_two_real_numbers_stay_two_payments_without_a_dot(client, make_case):
+    case_id = make_case("Synthetic real numbers")
+    for name, number in (("SYN-c1.csv", "SYN-X5428"), ("SYN-c2.csv", "SYN-X5429")):
+        _upload(client, case_id, name, _c_file(number))
+    assert _paid(client, case_id) == (2, "71.50", [])
