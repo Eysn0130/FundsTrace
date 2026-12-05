@@ -125,8 +125,8 @@ def test_a_ready_saved_before_the_currency_spellings_asks_for_a_new_preview(clie
     view = _preview(client, cid, text)
     [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
     request = json.loads(stored["request_json"])
-    assert request[table_import.CELL_READING_KEY] == table_import.CELL_READING_VERSION
-    request[table_import.CELL_READING_KEY] = 1  # saved when only the amount spellings were read
+    assert request["_readings"]["cell_reading"] == table_import.CELL_READING_VERSION
+    request["_readings"]["cell_reading"] = 1  # saved when only the amount spellings were read
     db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
     job = _commit(client, cid, view)
     assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job

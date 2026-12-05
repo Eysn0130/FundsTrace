@@ -152,8 +152,8 @@ def _former_ready(client, cid, text):
     view = _preview(client, cid, text)
     [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
     request = json.loads(stored["request_json"])
-    assert request[table_import.CELL_READING_KEY] == table_import.CELL_READING_VERSION
-    del request[table_import.CELL_READING_KEY]
+    assert request["_readings"]["cell_reading"] == table_import.CELL_READING_VERSION
+    del request["_readings"]["cell_reading"]
     db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
     return view
 

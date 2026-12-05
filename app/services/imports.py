@@ -100,6 +100,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "posting_identity_repreview": "原行判重的读法已更新，旧预览接纳的行现在待核。请按同一原件重新预览后确认。",
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
+           "reading_repreview": "原表的多项读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
            "layout_preview_changed": "已确认物理表区的案件来源发生变化，请上传原件重新核对",
            "source_changed": "上传文件校验失败，请重新上传文件",
@@ -380,7 +381,22 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
            transaction_status_policy=None, subaccount_choice=None, recognize_material_feedback=False,
            reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
-           transaction_text_columns=False, structure_reading=True, source_name=""):
+           transaction_text_columns=False, structure_reading=True, source_name="", cell_reading=True):
+    if not cell_reading:
+        # The historical cell reading, for the reading gate's comparison.
+        with table_import.historical_cell_reading():
+            return _parse(source, mode, mapping, suffix=suffix, feedback_profile=feedback_profile, table_profile=table_profile,
+                          reference_policy=reference_policy, verified_reference=verified_reference,
+                          _auto_event_profile=_auto_event_profile, manual_mapping_evidence=manual_mapping_evidence,
+                          confirmed_layout=confirmed_layout, intake_policy=intake_policy,
+                          pdf_member_observations=pdf_member_observations, narrative_decisions=narrative_decisions,
+                          trial_members=trial_members, transaction_status_policy=transaction_status_policy,
+                          subaccount_choice=subaccount_choice, recognize_material_feedback=recognize_material_feedback,
+                          reported_bank_name_roles=reported_bank_name_roles, retain_physical_csv=retain_physical_csv,
+                          source_column_edits=source_column_edits, direction_alternatives=direction_alternatives,
+                          reported_direction_codes=reported_direction_codes, posting_selection=posting_selection,
+                          transaction_text_columns=transaction_text_columns, structure_reading=structure_reading,
+                          source_name=source_name)
     # Never retain a previous large preview beside a newly parsed plan.
     import_preview_cache.discard()
     status_option = {"transaction_status_policy": transaction_status_policy} if transaction_status_policy else {}
@@ -1688,8 +1704,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             request = {"_table_profile": plan["profile"],
                        SOURCE_CURRENCY_INTERPRETATION_KEY: SOURCE_CURRENCY_INTERPRETATION_VERSION,
                        POSTING_IDENTITY_KEY: POSTING_IDENTITY_VERSION,
-                       table_import.CELL_READING_KEY: table_import.CELL_READING_VERSION,
-                       table_structure_reading.SESSION_KEY: table_structure_reading.VERSION}
+                       READINGS_KEY: _current_readings()}
             _remember_bank_name_policy(request, plan)
             _remember_direction_policies(request, plan)
             _remember_source_posting_holds(request, plan)
@@ -1869,7 +1884,7 @@ def _reference_non_number_facts(rows):
 def _reading_options(session, request):
     """Read a saved session's source as its preview did: by its file name and its reading (L9)."""
     return {"source_name": session["filename"],
-            "structure_reading": request.get(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION}
+            "structure_reading": _session_reading(request, table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION}
 
 
 def _before_reference_rule(source, session, request, proof):
@@ -2204,10 +2219,9 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 request.update(mode=parsed[2], mapping=parsed[3], _table_overrides=overrides,
                                _manual_mapping_evidence_v1=overrides)
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = SOURCE_CURRENCY_INTERPRETATION_VERSION
-                request[table_structure_reading.SESSION_KEY] = table_structure_reading.VERSION
                 from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
                 request[POSTING_IDENTITY_KEY] = POSTING_IDENTITY_VERSION
-                request[table_import.CELL_READING_KEY] = table_import.CELL_READING_VERSION
+                request[READINGS_KEY] = _current_readings()
                 if table_plan := parsed[0].attrs.get("table_plan"):
                     _remember_bank_name_policy(request, table_plan)
                     _remember_direction_policies(request, table_plan)
@@ -2366,22 +2380,82 @@ def _reading_outcome(parsed):
     return records, facts
 
 
-def _refuse_changed_reading(parsed, former):
-    """409 table_structure_repreview when the former reading reads the source otherwise (B4).
+# The session-level readings, by the name a committed source records them
+# (importer.SOURCE_READINGS): the current version, the code a session saved
+# before it gets when the reading changes its rows, and the parse options
+# that read the source without it. The structure reading's former parse runs
+# with the cell reading off too, so both compare against the same historical
+# baseline (review of dcd789e). S0 and S2b add their readings here.
+READINGS_KEY = "_readings"
+_READING_GATES = {
+    table_import.CELL_READING_RECEIPT_KEY: (table_import.CELL_READING_VERSION, "cell_reading_repreview"),
+    table_structure_reading.RECEIPT_KEY: (table_structure_reading.VERSION, table_structure_reading.REPREVIEW),
+}
+_READING_OFF = {
+    table_import.CELL_READING_RECEIPT_KEY: {"cell_reading": False},
+    table_structure_reading.RECEIPT_KEY: {"structure_reading": False, "cell_reading": False},
+}
+_READING_NAMES = {table_import.CELL_READING_RECEIPT_KEY: "单元格读法", table_structure_reading.RECEIPT_KEY: "表格结构读法"}
+_REPREVIEW_READINGS = "_repreview_readings"
+# Keys sessions saved before the readings dictionary carried.
+_LEGACY_READING_KEYS = {table_import.CELL_READING_RECEIPT_KEY: table_import.CELL_READING_KEY,
+                        table_structure_reading.RECEIPT_KEY: table_structure_reading.SESSION_KEY}
 
-    A session saved before the structure reading was previewed by the former
-    reading; any record or written fact the current reading changes, or a
-    former reading that no longer reads the source, needs a new preview.
+
+def _current_readings():
+    return {name: version for name, (version, _code) in _READING_GATES.items()}
+
+
+def _session_reading(request, name):
+    """The version of reading ``name`` a session was prepared under, or None."""
+    readings = request.get(READINGS_KEY)
+    if isinstance(readings, dict) and name in readings:
+        return readings[name]
+    return request.get(_LEGACY_READING_KEYS.get(name, ""))
+
+
+def _pending_readings(request):
+    """The readings a session was not prepared under in their current version."""
+    return [name for name, (version, _code) in _READING_GATES.items() if _session_reading(request, name) != version]
+
+
+def _refuse_changed_readings(parsed, request, pending, former, import_id):
+    """One 409 when a reading the session predates reads the source otherwise (B4).
+
+    Each pending reading is compared on its own (every record's disposition
+    and every written fact), all before a code is chosen: one changed reading
+    gives its own code, several give reading_repreview naming them. A session
+    saved under a retired interim cell reading (4, 5) counts as changed.
     """
-    try:
-        old = former()
-    except ServiceError:
-        raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW]) from None
-    try:
-        if _reading_outcome(old) != _reading_outcome(parsed):
-            raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW])
-    finally:
-        _close_staging(old)
+    changed = []
+    plan = parsed[0].attrs.get("table_plan")
+    for name in pending:
+        if name == table_structure_reading.RECEIPT_KEY and not _structure_reading_profile(parsed):
+            continue
+        if name == table_import.CELL_READING_RECEIPT_KEY:
+            if plan is None:
+                continue
+            if _session_reading(request, name) in table_import.RETIRED_CELL_READINGS:
+                changed.append(name)
+                continue
+        try:
+            old = former(**_READING_OFF[name])
+        except ServiceError:
+            changed.append(name)
+            continue
+        try:
+            if _reading_outcome(old) != _reading_outcome(parsed):
+                changed.append(name)
+        finally:
+            _close_staging(old)
+    if len(changed) == 1:
+        code = _READING_GATES[changed[0]][1]
+        raise ServiceError(409, code, _errors[code])
+    if changed:
+        # The job's message names them (_progress).
+        db.x("update import_sessions set request_json=? where import_id=?",
+             [_json({**request, _REPREVIEW_READINGS: changed}), import_id])
+        raise ServiceError(409, "reading_repreview", _errors["reading_repreview"])
 
 
 def _run(import_id):
@@ -2439,9 +2513,12 @@ def _run(import_id):
                         parsed = import_preview_cache.take(import_preview_cache.key(session, _table_profile(session), overrides))
                 except (OSError, ValueError):
                     raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
-                former_session = (is_table and request.get(table_structure_reading.SESSION_KEY)
-                                  != table_structure_reading.VERSION)
-                former = lambda: _parse(source, run_mode, run_mapping, **{**run_options, "structure_reading": False})
+                pending = _pending_readings(request) if is_table else []
+                former_session = table_structure_reading.RECEIPT_KEY in pending
+
+                def former(**off):
+                    source.seek(0)
+                    return _parse(source, run_mode, run_mapping, **{**run_options, **off})
                 if parsed is None:
                     try:
                         parsed = _parse(source, run_mode, run_mapping, **run_options)
@@ -2452,15 +2529,13 @@ def _run(import_id):
                         # The current reading no longer reads what the former
                         # one previewed (B4): a new preview, unless the former
                         # reading fails too.
-                        source.seek(0)
-                        _close_staging(former())
+                        _close_staging(former(**_READING_OFF[table_structure_reading.RECEIPT_KEY]))
                         raise ServiceError(409, table_structure_reading.REPREVIEW,
                                            _errors[table_structure_reading.REPREVIEW]) from None
-                if former_session and _structure_reading_profile(parsed):
-                    # A ready saved before the structure reading commits only
-                    # what its own reading previewed (B4).
-                    source.seek(0)
-                    _refuse_changed_reading(parsed, former)
+                if pending:
+                    # A ready saved before a reading commits only what its own
+                    # readings previewed (B4; review of dcd789e).
+                    _refuse_changed_readings(parsed, request, pending, former, import_id)
             evidence_resolution.operation_context(parsed, session["sha256"])
             _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
@@ -2533,16 +2608,6 @@ def _run(import_id):
             from .import_posting_overlap import needs_new_preview
             if needs_new_preview(request, table_plan):
                 raise ServiceError(409, "posting_identity_repreview", _errors["posting_identity_repreview"])
-            # A ready saved before a cell spelling was read (amounts, currencies,
-            # times): rows that reading changes need a new preview.
-            if ((table_plan or {}).get(table_import.CELL_READING_USED, 0) > (request.get(table_import.CELL_READING_KEY) or 0)
-                    or request.get(table_import.CELL_READING_KEY) in table_import.RETIRED_CELL_READINGS):
-                raise ServiceError(409, "cell_reading_repreview", _errors["cell_reading_repreview"])
-            # A ready saved before the structure reading whose rows it now
-            # reads differently needs a new preview (checked after parsing).
-            if (request.get(table_structure_reading.SESSION_KEY) != table_structure_reading.VERSION
-                    and (table_plan or {}).get(table_structure_reading.AFFECTED)):
-                raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW])
             if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
                 raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
@@ -2572,15 +2637,14 @@ def _run(import_id):
             # The session's readings are recorded with the source, so imported
             # data says which readings produced it after the session expires.
             readings = {}
-            if (request.get(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION
+            if (_session_reading(request, table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION
                     and table_plan is not None and table_plan["profile"] in (
                         *table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)):
                 readings[table_structure_reading.RECEIPT_KEY] = table_structure_reading.POLICY
             # The cell reading the session was prepared and committed under
             # (review of 6a27b30, medium 5).
-            if table_plan is not None and request.get(table_import.CELL_READING_KEY):
-                readings[table_import.CELL_READING_RECEIPT_KEY] = table_import.cell_reading_policy(
-                    request[table_import.CELL_READING_KEY])
+            if table_plan is not None and (cell := _session_reading(request, table_import.CELL_READING_RECEIPT_KEY)):
+                readings[table_import.CELL_READING_RECEIPT_KEY] = table_import.cell_reading_policy(cell)
             if readings:
                 provenance["readings"] = readings
             summary_snapshot = {}
@@ -3114,8 +3178,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     with _source(session, snapshot=True) as original:
                         try:
                             updated = table_import.reported_endpoint_repreview_profile(
-                                original, session["suffix"], structure_reading=stored.get(
-                                    table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION)
+                                original, session["suffix"], structure_reading=_session_reading(
+                                    stored, table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION)
                         except table_import.TableImportError as exc:
                             raise ServiceError(409, "preview_changed", "原件端点作用域未核准，请重新核对") from exc
                         if updated and not _equivalent_endpoint_ready(original, session, stored, profile, updated, manifest):
@@ -3144,10 +3208,9 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                 request[_HISTORY_ADMISSION] = stored[_HISTORY_ADMISSION]
             if SOURCE_CURRENCY_INTERPRETATION_KEY in stored:
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = stored[SOURCE_CURRENCY_INTERPRETATION_KEY]
-            if table_import.CELL_READING_KEY in stored:
-                request[table_import.CELL_READING_KEY] = stored[table_import.CELL_READING_KEY]
-            if table_structure_reading.SESSION_KEY in stored:
-                request[table_structure_reading.SESSION_KEY] = stored[table_structure_reading.SESSION_KEY]
+            for key in (READINGS_KEY, table_import.CELL_READING_KEY, table_structure_reading.SESSION_KEY):
+                if key in stored:
+                    request[key] = stored[key]
             if _stored_bank_name_policy(stored):
                 request[table_import.COUNTER_BANK_NAME_POLICY_KEY] = stored[table_import.COUNTER_BANK_NAME_POLICY_KEY]
             if _stored_direction_alternatives(stored):
@@ -3254,6 +3317,9 @@ def _progress(case_id, import_id, surface):
         raise ServiceError(404, "import_job_not_found", "导入任务不存在，请确认已开始导入")
     stage, error_code = session["stage"], session["error_code"]
     error = _errors.get(error_code, _messages["error"]) if stage == "error" else None
+    if error and error_code == "reading_repreview":
+        names = json.loads(session["request_json"] or "{}").get(_REPREVIEW_READINGS) or []
+        error += "（涉及：" + "、".join(_READING_NAMES.get(name, name) for name in names) + "）" if names else ""
     result = {"import_id": import_id, "stage": stage, "done": session["done"], "total": session["total"],
               "message": error or _messages[stage],
               "result": json.loads(session["result_json"]) if session["result_json"] and stage == "done" else None,

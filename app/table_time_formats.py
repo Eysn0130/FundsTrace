@@ -6,6 +6,7 @@ does not infer dates, Excel serials, time zones, or omitted clock precision.
 """
 import datetime as dt
 import json
+import contextvars
 import re
 import unicodedata
 
@@ -73,7 +74,13 @@ def validate(value, spec, date_only=False, *, precise=False):
     return not date_only or kind == "date"
 
 
-def source_time_value(raw, *, compact_offset=True):
+# While set, every cell reading of maintainer lists F8/F9/F10/F24/F54 is off:
+# a table reads its cells as the historical reading did (table_import
+# historical_cell_reading), so a reading gate can compare the two results.
+READINGS_OFF = contextvars.ContextVar("funds_trace_cell_readings_off", default=False)
+
+
+def source_time_value(raw, *, compact_offset=None):
     """Describe explicit source offsets without projecting into naive ledgers.
 
     An offset written without its colon (+0800) is the same offset, recorded as
@@ -81,6 +88,8 @@ def source_time_value(raw, *, compact_offset=True):
     before that, which time evidence recorded earlier keeps.
     """
     result = {"wall_clock": raw, "offset": None, "utc": None, "basis": "source_wall_clock"}
+    if compact_offset is None:
+        compact_offset = not READINGS_OFF.get()
     offsets = r"Z|[+-]\d{2}:\d{2}|[+-]\d{4}" if compact_offset else r"Z|[+-]\d{2}:\d{2}"
     match = re.fullmatch(r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?)(" + offsets + ")", raw)
     if match is None:

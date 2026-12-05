@@ -123,8 +123,8 @@ def test_a_ready_saved_before_the_summary_join_asks_for_a_new_preview(client):
     view = response.json()
     [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
     request = json.loads(stored["request_json"])
-    assert request[table_import.CELL_READING_KEY] == table_import.CELL_READING_VERSION >= 5
-    request[table_import.CELL_READING_KEY] = 4  # its preview held the two columns as a conflict
+    assert request["_readings"]["cell_reading"] == table_import.CELL_READING_VERSION >= 5
+    request["_readings"]["cell_reading"] = 4  # an interim build's reading: always previewed again
     db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
     base = f"/api/v1/cases/{cid}/imports/{view['import_id']}"
     body = {"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": [],

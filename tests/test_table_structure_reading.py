@@ -113,7 +113,7 @@ def test_a_ready_session_from_before_the_structure_reading_needs_a_new_preview(c
     view = preview(client, case, lines(HEAD, *ROWS, ["打印时间：2024-02-01 10:00:00"] + [""] * 9))
     stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
                                    [view["import_id"]])[0]["request_json"])
-    assert stored.pop(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION
+    assert stored["_readings"].pop(table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
     job = complete(client, case, view)
     assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", table_structure_reading.REPREVIEW, True), job
@@ -1195,7 +1195,7 @@ def former_ready(client, database, case, filename, payload, carrier):
     view = preview(client, case, payload, filename)
     stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
                                    [view["import_id"]])[0]["request_json"])
-    assert stored.pop(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION
+    assert stored["_readings"].pop(table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
     return view
 
@@ -1388,7 +1388,7 @@ def test_r2_a_former_session_the_reading_cannot_parse_needs_a_new_preview(client
     assert view["table_summary"]["profile"] == table_import.TYPED_ENDPOINT_PROFILE
     stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
                                    [view["import_id"]])[0]["request_json"])
-    stored.pop(table_structure_reading.SESSION_KEY)
+    stored["_readings"].pop(table_structure_reading.RECEIPT_KEY)
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
     base = f"/api/v1/cases/{case}/imports/{view['import_id']}"
     response = client.post(base + "/commit", json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": [],

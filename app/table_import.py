@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import Counter
+import contextlib
 import contextvars
 import csv
 import dataclasses
@@ -824,8 +825,7 @@ def _aliased_cny(value):
 
 def _source_currency(value):
     """The currency code a bound currency cell names: ¥, ￥, 人民幣 or a CNY spelling is CNY, else the parsed name or the value itself."""
-    if _aliased_cny(value):
-        _read_spelling(2)
+    if _aliased_cny(value) and _read_spelling(2):
         return "CNY"
     return "CNY" if value in _CNY_SYMBOLS or value in _TRADITIONAL_CNY_NAMES else _CURRENCY.get(value, value.upper())
 
@@ -922,8 +922,7 @@ def _currency_word_kind(word):
         return "foreign"
     if re.fullmatch(r"\d{3}", word) and (code := _ISO_NUMERIC_CURRENCIES.get(int(word))):
         return "CNY" if code == "CNY" else "numeric"
-    if _cny_alias(word):  # CNH, 本币 (F9)
-        _read_spelling(2)
+    if _cny_alias(word) and _read_spelling(2):  # CNH, 本币 (F9)
         return "CNY"
     return None
 
@@ -1180,13 +1179,13 @@ def _cny_words(value):
     words = [word for word in re.split(r"[\s,，;；、/|()（）\[\]【】:：。]+", _simplified(value or "")) if word]
     if not words:
         return None
+    historical = [word for word in words if word not in _CURRENCY_QUALIFIERS]
+    if historical and all(_norm(word) in _CNY_LITERALS or word.upper() == "CNY" for word in historical):
+        return True
     # 本币 qualifies a named currency (人民币（本币）); written alone it names CNY (F9).
-    named = [word for word in words if word not in _CURRENCY_QUALIFIERS] or [word for word in words if word == "本币"]
-    if not named or not all(_norm(word) in _CNY_LITERALS or word.upper() == "CNY" or _cny_alias(word) for word in named):
-        return False
-    if not all(_norm(word) in _CNY_LITERALS or word.upper() == "CNY" for word in named):
-        _read_spelling(2)  # CNH, 本币 or 156 (F9)
-    return True
+    named = historical or [word for word in words if word == "本币"]
+    return (bool(named) and all(_norm(word) in _CNY_LITERALS or word.upper() == "CNY" or _cny_alias(word) for word in named)
+            and _read_spelling(2))  # CNH, 本币 or 156 (F9)
 
 
 # The closed list of label values a table without a currency column lets
@@ -1195,17 +1194,20 @@ def _cny_words(value):
 # cash or remittance qualifier (CNY人民币, CNY¥, 人民币（现钞）, 人民币现钞).
 _PERMITTED_CURRENCY_WORDS = frozenset(("全部", "所有", "all", "不限", "156", "01"))
 _PERMITTED_CNY_WORD = re.compile(r"(?:cny|cnh|rmb|人民币元?|人民幣元?|本币|元|¥)+(?:现钞|现汇|钞户|汇户|钞|汇)?")
+_HISTORICAL_PERMITTED_CNY_WORD = re.compile(r"(?:cny|rmb|人民币元?|人民幣元?|元|¥)+(?:现钞|现汇|钞户|汇户|钞|汇)?")
 
 
 def _permitted_currency_value(value):
     """Whether a label value is on the closed list; nothing written passes, a qualifier alone (现汇) does not."""
     words = _currency_words(value)
-    named = [word for word in words if word not in _CURRENCY_QUALIFIERS] or [word for word in words if word == "本币"]
-    permitted = (not words or bool(named)) and all(
+    historical = [word for word in words if word not in _CURRENCY_QUALIFIERS]
+    if (not words or bool(historical)) and all((normal := _norm(word)) in _PERMITTED_CURRENCY_WORDS
+                                               or _HISTORICAL_PERMITTED_CNY_WORD.fullmatch(normal) for word in historical):
+        return True
+    named = historical or [word for word in words if word == "本币"]
+    return ((not words or bool(named)) and all(
         (normal := _norm(word)) in _PERMITTED_CURRENCY_WORDS or _PERMITTED_CNY_WORD.fullmatch(normal) for word in named)
-    if permitted and any("cnh" in _norm(word) or "本币" in word for word in named):
-        _read_spelling(2)  # F9
-    return permitted
+        and _read_spelling(2))  # CNH, 本币 (F9)
 
 
 def _preamble_withholds_cny(rows):
@@ -1313,8 +1315,7 @@ def _unit_token(value):
     # Unit values are financial enums, not header names. Keep all signs and
     # punctuation; whitespace alone may separate the known English words.
     token = re.sub(r"\s+", "", _enum(value))
-    if token in _CNY_UNIT_NAMES:
-        _read_spelling(1)
+    if token in _CNY_UNIT_NAMES and _read_spelling(1):
         return _CNY_UNIT_NAMES[token]
     return token
 
@@ -1529,7 +1530,8 @@ def _text_field_cell(value):
     """
     if isinstance(value, (_XlsxError, _WorkbookValue)) and (
             isinstance(value, _XlsxError) or value.formula or value.invalid_type):
-        _read_spelling(6)  # the former reading took such a cell's text as written
+        if not _read_spelling(6):
+            return _text(value)  # the former reading took such a cell's text as written
         if not isinstance(value, _WorkbookValue) or not value.formula or value.stored is None:
             return None
         value = value.stored
@@ -1592,9 +1594,8 @@ def _adopted_cells(row, candidates):
     the value the row adopted, the result the workbook stored where the cell
     serves a field of the row and that result is valid, otherwise nothing.
     """
-    if not any(isinstance(cell, _WorkbookValue) and cell.formula for cell in row):
+    if not any(isinstance(cell, _WorkbookValue) and cell.formula for cell in row) or not _read_spelling(6):
         return row
-    _read_spelling(6)  # the former reading cited an XLSX formula's text as evidence
     columns = {item["index"] for field, items in (candidates or {}).items() if field != "feedback_reason"
                for item in items if "index" in item}
     return [(cell.stored if index in columns else None) if isinstance(cell, _WorkbookValue) and cell.formula else cell
@@ -3833,35 +3834,28 @@ CELL_READING_RECEIPT_KEY = "cell_reading"
 
 def cell_reading_policy(version):
     return f"cell-reading-v{version}"
-CELL_READING_USED = "_cell_reading_used"
-_CELL_READING = contextvars.ContextVar("funds_trace_cell_reading", default=None)
-
-
 def _read_spelling(version):
-    holder = _CELL_READING.get()
-    if holder is not None and holder[0] < version:
-        holder[0] = version
+    """Whether this read applies cell reading ``version``'s new spelling or rule.
 
-
-def recording_cell_readings(reader):
-    """Wrap a plan reader so its plan records the newest cell spelling it read.
-
-    A nested reader (an archive member) also reports to the reader around it.
+    False inside historical_cell_reading(), where the cell is read as the
+    historical reading read it (amounts 1, currencies 2, times 3, formula
+    results and joined summaries 6).
     """
-    @functools.wraps(reader)
-    def read(*args, **kwargs):
-        outer, holder = _CELL_READING.get(), [0]
-        token = _CELL_READING.set(holder)
-        try:
-            plan = reader(*args, **kwargs)
-        finally:
-            _CELL_READING.reset(token)
-            if outer is not None and outer[0] < holder[0]:
-                outer[0] = holder[0]
-        if holder[0]:
-            plan[CELL_READING_USED] = holder[0]
-        return plan
-    return read
+    return not table_time_formats.READINGS_OFF.get()
+
+
+def cell_readings_on():
+    return not table_time_formats.READINGS_OFF.get()
+
+
+@contextlib.contextmanager
+def historical_cell_reading(off=True):
+    """Read every cell as before the cell reading (for the commit's reading gate)."""
+    token = table_time_formats.READINGS_OFF.set(bool(off))
+    try:
+        yield
+    finally:
+        table_time_formats.READINGS_OFF.reset(token)
 
 
 # Full-width ASCII forms (１００．００, －, （）, ，, ￥), the ideographic and
@@ -3897,7 +3891,7 @@ def _written_cny(value):
     """Whether an amount cell names CNY by an RMB or CNY mark around its number (RMB100.00, 100.00 CNY)."""
     raw = _text(value).translate(_PLAIN_FORMS).strip().removesuffix("-").rstrip()
     mark = _AMOUNT_MARK.fullmatch(raw)
-    return mark is not None and (mark["lead"] or mark["trail"]).lower() in {"rmb", "cny"}
+    return mark is not None and (mark["lead"] or mark["trail"]).lower() in {"rmb", "cny"} and _read_spelling(1)
 
 
 def _money(value, candidate):
@@ -3905,9 +3899,9 @@ def _money(value, candidate):
     amount, error = _historical_money(value, candidate)
     if error != "invalid_amount" or (plain := _plain_amount(_text(value))) is None:
         return amount, error
-    amount, error = _historical_money(plain, candidate)
-    if error != "invalid_amount":
-        _read_spelling(1)
+    plain_amount, plain_error = _historical_money(plain, candidate)
+    if plain_error != "invalid_amount" and _read_spelling(1):
+        return plain_amount, plain_error
     return amount, error
 
 
@@ -3970,8 +3964,8 @@ def _time(value, *, compact_dated_clock=False, day_month=None):
     parsed = _historical_time(value, compact_dated_clock=compact_dated_clock)
     if parsed is None and isinstance(_raw(value), str) and (
             plain := table_time_formats.plain_time(_text(value), day_month=day_month)) is not None:
-        if (parsed := _historical_time(plain)) is not None:
-            _read_spelling(3)
+        if (plain_parsed := _historical_time(plain)) is not None and _read_spelling(3):
+            parsed = plain_parsed
     return parsed
 
 
@@ -4280,9 +4274,7 @@ def validate_corroborated_trade_clock(value, raw):
 
 def _plain_clock(raw):
     clock = (plain := table_time_formats.plain_clock(raw)) and table_financial.clock(plain)
-    if clock is not None:
-        _read_spelling(3)
-    return clock
+    return clock if clock is not None and _read_spelling(3) else None
 
 
 def _day_month_order(proof):
@@ -4430,8 +4422,6 @@ def _zoned_fields(row, time_candidates, financial):
     zoned = [(item, table_time_formats.source_time_value(_text(_value(row, item))))
              for item in time_candidates.get("trade_time", []) if item.get("zoned_time") and _text(_value(row, item))] if financial else []
     explicit = [value for _, value in zoned if value["basis"] == "explicit_offset"]
-    if any(value["offset"] not in _text(_value(row, item)) for item, value in zoned if value["basis"] == "explicit_offset"):
-        _read_spelling(3)  # an offset written without its colon (F10)
     if explicit:
         if len(explicit) != len(zoned) or len({value["utc"] for value in explicit}) > 1:
             return {}, "conflicting_time"
@@ -4468,9 +4458,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     # A formula in a transaction field is read by the result Excel stored (F24).
     stored_columns = {item["index"] for field in critical_fields for item in candidates[field]
                       if "index" in item and isinstance(value := _value(row, item), _WorkbookValue) and value.stored is not None}
+    if stored_columns and not _read_spelling(6):
+        # The historical reading held any formula in a transaction field.
+        return None, "unresolved", "formula_value", {"financial_effect": "undetermined", "validation_issues": "formula_value"}
     if stored_columns:
         row = [cell.stored if index in stored_columns else cell for index, cell in enumerate(row)]
-        _read_spelling(6)
     formula_columns = sorted(index + 1 for index in stored_columns)
     # Summary and channel cells read a formula by its stored result too
     # (_text_field_cell); one without a stored result adds no text, said so
@@ -7339,7 +7331,6 @@ def confirmed_plan_sha256(plan):
 SOURCE_POSTING_HOLDS_KEY = "_source_posting_holds_v1"
 
 
-@recording_cell_readings
 def parse(source, *, _structure_reading=False, _source_name="", **options):
     """Interpret a table; ``_structure_reading`` applies table_structure_reading.
 

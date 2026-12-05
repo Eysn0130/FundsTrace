@@ -1994,7 +1994,6 @@ def _note_rows(payload, suffix):
     return list(csv.reader(io.StringIO(text), delimiter=delimiter))
 
 
-@table_import.recording_cell_readings
 def parse(source, profile=PROFILE, *, structure_reading=False, **options):
     """Parse a package; a second pass applies another member's currency note.
 

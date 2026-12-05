@@ -133,8 +133,8 @@ def test_a_ready_saved_before_formula_results_were_read_asks_for_a_new_preview(c
     view = _preview(client, cid, _workbook(rows, {"E2": ("", "120")}))
     [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
     request = json.loads(stored["request_json"])
-    assert request[table_import.CELL_READING_KEY] == table_import.CELL_READING_VERSION >= 4
-    request[table_import.CELL_READING_KEY] = 3
+    assert request["_readings"]["cell_reading"] == table_import.CELL_READING_VERSION >= 4
+    request["_readings"]["cell_reading"] = 3
     db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
     job = _commit(client, cid, view)
     assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
@@ -153,7 +153,7 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
         # A ready from before this file needed any newer reading.
         [session] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
         request = json.loads(session["request_json"])
-        request[table_import.CELL_READING_KEY] = stored
+        request["_readings"]["cell_reading"] = stored
         db.x("update import_sessions set request_json=? where import_id=?",
              [json.dumps(request, ensure_ascii=False), view["import_id"]])
     job = _commit(client, cid, view)

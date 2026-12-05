@@ -100,9 +100,9 @@ def _observation(record, source, *, fractional_feedback=False):
     # CNH, 156, 本币 ... and a blank cell are CNY for the import, so for its
     # reversal pairing too (F9; review of 6a27b30, medium 3). A blank cell
     # changes the pairing only on a row naming its account.
-    if currency not in table_import._ISO_CURRENCIES and (cny_spelling(currency_raw) if currency_raw else account):
+    if (currency not in table_import._ISO_CURRENCIES and (cny_spelling(currency_raw) if currency_raw else account)
+            and table_import._read_spelling(2)):
         currency = "CNY"
-        table_import._read_spelling(2)
     if currency not in table_import._ISO_CURRENCIES:
         currency = ""
     account_hash = hash_value(account)
