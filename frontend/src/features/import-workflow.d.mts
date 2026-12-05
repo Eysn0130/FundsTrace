@@ -11,9 +11,18 @@ export interface ImportItem {
   referenceReview?: { message: string; positions?: [number, number] };
   materialGroupId?: string;
   sizeBytes?: number; processingMs?: number; loadingMembers?: boolean; queryingOnly?: boolean;
+  /** One batch of an upload over a package limit: already a ready import. */
+  batch?: { index: number; count?: number | null };
+  /** Rows the running first preview has read so far, from its progress channel. */
+  rowsRead?: number;
+  /** Why a first preview has not started reading yet (for example a startup redo holds the slot). */
+  previewNote?: string;
 }
 export interface ImportState { items: ImportItem[]; selectedId: string | null; reading: boolean; running: boolean; stopped: boolean; error: string; withdrawing: boolean; dataVersion: number }
 export function hasFixedPdfLayout(preview: ImportPreview | null | undefined): boolean;
+/** Folder requests to send, or null when the folder is over one request's limits (ask for a ZIP). */
+export function folderBatches<T extends { size: number }>(files: T[]): T[][] | null;
+export const FOLDER_LIMIT_MESSAGE: string;
 export interface ImportWorkflow {
   snapshot(): ImportState; subscribe(listener: () => void): () => void; start(): Promise<void>;
   upload(read: (signal: AbortSignal) => File[] | Promise<File[]>, directory?: boolean): Promise<void>;

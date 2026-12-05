@@ -262,16 +262,21 @@ def test_xls_closed_feedback_adapter_keeps_xls_typed_rejection(client, database,
 @pytest.mark.parametrize("data", [b"not an XLS workbook", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
                                 table("account", [{"交易账号": "SYN-A"}])],
                          ids=["text", "truncated_ole", "auxiliary_csv"])
-def test_malformed_xls_rolls_back_entire_directory_before_writes(client, database, make_case, data):
+def test_malformed_xls_member_is_listed_and_writes_nothing_before_commit(client, database, make_case, data):
+    # Member isolation: the broken workbook is retained and listed as not
+    # imported instead of refusing the whole directory (previously HTTP 400).
     cid = make_case("Synthetic broken XLS")
     before = persisted(database)
     response = client.post(f"/api/v1/cases/{cid}/imports/directory/preview", files=[
         ("files", ("a-valid.csv", csv_rows([transaction("SYN-A")]), "application/octet-stream")),
         ("files", ("z-broken.xls", data, "application/octet-stream"))])
-    assert response.status_code == 400, response.text
+    assert response.status_code == 200, response.text
+    summary = response.json()["table_summary"]
+    assert summary["accepted"] == 1
+    assert [failure["member_path"] for failure in summary["member_failures"]] == ["z-broken.xls"]
     assert persisted(database) == before
-    assert database.q_raw("select * from import_sessions where case_id=?", [cid]) == []
-    assert not list((database.DATA_DIR / "uploads").glob("*"))
+    only, = database.q_raw("select stage from import_sessions where case_id=?", [cid])
+    assert only["stage"] == "ready"
 
 
 def test_xls_package_cannot_mislabel_xls_as_v6(client, make_case, tmp_path):

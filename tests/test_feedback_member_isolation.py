@@ -44,6 +44,10 @@ METADATA = {"__MACOSX/synthetic/._transactions.csv": b"\x00\x05\x16\x07Mac OS X"
 UNREADABLE = {"synthetic/README": "说明：合成样例".encode(),
               "synthetic/notes": b"synthetic note",
               "synthetic/other.csv": "列一,列二\n甲,乙\n".encode()}
+# Since the intake resilience work, an uploaded package with a member other
+# than CSV (or system metadata) is read by the directory rules of the table
+# archive; the upload keeps the legacy reader only for CSV members.
+UPLOAD_UNREADABLE = {"synthetic/other.csv": UNREADABLE["synthetic/other.csv"]}
 
 
 def _case(client, name):
@@ -67,20 +71,30 @@ def test_system_metadata_is_skipped_and_the_package_imports(client):
 
 def test_unreadable_members_are_listed_as_not_imported_and_the_rest_imports(client):
     cid = _case(client, "Synthetic feedback with unreadable members")
-    view = preview(client, cid, _with(archive(ROWS), {**METADATA, **UNREADABLE}))
+    view = preview(client, cid, _with(archive(ROWS), {**METADATA, **UPLOAD_UNREADABLE}))
     feedback = view["feedback"]
     assert [member["member_path"] for member in feedback["members"] if member["role"] != "attachment"] == [
         "synthetic/transactions.csv", "synthetic/accounts.csv"]
     assert feedback["not_imported"] == [
         *({"member_path": path, "reason": "system_metadata"} for path in METADATA),
-        {"member_path": "synthetic/README", "reason": "non_csv_member"},
-        {"member_path": "synthetic/notes", "reason": "non_csv_member"},
         {"member_path": "synthetic/other.csv", "reason": "unknown_schema"}]
     job = complete(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == 2
     assert job["result"]["feedback"]["not_imported"] == feedback["not_imported"]
     totals = client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"]
     assert totals == [{"currency": "CNY", "amount": "12.75"}]
+
+
+def test_a_package_with_members_other_than_csv_uploads_by_the_directory_rules(client):
+    cid = _case(client, "Synthetic feedback with members other than CSV")
+    view = preview(client, cid, _with(archive(ROWS), {**METADATA, **UNREADABLE}))
+    summary = view["table_summary"]
+    assert view["feedback"] is None and summary["profile"] == "funds-trace-table-archive-v67"
+    assert {member["member_path"] for member in summary["members"]} == {
+        "synthetic/transactions.csv", "synthetic/accounts.csv", *METADATA, *UNREADABLE}
+    assert summary["currency_totals"] == {"CNY": "12.75"}
+    job = complete(client, cid, view)
+    assert job["stage"] == "done" and job["result"]["ok"] == 2
 
 
 @pytest.mark.parametrize("extra", [METADATA, UNREADABLE], ids=["metadata", "unreadable"])
@@ -142,7 +156,7 @@ def test_a_member_whose_zip_headers_disagree_refuses_the_whole_package():
 
 def test_members_not_imported_survive_the_case_package_and_show_in_the_records(client):
     cid = _case(client, "Synthetic feedback not imported round trip")
-    view = preview(client, cid, _with(archive(ROWS), {**METADATA, **UNREADABLE}))
+    view = preview(client, cid, _with(archive(ROWS), {**METADATA, **UPLOAD_UNREADABLE}))
     expected = [(item["member_path"], item["reason"]) for item in view["feedback"]["not_imported"]]
     job = complete(client, cid, view)
     assert job["stage"] == "done" and job["result"]["ok"] == 2
@@ -179,7 +193,7 @@ def test_members_not_imported_are_counted_apart_from_the_transactions(client):
         ("synthetic/README", "non_csv_member"), ("synthetic/other.csv", "unknown_schema")]
     assert (plan["stats"]["total"], plan["stats"]["ok"], plan["stats"]["skipped"], plan["stats"]["unresolved"]) == (1, 1, 0, 0)
     cid = _case(client, "Synthetic feedback counted apart")
-    view = preview(client, cid, content)
+    view = preview(client, cid, _with(archive([ROWS[0]]), {"synthetic/other.csv": "列一\n甲\n".encode()}))
     assert (view["feedback"]["transaction_total"], view["feedback"]["unresolved"]) == (1, 0)
     job = complete(client, cid, view)
     assert job["stage"] == "done"

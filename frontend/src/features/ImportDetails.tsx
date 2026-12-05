@@ -21,7 +21,8 @@ const feedbackReasons: Record<string, string> = {
   pdf_repeated_page: '已核证的文档复制页，回查原页',
   pdf_page_evidence_conflict: '页面证据不完整或互相矛盾',
   pdf_row_evidence_conflict: '行证据不完整或互相矛盾',
-  unsupported_attachment: '附件原件已保留，格式未适配，内部记录数量与资金内容尚未解释', non_business_attachment: 'Finder元数据附件，原件保留，不生成资金流水',
+  unsupported_attachment: '附件原件已保留，格式未适配，内部记录数量与资金内容尚未解释', non_business_attachment: '系统元数据文件，原件保留，不生成资金流水',
+  intake_member_unreadable: '成员未导入，原件已保留',
   system_metadata: '反馈包内的系统元数据文件，未作为来源资料导入', non_csv_member: '反馈包内的非 CSV 成员，未导入',
   unknown_schema: '反馈包内 CSV 的表头不属于已登记的反馈表，未导入', invalid_archive: '反馈包内成员数据损坏（校验不符），未导入',
   invalid_encoding: '反馈包内成员的编码无法识别，未导入', binary_member: '反馈包内成员含二进制内容，未导入',
@@ -114,6 +115,8 @@ export function TableSummary({ summary, complete = false, uncertain = false }: {
   return <section className="resume-summary" aria-label="表格自动识别与全量校验汇总">
     <p><strong>表格自动识别 · 全量校验</strong></p>
     <p>来源记录 {summary.record_total} 条 · 可靠识别流水 {summary.accepted} 条 · 已配对冲正/撤销 {summary.cancelled ?? 0} 条（双方均不计有效资金） · 未计入资金流水 {summary.unresolved} 条 · 无资金变动 {summary.non_monetary} 条 · 非交易记录 {summary.non_transaction} 条 · 辅助资料 {summary.auxiliary} 条</p>
+    {summary.accepted === 0 && (summary.documents_kept ?? 0) > 0 && <p role="status">已收下 {summary.documents_kept} 份资料，暂不能读取为流水。</p>}
+    {(summary.member_failures ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未导入的文件">{summary.member_failures!.map(failure => <li key={failure.member_path}>未导入：{/(^|\/)worksheets\/\d{4}$/.test(failure.member_path) ? failure.reason : `${failure.member_path}（${failure.reason}）`}{failure.detail && <span className="ft-member-failure-detail">读取提示：{failure.detail}</span>}</li>)}</ul>}
     {(summary.reason_counts.unsupported_attachment ?? 0) > 0 && <p role="note">有 {summary.reason_counts.unsupported_attachment} 份附件格式尚未适配，已保留原件。每份按一个来源条目登记，内部交易数量与金额未知，不能将此结果理解为整个目录已完整解析。</p>}
     <p>{complete ? '自动处理已完成，未计入资金流水的记录已' : uncertain ? '处理结果待核实。未计入资金流水的记录按规则' : '未计入资金流水的记录按规则'}保留来源和原因，无需逐条确认；这些记录不参与金额、交易笔数和关系统计。</p>
     {(summary.cancelled ?? 0) > 0 && <p>已配对记录保留来源和核验依据，双方退出有效资金统计；退款、退货或仅有负号的记录不据此排除。</p>}

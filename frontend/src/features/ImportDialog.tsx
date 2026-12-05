@@ -273,7 +273,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
   const notImported = attachment ? feedback?.not_imported?.find(entry => selected?.memberPaths.includes(entry.member_path)) : undefined;
   const attachmentReason = attachment && countsKnown && (notImported?.reason ?? (needsReview ? 'unsupported_attachment' : counts.auxiliary ? 'non_business_attachment' : undefined));
   const unacceptedUnit = selected?.containsAttachments ? '项' : '行';
-  const directOriginal = !!item && !item.directory && /\.(csv|tsv|txt|xls|xlsx|pdf)$/i.test(item.filename);
+  const directOriginal = !!item && !item.directory && /\.(csv|tsv|txt|dat|xls|xlsx|xlsm|et|html?|docx|pdf)$/i.test(item.filename);
   const close = () => { fileActionLifetime.current.abort(); flow?.stop('已关闭进度；未启动文件未上传，已提交任务继续处理'); onClose(); };
   const fileAction = async (kind: ImportFileAction | 'report', sourceId: string, filename: string, fromMenu = false) => {
     const signal = fileActionLifetime.current.signal;
@@ -383,7 +383,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
       </button>}
     </>}>
     {complete && <div className="ft-sr-only" role="status" aria-label="导入完成"><span>{classified ? '自动处理完成' : '流水已写入当前案件'}</span><p>{classified && <>已保存 {feedback?.record_total ?? summary?.record_total} 条记录 · </>}新增流水记录 {summary?.effective_added ?? result?.ok ?? 0} 条 · 重复 {result?.rows_dup ?? 0} 条 · {feedback ? <>已配对冲正/撤销 {feedback.cancelled ?? 0} 条（双方均不计有效资金） · 无资金变动 {feedback.non_monetary} 条 · 未计入资金流水 {unresolvedCount(feedback)} 条 · 来源反馈 {feedback.non_transaction} 条 · 辅助资料 {feedback.auxiliary} 条</> : summary ? <>未计入资金流水 {summary.unresolved} 条 · 已配对冲正/撤销 {summary.cancelled ?? 0} 条（双方均不计有效资金） · 无资金变动 {summary.non_monetary} 条 · 非交易记录 {summary.non_transaction} 条 · 辅助资料 {summary.auxiliary} 条</> : <>跳过 {result?.skipped ?? 0} 行</>}</p></div>}
-    <input className="ft-file-input" ref={fileInput} id={fileId} aria-label="选择流水文件" aria-describedby={!expanded ? `${fileId}-hint ${fileId}-group` : undefined} tabIndex={-1} type="file" multiple accept={intakeEnabled ? ".csv,.tsv,.txt,.xlsx,.xls,.zip,.rar,.pdf" : ".csv,.tsv,.txt,.xlsx,.xls,.zip,.rar"} disabled={!intakeAvailable} onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ''; receive(() => files); }} />
+    <input className="ft-file-input" ref={fileInput} id={fileId} aria-label="选择流水文件" aria-describedby={!expanded ? `${fileId}-hint ${fileId}-group` : undefined} tabIndex={-1} type="file" multiple accept={intakeEnabled ? ".csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.et,.html,.htm,.docx,.zip,.rar,.7z,.pdf" : ".csv,.tsv,.txt,.dat,.xlsx,.xls,.xlsm,.et,.html,.htm,.docx,.zip,.rar,.7z"} disabled={!intakeAvailable} onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ''; receive(() => files); }} />
     {client.previewDirectory && <input className="ft-file-input" id={directoryId} tabIndex={-1} aria-label="选择整个文件夹" type="file" multiple ref={element => { directoryInput.current = element; element?.setAttribute('webkitdirectory', ''); }} disabled={!intakeAvailable} onChange={event => { const files = Array.from(event.target.files ?? []); event.target.value = ''; receive(() => files, true); }} />}
     {expanded && !!state.items.length && <ImportStepper items={stepItems} processing={processing} total={stepTotal} confirmed={stepConfirmed} animateCompletion={resume?.stage !== 'done'} />}
     {state.error && <p className="error-banner" role="alert">{state.error}</p>}
@@ -416,7 +416,7 @@ export function ImportDialog({ target, client, scopeSignal, resume, actions, onC
                 第 {currentIssue.notes.map(note => note.source_row).join('、')} 行</>}）</>}
           </p> : preview?.layout_model_trial_conflict ? <p>本方字段存在冲突。调整映射后重新预览。</p>
             : <p>原列、说明原行和全表流水已核证。可开始导入。</p>}</div>}
-          {attachment && <p role="note">{attachmentReason ? feedbackReason(attachmentReason) : '附件内容暂不可预览。'}</p>}
+          {attachment && <p role="note">{selected?.failure ? `未导入：${selected.failure}` : attachmentReason ? feedbackReason(attachmentReason) : '附件内容暂不可预览。'}</p>}
 
           {complete && (item.job?.resumed_after_restart || item.resume?.resumed_after_restart) && <p className="source-note" role="status">{item.job?.resumed_notice ?? item.resume?.resumed_notice ?? RESUMED_LINE}。</p>}
           {item.error && <div className={unknown || complete || item.phase === 'skipped' ? 'warning-banner' : 'error-banner'} role="alert"><span>{item.error}</span>{unknown && <p>导入结果暂无法确认，请重新查询进度，确认前不会再次提交。</p>}{unknown && item.importId && <button className="button secondary" onClick={() => void flow?.query(item.id)}>重新查询进度</button>}{item.phase === 'failed' && item.importId && (item.preview || item.resume?.source_available) && item.job?.recoverable !== false && <button className="button secondary" onClick={() => void flow?.repreview(item.id)}>{item.preview ? '重新预览后重试' : '重试恢复预览'}</button>}</div>}

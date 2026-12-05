@@ -1,4 +1,20 @@
 /* Shared import state for both entry points. Hosts own HTTP, leases and refresh. */
+// One folder request carries at most these (the server's multipart and size
+// bounds). A folder is never split here: separate requests would lose readings
+// that belong to the whole upload, such as another file's currency note. The
+// server splits an over-limit ZIP into batches itself and keeps them, so a
+// larger folder is refused with that advice. A file the server must refuse on
+// its own still goes alone, so it never takes its neighbours with it.
+const FOLDER_FILES = 1000, FOLDER_BYTES = 300 * 1024 * 1024, FOLDER_FILE_BYTES = 256 * 1024 * 1024;
+export const FOLDER_LIMIT_MESSAGE = '所选文件夹超过 1000 个文件或 300 MB，不能作为一次导入读取。请压缩为 ZIP（不超过 300 MB）后上传，系统会自动分批并按整份资料判断币种；也可以分成较小的文件夹分别导入。';
+
+export function folderBatches(files) {
+  const alone = files.filter(file => file.size > FOLDER_FILE_BYTES);
+  const rest = files.filter(file => !(file.size > FOLDER_FILE_BYTES));
+  if (rest.length > FOLDER_FILES || rest.reduce((total, file) => total + (file.size ?? 0), 0) > FOLDER_BYTES) return null;
+  return [...alone.map(file => [file]), ...(rest.length ? [rest] : [])];
+}
+
 export function hasFixedPdfLayout(preview) {
   const profile = preview?.table_summary?.profile;
   return profile === 'pdf-review-v1' || profile === 'pdf-text-ledger-v1' || profile === 'pdf-text-observation-v1';
@@ -15,7 +31,7 @@ export function createImportWorkflow(options) {
   const current = (item, token) => alive() && items.includes(item) && item.request === token;
   const active = item => ['uploading', 'previewing', 'committing', 'polling'].includes(item.phase);
   function publish() {
-    snapshot = { items: items.map(({ files, clockStart, timed, autoCancelled, ...item }) => ({ ...item })), selectedId, reading, running, stopped, error, dataVersion, withdrawing };
+    snapshot = { items: items.map(({ files, clockStart, timed, autoCancelled, prepared, ...item }) => ({ ...item })), selectedId, reading, running, stopped, error, dataVersion, withdrawing };
     for (const listener of listeners) listener();
   }
   function task(item) {
@@ -43,8 +59,16 @@ export function createImportWorkflow(options) {
   function accept(item, value) {
     if (value.case_id !== options.target.caseId || item.importId && value.import_id !== item.importId) throw new Error('预览与当前案件导入记录不一致。');
     item.importId = value.import_id; if (!item.directory) item.filename = value.filename; item.preview = value;
+    if (value.batch) item.batch = value.batch;
     item.mode = value.mode; item.mapping = { ...value.mapping }; item.mappingDrafts[value.mode] = item.mapping; item.referencePolicy = value.reference_policy === 'transaction-reference-v1';
     if (!item.selectionInitialized) { item.marked = value.self_accounts_in_file.map(account => account.account); item.selectionInitialized = true; }
+    // An upload over a package limit arrives as batches of whole members; each
+    // further batch is already a ready import and needs no second upload.
+    if (value.next_batches?.length) {
+      // Each batch is already a ready import: one not committed stays in the import records.
+      const batches = value.next_batches.map(batch => Object.assign(makeItem(batch.filename), { prepared: batch, batch: batch.batch, materialGroupId: item.materialGroupId }));
+      items.splice(items.indexOf(item) + 1, 0, ...batches);
+    }
     update(item, { dirty: false, phase: 'ready', error: '', referenceReview: undefined });
   }
   function stop(message = '已停止后续文件；已提交任务继续处理') {
@@ -63,6 +87,29 @@ export function createImportWorkflow(options) {
       const timer = setTimeout(finish, 300);
       signal.addEventListener('abort', finish, { once: true });
     });
+  }
+  // While a first preview runs, its progress channel reports the rows read.
+  function watchPreview(item, token, previewId) {
+    const controller = new AbortController(), stop = () => controller.abort();
+    lifetime.signal.addEventListener('abort', stop, { once: true });
+    void (async () => {
+      while (!controller.signal.aborted && current(item, token)) {
+        await pause(controller.signal);
+        if (controller.signal.aborted) break;
+        try {
+          const job = await options.client.job(previewId, controller.signal);
+          if (!controller.signal.aborted && current(item, token) && job.stage === 'previewing'
+            && job.import_id === previewId && job.case_id === options.target.caseId) {
+            // Before any row is read the server may say why the preview waits (a startup redo).
+            const note = !job.done && job.message && job.message !== '正在识别文件…' ? job.message : undefined;
+            if (job.done > (item.rowsRead ?? 0) || note !== item.previewNote) {
+              item.rowsRead = Math.max(job.done, item.rowsRead ?? 0) || undefined; item.previewNote = note; publish();
+            }
+          }
+        } catch { /* Not reading yet, or already finished: the preview itself reports. */ }
+      }
+    })();
+    return () => { stop(); lifetime.signal.removeEventListener('abort', stop); };
   }
   async function poll(item, token, queryingOnly, signal) {
     update(item, { phase: 'polling', error: '', loadingMembers: false, queryingOnly });
@@ -145,11 +192,17 @@ export function createImportWorkflow(options) {
         if (items.some(item => active(item) || item.phase === 'unknown')) break;
         const item = items.find(row => row.phase === 'queued');
         if (!item) break;
-        const token = ++item.request, selected = item.files; item.files = [];
-        update(item, { phase: 'uploading' });
+        const token = ++item.request, selected = item.files, prepared = item.prepared; item.files = []; item.prepared = undefined;
+        update(item, { phase: 'uploading', rowsRead: undefined, previewNote: undefined });
+        const previewId = !prepared && options.client.reportsPreviewProgress ? crypto.randomUUID().replaceAll('-', '') : undefined;
+        const unwatch = previewId ? watchPreview(item, token, previewId) : () => {};
         try {
-          const value = item.directory ? await options.client.previewDirectory(selected, lifetime.signal)
-            : await options.client.preview(selected[0], lifetime.signal);
+          let value;
+          try {
+            const progress = previewId ? [previewId] : [];
+            value = prepared ?? (item.directory ? await options.client.previewDirectory(selected, lifetime.signal, ...progress)
+              : await options.client.preview(selected[0], lifetime.signal, ...progress));
+          } finally { unwatch(); }
           if (!current(item, token)) return;
           accept(item, value);
           // Only a fresh upload can authorize automatic submission. Repreview,
@@ -177,7 +230,11 @@ export function createImportWorkflow(options) {
       if (!alive() || token !== intake || !files.length) return;
       if (directory && !options.client.previewDirectory) throw new Error('当前宿主不支持文件夹导入，请选择文件或压缩包。');
       const directoryPath = files[0].webkitRelativePath || files[0].name;
-      const accepted = directory ? [makeItem(directoryPath.includes('/') ? directoryPath.split('/')[0] : '所选文件夹', files, true)]
+      const folder = directoryPath.includes('/') ? directoryPath.split('/')[0] : '所选文件夹';
+      const parts = directory ? folderBatches(files) : null;
+      if (directory && !parts) throw new Error(FOLDER_LIMIT_MESSAGE);
+      const accepted = directory ? parts.map(group => makeItem(group.length === 1 && group[0].size > FOLDER_FILE_BYTES
+        ? (group[0].webkitRelativePath || group[0].name) : folder, group, true))
         : files.map(file => makeItem(file.name, [file]));
       const materialGroupId = crypto.randomUUID().replaceAll('-', '');
       for (const item of accepted) item.materialGroupId = materialGroupId;

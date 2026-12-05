@@ -822,7 +822,13 @@ def _provenance_metadata(provenance, filename, mode, rows, *, _row_refs=None):
     # Extensionless uploads use CSV in the service; preserve that same format
     # contract without inventing an extension in the recorded source name.
     suffix = (Path(filename).suffix.lower() or ".csv") if isinstance(filename, str) else ""
-    archive_suffix = suffix in (".zip", ".rar")
+    if table_source and suffix == ".dat":
+        suffix = ".txt"  # DAT is read as text when its encoding and delimiter are certain.
+    if table_source and suffix in {".xls", ".xlsx", ".xlsm", ".et", ".html", ".htm", ".docx"}:
+        # A workbook is read by its leading bytes and keeps its real name; the
+        # parser version records the reading (BIFF or XLSX) that name stands for.
+        suffix = ".xls" if source["parser_version"] in table_import.XLS_READER_PROFILES else ".xlsx"
+    archive_suffix = suffix in (".zip", ".rar", ".7z")
     if (not isinstance(source.get("source_id"), str)
             or not re.fullmatch(r"[0-9a-f]{12,32}", source["source_id"])
             or not isinstance(source.get("sha256"), str)
@@ -856,16 +862,16 @@ def _provenance_metadata(provenance, filename, mode, rows, *, _row_refs=None):
                              else (*MODE_FIELDS.get(mode, []), "_time2", "self_account", "self_name"))
                    or not isinstance(v, str) or not v.strip() for k, v in mapping.items())
             or (not table_source and not _validate(mapping, mode))
-            or suffix not in (".csv", ".tsv", ".txt", ".xlsx", ".xls", ".zip", ".rar")
+            or suffix not in (".csv", ".tsv", ".txt", ".xlsx", ".xls", ".zip", ".rar", ".7z")
             or (source.get("parser_version") in table_import.STANDALONE_XLS_PROFILES and suffix != ".xls")
             or (source.get("parser_version") in table_import.TRIAL_XLSX_PROFILES and suffix != ".xlsx")
             or (source.get("parser_version") == table_import.CODED_BANK_CSV_TRIAL_PROFILE and suffix != ".csv")
             or (suffix in (".xlsx", ".xls")) != bool(source.get("sheet"))
             or (source["row_kind"] == "worksheet_row" and suffix not in (".xlsx", ".xls"))
-            or (source["row_kind"] == "csv_record" and suffix in (".xlsx", ".xls", ".zip", ".rar"))
+            or (source["row_kind"] == "csv_record" and suffix in (".xlsx", ".xls", ".zip", ".rar", ".7z"))
             or archive_suffix != (source["row_kind"] == "archive_record" or table_source and source["parser_version"] in table_archive.SUPPORTED_PROFILES)
             or (table_source and (source["parser_version"] in table_archive.SUPPORTED_PROFILES) != archive_suffix)
-            or (suffix == ".rar" and not (table_source and source["parser_version"] in table_import.NATIVE_OBSERVATION_PROFILES))):
+            or (suffix in (".rar", ".7z") and not (table_source and source["parser_version"] in table_import.NATIVE_OBSERVATION_PROFILES))):
         raise ImportError("来源元数据无效")
     if suffix == ".zip" and not table_source:
         from .feedback_import import SUPPORTED_PROFILES, MAPPING
