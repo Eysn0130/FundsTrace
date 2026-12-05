@@ -46,12 +46,12 @@ import re
 import unicodedata
 
 
-POLICY = "table-structure-reading-v1"
+POLICY = "table-structure-reading-v2"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
 RECEIPT_KEY = "table_structure"
-VERSION = 1
+VERSION = 2
 REPREVIEW = "table_structure_repreview"
 REPREVIEW_MESSAGE = "表头、表尾和本方账号的读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。"
 AFFECTED = "_table_structure_affected"
@@ -62,6 +62,9 @@ NAMED_ACCOUNT_BASIS = "own_account_in_name"
 FOOTER_REASON = "footer_note"
 FOOTER_TEXT = "表尾说明（打印时间、以下空白等）不计入资金统计"
 TOTAL_REASON = "total_line"
+# A counted row with a time that reads like a total its rows do not make (F75).
+TOTAL_QUESTION_FIELD = "total_line_question"
+TOTAL_QUESTION_CODE = "total_mismatch_counted"
 SUMMARY_ROW_REASON = "summary_row"
 SUMMARY_ROW_DEFAULT = "汇总行，未计入：与同一工作簿明细表当天同方向同币种各行之和相等"
 SUMMARY_ROW_TEXT = "汇总行，未计入：金额等于同一工作簿明细表当天同方向同币种各行之和（{items}）"

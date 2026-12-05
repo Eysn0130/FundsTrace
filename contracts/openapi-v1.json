@@ -10339,6 +10339,14 @@
             "title": "Profile",
             "type": "string"
           },
+          "question_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Counted rows with a question attached, by question.",
+            "title": "Question Counts",
+            "type": "object"
+          },
           "reason_counts": {
             "additionalProperties": {
               "type": "integer"

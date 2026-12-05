@@ -789,7 +789,7 @@ def _ledger_key(books, r, default_currency=""):
 
 # Session-level readings a committed source records with its provenance:
 # {name: the versions it may state}. A reading not named here is never stored.
-SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1"})}
+SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "table-structure-reading-v2"})}
 
 
 def valid_readings(readings):

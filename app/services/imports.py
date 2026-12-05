@@ -1228,6 +1228,9 @@ def _table_summary(plan, filename=None):
     # rows were all left as an unknown table, is listed as not imported.
     headerless = {document["member_path"]: document["sheet"] for document in plan["documents"]
                   if document.get("sheet") and "role" not in document and document.get("header_row") is None}
+    # Rows counted with a question attached (a total its rows do not make, F75).
+    questions = sum(table_import.table_structure_reading.TOTAL_QUESTION_FIELD in record["details"]
+                    for record in plan["records"] if record["disposition"] == "accepted")
     if headerless:
         counts = dict.fromkeys(headerless, 0)
         for record in plan["records"]:
@@ -1251,6 +1254,8 @@ def _table_summary(plan, filename=None):
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             **({"member_failures": failures} if failures else {}),
             **({"documents_kept": kept} if kept else {}),
+            **({"question_counts": {table_import.table_structure_reading.TOTAL_QUESTION_FIELD: questions}}
+               if questions else {}),
             "mapping_evidence": [{key: str(value) for key, value in entry.items()}
                                  for entry in plan["mapping_evidence"]],
             "unsupported_attachments": stats["reason_counts"].get("unsupported_attachment", 0),
@@ -2705,6 +2710,12 @@ def _run(import_id):
                     raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
                 former_session = (is_table and request.get(table_structure_reading.SESSION_KEY)
                                   != table_structure_reading.VERSION)
+                if (former_session and request.get(table_structure_reading.SESSION_KEY) is not None
+                        and profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)):
+                    # A ready previewed by an earlier version of this reading
+                    # (totals, row groups and the own account read otherwise
+                    # since, F75) needs a new preview.
+                    raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW])
                 former = lambda: _parse(source, run_mode, run_mapping, **{**run_options, "structure_reading": False})
                 if parsed is None:
                     try:
