@@ -1348,23 +1348,49 @@ def test_a_second_carrier_left_out_keeps_the_flows_as_a_fresh_upload_would_own_t
     assert sorted(row["importing"][0] for row in owned if row["links"] == 1) == ["statement-carrier.csv:3", "statement.csv:3"]
 
 
-def test_apply_with_nothing_left_to_read_settles_at_once(client, database, old_case, monkeypatch):
-    """Review 中3: no readable original left, the case is never left pending."""
+def retained(database, cid):
+    [session] = database.q_raw("""select s.import_id,s.suffix from import_sessions s join import_source_operations o
+        on o.case_id=s.case_id and o.source_id=s.import_id and o.active where s.case_id=?""", [cid])
+    return session
+
+
+def test_apply_with_no_original_left_to_read_settles_at_once(client, database, old_case, monkeypatch):
+    """Review 中3: no registered original left (cleaned up after its retention), never left pending."""
     cid = old_case
     upgrade(monkeypatch)
     upgrade_reread.run_pending()
     assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
-    [session] = database.q_raw("""select s.import_id,s.suffix from import_sessions s join import_source_operations o
-        on o.case_id=s.case_id and o.source_id=s.import_id and o.active where s.case_id=?""", [cid])
-    imports._path(session["import_id"], session["suffix"]).unlink()  # the retained original is gone
+    session = retained(database, cid)
+    imports._path(session["import_id"], session["suffix"]).unlink()
+    database.x("update import_sessions set source_state='cleaned' where import_id=?", [session["import_id"]])
     applied = client.post(f"/api/v1/cases/{cid}/reread/apply").json()
-    assert (applied["state"], applied["queued"]) == ("none", False)
+    assert (applied["state"], applied["queued"], applied["needs_review"]) == ("none", False, [])
     row = database.q_raw("select generation,state from case_rereads where case_id=?", [cid])[0]
     assert (row["generation"], row["state"]) == (upgrade_reread.REREAD_GENERATION, "none")
-    upgrade_reread.wait_idle()
 
 
-def test_a_case_queued_whose_originals_went_meanwhile_is_settled_by_the_worker(client, database, old_case, monkeypatch):
+def test_an_original_unreadable_for_now_is_listed_and_read_once_it_is_back(client, database, old_case, monkeypatch):
+    """Review of 718ebbe: a moved original (or an unmounted volume) is never recorded as read."""
+    cid = old_case
+    upgrade(monkeypatch)
+    upgrade_reread.run_pending()
+    assert client.post(f"/api/v1/cases/{cid}/reread/revert").status_code == 200
+    session = retained(database, cid)
+    path = imports._path(session["import_id"], session["suffix"])
+    moved = path.with_name(path.name + ".moved")
+    path.rename(moved)
+    applied = client.post(f"/api/v1/cases/{cid}/reread/apply").json()
+    assert (applied["state"], applied["queued"]) == ("none", False)
+    assert [(item["source_id"], item["reason"]) for item in applied["needs_review"]] == [(session["import_id"], "source_missing")]
+    moved.rename(path)  # the original is back
+    assert cid in upgrade_reread._due()
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    current = status(client, cid)
+    assert current["state"] == "current" and current["needs_review"] == []
+    assert counted(client, cid) == (3, "150.00")
+
+
+def test_a_case_queued_whose_original_went_meanwhile_is_settled_by_the_worker(client, database, old_case, monkeypatch):
     cid = old_case
     upgrade(monkeypatch)
     with database.transaction():
@@ -1373,15 +1399,18 @@ def test_a_case_queued_whose_originals_went_meanwhile_is_settled_by_the_worker(c
 
     def due():
         if not gone:  # the original goes after "apply" queued the case, before the worker reads it
-            [session] = database.q_raw("select import_id,suffix from import_sessions where case_id=?", [cid])
-            imports._path(session["import_id"], session["suffix"]).unlink()
-            gone.append(True)
+            session = retained(database, cid)
+            path = imports._path(session["import_id"], session["suffix"])
+            path.rename(path.with_name(path.name + ".moved"))
+            gone.append(path)
         return real()
 
     monkeypatch.setattr(upgrade_reread, "_due", due)
     assert client.post(f"/api/v1/cases/{cid}/reread/apply").json()["state"] == "pending"
     upgrade_reread.wait_idle()
-    assert gone and status(client, cid)["state"] == "none"
+    settled = status(client, cid)
+    assert gone and settled["state"] == "none" and [item["reason"] for item in settled["needs_review"]] == ["source_missing"]
+    assert database.q_raw("select generation from case_rereads where case_id=?", [cid])[0]["generation"] == 0
 
 
 def test_a_review_whose_originals_were_all_handled_says_so_and_finishes(client, database, make_case, monkeypatch):
@@ -1397,6 +1426,7 @@ def test_a_review_whose_originals_were_all_handled_says_so_and_finishes(client, 
     assert poll(client, cid, view["import_id"])["stage"] == "done"
     finished = status(client, cid)
     assert (finished["state"], finished["message"], finished["needs_review"]) == ("review", "待核原件已处理完", [])
+    assert finished["rereadable"] == 0  # "完成重读" reads nothing more here
     done = client.post(f"/api/v1/cases/{cid}/reread/apply").json()  # 完成重读
     assert (done["state"], done["queued"]) == ("none", False)
 

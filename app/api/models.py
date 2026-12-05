@@ -1001,6 +1001,7 @@ class RereadStatus(ContractModel):
     needs_review: list[RereadSkippedSource]
     queued: bool | None = None
     large: bool = False
+    rereadable: int | None = None
 
 
 class ImportSessionList(ContractModel):

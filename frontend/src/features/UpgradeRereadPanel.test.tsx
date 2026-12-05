@@ -82,7 +82,7 @@ describe('a re-read that waits for the user', () => {
     const applyReread = vi.fn(async () => (current = { ...status({ state: 'pending', summary: null, message: null }), queued: true }));
     render(<UpgradeRereadPanel client={client({ reread: async () => current, applyReread })} caseId="7" scopeSignal={new AbortController().signal} />);
     expect(await screen.findByText('案件较大，待案件包分片功能上线后再重读')).toBeTruthy();
-    expect(screen.getByText('重读后暂时无法导出案件包。')).toBeTruthy();
+    expect(screen.getByText(/^重读后暂时无法导出案件包：重读保留旧登记的原行记录/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '立即重读' }));
     expect(await screen.findByText('已排队：其他案件正在重读，完成后自动开始。')).toBeTruthy();
     // Said explicitly: the service refuses a large case's re-read without it.
@@ -106,18 +106,26 @@ describe('a re-read that waits for the user', () => {
         applyReread })} caseId="7" scopeSignal={new AbortController().signal} />);
       fireEvent.click(await screen.findByRole('button', { name: '立即重读' }));
       expect(screen.queryByRole('button', { name: ordinary })).toBeNull();
-      expect(screen.getByText('重读后暂时无法导出案件包。')).toBeTruthy();
+      expect(screen.getByText(/^重读后暂时无法导出案件包：重读保留旧登记的原行记录/)).toBeTruthy();
       await waitFor(() => expect(applyReread).toHaveBeenCalledWith(expect.any(AbortSignal), { forceLarge: true }));
     });
 
-  it('finishes a review whose originals were all handled, without an empty list', async () => {
+  it('finishes a review whose originals were all handled, saying what it reads again', async () => {
     const applyReread = vi.fn(async () => status({ state: 'none', summary: null, message: null }));
     const { container } = render(<UpgradeRereadPanel client={client({ reread: async () => status({ state: 'review', summary: null,
-      message: '待核原件已处理完', needs_review: [] }), applyReread })} caseId="7" scopeSignal={new AbortController().signal} />);
+      message: '待核原件已处理完', needs_review: [], rereadable: 2 }), applyReread })} caseId="7" scopeSignal={new AbortController().signal} />);
     expect(await screen.findByText('待核原件已处理完')).toBeTruthy();
     expect(container.querySelector('ul')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '完成重读' }));
+    fireEvent.click(screen.getByRole('button', { name: '完成重读（将重读其余 2 份原件）' }));
     await waitFor(() => expect(applyReread).toHaveBeenCalledOnce());
+  });
+
+  it('lists an original it cannot read now without offering a preview of it', async () => {
+    render(<UpgradeRereadPanel client={client({ reread: async () => status({ state: 'none', summary: null, message: null,
+      needs_review: [{ source_id: 'a'.repeat(32), filename: '合成 移走.csv', reason: 'source_missing' }] }),
+      reviewRereadSource: vi.fn(), imports: vi.fn() })} caseId="7" scopeSignal={new AbortController().signal} onReview={vi.fn()} />);
+    expect(await screen.findByText(/^合成 移走\.csv · 保存的原件暂时读不到/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重新预览' })).toBeNull();
   });
 
   it('retries without overriding the large-case wait', async () => {

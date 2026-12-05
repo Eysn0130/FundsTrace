@@ -7,6 +7,7 @@ const changes = { added: '新增', removed: '移除', changed: '内容变化', d
 const reasons: Record<string, string> = {
   reread_needs_review: '新版本读法需要重新预览确认映射',
   reread_held_at_write: '写入时出现预览时没有的待核行',
+  source_missing: '保存的原件暂时读不到（被移走或所在磁盘未连接），放回原处后下次启动会按新版本重读',
 };
 
 // Exact decimal strings as the service gives them; never converted to numbers.
@@ -92,7 +93,7 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
   const applyButton = (label: string) => <div className="upgrade-reread-confirm">
     <button className="button secondary" disabled={busy || !client.applyReread} onClick={() => void act(client.applyReread
       && (large ? (signal?: AbortSignal) => client.applyReread!(signal, { forceLarge: true }) : client.applyReread))}>{label}</button>
-    {large && <span className="source-note">重读后暂时无法导出案件包。</span>}</div>;
+    {large && <span className="source-note">重读后暂时无法导出案件包：重读保留旧登记的原行记录，案件超出案件包单个成员的上限，待案件包分片功能上线后可以导出。</span>}</div>;
   return <section className="upgrade-reread" aria-label="升级后重读">
     <h3>升级后按新版本重读</h3>
     {(state === 'running' || state === 'pending') && <p role="status">{state === 'running' && progress && progress.total
@@ -117,12 +118,14 @@ export function UpgradeRereadPanel({ client, caseId, scopeSignal, onChanged, onR
     {state === 'reverted' && <><p>已退回升级前的修订；之后启动不再自动重读这一版本。</p>
       {applyButton(large ? '立即重读' : '重新应用升级')}</>}
     {state === 'failed' && applyButton(large ? '立即重读' : '重新尝试')}
-    {state === 'review' && applyButton(!review.length ? '完成重读' : large ? '立即重读' : '重新尝试')}
+    {state === 'review' && applyButton(!review.length
+      ? (status.rereadable ? `完成重读（将重读其余 ${status.rereadable} 份原件）` : '完成重读')
+      : large ? '立即重读' : '重新尝试')}
     {state === 'deferred' && applyButton('立即重读')}
     {review.length > 0 && <div className="source-note"><p>以下原件按新版本读法需要核对，没有自动重读：</p>
       <ul>{review.map((item, index) => <li key={`${item.source_id}:${item.reason}:${index}`}>
         {`${item.filename} · ${reasons[item.reason] ?? item.reason}${item.rows ? `（${item.rows} 行）` : ''}`}
-        {client.reviewRereadSource && onReview && <> <button className="text-button" disabled={busy}
+        {client.reviewRereadSource && onReview && item.reason !== 'source_missing' && <> <button className="text-button" disabled={busy}
           onClick={() => void openReview(item.source_id)}>重新预览</button></>}</li>)}</ul></div>}
     {alert}
   </section>;

@@ -147,22 +147,30 @@ def _case_tables():
 def _eligible(case_id):
     """Retained originals of this case read otherwise now: their import used an older
     generation, or the readings their source records differ from this program's."""
+    return _candidates(case_id)[0]
+
+
+def _candidates(case_id):
+    """(readable, missing): the registrations read otherwise now whose retained original can be
+    read, and those whose original is registered as retained but cannot be read at the moment
+    (moved, or its volume not mounted). A withdrawn registration, a package-restored source or
+    a PDF has no original to read again and is in neither."""
     from . import imports
     rows = db.q_raw("""select s.*,o.batch_id,src.parser_version source_parser,src.readings_json source_readings
         from import_sessions s
         join import_sources src on src.case_id=s.case_id and src.source_id=s.import_id and src.origin='upload'
         join import_source_operations o on o.case_id=s.case_id and o.source_id=s.import_id and o.active
         where s.case_id=? and s.stage='done' order by s.created_at,s.import_id""", [case_id])
-    sources = []
+    sources, missing = [], []
     for row in rows:
         request = json.loads(row["request_json"] or "{}")
         older = request.get(imports.GENERATION_KEY, 0) < REREAD_GENERATION
         recorded = _recorded_readings(row["source_readings"]) != current_readings(row["source_parser"])
-        if ("mode" not in request or not (older or recorded)
-                or imports._table_profile(row) in imports._PDF_PROFILES or not imports._source_available(row)):
+        if ("mode" not in request or not (older or recorded) or imports._table_profile(row) in imports._PDF_PROFILES
+                or row["source_state"] != "retained"):
             continue
-        sources.append(row)
-    return sources
+        (sources if imports._source_available(row) else missing).append(row)
+    return sources, missing
 
 
 def _busy(case_id, own=()):
@@ -339,23 +347,26 @@ def _diff():
                        from both_sides group by {_K})
         select ranked.*, case when rank <= least(ub, ua) then 'changed' when side='a' then 'added' else 'removed' end kind
         from ranked join sizes using ({_K})""")
+    # Per original row, fixed-size fingerprints of its multisets (count and hash sum) and of its set
+    # of record digests: lists of every flow and record per row exceed the engine's 1 GiB budget on
+    # a million rows (measured) and cannot spill.
     db.x(f"""create temp table reread_keys as
-        with fb as (select {_K}, list(struct_pack(c := counted, d := fact_digest) order by counted, fact_digest) fi,
-                           list(struct_pack(c := counted, d := fact_digest, s := display_digest)
-                                order by counted, fact_digest, display_digest) di from reread_bflows group by {_K}),
-             fa as (select {_K}, list(struct_pack(c := counted, d := fact_digest) order by counted, fact_digest) fi,
-                           list(struct_pack(c := counted, d := fact_digest, s := display_digest)
-                                order by counted, fact_digest, display_digest) di from reread_aflows group by {_K}),
-             rb as (select {_K}, list(distinct record_digest order by record_digest) ri from reread_before group by {_K}),
-             ra as (select {_K}, list(distinct record_digest order by record_digest) ri from reread_after group by {_K}),
+        with fb as (select {_K}, count(*) n, sum(hash(counted, fact_digest)) fi,
+                           sum(hash(counted, fact_digest, display_digest)) di from reread_bflows group by {_K}),
+             fa as (select {_K}, count(*) n, sum(hash(counted, fact_digest)) fi,
+                           sum(hash(counted, fact_digest, display_digest)) di from reread_aflows group by {_K}),
+             rb as (select {_K}, sum(distinct record_digest) ri from reread_before group by {_K}),
+             ra as (select {_K}, sum(distinct record_digest) ri from reread_after group by {_K}),
              keys as (select {_K} from reread_before union select {_K} from reread_after),
              money as (select distinct {_K}, true is_content from reread_unmatched),
-             compared as (select keys.*, money.is_content, fb.fi bfi, fa.fi afi, fb.di bdi, fa.di adi, rb.ri bri, ra.ri ari
+             compared as (select keys.*, money.is_content, fb.n bn, fa.n an, fb.fi bfi, fa.fi afi, fb.di bdi, fa.di adi,
+                                 rb.ri bri, ra.ri ari
                           from keys left join money using ({_K}) left join fb using ({_K}) left join fa using ({_K})
                           left join rb using ({_K}) left join ra using ({_K}))
-        select {_K}, case when is_content then 'content' when bfi is distinct from afi then 'other'
+        select {_K}, case when is_content then 'content' when bn is distinct from an or bfi is distinct from afi then 'other'
                           when bdi is distinct from adi then 'display' else 'other' end kind
-        from compared where is_content or bfi is distinct from afi or bri is distinct from ari or bdi is distinct from adi""")
+        from compared where is_content or bn is distinct from an or bfi is distinct from afi
+           or bri is distinct from ari or bdi is distinct from adi""")
     counts = db.q_raw("""select count(distinct flow_id) filter (where kind='added' and side='a') added,
             count(distinct flow_id) filter (where kind='removed' and side='b') removed,
             count(distinct flow_id) filter (where kind='changed' and side='a') changed from reread_unmatched""")[0]
@@ -737,12 +748,15 @@ def reread_case(case_id):
         if not row.get("forced") and _large(case_id):
             _set(case_id, state="deferred")
             return "deferred"
-        sources = _eligible(case_id)
+        sources, missing = _candidates(case_id)
         previous = row
         with db.transaction():
             _set(case_id, state="running", progress_done=0, progress_total=len(sources),
                  attempts=(row.get("attempts") or 0) + 1)
-    prepared, skipped, staging = [], [], None
+    # An original that cannot be read now is listed, and the case is not recorded as read under
+    # this generation: it is read again at a start once the original is back (review of 718ebbe).
+    prepared, skipped, staging = [], [_review_item(old, MISSING) for old in missing], None
+    reached = REREAD_GENERATION if not missing else 0
     budget = [_PARSED_RECORDS]
     try:
         for done, old in enumerate(sources, 1):
@@ -804,7 +818,7 @@ def reread_case(case_id):
             analysis_snapshot.invalidate(case_id)
             if previous.get("snapshot_dir"):
                 _queue_folder(previous["snapshot_dir"])
-            _set(case_id, generation=REREAD_GENERATION, state="current", snapshot_dir=str(staging), staging_dir=None,
+            _set(case_id, generation=reached, state="current", snapshot_dir=str(staging), staging_dir=None,
                  summary_json=json.dumps(summary, ensure_ascii=False), write_revision=analysis_snapshot.revision(case_id),
                  progress_done=len(sources), code_identity=imports.code_identity(), attempts=0, forced=False,
                  tracked_digest=_tracked_digest(case_id), review_json=json.dumps(skipped, ensure_ascii=False))
@@ -818,7 +832,7 @@ def reread_case(case_id):
             # reading label alone differs records the current one, without rewriting a record (review 中1).
             _mark_read(case_id, [old for old, *_ in prepared], unchanged.args[0] if unchanged.args else ())
             state = previous.get("state") if previous.get("state") in ("current", "reverted") else "none"
-            _set(case_id, generation=REREAD_GENERATION, staging_dir=None, attempts=0, forced=False, state=state,
+            _set(case_id, generation=reached, staging_dir=None, attempts=0, forced=False, state=state,
                  progress_done=len(sources), review_json=json.dumps(skipped, ensure_ascii=False),
                  **_unreachable(previous, state))
         _drain_folders()
@@ -827,7 +841,7 @@ def reread_case(case_id):
         _discard(prepared, staging)
         with db.transaction():
             # Not one source of the case is written: the user reviews before any new reading applies.
-            _set(case_id, generation=REREAD_GENERATION, staging_dir=None, state="review", attempts=0, forced=False,
+            _set(case_id, generation=reached, staging_dir=None, state="review", attempts=0, forced=False,
                  review_json=json.dumps([*skipped, *reasons.args[0]], ensure_ascii=False), **_unreachable(previous, "review"))
         _drain_folders()
         return "review"
@@ -840,7 +854,7 @@ def reread_case(case_id):
         diagnostics.record("import_failed", error=error, code="upgrade_reread_failed")
         _discard(prepared, staging)
         with db.transaction():
-            _set(case_id, generation=REREAD_GENERATION, staging_dir=None, state="failed", attempts=0, forced=False,
+            _set(case_id, generation=reached, staging_dir=None, state="failed", attempts=0, forced=False,
                  summary_json=json.dumps({"error": type(error).__name__}, ensure_ascii=False),
                  **_unreachable(previous, "failed"))
         _drain_folders()
@@ -848,10 +862,17 @@ def reread_case(case_id):
 
 
 def _mark_read(case_id, originals, labels):
-    """Inside a transaction: these registrations read as this generation reads them."""
+    """Inside a transaction: these registrations read as this generation reads them.
+
+    Written after the compared write rolled back, in a transaction of its own (DuckDB has no
+    savepoint to keep it in that one): the write lock is released in between, so a label is
+    recorded only on a registration still active; at worst a registration withdrawn meanwhile
+    keeps its old label, with no effect on the case's facts."""
     from . import imports
     for source_id, reading in labels:
-        db.x("update import_sources set readings_json=? where case_id=? and source_id=?", [reading, case_id, source_id])
+        db.x("""update import_sources set readings_json=? where case_id=? and source_id=? and exists (select 1
+                from import_source_operations o where o.case_id=? and o.source_id=? and o.active)""",
+             [reading, case_id, source_id, case_id, source_id])
     for old in originals:
         current = db.q_raw("select request_json from import_sessions where import_id=?", [old["import_id"]])
         request = json.loads(current[0]["request_json"] or "{}") if current else None
@@ -948,13 +969,25 @@ def _drain():
             counts["reread" if outcome in ("current", "unchanged") else "skipped"] += 1
 
 
+def _settle(case_id, missing, **fields):
+    """Inside a transaction: a case with nothing readable to read again. With no registered original
+    left, it is read as this generation reads it; registered originals unreadable now are listed
+    (``source_missing``) and the generation stays behind, so a start reads them once they are back."""
+    if missing:
+        _set(case_id, generation=0, state="none", progress_done=0, progress_total=0,
+             review_json=json.dumps([_review_item(old, MISSING) for old in missing], ensure_ascii=False), **fields)
+    else:
+        _set(case_id, generation=REREAD_GENERATION, state="none", progress_done=0, progress_total=0, **fields)
+
+
 def _settle_pending():
-    """A case left pending that has nothing to read again any more (its originals went meanwhile)
-    is read as this generation reads it, so its panel never waits for a run that will not come."""
+    """A case left pending with nothing readable to read again any more is settled, so its
+    panel never waits for a run that will not come."""
     with db.transaction():
         for row in db.q_raw("select case_id from case_rereads where state='pending'"):
-            if not _eligible(row["case_id"]):
-                _set(row["case_id"], generation=REREAD_GENERATION, state="none", progress_done=0, progress_total=0)
+            sources, missing = _candidates(row["case_id"])
+            if not sources:
+                _settle(row["case_id"], missing)
 
 
 def run_pending():
@@ -1022,14 +1055,16 @@ def status(case_id):
         blocked = _blocked(case_id, row) if state == "current" else None
         review = _still_to_review(case_id, row)
         message = _message(summary) if summary else _state_message(state)
+        rereadable = None
         if state == "review" and not review:
             message = REVIEWED  # the user went through every original the write held
+            rereadable = len(_eligible(case_id))  # what "完成重读" reads again
         return {"case_id": str(case_id), "generation": REREAD_GENERATION, "state": state,
                 "progress": {"done": row.get("progress_done", 0), "total": row.get("progress_total", 0)}
                 if state in ("running", "pending") else None,
                 "summary": summary, "message": message,
                 "revert_available": state == "current" and blocked is None, "revert_blocked": blocked,
-                "needs_review": review, "large": _large(case_id)}
+                "needs_review": review, "large": _large(case_id), "rereadable": rereadable}
 
 
 def _still_to_review(case_id, row):
@@ -1061,6 +1096,8 @@ def review_preview_sync(cancelled, case_id, source_id):
 
 
 DEFERRED = "案件较大，待案件包分片功能上线后再重读"
+# A registered original that cannot be read at the moment: listed, never recorded as read.
+MISSING = "source_missing"
 REVIEWED = "待核原件已处理完"
 _STATES = {
     "deferred": DEFERRED,
@@ -1180,12 +1217,12 @@ def apply(case_id, force_large=False):
             raise ServiceError(409, "reread_apply_unavailable", "当前没有可以重新应用的升级重读")
         if _busy(case_id):
             raise ServiceError(409, "import_in_progress", "请在当前案件的导入结算后再按新版本重读。")
-        sources = _eligible(case_id)
+        sources, missing = _candidates(case_id)
         if not sources:
-            # Nothing left to read again (every original was reviewed, or none is readable): the
-            # case is read as this generation reads it, never left pending (review 中3).
-            _set(case_id, declined_generation=0, generation=REREAD_GENERATION, state="none", attempts=0, forced=False,
-                 progress_done=0, progress_total=0)
+            # Nothing to read again now, never left pending (review 中3). Without a registered
+            # original left to read, the case is read as this generation reads it; an original
+            # registered but unreadable now is listed and read at a start once it is back.
+            _settle(case_id, missing, declined_generation=0, attempts=0, forced=False)
         else:
             large = _large(case_id)
             if large and not force_large:

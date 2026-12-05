@@ -9494,6 +9494,17 @@
             ],
             "title": "Queued"
           },
+          "rereadable": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rereadable"
+          },
           "revert_available": {
             "title": "Revert Available",
             "type": "boolean"
