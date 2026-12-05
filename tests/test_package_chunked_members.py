@@ -202,7 +202,7 @@ def test_a_package_from_a_newer_version_says_so(client, database, make_case):
     meta = {**meta, "format": case_packages.CHUNKED_FORMAT + 1}
     refused = imported(client, rebuilt(meta, members))
     assert refused.status_code == 400
-    assert "版本较新" in refused.json()["detail"]
+    assert "较新版本生成" in refused.json()["detail"]
 
 
 def test_a_member_beyond_the_limit_is_refused(client, database, make_case, small_members, monkeypatch):
@@ -274,3 +274,33 @@ def test_a_workspace_a_stopped_process_left_is_removed_at_the_next_start(databas
     case_packages.recover_workspaces()
     assert not left.exists() and stray.exists()  # only what was registered
     assert database.q("select count(*) n from package_workspaces")[0]["n"] == 0
+
+
+def test_a_newer_package_is_named_newer_before_its_members_are_checked(client, database, make_case):
+    """A later version's package may carry members this one does not know: it is answered as newer."""
+    import io
+    import zipfile
+    cid = build(client, make_case, rows=40)
+    meta, members = contents(exported(client, cid))
+    cases = database.q("select count(*) n from cases")[0]["n"]
+    newer = {**meta, "format": case_packages.LATEST_FORMAT + 1}
+    for payload in (rebuilt(newer, {**members, "synthetic_future.parquet": b"x"}),
+                    rebuilt({**meta, "layers": [*meta.get("layers", []), "synthetic_future"]},
+                            {**members, "synthetic_future.parquet": b"x"})):
+        refused = imported(client, payload)
+        assert refused.status_code == 400 and "案件包由较新版本生成，请升级后再导入" in refused.text, refused.text
+        assert "格式之外的文件" not in refused.text
+    # Missing or broken metadata stays an invalid package.
+    for meta_bytes in (None, b"{broken"):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            if meta_bytes is not None:
+                archive.writestr("meta.json", meta_bytes)
+            for name, data in members.items():
+                if name != "meta.json":
+                    archive.writestr(name, data)
+            archive.writestr("synthetic_future.parquet", b"x")
+        refused = imported(client, stream.getvalue())
+        assert refused.status_code == 400 and refused.json()["detail"].startswith("案件包无效")
+        assert "较新版本" not in refused.text
+    assert database.q("select count(*) n from cases")[0]["n"] == cases

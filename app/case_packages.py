@@ -450,6 +450,19 @@ def _joined_parts(check, table, listed, pieces, directory):
     return joined
 
 
+NEWER_PACKAGE = "案件包由较新版本生成，请升级后再导入"
+
+
+def _newer(meta):
+    """Whether metadata states a format above this program's, or a layer it has not registered."""
+    if not isinstance(meta, dict):
+        return False
+    if type(meta.get("format")) is int and meta["format"] > LATEST_FORMAT:
+        return True
+    layers = meta.get("layers")
+    return isinstance(layers, list) and any(isinstance(layer, str) and layer not in PACKAGE_LAYERS for layer in layers)
+
+
 def _sql_path(path):
     return str(path).replace("'", "''")
 
@@ -2219,6 +2232,19 @@ def _validate_package(content, directory):
             names = [item.filename for item in infos]
             if len(set(names)) != len(names):
                 _invalid("ZIP 中有重复文件")
+            # Read first: a package of a newer version may carry members this one does not know, and
+            # it is answered as newer, never as a file outside the format. Missing or broken
+            # metadata is refused below as an invalid package.
+            if "meta.json" in names:
+                meta_info = archive.getinfo("meta.json")
+                if 0 <= meta_info.file_size <= MAX_PACKAGE_META_BYTES and not meta_info.flag_bits & 1:
+                    try:
+                        with archive.open(meta_info) as member:
+                            early = json.loads(member.read(MAX_PACKAGE_META_BYTES + 1).decode("utf-8"))
+                    except (ValueError, UnicodeDecodeError, RecursionError):
+                        early = None
+                    if _newer(early):
+                        _invalid(NEWER_PACKAGE)
             allowed = {"meta.json", *(f"{t}.parquet" for t in _ALL_PKG_COLS)}
             part_names = set()
             for item in infos:
@@ -2237,7 +2263,7 @@ def _validate_package(content, directory):
             with archive.open("meta.json") as member:
                 meta = json.loads(member.read(MAX_PACKAGE_META_BYTES + 1).decode("utf-8"))
             if isinstance(meta, dict) and type(meta.get("format")) is int and meta["format"] > LATEST_FORMAT:
-                _invalid("案件包版本较新，请升级程序后再导入")
+                _invalid(NEWER_PACKAGE)
             if not isinstance(meta, dict) or type(meta.get("format")) is not int or meta["format"] not in range(1, LATEST_FORMAT + 1):
                 _invalid("不支持的格式版本")
             sizes = {item.filename: item.file_size for item in infos}

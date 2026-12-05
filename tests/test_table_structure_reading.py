@@ -1328,7 +1328,7 @@ def test_a_package_carrying_source_readings_is_format_10_and_older_ones_restore(
                              (rewritten_meta(old_archive, format=10, base_format=6, layers=["readings"]),
                               "来源读法列须随读法层声明提供"),
                              (rewritten_meta(old_archive, format=10, base_format=6), "格式 10 须声明所带的层"),
-                             (rewritten_meta(archive, format=11), "案件包版本较新，请升级")):
+                             (rewritten_meta(archive, format=case_packages.LATEST_FORMAT + 1), "案件包由较新版本生成，请升级")):
         refused = client.post("/api/cases/import", files={"file": ("tampered.fundcase", payload)})
         assert refused.status_code == 400 and message in refused.text, refused.text
 
@@ -1442,12 +1442,12 @@ def test_r2_each_declared_layer_is_checked_on_its_own(client, make_case):
     case = make_case()
     complete(client, case, preview(client, case, lines(HEAD, *ROWS)))
     archive = client.get(f"/api/cases/{case}/export").content
-    for payload, message in ((rewritten_meta(archive, layers=["readings", "synthetic"]), "案件包声明的层无效或高于其格式号"),
+    for payload, message in ((rewritten_meta(archive, layers=["readings", "synthetic"]), "案件包由较新版本生成"),
                              (rewritten_meta(archive, format=9), "案件包声明的层无效或高于其格式号"),
                              (rewritten_meta(archive, base_format=None), "格式 10 缺少有效的基础格式"),
                              (rewritten_meta(archive, layers=["mirror", "readings"]), "同笔认定层的两张表须随声明成对提供"),
                              (rewritten_meta(archive, layers=["same_side", "readings"]), "同侧待核层的数据须随声明提供"),
-                             (rewritten_meta(archive, format=12), "案件包版本较新，请升级")):
+                             (rewritten_meta(archive, format=case_packages.LATEST_FORMAT + 1), "案件包由较新版本生成，请升级")):
         refused = client.post("/api/cases/import", files={"file": ("tampered.fundcase", payload)})
         assert refused.status_code == 400 and message in refused.text, refused.text
 
@@ -1513,7 +1513,7 @@ def test_r3_packages_written_by_the_former_exporter_restore_unchanged(client, da
     ("format8", {"format": 10, "layers": []}, "格式 10 须声明所带的层"),
     ("format6", {"format": 10, "base_format": 6, "layers": ["readings"]}, "来源读法列须随读法层声明提供"),
     # The format after the latest this program knows (12 with chunked package members).
-    ("format9", {"format": case_packages.LATEST_FORMAT + 1}, "案件包版本较新，请升级"),
+    ("format9", {"format": case_packages.LATEST_FORMAT + 1}, "案件包由较新版本生成，请升级"),
 ])
 def test_r3_tampered_former_packages_are_refused(client, name, changes, message):
     content = rewritten_meta((FIXTURES / f"{name}.package.zip").read_bytes(), **changes)
