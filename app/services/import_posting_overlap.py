@@ -285,6 +285,20 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                     # (review of dcd789e).
                     adopted = {item["index"] for field, items in columns.items() if field != "feedback_reason"
                                for item in items if isinstance(item.get("index"), int)}
+                    # A summary or channel cell reads as on import
+                    # (_text_field_cell): a formula without a usable result or
+                    # an error adds no text and the row stays comparable
+                    # (review of 0f2fd7e). Only a transaction field's formula
+                    # without a result, held as formula_value on import,
+                    # leaves the row incomparable.
+                    texts = {item["index"] for field in _TEXT for item in columns.get(field, ())
+                             if isinstance(item.get("index"), int)}
+                    texts -= {item["index"] for field, items in columns.items()
+                              if field not in _TEXT and field != "feedback_reason"
+                              for item in items if isinstance(item.get("index"), int)}
+                    values = [(table._text_field_cell(v) or "") if i in texts and isinstance(v, (table._XlsxError, table._WorkbookValue))
+                              and (isinstance(v, table._XlsxError) or v.formula or v.invalid_type) else v
+                              for i, v in enumerate(values)]
                     unread = any(isinstance(v, table._WorkbookValue) and v.formula and v.stored is None
                                  for i, v in enumerate(values) if i in adopted)
                     values = table._adopted_cells(values, columns)

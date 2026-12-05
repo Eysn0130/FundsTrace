@@ -656,3 +656,45 @@ def _preview_named(client, cid, name, blob):
     response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": (name, blob)})
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def _summary_payment_workbook(sheet, summary):
+    """One payment, SYN-1 12.30, its summary a formula without a stored
+    result, a formula whose stored result is an error, or left empty."""
+    head = ["交易流水号", "交易时间", "付款账号", "收款账号", "交易金额", "摘要"]
+    row = ["SYN-1", "2024-01-05 09:05:03", "SYN-A", "SYN-B", "12.30",
+           {"unstored": '="合成"&"摘要"', "error": "=1/0", "empty": None}[summary]]
+    blob = _workbook([head, row], {"F2": ("e", "#DIV/0!")} if summary == "error" else None)
+    with zipfile.ZipFile(io.BytesIO(blob)) as source:
+        members = {info.filename: source.read(info.filename) for info in source.infolist()}
+    members["xl/workbook.xml"] = re.sub(rb'name="[^"]*"', f'name="{sheet}"'.encode(), members["xl/workbook.xml"], count=1)
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target:
+        for path, payload in members.items():
+            target.writestr(path, payload)
+    return out.getvalue()
+
+
+@pytest.mark.parametrize("route", ["directory", "together", "upload"])
+@pytest.mark.parametrize("first", ["formula", "empty"])
+@pytest.mark.parametrize("summary", ["unstored", "error"])
+def test_a_summary_formula_without_a_result_still_finds_the_same_payment(client, summary, first, route):
+    """Review of 0f2fd7e (high 1): the import reads a summary formula without
+    a usable result as no text and books the row, but the overlap check took
+    the row as incomparable, so the same payment in a second file with an
+    empty summary was booked again. A text column reads there as on import."""
+    from test_folder_evidence import complete, preview
+    cid = _case(client, f"Synthetic summary formula {summary} {first} {route}")
+    files = [("a.xlsx", _summary_payment_workbook("甲", summary)), ("b.xlsx", _summary_payment_workbook("乙", "empty"))]
+    if first == "empty":
+        files.reverse()
+    if route == "together":
+        assert complete(client, cid, preview(client, cid, files, scope_bank=None))["stage"] == "done"
+    for name, blob in files if route != "together" else ():
+        if route == "directory":
+            job = complete(client, cid, preview(client, cid, [(name, blob)], scope_bank=None))
+        else:
+            job = _commit(client, cid, _preview_named(client, cid, name, blob))
+        assert job["stage"] == "done", job
+    amounts = [flow["amount"] for flow in client.get(f"/api/v1/cases/{cid}/flows").json()["items"]]
+    assert amounts == ["12.30"]
