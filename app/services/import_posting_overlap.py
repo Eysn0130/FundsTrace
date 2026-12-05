@@ -45,9 +45,33 @@ def _key(row):
             row["currency"], row.get("payer_account") or "", row.get("payee_account") or "")
 
 
+def _joined_back(values, head, sheet, number, profile):
+    """The cells of a misaligned middle line joined back into its one text column, else None (F23, F74)."""
+    if number not in (sheet.get("misaligned_rows") or {}) or len(values) <= len(head):
+        return None
+    try:
+        columns = table._region(head, None, None, strict=True, profile=profile)[0]
+    except table.TableImportError:
+        return None
+    texts = sorted({item["index"] for field in _TEXT for item in columns.get(field, ())})
+    if len(texts) != 1:
+        return None
+    column, extra = texts[0], len(values) - len(head)
+    return [*values[:column], sheet.get("delimiter", ",").join(values[column:column + extra + 1]),
+            *values[column + extra + 1:]]
+
+
 def _decode_table(raw, suffix, profile, readings):
     """The sheets of one original, decoded by the readings its import recorded (``readings``: name -> version)."""
-    with table.table_structure_reading.reading(table.table_structure_reading.structured(readings)):
+    decode, decoded_as = table.table_structure_reading.decoded_by(readings)
+    # A table selected into a dedicated family is decoded as its import decoded it (F74).
+    profile = decoded_as or profile
+    if decode and profile not in (*table.READING_PROFILES, *table.ARCHIVE_STRUCTURE_PROFILES,
+                                  *table.CSV_DIRECT_ORIGINAL_PROFILES):
+        # Recorded before table_decoding existed: such a table was decoded
+        # under the ordinary profile it was uploaded with.
+        profile = table.VOUCHER_REFERENCE_PROFILE
+    with table.table_structure_reading.reading(decode):
         if suffix in {".csv", ".tsv", ".txt"}:
             if profile in table.CSV_DIRECT_ORIGINAL_PROFILES:
                 sheet = table._physical_csv_sheet(raw, declared_codes=True)
@@ -322,7 +346,12 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                         first = headers[index]
                         head, values = rows[first - 1], rows[number - 1]
                         if len(values) != len(head):
-                            continue
+                            # A misaligned middle line the import joined back
+                            # (F23) is joined back alike: into the only text
+                            # column, as the delimiter split it (F74).
+                            values = _joined_back(values, head, sheet, number, profile)
+                            if values is None:
+                                continue
                         if first not in layouts:
                             try:
                                 columns = table._region(head, None, None, strict=True, profile=profile)[0]
@@ -1246,6 +1275,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     # Named holds only reach the plan when there are some: a plan this check
     # leaves unchanged stays a pure preview, eligible for reuse at commit.
     hold_reasons = {}
+    member_order = {entry["member_path"]: order for order, entry in enumerate(plan["members"])}
     roles=defaultdict(lambda: defaultdict(set))
     for column in plan.get("mapping_evidence",()):
         roles[column["member_path"],column["header_row"]][column["field"]].add(column["column_index"]-1)
@@ -1681,6 +1711,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                         f"其区分作用未明，本行待核（{SOURCE_REFERENCE_POLICY}）。")
                 if relation is not None:
                     plan.setdefault(_REFERENCE_HOLDS, {})[pos] = True
+                if member != peer_member and member_order.get(member, 0) < member_order.get(peer_member, 0):
+                    # Two members of one upload meet as two uploads would: the
+                    # earlier member stands, the later one is judged (F74).
+                    continue
                 if unreadable_member and (member in unreadable_here or peer_member in unreadable_here):
                     hold_reasons[pos] = UNREADABLE_REASON
                 held.add(item["_source_row"])
@@ -1938,6 +1972,16 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         if _group_bijection(region, column, literal, members, old):
             for pos, fid, _, _ in members:
                 _support(plan, held, pos, fid)
+    # A held row that met an original no longer decoding (a registered source,
+    # or this upload's member), standalone or in a container, says so (F74).
+    unread = {src for src, paths in unreadable_old.items() if paths}
+    for key, items in incoming.items():
+        against = unread and any(entry[2] in unread for entry in history.get(key, ()))
+        for item in items:
+            pos = item["_source_row"]
+            if pos in held and pos not in hold_reasons and (
+                    against or plan["records"][pos - 1]["member_path"] in unreadable_here):
+                hold_reasons[pos] = UNREADABLE_REASON
     if hold_reasons:
         plan[HOLD_REASONS] = hold_reasons
     return held

@@ -789,7 +789,12 @@ def _ledger_key(books, r, default_currency=""):
 
 # Session-level readings a committed source records with its provenance:
 # {name: the versions it may state}. A reading not named here is never stored.
-SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1"})}
+SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1"}),
+                   # The ordinary profile a table was decoded under before it was
+                   # selected into a family that keeps its own reading (F74).
+                   "table_decoding": frozenset({"funds-trace-table-v69", "funds-trace-table-v70",
+                                                "funds-trace-table-v110", "funds-trace-table-v148",
+                                                "funds-trace-table-v158", "funds-trace-table-v159"})}
 
 
 def valid_readings(readings):

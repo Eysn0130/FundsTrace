@@ -56,9 +56,27 @@ RECEIPT_KEY = "table_structure"
 PLAN_FLAG = "_table_structure_read"
 
 
+# Set on a plan whose original this reading decoded under a profile it then
+# left for one that keeps its own reading (F74): the profile decoded under.
+DECODED_AS = "_table_structure_decoded_as"
+DECODING_KEY = "table_decoding"
+
+
 def readings_of(plan):
-    """The session-level readings a parsed plan was read by, as a source records them (name -> version)."""
-    return {RECEIPT_KEY: POLICY} if plan.get(PLAN_FLAG) else {}
+    """The session-level readings a parsed plan was read by, as a source records them (name -> version).
+
+    A plan whose rows were read by this reading records it; one only decoded
+    by it records the profile it was decoded under (table_decoding).
+    """
+    if plan.get(PLAN_FLAG):
+        return {RECEIPT_KEY: POLICY}
+    return {DECODING_KEY: plan[DECODED_AS]} if plan.get(DECODED_AS) else {}
+
+
+def decoded_by(readings):
+    """(decode with this reading, the profile to decode under or None) of a source's recorded readings."""
+    readings = readings or {}
+    return structured(readings) or DECODING_KEY in readings, readings.get(DECODING_KEY)
 
 
 def structured(readings):

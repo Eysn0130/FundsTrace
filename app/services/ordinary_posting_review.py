@@ -207,7 +207,9 @@ class PostingReview:
             with imports._source(sess,snapshot=True) as stream:raw=stream.read()
         doc=p["table_summary"]["documents"][0]
         # Use the same registered decode and delimiter as the product.
-        sheet=table._csv(raw,".csv",imports._table_profile(sess))[0]
+        # Decoded by the reading the session's preview used (F74).
+        with table.table_structure_reading.reading(_session_reading(sess)):
+            sheet=table._csv(raw,".csv",imports._table_profile(sess))[0]
         rows=sheet["rows"]
         if (sheet["sha256"]!=ctx["sha"] or [len(rows),len(rows[0])]!=ctx["extent"]
                 or doc["member_path"]!="table.csv" or doc["header_rows"]!=[1]):
@@ -280,7 +282,8 @@ class PostingReview:
                             live,_,_=evidence._ready(case,sid,rv,for_layout=True)
                             require_current(live,{**ctx,"done":True},rv)
                             with imports._source(live,snapshot=True) as src:
-                                active_sheet=table._csv(src.read(),".csv",imports._table_profile(live))[0]
+                                with table.table_structure_reading.reading(_session_reading(live)):
+                                    active_sheet=table._csv(src.read(),".csv",imports._table_profile(live))[0]
                         if active_sheet["sha256"]!=binding["sha256"] or active_sheet["path"]!=binding["member_path"]:
                             raise ValueError("Witness member changed")
                         current=balances.inspect(active_sheet["rows"],n)
@@ -398,3 +401,11 @@ def _decide_row(maker, rows, refs, state, questions, binding, fresh, *, daily, w
     if not choice and review and review["supported"]:
         choice = review["choice"]
     return {**result, "choice": choice, "heads": heads, "review": review, "first_transport": provider.first_transport}
+
+
+def _session_reading(session):
+    """Whether a session's original is decoded by the structure reading, as its preview was."""
+    import json as _json
+    request = _json.loads(session.get("request_json") or "{}")
+    structure = table.table_structure_reading
+    return request.get(structure.SESSION_KEY) == structure.VERSION
