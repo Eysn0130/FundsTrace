@@ -2385,8 +2385,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                     # longer be read (M5), or as unknown itself (H3).
                     continue
                 if (container and record_b1 and pos in aligned_here and sha != members.get(member)
+                        and previous[src][2] in table_archive.SUPPORTED_PROFILES
                         and own != (importer._posting_key(prior), prior.get("self_account") or "",
                                     prior.get("self_name") or "")):
+                    # Only beside a row an archive reading read too: the same
+                    # mapping of the summary on both sides. A table's row read
+                    # otherwise (two 备注 are no summary there, F62) keeps the
+                    # guard, so the order of carriers never adds a payment
+                    # (review of 9d82475).
                     # An archive record the alignment read (D3, B1) beside a
                     # registered row of other bytes and other stored facts: it
                     # is another payment, as the alignment of one upload reads

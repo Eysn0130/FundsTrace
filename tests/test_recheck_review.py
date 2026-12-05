@@ -462,3 +462,32 @@ def test_a_former_session_that_commits_records_the_current_reading(client, make_
     db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
     result = _commit(client, case_id, view)
     assert result["readings"]["posting_identity"] == import_posting_overlap.POSTING_IDENTITY_READING
+
+
+# Review of 9d82475, blocker: a table and an archive read two 备注 columns differently (the table reads
+# no summary from them, an archive joins them into it; F62). Meeting across those readings the former
+# guard holds the later row, so the order of carriers never adds a payment without a dot (9d82475: a
+# table then a ZIP or the directory counted 2 payments, 200, no dot; the other order 1).
+CROSS_HEAD = [*PAYMENT_HEAD, "备注", "备注"]
+CROSS_A = _table([CROSS_HEAD, [*PAYMENT_ROW, "甲", "丙"]], "csv")
+
+
+def _cross_b(second):
+    return _table([[*CROSS_HEAD, "柜员代码"], [*PAYMENT_ROW, "甲", second, ""]], "csv")
+
+
+@pytest.mark.parametrize("second", ["丙", "丁"], ids=["same-text", "other-text"])
+@pytest.mark.parametrize("carrier", ["zip", "directory"])
+def test_a_table_and_an_archive_reading_two_remarks_count_alike_in_either_order(client, make_case, carrier, second):
+    results = []
+    for table_first in (True, False):
+        case_id = make_case(f"Synthetic cross reading {carrier} {second} {table_first}")
+        steps = [lambda: _upload(client, case_id, "SYN-DA.csv", CROSS_A),
+                 lambda: _carry(client, case_id, "zip-each" if carrier == "zip" else "directory",
+                                [("SYN-DB.csv", _cross_b(second))])]
+        for step in steps if table_first else steps[::-1]:
+            step()
+        results.append(_paid(client, case_id))
+        assert _said_pending_has_a_dot(client, case_id)
+    assert results[0] == results[1], results
+    assert results[0] != (2, "200.00", []), results
