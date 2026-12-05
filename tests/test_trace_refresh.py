@@ -321,23 +321,33 @@ def test_owed_drawing_completed_while_the_competitor_stands_is_drawn_once_it_goe
     assert chain_rows(client, database, cid) == {(A, B, "100.00"), (B, C, "100.00")}
 
 
-def test_a_batch_past_the_step_limit_is_owed_and_drawn_by_the_refresh_in_chunks(client, database, make_case, monkeypatch):
-    """High 1: past the limit nothing is dropped; the receipt says the drawing waits, and the refresh draws it."""
-    reference = make_case("SYN within the limit")
-    seed_c(client, reference)
-    chain_import(client, reference)
-    cid = make_case("SYN past the limit")
-    seed_c(client, cid)
-    monkeypatch.setattr(tracing, "BATCH_STEP_LIMIT", 0)
-    monkeypatch.setattr(tracing, "REFRESH_CHUNK", 1)
-    job = imported(client, cid, statement(B, ("2026-06-17 09:00:00", A, "进", "100.00"),
-                                          ("2026-06-17 10:00:00", C, "出", "100.00")),
-                   "b.csv", mark_own=True)
-    assert job["result"]["trace_skipped"] == {"steps": 1, "limit": 0}
-    assert (graph(client, cid)["trace_stale"], canvas(client, database, cid)) == (True, ([], []))
-    refreshed(client, cid)
-    assert graph(client, cid)["trace_stale"] is False
-    assert canvas(client, database, cid) == canvas(client, database, reference)
+def settled(client, cid, seconds=120):
+    """The canvas once the background refresh is done; nobody asks for it."""
+    import time
+    deadline = time.monotonic() + seconds
+    while graph(client, cid)["trace_stale"]:
+        assert time.monotonic() < deadline, "the background refresh did not finish"
+        time.sleep(.2)
+
+
+def test_a_batch_past_the_step_limit_is_drawn_in_the_background_as_small_imports_would(client, database, make_case):
+    """Ruling on 88545dc: eleven steps exceed the import's limit of ten; the receipt says so, and without
+    any refresh asked for, the background draws the canvas that the same rows imported a few at a time draw."""
+    pairs = [(f"2026-06-23 {9 + index // 2:02d}:{30 * (index % 2):02d}:00", f"2026-06-23 {9 + index // 2:02d}:{30 * (index % 2) + 10:02d}:00",
+              f"{100 + index}.00") for index in range(11)]
+    rows = [row for paid, sent, amount in pairs for row in ((paid, A, "进", amount), (sent, C, "出", amount))]
+    small = make_case("SYN a few at a time")
+    seed_c(client, small)
+    for start in range(0, len(rows), 6):
+        job = imported(client, small, statement(B, *rows[start:start + 6]), f"b{start}.csv", mark_own=True)
+        assert "trace_skipped" not in job["result"]
+    large = make_case("SYN all at once")
+    seed_c(client, large)
+    job = imported(client, large, statement(B, *rows), "b.csv", mark_own=True)
+    assert job["result"]["trace_skipped"] == {"steps": 11, "limit": tracing.BATCH_STEP_LIMIT} == {"steps": 11, "limit": 10}
+    settled(client, large)
+    assert canvas(client, database, large) == canvas(client, database, small)
+    assert len(canvas(client, database, large)[0]) == 22
 
 
 def test_an_automatic_step_taken_off_by_new_data_is_reported_and_keeps_why(client, database, make_case):
@@ -442,3 +452,67 @@ def test_an_empty_window_is_reached_only_up_to_the_first_record_of_the_other_kin
     assert anchor not in decided
     imported(client, cid, statement(A, ("2026-08-02 10:00:00", E, "出", "8.00")), "between.csv")
     assert anchor in decided
+
+
+# Review of 88545dc ------------------------------------------------------------
+
+def test_a_withdrawal_that_takes_an_automatic_step_off_says_so(client, database, make_case):
+    """Mid 1 (the reviewer's case): withdrawing the payment takes the drawn chain off; the answer says so,
+    and the anchor's review names why, not the bare status."""
+    cid = make_case("SYN withdrawal notice")
+    seed_c(client, cid)
+    imported(client, cid, statement(B, ("2026-06-24 09:00:00", A, "进", "100.00")), "b1.csv", mark_own=True)
+    batch = imported(client, cid, statement(B, ("2026-06-24 10:00:00", C, "出", "100.00")), "b2.csv",
+                     mark_own=True)["result"]["batch_id"]
+    assert chain_rows(client, database, cid) == {(A, B, "100.00"), (B, C, "100.00")}
+    answer = client.delete(f"/api/batches/{batch}", params={"case_id": cid})
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == {"ok": True, "trace_withdrawn": {"steps": 1}}
+    assert canvas(client, database, cid) == ([], [])
+    anchor = rows_by(client, cid)[(A, B, "100.00")]
+    review = client.get(f"/api/context/{anchor}", params={"case_id": cid, "canvas_id": 0, "x": 5, "review": "true"}).json()
+    assert review["review"]["trace_steps"] == [{"direction": "target", "status": "none", "rule": None, "basis": "no_record_after",
+                                                "origin": "auto", "withdrawn": "destination_withdrawn"}]
+
+
+def test_a_refresh_that_takes_an_automatic_step_off_says_so(client, database, make_case):
+    """Mid 1: a competitor the case never weighed (another rule decided it) takes the chain off on refresh."""
+    cid = make_case("SYN refresh notice")
+    seed_c(client, cid)
+    chain_import(client, cid)
+    database.x("insert into flows(case_id,trade_no,trade_time,payer_account,payer_name,payee_account,payee_name,"
+               "self_account,self_name,amount,currency,summary) values (?,?,?,?,?,?,?,?,?,?,?,?)",
+               [cid, "SYN-COMPETITOR", "2026-06-17 09:30:00", E, "戊", B, "乙", B, "乙", 100, "CNY", "转账"])
+    database.x("update trace_status set policy='trace-window-v1' where case_id=?", [cid])
+    answer = client.post("/api/track/refresh", json={"case_id": cid})
+    assert answer.json() == {"ok": True, "trace_stale": False, "trace_withdrawn": {"steps": 1}}
+    assert client.post("/api/track/refresh", json={"case_id": cid}).json() == {"ok": True, "trace_stale": False}
+
+
+def test_only_inflows_whose_window_holds_a_payment_to_a_main_account_are_registered(client, database, make_case):
+    """Mid 2: 205 unrelated inflows and a payment to C at the end register the one step whose window holds it."""
+    cid = make_case("SYN many inflows")
+    seed_c(client, cid)
+    rows = [(f"2026-06-{1 + index // 20:02d} {8 + index % 20 // 2:02d}:{30 * (index % 2):02d}:00", E, "进", f"{1 + index}.00")
+            for index in range(205)]
+    imported(client, cid, statement(B, *rows, ("2026-06-30 10:00:00", C, "出", "7.00")), "b.csv", mark_own=True)
+    assert database.q_raw("select count(*) n from trace_requests where case_id=? and origin='auto'", [cid])[0]["n"] == 1
+
+
+def test_a_refresh_stops_when_its_case_is_deleted(client, database, make_case, monkeypatch):
+    """Low 1: the case goes between chunks; the refresh stops and leaves no tracing status behind."""
+    from app.case_packages import delete_package_case
+    cid = two_waiting_cases(client, database, make_case, "SYN deleted while refreshing")
+    monkeypatch.setattr(tracing, "REFRESH_CHUNK", 1)
+    working, calls = tracing.rederive, []
+
+    def deleting(*args, **kwargs):
+        calls.append(args)
+        result = working(*args, **kwargs)
+        if len(calls) == 1:
+            delete_package_case(cid)
+        return result
+    monkeypatch.setattr(tracing, "rederive", deleting)
+    assert tracing.refresh(cid) is False
+    assert len(calls) == 1
+    assert database.q_raw("select count(*) n from trace_status where case_id=?", [cid])[0]["n"] == 0

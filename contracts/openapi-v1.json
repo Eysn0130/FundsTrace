@@ -11262,6 +11262,16 @@
           "source_id": {
             "title": "Source Id",
             "type": "string"
+          },
+          "trace_withdrawn": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TraceWithdrawn"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [

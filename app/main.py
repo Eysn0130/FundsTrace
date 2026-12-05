@@ -1419,7 +1419,9 @@ def track_refresh(body: CaseIdIn):
         waiting = tracing.needs_refresh(body.case_id)
     # Chunk by chunk, each in its own transaction (Mid 1 of the review of 2a9c0a7).
     current = tracing.refresh(body.case_id) if waiting else True
-    return {"ok": True, "trace_stale": not current}
+    # Automatically drawn steps this or a background refresh took off the canvas, said once (Mid 1).
+    withdrawn = tracing.take_withdrawn(body.case_id)
+    return {"ok": True, "trace_stale": not current, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 
 
 @app.get("/api/context/{flow_id}")

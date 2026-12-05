@@ -333,19 +333,25 @@ def test_an_import_draws_only_the_steps_of_its_own_batch(client, make_case):
     assert graph(client, cid)["tracked_ids"] == []
 
 
-def test_a_batch_past_the_step_limit_draws_nothing_and_says_so(client, make_case):
-    """Low 1 and M3: 201 inflows that could each start a step to a main account exceed the limit
-    of 200; nothing is drawn, the receipt counts them."""
+def test_a_batch_past_the_step_limit_is_owed_and_says_so(client, make_case):
+    """Low 1 and M3, ruling on 88545dc: eleven inflows that could each start a step to a main account
+    exceed the import's limit of ten; the import draws none of them and the receipt counts them; the
+    background then draws them all."""
+    import time
     cid = make_case("SYN step limit")
     imported(client, cid, statement(A, ("2026-05-20 08:00:00", E, "进", "1.00")), "a.csv", mark_own=True)
     rows = []
-    for index in range(201):
-        hour, minute = divmod(index * 4, 60)
+    for index in range(11):
+        hour, minute = divmod(9 * 60 + index * 4, 60)
         rows += [(f"2026-05-21 {hour:02d}:{minute:02d}:00", E, "进", f"{index + 1}.00"),
                  (f"2026-05-21 {hour:02d}:{minute + 1:02d}:00", A, "出", f"{index + 1}.00")]
     job = imported(client, cid, statement(B, *rows), "b.csv", mark_own=True)
-    assert job["result"]["trace_skipped"] == {"steps": 201, "limit": 200}
-    assert graph(client, cid)["tracked_ids"] == []
+    assert job["result"]["trace_skipped"] == {"steps": 11, "limit": 10}
+    deadline = time.monotonic() + 120
+    while graph(client, cid)["trace_stale"]:
+        assert time.monotonic() < deadline
+        time.sleep(.2)
+    assert len(graph(client, cid)["tracked_ids"]) == 22
 
 
 def test_inflows_that_cannot_start_a_step_between_main_accounts_do_not_count(client, database, make_case):

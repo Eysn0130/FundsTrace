@@ -34,6 +34,9 @@ export function mountImport(element: HTMLElement, options: CanvasImportOptions) 
   const transport: FundsApi = { ...source,
     withdrawImportSource: async (caseId, sourceId, batchId, signal) => {
       const result = await api.withdrawImportSource(caseId, sourceId, batchId, signal);
+      // Automatically drawn steps the withdrawal took off the canvas are said, as on import.
+      if (!signal?.aborted && result.trace_withdrawn?.steps) options.feedback({ id: 'trace-withdrawn:' + sourceId, kind: 'toast',
+        operation: 'import', severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条自动追踪的去向因新数据不再唯一，已撤下。` });
       if (!signal?.aborted) {
         try { await options.changed(); }
         catch { if (!signal?.aborted) options.feedback({ id: 'withdraw-refresh:' + sourceId, kind: 'toast', operation: 'import', severity: 'warning', title: '已撤回导入，案件列表刷新未完成' }); }

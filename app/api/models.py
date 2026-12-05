@@ -1143,6 +1143,7 @@ class WithdrawnImport(ContractModel):
     case_id: Identifier
     source_id: str
     batch_id: Identifier
+    trace_withdrawn: TraceWithdrawn | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CleanupRequest(ContractModel):

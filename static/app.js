@@ -2983,13 +2983,30 @@ async function loadGraph(retry = true, context = caseContext()) {
 
 /* A case whose traced steps wait for a re-decision (a new rule, or a failed
  * one) is decided again once when it is opened; the canvas says so meanwhile. */
+// Automatically drawn steps a withdrawal or refresh took off the canvas are said, as on import.
+function traceWithdrawnNotice(answer, context) {
+  const steps = Number(answer?.trace_withdrawn?.steps || 0);
+  if (steps > 0 && isCurrentCase(context, false)) toast(`有 ${steps} 条自动追踪的去向因新数据不再唯一，已撤下。`, 'info');
+}
+
 function refreshStaleTracing(graph, context) {
+  // The refresh answers once the case is current (it waits for a background one under way);
+  // a case still waiting afterwards is asked again after a pause, never in a tight loop.
   const key = `${context.caseId}:${context.generation}`;
-  if (!graph?.trace_stale || state.traceRefreshTried === key) return;
-  state.traceRefreshTried = key;
-  void api('/api/track/refresh', { method: 'POST', ...jsonOpts({ case_id: context.caseId }) })
-    .then(() => { if (isCurrentCase(context)) return loadGraph(true, context); })
-    .catch(() => {});
+  if (!graph?.trace_stale || state.traceRefreshing === key) return;
+  const pause = state.traceRefreshTried === key ? 10000 : 0;
+  state.traceRefreshing = key;
+  setTimeout(() => {
+    if (!isCurrentCase(context)) { if (state.traceRefreshing === key) state.traceRefreshing = null; return; }
+    void api('/api/track/refresh', { method: 'POST', ...jsonOpts({ case_id: context.caseId }) })
+      .then(answer => traceWithdrawnNotice(answer, context))
+      .catch(() => {})
+      .finally(() => {
+        if (state.traceRefreshing === key) state.traceRefreshing = null;
+        state.traceRefreshTried = key;
+        if (isCurrentCase(context)) void loadGraph(true, context);
+      });
+  }, pause);
 }
 
 function nodeStyle(n) {
@@ -7103,13 +7120,14 @@ async function deleteBatch(batch, context) {
     if (!current() || !accepted || window.FundsMainAccountsActions?.blocked(context) || window.FundsAccountActions?.blocked(context)) return;
     showBatchFeedback('正在删除批次…');
     if (state.ctx?.context?.caseId === context.caseId && !state.ctx.closed) closeContext();
-    await batchRequest(`/api/batches/${encodeURIComponent(batch.id)}?case_id=${encodeURIComponent(context.caseId)}`, { method: 'DELETE' });
+    const answer = await batchRequest(`/api/batches/${encodeURIComponent(batch.id)}?case_id=${encodeURIComponent(context.caseId)}`, { method: 'DELETE' });
     if (!current()) return;
     deleted = true;
     batchView.request += 1; // Reads started before deletion cannot restore the removed batch.
     batchView.rows = batchView.rows.filter(row => String(row.id) !== String(batch.id));
     batchView.phase = batchView.rows.length ? 'ready' : 'empty'; renderBatchRows(context);
     toast('批次已删除');
+    traceWithdrawnNotice(answer, context);
     try { if(window.FundsAppNavigation) await window.FundsAppNavigation.dataChanged(); else await refreshAll(); }
     catch (_) {
       if (current()) showBatchFeedback('批次已删除，工作区刷新未完成。', async () => {

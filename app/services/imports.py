@@ -2993,7 +2993,7 @@ def _run(import_id):
                 withdrawn = tracing.after_import(session["case_id"], int(receipt["batch_id"]))
                 traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
                                                [item["account"] for item in receipt.get("main_detected", [])],
-                                               import_id=import_id)
+                                               owe=True, import_id=import_id)
                 if traced["skipped"] is not None:
                     receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": tracing.BATCH_STEP_LIMIT}
                 if withdrawn:
@@ -3001,6 +3001,9 @@ def _run(import_id):
                 if traced["skipped"] is not None or withdrawn:
                     db.x("update import_sessions set result_json=? where import_id=? and owner_token=?",
                          [_json(receipt), import_id, OWNER_TOKEN])
+            if traced["skipped"] is not None:
+                # The owed steps are drawn in the background right away, chunk by chunk.
+                tracing.refresh_later(session["case_id"])
         except Exception as error:
             diagnostics.record("import_trace_failed", error=error, import_id=import_id)
             # The import stands; its tracing waits for the next start or opening of the case.
@@ -3675,8 +3678,9 @@ def withdraw_source(case_id, source_id, expected_batch_id):
             raise ServiceError(409, "source_operation_changed", "该原件的导入状态已变化，请重新核对文件信息。")
         if db.q_raw("select 1 from import_sessions where case_id=? and stage in ('parsing','importing') limit 1", [cid]):
             raise ServiceError(409, "import_in_progress", "请在当前案件的导入结算后撤回。")
-        _withdraw_batch(cid, batch_id)
-        return {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id)}
+        withdrawn = _withdraw_batch(cid, batch_id)
+        return {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id),
+                **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 
 
 def withdraw_batch(case_id, batch_id):
@@ -3684,8 +3688,9 @@ def withdraw_batch(case_id, batch_id):
     # the withdrawal reads every committed session as the import left it.
     _report_committed()
     with db.transaction():
-        _withdraw_batch(_cid(case_id), batch_id)
-    return {"ok": True}
+        withdrawn = _withdraw_batch(_cid(case_id), batch_id)
+    # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1).
+    return {"ok": True, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 
 
 def _withdraw_batch(case_id, batch_id):
@@ -3745,7 +3750,7 @@ def _withdraw_batch(case_id, batch_id):
     # The dots and receipts that name a withdrawn record go with it; the
     # anchors they left are decided again on the remaining ledger (F31, F32).
     from . import tracing
-    tracing.forget_flows(case_id, removed, touched, changed)
+    return tracing.forget_flows(case_id, removed, touched, changed, batch_id)
 
 
 def get_source_file(case_id, source_id):
