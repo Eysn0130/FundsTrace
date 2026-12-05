@@ -120,12 +120,21 @@ def _module(source):
     """This program's module a crash frame names, from the real root of the app package; anything else is ?.
 
     A directory name of the user's (``…/app/…`` elsewhere) never enters a record."""
-    from pathlib import Path
-    root = Path(__file__).resolve().parent
-    try:
-        relative = Path(source).resolve().relative_to(root)
-    except (OSError, ValueError, RuntimeError):
-        return "?"
+    from pathlib import Path, PurePosixPath
+    named = source.replace("\\", "/")
+    if not PurePosixPath(named).is_absolute() and not re.match(r"[A-Za-z]:/", named):
+        # A relative file name (as a frozen build records it) is never resolved against the working
+        # directory: only one under app/ names this program's module.
+        relative = PurePosixPath(named)
+        if relative.parts[:1] != ("app",) or ".." in relative.parts:
+            return "?"
+        relative = PurePosixPath(*relative.parts[1:])
+    else:
+        root = Path(__file__).resolve().parent
+        try:
+            relative = Path(source).resolve().relative_to(root)
+        except (OSError, ValueError, RuntimeError):
+            return "?"
     if relative.suffix != ".py":
         return "?"
     module = ".".join(("app", *relative.with_suffix("").parts))

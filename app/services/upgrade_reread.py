@@ -783,8 +783,9 @@ def reread_case(case_id):
         row = _row(case_id) or {}
         restoring = (row.get("generation") or 0) >= REREAD_GENERATION
         if _busy(case_id):
-            if not restoring:
-                _set(case_id, state="waiting")
+            # A read back finds the case busy: it is due again at the next start (its originals are
+            # still listed), and the panel does not wait for it meanwhile.
+            _set(case_id, **({"restore_due": False} if restoring else {"state": "waiting"}))
             return "waiting"
         if not restoring and not row.get("forced") and _large(case_id):
             _set(case_id, state="deferred")

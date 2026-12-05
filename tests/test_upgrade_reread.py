@@ -1650,3 +1650,25 @@ def test_a_revert_while_originals_are_read_back_wins(client, database, make_case
     reverted = facts(database, cid)
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
     assert status(client, cid)["state"] == "reverted" and facts(database, cid) == reverted
+
+
+def test_a_relative_crash_frame_names_a_module_only_under_app():
+    from app import diagnostics
+    assert diagnostics._module("app/services/upgrade_reread.py") == "app.services.upgrade_reread"
+    assert diagnostics._module("app\\db.py") == "app.db"
+    for other in ("casefolder/app/x.py", "x.py", "app/../casefolder/x.py", "threading.py"):
+        assert diagnostics._module(other) == "?", other
+
+
+def test_a_read_back_finding_the_case_busy_leaves_no_mark_and_is_due_again(client, database, make_case, monkeypatch):
+    cid, _, put_back = two_originals(client, database, make_case, "Synthetic case busy at its read back")
+    upgrade(monkeypatch)
+    assert start(monkeypatch) == {"reread": 1, "skipped": 0}
+    put_back()
+    upgrade_reread._mark_due()
+    busy = upgrade_reread._busy
+    monkeypatch.setattr(upgrade_reread, "_busy", lambda case_id, own=(): True)
+    assert upgrade_reread.reread_case(cid) == "waiting"
+    assert status(client, cid)["restoring"] is False and status(client, cid)["state"] == "current"
+    monkeypatch.setattr(upgrade_reread, "_busy", busy)
+    assert upgrade_reread._due() == [cid]
