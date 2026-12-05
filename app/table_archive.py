@@ -481,10 +481,21 @@ def _leaf_suffixes(stream, depth=0, budget=None, *, peek=False):
                 yield from nested
             elif peek and suffix in table_xls.READING_NAMES:
                 with archive.open(info) as leaf:
-                    yield table_xls.detected_suffix(leaf.read(4096), suffix)
+                    yield member_reading(name, leaf.read(4096))
             else:
-                # WPS .et, HTML and DOCX tables are read behind BIFF, .xlsm as XLSX, DAT as text.
-                yield {".et": ".xls", ".xlsm": ".xlsx", ".html": ".xls", ".htm": ".xls", ".docx": ".xls", ".dat": ".txt"}.get(suffix, suffix)
+                yield member_reading(name)
+
+
+# WPS .et, HTML and DOCX tables are read behind BIFF, .xlsm as XLSX, DAT as text.
+_NAMED_READINGS = {".et": ".xls", ".xlsm": ".xlsx", ".html": ".xls", ".htm": ".xls", ".docx": ".xls", ".dat": ".txt"}
+
+
+def member_reading(name, head=None):
+    """The reader of a leaf: by its leading bytes for a workbook name when ``head`` is given, else by its name."""
+    suffix = PurePosixPath(name).suffix.lower()
+    if head is not None and suffix in table_xls.READING_NAMES:
+        return table_xls.detected_suffix(head, suffix)
+    return _NAMED_READINGS.get(suffix, suffix)
 
 
 def evidence_profile(source):

@@ -45,9 +45,9 @@ def _key(row):
             row["currency"], row.get("payer_account") or "", row.get("payee_account") or "")
 
 
-def _decode_table(raw, suffix, profile, reading):
-    """The sheets of one original, decoded by the reading its import used (``reading``)."""
-    with table.table_structure_reading.reading(reading):
+def _decode_table(raw, suffix, profile, readings):
+    """The sheets of one original, decoded by the readings its import recorded (``readings``: name -> version)."""
+    with table.table_structure_reading.reading(table.table_structure_reading.structured(readings)):
         if suffix in {".csv", ".tsv", ".txt"}:
             if profile in table.CSV_DIRECT_ORIGINAL_PROFILES:
                 sheet = table._physical_csv_sheet(raw, declared_codes=True)
@@ -56,20 +56,24 @@ def _decode_table(raw, suffix, profile, reading):
         return table._excel(raw, suffix, mark_errors=True)
 
 
-def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, reading, unreadable):
+def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, readings, unreadable):
     """Decoded sheets of the wanted members; ``decoded`` keeps them for another read of one binding.
 
-    Each original is decoded by the structure reading its import used. A
+    Each original is decoded by the readings its import recorded, and a
+    container member by the reader its name and leading bytes choose, as the
+    import chose it (table_archive.member_reading). A
     wanted member (it holds accepted rows) that no longer decodes is named in
     ``unreadable`` (its member paths) so its rows are held under their own
     reason, never read as an unreadable member and folded or booked anew.
     """
+    recorded = tuple(sorted((readings or {}).items()))
+
     def sheets_of(leaf, read, kind):
         if decoded is None:
-            return _decode_table(read(), kind, profile, reading)
-        if (leaf, kind, profile, reading) not in decoded:
-            decoded[leaf, kind, profile, reading] = _decode_table(read(), kind, profile, reading)
-        return decoded[leaf, kind, profile, reading]
+            return _decode_table(read(), kind, profile, readings)
+        if (leaf, kind, profile, recorded) not in decoded:
+            decoded[leaf, kind, profile, recorded] = _decode_table(read(), kind, profile, readings)
+        return decoded[leaf, kind, profile, recorded]
 
     if suffix != _ZIP:
         try:
@@ -85,13 +89,17 @@ def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, reading
     # An inner worksheet has its own member path and logical digest.
     leaves = {table.archive_workbook_path(path) or path for path in wanted}
     for leaf in sorted(leaves):
-        kind = PurePosixPath(leaf).suffix.lower()
-        if kind not in _TABLE_SUFFIXES:
+        if table_archive.member_reading(leaf) not in _TABLE_SUFFIXES | set(table_archive.table_xls.READING_NAMES):
             continue
         try:
             stream.seek(0)
             with import_originals._member(stream, leaf) as payload:
-                sheets = sheets_of(leaf, payload.read, kind)
+                raw = payload.read()
+            # The reader the import chose for this member: by its leading bytes for a workbook name.
+            kind = table_archive.member_reading(leaf, raw[:4096])
+            if kind not in _TABLE_SUFFIXES:
+                continue
+            sheets = sheets_of(leaf, lambda: raw, kind)
         except (table.TableImportError, ValueError, OSError, BadZipFile):
             unreadable.update(path for path in wanted if (table.archive_workbook_path(path) or path) == leaf)
             continue
@@ -248,12 +256,12 @@ class _RegionCitations:
         return "column_repeat" if repeated else "exclusive"
 
 
-def _registered_reading(session):
-    """Whether a registered source's original was read by the structure reading.
+def _registered_readings(session):
+    """The readings a registered source's original was read by (name -> version).
 
-    A committed source records it with its provenance (readings_json); one
-    registered before the reading records nothing and is re-read by the
-    former reading. A session not yet committed answers by its own key.
+    A committed source records them with its provenance (readings_json); one
+    registered before the readings records none and is re-read by the former
+    readings. A session not yet committed answers by its own key.
     """
     source = session.get("import_id")
     stored = db.q_raw("select readings_json from import_sources where source_id=?", [source]) if source else []
@@ -262,23 +270,25 @@ def _registered_reading(session):
             readings = json.loads(stored[0]["readings_json"] or "{}")
         except (TypeError, ValueError):
             readings = {}
-        return readings.get(table.table_structure_reading.RECEIPT_KEY) == table.table_structure_reading.POLICY
+        return readings if isinstance(readings, dict) else {}
     try:
         request = json.loads(session.get("request_json") or "{}")
     except (TypeError, ValueError):
         request = {}
-    return request.get(table.table_structure_reading.SESSION_KEY) == table.table_structure_reading.VERSION
+    structure = table.table_structure_reading
+    return {structure.RECEIPT_KEY: structure.POLICY} if request.get(structure.SESSION_KEY) == structure.VERSION else {}
 
 
 def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False, decoded=None,
-                   reading=None, unreadable=None):
+                   readings=None, unreadable=None):
     """Only decode originals of rows that already have posting competitors.
 
     A read failure yields no rows, or is raised to a caller that must tell it
     from a row it could not place. The headers are read as the original was
-    read when it was imported: by the structure reading when ``reading`` (the
-    plan's flag for this upload) or, for a registered source, its session or
-    provenance says so; a container member of a dedicated family keeps its
+    read when it was imported: by the ``readings`` it recorded (name ->
+    version; for this upload its plan's, table_structure_reading.readings_of)
+    or, for a registered source, those its provenance or session records; a
+    container member of a dedicated family keeps its
     own reading, as in the parse. A member holding accepted rows that no
     longer decodes is added to ``unreadable`` (member paths) and recorded in
     the diagnostics by its source and reason code only.
@@ -288,13 +298,14 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
     if suffix not in SUFFIXES:
         return {}
     found = {}
-    if reading is None:
-        reading = _registered_reading(session)
+    if readings is None:
+        readings = _registered_readings(session)
     structure = table.table_structure_reading
+    reading = structure.structured(readings)
     try:
         with snapshot({**session, "source_state": session.get("source_state", "retained")}, snapshot=True) as stream, \
                 structure.reading(reading, session.get("filename") or ""):
-            for path, sheet in _registered_sheets(stream, suffix, profile, wanted, decoded, reading=reading,
+            for path, sheet in _registered_sheets(stream, suffix, profile, wanted, decoded, readings=readings,
                                                   unreadable=failed):
                 with (structure.reading(False) if reading and profile in table.ARCHIVE_STRUCTURE_PROFILES
                     and table._dedicated_member_family([sheet], profile) else nullcontext()):
@@ -1042,7 +1053,7 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
         if record["member_path"] in members and record.get("source_row"):
             wanted[record["member_path"]].add(int(record["source_row"]))
     found = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, decoded=decoded,
-                           reading=bool(plan.get(table.table_structure_reading.PLAN_FLAG)))
+                           readings=table.table_structure_reading.readings_of(plan))
     roles = defaultdict(set)
     for column in plan.get("mapping_evidence", ()):
         roles[column["member_path"], column["header_row"]].add(column["column_index"] - 1)
@@ -1221,7 +1232,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             wanted[record["member_path"]].add(record["source_row"])
     unreadable_here, unreadable_old = set(), defaultdict(set)
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
-                            reading=bool(plan.get(table.table_structure_reading.PLAN_FLAG)), unreadable=unreadable_here)
+                            readings=table.table_structure_reading.readings_of(plan), unreadable=unreadable_here)
     old = {}
     for src, (prior_members, positions, profile) in previous.items():
         saved = db.q_raw("""select * from import_sessions

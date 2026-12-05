@@ -2838,8 +2838,8 @@ def _run(import_id):
                           "row_kind": _frame.attrs.get("source_row_kind", "unknown")}
             # The session's reading is recorded with the source, so imported
             # data says which reading produced it after the session expires.
-            if table_plan is not None and table_plan.get(table_structure_reading.PLAN_FLAG):
-                provenance["readings"] = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY}
+            if table_plan is not None and (readings := table_structure_reading.readings_of(table_plan)):
+                provenance["readings"] = readings
             summary_snapshot = {}
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 if plan is not None:
