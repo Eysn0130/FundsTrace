@@ -46,7 +46,12 @@ POLICY = "amount-sign-direction-v1"
 # Session-level reading version, as the currency and duplicate readings are
 # versioned on the prepared session; parser versions are unchanged.
 SESSION_KEY = "_amount_sign_interpretation"
-VERSION = 1
+# 2 (F69): one reversal recognition and pairing for every module, with the
+# reversal marks written on the records.
+VERSION = 2
+# The reading's name and version as a committed source records it
+# (importer.SOURCE_READINGS keeps every version a source may carry).
+READING = "amount-sign-reading-v2"
 SIGN_BASIS = "source_amount_sign"
 RUNNING_BASIS = "source_running_balance"
 WITNESS_BASIS = "same_entry_book_balances"
@@ -80,9 +85,20 @@ LIABILITY_BOOK = "liability"
 # directions and marked on both rows (the partner row and the reason).
 SUSPECT_FIELD = "possible_reversal_pair"
 SUSPECT_REASON_FIELD = "possible_reversal_reason"
-DETAILS_FIELDS = frozenset(("source_signed_amount", QUESTION, BREAKPOINT, "reversal_pair_row",
+# F69: the one reversal recognition. A record's reversal role, written where
+# its direction is decided: "reversal" (the row read as a reversal),
+# "reversed" (the original it reverses), "possibly_reversed" (beside a
+# reversal whose original is not found, with an equal amount and no
+# direction); absent: no reversal. reversal_pair_row names a proven
+# partner, possible_reversal_pair an unproven one; reversal_marks() reads them.
+ROLE_FIELD = "reversal_role"
+ROLE_NOTE_FIELD = "reversal_note"
+PAIR_ROW_FIELD = "reversal_pair_row"
+ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
+UNMATCHED_NOTE = "冲正行，原交易未定"
+DETAILS_FIELDS = frozenset(("source_signed_amount", QUESTION, BREAKPOINT, PAIR_ROW_FIELD,
                             "source_transaction_amount", "source_transaction_currency", BOOK_KIND_FIELD,
-                            SUSPECT_FIELD, SUSPECT_REASON_FIELD))
+                            SUSPECT_FIELD, SUSPECT_REASON_FIELD, ROLE_FIELD, ROLE_NOTE_FIELD))
 FACT = "_amount_sign_fact"
 FALLBACK = "_amount_sign_fallback"
 AFFECTED = "_amount_sign_affected"
@@ -94,8 +110,10 @@ CHAIN = True
 
 # Reversal wording pairs (D6) and is not read by its sign; refund wording is
 # a real movement (never a pair) but its negative is not read by its sign.
-REVERSAL_WORDS = ("冲正", "撤销", "冲销", "沖正", "撤銷", "沖銷")
-REFUND_WORDS = ("退款", "退货", "退税", "退汇", "退貨", "退稅", "退匯")
+# F69: 退汇 (a returned remittance) reverses; 退回 and 退款 are refunds. A
+# negated word (未冲正, 非冲正, 不冲正, 无冲正) names no reversal.
+REVERSAL_WORDS = ("冲正", "撤销", "冲销", "抹账", "退汇", "沖正", "撤銷", "沖銷", "抹帳", "退匯")
+REFUND_WORDS = ("退款", "退货", "退税", "退回", "退貨", "退稅")
 # A closed list that may only block a sign reading of that sign.
 BLOCK_POSITIVE = ("转出", "付款", "取现")
 BLOCK_NEGATIVE = ("转入", "收款")
@@ -113,10 +131,13 @@ CARD_CONVENTION = "信用卡账簿：摘要动作词与金额符号一致（正�
 _ACTION_OUT = re.compile("|".join(ACTION_OUT))
 _ACTION_IN = re.compile("|".join(ACTION_IN))
 # A column marking reversals (D6) and the values that mark one.
-REVERSAL_MARK_HEADINGS = frozenset(("是否冲正", "冲正标志", "冲正标识", "是否冲正交易"))
+REVERSAL_MARK_HEADINGS = frozenset(("是否冲正", "冲正标志", "冲正标识", "冲正标记", "是否冲正交易", "是否沖正"))
 REVERSAL_MARK_VALUES = frozenset(("是", "y", "yes"))
 _REVERSAL = re.compile("|".join(REVERSAL_WORDS))
 _REFUND = re.compile("|".join(REFUND_WORDS))
+_NEGATED = re.compile(r"(?:未|非|不|无|無|没有|沒有|没|沒|并未|尚未|未经|未經|未被)\s*(?:" + "|".join(REVERSAL_WORDS + REFUND_WORDS) + ")")
+# F69: the original a reversal names in its own text (原交易流水号：…, 原流水号…).
+_ORIGINAL_NUMBER = re.compile(r"原(?:交易)?流水号?\s*[:：=]?\s*([0-9A-Za-z][0-9A-Za-z_./-]*)")
 _BLOCK = {True: re.compile("|".join(BLOCK_NEGATIVE)), False: re.compile("|".join(BLOCK_POSITIVE))}
 _PERSPECTIVE = re.compile(r"视角|口径|相反|反记|反向|对方|对手|對方|對手")
 _SIGN_WORDS = re.compile(r"正负|正負|符号|符號|正数|负数|正數|負數|正值|负值|負值|负号|負號|正号|正號")
@@ -127,11 +148,40 @@ UNDECIDED = "undecided"
 
 
 def reversal(text):
-    return bool(_REVERSAL.search(text or ""))
+    """Whether text names a reversal (F69: never a negated one)."""
+    return bool(_REVERSAL.search(_NEGATED.sub(" ", text or "")))
 
 
 def refund(text):
-    return bool(_REFUND.search(text or ""))
+    return bool(_REFUND.search(_NEGATED.sub(" ", text or "")))
+
+
+def original_number(text):
+    """The original's issued number a reversal's text states, or ""."""
+    found = _ORIGINAL_NUMBER.search(text or "")
+    return found.group(1) if found and not placeholder_number(found.group(1)) else ""
+
+
+def reversal_marks(details):
+    """(role, partner_row, proven) of a record's details (F69, read-only).
+
+    role: "reversal", "reversed", "possibly_reversed" or None (no reversal).
+    partner_row: the partner's source row, or None. proven: the pair is
+    proven (reversal_pair_row) rather than possible (possible_reversal_pair).
+    A strict pair recorded before the marks reads from its cancellation role.
+    """
+    if not isinstance(details, dict):
+        return None, None, False
+    role = details.get(ROLE_FIELD)
+
+    def row(value):
+        return int(value) if isinstance(value, str) and value.isdigit() else None
+    if role not in ROLES:
+        legacy = {"cancellation": "reversal", "original": "reversed"}.get(details.get("cancellation_role"))
+        return (legacy, None, True) if legacy else (None, None, False)
+    if row(details.get(PAIR_ROW_FIELD)) is not None:
+        return role, row(details[PAIR_ROW_FIELD]), True
+    return role, row(details.get(SUSPECT_FIELD)), False
 
 
 # M9: party labels name a role, not an action ("付款人：…" on a receipt).
@@ -380,11 +430,12 @@ _BLANK_NUMBERS = frozenset(("无", "空", "n/a", "na", "null", "none", "nil", "-
 
 def placeholder_number(number):
     """Whether an issued number is a placeholder, not an identity: blank, a
-    blank substitute (无, N/A, -), one character repeated (0000, ----) or
-    only zeros and separators. A placeholder is no evidence for D6."""
+    blank substitute (无, N/A, -), only zeros and separators (0000, 00-00) or
+    one non-alphanumeric character repeated (----, ////, ****). A short real
+    number (1, 8888, AAAA) is evidence. A placeholder is no evidence for D6."""
     text = (number or "").strip().lower()
-    return (not text or text in _BLANK_NUMBERS or len(set(text)) == 1
-            or not text.strip("0-_./ "))
+    return (not text or text in _BLANK_NUMBERS or not text.strip("0-_./ ")
+            or len(set(text)) == 1 and not text[0].isalnum())
 
 
 def _pairs(facts, majorities):
@@ -393,24 +444,130 @@ def _pairs(facts, majorities):
     收入/支出 pair pairs alike whether its expense is written -100 or 100)."""
     groups = defaultdict(list)
     for fact in facts:
-        # Only rows whose fields are otherwise valid pair: a row held for an
-        # invalid time or amount never excludes another row's money.
-        if (not placeholder_number(fact["number"]) and fact["own"] and fact["time"] and fact["sign"] in {"+", "-"}
-                and fact["status"] != "other" and fact["reason"] in _PAIRABLE_REASONS):
-            # One counterparty too: two movements with other parties are no
-            # reversal of each other, whatever number they share ("0000").
-            groups[fact["path"], fact["header"], fact["own"], fact.get("counter", ""), fact["currency"], fact["number"],
-                   fact["amount"]].append(fact)
+        if not placeholder_number(fact["number"]) and _pairable(fact):
+            groups[fact["path"], fact["header"], fact["own"], fact["currency"], fact["number"], fact["amount"]].append(fact)
     paired = {}
     for members in groups.values():
-        if len(members) != 2 or len({_read(item, majorities) for item in members}) != 2:
+        # Opposite readings; one counterparty as the strict pairing reads it
+        # (a row naming none does not differ; two named, different parties
+        # are no reversal of each other); a refund is a real movement.
+        if len(members) != 2 or not _partners(*members, majorities):
             continue
-        if any(item["refund"] for item in members):
-            continue  # A refund is a real movement, never a reversal pair.
         first, second = members
         paired[first["path"], first["row"]] = second["row"]
         paired[second["path"], second["row"]] = first["row"]
     return paired
+
+
+def _pairable(fact):
+    """A row valid enough to pair: a held invalid time or amount never
+    excludes another row's money."""
+    return (fact["own"] and fact["time"] and fact["sign"] in {"+", "-"} and fact["status"] != "other"
+            and fact["reason"] in _PAIRABLE_REASONS)
+
+
+def _order(fact):
+    return fact["time"] or "", fact["row"]
+
+
+def _scopes(facts):
+    """Timed movements of one own ledger and currency (one table region), in
+    time order: "beside" and "just before" are read here."""
+    scopes = defaultdict(list)
+    for fact in facts:
+        if fact["own"] and fact["time"] and fact["sign"] in {"+", "-"}:
+            scopes[fact["path"], fact["header"], fact["own"], fact["currency"]].append(fact)
+    return [sorted(members, key=_order) for members in scopes.values()]
+
+
+def _partners(first, second, majorities):
+    """Whether two rows can be one reversal pair: opposite read directions,
+    one counterparty as the strict pairing reads it, and no refund."""
+    return (_read(first, majorities) != _read(second, majorities)
+            and not (first.get("counter") and second.get("counter") and first["counter"] != second["counter"])
+            and not first["refund"] and not second["refund"])
+
+
+def _reversal_pairs(facts, majorities, paired):
+    """F69: the original of each reversal row D6's shared number did not pair:
+    the issued number its own text names (原交易流水号), else the row just
+    before it in its ledger whose balance it returns (same amount, the
+    balance back where it was before that row)."""
+    found = {}
+    taken = set(paired)
+
+    def pair(first, second):
+        for one, other in ((first, second), (second, first)):
+            found[one["path"], one["row"]] = other["row"]
+            taken.add((one["path"], one["row"]))
+    for members in _scopes(facts):
+        for index, fact in enumerate(members):
+            key = fact["path"], fact["row"]
+            if not fact.get("reversal") or key in taken or not _pairable(fact):
+                continue
+            named = fact.get("original_number")
+            if named:
+                candidates = [item for item in members if item is not fact and item["number"] == named
+                              and item["amount"] == fact["amount"] and (item["path"], item["row"]) not in taken
+                              and _pairable(item) and _partners(fact, item, majorities)]
+                if len(candidates) == 1:
+                    pair(fact, candidates[0])
+                continue
+            if index == 0:
+                continue
+            before = members[index - 1]
+            prior = (before.get("before_balance") if before.get("before_balance") is not None
+                     else members[index - 2]["balance"] if index > 1 else None)
+            if ((before["path"], before["row"]) in taken or before.get("reversal") or before["amount"] != fact["amount"]
+                    or None in (prior, before["balance"], fact["balance"]) or not _pairable(before)
+                    or not _partners(fact, before, majorities)):
+                continue
+            went = Decimal(before["balance"]) - Decimal(prior)
+            if went.copy_abs() == Decimal(fact["amount"]) and Decimal(fact["balance"]) == Decimal(prior):
+                pair(fact, before)
+    return found
+
+
+def _roles(facts, paired):
+    """The reversal role of each paired row: a reversal-worded or marked row
+    is the reversal and its partner the reversed original; of two alike, the
+    later one reverses the earlier."""
+    by_key = {(fact["path"], fact["row"]): fact for fact in facts}
+    marks = {}
+    for key, partner in paired.items():
+        fact, other = by_key[key], by_key[key[0], partner]
+        later = (bool(fact.get("reversal")), _order(fact)) > (bool(other.get("reversal")), _order(other))
+        marks[key] = {"role": "reversal" if later else "reversed"}
+    return marks
+
+
+def _unmatched_marks(facts, paired, outcomes, included):
+    """F69: a reversal row left without its original is marked so, and each
+    row just beside it in its ledger with an equal amount and no direction
+    is marked as possibly reversed by it. included: the reversal rows to mark."""
+    marks = {}
+
+    def undirected(fact):
+        outcome = outcomes.get((fact["path"], fact["row"]))
+        return outcome[0] == "question" if outcome else fact["status"] != DECIDED
+    for members in _scopes(facts):
+        for index, fact in enumerate(members):
+            key = fact["path"], fact["row"]
+            if not fact.get("reversal") or key in paired or not included(fact):
+                continue
+            beside = [item for item in members[max(index - 1, 0):index] + members[index + 1:index + 2]
+                      if item["amount"] == fact["amount"] and not item.get("reversal")
+                      and (item["path"], item["row"]) not in paired and undirected(item)]
+            mark = {"role": "reversal", "note": UNMATCHED_NOTE}
+            why = "原交易未定，与冲正行相邻、金额相等"
+            if len(beside) == 1:
+                mark["suspect"] = (beside[0]["row"], why)
+            marks[key] = mark
+            for item in beside:
+                marks.setdefault((item["path"], item["row"]), {
+                    "role": "possibly_reversed", "note": f"可能被第 {fact['row']} 行冲正，原交易未定",
+                    "suspect": (fact["row"], why)})
+    return marks
 
 
 def _column_majorities(facts):
@@ -487,9 +644,15 @@ def decide(facts, unlocated):
     # coded rows) itself; D6 never pairs those again, so a pair it refuses is
     # not formed here (weaker evidence never overturns a stronger refusal).
     # Every other row of such a table pairs by D6 as anywhere (review H1, 乙).
+    # F69: a held row the strict grammar does not claim as a cancellation
+    # (冲销, 抹账, 退汇, a reversal naming its original) is not read by it:
+    # the one recognition below pairs it as in any table.
     def watched(fact):
-        return fact.get("strict") and (fact["held"] or fact["coded"])
-    paired = _pairs([fact for fact in facts if not watched(fact)], majorities) if PAIRS else {}
+        return fact.get("strict") and (fact["coded"] or fact["held"] and fact.get("strict_claim", True))
+    unwatched = [fact for fact in facts if not watched(fact)]
+    paired = _pairs(unwatched, majorities) if PAIRS else {}
+    if PAIRS:
+        paired.update(_reversal_pairs(unwatched, majorities, paired))
     # The partner each watched row would have by D6: a pair the strict
     # pairing then refuses is counted by its proven directions and marked.
     candidates = _pairs([fact for fact in facts if fact.get("strict")], majorities) if PAIRS else {}
@@ -523,7 +686,7 @@ def decide(facts, unlocated):
 
         def target(fact):
             """Strict held rows and both rows of their region's pairs wait for the strict pairing."""
-            return fallback if fact.get("strict") and (fact["held"] or fact["coded"]) else final
+            return fallback if watched(fact) else final
 
         if card:
             for fact in members:
@@ -621,7 +784,13 @@ def decide(facts, unlocated):
             result[key] = outcome
         return result
 
+    outcomes = {**final, **fallback}
+    marks = ({**_unmatched_marks(facts, paired, outcomes, lambda fact: not watched(fact)), **_roles(facts, paired)}
+             if PAIRS else {})
+    # Marks for the strict pairing's own rows, if it leaves them unpaired.
+    held_marks = _unmatched_marks(facts, paired, outcomes, watched) if PAIRS else {}
     overrides, fallback = changed(final), changed(fallback)
-    if not overrides and not status_final and not fallback and not candidates:
+    if not overrides and not status_final and not fallback and not candidates and not marks and not held_marks:
         return None
-    return {"direction": overrides, "status": status_final, "fallback": fallback, "candidates": candidates}
+    return {"direction": overrides, "status": status_final, "fallback": fallback, "candidates": candidates,
+            "marks": marks, "held_marks": held_marks}

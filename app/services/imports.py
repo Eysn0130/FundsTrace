@@ -105,6 +105,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "posting_identity_repreview": "原行判重的读法已更新，旧预览接纳的行现在待核。请按同一原件重新预览后确认。",
            "amount_sign_repreview": "金额正负号的收付读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
+           "reading_repreview": "以下读法都已更新：表头、表尾和本方账号的读法；金额正负号的收付读法。旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
            "layout_preview_changed": "已确认物理表区的案件来源发生变化，请上传原件重新核对",
            "source_changed": "上传文件校验失败，请重新上传文件",
@@ -2327,22 +2328,49 @@ def _reading_outcome(parsed):
     return records, facts
 
 
-def _refuse_changed_reading(parsed, former):
-    """409 table_structure_repreview when the former reading reads the source otherwise (B4).
+# Session-level readings a ready may predate: the parse option that turns
+# each off, its own new-preview code and its name in the combined message.
+_SESSION_READINGS = {
+    "table_structure": ({"structure_reading": False}, table_structure_reading.REPREVIEW, "表头、表尾和本方账号的读法"),
+    "amount_sign": ({"amount_sign": False}, table_amount_sign.REPREVIEW, "金额正负号的收付读法"),
+}
 
-    A session saved before the structure reading was previewed by the former
-    reading; any record or written fact the current reading changes, or a
-    former reading that no longer reads the source, needs a new preview.
+
+def _refuse_changed_readings(parsed, source, reparse, readings):
+    """409 when a ready saved before a reading would now commit otherwise (B4, M4).
+
+    readings: the session readings the ready predates. Each is turned off
+    alone, and all of them together when more than one, and every comparison
+    (record dispositions and each written row whole, _reading_outcome) is
+    made before any refusal. One changed reading asks with its own code; two
+    or more, or a change only all of them together make, with
+    reading_repreview naming them. A former reading that no longer reads
+    the source counts as changed.
     """
-    try:
-        old = former()
-    except ServiceError:
-        raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW]) from None
-    try:
-        if _reading_outcome(old) != _reading_outcome(parsed):
-            raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW])
-    finally:
-        _close_staging(old)
+    trials = [(name,) for name in readings] + ([tuple(readings)] if len(readings) > 1 else [])
+    current, differs = _reading_outcome(parsed), {}
+    for names in trials:
+        source.seek(0)
+        try:
+            old = reparse(**{key: value for name in names for key, value in _SESSION_READINGS[name][0].items()})
+        except ServiceError:
+            differs[names] = True
+            continue
+        try:
+            differs[names] = _reading_outcome(old) != current
+        finally:
+            _close_staging(old)
+    source.seek(0)
+    changed = {name for name in readings if differs[name,]}
+    if not changed and any(differs.values()):
+        changed = set(readings)
+    if len(changed) > 1:
+        listed = "；".join(_SESSION_READINGS[name][2] for name in _SESSION_READINGS if name in changed)
+        raise ServiceError(409, "reading_repreview",
+                           f"以下读法都已更新：{listed}。旧预览中的行现在读法不同。请按同一原件重新预览后确认。")
+    if changed:
+        code = _SESSION_READINGS[changed.pop()][1]
+        raise ServiceError(409, code, _errors[code])
 
 
 def _run(import_id):
@@ -2417,24 +2445,17 @@ def _run(import_id):
                         _close_staging(former())
                         raise ServiceError(409, table_structure_reading.REPREVIEW,
                                            _errors[table_structure_reading.REPREVIEW]) from None
-                if former_session and _structure_reading_profile(parsed):
-                    # A ready saved before the structure reading commits only
-                    # what its own reading previewed (B4).
-                    source.seek(0)
-                    _refuse_changed_reading(parsed, former)
-                if (request.get(table_amount_sign.SESSION_KEY) != table_amount_sign.VERSION
-                        and parsed[0].attrs.get("table_plan") is not None):
-                    # M4: a ready prepared before the amount-sign reading is read
-                    # both ways; any row it would book differently asks for a
-                    # new preview.
-                    source.seek(0)
-                    former_sign = _parse(source, run_mode, run_mapping, **{**run_options, "amount_sign": False})
-                    try:
-                        if _reading_signature(former_sign) != _reading_signature(parsed):
-                            raise ServiceError(409, table_amount_sign.REPREVIEW, _errors[table_amount_sign.REPREVIEW])
-                    finally:
-                        _close_staging(former_sign)
-                        source.seek(0)
+                # A ready saved before a reading commits only what its own
+                # reading previewed (B4, M4): every comparison first, then
+                # one refusal naming each reading that changed.
+                predates = [name for name, applies in (
+                    ("table_structure", former_session and _structure_reading_profile(parsed)),
+                    ("amount_sign", request.get(table_amount_sign.SESSION_KEY) != table_amount_sign.VERSION
+                     and table_amount_sign.AFFECTED in (parsed[0].attrs.get("table_plan") or {}))) if applies]
+                if predates:
+                    _refuse_changed_readings(
+                        parsed, source, lambda **off: _parse(source, run_mode, run_mapping, **{**run_options, **off}),
+                        predates)
             evidence_resolution.operation_context(parsed, session["sha256"])
             _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
@@ -2507,11 +2528,8 @@ def _run(import_id):
             from .import_posting_overlap import needs_new_preview
             if needs_new_preview(request, table_plan):
                 raise ServiceError(409, "posting_identity_repreview", _errors["posting_identity_repreview"])
-            # A ready saved before the structure reading whose rows it now
-            # reads differently needs a new preview (checked after parsing).
-            if (request.get(table_structure_reading.SESSION_KEY) != table_structure_reading.VERSION
-                    and (table_plan or {}).get(table_structure_reading.AFFECTED)):
-                raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW])
+            # A ready saved before a reading was compared with it after
+            # parsing (_refuse_changed_readings); nothing is asked twice here.
             if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
                 raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
@@ -2538,14 +2556,17 @@ def _run(import_id):
                           "size_bytes": session["size_bytes"], "mode": mode, "mapping": mapping,
                           "sheet": sheet, "parser_version": (plan or table_plan)["profile"] if plan or table_plan else getattr(importer, "PARSER_VERSION", "funds-trace-import-v1"),
                           "row_kind": _frame.attrs.get("source_row_kind", "unknown")}
-            # The session's reading is recorded with the source, so imported
-            # data says which reading produced it after the session expires.
-            if (request.get(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION
-                    and table_plan is not None and table_plan["profile"] in (
-                        *table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)):
+            # The readings this parse used are recorded with the source, so
+            # imported data says which reading produced it after the session
+            # expires; a ready that predates them and passed their comparison
+            # was still read by them.
+            if table_plan is not None and table_plan["profile"] in (
+                    *table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES):
                 provenance["readings"] = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY}
-            if table_plan is not None and _session_reading(request):
-                # A legacy feedback package records its sign reading in its profile.
+            if table_amount_sign.AFFECTED in (table_plan or {}):
+                # The plan states the reading read it (a frozen profile is read
+                # by its own rules); a legacy feedback package records its sign
+                # reading in its profile.
                 provenance.setdefault("readings", {})["amount_sign"] = AMOUNT_SIGN_RECEIPT
             summary_snapshot = {}
             if provenance["parser_version"] in evidence_resolution.PROFILES:
@@ -2731,20 +2752,8 @@ def _previous_ordinary_money(session, stored, profile):
                                                    "reference_policy", _REFERENCE_COLUMNS_TRIAL)))
 
 
-def _reading_signature(parsed):
-    """What a reading decides for each row: its disposition, and for a flow
-    its parties, amount, currency, own account and time."""
-    plan = parsed[0].attrs.get("table_plan") or {}
-    records = sorted((record.get("member_path") or "", record["source_row"], record["disposition"])
-                     for record in plan.get("records", ()))
-    rows = sorted((str(row.get("_record_key") or row.get("_source_row") or ""), row.get("payer_account") or "",
-                   row.get("payee_account") or "", str(row.get("amount")), row.get("currency") or "",
-                   row.get("self_account") or "", str(row.get("trade_time"))) for row in parsed[4])
-    return records, rows
-
-
 # The amount-sign reading's entry in importer.SOURCE_READINGS.
-AMOUNT_SIGN_RECEIPT = "amount-sign-reading-v1"
+AMOUNT_SIGN_RECEIPT = table_amount_sign.READING
 
 
 def _standalone_table(source, **options):
@@ -2755,6 +2764,8 @@ def _standalone_table(source, **options):
         return table_import.parse(source, **options)
     options["_strict_pairing"] = frozenset({table_import.BANK_FEEDBACK_32_COLUMNS})
     plan = table_import.parse(source, **options)
+    # A complete 32-column header always carries its pairing hand-off, even
+    # when the reading decides nothing itself (review NOFALL).
     if table_amount_sign.FALLBACK not in plan:
         return plan
     if isinstance(source, (bytes, bytearray, memoryview)):

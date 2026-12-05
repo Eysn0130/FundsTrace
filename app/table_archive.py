@@ -2340,8 +2340,10 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                             if member_retention != MEMBER_RETENTION_POLICY or str(error) not in _UNREADABLE_MEMBER_ERRORS:
                                 raise
                             part = _unreadable_member(payload, path)
-                        if part.pop(table_import.table_amount_sign.AFFECTED, False):
-                            plan[table_import.table_amount_sign.AFFECTED] = True
+                        if (affected := part.pop(table_import.table_amount_sign.AFFECTED, None)) is not None:
+                            # Present: the reading read a member; True: it changed one.
+                            plan[table_import.table_amount_sign.AFFECTED] = (
+                                plan.get(table_import.table_amount_sign.AFFECTED, False) or affected)
                         merge(part, path, prefix)
                     payload = None
         except (zipfile.BadZipFile, RuntimeError, OSError, ValueError) as error:

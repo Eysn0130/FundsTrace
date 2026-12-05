@@ -4458,6 +4458,12 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         sign = table_amount_sign.classify_columns(flag=direction, column="income" if income not in (None, 0) else "expense",
                                                   negative=split_negative, mark=reading.get("mark", False))
     sign = table_amount_sign.overridden(sign, reading.get("override") if reading is not None else None)
+    reversal_role = reading.get("role") if reading is not None else None
+    if reversal_role:
+        # F69: the one reversal recognition, written where the direction is.
+        notes[table_amount_sign.ROLE_FIELD] = reversal_role["role"]
+        if reversal_role.get("note"):
+            notes[table_amount_sign.ROLE_NOTE_FIELD] = reversal_role["note"]
     if sign is not None and sign["status"] == table_amount_sign.PAIRED:
         # D6: one row of a reversal pair; the pair's partner holds the other.
         return None, "non_transaction", table_amount_sign.PAIRED, {
@@ -4821,10 +4827,11 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         notes[table_amount_sign.QUESTION] = table_amount_sign.question(
             {"as_listed", "reversed"}, cells, table_amount_sign.TWO_ENDED_REASON, field="orientation")
         notes["reason"] = table_amount_sign.TWO_ENDED_REASON + "。" + table_amount_sign.MODEL_NOTE
-    if reading is not None and reading.get("suspect"):
+    if reading is not None and (reading.get("suspect") or reversal_role and reversal_role.get("suspect")):
         # Review H1: the strict pairing refused this row's pair; it is counted
-        # by its proven direction and both rows say so.
-        partner, why = reading["suspect"]
+        # by its proven direction and both rows say so. F69: so is a reversal
+        # whose original is not found and the row beside it.
+        partner, why = reading.get("suspect") or reversal_role["suspect"]
         notes[table_amount_sign.SUSPECT_FIELD] = str(partner)
         notes[table_amount_sign.SUSPECT_REASON_FIELD] = f"可能为冲正对（与第 {partner} 行），未能证明：{why}"
     if reading is not None and reading.get("card"):
@@ -4837,6 +4844,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
                           declared=bool(sign_contract and not sign_contract.get("error")),
                           times=times, zoned=zoned_fields, balance=balance, before=before, text=sign_text,
                           negative=sign_negative, coded=coded_amount, card=reading.get("card", False),
+                          mark=reading.get("mark", False),
                           status_question=("hold" if action_reading == "hold" else "status"
                                            if status_reading == "unknown" or action_reading == "unclear" else None),
                           status_columns=reading.get("status_columns", ()),
@@ -4884,6 +4892,15 @@ def _strict_region(cache, strict_pairing, headers, header):
         names = [_text(value) for value in headers]
         cache[header] = bool(strict_pairing) and len(set(names)) == len(names) and frozenset(names) in strict_pairing
     return cache[header]
+
+
+def _strict_claim(row, headers):
+    """Whether the strict pairing's closed grammar claims this row as a
+    cancellation (F69: other reversal wording is read by D6)."""
+    from .feedback_cancellations import cancellation_text
+    names = [_text(value) for value in headers]
+    return cancellation_text({column: (_text(row[names.index(column)]) if column in names and names.index(column) < len(row)
+                                       else "") for column in ("摘要说明", "备注", "交易类型")})
 
 
 def _filled_status_columns(raw_rows, header, candidates, headers, cache, path, current):
@@ -4993,7 +5010,7 @@ _SIGN_QUESTION_ISSUES = frozenset((table_amount_sign.CONFLICT, "conflicting_dire
 
 
 def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, currency, times, zoned, balance,
-                      before, text, negative, coded, card=False, status_question=None, status_columns=(),
+                      before, text, negative, coded, card=False, mark=False, status_question=None, status_columns=(),
                       status_reason=table_status.UNKNOWN_REASON, declared=False):
     """Record the facts pass two needs and, for an undecided row, its 2+1 question."""
     stamp = times[0] if times else None
@@ -5004,6 +5021,10 @@ def _amount_sign_fact(row, candidates, notes, sign, issues, *, amount, fields, c
         "held": bool(sign and sign["held"]), "sign_read": bool(sign and sign["sign_read"]),
         "positive_candidate": bool(sign and sign["positive_candidate"]),
         "contradiction": bool(sign and sign["contradiction"]), "refund": table_amount_sign.refund(text),
+        # F69: the one reversal recognition and the original its text names.
+        "reversal": bool(mark) or table_amount_sign.reversal(text),
+        "original_number": table_amount_sign.original_number(text),
+        "before_balance": format(before, ".2f") if before is not None else None,
         "action": table_amount_sign.action(text), "card_ledger": card, "code": sign.get("code") if sign else None,
         "declared": declared,
         "action_word": "还款" if table_amount_sign.repayment_only(text) else None,
@@ -8484,6 +8505,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                   "status_override": (amount_sign_overrides or {}).get("status", {}).get((sheet["path"], index)),
                                   "suspect": (amount_sign_overrides or {}).get("suspect", {}).get((sheet["path"], index)),
                                   "override": (amount_sign_overrides or {}).get("direction", {}).get((sheet["path"], index)),
+                                  "role": (amount_sign_overrides or {}).get("marks", {}).get((sheet["path"], index)),
                                   "mark": any(table_amount_sign.marked(_text(row[column]))
                                               for column in _reversal_mark_columns(headers) if column < len(row))}
                                  if sign_reading else None),
@@ -8661,8 +8683,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     fact = parsed_details.pop(table_amount_sign.FACT, None)
                     region = (sheet["path"], document["header_rows"][-1] if document["header_rows"] else 0)
                     if fact is not None:
+                        strict = strict_regions.get(region[1], False)
                         sign_facts.append({**fact, "path": region[0], "header": region[1], "row": index,
-                                           "strict": strict_regions.get(region[1], False)})
+                                           "strict": strict, "strict_claim": strict and _strict_claim(row, headers)})
                         if fact["sign"] != "0" and not (fact["own"] and fact["time"] and fact["currency"]):
                             sign_unlocated.add(region)
                     elif disposition == "unresolved":
@@ -8866,12 +8889,18 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
             overrides = table_amount_sign.decide(sign_facts, sign_unlocated)
             fallback = overrides.pop("fallback", None) if overrides else None
             candidates = overrides.pop("candidates", None) if overrides else None
-            if fallback or candidates:
+            held_marks = overrides.pop("held_marks", None) if overrides else None
+            if not overrides and any(fact.get("strict") for fact in sign_facts):
+                # A strict-pairing format always meets its pairing, whatever
+                # the reading changed (review: NOFALL).
+                overrides = {"direction": {}, "status": {}, "marks": {}}
+            if fallback or candidates or held_marks or any(fact.get("strict") for fact in sign_facts):
                 # B3: the strict pairing reads its held rows first; the rows it
                 # leaves unpaired take these decisions (table_cancellations.resolve_strict).
-                fallback = {"base": {"direction": overrides["direction"], "status": overrides["status"]},
-                            "extra": fallback or {}, "candidates": candidates or {}}
-            if overrides and (overrides["direction"] or overrides["status"]):
+                fallback = {"base": {"direction": overrides["direction"], "status": overrides["status"],
+                                     "marks": overrides.get("marks", {})},
+                            "extra": fallback or {}, "candidates": candidates or {}, "marks": held_marks or {}}
+            if overrides and (overrides["direction"] or overrides["status"] or overrides.get("marks")):
                 plan["rows"].clear()
                 plan["records"].clear()
                 note_rows.clear()

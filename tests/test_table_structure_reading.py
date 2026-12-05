@@ -1243,7 +1243,7 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
     job = complete(client, case, view)
     # Each reading the session used is recorded (the amount-sign reading too).
     expected = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY,
-                "amount_sign": "amount-sign-reading-v1"}
+                "amount_sign": "amount-sign-reading-v2"}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     page = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()
     assert page["readings"] == expected

@@ -16,6 +16,7 @@ from test_table_contract_lifecycle import facts, source_records
 from test_table_mapping_coverage import coverage, envelope
 from test_table_mapping_versions import profile_preview
 from test_table_source_contracts import encoded_table
+from package_formats import layered
 
 
 @pytest.fixture(autouse=True)
@@ -72,7 +73,7 @@ def test_declared_units_and_time_import_automatically_and_preserve_source_and_fo
     assert coverage(client, cid)["financial_interpretation_complete"]
     package = case_packages.export_package(cid)[0]
     with zipfile.ZipFile(io.BytesIO(package)) as archive:
-        assert json.loads(archive.read("meta.json"))["format"] == 6
+        assert layered(json.loads(archive.read("meta.json"))) == 6
     restored = case_packages.import_package(package)["case_id"]
     assert facts(database, restored) == expected
     assert coverage(client, restored) == coverage(client, cid)

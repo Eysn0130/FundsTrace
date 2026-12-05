@@ -168,7 +168,9 @@ def test_d6_a_marked_reversal_pairs_with_its_original(client, make_case):
     # F4, F6 and F49 change rows without a negative amount.
     (["2030-02-01 09:00:00", A, B, "20.00", "出", "CNY", "交易关闭"], True),
     (["2030-02-01 09:00:00", A, B, "20.00", "来账", "CNY", ""], True),
-    (["2030-02-01 09:00:00", A, B, "20.00", "1", "CNY", ""], False)], ids=["negative", "status", "word", "code"])
+    # The code row is held either way, but for another reason (the reading
+    # asks its 2+1 question): rows are compared whole, reasons too.
+    (["2030-02-01 09:00:00", A, B, "20.00", "1", "CNY", ""], True)], ids=["negative", "status", "word", "code"])
 def test_a_ready_previewed_before_the_reading_asks_for_a_new_preview(client, database, make_case, row, differs):
     from app import table_amount_sign
     case_id = make_case("Repreview")

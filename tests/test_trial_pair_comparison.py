@@ -1402,7 +1402,10 @@ def test_selected_cross_source_card_pair_counts_once_only_with_complete_unique_o
         content = payload(rows, sorted(table_import.BANK_FEEDBACK_32_COLUMNS))
         view = preview(client, case, content, "synthetic.csv")
         done = complete(client, case, view)["result"]
-        assert done["ok"] == len(rows) - (rows is b and contains_failed)
+        # F69: a reversal naming its original (冲正原交易流水号：SYN-B0) pairs
+        # with that 20.00 出 by the one reversal recognition; neither counts.
+        named = rows is b and competition == "reversal_with_original"
+        assert done["ok"] == len(rows) - (rows is b and contains_failed) - 2 * named
         job = base + f"/imports/{view['import_id']}"
         journal = client.get(job + "/records", params={"member_path": "table.csv"}).raise_for_status().json()
         if rows is b and contains_failed:
@@ -1412,6 +1415,13 @@ def test_selected_cross_source_card_pair_counts_once_only_with_complete_unique_o
 
     _, first = register(a)
     source_b, second = register(b)
+    if competition == "reversal_with_original":
+        records = client.get(base + f"/imports/{source_b['source_id']}/records",
+                             params={"member_path": "table.csv"}).raise_for_status().json()["items"]
+        assert [(item["source_row"], item["reason_code"], item["flow_id"]) for item in records[:2]] == [
+            (2, "reversal_pair", None), (3, "reversal_pair", None)]
+        assert [item["details"]["reversal_role"] for item in records[:2]] == ["reversed", "reversal"]
+        return
     anchor, peer, near = first[1], second[1], second[-2 if competition == "late_card" else -1]
     ctx = client.get(f"/api/context/{anchor}", params={"case_id": case, "review": "true"}).raise_for_status().json()
     review = ctx["review"]
