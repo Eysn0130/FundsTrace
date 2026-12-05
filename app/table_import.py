@@ -3821,7 +3821,11 @@ def _field(row, candidates, name, issues, *, normalize=None):
                         issues.append("unsafe_account_number")
                     elif len(str(integer)) > 15:
                         # F12 (long_number_reading): the row still counts.
-                        value = long_number_reading.read(integer, raw)
+                        read = long_number_reading.read(integer, raw)
+                        if read is None:
+                            issues.append("unsafe_account_number")
+                        else:
+                            value = read
                     elif value.number_format not in {"General", "0", "@"}:
                         if re.fullmatch(r"0+", value.number_format):
                             value = str(integer).zfill(len(value.number_format))
@@ -4443,7 +4447,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             value = _raw(_value(row, candidate))
             # A long non-negative whole number is read as scientific notation (_field, F12).
             if (isinstance(value, (int, float)) and not isinstance(value, bool) and len(str(abs(int(value)))) > 15
-                    and (value < 0 or value != int(value))):
+                    and (value < 0 or value != int(value) or not long_number_reading.active())):
                 issues.append("unsafe_account_number")
     if mode == "A" and not ((fields["payer_account"] or fields["payer_name"]) and (fields["payee_account"] or fields["payee_name"])):
         issues.append("missing_identity")
@@ -6987,7 +6991,7 @@ def confirmed_plan_sha256(plan):
 SOURCE_POSTING_HOLDS_KEY = "_source_posting_holds_v1"
 
 
-def parse(source, *, _structure_reading=False, _source_name="", **options):
+def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, **options):
     """Interpret a table; ``_structure_reading`` applies table_structure_reading.
 
     The reading is for a new or re-made ordinary preview and the sessions it
@@ -6996,7 +7000,8 @@ def parse(source, *, _structure_reading=False, _source_name="", **options):
     profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
     enabled = _structure_reading and profile in READING_PROFILES and not any(options.get(key) for key in (
         "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout"))
-    with table_structure_reading.reading(enabled, _source_name), long_number_reading.recording() as long_numbers:
+    with (table_structure_reading.reading(enabled, _source_name), long_number_reading.reading(_long_numbers),
+          long_number_reading.recording() as long_numbers):
         plan = _parse_entry(source, **options)
     if long_numbers[0] and isinstance(plan, dict):
         # A ready session prepared before this reading needs a new preview.

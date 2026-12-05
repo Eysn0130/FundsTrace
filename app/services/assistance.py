@@ -418,7 +418,9 @@ def _pair(case_id, review, anchor_id, *, product=False):
                 ids.append(other)
     facts = {"anchor_ref": f"F{anchor_id}", "rule_status": pair["status"], "rule_reason": pair["reason"],
              "more_candidates": pair["more"] or len(ids) > _LIMIT,
-             "needs_model": pair["status"] != "confirmed"}
+             "needs_model": pair["status"] != "confirmed" and not pair.get("two_ledger_rule")}
+    if rule := pair.get("two_ledger_rule"):
+        facts["two_ledger_rule"] = rule
     subjects = [anchor_id, *ids[:_LIMIT]]
     separate = _other_book_postings(case_id, rows, subjects) if product and pair["status"] == "confirmed" else []
     origins = None

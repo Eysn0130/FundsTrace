@@ -353,7 +353,8 @@ def test_two_readings_that_changed_a_former_session_are_named_together(client, d
     view = preview(client, cid, blob, name)
     _former(database, view, long_number_reading.SESSION_KEY, table_structure_reading.SESSION_KEY)
     job = complete(client, cid, view)
-    assert (job["stage"], job["error_code"]) == ("error", long_number_reading.BOTH_REPREVIEW), job
+    from app import session_readings
+    assert (job["stage"], job["error_code"]) == ("error", session_readings.REPREVIEW), job
     assert "表头、表尾" in job["error"] and "超过 15 位" in job["error"], job
 
 
@@ -412,3 +413,114 @@ def test_a_same_answer_folds_a_reversal_the_rules_left(client, make_case):
     assert _answer(client, cid, "same", group).status_code == 200
     count, totals, _, dots = _state(client, cid)
     assert (count, totals, dots) == (2, [("CNY", "40.00")], 0)
+
+
+# Ruling of 2026-12-04: bank serial evidence, and the same scenes written with accounts ----------------
+
+SER_HEAD = "交易时间,本方账号,本方户名,对方账号,对方户名,借贷标志,交易金额,余额,交易流水号\n"
+
+
+def _serial_books(receipts, payer_serial="SYN-A1"):
+    """A pays B 20.00 at 08:00:09 (serial ``payer_serial``); B books the receipts ``(second, serial)``."""
+    a = ("a.csv", (SER_HEAD + f"2041-03-02 08:00:09,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,100.00,{payer_serial}\n").encode())
+    rows = "".join(f"2041-03-02 08:{second // 60:02d}:{second % 60:02d},SYN-B-0002,乙,SYN-A-0001,甲,贷,20.00,{100 + 20 * n}.00,{serial}\n"
+                   for n, (second, serial) in enumerate(receipts, 1))
+    return a, ("b.csv", (SER_HEAD + rows).encode())
+
+
+@pytest.mark.parametrize("receipts,expected", [
+    # The late-card scene: a receipt 6 s after, another 131 s after (beyond 120 s): the near one folds.
+    ([(15, "SYN-B1"), (140, "SYN-B3")], (2, 0)),
+    # The mixed-column scene: receipts 6 s and 10 s after: the nearer one is the unique best and folds.
+    ([(15, "SYN-B1"), (19, "SYN-B3")], (2, 0)),
+    # The rival scene: the receipt at 08:00:09 and one at 08:00:55 writing A's serial. Time names the first,
+    # the serial the second: no fold, a dot naming rows 2 and 3 of B's ledger.
+    ([(9, "SYN-B1"), (55, "SYN-A1")], (3, 1)),
+    # Without the rival: fold.
+    ([(9, "SYN-B1")], (1, 0)),
+    # The serial names the receipt time chose: fold, the serial in its basis.
+    ([(9, "SYN-A1"), (55, "SYN-B2")], (2, 0)),
+])
+def test_two_ledgers_written_with_accounts_meet_by_time_and_serial(client, make_case, receipts, expected):
+    """The bank32 scenes of the trial comparison, written with accounts (no card, no F34), through
+    withdrawal, adding again and a package."""
+    from app import mirror_pairs
+    a, b = _serial_books(receipts)
+    cid = make_case(f"Synthetic serials {receipts}")
+    register(client, cid, a)
+    upload = register(client, cid, b)
+    track_all(client, cid)
+
+    def state(case):
+        count, _, _, dots = _state(client, case)
+        graph = client.get("/api/graph", params={"case_id": case}).json()
+        conflicts = [group["facts"].get("serial_conflict") for group in graph["mirror_pending"]]
+        return count, dots, conflicts
+
+    count, dots, conflicts = state(cid)
+    assert (count, dots) == expected
+    if dots:
+        assert conflicts == [{"nearest_row": 2, "same_serial_row": 3}]
+    ids = [int(item["id"]) for item in client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]]
+    folds = mirror_pairs.rule_groups(cid, ids)
+    assert [group["facts"]["rule"] for group in folds] == (["120s"] if not dots else [])
+    if receipts[0] == (9, "SYN-A1"):
+        assert folds[0]["facts"]["same_serial"] is True
+    assert withdraw(client, cid, upload) == 200
+    register(client, cid, b)
+    track_all(client, cid)
+    assert state(cid) == (count, dots, conflicts)
+    package = client.get(f"/api/cases/{cid}/export")
+    restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
+    assert restored.status_code == 200, restored.text
+    track_all(client, restored.json()["case_id"])
+    assert state(restored.json()["case_id"]) == (count, dots, conflicts)
+
+
+def test_placeholder_serials_are_no_evidence(client, make_case):
+    """A serial of one repeated character (0000) or a blank substitute names nothing: time decides."""
+    a, b = _serial_books([(9, "0000"), (55, "0000")], payer_serial="0000")
+    cid = _case(client, make_case, a, b, title="Synthetic placeholder serials")
+    count, _, _, dots = _state(client, cid)
+    assert (count, dots) == (2, 0)
+
+
+# The reading gate compares every reading, then all of them together ---------------------------------
+
+def test_the_reading_gate_compares_each_reading_and_all_together(monkeypatch):
+    """Review of the reading gate (2026-12-04): each reading off on its own, then all off together (the
+    preview the session saw), every comparison made before the answer is chosen."""
+    from app import session_readings
+    from app.services import imports
+    from app.services.cases import ServiceError
+    first, second = session_readings.REGISTRY[:2]
+    outcomes = {(): "now", (first.name,): "now", (second.name,): "now", (first.name, second.name): "former"}
+    seen = []
+    monkeypatch.setattr(imports, "_reading_outcome", lambda parsed: parsed)
+    monkeypatch.setattr(imports, "_close_staging", lambda parsed: None)
+
+    def former(off):
+        key = tuple(sorted(reading.name for reading in off))
+        seen.append(key)
+        return outcomes[key]
+
+    # Neither alone changes the rows, both together do: one answer naming all of them.
+    with pytest.raises(ServiceError) as refused:
+        imports._refuse_changed_readings("now", [first, second], former, lambda: None)
+    assert refused.value.code == session_readings.REPREVIEW and len(seen) == 3
+    # One alone changes them: its own answer, after every single comparison was made.
+    outcomes[(second.name,)] = "other"
+    seen.clear()
+    with pytest.raises(ServiceError) as refused:
+        imports._refuse_changed_readings("now", [first, second], former, lambda: None)
+    assert refused.value.code == second.repreview and seen == [(first.name,), (second.name,)]
+    # Both alone: one answer naming all.
+    outcomes[(first.name,)] = "other"
+    with pytest.raises(ServiceError) as refused:
+        imports._refuse_changed_readings("now", [first, second], former, lambda: None)
+    assert refused.value.code == session_readings.REPREVIEW
+    # None changes them: the session commits.
+    outcomes.update({(first.name,): "now", (second.name,): "now", (first.name, second.name): "now"})
+    imports._refuse_changed_readings("now", [first, second], former, lambda: None)
+    assert set(session_readings.MESSAGE.split("（")[1].split("）")[0].split("；")) == {
+        reading.label for reading in session_readings.REGISTRY}

@@ -15,8 +15,8 @@ of more than 15 digits in an account or card field held its row as
 
 The reading is versioned on the prepared session (``SESSION_KEY``); parser
 profiles are unchanged. A ready session prepared before it whose rows it now
-reads otherwise (``AFFECTED``) is asked for a new preview (``REPREVIEW``;
-``BOTH_REPREVIEW`` when the table structure reading changed its rows too), and
+reads otherwise is asked for a new preview (``REPREVIEW``; session_readings
+names every reading when several changed its rows together), and
 every committed workbook source of a session prepared under it records it
 under ``RECEIPT_KEY`` (importer.SOURCE_READINGS), whether or not it met a long
 number, as the structure reading records itself.
@@ -30,10 +30,6 @@ RECEIPT_KEY = "xlsx_long_numbers"
 VERSION = 1
 REPREVIEW = "xlsx_long_number_repreview"
 REPREVIEW_MESSAGE = "表格里超过 15 位的数值账号、卡号的读法已更新，旧预览中整行未计的记录现在计入。请按同一原件重新预览后确认。"
-# Both this reading and the table structure reading changed a former session's rows.
-BOTH_REPREVIEW = "reading_repreview"
-BOTH_REPREVIEW_MESSAGE = ("原表的两项读法已更新：表头、表尾和本方账号的读法；超过 15 位的数值账号、卡号的读法。"
-                          "旧预览中的行现在读法不同。请按同一原件重新预览后确认。")
 WORKBOOK_ENCODINGS = frozenset({"xlsx", "xls"})
 
 
@@ -43,6 +39,22 @@ def applies(plan):
 AFFECTED = "_xlsx_long_number_affected"
 
 _USED = ContextVar("xlsx_long_number_reading", default=None)
+_ENABLED = ContextVar("xlsx_long_number_reading_enabled", default=True)
+LABEL = "超过 15 位的数值账号、卡号的读法"
+
+
+@contextmanager
+def reading(enabled):
+    """Apply this reading to the parse run inside the block (off: the former reading, the row held)."""
+    token = _ENABLED.set(bool(enabled))
+    try:
+        yield
+    finally:
+        _ENABLED.reset(token)
+
+
+def active():
+    return _ENABLED.get()
 
 
 @contextmanager
@@ -59,7 +71,10 @@ def recording():
 
 
 def read(integer, raw):
-    """The account text of a non-negative whole number of more than 15 digits, noting the reading's use."""
+    """The account text of a non-negative whole number of more than 15 digits, noting the reading's use;
+    None under the former reading, which holds the row."""
+    if not active():
+        return None
     holder = _USED.get()
     if holder is not None:
         holder[0] = True

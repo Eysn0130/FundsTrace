@@ -2030,6 +2030,28 @@ def _observations_remain_active(case_id, source_id, selected):
 
 
 def compare(case_id, source_id, body):
+    """Answer the two selected rows; a pair the two-ledger rules folded is answered by that rule.
+
+    Every review reads one conclusion about two ledgers' records (ruling of
+    2026-12-04 on S2b): when the two rows' records are a pair the 120-second,
+    same-day or three-day rule folded, the answer is that rule's "one
+    transfer", which the user may answer two payments, never "pending"."""
+    result = _compare(case_id, source_id, body)
+    from .. import mirror_pairs
+    flows = db.q_raw("""select source_row record_no,flow_id from flow_sources
+        where case_id=? and source_id=? and source_row in (select unnest(?::bigint[]))""",
+        [int(case_id), source_id, list(body.record_nos)])
+    by_record = {int(row["record_no"]): int(row["flow_id"]) for row in flows}
+    if len(by_record) == 2 and len(set(by_record.values())) == 2:
+        first, second = (by_record[number] for number in body.record_nos)
+        rule = mirror_pairs.rule_pairs(int(case_id), [first]).get(first)
+        if rule is not None and int(rule["peer_id"]) == second:
+            result.update(status="same_by_rule", reason="two_ledger_rule",
+                          two_ledger_rule={key: rule[key] for key in ("rule", "same_serial", "statement")})
+    return result
+
+
+def _compare(case_id, source_id, body):
     """Answer the two selected rows and, on a verified native CSV, list same-column references."""
     if len(set(body.record_nos)) != 2:
         raise ServiceError(422, "pair_comparison_invalid_selection", "请选择两条不同的来源原行")

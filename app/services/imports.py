@@ -30,6 +30,7 @@ from app import db, importer, feedback_import, table_import, table_archive, impo
 from app import diagnostics, import_preview_cache, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_structure_reading
 from app import long_number_reading
+from app import session_readings
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_ready_evidence
@@ -101,7 +102,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "posting_identity_repreview": "原行判重的读法已更新，旧预览接纳的行现在待核。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
            long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
-           long_number_reading.BOTH_REPREVIEW: long_number_reading.BOTH_REPREVIEW_MESSAGE,
+           session_readings.REPREVIEW: session_readings.MESSAGE,
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
            "layout_preview_changed": "已确认物理表区的案件来源发生变化，请上传原件重新核对",
            "source_changed": "上传文件校验失败，请重新上传文件",
@@ -382,7 +383,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
            transaction_status_policy=None, subaccount_choice=None, recognize_material_feedback=False,
            reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
-           transaction_text_columns=False, structure_reading=True, source_name=""):
+           transaction_text_columns=False, structure_reading=True, source_name="", long_numbers=True):
     # Never retain a previous large preview beside a newly parsed plan.
     import_preview_cache.discard()
     status_option = {"transaction_status_policy": transaction_status_policy} if transaction_status_policy else {}
@@ -463,6 +464,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                             pdf_member_observations=pdf_member_observations,
                                             _trial_members=trial_members,
                                             narrative_decisions=narrative_decisions, structure_reading=structure_reading,
+                                            long_numbers=long_numbers,
                                             **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
                         else table_import.parse(source, suffix=suffix, mode=mode, mapping=mapping,
                                                 profile=table_profile,
@@ -477,6 +479,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                                 _reported_direction_codes=reported_direction_codes,
                                                 _ordinary_source_posting=True, _posting_selection=posting_selection,
                                                 _structure_reading=structure_reading, _source_name=source_name,
+                                                _long_numbers=long_numbers,
                                                 _trial_xlsx=(intake_policy == _INTAKE_POLICY and _auto_event_profile
                                                              and table_profile == table_import.VOUCHER_REFERENCE_PROFILE
                                                              and suffix == ".xlsx"),
@@ -1820,8 +1823,8 @@ def _reference_non_number_facts(rows):
 
 def _reading_options(session, request):
     """Read a saved session's source as its preview did: by its file name and its reading (L9)."""
-    return {"source_name": session["filename"],
-            "structure_reading": request.get(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION}
+    return {"source_name": session["filename"], **{reading.option: request.get(reading.session_key) == reading.version
+                                                   for reading in session_readings.REGISTRY}}
 
 
 def _before_reference_rule(source, session, request, proof):
@@ -2318,32 +2321,32 @@ def _reading_outcome(parsed):
     return records, facts
 
 
-def _structure_refusal(request, parsed):
-    """The 409 for a former session the structure reading changed; it names the long-number reading too
-    when that one changed the same session's rows (F12)."""
-    plan = parsed[0].attrs.get("table_plan") if parsed else None
-    code = (long_number_reading.BOTH_REPREVIEW
-            if request.get(long_number_reading.SESSION_KEY) != long_number_reading.VERSION
-            and (plan or {}).get(long_number_reading.AFFECTED) else table_structure_reading.REPREVIEW)
-    return ServiceError(409, code, _errors[code])
+def _refuse_changed_readings(parsed, readings, former, rewind):
+    """409 when readings a saved session lacked read the source otherwise (B4; session_readings).
 
-
-def _refuse_changed_reading(parsed, former, request):
-    """409 table_structure_repreview when the former reading reads the source otherwise (B4).
-
-    A session saved before the structure reading was previewed by the former
-    reading; any record or written fact the current reading changes, or a
-    former reading that no longer reads the source, needs a new preview.
+    Each reading is compared off on its own, then all of them off together, by
+    every row the parse writes; the answer is chosen only after all of them.
+    A former reading that no longer reads the source counts as a change.
     """
-    try:
-        old = former()
-    except ServiceError:
-        raise _structure_refusal(request, parsed) from None
-    try:
-        if _reading_outcome(old) != _reading_outcome(parsed):
-            raise _structure_refusal(request, parsed)
-    finally:
-        _close_staging(old)
+    now = _reading_outcome(parsed)
+
+    def differs(off):
+        rewind()
+        try:
+            old = former(off)
+        except ServiceError:
+            return True
+        try:
+            return _reading_outcome(old) != now
+        finally:
+            _close_staging(old)
+
+    changed = [reading for reading in readings if differs([reading])]
+    if not changed and len(readings) > 1 and differs(readings):
+        changed = list(readings)
+    if changed:
+        code = session_readings.code(changed)
+        raise ServiceError(409, code, _errors[code])
 
 
 def _run(import_id):
@@ -2401,28 +2404,28 @@ def _run(import_id):
                         parsed = import_preview_cache.take(import_preview_cache.key(session, _table_profile(session), overrides))
                 except (OSError, ValueError):
                     raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
-                former_session = (is_table and request.get(table_structure_reading.SESSION_KEY)
-                                  != table_structure_reading.VERSION)
-                former = lambda: _parse(source, run_mode, run_mapping, **{**run_options, "structure_reading": False})
+                # Readings the saved session was prepared without (session_readings).
+                lacking = session_readings.stale(request) if is_table else []
+                former = lambda off: _parse(source, run_mode, run_mapping,
+                                            **{**run_options, **{reading.option: False for reading in off}})
                 if parsed is None:
                     try:
                         parsed = _parse(source, run_mode, run_mapping, **run_options)
                     except ServiceError:
-                        if not former_session or profile not in (*table_import.READING_PROFILES,
-                                                                 *table_import.ARCHIVE_STRUCTURE_PROFILES):
+                        if not lacking:
                             raise
-                        # The current reading no longer reads what the former
-                        # one previewed (B4): a new preview, unless the former
+                        # The current readings no longer read what the former
+                        # preview read (B4): a new preview, unless the former
                         # reading fails too.
                         source.seek(0)
-                        _close_staging(former())
-                        raise ServiceError(409, table_structure_reading.REPREVIEW,
-                                           _errors[table_structure_reading.REPREVIEW]) from None
-                if former_session and _structure_reading_profile(parsed):
-                    # A ready saved before the structure reading commits only
-                    # what its own reading previewed (B4).
-                    source.seek(0)
-                    _refuse_changed_reading(parsed, former, request)
+                        _close_staging(former(lacking))
+                        code = session_readings.code(lacking)
+                        raise ServiceError(409, code, _errors[code]) from None
+                plan_now = parsed[0].attrs.get("table_plan")
+                if applicable := [reading for reading in lacking if reading.applies(plan_now)]:
+                    # A ready saved before these readings commits only what its
+                    # own preview read (B4).
+                    _refuse_changed_readings(parsed, applicable, former, lambda: source.seek(0))
             evidence_resolution.operation_context(parsed, session["sha256"])
             _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
@@ -2497,16 +2500,6 @@ def _run(import_id):
                 raise ServiceError(409, "posting_identity_repreview", _errors["posting_identity_repreview"])
             # A ready saved before the structure reading whose rows it now
             # reads differently needs a new preview (checked after parsing).
-            # Likewise a ready saved before long workbook numbers were read (F12);
-            # when both readings changed its rows, the answer names both.
-            stale = [code for code, key, version, affected in (
-                (table_structure_reading.REPREVIEW, table_structure_reading.SESSION_KEY, table_structure_reading.VERSION,
-                 table_structure_reading.AFFECTED),
-                (long_number_reading.REPREVIEW, long_number_reading.SESSION_KEY, long_number_reading.VERSION,
-                 long_number_reading.AFFECTED)) if request.get(key) != version and (table_plan or {}).get(affected)]
-            if stale:
-                code = stale[0] if len(stale) == 1 else long_number_reading.BOTH_REPREVIEW
-                raise ServiceError(409, code, _errors[code])
             if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
                 raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:

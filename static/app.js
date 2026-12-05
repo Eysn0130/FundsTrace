@@ -5141,7 +5141,9 @@ function mirrorGroupBasis(group) {
   const multi = (facts.payer_count || 0) > 1 || (facts.payee_count || 0) > 1;
   const conflicts = [facts.reference_conflict && (multi ? '含同域不同号的参考号' : '两侧参考号同域不同号'),
     facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同'),
-    facts.ambiguous_accounts && '号码可能对应多个本方账户，不折叠也不配对'].filter(Boolean).map(text => ` · ${text}`).join('');
+    facts.ambiguous_accounts && '号码可能对应多个本方账户，不折叠也不配对',
+    facts.serial_conflict && `时间最近的是第 ${esc(facts.serial_conflict.nearest_row ?? '—')} 行，流水号相同的是第 ${esc(facts.serial_conflict.same_serial_row ?? '—')} 行`,
+    facts.same_serial && '流水号相同'].filter(Boolean).map(text => ` · ${text}`).join('');
   if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
   // A pair a rule folded, or one the user answered, names its two records'
   // clocks: several of them can hold the same anchor.
@@ -6427,7 +6429,9 @@ function renderContextModelTrial(wrap, selection, detail) {
       const ledger = value.state === 'rule' && value.reason === 'ledger_observations_linked' && facts.ledger_correspondence;
       const otherCandidates = ledger && (facts.more_candidates ||
         value.packet.candidates.some(candidate => candidate.id !== `F${ledger.peer_id}`));
-      status.textContent = range ? `按可核账面条件，可关联 ${receipt.currency} ${receipt.lower}–${receipt.upper}，实际本金归属待核。` :
+      const twoLedger = value.state === 'rule' && value.reason === 'two_ledger_rule_same' && facts.two_ledger_rule;
+      status.textContent = twoLedger ? `${twoLedger.statement}（在同笔核对里改答）。` :
+        range ? `按可核账面条件，可关联 ${receipt.currency} ${receipt.lower}–${receipt.upper}，实际本金归属待核。` :
         orderUpper ? `按下列条件，所选入账合计至多承接 ${orderUpper.currency} ${orderUpper.joint_upper}。实际份额待核。` :
         paired ? `已核证同笔。保留 ${receipt.observations} 条原始观察，统计一笔 ${receipt.currency} ${receipt.amount}。` :
         ledger ? ['已核实两条原行对应同一笔账面往来，交易结算待核。', windowNote,

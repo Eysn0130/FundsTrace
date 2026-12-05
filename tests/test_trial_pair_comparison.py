@@ -312,7 +312,12 @@ def test_query_workbook_comparison_returns_same_reference_competition_and_amount
     assert result["same_recorded_clock"] and result["same_currency"] and result["same_amount"]
     assert result["different_vouchers"] and result["reference_occurrences"] == [3, 3]
     assert same["reference_competition"]["other_source_rows"] == [4]
-    assert same["status"] == "pending" and "observation_correspondence" not in same
+    # Review ruling of 2026-12-04 on S2b: a pair the two-ledger rules folded is answered by that rule in
+    # every review (compare: same_by_rule; native pair: two_ledger_rule_same), never as pending.
+    # Each row states its query account and card, so (F34) a's 30.00 to 000302 and b's 30.00 from 000301 at
+    # the same second meet on one relation, each the other's only record within 120 seconds (c is 20.00): the
+    # rule folds them. Placeholder cards (000000) name no account: the two stay apart and the answer pending.
+    assert same["status"] == ("pending" if placeholder_cards else "same_by_rule") and "observation_correspondence" not in same
     different = compared(third)
     assert (different["status"], different["reason"], different["event_attribution"]) == (
         "excluded", "different_amount_currency", "unknown")
@@ -663,11 +668,21 @@ def test_closed_feedback_original_correspondence_excludes_competition_and_preser
         after = client.get(base + "/flows", params={"granularity": "observations"}).raise_for_status().json()
         assert after == prior and after["funds"]["confirmed_event_count"] == 0
         return
-    assert response["status"] == "pending"
+    # Review ruling of 2026-12-04 on S2b: a pair the two-ledger rules folded is answered by that rule in
+    # every review (compare: same_by_rule; native pair: two_ledger_rule_same), never as pending.
+    # The first two rows (18.73 at 11:12:13, cards beside accounts, F34) meet on one relation and fold by the
+    # 120-second rule unless: the nearby row states card_a beside another account (a card of two accounts
+    # names neither, F48); the second names another counterparty or the same direction (no two-ledger pair);
+    # or both are date-only on the only day of each ledger (the same-day rule never folds on a coverage
+    # boundary). The second row 2 seconds later still folds (within 120 seconds, the only candidate).
+    folded = variant in {"verified", "third_reference", "third_reference_unresolved", "card_present_as_account",
+                         "different_time", "reordered_header"}
+    assert response["status"] == ("same_by_rule" if folded else "pending")
     if variant != "verified":
         assert "observation_correspondence" not in response
         return
-    assert response["reason"] == "different_ledger"
+    # The source evidence stays in the answer; the reason is the rule that folded the pair.
+    assert response["reason"] == "two_ledger_rule"
     correspondence = {
         "own_card_column": 1, "counterparty_identifier_column": 7, "reference_column": 21, "status_column": 16,
         "time_column": 3, "amount_column": 4, "currency_column": 13,
@@ -924,7 +939,12 @@ def test_registered_xlsx_feedback_local_ledger_proves_only_exact_original_types(
     compared = response.raise_for_status().json()
     assert compared["observation_correspondence"]["reference_column"] == 21
     assert compared["observation_correspondence"]["status_column"] == 16
-    assert compared["status"] == "pending" and compared["event_attribution"] == "unknown"
+    # Review ruling of 2026-12-04 on S2b: a pair the two-ledger rules folded is answered by that rule in
+    # every review (compare: same_by_rule; native pair: two_ledger_rule_same), never as pending.
+    # A's 18.73 to card_b and B's 18.73 from card_a at 09:11:40 (cards beside accounts, F34) are each other's
+    # only records within 120 seconds and write the same serial SYN-XLS-MIRROR: folded, the serial in its basis.
+    assert (compared["status"], compared["two_ledger_rule"]["rule"], compared["two_ledger_rule"]["same_serial"],
+            compared["event_attribution"]) == ("same_by_rule", "120s", True, "unknown")
     assert client.get(base + "/flows").raise_for_status().json()["funds"]["confirmed_event_count"] == 0
     assert client.get(base + f"/sources/{source}/file").content == raw
     assert client.delete(base + f"/sources/{source}/operation",
@@ -1127,7 +1147,7 @@ def test_recorded_destination_uses_receiving_book_and_one_shared_debit(client, m
 
 
 @pytest.mark.parametrize("variant", ["reciprocal_accounts", "broken_balance", "account_also_card", "other_account", "present_slip", "rival"])
-def test_native32_empty_numbers_keep_a_reciprocal_account_pair_pending(client, make_case, monkeypatch, variant):
+def test_native32_empty_numbers_answer_a_reciprocal_account_pair_by_the_two_ledger_rule(client, make_case, monkeypatch, variant):
     from app import table_import
     from test_event_graph import graph, track
     from test_feedback31_reference import payload
@@ -1174,11 +1194,16 @@ def test_native32_empty_numbers_keep_a_reciprocal_account_pair_pending(client, m
     result = client.post(path + "/compare", json=choice).raise_for_status().json()
     assert [row["direction"] for row in result["rows"]] == ["out", "in"]
     assert all(row["own_account_column"] == headers.index("交易账号") + 1 for row in result["rows"])
-    assert result["status"] == "pending" and result["event_attribution"] == "unknown"
+    # Review ruling of 2026-12-04 on S2b: a's 17.25 to b and b's 17.25 from a, both at 10:02:05 (accounts
+    # written directly), are a two-ledger pair the 120-second rule folds (each the other's only record within
+    # 120 s; the rival's payment at 10:08:05 is 360 s away), and every review answers it by that rule.
+    # Only when b's record names another counterparty (other_account) are they no pair: pending.
+    folded = variant != "other_account"
+    assert (result["status"], result["event_attribution"]) == ("same_by_rule" if folded else "pending", "unknown")
     assert "observation_correspondence" not in result
     lead = result.get("account_pair_lead")
     if variant in {"reciprocal_accounts", "rival"}:
-        assert lead["kind"] == "reciprocal_accounts" and result["reason"] == "source_account_text_pending"
+        assert lead["kind"] == "reciprocal_accounts" and result["reason"] == "two_ledger_rule"
         assert [row["source_row"] for row in lead["observations"]] == [2, 6]
         assert [row["balance_witness_rows"] for row in lead["observations"]] == [[5, 7], [3, 4]]
         assert [row["whole_member_candidate_count"] for row in lead["observations"]] == [1, 2 if variant == "rival" else 1]
@@ -1200,11 +1225,11 @@ def test_native32_empty_numbers_keep_a_reciprocal_account_pair_pending(client, m
         reply = client.post(base + "/review-model-trial", json={"kind": "pair", "anchor_id": str(anchor),
             "canvas_id": "0", "review_token": token}).raise_for_status().json()
         assert (reply["state"], reply["reason"], reply["first_calls"], reply["recheck_calls"]) == (
-            "pending", "source_account_text_pending", 0, 0)
+            "rule", "two_ledger_rule_same", 0, 0)
     track(client, case, [{"id": out_id}, {"id": in_id}, {"id": other_id}])
     saved = graph(client, case)
-    # The reciprocal pair stays pending for the trial comparison (no event), but
-    # its two own-ledger postings fold under the two-ledger rule (P0-1).
+    # No event confirms the reciprocal pair; its two own-ledger postings fold under the two-ledger rule
+    # (P0-1), which the comparison and the native answer above now state too.
     folded_amount = Decimal(next(row["amount"] for row in client.get(
         f"/api/v1/cases/{case}/flows", params={"granularity": "observations", "page_size": 100}).json()["items"]
         if row["id"] == str(in_id)))
@@ -1298,8 +1323,9 @@ def test_native32_log_proves_scoped_ledger_correspondence_not_settlement(client,
         assert {pos for proof in pair["ledger_correspondence"]["witness_rows"] for pos in proof} >= {3, 5, 8, 9}
         answer = client.post(base + "/review-model-trial", json={"kind": "pair", "anchor_id": ids[anchor],
             "canvas_id": "0", "review_token": ctx.json()["review"]["token"]}).raise_for_status().json()
+        # The 120-second rule folded these two records (see the canvas below): the native answer is that rule.
         assert (answer["state"], answer["reason"], answer["receipt"]["status"]) == (
-            "rule", "ledger_observations_linked", "pending")
+            "rule", "two_ledger_rule_same", "pending")
         assert answer["first_calls"] == answer["recheck_calls"] == 0
     added = client.post("/api/track", json={"case_id": case, "canvas_id": 0, "flow_ids": [int(key) for key in ids.values()]})
     assert added.status_code == 200
@@ -1335,7 +1361,10 @@ def test_native32_reference_rival_is_not_dismissed_by_a_status_literal(client, m
     for order in ((4, 7), (7, 4)):
         result = comparison(order)
         assert bool(result.get("observation_correspondence")) == (state == "failed")
-        assert result["status"] == "pending" and result["event_attribution"] == "unknown"
+        # Unless the rival failed (no posting), B's rival at 11:00:55 writes A's 11:00:09 serial SYN-ALTERNATIVE,
+        # the only record of B's ledger that does: the serial names it while time names B's 11:00:09 receipt, so
+        # the rule does not fold rows 4 and 7 and they wait (ruling of 2026-12-04). Without the rival they fold.
+        assert (result["status"], result["event_attribution"]) == ("same_by_rule" if state == "failed" else "pending", "unknown")
     assert comparison((2, 10))["observation_correspondence"]["source_reference_kind"] == "ledger_log"
     mixed = comparison((2, 4))
     assert (mixed["reason"] == "other_ledger_correspondence") == (state == "failed")
@@ -1344,14 +1373,19 @@ def test_native32_reference_rival_is_not_dismissed_by_a_status_literal(client, m
     graph = client.get("/api/graph", params={"case_id": case}).raise_for_status().json()
     assert (graph["funds"]["observation_count"], graph["funds"]["confirmed_event_count"]) == (4, 0)
     # F34 (S2b): each ledger states its own card beside its own account, so a card the other ledger writes
-    # as its counterparty is read as that account, and the two ledgers' records of one transfer meet on one
-    # relation. Worked from the rows: the two-ledger rule reads times, not these local serial numbers
-    # (money contract: a bank's own 交易流水号 is no declared reference), so B's rival receipt at 11:00:55 is
-    # 46 and 20 seconds from the payments, farther than the receipts at their own seconds: the matching
-    # 11:00:09-11:00:09 and 11:00:35-11:00:35 is unique and folds, whatever the rival's status. Four records,
-    # two counted; the canvas ledger folds nothing more.
+    # as its counterparty is read as that account. Worked from the rows: by time the matching
+    # 11:00:09-11:00:09 and 11:00:35-11:00:35 is unique. The 11:00:35 pair folds (its serials are the
+    # placeholder 0000). The 11:00:09 pair folds only when the rival failed; otherwise the rival is the one
+    # record of B's ledger writing A's serial SYN-ALTERNATIVE, the evidence names it against time, and the
+    # pair waits with a dot naming both rows (ruling of 2026-12-04): four records, three counted, 60.00.
     funds = graph["funds"]
-    assert (funds["count"]["upper"], funds["folded_observation_count"], funds["totals"][0]["upper"]) == (2, 2, "40.00")
+    if state == "failed":
+        assert (funds["count"]["upper"], funds["folded_observation_count"], funds["totals"][0]["upper"]) == (2, 2, "40.00")
+        assert graph["mirror_pending"] == []
+    else:
+        assert (funds["count"]["upper"], funds["folded_observation_count"], funds["totals"][0]["upper"]) == (3, 1, "60.00")
+        [group] = graph["mirror_pending"]
+        assert group["facts"]["serial_conflict"] == {"nearest_row": 4, "same_serial_row": 13}
     assert graph.get("ledger_summary") is None
 
 
@@ -1375,7 +1409,9 @@ def test_native32_pair_candidate_total_counts_linked_flows_not_source_positions(
 @pytest.mark.parametrize("competition", [
     "none", "late_card", "account_in_mixed_column", "failed_nearby", "reversal_type", "reversal_with_original",
 ])
-def test_selected_cross_source_card_pair_counts_once_only_with_complete_unique_originals(
+# Formerly "counts once only with complete unique originals": under F34 the two ledgers meet on one relation,
+# so a competing record farther in time no longer keeps the pair apart; the two-ledger rule decides.
+def test_selected_cross_source_card_pair_counts_once_by_the_two_ledger_rule(
         client, database, make_case, monkeypatch, competition):
     from app import table_import
     from app.services import desktop_model_trial
@@ -1449,7 +1485,9 @@ def test_selected_cross_source_card_pair_counts_once_only_with_complete_unique_o
     if not reversal:
         native = client.post(base + "/review-model-trial", json={"kind": "pair", "anchor_id": anchor,
             "canvas_id": "0", "review_token": review["token"]}).raise_for_status().json()
-        assert native["reason"] == ("source_card_text_pending" if competitive else "ledger_observations_linked")
+        # The 120-second rule folds the anchor with its peer in every non-reversal variant (worked below): the
+        # native answer is that rule, not the source-level pending lead (ruling of 2026-12-04).
+        assert native["reason"] == "two_ledger_rule_same"
         assert native["first_calls"] == native["recheck_calls"] == 0
         assert native["receipt"]["status"] == "pending"
 
@@ -1562,8 +1600,12 @@ def test_registered_csv32_cross_source_cards_recall_only_reciprocal_observation_
             assert "原报时刻相差 120 秒" in original["message"]
         model = client.post(f"/api/v1/cases/{case}/review-model-trial", json={"kind": "pair", "anchor_id": focus,
             "canvas_id": "0", "review_token": token}).raise_for_status().json()
+        # F34: A's card and B's are each stated beside their own accounts, so the two ledgers meet on one
+        # relation. A's payment at 11:00:09 and B's receipt at 11:00:15 (6 s) fold by the 120-second rule; with
+        # ten receipts at 11:00:15-11:00:24 the nearest (6 s) is the unique best; at the clock boundary the
+        # receipt 120 s later is the only one within 120 s (121 s is beyond). The native answer is that rule.
         assert (model["state"], model["reason"], model["first_calls"], model["recheck_calls"]) == (
-                "pending", "source_card_text_pending", 0, 0)
+                "rule", "two_ledger_rule_same", 0, 0)
         assert model["receipt"]["status"] == "pending" and not model["receipt"].get("event_id")
         assert model["packet"]["facts"]["source_card_clock_window_seconds"] == 120
         if variant == "competition" and focus == flow:

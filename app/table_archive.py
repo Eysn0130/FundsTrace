@@ -1994,7 +1994,7 @@ def _note_rows(payload, suffix):
     return list(csv.reader(io.StringIO(text), delimiter=delimiter))
 
 
-def parse(source, profile=PROFILE, *, structure_reading=False, **options):
+def parse(source, profile=PROFILE, *, structure_reading=False, long_numbers=True, **options):
     """Parse a package; a second pass applies another member's currency note.
 
     A member table without a currency column keeps the CNY default only when
@@ -2008,7 +2008,7 @@ def parse(source, profile=PROFILE, *, structure_reading=False, **options):
     """
     enabled = (structure_reading and profile in table_import.ARCHIVE_STRUCTURE_PROFILES
                and not options.get("_trial_members"))
-    with table_import.table_structure_reading.reading(enabled):
+    with table_import.table_structure_reading.reading(enabled), table_import.long_number_reading.reading(long_numbers):
         return _parse_with_notes(source, profile, **options)
 
 
@@ -2270,6 +2270,7 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                             _report_currency_notes=_collect is not None,
                                             # Read like the same table alone (F25 reads the member's name).
                                             _structure_reading=table_import.table_structure_reading.active(),
+                                            _long_numbers=table_import.long_number_reading.active(),
                                             _source_name=path.rsplit("/", 1)[-1]))
                             if _collect is not None and not role:
                                 if part.pop("_currency_note", None):

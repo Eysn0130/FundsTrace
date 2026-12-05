@@ -86,7 +86,12 @@ def _reversals(case_id):
 
     A reversal undoes a transaction of its own account; the two-ledger rules never fold it with the other
     ledger's record by time (ruling of 2026-12-04 on S2b). One whose original is found is that original's
-    reversal and no candidate at all; one whose original is not found waits for judgment with a dot."""
+    reversal and no candidate at all; one whose original is not found waits for judgment with a dot.
+
+    This is the one recognition the rules read. When S0's marks land (table_amount_sign.reversal_marks on
+    each record's details: role "reversal" / "reversed" / "possibly_reversed" and its pair row), this
+    function reads them instead and the summary extraction here goes: any role keeps a record out of the
+    rules; a "reversal" whose original is undecided and whose other-ledger record is unique waits."""
     from .feedback_cancellations import cancellation_text
     rows = db.q_raw("""select id,self_account,payer_account,payee_account,amount,currency,trade_no,
             coalesce(summary,'') summary,coalesce(channel,'') channel
@@ -114,6 +119,57 @@ def _reversals(case_id):
                    and (other["self_account"] == other["payer_account"]) != paying for other in originals):
                 with_original.add(flow_id)
     return reversals, with_original
+
+
+_PLACEHOLDER_SERIALS = frozenset({"无", "空", "NA", "N/A", "NULL", "NONE", "-", "/", "--"})
+
+
+def _serial(value):
+    """A record's bank serial (交易流水号) as evidence, or None for a blank or placeholder one."""
+    text = unicodedata.normalize("NFKC", value or "").strip().upper()
+    if not text or len(set(text)) == 1 or text in _PLACEHOLDER_SERIALS:
+        return None
+    return text
+
+
+class _Serials:
+    """Bank serial evidence about two-ledger pairs (ruling of 2026-12-04 on S2b).
+
+    The serials of two ledgers are their banks' own numbers, so the rules
+    pair by time. But when exactly one record of the other ledger on the same
+    relation (same ends, amount and currency, within PENDING_DAYS) writes the
+    same serial as a record, that is evidence about which record is its
+    counterpart: a pair the time rules choose against it (the serial names
+    another record) does not fold and waits with a dot; a pair it agrees with
+    folds with "the same serial" in its basis."""
+
+    def __init__(self, case_id, rows=None):
+        self.case_id = case_id
+        self.by_key = defaultdict(list)
+        self.rows = {}
+        for row in rows if rows is not None else _rule_candidates(case_id):
+            self.rows[row["id"]] = row
+            if (serial := _serial(row.get("trade_no"))) is not None:
+                self.by_key[_rule_key(row), serial].append(row)
+        self.notes = {}
+
+    def _same(self, row, other_side):
+        serial = _serial(row.get("trade_no"))
+        if serial is None:
+            return None
+        found = [other for other in self.by_key.get((_rule_key(row), serial), ())
+                 if other["id"] != row["id"] and other["self_account"] == other_side
+                 and abs(_day(other) - _day(row)) <= PENDING_DAYS]
+        return found[0] if len(found) == 1 else None
+
+    def against(self, payer, payee):
+        """The record the serial names instead of this pair's, or None when no serial disagrees."""
+        for row, other, side in ((payer, payee, payee["self_account"]), (payee, payer, payer["self_account"])):
+            same = self._same(row, side)
+            if same is not None and same["id"] != other["id"]:
+                self.notes[frozenset((payer["id"], payee["id"]))] = (row, other, same)
+                return same
+        return None
 
 
 def _candidates(case_id):
@@ -1859,7 +1915,23 @@ def _ambiguous_parts(parts, rows, dated):
     return [part for part in merged.values() if part[0] and part[1]], {mate["id"] for mate, _ in links}
 
 
-def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None):
+def _note_serials(case_id, groups, serials):
+    """Name, in a waiting group's facts, the record time chose and the one the serial names."""
+    if not serials.notes:
+        return
+    rows = _pair_sources(case_id, sorted({row["id"] for note in serials.notes.values() for row in note}))
+    for group in groups:
+        members = set(group["members"])
+        for pair, (row, chosen, same) in sorted(serials.notes.items(), key=lambda item: sorted(item[0])):
+            if pair <= members and same["id"] in members:
+                group["facts"]["serial_conflict"] = {
+                    "nearest_row": (rows.get(chosen["id"]) or {}).get("source_row"),
+                    "same_serial_row": (rows.get(same["id"]) or {}).get("source_row")}
+                group["score"] = min(group["score"], 15)
+                break
+
+
+def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None, serials=None):
     """The three-day rule's folds and the pending judgment groups: ``(pairs, groups)``.
 
     ``pairs`` are given as _keeping takes them. The pairs _three_day folds
@@ -1902,6 +1974,8 @@ def _pending(case_id, used, dated_hint, apart=frozenset(), classes=None):
     buckets = [sides for sides in by_key.values() if sides[0] and sides[1]]
     spans = _coverage(case_id, {row["self_account"] for sides in buckets for row in (*sides[0], *sides[1])})
     pairs = _three_day(buckets, rules, boundary, spans)
+    if serials is not None:
+        pairs = [(payer, payee) for payer, payee in pairs if serials.against(payer, payee) is None]
     folds = [("three_day", *((row["cls"], (row["id"] in dated, row["trade_time"])) for row in pair)) for pair in pairs]
     # A payment the rule folded leaves every relation it stands on.
     gone = {row["cls"] for pair in pairs for row in pair}
@@ -2445,8 +2519,21 @@ def rebuild(case_id):
         judged += [("decided_same", *((classes.rep(flow_id), order[flow_id]) for flow_id in two))
                    for two in group["pairs"]]
     found = pairs(case_id, frozenset(held), frozenset(apart), classes)
+    # A pair the time rules chose against the bank serial evidence waits (_Serials).
+    serials = _Serials(case_id)
+    by_id = serials.rows
+    if serials.by_key:
+        def against(kept, folded):
+            two = [by_id.get(kept), by_id.get(folded)]
+            if None in two:
+                return False
+            payer = next((row for row in two if row["self_account"] == row["payer_account"]), None)
+            payee = next((row for row in two if row is not payer), None)
+            return payer is not None and payee is not None and serials.against(payer, payee) is not None
+        found = [fold for fold in found if not against(fold[0], fold[1])]
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
-    three, groups = _pending(case_id, used | held, set(), frozenset(apart), classes)
+    three, groups = _pending(case_id, used | held, set(), frozenset(apart), classes, serials)
+    _note_serials(case_id, groups, serials)
     groups += locked
     sources = _sources(case_id, {member for group in groups for member in group["members"]})
     # Until judged, a possible same transfer stays as the records show it
@@ -2920,6 +3007,31 @@ def groups_for_rows(case_id, flow_ids):
     return [{**item, "member_ids": sorted(item["payer_ids"] + item["payee_ids"], key=int)} for item in groups.values()]
 
 
+RULE_NAMES = {"120s": "120 秒规则", "same_day": "同日规则", "three_day": "三日规则"}
+
+
+def rule_pairs(case_id, flow_ids):
+    """``{record: {"peer_id", "rule", "same_serial", "statement"}}`` for these records the 120-second,
+    same-day or three-day rule folded with a record of the other ledger. Every review reads this one
+    conclusion (ruling of 2026-12-04 on S2b): a pair the rules folded is shown as one transfer by that
+    rule, which the user may answer two payments, never as pending."""
+    named = sorted({int(value) for value in flow_ids})
+    if not named:
+        return {}
+    found = db.q_raw("""select p.flow_id,p.peer_id,p.rule,f.trade_no,o.trade_no peer_trade_no
+        from mirror_pairs p join flows f on f.case_id=p.case_id and f.id=p.flow_id
+        join flows o on o.case_id=p.case_id and o.id=p.peer_id
+        where p.case_id=? and p.flow_id in (select unnest(?::bigint[])) and p.flow_id<>p.peer_id
+          and p.rule in ('120s','same_day','three_day')""", [case_id, named])
+    result = {}
+    for row in found:
+        same_serial = _serial(row["trade_no"]) is not None and _serial(row["trade_no"]) == _serial(row["peer_trade_no"])
+        basis = RULE_NAMES[row["rule"]] + ("，流水号相同" if same_serial else "")
+        result[int(row["flow_id"])] = {"peer_id": str(row["peer_id"]), "rule": row["rule"], "same_serial": same_serial,
+                                       "statement": f"已按{basis}认定为同一笔，可改答为两笔"}
+    return result
+
+
 def rule_groups(case_id, flow_ids):
     """Pairs the 120-second, same-day or three-day rule folded that hold these records,
     each shown as an answered group of its two records (second recheck,
@@ -2939,7 +3051,10 @@ def rule_groups(case_id, flow_ids):
     result = []
     for pair in found:
         members = [rows[flow_id] for flow_id in (pair["kept_id"], pair["peer_id"]) if flow_id in rows]
-        if len(members) == 2 and (group := _pair_group(case_id, members, "same", {"rule": pair["rule"]})) is not None:
+        same_serial = len(members) == 2 and _serial(members[0]["trade_no"]) is not None and (
+            _serial(members[0]["trade_no"]) == _serial(members[1]["trade_no"]))
+        facts = {"rule": pair["rule"], **({"same_serial": True} if same_serial else {})}
+        if len(members) == 2 and (group := _pair_group(case_id, members, "same", facts)) is not None:
             result.append(group)
     return result
 
