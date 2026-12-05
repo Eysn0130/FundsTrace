@@ -2009,7 +2009,10 @@ def parse(source, profile=PROFILE, *, structure_reading=False, **options):
     enabled = (structure_reading and profile in table_import.ARCHIVE_STRUCTURE_PROFILES
                and not options.get("_trial_members"))
     with table_import.table_structure_reading.reading(enabled):
-        return _parse_with_notes(source, profile, **options)
+        plan = _parse_with_notes(source, profile, **options)
+    if isinstance(plan, dict):
+        plan[table_import.table_structure_reading.PLAN_FLAG] = enabled
+    return plan
 
 
 def _parse_with_notes(source, profile, **options):

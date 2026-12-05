@@ -2,6 +2,7 @@
 from bisect import bisect_right
 from collections import Counter, defaultdict
 from decimal import Decimal
+from contextlib import nullcontext
 from functools import lru_cache
 import hashlib
 import json
@@ -24,6 +25,18 @@ _TABLE_SUFFIXES = {".csv", ".tsv", ".txt", ".xls", ".xlsx"}
 _ZIP = ".zip"
 SUFFIXES = _TABLE_SUFFIXES | {_ZIP}
 _TEXT = {"summary", "channel"}
+# A registered row whose numbers are unknown (its original cleaned before its
+# number cells were recorded) decides no join: the record is held, not new.
+NUMBERS_UNKNOWN = object()
+# Holds that name their own reason instead of conflicting_field (``HOLD_REASONS``
+# on the plan: row -> code). Neither adds money nor joins a flow.
+NUMBER_UNKNOWN_REASON = "overlap_number_unknown"
+UNREADABLE_REASON = "registered_original_unreadable"
+HOLD_REASONS = "_overlap_hold_reasons"
+HOLD_TEXTS = {
+    NUMBER_UNKNOWN_REASON: "已登记的同一行缺少编号证据，无法判断是否同一笔。本行待核，不新增资金。",
+    UNREADABLE_REASON: "已登记原件按其读法回读失败，无法与本行比对。本行待核，不新增资金。",
+}
 
 
 def _key(row):
@@ -32,26 +45,39 @@ def _key(row):
             row["currency"], row.get("payer_account") or "", row.get("payee_account") or "")
 
 
-def _decode_table(raw, suffix, profile):
-    if suffix in {".csv", ".tsv", ".txt"}:
-        if profile in table.CSV_DIRECT_ORIGINAL_PROFILES:
-            sheet = table._physical_csv_sheet(raw, declared_codes=True)
-            return [sheet] if sheet else []
-        return table._csv(raw, suffix, profile)
-    return table._excel(raw, suffix, mark_errors=True)
+def _decode_table(raw, suffix, profile, reading):
+    """The sheets of one original, decoded by the reading its import used (``reading``)."""
+    with table.table_structure_reading.reading(reading):
+        if suffix in {".csv", ".tsv", ".txt"}:
+            if profile in table.CSV_DIRECT_ORIGINAL_PROFILES:
+                sheet = table._physical_csv_sheet(raw, declared_codes=True)
+                return [sheet] if sheet else []
+            return table._csv(raw, suffix, profile)
+        return table._excel(raw, suffix, mark_errors=True)
 
 
-def _registered_sheets(stream, suffix, profile, wanted, decoded=None):
-    """Decoded sheets of the wanted members; ``decoded`` keeps them for another read of one binding."""
+def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, reading, unreadable):
+    """Decoded sheets of the wanted members; ``decoded`` keeps them for another read of one binding.
+
+    Each original is decoded by the structure reading its import used. A
+    wanted member (it holds accepted rows) that no longer decodes is named in
+    ``unreadable`` (its member paths) so its rows are held under their own
+    reason, never read as an unreadable member and folded or booked anew.
+    """
     def sheets_of(leaf, read, kind):
         if decoded is None:
-            return _decode_table(read(), kind, profile)
-        if (leaf, kind, profile) not in decoded:
-            decoded[leaf, kind, profile] = _decode_table(read(), kind, profile)
-        return decoded[leaf, kind, profile]
+            return _decode_table(read(), kind, profile, reading)
+        if (leaf, kind, profile, reading) not in decoded:
+            decoded[leaf, kind, profile, reading] = _decode_table(read(), kind, profile, reading)
+        return decoded[leaf, kind, profile, reading]
 
     if suffix != _ZIP:
-        for sheet in sheets_of(None, stream.read, suffix):
+        try:
+            sheets = sheets_of(None, stream.read, suffix)
+        except (table.TableImportError, ValueError, BadZipFile):
+            unreadable.update(wanted)
+            return
+        for sheet in sheets:
             yield sheet["path"], sheet
         return
 
@@ -67,6 +93,7 @@ def _registered_sheets(stream, suffix, profile, wanted, decoded=None):
             with import_originals._member(stream, leaf) as payload:
                 sheets = sheets_of(leaf, payload.read, kind)
         except (table.TableImportError, ValueError, OSError, BadZipFile):
+            unreadable.update(path for path in wanted if (table.archive_workbook_path(path) or path) == leaf)
             continue
         for sheet in sheets:
             path = leaf if sheet["path"] == "table.csv" else f"{leaf}/{sheet['path']}"
@@ -221,85 +248,126 @@ class _RegionCitations:
         return "column_repeat" if repeated else "exclusive"
 
 
-def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False, decoded=None):
+def _registered_reading(session):
+    """Whether a registered source's original was read by the structure reading.
+
+    A committed source records it with its provenance (readings_json); one
+    registered before the reading records nothing and is re-read by the
+    former reading. A session not yet committed answers by its own key.
+    """
+    source = session.get("import_id")
+    stored = db.q_raw("select readings_json from import_sources where source_id=?", [source]) if source else []
+    if stored:
+        try:
+            readings = json.loads(stored[0]["readings_json"] or "{}")
+        except (TypeError, ValueError):
+            readings = {}
+        return readings.get(table.table_structure_reading.RECEIPT_KEY) == table.table_structure_reading.POLICY
+    try:
+        request = json.loads(session.get("request_json") or "{}")
+    except (TypeError, ValueError):
+        request = {}
+    return request.get(table.table_structure_reading.SESSION_KEY) == table.table_structure_reading.VERSION
+
+
+def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False, decoded=None,
+                   reading=None, unreadable=None):
     """Only decode originals of rows that already have posting competitors.
 
     A read failure yields no rows, or is raised to a caller that must tell it
-    from a row it could not place.
+    from a row it could not place. The headers are read as the original was
+    read when it was imported: by the structure reading when ``reading`` (the
+    plan's flag for this upload) or, for a registered source, its session or
+    provenance says so; a container member of a dedicated family keeps its
+    own reading, as in the parse. A member holding accepted rows that no
+    longer decodes is added to ``unreadable`` (member paths) and recorded in
+    the diagnostics by its source and reason code only.
     """
     suffix = session["suffix"]
+    failed = set() if unreadable is None else unreadable
     if suffix not in SUFFIXES:
         return {}
     found = {}
+    if reading is None:
+        reading = _registered_reading(session)
+    structure = table.table_structure_reading
     try:
-        with snapshot({**session, "source_state": session.get("source_state", "retained")}, snapshot=True) as stream:
-            for path, sheet in _registered_sheets(stream, suffix, profile, wanted, decoded):
-                rows = sheet["rows"]
-                document = docs.get(path)
-                if not document or members.get(path) != sheet["sha256"]:
-                    continue
-                headers = document.get("header_rows", ())
-                layouts, citations = {}, {}
-                for number in wanted.get(path, ()):
-                    index = bisect_right(headers, number) - 1
-                    if index < 0 or not headers[index] < number <= len(rows):
+        with snapshot({**session, "source_state": session.get("source_state", "retained")}, snapshot=True) as stream, \
+                structure.reading(reading, session.get("filename") or ""):
+            for path, sheet in _registered_sheets(stream, suffix, profile, wanted, decoded, reading=reading,
+                                                  unreadable=failed):
+                with (structure.reading(False) if reading and profile in table.ARCHIVE_STRUCTURE_PROFILES
+                    and table._dedicated_member_family([sheet], profile) else nullcontext()):
+                    rows = sheet["rows"]
+                    document = docs.get(path)
+                    if not document or members.get(path) != sheet["sha256"]:
                         continue
-                    first = headers[index]
-                    head, values = rows[first - 1], rows[number - 1]
-                    if len(values) != len(head):
-                        continue
-                    if first not in layouts:
-                        try:
-                            columns = table._region(head, None, None, strict=True, profile=profile)[0]
-                        except table.TableImportError:
+                    headers = document.get("header_rows", ())
+                    layouts, citations = {}, {}
+                    for number in wanted.get(path, ()):
+                        index = bisect_right(headers, number) - 1
+                        if index < 0 or not headers[index] < number <= len(rows):
                             continue
-                        widths = [sum(item.get("source_text_role") != "remark" for item in columns.get(field, ()))
-                                  for field in _TEXT]
-                        alternatives = max(widths) > 1
-                        # Use only a uniquely named transaction reference for the
-                        # independent-row control, never a memo or a voucher alias.
-                        references = [item["index"] for item in columns.get("trade_no", ())
-                                      if table._norm(item["source_name"]) in {"交易流水号", "银行交易流水号", "交易单号", "订单号"}]
-                        headings = tuple(table._text(cell) for cell in head)
-                        ref = references[0] if len(references)==1 else None
-                        card = (_own_card_columns(columns,headings) if sheet.get("encoding") in
-                                {"utf-8-sig","gb18030","utf-16"} else None)
-                        counts = Counter()
-                        if card and ref is not None:
-                            stop = headers[index+1]-1 if index+1<len(headers) else len(rows)
-                            for pos in range(first,stop):
-                                source_row = rows[pos]
-                                if len(source_row)!=len(head):
-                                    counts.clear()
-                                    break
-                                value = source_row[ref]
-                                if _usable_reference(value):
-                                    counts[value.strip(),_book_scope(source_row,card)]+=1
-                        recognized = frozenset(item["index"] for items in columns.values() for item in items
-                                               if isinstance(item.get("index"), int))
-                        layouts[first] = headings, alternatives, ref, any(widths), card, counts, recognized
-                    headings, alternatives, ref, has_text, card, counts, recognized = layouts[first]
-                    literals = tuple(table._literal_tier_cell(v) for v in values)
-                    invalid = any(isinstance(v, table._XlsxError) or isinstance(v, table._WorkbookValue)
-                                  and (v.formula or v.invalid_type) for v in values)
-                    reference = (headings[ref], literals[ref]) if ref is not None and isinstance(literals[ref], str) and literals[ref] else None
-                    citation = (None, None)
-                    if exclusivity and reference and not invalid:
-                        voucher_columns = {i for i, name in enumerate(headings) if table._norm(name) in _VOUCHER_HEADINGS}
-                        if first not in citations:
-                            stop = headers[index+1]-1 if index+1<len(headers) else len(rows)
-                            citations[first] = _RegionCitations(rows, first + 1, stop, {ref, *voucher_columns})
-                        vouchers = [(i, literals[i]) for i in sorted(voucher_columns) if isinstance(literals[i], str)]
-                        # (status, (region index, reference column, reference literal)) for group decisions.
-                        citation = (citations[first].status(number, values, ref, [(ref, reference[1]), *vouchers]),
-                                    (citations[first], ref, reference[1].strip()))
-                    found[path, number] = first, alternatives, None if invalid else (headings, literals), reference, has_text, card, bool(reference and card and _book_scope(literals,card)
-                        and counts[reference[1].strip(),_book_scope(literals,card)]==2
-                        and not counts[reference[1].strip(),None]), ref, *citation, recognized
+                        first = headers[index]
+                        head, values = rows[first - 1], rows[number - 1]
+                        if len(values) != len(head):
+                            continue
+                        if first not in layouts:
+                            try:
+                                columns = table._region(head, None, None, strict=True, profile=profile)[0]
+                            except table.TableImportError:
+                                continue
+                            widths = [sum(item.get("source_text_role") != "remark" for item in columns.get(field, ()))
+                                      for field in _TEXT]
+                            alternatives = max(widths) > 1
+                            # Use only a uniquely named transaction reference for the
+                            # independent-row control, never a memo or a voucher alias.
+                            references = [item["index"] for item in columns.get("trade_no", ())
+                                          if table._norm(item["source_name"]) in {"交易流水号", "银行交易流水号", "交易单号", "订单号"}]
+                            headings = tuple(table._text(cell) for cell in head)
+                            ref = references[0] if len(references)==1 else None
+                            card = (_own_card_columns(columns,headings) if sheet.get("encoding") in
+                                    {"utf-8-sig","gb18030","utf-16"} else None)
+                            counts = Counter()
+                            if card and ref is not None:
+                                stop = headers[index+1]-1 if index+1<len(headers) else len(rows)
+                                for pos in range(first,stop):
+                                    source_row = rows[pos]
+                                    if len(source_row)!=len(head):
+                                        counts.clear()
+                                        break
+                                    value = source_row[ref]
+                                    if _usable_reference(value):
+                                        counts[value.strip(),_book_scope(source_row,card)]+=1
+                            recognized = frozenset(item["index"] for items in columns.values() for item in items
+                                                   if isinstance(item.get("index"), int))
+                            layouts[first] = headings, alternatives, ref, any(widths), card, counts, recognized
+                        headings, alternatives, ref, has_text, card, counts, recognized = layouts[first]
+                        literals = tuple(table._literal_tier_cell(v) for v in values)
+                        invalid = any(isinstance(v, table._XlsxError) or isinstance(v, table._WorkbookValue)
+                                      and (v.formula or v.invalid_type) for v in values)
+                        reference = (headings[ref], literals[ref]) if ref is not None and isinstance(literals[ref], str) and literals[ref] else None
+                        citation = (None, None)
+                        if exclusivity and reference and not invalid:
+                            voucher_columns = {i for i, name in enumerate(headings) if table._norm(name) in _VOUCHER_HEADINGS}
+                            if first not in citations:
+                                stop = headers[index+1]-1 if index+1<len(headers) else len(rows)
+                                citations[first] = _RegionCitations(rows, first + 1, stop, {ref, *voucher_columns})
+                            vouchers = [(i, literals[i]) for i in sorted(voucher_columns) if isinstance(literals[i], str)]
+                            # (status, (region index, reference column, reference literal)) for group decisions.
+                            citation = (citations[first].status(number, values, ref, [(ref, reference[1]), *vouchers]),
+                                        (citations[first], ref, reference[1].strip()))
+                        found[path, number] = first, alternatives, None if invalid else (headings, literals), reference, has_text, card, bool(reference and card and _book_scope(literals,card)
+                            and counts[reference[1].strip(),_book_scope(literals,card)]==2
+                            and not counts[reference[1].strip(),None]), ref, *citation, recognized
     except (ServiceError, table.TableImportError, ValueError, OSError, BadZipFile):
         if raising:
             raise
         return {}
+    finally:
+        if failed:
+            from app import diagnostics
+            diagnostics.record("overlap_reread_failed", import_id=session.get("import_id") or "", code=UNREADABLE_REASON)
     return found
 
 
@@ -973,7 +1041,8 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
     for record in plan["records"]:
         if record["member_path"] in members and record.get("source_row"):
             wanted[record["member_path"]].add(int(record["source_row"]))
-    found = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, decoded=decoded)
+    found = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, decoded=decoded,
+                           reading=bool(plan.get(table.table_structure_reading.PLAN_FLAG)))
     roles = defaultdict(set)
     for column in plan.get("mapping_evidence", ()):
         roles[column["member_path"], column["header_row"]].add(column["column_index"] - 1)
@@ -1150,7 +1219,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         for item in (*incoming[key],*read_only[key]):
             record = plan["records"][item["_source_row"] - 1]
             wanted[record["member_path"]].add(record["source_row"])
-    actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded)
+    unreadable_here, unreadable_old = set(), defaultdict(set)
+    actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
+                            reading=bool(plan.get(table.table_structure_reading.PLAN_FLAG)), unreadable=unreadable_here)
     old = {}
     for src, (prior_members, positions, profile) in previous.items():
         saved = db.q_raw("""select * from import_sessions
@@ -1159,7 +1230,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             continue
         receipt = json.loads(saved[0]["result_json"] or "{}")
         documents = {d["member_path"]:d for d in (receipt.get("table_summary") or {}).get("documents", ())}
-        old[src] = _original_rows(saved[0], prior_members, documents, positions, profile, snapshot, exclusivity=True)
+        old[src] = _original_rows(saved[0], prior_members, documents, positions, profile, snapshot, exclusivity=True,
+                                  unreadable=unreadable_old[src])
+    hold_reasons = plan.setdefault(HOLD_REASONS, {})
     roles=defaultdict(lambda: defaultdict(set))
     for column in plan.get("mapping_evidence",()):
         roles[column["member_path"],column["header_row"]][column["field"]].add(column["column_index"]-1)
@@ -1355,7 +1428,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             return previous[entry[2]][2] in table.CSV_DIRECT_ORIGINAL_PROFILES | table.BANK_FEEDBACK39_WORKBOOK_PROFILES
 
         def archive_target(item, member, number, original, numbers, scope):
-            """The first registered flow a record of this upload joins (B1), or None.
+            """The first registered flow a record of this upload joins (B1), NUMBERS_UNKNOWN, or None.
+
+            NUMBERS_UNKNOWN: a flow it would join but for a registered row
+            whose numbers are unknown; the record is then held, never new.
 
             Every row of the flow reads as the record number for number, no row
             of it is listed (R1) or is another record of the same member, no
@@ -1366,6 +1442,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             """
             mapped_here = region_mapped(member, original)
             by_flow = defaultdict(list)
+            unknown = False
             for entry in history.get(key, ()):
                 by_flow[entry[0]].append(entry)
             for fid, entries in sorted(by_flow.items()):
@@ -1377,15 +1454,17 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                                and scopes[entry[2], entry[3], entry[5]] != scope for entry in entries)):
                     continue
                 found = [registered_numbers(entry) for entry in entries]
-                if (all(numbers_read is not None and vector_relation(numbers, numbers_read[1]) == "same"
+                if (all(numbers_read is None or vector_relation(numbers, numbers_read[1]) == "same"
                         for numbers_read in found)
                         and not any(registered_listed(entry) for entry in entries)
                         and not any((item.get("trade_time_original") or "") != (entry[1].get("trade_time_original") or "")
                                     and _respelled_differences(original, old.get(entry[2], {}).get((entry[3], entry[5])),
                                                                mapped_here)
                                     for entry in entries)):
-                    return fid
-            return None
+                    if all(numbers_read is not None for numbers_read in found):
+                        return fid
+                    unknown = True
+            return NUMBERS_UNKNOWN if unknown else None
 
         # A member of an archive is a file (review of 4720ea7, item 3): inside
         # one table region its rows meet as a standalone table's do. Rows that
@@ -1502,7 +1581,15 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 for record in free[1:]:
                     archive_alias[record[0]] = leader[1]
                 target = min(again.values())[1] if again else archive_target(*leader[1:])
-                if target is not None:
+                if target is NUMBERS_UNKNOWN:
+                    # A registered copy whose original no longer decodes is
+                    # named as such; one cleaned without number cells is
+                    # missing its number evidence.
+                    unread = any(entry[3] in unreadable_old.get(entry[2], ()) for entry in history.get(key, ()))
+                    for record in free:
+                        held.add(record[0])
+                        hold_reasons[record[0]] = UNREADABLE_REASON if unread else NUMBER_UNKNOWN_REASON
+                elif target is not None:
                     archive_join.update((record[0], target) for record in free)
             # A row one with an earlier row of its member goes where that row
             # goes. A row registered before keeps the flow it is registered on
@@ -1581,6 +1668,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                         f"其区分作用未明，本行待核（{SOURCE_REFERENCE_POLICY}）。")
                 if relation is not None:
                     plan.setdefault(_REFERENCE_HOLDS, {})[pos] = True
+                if unreadable_member and (member in unreadable_here or peer_member in unreadable_here):
+                    hold_reasons[pos] = UNREADABLE_REASON
                 held.add(item["_source_row"])
                 separate.pop(pos, None)
                 break
