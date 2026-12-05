@@ -140,22 +140,48 @@ def test_a_description_withholds_the_closed_segment_it_covers(client, make_case,
     assert found == expected
 
 
-@pytest.mark.parametrize(("balance", "meaning"), [
-    ("表中“余额”为记账后的账面余额，不含授信额度。", "post_book"),
-    ("表中“余额”是账面余额，不包括可用额度。", "post_book"),
-    ("表中“余额”是账面余额，本账户无透支。", "post_book"),
-    ("表中“余额”是可用余额（含授信或冻结金额）。", "other"),
-    ("表中“余额”是非账面的可用余额。", "other"),
-])
-def test_the_meaning_is_what_the_sentence_affirms(balance, meaning):
-    """Review sentences: a denied 授信/可用/透支 beside an affirmed 账面余额 is
-    still a book balance; 或 inside a parenthesis hedges nothing; 非 denies only
-    the word after it."""
+# Review of 8537611 (H2): 26 sentences and what they say. Kind nouns decide,
+# never moments (交易后 ...); the main predicate decides when both kinds are
+# affirmed; negations end at 而是/而为/而系 (an object negation also at 的).
+# Sentence 18 is ruled unspecified, 21 other; 3 and 24 are read by 账面余额.
+MEANINGS = [
+    (BALANCE, "post_book", None),
+    (AVAILABLE, "other", None),
+    ("表中“余额”为记账后的账面余额，不含授信额度。", "post_book", "账面余额"),
+    ("表中“余额”是账面余额，不包括可用额度。", "post_book", None),
+    ("表中“余额”是账面余额，本账户无透支。", "post_book", None),
+    ("表中“余额”是可用余额（含授信或冻结金额）。", "other", None),
+    ("表中“余额”是非账面的可用余额。", "other", None),
+    ("表中“余额”不是可用余额而是账面余额。", "post_book", None),
+    ("表中“余额”不是账面余额而是可用余额。", "other", None),
+    ("表中“余额”并非账面余额，而是可用余额。", "other", None),
+    ("表中“余额”是账面余额（不含冻结）。", "post_book", None),
+    ("表中“余额”是可用或账面余额。", "unspecified", None),
+    ("表中“余额”是交易后可用余额。", "other", None),
+    ("表中“余额”是每笔交易后的可用余额。", "other", None),
+    ("表中“余额”为可用余额，即账面余额扣除冻结金额后的余额。", "other", None),
+    ("表中“余额”是可用余额（账面余额减冻结金额）。", "other", None),
+    ("表中“余额”是账面余额（含冻结金额）。", "post_book", None),
+    ("表中“余额”含冻结金额。", "unspecified", None),
+    ("表中“余额”非账面余额，系可用余额。", "other", None),
+    ("表中“余额”并非可用余额。", "unspecified", None),
+    ("表中“余额”是账面余额加授信额度。", "other", None),
+    ("表中“余额”为记账后可用余额。", "other", None),
+    ("表中“余额”可能指账面余额或可用余额，本资料未说明采用哪一种。", "unspecified", None),
+    ("表中“余额”为交易入账后的账面余额（非可用余额）。", "post_book", "账面余额"),
+    ("表中“余额”是无透支的账面余额。", "post_book", None),
+    ("表中“余额”是没有扣除冻结的可用余额。", "other", None),
+]
+
+
+@pytest.mark.parametrize(("balance", "meaning", "phrase"), MEANINGS, ids=[f"s{number}" for number in range(1, 27)])
+def test_the_meaning_is_what_the_main_predicate_affirms(balance, meaning, phrase):
     from app import balance_chain
     from app.services import trial_trace_decision
     data = balance_chain.read_statement(trial_trace_decision.balance_statement(declaration(balance=balance)))
     assert data["meaning"] == meaning
-    assert data["extractor"] == trial_trace_decision.MEANING_EXTRACTOR and data["phrase"]
+    assert data["extractor"] == trial_trace_decision.MEANING_EXTRACTOR == "balance-meaning-v3"
+    assert phrase is None or data["phrase"] == phrase
     assert not any(char.isdigit() for char in data["phrase"])
 
 
@@ -181,8 +207,8 @@ def test_the_meaning_reading_is_recorded_with_its_source_and_travels(client, mak
     case = make_case("Synthetic meaning reading")
     stored = intake(client, case, {LEDGER_PATH: ledger(), NOTE_PATH: declaration(balance=AVAILABLE)})
     page = client.get(f"/api/v1/cases/{case}/imports/{stored['source_id']}/records").json()
-    assert page["readings"]["balance_meaning"] == "balance-meaning-v2"
+    assert page["readings"]["balance_meaning"] == "balance-meaning-v3"
     restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
     [row] = db.q_raw("select readings_json from import_sources where case_id=?", [restored])
-    assert json.loads(row["readings_json"])["balance_meaning"] == "balance-meaning-v2"
+    assert json.loads(row["readings_json"])["balance_meaning"] == "balance-meaning-v3"
     assert set(kinds(client, restored).values()) == {"unknown"}

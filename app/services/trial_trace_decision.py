@@ -70,49 +70,85 @@ def intake_description(payload):
 # read by another extractor; a case restored from a package keeps its stored
 # statements (documented limit).
 MEANING_READING = "balance_meaning"
-MEANING_EXTRACTOR = "balance-meaning-v2"
+MEANING_EXTRACTOR = "balance-meaning-v3"
 MEANING_PLAN_KEY = "_balance_meaning_reading"
 _CLAUSES = re.compile(r"[，,。；;、（）()]")
-_NEGATION = re.compile(r"不是|并非|而非|不含|不包括|不包含|不为|没有|无")
+_COPULA = re.compile(r"是|为|指|系")
+# A denied predicate (不是可用余额) runs to the clause end or a contrast (而是).
+_PREDICATE_NEGATION = re.compile(r"不是|并非|而非|不为")
+# A denied object (不含授信, 无透支的账面余额) also stops at an attributive 的.
+_OBJECT_NEGATION = re.compile(r"不含|不包括|不包含|没有|无")
+_CONTRAST = re.compile(r"而是|而为|而系")
 _HEDGED = re.compile(r"可能|或者|或是|未说明|不确定|不清楚|不明")
-_BOOK_KINDS = re.compile(r"账面余额|记账余额|入账后|记账后|交易后|过账后|账面|book|ledger", re.I)
+# Kind nouns only: a moment (交易后, 入账后, 记账后, 过账后) names no kind.
+_BOOK_KINDS = re.compile(r"账面余额|记账余额|账面|book|ledger", re.I)
 _OTHER_KINDS = re.compile(r"可用|可支取|可使用|可提现|可动用|可取|授信|额度|透支|冻结|available", re.I)
 
 
-def _affirmed(line, kinds):
-    """Terms of ``kinds`` the line states rather than denies. A negation word
-    (不是, 并非, 而非, 不含, 不包括, 无, 没有 ...) covers the rest of its clause; a
-    prefix 非 only the term right after it (非账面的可用余额 affirms 可用)."""
-    found = []
-    for clause in _CLAUSES.split(line):
-        negation = _NEGATION.search(clause)
-        cut = negation.start() if negation else len(clause)
-        found.extend(match.group() for match in kinds.finditer(clause)
-                     if match.start() < cut and not clause[:match.start()].endswith("非"))
-    return found
+def _denied(clause):
+    """Spans of a clause a negation covers."""
+    spans = []
+    for match in _PREDICATE_NEGATION.finditer(clause):
+        contrast = _CONTRAST.search(clause, match.end())
+        spans.append((match.start(), contrast.start() if contrast else len(clause)))
+    for match in _OBJECT_NEGATION.finditer(clause):
+        contrast = _CONTRAST.search(clause, match.end())
+        stops = [position for position in (clause.find("的", match.end()), contrast.start() if contrast else -1)
+                 if position >= 0]
+        spans.append((match.start(), min(stops) if stops else len(clause)))
+    return spans
+
+
+def _kinds(clause):
+    """(book, other) kind nouns the clause affirms. A prefix 非 denies only the
+    word right after it (非账面的可用余额 affirms 可用)."""
+    spans = _denied(clause)
+
+    def affirmed(match):
+        before = clause[:match.start()]
+        return (not any(start <= match.start() < end for start, end in spans)
+                and not (before.endswith("非") and not before.endswith(("并非", "而非"))))
+    return ([match.group() for match in _BOOK_KINDS.finditer(clause) if affirmed(match)],
+            [match.group() for match in _OTHER_KINDS.finditer(clause) if affirmed(match)])
+
+
+def _line_meaning(line):
+    """One “余额” line: the kind its main predicate (the first clause after
+    “余额” with 是, 为, 指 or 系) affirms. Both kinds affirmed there: offered as
+    alternatives (或) it stays open, combined (加, 含 ...) it is another balance."""
+    if _POST_BOOK.fullmatch(line):
+        return "post_book", "账面余额"
+    if _HEDGED.search(line):
+        return "unspecified", ""
+    rest = line.split("“余额”", 1)[-1]
+    main = next((clause for clause in _CLAUSES.split(rest) if _COPULA.search(clause)), None)
+    if main is None:
+        return "unspecified", ""
+    book, other = _kinds(main)
+    if book and other:
+        return ("unspecified", "") if "或" in main else ("other", other[0])
+    if other:
+        return "other", other[0]
+    if book:
+        return "post_book", book[0]
+    return "unspecified", ""
 
 
 def balance_meaning(note):
     """What a description says its “余额” column means, and the phrase that says
-    it: (post_book | other | unspecified, phrase).
+    it: (post_book | other | unspecified, phrase), version MEANING_EXTRACTOR.
 
-    A line affirming the post-booking (账面) balance counts first, however
-    phrased, so other balances it denies or mentions beside it do not turn it;
-    a line naming another balance (可用, 授信, 冻结 ...) outright is other;
-    hedged (可能, 或者, 未说明 ...) or silent text is unspecified. Only other
-    withdraws a balance chain. Version MEANING_EXTRACTOR.
+    Read by kind nouns (账面/记账余额 against 可用, 授信, 额度, 透支, 冻结 ...),
+    never by moments (交易后 ...), in each line's main predicate; negations
+    (不是, 并非, 而非, 不含, 不包括, 无, 没有) end at 而是/而为/而系, an object
+    negation also at 的. Hedged (可能, 或者, 未说明 ...) or silent text is
+    unspecified. Only other withdraws a balance chain.
     """
     found = {}
     for line in (note["lines"][number - 1] for number in _balance_lines(note)):
-        if _POST_BOOK.fullmatch(line):
-            found.setdefault("post_book", "账面余额")
-            continue
-        if _HEDGED.search(line):
-            continue
-        if book := _affirmed(line, _BOOK_KINDS):
-            found.setdefault("post_book", book[0])
-        elif other := _affirmed(line, _OTHER_KINDS):
-            found.setdefault("other", other[0])
+        meaning, phrase = _line_meaning(line)
+        if meaning != "unspecified":
+            found.setdefault(meaning, phrase)
     for meaning in ("post_book", "other"):
         if meaning in found:
             return meaning, found[meaning]

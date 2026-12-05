@@ -311,6 +311,8 @@ def cancelled_pair(after_direction):
 
 
 def test_a_cancelled_pair_breaks_the_chain_in_place_at_import(client, make_case):
+    from test_balance_chain_reversals import amount_sign_reading
+    amount_sign_reading()  # the import breaks where S0's reading marks the pair (F69)
     # Read across the pair, 100 → 95 would prove the 5.00 an outflow; the
     # cancelled rows break the chain where they stand, so it stays pending.
     cid = make_case("Synthetic cancelled pair at import")

@@ -375,10 +375,36 @@ def apply(plan, payload, *, allow_feedback28=False, csv_format=None):
         try:
             validate_evidence(plan["records"])
         except (ValueError, KeyError, TypeError):
-            revoke_pairs(plan, [pair["original_record_no"] for pair in plan["cancellations"]],
+            # Revoke only the pairs whose own facts the commit would reject;
+            # the member's whole proof must then hold, or no pair stays.
+            by_number = {record["record_no"]: record for record in plan["records"]}
+            failing = [pair["original_record_no"] for pair in plan["cancellations"]
+                       if not all(_facts_hold(by_number[pair[key]], key)
+                                  for key in ("original_record_no", "cancellation_record_no", "witness_record_no"))]
+            revoke_pairs(plan, failing or [pair["original_record_no"] for pair in plan["cancellations"]],
                          reason="cancellation_structure")
+            try:
+                validate_evidence(plan["records"])
+            except (ValueError, KeyError, TypeError):
+                revoke_pairs(plan, [pair["original_record_no"] for pair in plan["cancellations"]],
+                             reason="cancellation_structure")
     refresh_stats(plan)
     return plan
+
+
+def _facts_hold(record, key):
+    """Whether one participant's stored facts pass the commit's per-record check."""
+    notes = record["details"]
+    critical = {field: notes[field] for field in CRITICAL_FIELDS if field in notes}
+    role = {"original_record_no": "original", "cancellation_record_no": "cancellation"}.get(key)
+    try:
+        if critical.keys() != CRITICAL_FIELDS:
+            return False
+        _checked_facts(record, notes, critical, notes.get("cancellation_scope_sha256", ""),
+                       notes.get("cancellation_movement"), role)
+    except (ValueError, KeyError, TypeError, ArithmeticError):
+        return False
+    return True
 
 
 def _number(value):
@@ -399,6 +425,40 @@ def _decimal(value, *, optional=False):
     if amount.copy_abs() > table_import._MAX_MONEY or format(amount, ".2f") != value:
         raise ValueError("invalid cancellation amount")
     return amount
+
+
+def _checked_facts(record, notes, critical, scope, movement, role):
+    """One record's stored pair facts, checked as the commit checks them."""
+    if critical.keys() != CRITICAL_FIELDS:
+        raise ValueError("incomplete cancellation facts")
+    if (critical["cancellation_direction"] not in DIRECTIONS or critical["cancellation_quality"] not in QUALITIES
+            or critical["cancellation_action"] not in ACTIONS or critical["cancellation_status"] not in STATUSES
+            or critical["cancellation_account_column"] not in ACCOUNT_COLUMNS
+            or critical["cancellation_currency"] not in table_import._ISO_CURRENCIES
+            or not critical["cancellation_own_account_sha256"]
+            or any(value and not _HEX.fullmatch(value) for field in HASH_FIELDS for value in (critical[field],))
+            or scope != scope_digest(critical["cancellation_account_column"], critical["cancellation_own_account_sha256"], critical["cancellation_currency"])):
+        raise ValueError("invalid cancellation facts")
+    item = dict(amount=_decimal(critical["cancellation_amount"]), balance=_decimal(critical["cancellation_balance"], optional=True),
+                quality=critical["cancellation_quality"], direction=critical["cancellation_direction"],
+                action=critical["cancellation_action"], status=critical["cancellation_status"])
+    expected = "positive" if item["amount"] > 0 else "negative" if item["amount"] < 0 else "zero"
+    if movement != expected:
+        raise ValueError("conflicting cancellation movement")
+    if item["quality"] == "accepted":
+        if (item["amount"] <= 0 or item["direction"] not in {"in", "out"}
+                or item["status"] not in {"code_success", "text_success"}
+                or record["disposition"] not in {"accepted", "imported", "duplicate", "removed", "cancelled"}
+                or role == "cancellation" or not _HEX.fullmatch(notes.get("flow_sha256", ""))):
+            raise ValueError("invalid accepted cancellation fact")
+    elif item["quality"] == "valid_zero":
+        if (item["amount"] != 0 or item["status"] not in {"code_success", "text_success"}
+                or record["disposition"] != "non_monetary" or record["reason_code"] != "zero_amount"):
+            raise ValueError("invalid zero cancellation witness")
+    elif item["quality"] == "negative_only":
+        if item["amount"] >= 0 or notes.get("validation_issues") != "negative_amount":
+            raise ValueError("invalid negative cancellation fact")
+    return item
 
 
 def validate_evidence(records):
@@ -461,35 +521,7 @@ def validate_evidence(records):
                     "scope": scope, "time": time, "reference": reference, "movement": notes["cancellation_movement"],
                     "quality": "other", "amount": None, "balance": None, "direction": "", "action": "none", "status": "other", "critical": critical}
             if critical:
-                if critical.keys() != CRITICAL_FIELDS:
-                    raise ValueError("incomplete cancellation facts")
-                if (critical["cancellation_direction"] not in DIRECTIONS or critical["cancellation_quality"] not in QUALITIES
-                        or critical["cancellation_action"] not in ACTIONS or critical["cancellation_status"] not in STATUSES
-                        or critical["cancellation_account_column"] not in ACCOUNT_COLUMNS
-                        or critical["cancellation_currency"] not in table_import._ISO_CURRENCIES
-                        or not critical["cancellation_own_account_sha256"]
-                        or any(value and not _HEX.fullmatch(value) for field in HASH_FIELDS for value in (critical[field],))
-                        or scope != scope_digest(critical["cancellation_account_column"], critical["cancellation_own_account_sha256"], critical["cancellation_currency"])):
-                    raise ValueError("invalid cancellation facts")
-                item.update(amount=_decimal(critical["cancellation_amount"]), balance=_decimal(critical["cancellation_balance"], optional=True),
-                            quality=critical["cancellation_quality"], direction=critical["cancellation_direction"],
-                            action=critical["cancellation_action"], status=critical["cancellation_status"])
-                expected = "positive" if item["amount"] > 0 else "negative" if item["amount"] < 0 else "zero"
-                if item["movement"] != expected:
-                    raise ValueError("conflicting cancellation movement")
-                if item["quality"] == "accepted":
-                    if (item["amount"] <= 0 or item["direction"] not in {"in", "out"}
-                            or item["status"] not in {"code_success", "text_success"}
-                            or record["disposition"] not in {"accepted", "imported", "duplicate", "removed", "cancelled"}
-                            or role == "cancellation" or not _HEX.fullmatch(notes.get("flow_sha256", ""))):
-                        raise ValueError("invalid accepted cancellation fact")
-                elif item["quality"] == "valid_zero":
-                    if (item["amount"] != 0 or item["status"] not in {"code_success", "text_success"}
-                            or record["disposition"] != "non_monetary" or record["reason_code"] != "zero_amount"):
-                        raise ValueError("invalid zero cancellation witness")
-                elif item["quality"] == "negative_only":
-                    if item["amount"] >= 0 or notes.get("validation_issues") != "negative_amount":
-                        raise ValueError("invalid negative cancellation fact")
+                item.update(_checked_facts(record, notes, critical, scope, item["movement"], role))
             elif role:
                 raise ValueError("missing cancellation facts")
             observations.append(item)

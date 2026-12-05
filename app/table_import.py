@@ -1404,7 +1404,7 @@ _AMOUNT_HEADING_TAIL = re.compile(r"(?:金额|额|amount|balance|汇率|rate)\S{
 _CURRENCY_SIGN_HEADING = re.compile(r"(?:原|交易|外|本|记账|结算)?币(?:符号?|名称|代码|简称)")
 _PLACEHOLDER_CURRENCY = re.compile(r"[-—–_]*|无|無|156")
 _RECEIPT_TIME_STATEMENT = "本文件交易时间表示受理时间，不是交易完成时间或记账时间。"
-DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row", "balance_chain_break"})
+DETAILS_FIELDS = frozenset({"sheet", "source_row", "financial_effect", "reason", "validation_issues", "validation_basis", "currency_basis", "counterparty_basis", "sign_convention", "flow_sha256", "source_account_column", "reported_status", "source_role", source_transaction_status.DETAIL_FIELD, table_structure_reading.DETAIL_FIELD, "balance_reading", "balance_chain_basis", "balance_chain_original", "balance_chain_row"})
 REFERENCE_DETAILS_FIELDS = frozenset({"trade_no_basis"})
 FIELD_EVIDENCE_DETAILS = frozenset({"source_field_evidence", "source_field_evidence_limited", "source_text_bindings"})
 TIME_EVIDENCE_DETAILS = frozenset({"source_time_evidence", "source_time_evidence_limited"})
@@ -4032,51 +4032,6 @@ def _pending_row_facts(row, candidates, headers, candidate):
     return balance_chain.pending_facts(account, currency, amount, balance)
 
 
-_REVERSAL_ACTION = re.compile(r"冲正|撤销")
-
-
-def _reversal_mark(row, candidates):
-    """(transaction number, signed amount, reversal action) a row shows, for
-    the chain's reversal breaks; read from its cells whatever the carrier."""
-    references = candidates.get("trade_no", ())
-    primary = [item for item in references if item.get("reference_role") == "source_transaction_id"] or references
-    number = next((text for item in primary if "index" in item and (text := _text(_value(row, item)))), "")
-    if not number:
-        return "", None, False
-    signed = next((value for field in ("amount", "income_amt", "expense_amt") for item in candidates.get(field, ())
-                   if "index" in item and _text(_value(row, item))
-                   and (value := _money(_value(row, item), item)[0]) is not None and value != 0), None)
-    # Only a negative row can be a reversal candidate: read its action then.
-    action = signed is not None and signed < 0 and any(
-        _REVERSAL_ACTION.search(_text(cell)) for cell in row or () if isinstance(_raw(cell), str))
-    return number, signed, action
-
-
-def _mark_reversals(plan, marks):
-    """Mark, member by member, each reversal candidate (a negative amount with a
-    冲正/撤销 action) and each positive row sharing its transaction number:
-    the balance chain breaks at them in place and never settles them, at
-    import and at analysis, whatever the carrier pairs. Returns their keys."""
-    from . import balance_chain
-    groups = defaultdict(list)
-    for key, (number, signed, action) in marks.items():
-        if number:
-            groups[key[0], number].append((key, signed, action))
-    marked = {}
-    for items in groups.values():
-        if any(signed is not None and signed < 0 and action for _, signed, action in items):
-            for key, signed, action in items:
-                if signed is not None and signed < 0 and action:
-                    marked[key] = "reversal"
-                elif signed is None or signed > 0:
-                    marked[key] = "reversed"
-    if marked:
-        for record in plan["records"]:
-            if (label := marked.get((record["member_path"], record["source_row"]))) is not None:
-                record["details"][balance_chain.BREAK_FIELD] = label
-    return set(marked)
-
-
 def _ledger_sign(result):
     own = result["self_account"]
     if result["payee_account"] == own != result["payer_account"]:
@@ -4086,7 +4041,7 @@ def _ledger_sign(result):
     return 0
 
 
-def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset()):
+def _chain_amounts(plan, candidates, chain_rows):
     """Read each member's own-account streams for the movements the chain proves.
 
     Every data row keeps its physical place (balance_chain.streams): a
@@ -4103,7 +4058,9 @@ def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset()):
     by_record = {result["_source_row"]: result for result in plan["rows"]}
     members = defaultdict(list)
     for record in plan["records"]:
-        if record["disposition"] not in {"accepted", "unresolved", "non_monetary"}:
+        # The amount-sign reading's reversal class (S0, F69) breaks in place.
+        reversal = balance_chain.reversal_break(record["details"])
+        if record["disposition"] not in {"accepted", "unresolved", "non_monetary"} and not reversal:
             continue
         key = (record["member_path"], record["source_row"])
         stashed = chain_rows.get(key)
@@ -4121,8 +4078,9 @@ def _chain_amounts(plan, candidates, chain_rows, breaks=frozenset()):
                                         balance_chain.clock(stamp, result.get("trade_time_utc") is not None))
         else:
             stream, entry = balance_chain.pending_entry(stashed[3], record["disposition"])
-        if key in breaks:
-            # A reversal candidate or the row it reverses breaks its stream in place.
+        if reversal:
+            # A reversal, the row it reverses, a possibly reversed row or a row
+            # of a pair breaks its stream in place and is never settled.
             entry = balance_chain.Entry(None, ())
         members[record["member_path"]].append((stream, key, entry))
     proved = {}
@@ -7916,7 +7874,6 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     note_rows, note_transactions, defaulted, yen_signed = {}, {}, set(), set()
     precision_candidates, chain_rows, kept_readings = {}, {}, {}
     carry = chain_carry if chain_carry is not None else {"units": {}, "later": {}, "pending": {}}
-    reversal_marks = {}
     # A workbook's summary-named sheets beside its details (ruling 5).
     named = [table_structure_reading.summary_sheet(sheet["name"]) for sheet in sheets]
     day_watch = ({"totals": {}, "pending": []} if structure and any(named) and not all(named)
@@ -8362,15 +8319,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                       "reason": unit_origin}
                 elif unit_origin and result is not None:
                     parsed_details["reason"] = "交易金额依据原表尺度核定：" + unit_origin
-                if disposition in {"unresolved", "non_monetary"} and not money_problem and (
+                # A row of the amount-sign reading's reversal class keeps its
+                # account key, so it breaks only its own stream.
+                reversal = result is None and balance_chain.reversal_break(parsed_details)
+                if (disposition in {"unresolved", "non_monetary"} or reversal) and not money_problem and (
                         facts := _carried(carry["pending"], (sheet["path"], index), lambda: _pending_row_facts(
                             row, row_candidates, headers, precision_candidates.get((sheet["path"], index))))):
                     # What a pending row shows the chain, shared by import and analysis
                     # and the same in both passes.
                     parsed_details[balance_chain.PENDING_FIELD] = facts
-                if disposition in {"accepted", "unresolved", "non_monetary"} and _chain_columns(row_candidates, headers):
-                    reversal_marks[(sheet["path"], index)] = _reversal_mark(row, row_candidates)
-                if chain_amounts is None and disposition in {"accepted", "unresolved", "non_monetary"}:
+                if chain_amounts is None and (disposition in {"accepted", "unresolved", "non_monetary"} or reversal):
                     # References only: balances are read if some row needs the chain.
                     chain_rows[(sheet["path"], index)] = (row, row_candidates.get("balance", ()), headers,
                                                           parsed_details.get(balance_chain.PENDING_FIELD))
@@ -8699,8 +8657,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         plan["members"].append({"member_path": sheet["path"], "role": "table", "sha256": sheet["sha256"], "size_bytes": sheet["size"], "encoding": sheet["encoding"], "row_count": member_count})
     if use_tiers and not recorded_tier:
         raise TableImportError("分层规则无法重放已登记的表头边界")
-    reversal_breaks = _mark_reversals(plan, reversal_marks)
-    if precision_candidates and (proved := _chain_amounts(plan, precision_candidates, chain_rows, reversal_breaks)):
+    if precision_candidates and (proved := _chain_amounts(plan, precision_candidates, chain_rows)):
         plan["rows"].clear()
         plan["records"].clear()
         note_rows.clear()

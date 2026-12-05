@@ -792,7 +792,7 @@ def _ledger_key(books, r, default_currency=""):
 SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1"}),
                    # How a registered description's “余额” sentence was read
                    # (services.trial_trace_decision.MEANING_EXTRACTOR).
-                   "balance_meaning": frozenset({"balance-meaning-v2"})}
+                   "balance_meaning": frozenset({"balance-meaning-v3"})}
 
 
 def valid_readings(readings):
