@@ -2524,13 +2524,14 @@ def _run(import_id):
                     and table_plan is not None and table_plan["profile"] in (
                         *table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)):
                 provenance["readings"] = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY}
-            # The duplicate reading a table source was committed under (L3),
-            # when the session was read by the current one (the re-preview gate
-            # lets an older session commit only when both readings agree).
-            from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION, POSTING_IDENTITY_READING
-            if (request.get(POSTING_IDENTITY_KEY) == POSTING_IDENTITY_VERSION and table_plan is not None
-                    and table_plan["profile"] in (set(table_import.SUPPORTED_PROFILES)
-                                                  | set(table_archive.SUPPORTED_PROFILES)) - set(_PDF_PROFILES)):
+            # The commit read the rows anew under the current reading
+            # (held_rows, commit=True; the re-preview gate let an older
+            # session through only when both readings hold the same rows), so
+            # a source whose rows that reading read records it (review of
+            # 1866aa1, M1). Its profiles come from the registry.
+            from .import_posting_overlap import NUMBER_MEMBERS, POSTING_IDENTITY_READING
+            if (table_plan is not None and table_plan["profile"] in importer.reading_profiles("posting_identity")
+                    and NUMBER_MEMBERS in table_plan):
                 provenance.setdefault("readings", {})["posting_identity"] = POSTING_IDENTITY_READING
             summary_snapshot = {}
             if provenance["parser_version"] in evidence_resolution.PROFILES:

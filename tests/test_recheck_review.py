@@ -390,3 +390,75 @@ def test_the_balance_proves_a_reprint_only_through_the_next_rows_movement(client
     case_id = make_case(f"Synthetic balance {case}")
     _, receipt = _upload(client, case_id, "SYN-ledger.csv", blob)
     assert (receipt["ok"], receipt["rows_dup"], database_held(client, case_id)) == expected
+
+
+# Review of 1866aa1, H1: two exports of one payment under a heading written twice (two 备注). The reader
+# labels the columns "备注 [列6]" and "备注 [列7]"; the second is unnamed in the original header, at
+# capture as at import (``_named_cells``). The same text is one kind of row (DA then DB, DB then DA: one
+# payment); other text may be one number (DA then DZ: a dot) in a table. An archive member reads both
+# columns into the summary (a reading difference, F62), so there DZ is another payment's facts: two
+# payments, no dot, whether the two come in one archive or two (the archive alignment reads them; no
+# guard on alternate column readings holds them). Whatever the carrier, a row said pending has a dot.
+# (1866aa1: the table counted DB again, 2 payments, no dot; it read the member as having no unnamed cell.)
+REPEATED_HEAD = [*PAYMENT_HEAD, "备注", "备注"]
+DA = _table([REPEATED_HEAD, [*PAYMENT_ROW, "合成", "SYN-a"]], "csv")
+DB = DA.replace(b"\n", b"\r\n")
+DZ = _table([REPEATED_HEAD, [*PAYMENT_ROW, "合成", "SYN-z"]], "csv")
+
+
+def _carry(client, case_id, carrier, files):
+    if carrier == "table":
+        for name, blob in files:
+            _upload(client, case_id, name, blob)
+    elif carrier == "zip-each":
+        for name, blob in files:
+            _upload(client, case_id, name.replace(".csv", ".zip"), _zip([(name, blob)]))
+    elif carrier == "zip-one":
+        _upload(client, case_id, "SYN-both.zip", _zip(files))
+    else:
+        accepted(client, case_id, files, scope_bank=None)
+
+
+def _said_pending_has_a_dot(client, case_id):
+    from app import db
+    said = any("待核" in json.loads(row["details_json"]).get("reason", "") for row in db.q_raw(
+        "select details_json from import_records where case_id=? and disposition in ('imported','duplicate')", [case_id]))
+    return not said or bool(_paid(client, case_id)[2])
+
+
+@pytest.mark.parametrize("carrier", ["table", "zip-each", "zip-one", "directory"])
+@pytest.mark.parametrize("files,expected", [
+    ((("SYN-DA.csv", DA), ("SYN-DB.csv", DB)), {"*": (1, "100.00", [])}),
+    ((("SYN-DB.csv", DB), ("SYN-DA.csv", DA)), {"*": (1, "100.00", [])}),
+    ((("SYN-DA.csv", DA), ("SYN-DZ.csv", DZ)), {"table": (2, "200.00", [1]), "*": (2, "200.00", [])}),
+], ids=["da-db", "db-da", "da-dz"])
+def test_exports_under_a_repeated_heading_read_alike_in_every_carrier(client, make_case, carrier, files, expected):
+    case_id = make_case(f"Synthetic repeated heading {carrier} {files[0][0]} {files[1][0]}")
+    _carry(client, case_id, carrier, list(files))
+    assert _paid(client, case_id) == expected.get(carrier, expected["*"])
+    assert _said_pending_has_a_dot(client, case_id)
+
+
+def test_a_repeated_heading_export_after_a_package_reads_as_in_the_case(client, make_case):
+    from test_mirror_pending_groups import export_import
+    original = make_case("Synthetic repeated heading package")
+    _upload(client, original, "SYN-DA.csv", DA)
+    _, restored = export_import(client, original)
+    for case_id in (original, restored):
+        _upload(client, case_id, "SYN-DB.csv", DB)
+    assert _paid(client, restored) == _paid(client, original) == (1, "100.00", [])
+
+
+# Review of 1866aa1, M1: a session prepared under an older duplicate reading that commits (the gate
+# found both readings holding the same rows) was read anew by the current one and records it.
+def test_a_former_session_that_commits_records_the_current_reading(client, make_case):
+    from app import db
+    from app.services import import_posting_overlap
+    case_id = make_case("Synthetic former session reading")
+    view = _send(client, case_id, "SYN-F.csv", _table([PAYMENT_HEAD, PAYMENT_ROW], "csv"))
+    [stored] = db.q_raw("select request_json from import_sessions where import_id=?", [view["import_id"]])
+    request = json.loads(stored["request_json"])
+    del request[import_posting_overlap.POSTING_IDENTITY_KEY]
+    db.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request, ensure_ascii=False), view["import_id"]])
+    result = _commit(client, case_id, view)
+    assert result["readings"]["posting_identity"] == import_posting_overlap.POSTING_IDENTITY_READING

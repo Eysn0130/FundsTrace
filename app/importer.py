@@ -794,6 +794,20 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1"}),
                    "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5"})}
 
 
+def reading_profiles(name):
+    """The parser profiles a registered reading applies to (``SOURCE_READINGS``), derived here, never at a call site.
+
+    ``posting_identity``: every table and archive profile the duplicate
+    reading reads at commit (``import_posting_overlap.held_rows``), PDF
+    profiles aside. Other readings name their profiles where they are kept.
+    """
+    if name == "posting_identity":
+        from . import pdf_import, pdf_text_import, pdf_text_observations, table_archive, table_import
+        pdf = {pdf_import.PROFILE, pdf_text_import.PROFILE, *pdf_text_observations.PROFILES}
+        return frozenset(table_import.SUPPORTED_PROFILES) | frozenset(table_archive.SUPPORTED_PROFILES) - pdf
+    raise KeyError(name)
+
+
 def valid_readings(readings):
     """Whether a source's recorded readings are known names and versions."""
     return (isinstance(readings, dict) and bool(readings)

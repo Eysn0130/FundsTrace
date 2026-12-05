@@ -157,14 +157,34 @@ def export_package(case_id):
             # complete-member marks of such tables travel only beside cells.
             has_cells = any(con.execute(f"select 1 from {table} where case_id=? limit 1", [case_id]).fetchone()
                             for table in ("source_number_cells", "same_side_groups"))
+            # Sources whose readings say a commit read their complete members
+            # with their unnamed cells (B1, review of 1866aa1): a restored case
+            # knows those members from the reading, so without number cells
+            # the members are restored complete. Only a member such a source
+            # could not read whole travels, beside the cells.
+            from .services import import_posting_overlap
+            readers = sorted(row[0] for row in con.execute(
+                "select source_id,readings_json from import_sources where case_id=? and readings_json is not null",
+                [case_id]).fetchall()
+                if import_posting_overlap.posting_identity_version(row[1]) >= import_posting_overlap.UNNAMED_READ_IDENTITY)
+            has_cells = has_cells or bool(readers and con.execute("""select 1 from import_records r
+                    where r.case_id=? and r.source_id in (select unnest(?::varchar[]))
+                      and r.disposition in ('imported','duplicate')
+                      and not exists(select 1 from source_number_members n where n.case_id=r.case_id
+                                     and n.source_id=r.source_id and n.member_path=r.member_path) limit 1""",
+                                                       [case_id, readers]).fetchone())
             base_format = 7 if has_zoned else 6 if has_operations else 5 if has_resolution else 4 if has_table_records else 3 if has_cancellation_rules else 2
             has_readings = bool(con.execute("select 1 from import_sources where case_id=? and readings_json is not null limit 1",
                                             [case_id]).fetchone())
             # Unnamed cells and their read marks travel beside the number cells
             # in their own layer, so a restored case reads them as the case did.
-            has_unnamed = has_cells and bool(con.execute("""select 1 from source_number_unnamed where case_id=?
-                    union all select 1 from source_number_cells where case_id=? and kind='unnamed' limit 1""",
-                                                         [case_id, case_id]).fetchone())
+            # The unnamed_numbers layer only where the reading cannot say it:
+            # unnamed cells stored, or read marks of a source recording no such
+            # reading (a former source classified by its receipt's header).
+            has_unnamed = has_cells and bool(con.execute("""select 1 from source_number_cells where case_id=? and kind='unnamed'
+                    union all select 1 from source_number_unnamed where case_id=?
+                      and source_id not in (select unnest(?::varchar[])) limit 1""",
+                                                         [case_id, case_id, readers]).fetchone())
             metadata={
                 "name": case_name, "exported_at": datetime.datetime.now().isoformat(),
                 "format": 9 if same_side or has_cells else 8 if decisions else base_format,
@@ -2569,6 +2589,21 @@ def import_package(content):
                             select ?,s.new_id,p.member_path from read_parquet(?) p
                             join {mappings['import_sources']} s on s.old_id=p.source_id""",
                             [new_cid, str(paths["source_number_members"])])
+                    elif "import_records" in paths and "import_sources" in mappings:
+                        # No number cell travelled: every member of a source whose
+                        # readings say its commit read it whole was complete (the
+                        # exporter carries members whenever one was not), so the
+                        # restored case reads them as the case did (B1).
+                        from .services import import_posting_overlap
+                        readers = sorted(row[0] for row in con.execute(
+                            "select source_id,readings_json from import_sources where case_id=? and readings_json is not null",
+                            [new_cid]).fetchall()
+                            if import_posting_overlap.posting_identity_version(row[1]) >= import_posting_overlap.UNNAMED_READ_IDENTITY)
+                        if readers:
+                            con.execute("""insert or ignore into source_number_members(case_id,source_id,member_path)
+                                select distinct ?,r.source_id,r.member_path from import_records r
+                                where r.case_id=? and r.source_id in (select unnest(?::varchar[]))
+                                  and r.disposition in ('imported','duplicate')""", [new_cid, new_cid, readers])
                     if "source_number_unnamed" in paths:
                         # The unnamed_numbers layer: read marks and the cells.
                         con.execute(f"""insert into source_number_unnamed(case_id,source_id,member_path)

@@ -176,12 +176,15 @@ def _rows(case_id, flow_ids):
     # Members whose unnamed cells were read (H1, review of df74368): a member a
     # former build marked complete unread states unknown unnamed text.
     read_unnamed, read_unnamed_bytes = set(), set()
+    readers = sorted(import_posting_overlap.unnamed_read_sources(case_id))
     for row in db.q_raw("""select u.source_id,u.member_path,m.sha256 from (
                 select source_id,member_path from source_number_unnamed where case_id=?
-                union select distinct source_id,member_path from source_number_cells where case_id=? and kind=?) u
+                union select distinct source_id,member_path from source_number_cells where case_id=? and kind=?
+                union select source_id,member_path from source_number_members
+                where case_id=? and source_id in (select unnest(?::varchar[]))) u
             join import_members m on m.case_id=? and m.source_id=u.source_id and m.member_path=u.member_path
             where m.sha256 in (select unnest(?::varchar[]))""",
-                        [case_id, case_id, import_posting_overlap.UNNAMED, case_id, shas]):
+                        [case_id, case_id, import_posting_overlap.UNNAMED, case_id, readers, case_id, shas]):
         read_unnamed.add((row["source_id"], row["member_path"]))
         read_unnamed_bytes.add(row["sha256"])
     for rows in found.values():
@@ -967,7 +970,7 @@ def backfill(case_id):
             receipt = json.loads(saved[0]["result_json"] or "{}") if saved else {}
             documents = {d["member_path"]: d for d in (receipt.get("table_summary") or {}).get("documents", ())}
             named = sorted(path for path in members if path in documents
-                           and not import_posting_overlap.blank_or_repeated(documents[path].get("columns") or ()))
+                           and not import_posting_overlap.may_hold_unnamed(documents[path].get("columns") or ()))
             if named:
                 db.x("""insert or ignore into source_number_unnamed(case_id,source_id,member_path)
                         select ?,?,unnest(?::varchar[])""", [case_id, source_id, named])

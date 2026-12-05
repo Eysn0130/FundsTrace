@@ -1,12 +1,17 @@
-"""The unnamed_numbers package layer (coordinator ruling on 65df11d).
+"""The unnamed_numbers package layer (coordinator rulings on 65df11d and 1866aa1).
 
-A package carries the cells no heading names and the members whose such
-cells were read in their own layer (format 11, beside the same-side layer),
-so a restored case reads a later import exactly as the case did: no extra
-dot, no extra payment. Declared, both tables come; undeclared, none. A
-package without the layer (a former build's) restores members whose unnamed
-text is unknown (tests/test_recheck_unnamed_legacy.py). Every row is
-synthetic.
+A restored case reads a later import exactly as the case did: the same
+payments, totals, dots, rows per flow and receipt. A source whose readings
+record the duplicate reading v6 states the unnamed text of its complete
+members (stored cells, or none), so its package needs no layer for them; and
+when the case has no number cell at all the restore marks those members
+complete from the same reading (B1 of the review of 1866aa1: plain tables
+alone once came back unread and counted another export of the same payment
+apart). The layer carries what the reading cannot say: unnamed cells, and
+read marks of sources recording no such reading. Declared, both tables come;
+undeclared, none. A package without it from a former build restores members
+whose unnamed text is unknown (tests/test_recheck_unnamed_legacy.py). Every
+row is synthetic.
 """
 import json
 
@@ -16,44 +21,69 @@ from test_identity_dedup_p0 import PAYMENT_HEAD, PAYMENT_ROW, _table
 from test_mirror_pending_groups import export_import, package_meta
 from test_public_csv_support import package_bytes, package_members
 from test_recheck_carriers import _paid
-from test_same_side_pending import _upload
+from test_same_side_pending import _state, _upload
 
 OTHER_ROW = ["2026-03-04 10:00:00", *PAYMENT_ROW[1:3], "70.00", *PAYMENT_ROW[4:]]
-PLAIN = ("SYN-jan.csv", _table([PAYMENT_HEAD, PAYMENT_ROW], "csv"))
 UNNAMED = ("SYN-jan.csv", _table([[*PAYMENT_HEAD, ""], [*PAYMENT_ROW, "x"]], "csv"))
 NUMBERED = ("SYN-numbered.csv", _table([[*PAYMENT_HEAD, "支付唯一编号"], ["2026-03-05 08:00:00", *PAYMENT_ROW[1:], "SYN-P9"]], "csv"))
-LATER = {
-    # Another export of the same payment (other bytes: CRLF line ends), no number, no unnamed column.
-    "same-facts-no-number": ("SYN-pj.csv", _table([PAYMENT_HEAD, PAYMENT_ROW], "csv").replace(b"\n", b"\r\n")),
-    "same-unnamed-text": ("SYN-janfeb.csv", _table([[*PAYMENT_HEAD, ""], [*PAYMENT_ROW, "x"], [*OTHER_ROW, "y"]], "csv")),
-    "other-unnamed-text": ("SYN-janfeb.csv", _table([[*PAYMENT_HEAD, ""], [*PAYMENT_ROW, "z"], [*OTHER_ROW, "y"]], "csv")),
+
+
+def _crlf(blob):
+    return blob.replace(b"\n", b"\r\n")
+
+
+# Four kinds of jan.csv, each with another export of the same row (the same text, other bytes) and an
+# export whose text differs where the kind lets it: (jan, same text, other text, carries unnamed cells).
+REMARKS = [*PAYMENT_HEAD, "备注", "备注"]
+KINDS = {
+    "no-number": (_table([PAYMENT_HEAD, PAYMENT_ROW], "csv"), None, False),
+    # A transaction number the table maps (交易流水号 -> trade_no): no number cell is stored, so only the
+    # reading says the member is complete (coordinator note on F68/F66).
+    "transaction-number": (_table([[*PAYMENT_HEAD, "交易流水号"], [*PAYMENT_ROW, "SYN-T1"]], "csv"),
+                           _table([[*PAYMENT_HEAD, "交易流水号"], [*PAYMENT_ROW, "SYN-T2"]], "csv"), False),
+    "own-number": (_table([[*PAYMENT_HEAD, "支付唯一编号"], [*PAYMENT_ROW, "SYN-P1"]], "csv"),
+                   _table([[*PAYMENT_HEAD, "支付唯一编号"], [*PAYMENT_ROW, "SYN-P2"]], "csv"), False),
+    "unnamed-column": (_table([[*PAYMENT_HEAD, ""], [*PAYMENT_ROW, "x"]], "csv"),
+                       _table([[*PAYMENT_HEAD, ""], [*PAYMENT_ROW, "z"]], "csv"), True),
+    "repeated-heading": (_table([REMARKS, [*PAYMENT_ROW, "合成", "SYN-a"]], "csv"),
+                         _table([REMARKS, [*PAYMENT_ROW, "合成", "SYN-z"]], "csv"), True),
 }
+MATRIX = [(kind, text) for kind in sorted(KINDS) for text in ("same", "other") if text == "same" or KINDS[kind][1]]
 
 
-CASES = [pytest.param(first, later, True, id=f"{label}-{later}-beside-a-numbered-table")
-         for first, label in ((PLAIN, "no-unnamed-column"), (UNNAMED, "unnamed-column")) for later in sorted(LATER)]
-CASES += [pytest.param(UNNAMED, later, False, id=f"unnamed-column-{later}-no-other-number") for later in sorted(LATER)]
-# A case of plain tables alone states no number cell: its complete members travel only beside cells (main's
-# package rule before this branch), so its restored copy reads its rows unread and counts another export of
-# the same payment apart, with a dot. F67 (coordinator ruling on 1866aa1) carries the complete-member marks
-# in a package layer of their own, on a branch after this one; until then a known limitation.
-CASES += [pytest.param(PLAIN, "same-facts-no-number", False, id="plain-tables-alone", marks=pytest.mark.xfail(
-    strict=True, reason="F67: plain tables alone carry no complete members in a package (main's rule)"))]
+def _reading(client, case_id, name, blob):
+    """(receipt ok and duplicate counts, payments, total, dots, rows of each flow) after one more file."""
+    _, receipt = _upload(client, case_id, name, blob)
+    count, total, rows, pending = _state(client, case_id)
+    return (receipt["ok"], receipt["rows_dup"]), _paid(client, case_id), sorted(rows), pending
 
 
-@pytest.mark.parametrize("first,later,numbered", CASES)
-def test_a_later_import_reads_alike_in_the_case_and_after_its_package(client, make_case, first, later, numbered):
-    """The same later file in the case and in its restored copy: the same payments, totals and dots."""
-    original = make_case(f"Synthetic layer original {first[0]} {later} {numbered}")
-    for name, blob in (first, NUMBERED) if numbered else (first,):
-        _upload(client, original, name, blob)
+@pytest.mark.parametrize("kind,text", MATRIX, ids=[f"{kind}-{text}-text" for kind, text in MATRIX])
+def test_a_later_file_reads_alike_in_the_case_and_after_its_package(client, make_case, kind, text):
+    jan, other, unnamed = KINDS[kind]
+    later = ("SYN-later.csv", _crlf(jan) if text == "same" else other)
+    original = make_case(f"Synthetic round trip {kind} {text}")
+    _upload(client, original, "SYN-jan.csv", jan)
     content, restored = export_import(client, original)
-    for case_id in (original, restored):
-        _upload(client, case_id, *LATER[later])
-    assert _paid(client, restored) == _paid(client, original)
     meta, names = package_meta(content)
-    assert "unnamed_numbers" in meta["layers"] and meta["format"] == 11
-    assert {"source_number_unnamed.parquet", "source_number_unnamed_cells.parquet"} <= names
+    # The layer only where unnamed cells are stored (B1): numbers alone, or no number, keep format 10.
+    assert ("unnamed_numbers" in meta.get("layers", ())) == unnamed, meta
+    assert meta["format"] == (11 if unnamed else 10), meta
+    assert _reading(client, restored, *later) == _reading(client, original, *later)
+
+
+@pytest.mark.parametrize("kind", ["no-number", "transaction-number"])
+def test_a_case_of_plain_tables_alone_counts_another_export_once_after_its_package(client, make_case, kind):
+    """B1 of the review of 1866aa1, exact values: the same row exported again (CRLF) adds nothing, in the
+    case and in its restored copy (ad0732e: the copy counted it, 2 payments, 200, a dot; with a mapped
+    transaction number the F68 hotfix holds it, overlap_number_unknown, where the case says duplicate)."""
+    jan = KINDS[kind][0]
+    original = make_case(f"Synthetic plain tables alone {kind}")
+    _upload(client, original, "SYN-jan.csv", jan)
+    _, restored = export_import(client, original)
+    for case_id in (original, restored):
+        _, receipt = _upload(client, case_id, "SYN-pj.csv", _crlf(jan))
+        assert ((receipt["ok"], receipt["rows_dup"]), _paid(client, case_id)) == ((0, 1), (1, "100.00", []))
 
 
 def _package(client, make_case):

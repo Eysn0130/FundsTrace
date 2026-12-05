@@ -316,3 +316,49 @@ def test_byte_copies_of_one_archive_are_one_payment_and_ask_no_verdict(client, m
     assert (count, total, pending) == (1, "100.00", [])
     # The one flow states all four original rows (two physical rows of each member).
     assert [len(names) for names in rows] == [4]
+
+
+# Review of ad0732e, M2: the e1ad329 blocker's coverage under ruling D3. One ZIP holds byte-identical
+# SYN-A.csv and SYN-B.csv, each with two rows of one payment's facts numbered SYN-1-23 and SYN123 (which
+# may be one number): two payments of 100 and one pending pair, the members being copies of one original.
+# An answer names the rows it was given on; the copies' rows are those rows again, so a second answer on
+# them is the same pair: refused, and the first stands, before and after a package round trip.
+def _copies_of_two_numbers(client, make_case, label):
+    from test_identity_dedup_p0 import _import
+    from test_same_side_pending import _numbered, _state
+    blob = _numbered(("SYN-1-23", "SYN123"))
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as archive:
+        archive.writestr("SYN-A.csv", blob)
+        archive.writestr("SYN-B.csv", blob)
+    cid = make_case(f"Synthetic byte copies of two numbers {label}")
+    _import(client, cid, "both.zip", out.getvalue())
+    count, total, _, pending = _state(client, cid)
+    assert (count, total, [len(group) for group in pending]) == (2, "200.00", [1])
+    return cid
+
+
+def _answer_rows(client, cid, member, verdict):
+    from test_same_side_pending import _flow_of, _group
+    left, right = (_flow_of(client, cid, (f"both.zip/{member}", row)) for row in (2, 3))
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    return client.post(f"/api/v1/cases/{cid}/same-side-decisions", json={
+        "group_key": _group(client, cid, left)["group_key"], "verdict": verdict,
+        "analysis_revision": graph["analysis_revision"], "member_ids": [left, right]})
+
+
+@pytest.mark.parametrize("first,second,code,total", [
+    ("separate", "same", "same_side_conflict", "200.00"),
+    ("same", "same", "same_side_pair_already_judged", "100.00"),
+    ("separate", "separate", "same_side_pair_already_judged", "200.00"),
+], ids=["a-apart-then-b-one", "a-one-then-b-one", "a-apart-then-b-apart"])
+def test_an_answer_on_byte_copies_is_the_answer_on_their_rows(client, make_case, first, second, code, total):
+    from test_mirror_pending_groups import export_import
+    from test_same_side_pending import _state
+    cid = _copies_of_two_numbers(client, make_case, f"{first}-{second}")
+    assert _answer_rows(client, cid, "SYN-A.csv", first).status_code == 200
+    refused = _answer_rows(client, cid, "SYN-B.csv", second)
+    assert (refused.status_code, refused.json()["error"]["code"]) == (409, code), refused.text
+    assert _state(client, cid)[1] == total
+    _, restored = export_import(client, cid)
+    assert _state(client, restored)[1] == total

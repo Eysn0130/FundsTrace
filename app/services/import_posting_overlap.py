@@ -352,6 +352,29 @@ POSTING_IDENTITY_VERSION = 6
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
+# From this duplicate reading on a commit reads every complete member with
+# its unnamed cells (``_capture_numbers``): a source recording it states the
+# unnamed text of its complete members, stored or none (review of 1866aa1, B1).
+UNNAMED_READ_IDENTITY = 6
+_POSTING_IDENTITY_VERSION = re.compile(r"posting-identity-v(\d+)")
+
+
+def posting_identity_version(readings_json):
+    """The duplicate reading version a source's stored readings record, 0 when none."""
+    try:
+        readings = json.loads(readings_json) if readings_json else {}
+    except (TypeError, ValueError):
+        return 0
+    found = _POSTING_IDENTITY_VERSION.match(readings.get("posting_identity") or "") if isinstance(readings, dict) else None
+    return int(found.group(1)) if found else 0
+
+
+def unnamed_read_sources(case, sources=None):
+    """Sources of the case whose readings say their complete members were read with their unnamed cells."""
+    found = db.q_raw("select source_id,readings_json from import_sources where case_id=? and readings_json is not null"
+                     + ("" if sources is None else " and source_id in (select unnest(?::varchar[]))"),
+                     [case] if sources is None else [case, sorted(sources)])
+    return {row["source_id"] for row in found if posting_identity_version(row["readings_json"]) >= UNNAMED_READ_IDENTITY}
 _REFERENCE_HOLDS = "_source_reference_holds"
 # Plan entries a staged preview plan must encode, so their keys are strings
 # (``number_key``) and their values lists:
@@ -1311,7 +1334,7 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
     """
     docs = {d["member_path"]: d for d in plan["documents"]}
     wanted_members = {path for path, d in docs.items()
-                      if len(d.get("header_rows") or ()) > 1 or blank_or_repeated(d.get("columns") or ())
+                      if len(d.get("header_rows") or ()) > 1 or may_hold_unnamed(d.get("columns") or ())
                       or any(_issued(name) or name in _ROW_ORDINAL for name in map(table._norm, d.get("columns") or ()))}
     # A one-region table with no such heading states no number on any row.
     complete = {path for path, d in docs.items() if path not in wanted_members and len(d.get("header_rows") or ()) == 1}
@@ -2361,6 +2384,17 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                     # the stored own transaction number beside cells that can no
                     # longer be read (M5), or as unknown itself (H3).
                     continue
+                if (container and record_b1 and pos in aligned_here and sha != members.get(member)
+                        and own != (importer._posting_key(prior), prior.get("self_account") or "",
+                                    prior.get("self_name") or "")):
+                    # An archive record the alignment read (D3, B1) beside a
+                    # registered row of other bytes and other stored facts: it
+                    # is another payment, as the alignment of one upload reads
+                    # two such members (review of 1866aa1, H1), not held by the
+                    # guard on alternate column readings. Equal facts keep their
+                    # own rules (support, held when unproved), and so do the
+                    # same bytes read with changed facts.
+                    continue
                 # An original that can no longer be read is needed only when the
                 # stored fields cannot decide (M5): fields that already differ
                 # (a summary, a name, the transaction number) decide as they
@@ -2609,20 +2643,43 @@ def record_number_cells(case, source_id, plan):
 
 
 def unnamed_read_members(case, sources):
-    """``{(source, member)}`` whose unnamed cells are known: marked when read, or holding a stored one."""
+    """``{(source, member)}`` whose unnamed cells are known.
+
+    Marked when read, holding a stored one, or a complete member of a source
+    whose readings record a duplicate reading that reads them (B1 of the
+    review of 1866aa1: a restored package needs no layer for them).
+    """
     if not sources:
         return set()
-    return {(row["source_id"], row["member_path"]) for row in db.q_raw(
+    readers = unnamed_read_sources(case, sources)
+    found = {(row["source_id"], row["member_path"]) for row in db.q_raw(
         """select source_id,member_path from source_number_unnamed where case_id=? and source_id in (select unnest(?::varchar[]))
            union select distinct source_id,member_path from source_number_cells
            where case_id=? and source_id in (select unnest(?::varchar[])) and kind=?""",
         [case, sorted(sources), case, sorted(sources), UNNAMED])}
+    if readers:
+        found |= {(row["source_id"], row["member_path"]) for row in db.q_raw(
+            "select source_id,member_path from source_number_members where case_id=? and source_id in (select unnest(?::varchar[]))",
+            [case, sorted(readers)])}
+    return found
 
 
-def blank_or_repeated(columns):
-    """A blank or repeated heading: a cell under it may state a number no heading names (H3)."""
+_READER_REPEATED = re.compile(r" \[列\d+\]$")
+
+
+def may_hold_unnamed(columns):
+    """Whether a member's document labels may stand for a blank or repeated heading of its original.
+
+    The reader labels a blank heading 未命名列N and each column of a repeated
+    heading "name [列N]" (``table_import._columns``), so the labels decide
+    only which members to read: what is unnamed is read from the original
+    header itself, by ``_named_cells`` (``_heading_plan``), at capture as at
+    import (H1 of the review of 1866aa1). A member whose labels show no such
+    mark has none.
+    """
     names = [table._norm(name) for name in columns]
-    return (any(not name or name.lower().startswith("unnamed") or re.fullmatch(r"未命名列\d+", name) for name in names)
+    return (any(not name or name.lower().startswith("unnamed") or re.fullmatch(r"未命名列\d+", name)
+                or _READER_REPEATED.search(str(raw)) for raw, name in zip(columns, names))
             or len(set(names)) < len(names))
 
 
