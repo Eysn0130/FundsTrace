@@ -35,9 +35,10 @@ CASES = [pytest.param(first, later, True, id=f"{label}-{later}-beside-a-numbered
 CASES += [pytest.param(UNNAMED, later, False, id=f"unnamed-column-{later}-no-other-number") for later in sorted(LATER)]
 # A case of plain tables alone states no number cell: its complete members travel only beside cells (main's
 # package rule before this branch), so its restored copy reads its rows unread and counts another export of
-# the same payment apart, with a dot. Reported for a ruling, not changed here.
+# the same payment apart, with a dot. F67 (coordinator ruling on 1866aa1) carries the complete-member marks
+# in a package layer of their own, on a branch after this one; until then a known limitation.
 CASES += [pytest.param(PLAIN, "same-facts-no-number", False, id="plain-tables-alone", marks=pytest.mark.xfail(
-    strict=True, reason="plain tables alone carry no complete members in a package (pre-existing, reported)"))]
+    strict=True, reason="F67: plain tables alone carry no complete members in a package (main's rule)"))]
 
 
 @pytest.mark.parametrize("first,later,numbered", CASES)
