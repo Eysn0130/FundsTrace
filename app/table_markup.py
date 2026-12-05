@@ -29,7 +29,7 @@ _SPACE = re.compile(r"\s+")
 # budget below are what bound the work.
 MAX_MARKUP_BYTES = 256 * 1024 * 1024
 MAX_CELLS = 4_000_000  # cells of every table read, merged placeholders and rows included
-MAX_PENDING_MARKUP = 8 * 1024 * 1024  # characters an HTML page may leave unfinished between chunks
+MAX_PENDING_MARKUP = 8 * 1024 * 1024  # characters of one HTML tag, comment, CDATA or script/style body
 _CHUNK = 1024 * 1024
 
 
@@ -253,26 +253,89 @@ def _sheets(tables, raw, reading, absent):
     return [_sheet(raw, index, name, rows, reading) for index, (name, rows) in enumerate(data, 1)]
 
 
-def _closes_later(pending, text, start, cdata_elem):
-    """Whether the construct the parser is holding ends later in the page (one search, no copy).
+# Elements whose content the HTML parser holds as raw text until their end tag.
+_RAW_TEXT = ("script", "style", "xmp", "iframe", "noembed", "noframes", "textarea", "title")
+# A run of text and ordinary markup that is certainly small: a tag of at most
+# 1,024 parts of at most 4,096 characters (well under MAX_PENDING_MARKUP) with
+# no "<" in it, not starting raw text; a comment or declaration bounded alike.
+# Every quantifier is possessive, so a run is matched without backtracking;
+# anything else (CDATA, a raw-text element, a long or unusual construct) is
+# measured one construct at a time.
+_ORDINARY_RUN = re.compile(r"""(?:
+    [^<]++
+  | <(?![a-zA-Z/!?])
+  | </?(?!(?i:""" + "|".join(_RAW_TEXT) + r""")[\t\n\r\f />])[a-zA-Z]
+    (?:[^<>"']{1,4096}+|"[^"<]{0,4096}+"|'[^'<]{0,4096}+'){0,1024}+>
+  | <!--(?:-?>|(?:[^-]{1,4096}+|-(?!-!?>)){0,1024}+--!?>)
+  | <[!?](?!--|\[CDATA\[)[^>]{0,4096}+>
+)*+""", re.VERBOSE | re.ASCII)
+_TAG_NAME = re.compile(r"[a-zA-Z][^\t\n\r\f />]*")
+# The end of a tag, or the quote opening an attribute value.
+_TAG_STOP = re.compile(r""">|=[\t\n\r\f ]*+(["'])""")
+_COMMENT_ABRUPT = re.compile(r"-?>")
+_COMMENT_END = re.compile(r"--!?>")
+_RAW_END = {name: re.compile(rf"</{name}(?=[\t\n\r\f />])", re.IGNORECASE | re.ASCII) for name in _RAW_TEXT}
 
-    It tells a single very large tag or script (a data URI image, an inline
-    script) from a structure that is never closed; both are refused.
+
+def _construct_end(text, start):
+    """Where the tag, comment, CDATA or declaration at ``start`` ends; -1 when the page ends first.
+
+    A comment ends at ``-->`` or ``--!>`` (``<!-->`` and ``<!--->`` are
+    empty), CDATA at ``]]>``, a declaration, processing instruction or
+    nameless end tag at ``>``, and a tag at the first ``>`` outside a quoted
+    attribute value.
     """
-    if cdata_elem:
-        return re.compile(rf"</{re.escape(cdata_elem)}", re.IGNORECASE).search(text, start) is not None
-    if pending.startswith("<!--"):
-        return text.find("-->", start) >= 0
-    if pending.startswith("<!["):
-        return text.find("]]>", start) >= 0
-    if pending.startswith("<"):
-        # Inside a tag: an attribute value left open must close before the tag can.
-        open_quote = re.search(r"[\"']", re.sub(r'"[^"]*"|\'[^\']*\'', "", pending))
-        if open_quote:
-            end = text.find(open_quote.group(), start)
-            return end >= 0 and text.find(">", end + 1) >= 0
-        return text.find(">", start) >= 0
-    return False
+    if text.startswith("<!--", start):
+        found = _COMMENT_ABRUPT.match(text, start + 4) or _COMMENT_END.search(text, start + 4)
+        return found.end() if found else -1
+    if text.startswith("<![CDATA[", start):
+        end = text.find("]]>", start + 9)
+        return end + 3 if end >= 0 else -1
+    if text.startswith(("<!", "<?"), start) or text.startswith("</", start) and not _TAG_NAME.match(text, start + 2):
+        end = text.find(">", start + 2)
+        return end + 1 if end >= 0 else -1
+    position = start + 1
+    while stop := _TAG_STOP.search(text, position):
+        if not stop.group(1):
+            return stop.end()
+        close = text.find(stop.group(1), stop.end())
+        if close < 0:
+            return -1
+        position = close + 1
+    return -1
+
+
+def _refuse_oversized_markup(text):
+    """Refuse a page holding one construct over MAX_PENDING_MARKUP, in one linear pass.
+
+    A tag, comment, CDATA, declaration or raw-text body (script, style and
+    the like) longer than the bound is refused for its size when it closes,
+    and as an unclosed structure when the page ends first. The decision is
+    made on the decoded text alone, never on how a Python version's HTML
+    parser buffers it, so a file is accepted or refused alike everywhere.
+    """
+    limit, size, position = MAX_PENDING_MARKUP, len(text), 0
+    single = f"网页中单个标签或脚本超过 {MAX_PENDING_MARKUP // (1024 * 1024)} MiB 的安全处理上限，文件未接纳"
+    unclosed = "网页结构无法识别（存在未闭合的注释、CDATA 或标签），文件未接纳"
+    while (position := _ORDINARY_RUN.match(text, position).end()) < size:
+        end = _construct_end(text, position)
+        if end < 0:
+            if size - position > limit:
+                raise _error(unclosed)
+            return
+        if end - position > limit:
+            raise _error(single)
+        name = _TAG_NAME.match(text, position + 1)
+        if name and name.group().lower() in _RAW_END and text[end - 2] != "/":
+            closing = _RAW_END[name.group().lower()].search(text, end)
+            if closing is None:
+                if size - end > limit:
+                    raise _error(unclosed)
+                return
+            if closing.start() - end > limit:
+                raise _error(single)
+            end = closing.start()
+        position = end
 
 
 def read_html(raw):
@@ -282,16 +345,17 @@ def read_html(raw):
     budget = _Budget()
     parser = _Tables(budget)
     text = _decode_html(raw)
+    _refuse_oversized_markup(text)
     try:
         for offset in range(0, len(text), _CHUNK):
             parser.feed(text[offset:offset + _CHUNK])
-            # The parser keeps what it cannot finish yet (an open comment,
-            # CDATA, script, style or tag) and searches it again on every
-            # chunk; bound it so a page cannot make that work grow squarely.
+            # The parser keeps what it cannot finish yet and searches it again
+            # on every chunk. The scan above bounds every construct, so this
+            # only guards a parser that buffers more than it: the rest is then
+            # fed at once and searched once, and the outcome stays the scan's.
             if len(parser.rawdata) > MAX_PENDING_MARKUP:
-                if _closes_later(parser.rawdata, text, offset + _CHUNK, parser.cdata_elem):
-                    raise _error(f"网页中单个标签或脚本超过 {MAX_PENDING_MARKUP // (1024 * 1024)} MiB 的安全处理上限，文件未接纳")
-                raise _error("网页结构无法识别（存在未闭合的注释、CDATA 或标签），文件未接纳")
+                parser.feed(text[offset + _CHUNK:])
+                break
         parser.close()
     except AssertionError:
         raise _error("HTML表格结构无法安全识别，文件未接纳") from None

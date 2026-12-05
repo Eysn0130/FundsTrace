@@ -241,3 +241,43 @@ def test_a_single_tag_or_script_over_the_bound_is_named_as_such(client, make_cas
     assert response.status_code == 400
     message = response.json()["error"]["message"]
     assert "单个标签或脚本超过 8 MiB" in message and "未闭合" not in message, message
+
+
+BOUND_PAGES = {
+    "data-uri-image": ('<img src="data:image/png;base64,' + "A" * (9 * 1024 * 1024) + '">', "单个标签或脚本超过 8 MiB"),
+    "inline-script": ("<script>var synthetic = '" + "x" * (9 * 1024 * 1024) + "';</script>", "单个标签或脚本超过 8 MiB"),
+    "quoted-gt-tag": ('<td title="a>b ' + "y" * (9 * 1024 * 1024) + '">', "单个标签或脚本超过 8 MiB"),
+    "unclosed-comment": ("<!--" + "x" * (9 * 1024 * 1024), "未闭合"),
+    "unclosed-tag": ('<td title="' + "x" * (9 * 1024 * 1024), "未闭合"),
+    "unclosed-script": ("<script>" + "x" * (9 * 1024 * 1024), "未闭合"),
+}
+
+
+@pytest.mark.parametrize("chunk", ["chunked", "whole-page"])
+@pytest.mark.parametrize("name", list(BOUND_PAGES))
+def test_the_markup_bound_does_not_depend_on_how_the_parser_buffers(monkeypatch, name, chunk):
+    # CI review: the decision read HTMLParser's buffer, which a Python patch
+    # release stopped growing. Feeding the whole page at once leaves nothing
+    # buffered, as such a parser does; the page is still decided alike.
+    from app import table_markup
+    from app.table_import import TableImportError
+    if chunk == "whole-page":
+        monkeypatch.setattr(table_markup, "_CHUNK", 1 << 30)
+    large, message = BOUND_PAGES[name]
+    raw = page((True, [HEADER, *rows("A", ("10.00", "20.00", "30.00"))])).replace(b"</body>", large.encode() + b"</body>")
+    with pytest.raises(TableImportError, match=message) as refused:
+        table_markup.read_html(raw)
+    assert ("未闭合" in str(refused.value)) == (message == "未闭合")
+
+
+def test_a_page_of_many_small_constructs_over_the_bound_is_read(client, make_case):
+    # Only one construct is bounded: a page whose many small tags, comments
+    # and quoted values add up to more than 8 MiB is read as usual.
+    from app import table_markup
+    filler = '<p class="note" title="a>b">合成说明</p><!-- synthetic --><!DOCTYPE x><script>var s = "<b>";</script>'
+    raw = page((True, [HEADER, *rows("A", ("10.00", "20.00", "30.00"))])).replace(
+        b"</body>", (filler * (table_markup.MAX_PENDING_MARKUP // len(filler) + 1000)).encode() + b"</body>")
+    assert len(raw) > table_markup.MAX_PENDING_MARKUP
+    cid = make_case("SYN many small constructs")
+    view = upload(client, cid, "many.xls", raw).json()
+    assert view["table_summary"]["accepted"] == 3 and view["table_summary"]["currency_totals"] == {"CNY": "60.00"}
