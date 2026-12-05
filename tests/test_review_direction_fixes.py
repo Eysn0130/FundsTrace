@@ -287,7 +287,7 @@ def test_h1_a_refused_pair_is_not_silent_on_the_canvas_or_in_exports(client, mak
         edge["possible_reversal"]["ids"][0] for edge in edges if edge.get("possible_reversal")))
     assert "可能为冲正对" in note and "未能证明" in note
     png, pdf = descriptions(client, case_id, [str(value) for value in ids])
-    assert "本案 2 条记录可能为冲正对、未能证明" in png
+    assert "本案 2 条记录可能为冲正（含未配对的冲正行）、未能证明" in png
 
 
 # M4: a ready prepared before the reading is read both ways.
@@ -903,7 +903,7 @@ def test_review_high_a_strict_row_f69_cannot_pair_is_marked_and_counted_in_expor
             ids = [str(row["id"]) for row in _observations(client, case_id)]
             assert client.post("/api/track", json={"case_id": case_id, "flow_ids": list(map(int, ids))}).status_code == 200
             png, _ = descriptions(client, case_id, ids)
-            assert "本案 2 条记录可能为冲正对、未能证明" in png
+            assert "本案 2 条记录可能为冲正（含未配对的冲正行）、未能证明" in png
 
 
 @pytest.mark.parametrize("words", ["撤销冻结", "撤销预约", "预授权撤销"])
@@ -959,7 +959,8 @@ def test_review2_blocker_non_transaction_revocations_stay_no_reversal(words):
     assert not table_amount_sign.reversal(words)
 
 
-@pytest.mark.parametrize("words", ["POS撤销", "撤销-转账"])
+@pytest.mark.parametrize("words", ["已撤销", "交易已撤销", "撤销-转账", "撤销：转账", "转账（撤销）", "POS撤销", "取现撤销",
+                                   "代付撤销", "退货撤销", "预授权完成撤销"])
 def test_review2_blocker_a_revoked_purchase_pairs_in_every_carrier(client, make_case, words):
     """1.00 借 (balance 1000), 100.00 借 POS消费 (900) and -100.00 借 with the
     revocation (back to 1000): the third row reverses the second, so only
@@ -1001,7 +1002,7 @@ def test_review2_m1_a_counted_unmatched_reversal_is_dotted_in_every_carrier(clie
         assert dots == 1, carrier
         if carrier == "csv":
             png, _ = descriptions(client, case_id, [str(value) for value in ids])
-            assert "本案 1 条记录可能为冲正对、未能证明" in png
+            assert "本案 1 条记录可能为冲正（含未配对的冲正行）、未能证明" in png
 
 
 @pytest.mark.parametrize("variant,total", [("counterparty", "15.00"), ("amount", "14.00")])
@@ -1027,3 +1028,23 @@ def test_review2_m2_a_refused_row_keeps_the_pairing_finding_in_every_carrier(cli
     codes = {carrier: _records(client, case_id, view)[4]["reason_code"]
              for carrier, case_id, view in _strict_carriers(client, make_case, "Balance mismatch", rows)}
     assert codes == dict.fromkeys(("csv", "zip", "directory"), "cancellation_balance_mismatch")
+
+
+# Review of adec9e0 ---------------------------------------------------------
+
+def test_review3_a_weak_revocation_never_pairs_two_real_movements(client, make_case):
+    """1.00 借 (1000), 100.00 贷 工资 (1100) and 100.00 借 撤销授信费 (back to
+    1000): 撤销授信费 is recognised but no strong reversal word, so the
+    balance alone pairs nothing. Both movements count (201.00); the third
+    row is dotted as a possible reversal in every carrier."""
+    from app import table_amount_sign
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要"]
+    rows = [["2030-07-04 09:00:00", A, B, "1.00", "出", "1000.00", "CNY", "SYN-W0", "转账"],
+            ["2030-07-04 10:00:00", A, B, "100.00", "进", "1100.00", "CNY", "SYN-W1", "工资"],
+            ["2030-07-04 11:00:00", A, B, "100.00", "出", "1000.00", "CNY", "SYN-W2", "撤销授信费"]]
+    for carrier, case_id, view in _carriers(client, make_case, "Weak revocation", headers, rows):
+        assert _totals(_stats(client, case_id)) == {"CNY": "201.00"}, carrier
+        records = _records(client, case_id, view)
+        assert records[3]["reason_code"] != "reversal_pair", carrier
+        assert table_amount_sign.reversal_marks(records[4]["details"]) == ("reversal", None, False), carrier
+        assert _dotted(client, case_id)[0] == 1, carrier

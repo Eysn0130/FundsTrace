@@ -981,7 +981,8 @@ def direction_question_export_note(count, counts=None):
         parts.append(f"本案 {counts['status']} 条记录是否动账未能认定")
     note = ("另有 " + "，".join(parts) + "，均待判定，未计入资金统计") if parts else ""
     if counts.get("possible_reversal"):
-        suspect = f"本案 {counts['possible_reversal']} 条记录可能为冲正对、未能证明，已按证明的方向计入或待判定"
+        suspect = (f"本案 {counts['possible_reversal']} 条记录可能为冲正（含未配对的冲正行）、未能证明，"
+                   "已按证明的方向计入或待判定")
         note = f"{note}；{suspect}" if note else suspect
     return note
 

@@ -2644,7 +2644,9 @@ def _reading_outcome(parsed):
     plan = frame.attrs.get("table_plan") or {}
     compared = sorted(set().union(*READING_COMPARED_DETAILS.values()))
     records = sorted((record["member_path"], record["source_row"], record["disposition"], record["reason_code"],
-                      *(str((record.get("details") or {}).get(key, "")) for key in compared))
+                      # A key not written differs from one written empty.
+                      *((key in (record.get("details") or {}), str((record.get("details") or {}).get(key, "")))
+                        for key in compared))
                      for record in plan.get("records", ()))
     facts = sorted(json.dumps({key: str(value) for key, value in row.items()
                                if not key.startswith("_") or key in ("_source_sheet", "_source_row")},

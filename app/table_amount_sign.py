@@ -136,11 +136,13 @@ _ACTION_IN = re.compile("|".join(ACTION_IN))
 # A column marking reversals (D6) and the values that mark one.
 REVERSAL_MARK_HEADINGS = frozenset(("是否冲正", "冲正标志", "冲正标识", "冲正标记", "是否冲正交易", "是否沖正"))
 REVERSAL_MARK_VALUES = frozenset(("是", "y", "yes"))
-# 撤销 reverses a transaction unless it revokes one of a closed list of
-# non-transaction objects (撤销预约, 撤销挂失, …), is negated (未撤销, 不可撤销)
-# or sits in a row table_status reads as a limit action (撤销冻结,
-# 预授权撤销). A missed object only holds a negative for the balance chain or
-# 2+1; it never books a wrong amount (review of be8b34c).
+# Recognition: 撤销 names a reversal unless it revokes one of a closed list
+# of non-transaction objects (撤销预约, 撤销挂失, …), is negated (未撤销,
+# 不可撤销) or sits in a row table_status reads as a limit action (撤销冻结,
+# 预授权撤销). Recognition only holds a negative and marks the row; a missed
+# object never books a wrong amount (review of be8b34c). Pairing by the
+# balance alone needs a strong word (strong_reversal): the other words, a
+# 撤销 of anything else (撤销授信费), never pair two real movements.
 _REVOKE = ("撤销", "撤銷")
 _REVERSAL = re.compile("|".join(word for word in REVERSAL_WORDS if word not in _REVOKE))
 NON_TRANSACTION_REVOCATIONS = ("预约", "委托", "账户", "帐户", "挂失", "授权", "止付", "圈存", "冻结", "签约", "绑定",
@@ -148,6 +150,10 @@ NON_TRANSACTION_REVOCATIONS = ("预约", "委托", "账户", "帐户", "挂失",
 _NOT_REVOKED = re.compile(r"(?:不可|无法|不能)\s*(?:撤销|撤銷)|(?:撤销|撤銷)\s*[-—:：（(]?\s*(?:"
                           + "|".join(NON_TRANSACTION_REVOCATIONS) + ")")
 _REVOKED = re.compile(r"撤销|撤銷")
+_TRANSACTION_OBJECTS = r"(?:交易|转账|轉賬|轉帳|支付|汇款|匯款|消费|消費|付款|POS|pos|取现|取現|代付|代扣|退货|退貨|存款|取款|预授权完成)"
+_STRONG_REVOKED = re.compile(
+    rf"{_TRANSACTION_OBJECTS}\s*[-—:：（(]?\s*(?:撤销|撤銷)|(?:撤销|撤銷)\s*[-—:：（(]?\s*{_TRANSACTION_OBJECTS}|已(?:撤销|撤銷)")
+_CELLS = re.compile(r"[；;,，、\s]+")
 # A refund reversed (退货撤销) is a reversal, not a refund.
 _REFUND_REVOKED = re.compile("(?:" + "|".join(REFUND_WORDS) + r")\s*(?:撤销|撤銷)")
 _REFUND = re.compile("|".join(REFUND_WORDS))
@@ -171,6 +177,17 @@ def reversal(text):
     if table_status.action(text) in {"hold", "unclear"}:
         return False
     return bool(_REVERSAL.search(text) or _REVOKED.search(_NOT_REVOKED.sub(" ", text)))
+
+
+def strong_reversal(text):
+    """Whether a recognised reversal is worded strongly enough to pair by the
+    balance alone: 冲正, 冲销, 抹账, 退汇, or 撤销 of a transaction (POS撤销,
+    撤销-转账, 已撤销) or as a whole cell."""
+    if not reversal(text):
+        return False
+    text = _NEGATED.sub(" ", text or "")
+    return bool(_REVERSAL.search(text) or _STRONG_REVOKED.search(text)
+                or any(cell in _REVOKE for cell in _CELLS.split(text)))
 
 
 def refund(text):
@@ -543,8 +560,8 @@ def _reversal_pairs(facts, majorities, paired):
                 if len(candidates) == 1:
                     pair(fact, candidates[0])
                 continue
-            if index == 0:
-                continue
+            if index == 0 or not fact.get("strong_reversal", True):
+                continue  # The balance alone pairs only a strong reversal word.
             before = members[index - 1]
             prior = (before.get("before_balance") if before.get("before_balance") is not None
                      else members[index - 2]["balance"] if index > 1 else None)
