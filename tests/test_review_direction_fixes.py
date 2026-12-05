@@ -1048,3 +1048,27 @@ def test_review3_a_weak_revocation_never_pairs_two_real_movements(client, make_c
         assert records[3]["reason_code"] != "reversal_pair", carrier
         assert table_amount_sign.reversal_marks(records[4]["details"]) == ("reversal", None, False), carrier
         assert _dotted(client, case_id)[0] == 1, carrier
+
+
+# Merge of #162: re-reading a source recorded with the amount-sign reading --
+
+def test_a_source_read_by_the_amount_sign_reading_and_its_export_imported_again(client, database, make_case):
+    """A table with a 冲正 pair and two payments is committed (its source
+    records amount_sign); the same export under another name is imported
+    again. Its shared rows are duplicates, its pair is a pair again and
+    nothing counts twice: CNY 31.00 before and after."""
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要"]
+    blob = _csv(headers, [["2030-07-05 09:00:00", A, B, "1.00", "出", "100.00", "CNY", "SYN-E0", "转账"],
+                          ["2030-07-05 10:00:00", A, B, "10.00", "出", "90.00", "CNY", "SYN-E1", "转账"],
+                          ["2030-07-05 11:00:00", A, B, "-10.00", "出", "100.00", "CNY", "SYN-E1", "冲正"],
+                          ["2030-07-05 12:00:00", A, C, "30.00", "出", "70.00", "CNY", "SYN-E2", "转账"]])
+    case_id = make_case("Export imported again")
+    view, job = _import(client, case_id, "export.csv", blob)
+    assert job["result"]["readings"]["amount_sign"] == "amount-sign-reading-v2"
+    before = (_money_flows(client, case_id), _totals(_stats(client, case_id)))
+    assert before == ([(A, B, "1.00"), (A, C, "30.00")], {"CNY": "31.00"})
+    again, repeated = _import(client, case_id, "export-copy.csv", blob)
+    assert (repeated["result"]["ok"], repeated["result"]["rows_dup"]) == (0, 2)
+    records = _records(client, case_id, again)
+    assert {row: records[row]["reason_code"] for row in (3, 4)} == {3: "reversal_pair", 4: "reversal_pair"}
+    assert (_money_flows(client, case_id), _totals(_stats(client, case_id))) == before
