@@ -553,3 +553,25 @@ def test_the_rules_read_s0_reversal_marks_when_present(client, make_case, monkey
         track_all(client, cid)
         count, totals, _, dots = _state(client, cid)
         assert (count, totals, dots) == expected, role
+
+
+def test_a_serial_outside_the_rules_window_is_no_evidence(client, make_case):
+    """Review of daa92cb: weekly transfers of 100 numbered by row. A's 1 January payment is 12, B's 8 January
+    receipt is also 12. The 120-second rule chose 1 January with 1 January (0 s): the 12 a week later lies
+    outside that rule's window, no evidence. Two payments, 200, no dot (daa92cb: 4 records, 400, a dot)."""
+    a = ("a.csv", (SER_HEAD + "2041-01-01 10:00:00,SYN-A-0001,甲,SYN-B-0002,乙,借,100.00,900.00,SYN-WEEK-0012\n"
+                   "2041-01-08 10:00:00,SYN-A-0001,甲,SYN-B-0002,乙,借,100.00,800.00,SYN-WEEK-0013\n").encode())
+    b = ("b.csv", (SER_HEAD + "2041-01-01 10:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.00,100.00,SYN-WEEK-0027\n"
+                   "2041-01-08 10:00:00,SYN-B-0002,乙,SYN-A-0001,甲,贷,100.00,200.00,SYN-WEEK-0012\n").encode())
+    cid = _case(client, make_case, a, b, title="Synthetic weekly serials")
+    count, totals, _, dots = _state(client, cid)
+    assert (count, totals, dots) == (2, [("CNY", "200.00")], 0)
+
+
+def test_a_short_all_digit_serial_is_no_evidence_against_a_pair(client, make_case):
+    """Inside the 120-second window, B's 08:00:55 receipt shares A's row counter 12: a short all-digit serial
+    is no evidence against time, which pairs 08:00:09 with 08:00:09."""
+    a, b = _serial_books([(9, "27"), (55, "12")], payer_serial="12")
+    cid = _case(client, make_case, a, b, title="Synthetic short serials")
+    count, _, _, dots = _state(client, cid)
+    assert (count, dots) == (2, 0)

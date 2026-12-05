@@ -2735,8 +2735,14 @@ def _run(import_id):
                         # preview read (B4): a new preview, unless the former
                         # reading fails too.
                         source.seek(0)
-                        _close_staging(former(lacking))
-                        code = session_readings.code(lacking)
+                        old = former(lacking)
+                        try:
+                            # Name only the readings this source can be read otherwise by.
+                            plan_old = old[0].attrs.get("table_plan")
+                            named = [reading for reading in lacking if reading.applies(plan_old)] or lacking
+                        finally:
+                            _close_staging(old)
+                        code = session_readings.code(named)
                         raise ServiceError(409, code, _errors[code]) from None
                 plan_now = parsed[0].attrs.get("table_plan")
                 if applicable := [reading for reading in lacking if reading.applies(plan_now)]:

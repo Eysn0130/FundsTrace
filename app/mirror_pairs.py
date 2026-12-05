@@ -181,19 +181,29 @@ class _Serials:
                 self.by_key[_rule_key(row), serial].append(row)
         self.notes = {}
 
-    def _same(self, row, other_side):
+    @staticmethod
+    def _within(rule, row, other):
+        """The window of the rule that chose the pair (review of daa92cb): evidence outside it is none."""
+        if rule == "120s":
+            return row["basis"] == other["basis"] and abs(_stamp(row) - _stamp(other)) <= TOLERANCE
+        if rule == "same_day":
+            return _day(row) == _day(other)
+        return abs(_day(other) - _day(row)) <= RULE_DAYS
+
+    def _same(self, row, other_side, rule):
         serial = _serial(row.get("trade_no"))
-        if serial is None:
+        # A short all-digit serial (a per-row counter) is no evidence against a pair.
+        if serial is None or serial.isdigit() and len(serial) < 6:
             return None
         found = [other for other in self.by_key.get((_rule_key(row), serial), ())
                  if other["id"] != row["id"] and other["self_account"] == other_side
-                 and abs(_day(other) - _day(row)) <= PENDING_DAYS]
+                 and self._within(rule, row, other)]
         return found[0] if len(found) == 1 else None
 
-    def against(self, payer, payee):
-        """The record the serial names instead of this pair's, or None when no serial disagrees."""
+    def against(self, payer, payee, rule="three_day"):
+        """The record the serial names, within the rule's own window, instead of this pair's; else None."""
         for row, other, side in ((payer, payee, payee["self_account"]), (payee, payer, payer["self_account"])):
-            same = self._same(row, side)
+            same = self._same(row, side, rule)
             if same is not None and same["id"] != other["id"]:
                 self.notes[frozenset((payer["id"], payee["id"]))] = (row, other, same)
                 return same
@@ -2551,14 +2561,14 @@ def rebuild(case_id):
     serials = _Serials(case_id)
     by_id = serials.rows
     if serials.by_key:
-        def against(kept, folded):
+        def against(kept, folded, rule):
             two = [by_id.get(kept), by_id.get(folded)]
             if None in two:
                 return False
             payer = next((row for row in two if row["self_account"] == row["payer_account"]), None)
             payee = next((row for row in two if row is not payer), None)
-            return payer is not None and payee is not None and serials.against(payer, payee) is not None
-        found = [fold for fold in found if not against(fold[0], fold[1])]
+            return payer is not None and payee is not None and serials.against(payer, payee, rule) is not None
+        found = [fold for fold in found if not against(*fold)]
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
     three, groups = _pending(case_id, used | held, set(), frozenset(apart), classes, serials)
     _note_serials(case_id, groups, serials)
