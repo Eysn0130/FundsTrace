@@ -7,6 +7,7 @@ reopened originals, the order of imports, a package round trip or the other
 accounts of one call.
 """
 from decimal import Decimal
+import json
 
 import pytest
 
@@ -173,3 +174,15 @@ def test_a_statement_period_reads_the_records_own_day_and_clock(client, make_cas
     found = kinds(client, case)
     assert set(found) == {"SOURCE", "OTHER-OUT", "OTHER-IN", "TARGET1", "TARGET2"}
     assert set(found.values()) == {"unknown"}
+
+
+def test_the_meaning_reading_is_recorded_with_its_source_and_travels(client, make_case, trial):
+    from app import db
+    case = make_case("Synthetic meaning reading")
+    stored = intake(client, case, {LEDGER_PATH: ledger(), NOTE_PATH: declaration(balance=AVAILABLE)})
+    page = client.get(f"/api/v1/cases/{case}/imports/{stored['source_id']}/records").json()
+    assert page["readings"]["balance_meaning"] == "balance-meaning-v2"
+    restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
+    [row] = db.q_raw("select readings_json from import_sources where case_id=?", [restored])
+    assert json.loads(row["readings_json"])["balance_meaning"] == "balance-meaning-v2"
+    assert set(kinds(client, restored).values()) == {"unknown"}

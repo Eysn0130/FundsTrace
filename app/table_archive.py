@@ -459,6 +459,7 @@ def _original_description(payload, path, lines):
     # so readers never reopen the original (balance chain veto).
     if statement := trial_trace_decision.balance_statement(payload):
         record["details"][balance_chain.STATEMENT_FIELD] = statement
+        part[trial_trace_decision.MEANING_PLAN_KEY] = trial_trace_decision.MEANING_EXTRACTOR
     part["members"][0].update(role="auxiliary", encoding="utf-8-sig")
     part["documents"][0].update(role="description", sheet="", source_rows=len(lines), intake_role="description")
     return part
@@ -2001,7 +2002,7 @@ def _note_rows(payload, suffix):
     return list(csv.reader(io.StringIO(text), delimiter=delimiter))
 
 
-def parse(source, profile=PROFILE, **options):
+def parse(source, profile=PROFILE, *, structure_reading=False, **options):
     """Parse a package; a second pass applies another member's currency note.
 
     A member table without a currency column keeps the CNY default only when
@@ -2009,7 +2010,17 @@ def parse(source, profile=PROFILE, **options):
     first pass reports each member's note; when one withholds another member's
     default, the package is parsed once more with that note, inside the same
     member and byte limits.
+
+    ``structure_reading`` reads an ordinary member like the same table alone
+    (table_structure_reading); trial members keep their own rules.
     """
+    enabled = (structure_reading and profile in table_import.ARCHIVE_STRUCTURE_PROFILES
+               and not options.get("_trial_members"))
+    with table_import.table_structure_reading.reading(enabled):
+        return _parse_with_notes(source, profile, **options)
+
+
+def _parse_with_notes(source, profile, **options):
     found = {"notes": {}, "defaulted": set()}
     plan = _parse(source, profile, _collect=found, **options)
     needed = {path: next(other for other in found["notes"] if other != path)
@@ -2079,6 +2090,12 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
             combined = plan.setdefault(table_import.SOURCE_POSTING_HOLDS_KEY, {"policy":receipt["policy"],"held":[]})
             combined["held"].extend([offset+number, reason] for number,reason in receipt["held"])
         hashes = {member["member_path"]: member["sha256"] for member in part["members"]}
+        if affected := part.get(table_import.table_structure_reading.AFFECTED):
+            reading = table_import.table_structure_reading.AFFECTED
+            plan[reading] = sorted({*plan.get(reading, ()), *affected})
+        from .services import trial_trace_decision
+        if meaning := part.get(trial_trace_decision.MEANING_PLAN_KEY):
+            plan[trial_trace_decision.MEANING_PLAN_KEY] = meaning
         if part.get("profile") in table_import.TRIAL_TABLE_PROFILES:
             family = prefix
             plan["profile"] = TRIAL_MEMBER_PROFILE
@@ -2258,7 +2275,10 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                             _trial_archive_member=trial_members and suffix in {".csv", ".xlsx"},
                                             transaction_status_policy=transaction_status_policy,
                                             _foreign_elsewhere=(_member_notes or {}).get(path),
-                                            _report_currency_notes=_collect is not None))
+                                            _report_currency_notes=_collect is not None,
+                                            # Read like the same table alone (F25 reads the member's name).
+                                            _structure_reading=table_import.table_structure_reading.active(),
+                                            _source_name=path.rsplit("/", 1)[-1]))
                             if _collect is not None and not role:
                                 if part.pop("_currency_note", None):
                                     _collect["notes"][path] = True

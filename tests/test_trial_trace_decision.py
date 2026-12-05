@@ -563,6 +563,12 @@ def _selected_order_source(client, case, *, variant="verified", compact=False):
         records[1]["交易时间"] = records[1]["交易时间"][:-3]
     elif variant == "date_only":
         records[1]["交易时间"] = DAY
+    elif variant == "midnight_credit":  # a midnight may be a dropped time of day: unordered within its day
+        records[1]["交易时间"] = DAY + " 00:00:00"
+    elif variant == "midnight_debit":
+        records[3]["交易时间"] = DAY + " 00:00:00"
+    elif variant == "earlier_day_midnight_credit":  # the day before still precedes every debit
+        records[2]["交易时间"] = "2032-02-09 00:00:00"
     elif variant == "mixed_currency":
         records[0]["交易币种"] = "USD"
     elif variant == "mixed_account":
@@ -753,8 +759,8 @@ def test_selected_order_explanation_is_limited_to_verified_positions_and_upper_b
     assert [route for route, _ in calls] == ["/apply-template", "/tokenize", "/completion"]
 
 
-@pytest.mark.parametrize("variant", ["same_clock", "minute_only", "date_only", "mixed_currency", "mixed_account",
-                                    "changed", "stored_clock_conflict"])
+@pytest.mark.parametrize("variant", ["same_clock", "minute_only", "date_only", "midnight_credit", "midnight_debit",
+                                    "mixed_currency", "mixed_account", "changed", "stored_clock_conflict"])
 def test_selected_trace_order_bounds_need_active_matching_comparable_originals(
         client, database, make_case, monkeypatch, variant):
     from app.services import imports
@@ -778,6 +784,20 @@ def test_selected_trace_order_bounds_need_active_matching_comparable_originals(
     facts = response.raise_for_status().json()["packet"]["facts"]
     assert "selected_order_upper_bound" not in facts
     assert facts["conditional_group_share"] is None and facts["attribution_status"] == "unknown"
+
+
+@pytest.mark.parametrize("variant", ["verified", "earlier_day_midnight_credit"])
+def test_selected_trace_order_bounds_order_a_midnight_of_another_day_by_date(client, make_case, monkeypatch, variant):
+    """A midnight credit of the day before precedes every debit; the bound is unchanged."""
+    monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
+    case = make_case()
+    base, ids, raw, saved = _selected_order_source(client, case, variant=variant)
+    body = _selected_order_request(client, case, ids)
+    facts = client.post(base + "/review-model-trial", json=body).raise_for_status().json()["packet"]["facts"]
+    assert facts["selected_order_upper_bound"] == {"currency": "CNY", "joint_upper": "71.00", "targets": [
+        {"ref": "F" + ids["EARLY-OUT"], "source_row": 5, "upper": "60.75", "later_source_rows": [3]},
+        {"ref": "F" + ids["LATE-OUT"], "source_row": 2, "upper": "50.03", "later_source_rows": []},
+    ]}
 
 
 @pytest.mark.parametrize("variant", ["tied_credits", "tied_debits"])

@@ -64,12 +64,14 @@ def intake_description(payload):
     return _note(payload) is not None
 
 
-# Stored with each statement. TODO(F44): once merged with main, register
-# {"balance_meaning": {MEANING_EXTRACTOR}} in importer.SOURCE_READINGS so the
-# upgrade re-read re-judges descriptions read by another extractor while their
-# originals are kept; a case restored from a package keeps its stored
+# Stored with each statement and, as the source's "balance_meaning" reading,
+# in importer.SOURCE_READINGS (provenance readings / readings_json, carried by
+# the package's readings layer), so an upgrade re-read can tell descriptions
+# read by another extractor; a case restored from a package keeps its stored
 # statements (documented limit).
+MEANING_READING = "balance_meaning"
 MEANING_EXTRACTOR = "balance-meaning-v2"
+MEANING_PLAN_KEY = "_balance_meaning_reading"
 _CLAUSES = re.compile(r"[，,。；;、（）()]")
 _NEGATION = re.compile(r"不是|并非|而非|不含|不包括|不包含|不为|没有|无")
 _HEDGED = re.compile(r"可能|或者|或是|未说明|不确定|不清楚|不明")

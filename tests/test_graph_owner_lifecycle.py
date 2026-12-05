@@ -13,6 +13,7 @@ from test_cases import archive_of, exported, import_package, insert_flow, member
 from test_feedback_import_api import archive, complete, preview as feedback_preview, transaction
 from test_table_contract_lifecycle import source_records
 from test_table_mapping_versions import profile_preview
+from package_formats import layered, without_readings
 
 
 def table_bytes(rows):
@@ -139,7 +140,7 @@ def test_unknown_owner_import_append_and_restore_preserve_original_facts_and_sou
     assert before["stats"]["amount_totals"] == [{"currency": "CNY", "amount": '300.00'}]
     assert before["stats"]["funds"] == unresolved_funds(4, ("CNY", "300.00"), folded=1)
     content = exported(client, case_id)
-    assert json.loads(members(content)["meta.json"])["format"] == 6
+    assert layered(json.loads(members(content)["meta.json"])) == 6
     restored = import_package(client, content)
     assert restored.status_code == 200, restored.text
     restored_id = restored.json()["case_id"]
@@ -186,13 +187,15 @@ def test_historical_package_recomputes_unknown_owner_graph_without_rewriting_his
     entries = members(content)
     meta = json.loads(entries["meta.json"])
     if format_version in (3, 4):
-        assert meta["format"] == 6
+        assert layered(meta) == 6
+        # A real package of that format carried no source readings.
+        meta = json.loads(without_readings(entries)["meta.json"])
         entries.pop("import_source_operations.parquet")
         meta["format"] = format_version
         entries["meta.json"] = json.dumps(meta).encode()
         content = archive_of(entries)
     if format_version == 1:
-        assert meta["format"] == 2
+        assert layered(meta) == 2
         meta["format"] = 1
         meta.pop("source_files")
         entries["meta.json"] = json.dumps(meta).encode()
@@ -200,7 +203,7 @@ def test_historical_package_recomputes_unknown_owner_graph_without_rewriting_his
         entries.pop("flow_sources.parquet")
         content = archive_of(entries)
     else:
-        assert meta["format"] == format_version
+        assert layered(meta) == format_version
     restored = import_package(client, content)
     assert restored.status_code == 200, restored.text
     restored_id = restored.json()["case_id"]

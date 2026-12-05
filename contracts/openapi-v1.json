@@ -2673,6 +2673,22 @@
               }
             ]
           },
+          "resumed_after_restart": {
+            "default": false,
+            "title": "Resumed After Restart",
+            "type": "boolean"
+          },
+          "resumed_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resumed Notice"
+          },
           "source_available": {
             "default": false,
             "title": "Source Available",
@@ -4206,6 +4222,14 @@
             "title": "Page Size",
             "type": "integer"
           },
+          "readings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Session-level readings this source was read by, name to version.",
+            "title": "Readings",
+            "type": "object"
+          },
           "source_id": {
             "title": "Source Id",
             "type": "string"
@@ -5224,6 +5248,14 @@
             "title": "Page Size",
             "type": "integer"
           },
+          "readings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Session-level readings this source was read by, name to version.",
+            "title": "Readings",
+            "type": "object"
+          },
           "source_id": {
             "title": "Source Id",
             "type": "string"
@@ -5813,6 +5845,14 @@
           "ok": {
             "title": "Ok",
             "type": "integer"
+          },
+          "readings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Session-level readings this source was read by, name to version.",
+            "title": "Readings",
+            "type": "object"
           },
           "resolution": {
             "anyOf": [
@@ -7184,6 +7224,22 @@
                 "type": "null"
               }
             ]
+          },
+          "resumed_after_restart": {
+            "default": false,
+            "title": "Resumed After Restart",
+            "type": "boolean"
+          },
+          "resumed_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resumed Notice"
           },
           "source_available": {
             "title": "Source Available",

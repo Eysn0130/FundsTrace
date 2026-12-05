@@ -244,9 +244,13 @@ def test_journal_failure_rolls_back_exclusion_and_cancelled_original_is_retained
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == content
 
 
-def test_restart_does_not_replay_a_table_cancellation_write(client, database, make_case, monkeypatch):
-    cid = make_case("Synthetic table cancellation restart")
+def test_restart_redoes_an_interrupted_table_cancellation_write_once(client, database, make_case, monkeypatch):
+    # Maintainer decision P6: the interrupted commit is redone once from its
+    # retained original and books exactly what an uninterrupted import books.
     _, content = paired_source()
+    reference = make_case("Synthetic table cancellation uninterrupted")
+    expected = complete(client, reference, preview(client, reference, content, "synthetic.zip"))
+    cid = make_case("Synthetic table cancellation restart")
     view = preview(client, cid, content, "synthetic.zip")
     original = imports._run
     with monkeypatch.context() as interrupted:
@@ -256,8 +260,14 @@ def test_restart_does_not_replay_a_table_cancellation_write(client, database, ma
         assert response.status_code == 200
     assert count(database, "flows", cid) == 0
     database.x("update import_sessions set owner_token='synthetic-dead-owner' where import_id=?", [view["import_id"]])
-    imports.recover_interrupted()
-    assert count(database, "flows", cid) == count(database, "import_records", cid) == 0
-    session = database.q_raw("select stage,error_code from import_sessions where import_id=?", [view["import_id"]])[0]
-    assert session == {"stage": "error", "error_code": "import_interrupted"}
+    assert imports.recover_interrupted() == {"recovered": 0, "resumed": 1}
     assert original is imports._run
+    deadline = dt.datetime.now() + dt.timedelta(seconds=20)
+    while (job := client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}").json())["stage"] not in ("done", "error"):
+        assert dt.datetime.now() < deadline, job
+    assert job["stage"] == "done" and job["resumed_after_restart"] is True
+    assert job["result"]["ok"] == expected["result"]["ok"]
+    for table in ("flows", "import_records"):
+        assert count(database, table, cid) == count(database, table, reference)
+    assert imports.recover_interrupted() == {"recovered": 0, "resumed": 0}
+    assert count(database, "flows", cid) == count(database, "flows", reference)
