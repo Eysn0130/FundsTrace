@@ -601,3 +601,58 @@ def _workbook_with_error(blob, column):
         for path, payload in members.items():
             target.writestr(path, payload)
     return result.getvalue()
+
+
+def _payment_workbook(kind, sheet, formula):
+    """One payment, SYN-1 12.30, its amount written as =12+0.3 (stored 12.3) or as the literal 12.30."""
+    head = ["交易流水号", "交易时间", "付款账号", "收款账号", "交易金额", "摘要"]
+    row = ["SYN-1", "2024-01-05 09:05:03", "SYN-A", "SYN-B", "12.30", "合成摘要"]
+    if kind == "xlsx":
+        if formula:
+            row[4] = "=12+0.3"
+        blob = _workbook([head, row], {"E2": ("", "12.3")} if formula else None)
+        with zipfile.ZipFile(io.BytesIO(blob)) as source:
+            members = {info.filename: source.read(info.filename) for info in source.infolist()}
+        members["xl/workbook.xml"] = re.sub(rb'name="[^"]*"', f'name="{sheet}"'.encode(), members["xl/workbook.xml"], count=1)
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as target:
+            for path, payload in members.items():
+                target.writestr(path, payload)
+        return out.getvalue()
+    import xlwt
+    from test_table_xls_reader import formula_workbook
+    from xls_fixtures import workbook
+    if formula:
+        row[4] = xlwt.Formula("12+0.3")
+        return formula_workbook(workbook([(sheet, [head, row])]), cache_kind="number", cached=12.3)
+    return workbook([(sheet, [head, row])])
+
+
+@pytest.mark.parametrize("route", ["directory", "together", "upload"])
+@pytest.mark.parametrize("formulas", [(True, True), (False, True), (True, False)], ids=["formula-formula", "literal-formula", "formula-literal"])
+@pytest.mark.parametrize("kind", ["xlsx", "xls"])
+def test_the_same_payment_in_two_workbooks_books_once_with_a_formula_amount(client, kind, formulas, route):
+    """Review of dcd789e (blocking): the overlap check re-read the original
+    cells and took any formula as unreadable, so the same payment in two
+    files, one amount written as a formula with a stored result, was booked
+    twice. A formula the row adopts reads by its stored result there too."""
+    from test_folder_evidence import complete, preview
+    cid = _case(client, f"Synthetic two workbooks {kind} {formulas} {route}")
+    files = [(f"{name}.{kind}", _payment_workbook(kind, sheet, formula))
+             for name, sheet, formula in (("a", "甲", formulas[0]), ("b", "乙", formulas[1]))]
+    if route == "together":
+        assert complete(client, cid, preview(client, cid, files, scope_bank=None))["stage"] == "done"
+    for name, blob in files if route != "together" else ():
+        if route == "directory":
+            job = complete(client, cid, preview(client, cid, [(name, blob)], scope_bank=None))
+        else:
+            job = _commit(client, cid, _preview_named(client, cid, name, blob))
+        assert job["stage"] == "done", job
+    amounts = [flow["amount"] for flow in client.get(f"/api/v1/cases/{cid}/flows").json()["items"]]
+    assert amounts == ["12.30"]
+
+
+def _preview_named(client, cid, name, blob):
+    response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": (name, blob)})
+    assert response.status_code == 200, response.text
+    return response.json()

@@ -277,11 +277,20 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                                     counts[value.strip(),_book_scope(source_row,card)]+=1
                         recognized = frozenset(item["index"] for items in columns.values() for item in items
                                                if isinstance(item.get("index"), int))
-                        layouts[first] = headings, alternatives, ref, any(widths), card, counts, recognized
-                    headings, alternatives, ref, has_text, card, counts, recognized = layouts[first]
+                        layouts[first] = headings, alternatives, ref, any(widths), card, counts, recognized, columns
+                    headings, alternatives, ref, has_text, card, counts, recognized, columns = layouts[first]
+                    # A formula the row adopts reads by the result the workbook
+                    # stored, as the import read it (_adopted_cells); only one
+                    # without a usable stored result cannot be compared
+                    # (review of dcd789e).
+                    adopted = {item["index"] for field, items in columns.items() if field != "feedback_reason"
+                               for item in items if isinstance(item.get("index"), int)}
+                    unread = any(isinstance(v, table._WorkbookValue) and v.formula and v.stored is None
+                                 for i, v in enumerate(values) if i in adopted)
+                    values = table._adopted_cells(values, columns)
                     literals = tuple(table._literal_tier_cell(v) for v in values)
-                    invalid = any(isinstance(v, table._XlsxError) or isinstance(v, table._WorkbookValue)
-                                  and (v.formula or v.invalid_type) for v in values)
+                    invalid = unread or any(isinstance(v, table._XlsxError) or isinstance(v, table._WorkbookValue)
+                                            and (v.formula or v.invalid_type) for v in values)
                     reference = (headings[ref], literals[ref]) if ref is not None and isinstance(literals[ref], str) and literals[ref] else None
                     citation = (None, None)
                     if exclusivity and reference and not invalid:
