@@ -403,10 +403,9 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
            transaction_text_columns=False, member_isolation=None, upload_notes=None, defer_unreadable=False,
            structure_reading=True, source_name="", cell_reading=True):
-    if cell_reading is not True:
-        # An earlier cell reading (its version, False or 0 before any), for
-        # the reading gate's comparison.
-        with table_import.historical_cell_reading(version=cell_reading or 0):
+    if not cell_reading:
+        # The historical cell reading, for the reading gate's comparison.
+        with table_import.historical_cell_reading():
             return _parse(source, mode, mapping, suffix=suffix, feedback_profile=feedback_profile, table_profile=table_profile,
                           reference_policy=reference_policy, verified_reference=verified_reference,
                           _auto_event_profile=_auto_event_profile, manual_mapping_evidence=manual_mapping_evidence,
@@ -2681,15 +2680,19 @@ def _structure_reading_profile(parsed):
     return plan.get("profile") in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)
 
 
-def _reading_outcome(parsed):
-    """Each record's disposition and each written row, whole, in source order.
+def _reading_outcome(parsed, details=frozenset()):
+    """Each record's disposition, its ``details`` keys, and each written row, whole, in source order.
 
     A row is compared by every field it writes (all but the parser's private
-    keys), with its source sheet and row.
+    keys), with its source sheet and row. Of a record's details only those
+    the user sees as its outcome are compared (_READING_DETAILS), never a
+    basis written as explanation.
     """
     frame, _sheet, _mode, _mapping, rows, _stats = parsed
     plan = frame.attrs.get("table_plan") or {}
-    records = sorted((record["member_path"], record["source_row"], record["disposition"], record["reason_code"])
+    keys = sorted(details)
+    records = sorted((record["member_path"], record["source_row"], record["disposition"], record["reason_code"],
+                      tuple(str((record.get("details") or {}).get(key)) for key in keys))
                      for record in plan.get("records", ()))
     facts = sorted(json.dumps({key: str(value) for key, value in row.items()
                                if not key.startswith("_") or key in ("_source_sheet", "_source_row")},
@@ -2707,19 +2710,28 @@ _READING_GATES = {
     table_import.CELL_READING_RECEIPT_KEY: (table_import.CELL_READING_VERSION, "cell_reading_repreview"),
     table_structure_reading.RECEIPT_KEY: (table_structure_reading.VERSION, table_structure_reading.REPREVIEW),
 }
+# The record details each reading's comparison includes: what a record shows
+# as its outcome (review of 26da7f0). Explanations such as currency_basis or
+# direction_basis are not compared.
+_OUTCOME_DETAILS = frozenset({"validation_issues", "financial_effect", "reversal_role", "reversal_pair_row",
+                              "possible_reversal_pair", "amount_sign_question", "source_book_kind"})
+_READING_DETAILS = {name: _OUTCOME_DETAILS for name in _READING_GATES}
+
+
+def _reading_details(names):
+    return frozenset().union(*(_READING_DETAILS[name] for name in names))
 
 
 def _reading_off(name, request):
     """The parse options that read the source by the session's own reading ``name``.
 
     Each reading turns only itself back, so a change is attributed to the
-    reading that made it (review of 0f2fd7e). The cell reading returns to
-    the version the session recorded (0 before any).
+    reading that made it (review of 0f2fd7e). A session with no cell reading
+    compares against none; one saved under a retired version is never
+    compared (_refuse_changed_readings).
     """
     if name == table_import.CELL_READING_RECEIPT_KEY:
-        version = _session_reading(request, name)
-        return {"cell_reading": version if isinstance(version, int) and not isinstance(version, bool)
-                and 0 < version < table_import.CELL_READING_VERSION else 0}
+        return {"cell_reading": False}
     return {"structure_reading": False}
 
 
@@ -2762,19 +2774,20 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
     record's disposition and every written fact), and then all of them
     together, all before a code is chosen: one changed reading gives its own
     code; several, or only their combination, give reading_repreview naming
-    them. A session saved under a retired interim cell reading (4, 5) counts
-    as changed.
+    them. A session saved under a retired interim cell reading (1-6) counts
+    as changed without a comparison.
     """
     changed, compared = [], []
     plan = parsed[0].attrs.get("table_plan")
 
-    def differs(options):
+    def differs(names):
         try:
-            old = former(**options)
+            old = former(**_readings_off(names, request))
         except ServiceError:
             return True
+        details = _reading_details(names)
         try:
-            return _reading_outcome(old) != _reading_outcome(parsed)
+            return _reading_outcome(old, details) != _reading_outcome(parsed, details)
         finally:
             _close_staging(old)
 
@@ -2788,19 +2801,24 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
                 changed.append(name)
                 continue
         compared.append(name)
-        if differs(_reading_off(name, request)):
+        if differs([name]):
             changed.append(name)
-    if not changed and len(compared) > 1 and differs(_readings_off(compared, request)):
+    if not changed and len(compared) > 1 and differs(compared):
         # No reading changes the rows alone, but together they do.
         changed = compared
+    if changed:
+        _refuse_readings(changed, request, import_id)
+
+
+def _refuse_readings(changed, request, import_id):
+    """409 for the changed readings: one gives its own code, several reading_repreview naming them."""
     if len(changed) == 1:
         code = _READING_GATES[changed[0]][1]
         raise ServiceError(409, code, _errors[code])
-    if changed:
-        # The job's message names them (_progress).
-        db.x("update import_sessions set request_json=? where import_id=?",
-             [_json({**request, _REPREVIEW_READINGS: changed}), import_id])
-        raise ServiceError(409, "reading_repreview", _errors["reading_repreview"])
+    # The job's message names them (_progress).
+    db.x("update import_sessions set request_json=? where import_id=?",
+         [_json({**request, _REPREVIEW_READINGS: list(changed)}), import_id])
+    raise ServiceError(409, "reading_repreview", _errors["reading_repreview"])
 
 
 def _run(import_id):
@@ -2860,7 +2878,6 @@ def _run(import_id):
                 except (OSError, ValueError):
                     raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
                 pending = _pending_readings(request) if is_table else []
-                former_session = table_structure_reading.RECEIPT_KEY in pending
 
                 def former(**off):
                     source.seek(0)
@@ -2869,15 +2886,17 @@ def _run(import_id):
                     try:
                         parsed = _parse(source, run_mode, run_mapping, **run_options)
                     except ServiceError:
-                        if not former_session or profile not in (*table_import.READING_PROFILES,
-                                                                 *table_import.ARCHIVE_STRUCTURE_PROFILES):
+                        # The current readings no longer read what the
+                        # session's own previewed (B4): a new preview, unless
+                        # those fail too. Which pending reading fails cannot
+                        # be told, so several are named together (review of
+                        # 26da7f0).
+                        concerned = [name for name in pending if name != table_structure_reading.RECEIPT_KEY
+                                     or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)]
+                        if not concerned:
                             raise
-                        # The current reading no longer reads what the former
-                        # one previewed (B4): a new preview, unless the former
-                        # reading fails too.
-                        _close_staging(former(**_readings_off(pending, request)))
-                        raise ServiceError(409, table_structure_reading.REPREVIEW,
-                                           _errors[table_structure_reading.REPREVIEW]) from None
+                        _close_staging(former(**_readings_off(concerned, request)))
+                        _refuse_readings(concerned, request, import_id)
                 if pending:
                     # A ready saved before a reading commits only what its own
                     # readings previewed (B4; review of dcd789e).

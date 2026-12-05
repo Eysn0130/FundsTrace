@@ -791,10 +791,10 @@ def _ledger_key(books, r, default_currency=""):
 # {name: the versions it may state}. A reading not named here is never stored.
 # "table_structure": table_structure_reading.POLICY. "cell_reading": the cell
 # reading (amount, currency, time spellings, formula results and joined
-# summaries) of table_import.CELL_READING_KEY; versions 4 and 5 were interim
+# summaries) of table_import.CELL_READING_KEY; versions 1-6 were interim
 # builds and are never committed.
 SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1"}),
-                   "cell_reading": frozenset({"cell-reading-v1", "cell-reading-v2", "cell-reading-v3", "cell-reading-v6"})}
+                   "cell_reading": frozenset({"cell-reading-v7"})}
 
 
 def valid_readings(readings):

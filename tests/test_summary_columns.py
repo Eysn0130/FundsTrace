@@ -265,16 +265,16 @@ def test_both_commit_routes_read_formula_text_cells_and_two_channel_columns_alik
 @pytest.mark.parametrize("tamper", ["older_reading", "no_reading"])
 def test_a_joined_binding_needs_the_cell_reading_that_writes_it(client, tmp_path, tamper):
     """Review of 9874ead (low 2): a joined summary binding is written only by
-    cell reading v6; a package whose source records an older reading, or
+    cell reading v7; a package whose source records an older reading, or
     none, with such a binding is refused."""
     from test_feedback_package import _archive, _members, _mutate
     cid = _case(client, f"Synthetic joined binding reading {tamper}")
     _import(client, cid, _split("摘要", "备注"), with_revision=True)
     members = _members(client.get(f"/api/cases/{cid}/export").content)
-    sql = ("update entries set readings_json=replace(readings_json,'cell-reading-v6','cell-reading-v3')"
+    sql = ("update entries set readings_json=replace(readings_json,'cell-reading-v7','cell-reading-v3')"
            if tamper == "older_reading" else "update entries set readings_json=null")
     _mutate(members, "import_sources", sql, tmp_path)
     response = client.post("/api/cases/import", files={"file": ("joined.fundcase", _archive(members))})
     assert response.status_code == 400, response.text
-    if tamper == "older_reading":
-        assert "拼接的说明原列依据须由单元格读法 v6 或更高写入" in response.text
+    if tamper == "no_reading":
+        assert "拼接的说明原列依据须由单元格读法 v7 或更高写入" in response.text

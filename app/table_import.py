@@ -3828,17 +3828,18 @@ class _StoredResults:
 # how one of its cells reads; a ready saved under an earlier version is asked
 # for a new preview instead of booking such rows unseen. Parser versions are
 # unchanged; stored receipts are not reinterpreted.
-# Versions: 1 amounts (F8), 2 currencies (F9), 3 times (F10), 6 workbook
-# formula results read in transaction fields only (F24) and the summary
-# columns joined as a commit without the layout revision joins them (F54).
-# 4 and 5 named broader readings of this branch's interim builds; a ready
-# saved under them is asked again.
+# Version 7 reads amounts (F8), currencies (F9), times (F10), workbook
+# formula results in transaction fields only (F24) and the summary columns
+# joined as a commit without the layout revision joins them (F54). Any change
+# of what the reading reads takes a new version; a number is never reused.
+# 1-6 named interim builds that never reached a release, and whose rules
+# changed under the same numbers: a ready saved under one is previewed again,
+# never compared (review of 26da7f0).
 CELL_READING_KEY = "_cell_reading_interpretation"
-CELL_READING_VERSION = 6
-# Interim builds of this reading; a session saved under one is previewed again.
-RETIRED_CELL_READINGS = frozenset({4, 5})
-# The name and version a committed source records for its cell reading
-# (importer.SOURCE_READINGS), e.g. {"cell_reading": "cell-reading-v6"}.
+CELL_READING_VERSION = 7
+RETIRED_CELL_READINGS = frozenset(range(1, 7))
+# The name and version a committed source records for the cell reading it
+# actually committed under (importer.SOURCE_READINGS): {"cell_reading": "cell-reading-v7"}.
 CELL_READING_RECEIPT_KEY = "cell_reading"
 
 
@@ -3847,18 +3848,18 @@ def cell_reading_policy(version):
 def _read_spelling(version):
     """Whether this read applies cell reading ``version``'s new spelling or rule.
 
-    False inside historical_cell_reading() below that version, where the
-    cell is read as the earlier reading read it (amounts 1, currencies 2,
-    times 3, formula results and joined summaries 6).
+    ``version`` names the list the rule came from (amounts 1, currencies 2,
+    times 3, formula results and joined summaries 6), all part of the cell
+    reading. False inside historical_cell_reading(), where every cell is read
+    as before the cell reading.
     """
-    cap = table_time_formats.READINGS_OFF.get()
-    return cap is None or version <= cap
+    return not table_time_formats.READINGS_OFF.get()
 
 
 @contextlib.contextmanager
-def historical_cell_reading(off=True, *, version=0):
-    """Read every cell as cell reading ``version`` did, 0 before any (for the commit's reading gate)."""
-    token = table_time_formats.READINGS_OFF.set(int(version or 0) if off else None)
+def historical_cell_reading(off=True):
+    """Read every cell as before the cell reading (for the commit's reading gate)."""
+    token = table_time_formats.READINGS_OFF.set(bool(off))
     try:
         yield
     finally:

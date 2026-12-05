@@ -141,7 +141,7 @@ def test_a_ready_saved_before_formula_results_were_read_asks_for_a_new_preview(c
     assert _flows(client, cid) == {}
 
 
-@pytest.mark.parametrize("stored", [None, 3, 4])
+@pytest.mark.parametrize("stored", [None, 3, 6])
 def test_each_committed_source_records_its_cell_reading_through_a_package(client, stored):
     """Review of 6a27b30 (medium 5): the cell reading a session was prepared
     under is recorded with the committed source, in the receipt and in
@@ -157,12 +157,12 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
         db.x("update import_sessions set request_json=? where import_id=?",
              [json.dumps(request, ensure_ascii=False), view["import_id"]])
     job = _commit(client, cid, view)
-    if stored == 4:
-        # An interim build's reading is never committed: preview again.
+    if stored is not None:
+        # An interim build's reading (1-6) is never committed: preview again.
         assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
         return
     # The structure reading records itself beside it in the same layer.
-    expected = {"cell_reading": f"cell-reading-v{stored or table_import.CELL_READING_VERSION}",
+    expected = {"cell_reading": f"cell-reading-v{table_import.CELL_READING_VERSION}",
                 "table_structure": "table-structure-reading-v1"}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     records = f"/api/v1/cases/{cid}/imports/{view['import_id']}/records"
@@ -189,7 +189,7 @@ def test_a_package_with_an_unknown_source_reading_is_refused(client, tmp_path):
     cid = _case(client, "Synthetic unknown reading")
     assert _commit(client, cid, _preview(client, cid, _workbook(rows)))["stage"] == "done"
     members = _members(client.get(f"/api/cases/{cid}/export").content)
-    _mutate(members, "import_sources", """update entries set readings_json='{"cell_reading":"cell-reading-v4"}'""", tmp_path)
+    _mutate(members, "import_sources", """update entries set readings_json='{"cell_reading":"cell-reading-v6"}'""", tmp_path)
     response = client.post("/api/cases/import", files={"file": ("reading.fundcase", _archive(members))})
     assert response.status_code == 400, response.text
 

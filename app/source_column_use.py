@@ -17,7 +17,7 @@ TEXT_FIELDS = ("summary", "channel")
 TEXT_STATES = {"rule", "manual", "joined", "retained", "excluded", "pending", "corroborating"}
 JOIN_SEPARATOR = "；"
 # The cell reading (table_import.CELL_READING_VERSION) that writes joined bindings.
-JOINED_CELL_READING = 6
+JOINED_CELL_READING = 7
 
 
 def joined(fields):

@@ -46,7 +46,7 @@ def test_a_newer_reading_that_reads_the_rows_alike_commits(client):
     response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("alike.xls", blob)})
     assert response.status_code == 200, response.text
     view = response.json()
-    _saved_readings(view, {"cell_reading": 3, "table_structure": 1})
+    _saved_readings(view, {"table_structure": 1})
     job = _commit(client, cid, view)
     assert job["stage"] == "done", job
     flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
@@ -95,11 +95,7 @@ def test_the_historical_cell_reading_reads_cells_as_before():
     assert outcomes[False] == [("accepted", "transaction_valid")] * 4
     assert outcomes[True] == [("unresolved", "invalid_amount"), ("unresolved", "invalid_time"),
                               ("unresolved", "invalid_currency"), ("unresolved", "formula_value")]
-    with table_import.historical_cell_reading(version=3):
-        plans = (table_import.parse(io.BytesIO(text), suffix=".csv"),
-                 table_import.parse(io.BytesIO(blob), suffix=".xlsx", profile=table_import.PROFILE))
-    assert [(record["disposition"], record["reason_code"]) for plan in plans for record in plan["records"]] == [
-        *[("accepted", "transaction_valid")] * 3, ("unresolved", "formula_value")]
+
 
 
 _HEAD = "交易流水号,交易时间,付款账号,收款账号,交易金额"
@@ -131,21 +127,58 @@ def test_a_session_from_before_both_readings_is_refused_by_the_reading_that_chan
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
 
 
-def test_a_session_compares_against_the_cell_reading_it_recorded(client):
-    """Review of 0f2fd7e (low 1): a session prepared under cell reading 3
-    reads RMB100.00 (reading 1) as the current reading does and commits; a
-    formula amount, read by its stored result only since reading 6, asks
-    for a new preview."""
-    from test_formula_results import HEAD, _workbook
-    cid = _case(client, "Synthetic recorded cell reading")
-    view = _preview(client, cid, f"{_HEAD}\n{_ROW},RMB100.00\n")
-    _saved_readings(view, {"cell_reading": 3, "table_structure": 1})
+@pytest.mark.parametrize("version", [1, 2, 3, 4, 5, 6, 7])
+def test_a_session_under_a_retired_cell_reading_is_previewed_again(client, version):
+    """Review of 26da7f0 (medium): the interim cell readings 1-6 changed
+    their rules under the same numbers and cannot be reproduced, so a session
+    saved under one is asked for a new preview without a comparison, even
+    where the rows would read alike; version 7 commits."""
+    cid = _case(client, f"Synthetic retired cell reading {version}")
+    view = _preview(client, cid, f"{_HEAD}\n{_ROW},100.00\n")
+    _saved_readings(view, {"cell_reading": version, "table_structure": 1})
     job = _commit(client, cid, view)
-    assert job["stage"] == "done", job
-    blob = _workbook([HEAD, ["SYN-4", "2024-01-05 09:00:00", "SYN-A", "SYN-B", "=100+20", "1000.00"]], {"E2": ("", "120")})
-    response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("formula.xlsx", blob)})
-    assert response.status_code == 200, response.text
-    view = response.json()
-    _saved_readings(view, {"cell_reading": 3, "table_structure": 1})
+    if version == 7:
+        assert job["stage"] == "done", job
+        assert job["result"]["readings"]["cell_reading"] == "cell-reading-v7"
+    else:
+        assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
+        assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+
+
+@pytest.mark.parametrize(("text", "detail"), [
+    (f"{_HEAD},币种\n{_ROW},abc,CNH\n", "invalid_currency"),
+    (f"{_HEAD},余额\n{_ROW},100.00,100.00元\n", "invalid_balance"),
+], ids=["currency", "balance"])
+def test_a_reading_that_changes_only_the_issues_a_record_shows_is_refused(client, text, detail):
+    """Review of 26da7f0 (low 1): the comparison saw each record's
+    disposition and reason only, so a reading that only removed one of the
+    issues the record shows (CNH beside an invalid amount; a balance written
+    with 元) let the session commit what its preview never showed."""
+    cid = _case(client, f"Synthetic issue change {detail}")
+    view = _preview(client, cid, text)
+    _saved_readings(view, {"table_structure": 1})
     job = _commit(client, cid, view)
     assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
+
+
+def test_a_session_the_current_cell_reading_cannot_parse_is_previewed_again(client, monkeypatch):
+    """Review of 26da7f0 (low 2): only a pending structure reading was tried
+    when the current reading could not parse a session's source; a session
+    predating the cell reading alone met the parse error itself. The cell
+    reading's failure is synthetic here: no ordinary spelling fails yet."""
+    from app import table_import
+    cid = _case(client, "Synthetic current cell reading fails")
+    view = _preview(client, cid, f"{_HEAD}\n{_ROW},100.00\n")
+    _saved_readings(view, {"table_structure": 1})
+    parse = table_import.parse
+
+    def failing(*args, **kwargs):
+        if table_import._read_spelling(1):
+            raise table_import.TableImportError("合成：当前单元格读法读不了")
+        return parse(*args, **kwargs)
+    monkeypatch.setattr(table_import, "parse", failing)
+    from app import import_preview_cache
+    import_preview_cache.discard()  # the commit reads the source again
+    job = _commit(client, cid, view)
+    assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0

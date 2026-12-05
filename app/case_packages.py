@@ -981,7 +981,7 @@ def _table_journals(check, paths):
     from . import pdf_text_observations
     source_profiles = {source_id: profile for source_id, profile, _time, _digest in tables}
     # The cell reading version each table source records (readings layer):
-    # only cell-reading-v6 writes joined summary bindings (review of 9874ead).
+    # only cell-reading-v7 writes joined summary bindings (review of 9874ead).
     cell_readings = {}
     if SOURCE_READINGS_COL in {row[0] for row in check.execute("describe import_sources").fetchall()}:
         for source_id, value in check.execute(f"""select source_id,{SOURCE_READINGS_COL} from import_sources
@@ -1446,7 +1446,7 @@ def _table_journals(check, paths):
                     _invalid("说明原列用途与登记位置不符")
                 if (source_column_use.joined(text_fields)
                         and cell_readings.get(source_id, 0) < source_column_use.JOINED_CELL_READING):
-                    _invalid("拼接的说明原列依据须由单元格读法 v6 或更高写入")
+                    _invalid("拼接的说明原列依据须由单元格读法 v7 或更高写入")
                 if source_profiles[source_id] not in table_import.SUPPORTED_PROFILES:
                     _invalid("说明原列用途超出已登记表格")
                 detail_fields |= {source_column_use.TEXT_DETAIL}
