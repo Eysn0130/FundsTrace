@@ -21,6 +21,7 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 const json = (body: unknown): RequestInit => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+const previewHeaders = (previewId?: string): RequestInit => previewId ? { headers: { 'X-FundsTrace-Preview-Id': previewId } } : {};
 const casePath = (id: string) => `/cases/${encodeURIComponent(id)}`;
 const reportQuery = (query: FundsReportQueryV1, pageSize: number) => { const params = new URLSearchParams({
   member_path: query.memberPath, page: String(query.page ?? 1), page_size: String(pageSize),
@@ -62,14 +63,15 @@ export const api = {
   stats: (id: string, signal?: AbortSignal) => request<CaseStats>(`${casePath(id)}/stats`, { signal }),
   flows: (id: string, filters: { account: string; kw: string; page: number }, signal?: AbortSignal) =>
     request<FlowPage>(`${casePath(id)}/flows?${new URLSearchParams({ ...filters, page: String(filters.page), page_size: '50', granularity: 'events' })}`, { signal }),
-  preview: (id: string, file: File, signal?: AbortSignal) => {
+  // The optional preview id lets the import progress channel report rows read.
+  preview: (id: string, file: File, signal?: AbortSignal, previewId?: string) => {
     const body = new FormData(); body.append('file', file);
-    return request<ImportPreview>(`${casePath(id)}/imports/preview`, { method: 'POST', body, signal });
+    return request<ImportPreview>(`${casePath(id)}/imports/preview`, { method: 'POST', body, signal, ...previewHeaders(previewId) });
   },
-  previewDirectory: (id: string, files: File[], signal?: AbortSignal) => {
+  previewDirectory: (id: string, files: File[], signal?: AbortSignal, previewId?: string) => {
     const body = new FormData();
     for (const file of files) body.append('files', file, file.webkitRelativePath || file.name);
-    return request<ImportPreview>(`${casePath(id)}/imports/directory/preview`, { method: 'POST', body, signal });
+    return request<ImportPreview>(`${casePath(id)}/imports/directory/preview`, { method: 'POST', body, signal, ...previewHeaders(previewId) });
   },
   repreview: (id: string, importId: string, body: RepreviewRequest, signal?: AbortSignal) =>
     request<ImportPreview>(`${casePath(id)}/imports/${encodeURIComponent(importId)}/preview`, { ...json(body), signal }),

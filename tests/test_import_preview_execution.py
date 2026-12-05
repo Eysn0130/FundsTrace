@@ -70,19 +70,28 @@ def no_unowned_files(database):
 
 
 @pytest.mark.parametrize("directory,legacy", [(False, False), (True, False), (False, True), (True, True)])
-def test_preview_allows_light_request_and_rejects_another_large_preview(
+def test_preview_allows_light_request_and_queues_another_large_preview(
         database, make_case, monkeypatch, directory, legacy):
+    # A second large preview now waits for the admitted one (previously 409
+    # preview_busy); it never parses alongside it.
     cid = make_case("Synthetic preview admission")
     entered, release, calls = block_parse(monkeypatch)
     # A safety release also lets the original blocking implementation fail
     # normally, without hanging the test process's event loop.
     safety = threading.Timer(3, release.set)
     safety.start()
+    finished = []
 
     async def scenario():
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://synthetic") as client:
             url, files = request_files(cid, directory, legacy)
-            pending = asyncio.create_task(client.post(url, files=files))
+
+            async def send(label, url, files):
+                response = await client.post(url, files=files)
+                finished.append(label)
+                return response
+
+            pending = asyncio.create_task(send("first", url, files))
             try:
                 await entered_worker(entered)
                 light = await client.get("/api/v1/cases")
@@ -90,21 +99,25 @@ def test_preview_allows_light_request_and_rejects_another_large_preview(
                 assert not release.is_set(), "light request waited for synchronous preview"
                 assert not pending.done()
                 other_url, other_files = request_files(cid, not directory, not legacy)
-                rejected = await client.post(other_url, files=other_files)
-                assert rejected.status_code == 409, rejected.text
+                queued = asyncio.create_task(send("second", other_url, other_files))
+                await asyncio.sleep(0.3)
+                assert not queued.done() and not release.is_set()
                 assert len(calls) == 1
             finally:
                 release.set()
                 response = await pending
             assert response.status_code == 200, response.text
             assert response.json()["automatic"]
+            waited = await queued
+            assert waited.status_code == 200, waited.text
+            assert finished == ["first", "second"]
 
     try:
         asyncio.run(scenario())
     finally:
         release.set()
         safety.cancel()
-    assert database.q_raw("select stage,attempt from import_sessions") == [{"stage": "ready", "attempt": 0}]
+    assert database.q_raw("select stage,attempt from import_sessions") == [{"stage": "ready", "attempt": 0}] * 2
     no_financial_write(database)
 
 
@@ -223,8 +236,12 @@ def test_cancelled_public_preview_keeps_handle_until_worker_cleans_up(
                 assert not pending.done()
                 if cancel_kind == "asyncio":
                     pending.cancel()  # Repeated Task.cancel must also keep ownership.
+                # Another preview waits for the slot (previously 409); the
+                # cancelled worker still holds it.
                 url, files = request_files(cid, directory=True)
-                assert (await client.post(url, files=files)).status_code == 409
+                queued = asyncio.create_task(client.post(url, files=files))
+                await asyncio.sleep(0.3)
+                assert not queued.done()
             finally:
                 release.set()
                 if cancel_kind == "asyncio":
@@ -232,9 +249,15 @@ def test_cancelled_public_preview_keeps_handle_until_worker_cleans_up(
                         await pending
                 else:
                     await pending
+            waited = await queued
             assert sources[0].closed
-            assert database.q_raw("select count(*) n from import_sessions") == [{"n": 0}]
-            no_unowned_files(database)
+            assert waited.status_code == 200, waited.text
+            assert database.q_raw("select count(*) n from import_sessions") == [{"n": 1}]
+            # Only the queued preview's registered original remains.
+            assert [path.name for path in database.DATA_DIR.glob("uploads/*")] == [waited.json()["import_id"] + ".zip"]
+            import_preview_cache.discard()  # The queued preview's own cached plan.
+            assert not list(database.DATA_DIR.glob("funds-trace-*"))
+            assert import_preview_cache._slot is None
             # Admission is released only after the cancelled worker is done.
             url, files = request_files(cid)
             response = await client.post(url, files=files)
@@ -245,7 +268,8 @@ def test_cancelled_public_preview_keeps_handle_until_worker_cleans_up(
     finally:
         release.set()
         safety.cancel()
-    assert database.q_raw("select count(*) n from import_sessions") == [{"n": 1}]
+    # The queued preview and the final one; the cancelled request left none.
+    assert database.q_raw("select count(*) n from import_sessions") == [{"n": 2}]
     no_financial_write(database)
 
 
