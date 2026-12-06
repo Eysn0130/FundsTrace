@@ -362,6 +362,13 @@ try{
   const otherId=await caseSelect.locator('option').evaluateAll((options,id)=>options.find(o=>o.value!==id&&!o.disabled).value,sourceId);
   await agent.locator('#draft').fill('搜索回归 · 合成跨案草稿');
   await page.waitForFunction(()=>document.querySelector('#agentPreviewDock iframe:not([hidden])')?.contentWindow.agentPreviewPanel?.navigation?.searchRecords().some(r=>r.parts.includes('搜索回归 · 合成跨案草稿')));
+  // Returning to the case can expose its previous active thread before search
+  // navigation finishes. Leave a different thread active so the draft proves
+  // the result, rather than the case switch alone, selected the intended chat.
+  const sourceThread=agent.locator('#history');
+  if(await sourceThread.getAttribute('aria-expanded')!=='true')await sourceThread.click();
+  await agent.locator('.nav-thread[data-active=false] .nav-thread-pick').first().click();
+  assert.notEqual(await agent.locator('#draft').inputValue(),'搜索回归 · 合成跨案草稿');
   await caseSelect.selectOption(otherId);
   await page.waitForFunction(id=>document.querySelector('#agentPreviewDock iframe:not([hidden])')?.dataset.caseId===id,otherId);
   await agent.locator('#history[aria-controls=agentNavigation]').click();
