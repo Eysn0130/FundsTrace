@@ -15,9 +15,15 @@ FundsTrace 负责窗口、案件和画布入口、侧栏、主题、设置及领
 | 已接入普通桌面，macOS arm64 已验证 | 在同一设置窗口使用外观、会话、模型、权限与隐私、快捷键、关于与更新。主题与重点色即时生效；外观字体、会话预设与工具步骤按实际 DSH 设置呈现。配置预置或自定义 Provider，分别调整连接、模型目录和重试策略。 | [设置外壳](../static/appearance.js)、[会话设置](../static/conversation-settings.js)、[Provider 表单](../static/provider-options.js)、[私有 DSH 宿主](../desktop/harness/managed-runtime.mjs)。凭据由受管服务处理。 |
 | 已接入普通桌面，macOS arm64 已验证 | 全局搜索当前可访问案件。空输入展示最近聊天，输入后可按类型筛选。原生持久日志中的用户及助手正文可跨案搜索，点选后切回原案并定位到对应消息。有明确归属的历史进入搜索；已有 DSH 工作区可在「设置 → 会话 → 历史会话」显式关联。 | [共用搜索弹层](../static/agent-global-search.js)、[历史读取与定位](../static/session-history.js)、[原生会话访问](../desktop/harness/session-history.mjs)。普通桌面的历史阅读器按原生消息身份呈现可见正文；右侧完整交互 Agent 的富消息复用见下行。 |
 | 已在合成预览验证 | 右侧 Agent 可浮出或分栏，支持会话导航、置顶、搜索、新建与折叠；底部输入区保留案件／画布上下文。头像弹层、导航和控件复用主题 Token。中间区域实际导入 DSH 的用户消息、Assistant Markdown、步骤与工具卡片组件，输入区指令菜单复用上游 MenuView。 | [工作台与宿主](prototypes/agent-workbench/dock.js)、[上游组件导入](prototypes/agent-workbench/dsh/preview-fixture.tsx)、[上游版本与预览启动](prototypes/agent-workbench/README.md)。界面演示和受控 SDK 事件不等同于已交付真实外部 Provider 的端到端流式聊天。 |
-| 已在合成预览验证 | 插件与自动化进入右侧内部页面，左侧画布可继续操作。插件采用四卡入口、原 B「切面单体」图标、分行主副标题、启用项回显。自动化采用周计划和全部任务视角。设置分类与会话选中用整行底色；「新建会话」跟随主题色。 | [插件与周计划](prototypes/agent-workbench/navigation/README.md)、[DSH 接入对照及管理边界](prototypes/agent-workbench/navigation/DSH接入核对.md)。本地演示条目、真实宿主管理操作和正式安装链分别验收。 |
+| 已在合成预览验证 | 插件与自动化进入右侧内部页面，左侧画布可继续操作。插件提供四项内置配置、原 B「切面单体」图标、分行主副标题、启用项回显。自动化采用周计划和全部任务视角。设置分类与会话选中用整行底色；「新建会话」跟随主题色。 | [插件与周计划](prototypes/agent-workbench/navigation/README.md)、[DSH 接入对照及管理边界](prototypes/agent-workbench/navigation/DSH接入核对.md)。本地演示条目、真实宿主管理操作和正式安装链分别验收。 |
 | 待开发 | 正式前台 Agent 根据用户配置在内置模型和 API 模型之间选择，贯通实际回复、工具调用和流式输出。通过 FundsTrace 的 MCP、插件、Skills 或 CLI，让用户在右侧提出任务后能在左侧画布看到可核对的结果。 | 由 Claude 审阅可用的上游扩展点和现有 FundsTrace 画布操作，裁决需要哪些接口、谁授权、怎样定位和验证结果。产品不另建 Agent 引擎。 |
 | 独立后续工单 | 后台“2+1”的第三路默认 Qwen3.5-4B，可选择共享 Provider 中的具体模型；全局设定，远程复核按案件启用。两个首判仍先完成各自判断。 | [#163](https://github.com/Eysn0130/FundsTrace/issues/163)。模型适用性、复核 profile、资料范围、Skills、工具、重试与回退均交由 Claude 研究裁决。当前 PR 未上线第三路替换。 |
+
+### 已确认的前端样式
+
+以下是从本候选的合成工作台截取的图，可对照侧栏层级、输入框、消息与画布的比例、B 版插件图标、主副标题和周计划布局。浏览器标注框不属于产品状态。
+
+[工作台与会话](prototypes/agent-workbench/review/workbench.png) · [插件](prototypes/agent-workbench/review/plugins.png) · [自动化](prototypes/agent-workbench/review/automation.png)
 
 ## 请 Claude 优先审这四件事
 
