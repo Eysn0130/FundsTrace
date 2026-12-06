@@ -6,7 +6,6 @@ const { pipeline } = require('node:stream/promises');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const execFile = promisify(require('node:child_process').execFile);
-const asar = require('@electron/asar');
 const { verifyRuntime, manifestPin, verifyNode } = require('./verify-runtime.cjs');
 
 const windowsInstaller = 'https://download.deepseek.com/dsh-desk/bin/win-x64/stable/deepseek-harness-0.2.2-rc.5-win-x64.exe';
@@ -59,6 +58,7 @@ async function stageRuntime(output, platform = process.platform, arch = process.
     if (!resources && platform === 'darwin') resources = '/Applications/DeepSeek Harness.app/Contents/Resources';
     if (!resources && platform === 'win32' && options.allowDownload) resources = await windowsResources(unpack);
     if (!resources) throw Error('Stage the versioned Harness distribution before starting development');
+    const asar = require('@electron/asar');
     const archive = path.join(resources, 'app.asar');
     const metadata = asar.extractFile(archive, path.join('dsh','desktop-runtime.json'));
     if (createHash('sha256').update(metadata).digest('hex') !== pin) throw Error('Wrong upstream DSH runtime manifest');
