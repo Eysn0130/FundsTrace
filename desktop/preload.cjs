@@ -19,6 +19,9 @@ ipcRenderer.on(appearanceChannel, (_event, change) => {
   for (const callback of appearanceListeners) { try { callback(lastAppearance); } catch { /* One subscriber cannot interrupt delivery. */ } }
 });
 const preferences = Object.freeze({
+  changeAppearance: changes => ipcRenderer.sendSync(channel,'change-appearance','fund_appearance',changes),
+  compareAndSetShortcuts: (expected, value) => ipcRenderer.sendSync(
+    channel, 'compare-shortcuts', 'fund_conversation_shortcuts', [expected, value]) === true,
   getItem: key => ipcRenderer.sendSync(channel, 'get', String(key)),
   setItem: (key, value) => {
     if (ipcRenderer.sendSync(channel, 'set', String(key), String(value)) !== true) throw new Error('偏好设置保存失败');
@@ -68,4 +71,16 @@ contextBridge.exposeInMainWorld('FundsDesktopSources', Object.freeze({
   prepare: ({ caseId, sourceId }) => ipcRenderer.invoke(sourceChannel, 'prepare', { caseId, sourceId }),
   perform: ({ ticket, action }) => ipcRenderer.invoke(sourceChannel, 'perform', { ticket, action }),
   release: ticket => ipcRenderer.invoke(sourceChannel, 'release', { ticket }),
+}));
+const harnessChannel = 'funds-trace:harness-settings';
+contextBridge.exposeInMainWorld('FundsDesktopHarnessSettings', Object.freeze({
+  read: () => ipcRenderer.invoke(harnessChannel, 'read'),
+  change: action => ipcRenderer.invoke(harnessChannel, 'change', action),
+  history: action => ipcRenderer.invoke(harnessChannel, 'history', action),
+  subscribe: callback => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = () => callback();
+    ipcRenderer.on(harnessChannel, listener);
+    return () => ipcRenderer.removeListener(harnessChannel, listener);
+  },
 }));

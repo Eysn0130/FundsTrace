@@ -11,6 +11,20 @@ const vm = require('node:vm');
 const { launchConfig, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, HEADER, windowBounds } = require('../host-policy.cjs');
 const { startBackend, verifyHealth } = require('../backend.cjs');
 
+test('the staged Harness Node distribution rejects files outside its two-file inventory', async t => {
+  const {verifyNode} = require('../harness/verify-runtime.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-node-inventory-'));
+  t.after(() => fs.rmSync(dir, {recursive:true, force:true}));
+  fs.mkdirSync(path.join(dir, 'bin'));
+  fs.writeFileSync(path.join(dir, 'bin/node'), 'fixture');
+  fs.writeFileSync(path.join(dir, 'LICENSE'), 'fixture');
+  for (const extra of ['extra.log', 'bin/extra.log']) {
+    fs.writeFileSync(path.join(dir, extra), 'fixture');
+    await assert.rejects(verifyNode(dir, 'darwin', 'arm64'), /Unexpected file in DSH Node distribution/);
+    fs.unlinkSync(path.join(dir, extra));
+  }
+});
+
 const origin = 'http://127.0.0.1:54321';
 
 test('initial window and minimum sizes fit a small logical work area without double DPI scaling', () => {
@@ -296,6 +310,7 @@ test('distribution manifest prevents cross-platform packaging and includes host 
   assert.notEqual(builder.win.signAndEditExecutable, false, 'unsigned packaging must retain executable version resources');
   assert.deepEqual(builder.extraResources, [
     { from: path.resolve(__dirname, '../../build/desktop/backend/funds-trace-backend'), to: 'backend', filter: ['**/*'] },
+    { from: path.resolve(__dirname, '../harness'), to: 'harness-adapter', filter: ['managed-runtime.mjs','child-lifetime.mjs','settings-service.mjs','settings-host.mjs','session-history.mjs'] },
     { from: path.resolve(__dirname, '../licenses/Apache-2.0.txt'), to: 'licenses/Analytix-Apache-2.0.txt' }
   ]);
   // Missing native backend must fail rather than create an Electron-only package.

@@ -1,0 +1,27 @@
+/* Session and collapse controls share a face, with the glyph anchored at the outer edge. */
+button.agent-corner{
+ position:relative;z-index:1;display:flex;align-items:center;justify-content:flex-start;
+ flex:0 1 auto;width:38px;height:38px;min-width:38px;max-width:calc(50% - 38px);
+ gap:8px;padding:0 9px;overflow:hidden;border:0;border-radius:22px;
+ color:#ebedf0;background:radial-gradient(ellipse at 36% 22%,#303237,#24262a 66%,#202226);
+ box-shadow:inset 0 -2px 5px #0004;
+}
+button.agent-fold{flex:none;justify-content:center;padding:0}
+.agent-corner>:is(img,svg){flex:none;width:20px;height:20px}
+.agent-corner>span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;opacity:0;font-size:var(--font-size-body);font-weight:550}
+button.agent-corner:is(:hover,:focus-visible,[aria-expanded=true]){
+ background:linear-gradient(150deg,#323439,#27292d);box-shadow:inset 0 -1px 3px #0004
+}
+button.identity:is(:hover,:focus-visible,[aria-expanded=true]){width:112px}
+.identity:is(:hover,:focus-visible,[aria-expanded=true])>span{opacity:1}
+button.agent-corner[aria-expanded=true]{background:var(--selection-surface);color:var(--text-primary)}
+@media(prefers-reduced-motion:no-preference){
+ .agent-corner{transition:width .22s cubic-bezier(.2,.7,.2,1)}
+ .agent-corner>span{transition:opacity .13s}
+}
+@media(forced-colors:active){button.agent-corner{outline:1px solid ButtonText}}
+html[data-ft-theme=light] button.agent-corner {
+ color:var(--text-primary); background:var(--surface-control); box-shadow:none;
+}
+html[data-ft-theme=light] button.agent-corner:is(:hover,:focus-visible){background:var(--surface-control-hover)}
+html[data-ft-theme=light] button.agent-corner[aria-expanded=true]{background:var(--selection-surface)}

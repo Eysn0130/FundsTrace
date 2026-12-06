@@ -3,6 +3,7 @@
 const { app, Menu, dialog, session, screen, ipcMain, nativeTheme, shell } = require('electron');
 const path = require('node:path');
 const os = require('node:os');
+const { pathToFileURL } = require('node:url');
 const fs = require('node:fs/promises');
 const { mkdtempSync, mkdirSync } = require('node:fs');
 const { randomUUID } = require('node:crypto');
@@ -32,7 +33,7 @@ app.setAppUserModelId('com.eysn.fundstrace');
 const synthetic = process.argv.includes('--synthetic');
 let backend, preparation, temporaryRoot = trialRoot, quitting = false, shutdownComplete = false, fatalShown = false;
 let updateService, installUpdate = false, updateTimer;
-let sourceCopyService, modelService;
+let sourceCopyService, modelService, harnessSettings;
 const owned = new Set();
 const windows = new Set();
 const shells = new Map();
@@ -59,8 +60,9 @@ else {
         await sourceCopyService?.dispose();
         // Aborts transfers and records resumable progress before the process exits.
         await modelService?.dispose();
+        const harnessStopped = await harnessSettings?.dispose();
         const graceful = await backend?.stop();
-        if (installUpdate && graceful !== true) {
+        if (installUpdate && (graceful !== true || harnessStopped === false)) {
           installUpdate = false;
           dialog.showErrorBox('FundsTrace 更新', '数据服务未能正常退出，本次未启动安装。请重新打开应用，确认导入和导出已完成后重试更新。');
         }
@@ -366,7 +368,7 @@ else {
       ipcMain.on(CHANNEL, (event, operation, key, value) => {
         const result = preferenceRequest(preferences, event, origin, owned, operation, key, value);
         event.returnValue = result;
-        if (result === true && key === 'fund_appearance' && ['set', 'remove'].includes(operation)) applyAppearance();
+        if (key === 'fund_appearance' && (result === true || operation === 'change-appearance' && typeof result === 'string')) applyAppearance();
       });
       const updatesEnabled = app.isPackaged && process.platform === 'win32' && !synthetic;
       updateService = updates.updateController({
@@ -426,6 +428,68 @@ else {
         if (action === 'state') return modelService.snapshot();
         const owner = [...windows].find(win => shells.get(win)?.contents === event.sender) || null;
         return modelService.action(action, owner);
+      });
+      const harnessChannel = 'funds-trace:harness-settings';
+      const nodeBinary = process.platform === 'win32' ? 'node.exe' : 'node';
+      let harnessPaths;
+      async function runtimePaths() {
+        if (app.isPackaged) return {
+          runtimeDir:path.join(process.resourcesPath, 'harness-runtime'),
+          executable:path.join(process.resourcesPath, 'harness-node', 'bin', nodeBinary),
+        };
+        if (process.env.FUNDS_TRACE_HARNESS_RUNTIME && process.env.FUNDS_TRACE_HARNESS_NODE) {
+          const { verifyRuntime, verifyNode } = require('./harness/verify-runtime.cjs');
+          const runtimeDir = process.env.FUNDS_TRACE_HARNESS_RUNTIME;
+          const nodeDir = path.resolve(path.dirname(process.env.FUNDS_TRACE_HARNESS_NODE), '..');
+          await verifyRuntime(runtimeDir, process.platform, process.arch);
+          await verifyNode(nodeDir, process.platform, process.arch);
+          return {runtimeDir, executable:path.join(nodeDir, 'bin', nodeBinary)};
+        }
+        const stage = path.resolve(__dirname, '../build/desktop/harness', process.platform + '-' + process.arch + '-rc5');
+        return require('./harness/stage-runtime.cjs').stageRuntime(stage);
+      }
+      function notifyHarnessChange() {
+        for (const host of shells.values()) {
+          const contents = host.contents;
+          if (!quitting && !contents.isDestroyed() && pageAllowed(contents.getURL(), origin)) contents.send(harnessChannel);
+        }
+      }
+      ipcMain.handle(harnessChannel, async (event, action, value) => {
+        const isCurrent = () => !quitting && updates.allowed(event, origin, owned);
+        if (!isCurrent() || !['read', 'change', 'history'].includes(action)) throw Error('设置不可用');
+        try {
+          const adapterRoot = app.isPackaged ? path.join(process.resourcesPath, 'harness-adapter') : path.join(__dirname, 'harness');
+          const { managedSettings } = await import(pathToFileURL(path.join(adapterRoot, 'managed-runtime.mjs')).href);
+          if (!isCurrent()) throw Error('设置不可用');
+          if (!harnessSettings) {
+            harnessPaths ??= Promise.resolve().then(runtimePaths).catch(error => { harnessPaths = undefined; throw error; });
+            const paths = await harnessPaths;
+            if (!isCurrent()) throw Error('设置不可用');
+            harnessSettings ??= managedSettings({...paths,
+              profileDir:path.join(temporaryRoot || app.getPath('userData'), 'agent-harness'), onChange:notifyHarnessChange});
+          }
+          if(action==='history'){
+            if(!['search','read','workspaces','link','unlink'].includes(value?.op))throw Error('DSH_INVALID');
+            const caseAccess=async()=>{
+              const response=await fetch(origin+'/api/cases',{headers:{[HEADER]:token},redirect:'error'});
+              if(!response.ok||!isCurrent())throw Error('DSH_UNAVAILABLE');
+              const rows=await response.json();
+              return {scopes:rows.filter(c=>c.scoped_canvas_id==null&&c.created_at).map(c=>({id:String(c.id),created:c.created_at})),
+                allowLink:rows.every(c=>c.scoped_canvas_id==null)};
+            };
+            const access=await caseAccess();
+            const result=await harnessSettings.request('history',{action:value,...access},isCurrent);
+            if(!isCurrent()||JSON.stringify(access)!==JSON.stringify(await caseAccess()))throw Error('DSH_CONFLICT');
+            return result;
+          }
+          const result = await harnessSettings.request(action, value, isCurrent);
+          if (!isCurrent()) throw Error('设置不可用');
+          return result;
+        } catch (error) {
+          const publicCodes = ['DSH_INVALID', 'DSH_CONFIRMATION_REQUIRED', 'DSH_UNAVAILABLE', 'DSH_CONFLICT',
+            'DSH_CREDENTIAL_WRITE_FAILED', 'DSH_CREDENTIAL_CLEANUP_FAILED', 'DSH_CREDENTIAL_REQUIRED', 'DSH_REJECTED', 'DSH_TIMEOUT', 'DSH_DISCONNECTED'];
+          throw Error(publicCodes.includes(error?.code) ? error.code : 'DSH_UNAVAILABLE');
+        }
       });
       const workbench = waitForWorkbench(primary, origin, { ipcMain, contents: primaryContents });
       try {

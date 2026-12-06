@@ -35,12 +35,12 @@ UI_ICON_NAMES = (
     "zoom-reset", "eye", "eye-off", "eye-restore", "legend", "map", "calendar",
     "target", "font-text", "home", "folder", "minimap-map", "minimap-minus", "minimap-plus",
     "folder-plus", "hash", "external-open", "withdraw-batch",
-    "rail-navigation", "rail-update", "rail-model",
+    "rail-navigation", "rail-update", "rail-model", "sun", "messages", "keyboard",
     "import-file-type-xls", "import-file-type-csv", "import-file-type-tsv", "import-file-type-txt", "import-file-type-generic", "import-file-type-pdf", "import-file-zip",
     "import-circle-check", "import-circle-x", "import-circle-alert", "import-circle-filled", "import-circle-minus", "import-circle", "import-circle-dot", "import-clock", "import-loader",
 )
 STATIC_NAMES = (
-    "navigation.css", "appearance.css", "appearance.js", "analysis-link.js", "import-workflow.js", "unified-import.js", "import-workspace.css",
+    "navigation.css", "appearance.css", "appearance.js", "conversation-settings.css", "conversation-settings.js", "provider-options.js", "conversation-shortcuts.js", "agent-global-search.js", "session-history.js", "session-history-entry.js", "session-history.css", "analysis-link.js", "import-workflow.js", "unified-import.js", "import-workspace.css",
     "workspace-drafts.js", "workspace-session.js", "account-workspace.js", "app-navigation.js",
     "feedback-core.mjs", "feedback-ui.mjs", "feedback-workspace.js", "feedback-dialogs.js", "feedback.css",
     "index.html", "analysis.html", "license.html", "license.js", "app.js",

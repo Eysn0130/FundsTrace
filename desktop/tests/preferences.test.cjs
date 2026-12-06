@@ -118,11 +118,11 @@ test('sandbox preload exposes only the narrow preferences API', () => {
     window: { addEventListener() {} },
     require(name) {
       assert.equal(name, 'electron');
-      return { contextBridge: { exposeInMainWorld(name, value) { assert.ok(['FundsDesktopPreferences', 'FundsPreferences', 'FundsDesktopUpdates', 'FundsDesktopModels', 'FundsDesktopSources'].includes(name)); if (name === 'FundsDesktopPreferences') exposed = value; } },
+      return { contextBridge: { exposeInMainWorld(name, value) { assert.ok(['FundsDesktopPreferences', 'FundsPreferences', 'FundsDesktopUpdates', 'FundsDesktopModels', 'FundsDesktopSources', 'FundsDesktopHarnessSettings'].includes(name)); if (name === 'FundsDesktopPreferences') exposed = value; } },
         ipcRenderer: { on() {}, sendSync(...args) { calls.push(args); return args[1] === 'get' ? '2' : true; } } };
     },
   });
-  assert.deepEqual(Object.keys(exposed), ['getItem', 'setItem', 'removeItem', 'subscribe']);
+  assert.deepEqual(Object.keys(exposed).sort(), ['changeAppearance','compareAndSetShortcuts','getItem','removeItem','setItem','subscribe']);
   assert.equal(Object.isFrozen(exposed), true);
   assert.equal(exposed.getItem('fund_case'), '2'); exposed.setItem('fund_case', 3); exposed.removeItem('fund_edge_label');
   assert.deepEqual(calls, [[CHANNEL, 'get', 'fund_case'], [CHANNEL, 'set', 'fund_case', '3'], [CHANNEL, 'remove', 'fund_edge_label']]);
@@ -154,4 +154,22 @@ test('business appearance subscriptions buffer committed values without exposing
   const remove=api.subscribe(value=>values.push(JSON.parse(JSON.stringify(value))));
   assert.deepEqual(values,[{key:'fund_appearance',value:raw}]);
   remove();notify({}, {key:'fund_appearance',value:raw});assert.equal(values.length,1);
+});
+
+test('appearance changes merge individual fields against the owned store', t => {
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'funds-appearance-fields-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  const store=preferenceStore(directory), origin='http://127.0.0.1:38717';
+  const owned=new Set([42,43]);
+  const edit=(id,fields)=>{
+    const frame={url:origin+'/'},sender={id,isDestroyed:()=>false,mainFrame:frame};
+    return preferenceRequest(store,{sender,senderFrame:frame},origin,owned,'change-appearance','fund_appearance',fields);
+  };
+  assert.equal(JSON.parse(edit(42,{theme:'light'})).theme,'light');
+  const expected={version:1,theme:'light',accent:'teal',translucency:false};
+  assert.deepEqual(JSON.parse(edit(43,{accent:'teal'})),expected);
+  assert.equal(edit(41,{theme:'system'}),null);
+  assert.equal(edit(42,{accent:'blue',arbitrary:1}),null);
+  assert.equal(edit(42,{translucency:'yes'}),null);
+  assert.deepEqual(JSON.parse(preferenceStore(directory).getItem('fund_appearance')),expected);
 });

@@ -7073,7 +7073,7 @@ function switchTab(name) {
   $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
   $('#tab-search').style.display = name === 'search' ? 'flex' : 'none';
   $('#tab-batches').style.display = name === 'batches' ? 'flex' : 'none';
-  if (name === 'batches') loadBatches().catch(() => {});
+  if (name === 'batches') return loadBatches().catch(() => {});
 }
 
 /* One export task owns its captured case/canvas, even while the dialog is hidden. */
