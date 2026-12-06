@@ -349,7 +349,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 @media (prefers-reduced-motion: reduce) { .data-tools-dialog[open], .data-tools-progress .ui-icon { animation: none !important; } }
 
 /* ---------- Four-tab ribbon and single-row compact tools ---------- */
-.workspace-toolbar { --ribbon-context-height: 44px; --ribbon-panel-height: 92px; position: relative; flex: 0 0 auto; min-width: 0; height: calc(var(--ribbon-context-height) + var(--ribbon-panel-height) + 1px); background: var(--surface); border-bottom: 1px solid var(--border); z-index: 21; transition: height var(--workspace-ease); }
+.workspace-toolbar { --ribbon-context-height: 44px; --ribbon-panel-height: 92px; position: relative; flex: 0 0 auto; min-width: 0; height: calc(var(--ribbon-context-height) + var(--ribbon-row-height, var(--ribbon-panel-height)) + var(--ribbon-rail-height, 0px) + 1px); background: var(--surface); border-bottom: 1px solid var(--border); z-index: 21; transition: height var(--workspace-ease); }
 /* Fit the slot without scaling text, controls or hit areas. */
 #topbar, .workspace-toolbar { width: var(--toolbar-fit-width, 100%); }
 #graphToolbar { height: 100%; min-width: 0; }
@@ -460,7 +460,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .ribbon-quick .ribbon-action span { display: none; }
 .ribbon-quick .ribbon-action .ui-icon { width: 21px; height: 21px; }
 #btnCanvasSave .ui-icon { filter:var(--icon-accent-filter); }
-.funds-ribbon.is-collapsed { height: calc(var(--ribbon-context-height) + 43px); }
+.funds-ribbon.is-collapsed { --ribbon-row-height: 42px; }
 #ribbonCompact { display: flex; align-items: center; height: 42px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; padding: 2px 8px; gap: 3px; }
 /* The always-visible top row already owns the details action. */
 #ribbonCompact > [data-ribbon-command="inspectSelection"] { display: none; }
@@ -490,6 +490,34 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .workspace-collapse:hover { background: var(--surface-control-hover); border-color: var(--border-strong); }
 #btnToolbarToggle { width: 48px; height: 20px; bottom: -10px; left: 50%; transform: translateX(-50%); }
 .workspace-toolbar:hover #btnToolbarToggle, .workspace-collapse:focus-visible { opacity: 1; }
+/* The commands keep their full height. Only overflow adds the thumb's hit area. */
+#editorToolbar:has(#ribbonScroll:not([hidden])) { --ribbon-rail-height: 16px; }
+#editorToolbar:has(#ribbonScroll:not([hidden])) :is(.ribbon-panel, #ribbonCompact) { scrollbar-width: none; }
+#editorToolbar:has(#ribbonScroll:not([hidden])) #btnToolbarToggle { top: 100%; bottom: auto; }
+#ribbonScroll {
+  appearance: none; display: block; width: calc(100% - 16px); height: var(--ribbon-rail-height);
+  min-height: 0; margin: 0 8px; padding: 0; border: 0; background: transparent; box-shadow: none;
+  --thumb-fill: var(--text-subtle);
+}
+#ribbonScroll[hidden] { display: none; }
+#ribbonScroll:is(:hover, :active) { --thumb-fill: var(--text-primary); }
+#ribbonScroll::-webkit-slider-runnable-track { height: 5px; background: transparent; border: 0; }
+#ribbonScroll::-webkit-slider-thumb {
+  appearance: none; width: max(28px, var(--ribbon-thumb-width)); height: 5px;
+  border: 0; border-radius: 5px; background: var(--thumb-fill); cursor: grab;
+}
+#ribbonScroll::-moz-range-track { height: 5px; background: transparent; border: 0; }
+#ribbonScroll::-moz-range-thumb {
+  width: max(28px, var(--ribbon-thumb-width)); height: 5px;
+  border: 0; border-radius: 5px; background: var(--thumb-fill); cursor: grab;
+}
+#ribbonScroll:focus-visible { outline: 0; }
+#ribbonScroll:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+#ribbonScroll:focus-visible::-moz-range-thumb { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+@media (forced-colors: active) {
+  #ribbonScroll { --thumb-fill: ButtonText; --focus-ring: Highlight; forced-color-adjust: none; }
+}
+
 /* Header remains one line with every action visible at the shared logical width. */
 #topbar { flex-wrap: nowrap; min-height: 56px; padding: 7px 14px; gap: 13px; overflow: hidden; }
 .logo { font-size: 19px; }
@@ -518,7 +546,6 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 #editorToolbar .ribbon-panel select { min-height: 28px; height: 28px; }
 /* The context row reflows inside its slot; commands keep their own scroller. */
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) { --ribbon-context-height: 72px; --ribbon-panel-height: 72px; }
-#editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]).is-collapsed { height: calc(var(--ribbon-context-height) + 43px); }
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) .ribbon-tabbar { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(80px,auto) 28px; grid-template-rows: 36px 36px; height: var(--ribbon-context-height); gap: 0 6px; align-items: center; }
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) #ribbonTabs { grid-area: 1 / 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) #ribbonTabs [role="tab"] { min-height: 36px; }
@@ -546,7 +573,6 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) :is(#btnCanvasClone,#btnCanvasRemove) { display: none; }
 /* Medium slots retain one context row, with names yielding space to history. */
 #editorToolbar[data-ribbon-layout="narrow"] { --ribbon-context-height: 44px; }
-#editorToolbar[data-ribbon-layout="narrow"].is-collapsed { height: calc(var(--ribbon-context-height) + 43px); }
 #editorToolbar[data-ribbon-layout="narrow"] .ribbon-tabbar { display: flex; height: var(--ribbon-context-height); gap: 5px; }
 #editorToolbar[data-ribbon-layout="narrow"] #ribbonTabs [role="tab"] { min-width: 48px; padding-left: 8px; padding-right: 8px; min-height: 44px; }
 #editorToolbar[data-ribbon-layout="narrow"] #graphToolbar .case-box { flex: 1 1 242px; width: auto; min-width: 198px; }

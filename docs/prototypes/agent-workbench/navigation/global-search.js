@@ -3,7 +3,7 @@ import {initialChats,extraChatNames} from './session-seeds.js';
 
 import {openGlobalSearch} from '/static/agent-global-search.js';
 const imageName=/\.(?:avif|bmp|gif|heic|heif|ico|jpe?g|png|svg|tiff?|webp)$/i;
-export function openSearch({caseList,frames,demoCase,reviewSession,openTarget,restore}){
+export function openSearch({caseList,frames,demoCase,reviewSession,openTarget,restore,previewRows}){
   function chatRows(allowed,includeArchived){
     const rows=[],seenKeys=new Set();
     for(const frame of frames.values()){
@@ -24,7 +24,12 @@ export function openSearch({caseList,frames,demoCase,reviewSession,openTarget,re
     if(allowed.has(demoCase)&&!seenKeys.has(seedKey)){
       const seeds=[...initialChats].reverse();
       if(reviewSession)seeds.push(...extraChatNames.map(name=>({name,seed:name})));
-      for(const s of seeds)rows.push({type:'chat',caseId:demoCase,canvasId:reviewSession?null:'0',seedKey:s.seed,title:s.name,parts:seedMessages(s.seed),stamp:0});
+      const saved=previewRows().filter(r=>r.key===seedKey);
+      for(const s of seeds){
+        const row=saved.find(r=>r.seedKey===s.seed);
+        if(row&&(row.status==='removed'||(row.status==='archived'&&!includeArchived)))continue;
+        rows.push({type:'chat',caseId:demoCase,canvasId:reviewSession?null:'0',seedKey:s.seed,title:s.name,parts:seedMessages(s.seed),stamp:0});
+      }
     }
     return rows;
   }

@@ -87,9 +87,9 @@ footer :is(button,select):focus-visible{outline-color:var(--focus-ring)}
 #draft:focus{caret-color:var(--accent-link)}
 #draft:focus-visible::placeholder{color:var(--text-primary)}
 @media(forced-colors:active){#draft:focus-visible{outline:1px solid Highlight;outline-offset:1px}}
-.attach{grid-area:attach;justify-self:center;width:40px;height:40px;border-radius:50%;color:var(--text-primary)}
+.attach{grid-area:attach;justify-self:center;width:40px;height:40px;border-radius:50%;color:var(--text-primary);-webkit-tap-highlight-color:transparent}
 .attach svg{width:17px;height:17px}
-.attach:hover{background:var(--selection-surface);color:var(--text-primary)}
+.attach:hover{color:var(--text-primary)}
 .composer:not(.expanded) #access{display:none}
 .composer:not(.expanded) #attach{anchor-name:--access-choice}
 #access{anchor-name:--access-choice;grid-area:access;justify-self:start}
@@ -100,6 +100,7 @@ footer :is(button,select):focus-visible{outline-color:var(--focus-ring)}
 }
 .composer-choice:hover,.composer-choice:focus-visible{background:var(--selection-surface);color:var(--text-primary)}
 #access .access-icon{width:16px;height:16px;stroke-width:1.3}
+#access[data-full-access] :is(.access-icon,.access-label){color:color-mix(in srgb,var(--state-danger) 76%,red)}
 #access .access-chevron{display:none;width:14px;height:14px;color:var(--muted)}
 .composer:has(#accessMenu:popover-open) .access-chevron{transform:rotate(180deg)}
 @media(prefers-reduced-motion:no-preference){.access-chevron{transition:transform 120ms ease}}
@@ -215,9 +216,6 @@ footer :is(button,select):focus-visible{outline-color:var(--focus-ring)}
 #exportDialog button{display:block;margin-left:auto;padding:4px 8px;color:var(--accent-link)}
 .choice-search{width:100%;max-width:210px;padding:6px 8px;border:0;border-bottom:1px solid var(--border);outline-offset:-2px;background:transparent;color:var(--text-primary);font-size:var(--font-size-body)}
 
-#attach[aria-expanded=true]{
- background:var(--selection-surface);color:var(--text-primary)
-}
 .search input:focus-visible,.choice-search:focus-visible{outline:2px solid var(--focus-ring)}
 ::selection{background:var(--selection-surface);color:var(--text-primary)}
 
@@ -233,3 +231,14 @@ html[data-ft-theme=light] header::before {
  background:linear-gradient(to bottom,var(--surface-raised) 0%,color-mix(in srgb,var(--surface-raised) 90%,transparent) 66%,transparent);
 }
 html[data-ft-theme=light] button:hover { color:var(--text-primary); }
+
+#modelMenu{min-width:min(246px,calc(100vw - 16px));max-width:calc(100vw - 16px)}
+#modelMenu button{width:100%;display:flex;justify-content:space-between;gap:14px;text-align:start}
+#modelMenu small{color:var(--text-subtle);font-size:var(--font-size-meta)}
+#modelMenu .team-switch{width:26px;height:16px;padding:2px;border-radius:10px;background:var(--border-strong)}
+#modelMenu .team-switch::after{content:"";display:block;width:12px;height:12px;border-radius:50%;background:var(--text-primary)}
+#modelMenu [aria-checked=true] .team-switch{background:var(--action-fill)}
+#modelMenu [aria-checked=true] .team-switch::after{margin-inline-start:auto;background:var(--action-on)}
+#model :is(.model-name,.model-short){max-width:clamp(4.2em,26vw,15em);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+
+#modelMenu button[role=switch]::after{display:none}

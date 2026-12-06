@@ -6,8 +6,11 @@ function bindingChanged(caseId){
   if(typeof caseId!=='string'||!/^\d+$/.test(caseId))return;
   revisions.set(caseId,1+(revisions.get(caseId)||0));
   window.dispatchEvent(new CustomEvent('funds:history-workspace',{detail:caseId}));
+  window.dispatchEvent(new Event('funds:archives-changed'));
 }
-if(bindingEvents)bindingEvents.onmessage=event=>bindingChanged(event.data);
+if(bindingEvents)bindingEvents.onmessage=event=>{
+  bindingChanged(event.data);
+};
 export function historyAvailable(){return Boolean(desktop?.history||endpoint)}
 export async function historyRequest(action,signal){
   if(signal?.aborted)throw new DOMException('Aborted','AbortError');
@@ -19,17 +22,17 @@ export async function historyRequest(action,signal){
     if(!r.ok)throw Error('会话历史不可用');
     result=await r.json();
   }
-  if(action.op==='link'||action.op==='unlink'){
+  if(['link','unlink','archive','restoreArchived','remove','removeArchived'].includes(action.op)){
     bindingChanged(action.caseId);bindingEvents?.postMessage(action.caseId);
   }
   return result;
 }
 const make=(tag,content,cls)=>{const e=document.createElement(tag);if(content!=null)e.textContent=content;if(cls)e.className=cls;return e};
 let disposeTranscript;
-export async function openTranscript(hit,{anchor=document.querySelector('#appShell'),current,validView=current,restore}){
+export async function openTranscript(hit,{anchor=document.querySelector('#appShell'),current,validView=current,restore,readPage=historyRequest,signal}){
   const request={op:'read',caseId:hit.caseId,sessionId:hit.sessionId,messageId:hit.messageId,seq:hit.seq};
   const revision=revisions.get(hit.caseId);
-  const page=await historyRequest(request);
+  const page=await readPage(request);
   if(!current()||revisions.get(hit.caseId)!==revision)return false;
   disposeTranscript?.();
   const panel=make('section',null,'ft-history-transcript');panel.dataset.sessionId=page.id;
@@ -37,8 +40,9 @@ export async function openTranscript(hit,{anchor=document.querySelector('#appShe
   const head=make('header'),back=make('button','返回'),heading=make('h2',page.title);
   back.type='button';head.append(back,heading);
   const scroller=make('div',null,'ft-history-scroll');panel.append(head,scroller);anchor.append(panel);
-  const cleanUp=()=>{window.removeEventListener('funds:feedback-binding',check);window.removeEventListener('funds:history-workspace',check);panel.remove();if(disposeTranscript===cleanUp)disposeTranscript=undefined};
+  const cleanUp=()=>{signal?.removeEventListener('abort',cleanUp);window.removeEventListener('funds:feedback-binding',check);window.removeEventListener('funds:history-workspace',check);panel.remove();if(disposeTranscript===cleanUp)disposeTranscript=undefined};
   function check(){if(!validView()||revisions.get(hit.caseId)!==revision)cleanUp()}
+  signal?.addEventListener('abort',cleanUp,{once:true});
   disposeTranscript=cleanUp;window.addEventListener('funds:feedback-binding',check);window.addEventListener('funds:history-workspace',check);
   back.onclick=()=>{cleanUp();restore?.()};
   panel.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();back.click()}};
@@ -55,6 +59,7 @@ export async function openTranscript(hit,{anchor=document.querySelector('#appShe
     }
     item.append(body);return item;
   }
+  if(!page.total)scroller.append(make('p','暂无消息'));
   const earlier=make('button','查看更早消息'),later=make('button','查看后续消息'),error=make('p');
   error.setAttribute('role','alert');earlier.type=later.type='button';
   scroller.append(earlier,...page.messages.map(row),later,error);
@@ -64,7 +69,7 @@ export async function openTranscript(hit,{anchor=document.querySelector('#appShe
     if(pending||!validView())return;pending=true;
     const oldStart=start,offset=before?Math.max(0,start-25):end;
     try{
-      const next=await historyRequest({...request,start:offset});
+      const next=await readPage({...request,start:offset});
       if(!panel.isConnected||!validView())return;
       const data=before?next.messages.slice(0,oldStart-offset):next.messages;
       const elements=data.map(row);

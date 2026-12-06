@@ -7,3 +7,6 @@ nav{flex-wrap:wrap}nav a,header a,#original{display:inline-flex;align-items:cent
 #variants{margin-bottom:9px}#variants a{font-weight:600;border:1px solid var(--border-strong);background:var(--surface-raised)}#variants a[aria-current=page]{border-color:var(--accent);background:var(--selection-surface)}
 .review-tools{justify-content:space-between;flex-wrap:wrap}#original{font-size:var(--font-size-meta);color:var(--accent-link)}figure{margin:9px 0 14px}figure img{display:block;width:100%;height:auto;border-radius:10px;border:1px solid var(--border-strong);background:#303030}
 figcaption{margin:9px 2px;color:var(--muted)}details{border-top:1px solid var(--border-strong);padding:10px 2px}summary{cursor:pointer;font-weight:550}table{border-collapse:collapse;width:100%}td,th{text-align:left;vertical-align:top;padding:7px;border-bottom:1px solid var(--border)}th:first-child{width:21%}p{max-width:90ch}
+
+#scheduleBoard{width:100%;height:min(750px,75vh);border:0;display:block}
+#scheduleBoard[hidden],#board[hidden]{display:none}

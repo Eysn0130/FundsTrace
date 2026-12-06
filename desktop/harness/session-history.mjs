@@ -1,7 +1,7 @@
 // Only the application-owned DSH Host can read journals. The caller supplies the
 // cases admitted by the FundsTrace backend, never paths or scopes from the UI.
 import {createHash,randomUUID} from 'node:crypto';
-import {mkdir,readFile,writeFile,link,unlink,realpath} from 'node:fs/promises';
+import {mkdir,readFile,writeFile,link,unlink,realpath,readdir} from 'node:fs/promises';
 import path from 'node:path';
 import {createRequire} from 'node:module';
 import {pathToFileURL} from 'node:url';
@@ -30,21 +30,23 @@ async function loadJournal(persistence,snapshot){
   const h=await persistence.open(snapshot.header.id,'read');
   try{
     if(h.header.cwd!==snapshot.header.cwd||h.header.createdAt!==snapshot.header.createdAt)denied();
-    const messages=[];let title='';
+    const messages=[];let title='',updatedAt=snapshot.header.createdAt;
     for(let offset=0;;offset+=READ_SIZE){
       const {events}=await h.read(offset,READ_SIZE);
       for(const event of events){
+        updatedAt=event.time;
         if(event.type==='session/title'&&text(event.data.title))title=event.data.title;
         const message=project(event);if(message)messages.push(message);
       }
       if(events.length<READ_SIZE)break;
     }
-    return {title:title||clean(messages.find(m=>m.role==='user')?.text||'会话').slice(0,60),messages};
+    return {title:title||clean(messages.find(m=>m.role==='user')?.text||'会话').slice(0,60),messages,updatedAt};
   }finally{await h.close()}
 }
 function caseWorkspacePath(root,owner){return path.join(root,'fundstrace-workspaces',owner)}
 export function createSessionHistory(host,root){
   const registry=host.workspaceRegistry,persistence=host.sessionPersistence,sessions=host.sessions;
+  const composerSessions=new WeakSet();
   const links=path.join(root,'fundstrace-workspace-links');
   const cached=new Map();let cacheBytes=0;
   async function journal(persistence,snapshot){
@@ -113,6 +115,72 @@ export function createSessionHistory(host,root){
       const key=assigned.has(header.id)?assigned.get(header.id):direct;
       return key&&(direct===undefined||direct===key)?owners.get(key):undefined;
     }
+    // Removing a conversation from FundsTrace is scoped to this case incarnation.
+    // The upstream DSH journal (including an explicitly linked workspace) stays intact.
+    const removed=new Map(await Promise.all([...owners].map(async ([key,id])=>{
+      const dir=path.join(root,'fundstrace-removed-chats',key);
+      try{return [id,new Set(await readdir(dir))]}catch(e){if(e.code==='ENOENT')return [id,new Set()];throw e}
+    })));
+    const hidden=(id,caseId)=>removed.get(caseId)?.has(digest(id));
+    if(action.op==='archived'){
+      const items=[];
+      for(const id of registry.archivedSessionIds){
+        const snapshot=await persistence.stat(id),caseId=snapshot&&belongs(snapshot.header);
+        if(!caseId||hidden(id,caseId))continue;
+        const doc=await journal(persistence,snapshot);
+        items.push({caseId,sessionId:id,title:doc.title,hasMessages:Boolean(doc.messages.length),stamp:doc.updatedAt});
+      }
+      return {items};
+    }
+    if(action.op==='restoreArchived'||action.op==='removeArchived'||action.op==='remove'){
+      const id=action.sessionId;
+      if(!owner||!text(id)||id.length>256)invalid();
+      const snapshot=await persistence.stat(id);
+      if(action.op==='remove'){
+        if(!/^ft-view-[a-f0-9-]{36}$/.test(id)||(snapshot&&snapshot.header.cwd!==caseWorkspacePath(root,owner)))denied();
+      }else if(!snapshot||!new Set(registry.archivedSessionIds).has(id))denied();
+      if(snapshot&&belongs(snapshot.header)!==action.caseId)denied();
+      if(action.op==='restoreArchived'){
+        if(hidden(id,action.caseId))denied();
+        await registry.unarchiveSession(id);
+      }else{
+        const dir=path.join(root,'fundstrace-removed-chats',owner);
+        await mkdir(dir,{recursive:true,mode:0o700});
+        try{await writeFile(path.join(dir,digest(id)),'',{flag:'wx',mode:0o600})}
+        catch(e){if(e.code!=='EEXIST')throw e}
+      }
+      return {};
+    }
+    if(text(action.sessionId)&&hidden(action.sessionId,action.caseId))denied();
+    if(['composer','selectModel','setTeam'].includes(action.op)){
+      const id=action.sessionId,ctl=host.get('sessionController'),signal=AbortSignal.timeout(8000);
+      if(!ctl||!owner||!/^ft-view-[a-f0-9-]{36}$/.test(id)||new Set(registry.archivedSessionIds).has(id))denied();
+      const cwd=caseWorkspacePath(root,owner),existing=await persistence.stat(id);
+      if(existing&&(existing.header.cwd!==cwd||belongs(existing.header)!==action.caseId))denied();
+      if(!existing&&!sessions.get(id)){
+        await mkdir(cwd,{recursive:true,mode:0o700});
+        const ws=workspaces.find(r=>r.w.path===cwd)?.w||await registry.create(await realpath(cwd),'FundsTrace '+action.caseId);
+        const created=await ctl.create({sessionId:id,workspaceId:ws.id});if(created.sessionId!==id)denied();
+      }
+      const {agent}=await ctl.resolveAgent(id);
+      if(!agent||agent.session.header.cwd!==cwd)denied();
+      composerSessions.add(agent.session);
+      const read=async()=>(await ctl.projections({sessionId:id},signal))?.values;
+      const catalog=await ctl.modelCatalog(),prior=await read();
+      if(action.op==='selectModel'){
+        const group=catalog.groups.find(g=>g.id===action.provider),route=group?.models.find(m=>m.id===action.model);
+        if(!prior?.modelSelection||!route||(action.effort!=null&&!route.reasoning?.efforts.some(e=>e.id===action.effort)))invalid();
+        await ctl.selectModel({sessionId:id,provider:group.id,model:route.id,...(action.effort!=null?{reasoningEffort:action.effort}:{})});
+      }else if(action.op==='setTeam'){
+        if(!prior?.agentTeam||typeof action.enabled!=='boolean')invalid();
+        if(!action.enabled&&prior.agentTeam.enabled&&prior.modelSelection?.lastUsed&&action.confirmed!==true)denied();
+        await host.get('agentTeams').setEnabled(agent,action.enabled,signal);
+      }
+      await sessions.flush(agent.session);
+      const values=action.op==='composer'?prior:await read();
+      return {groups:catalog.groups.map(({id,name,models})=>({id,name,models:models.map(({id,name,reasoning})=>({id,name,reasoning}))})),
+        selected:values?.modelSelection?.next??catalog.default,team:values?.agentTeam?.enabled??null,used:Boolean(values?.modelSelection?.lastUsed)};
+    }
     if(action.op==='record'){
       if(!owner||typeof action.sessionId!=='string'||!/^ft-view-[a-f0-9-]{36}$/.test(action.sessionId)||
         !/^[a-f0-9-]{36}$/.test(action.messageId)||!text(action.text)||Buffer.byteLength(action.text)>60000||!text(action.title)||action.title.length>180)invalid();
@@ -123,30 +191,31 @@ export function createSessionHistory(host,root){
       const w=workspaces.find(r=>r.w.path===cwd)?.w||await registry.create(await realpath(cwd),'FundsTrace '+action.caseId);
       // Only the preview owns ft-view- journals. Actual Harness conversations
       // enter through the read path with their original IDs and events.
-      if(sessions.get(action.sessionId))denied();
+      const live=sessions.get(action.sessionId);
+      if(live&&!composerSessions.has(live))denied();
       const resolver=createRequire(process.argv[1]);
       const {Session,snapshotSessionEvent}=await import(pathToFileURL(resolver.resolve('@deepseek-ai/dsh-session')).href);
-      const h=existing?await persistence.open(action.sessionId,'write'):
+      const h=live?null:existing?await persistence.open(action.sessionId,'write'):
         await persistence.create({...Session.create(action.sessionId).header,cwd});
       try{
-        const {events}=await h.read(),seen=events.find(e=>e.type==='user/message'&&e.data.id===action.messageId);
+        const events=live?live.snapshotEvents():(await h.read()).events,seen=events.find(e=>e.type==='user/message'&&e.data.id===action.messageId);
         if(seen&&project(seen)?.text!==action.text)denied();
         if(!seen){
-          // This writer owns complete, user-only preview turns. Validate the fresh
-          // batch with DSH, then append it at the handle's observed log boundary.
-          if(events.length&&!['turn/end','session/title'].includes(events.at(-1).type))denied();
-          const session=Session.create(h.id,undefined,h.header);
-          const turn=1+(events.findLast(e=>e.type==='turn/start')?.data.turn??0);
+          const boundary=events.findLast(e=>e.type==='turn/start'||e.type==='turn/end');
+          if(boundary?.type==='turn/start')denied();
+          const session=live||Session.create(h.id,undefined,h.header);
+          const turn=1+(boundary?.data.turn??0);
           const batch=session.append([
-            ...(!events.length?[['session/title',{title:action.title,messageSeqs:[],source:{kind:'user'}}]]:[]),
+            ...(!events.some(e=>e.type==='session/title')?[['session/title',{title:action.title,messageSeqs:[],source:{kind:'user'}}]]:[]),
             ['turn/start',{turn}],['step/start',{turn,step:1}],
             ['user/message',{id:action.messageId,role:'user',source:{kind:'user'},content:[{type:'text',text:action.text}]},{surfaceOp:'append'}],
             ['step/end',{turn,step:1}],['turn/end',{turn,reason:{kind:'completed'}}],
           ]);
-          await h.append(batch.map((event,index)=>snapshotSessionEvent({...event,seq:events.length+index})));
+          if(h)await h.append(batch.map((event,index)=>snapshotSessionEvent({...event,seq:events.length+index})));
         }
-        await h.flush();await w.attachSession(action.sessionId);
-      }finally{await h.close()}
+        if(live)await sessions.flush(live);else await h.flush();
+        await w.attachSession(action.sessionId);
+      }finally{await h?.close()}
       return {id:action.sessionId};
     }
     if(action.op==='archive'||action.op==='rename'){
@@ -159,6 +228,10 @@ export function createSessionHistory(host,root){
         if(action.archived)await registry.archiveSession(action.sessionId);else await registry.unarchiveSession(action.sessionId);
       }else{
         if(!text(action.title)||action.title.length>180)invalid();
+        if(composerSessions.has(sessions.get(action.sessionId))){
+          await host.get('sessionController').rename({sessionId:action.sessionId,title:action.title});
+          await sessions.flush(sessions.get(action.sessionId));return {};
+        }
         const h=await persistence.open(action.sessionId,'write');
         try{
           const {events}=await h.read();
@@ -175,16 +248,16 @@ export function createSessionHistory(host,root){
       if(!snapshot||belongs(snapshot.header)!==action.caseId)denied();
       const {title,messages}=await journal(persistence,snapshot);
       const at=action.seq==null?0:messages.findIndex(m=>m.seq===action.seq&&m.id===action.messageId);
-      if(at<0||!messages.length)denied();
+      if(at<0)denied();
       const start=action.start==null?Math.max(0,at-10):action.start;
-      if(!Number.isSafeInteger(start)||start<0||start>=messages.length)invalid();
+      if(!Number.isSafeInteger(start)||start<0||(start>0&&start>=messages.length))invalid();
       return {id:snapshot.header.id,title,start,total:messages.length,messages:messages.slice(start,start+25)};
     }
     if(action.op!=='search'||typeof action.query!=='string'||action.query.length>1024)invalid();
     const term=clean(action.query).toLocaleLowerCase(),cursor=action.cursor;
     if(cursor&&(!text(cursor.id)||!Number.isSafeInteger(cursor.seq)||cursor.seq<0))invalid();
     const archived=new Set(registry.archivedSessionIds),items=[];
-    const snapshots=(await persistence.list()).filter(s=>belongs(s.header)&&(!archived.has(s.header.id)||action.archived)&&
+    const snapshots=(await persistence.list()).filter(s=>belongs(s.header)&&!hidden(s.header.id,belongs(s.header))&&(!archived.has(s.header.id)||action.archived)&&
       (!cursor||s.header.id>=cursor.id)).sort((a,b)=>a.header.id<b.header.id?-1:a.header.id>b.header.id?1:0);
     let count=0,incomplete=false;
     for(const snapshot of snapshots){

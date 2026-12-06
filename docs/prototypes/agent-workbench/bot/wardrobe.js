@@ -128,7 +128,8 @@ const unit=x=>Math.max(0,Math.min(1,x));
 function ease(x){x=unit(x);return x*x*(3-2*x)}
 const mix=(a,b,t)=>a+(b-a)*t;
 const round=x=>+x.toFixed(2);
-const periodic=(t,period)=>Math.sin(TAU*t/period);
+const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
+const stillTimes=[.7,.9,.64,.8,.76,.78,.7,1.35,.9,.9,1.0,.95,.55,1.05,1.18];
 const contours=new Map();
 const egg='M60 9C76 9 103 47 103 75C103 97 85 110 60 110C32 110 17 95 17 75C17 47 43 9 60 9Z';
 const triangle='M23 22Q20 9 34 15L99 49Q115 58 102 69L33 104Q20 111 21 95Z';
@@ -163,17 +164,17 @@ function getRig(svg){
  const back=node('g',{'aria-hidden':true}),front=node('g',{'aria-hidden':true});svg.insertBefore(back,body);svg.append(front);
  const rig={svg,body,surface,grain:svg.querySelector('.grain'),eyes:svg.querySelector('.eyes'),eyeParts:[...svg.querySelectorAll('.eye')],decor:svg.querySelector('.trim'),glasses:svg.querySelector('.glasses'),path:surface.getAttribute('d'),color:svg.dataset.color,back,front,dots:[],arcs:[],gazeX:0,gazeY:0,aimX:0,aimY:0,tap:-100,accent:-100,birth:performance.now()/1000,phase:++sequence*.873};
  for(let i=0;i<10;i++){let e=node('circle',{opacity:0});front.append(e);rig.dots.push(e)}
- const palette=['#77c6de','#bf89d0','#e8be71','#81ceb1'];
+
  for(let i=0;i<4;i++){
-  const pair=[back,front].map(l=>{const e=node('path',{fill:'none',stroke:palette[i],'stroke-linecap':'round','stroke-width':2.2,opacity:0});l.append(e);return e});rig.arcs.push(pair);
+  const pair=[back,front].map(l=>{const e=node('path',{fill:'none',stroke:rig.color,'stroke-linecap':'round','stroke-width':2.2,opacity:0});l.append(e);return e});rig.arcs.push(pair);
  }
  cache.set(svg,rig);return rig;
 }
 function motionPose(r,act,t,weight,clock,base,phase,dt){
  const w=weight,s=Math.sin,pi=Math.PI,phaseTime=clock+r.phase;
- let x=0,y=0,rot=0,sx=1,sy=1,eyeW=[1,1],eyeH=[1,1],face=1,opacity=1,target=r.path,shapeAmount=0,eyeX=0,eyeY=0;
+ let faceTurn=0,faceWidth=1,x=0,y=0,rot=0,sx=1,sy=1,eyeW=[1,1],eyeH=[1,1],face=1,opacity=1,target=r.path,shapeAmount=0,eyeX=0,eyeY=0;
  const dotSpecs=[],arcSpecs=[];
- function addDot(x,y,rad,alpha=1,fill=r.color){dotSpecs.push([x,y,rad,alpha,fill])}
+ function addDot(x,y,rad,alpha=1,fill=r.color,behind=false){dotSpecs.push([x,y,rad,alpha,fill,behind])}
  // An inclined ellipse split by depth keeps the body between rear and front arcs.
  function orbitRing(idx,angle,spin,alpha,rx=50,ry=16,fraction=.85){
   let paths=['',''],prev=-1;
@@ -208,7 +209,9 @@ function motionPose(r,act,t,weight,clock,base,phase,dt){
   opacity=1-w*.46*(1-beat(1));
   for(const j of [0,2])addDot(60+(j-1)*25*w,60,(6.5+3.2*beat(j))*w,w*(.48+.52*beat(j)));
   break}
- case 2:eyeH[1]=mix(eyeH[1],.12,w);eyeW[1]+=w*.44;rot-=4*w;eyeY-=w*1.5;break;
+ case 2:{
+  const lid=w*ease((t-.48)/.10)*(1-ease((t-.67)/.23));
+  eyeH[1]=mix(eyeH[1],.10,lid);eyeW[1]+=.38*lid;rot-=3*w;eyeY-=w;break}
  case 3:eyeH=eyeH.map(h=>mix(h,1.5,w));eyeW=[1+.42*w,1+.42*w];eyeY-=4*w;rot+=4*w;sy+=.04*w;break;
  case 4:case 6:{
   setShape(mark);face=1-w;rot+=act===4?w*(12+3*s(t*4)):0;
@@ -218,21 +221,44 @@ function motionPose(r,act,t,weight,clock,base,phase,dt){
  case 5:{
   eyeH=[1+.23*w,1+.23*w];eyeW=[1+.45*w,1+.45*w];eyeX+=3*w;eyeY-=3*w;rot-=4*w;
   addDot(94,31,(5+2.2*Math.exp(-t*2)*s(t*11))*w,w,'#8bc7ff');break}
- case 7:setShape(dotPath);face=1-w;sx=mix(sx,.65,w);sy=mix(sy,.65,w);y+=6*w*s(t*4.5);break;
+ case 7:eyeH=eyeH.map(h=>mix(h,.12,w));sx+=.04*w;sy-=.09*w;y+=w*(4+.8*s(t*2.2));rot+=5*w;break;
  case 8:setShape(egg);rot-=w*(9+1.5*s(t*3));eyeX+=4*w;eyeY+=3*w;break;
  case 9:setShape(shapes[5][1]);rot-=w*(7+2*s(t*2));eyeX+=4*w;eyeY+=2*w;break;
  case 10:setShape(triangle);rot+=w*(4*s(t*5)-6);x+=4*w*s(t*4);eyeX+=3*w;for(let j=0;j<2;j++)arcSpecs[j]=[[`M${15+j*3} ${50+j*13}q5 -2 10 -2`,''],w*(.5+.25*s(t*6+j)),1.5];break;
  case 11:{
-  setShape(triangle);rot-=110*w*Math.max(0,1-t/1.65)*s(t*4);sx-=.26*w;sy-=.26*w;
-  for(let j=0;j<4;j++)orbitRing(j,[-.24,.86,1.67,-.72][j],t*(2.5+j*.23)+j*1.4,w,.95*(53+j),11+j*2);
+  const tilt=-.42,q=t*2.6-.7;
+  sx-=.22*w;sy-=.22*w;rot+=3*w*Math.cos(q);eyeX+=4*w*Math.cos(q);
+  for(let j=0;j<2;j++){
+   const a=q+j*pi,u=51*Math.cos(a),v=15*s(a),depth=s(a);
+   orbitRing(j,tilt,a,(j?.30:.60)*w,51,15,j?.13:.25);
+   arcSpecs[j][3]=r.color;
+   addDot(60+u*Math.cos(tilt)-v*s(tilt),60+u*s(tilt)+v*Math.cos(tilt),(j?2.9:4.8)+depth,w,
+    j?r.color:'color-mix(in srgb,'+r.color+' 66%,white)',depth<0);
+  }
   break}
- case 12:rot-=4*w*s(t*5);for(let j=0;j<3;j++)orbitRing(j,.25+j*.52,t*5+j*1.9,w,46+j*2,20,.36);break;
+ case 12:{
+  const p=t/durations[12],yaw=-.23*ease(p/.16)+(TAU+.37)*ease((p-.13)/.66)-.14*ease((p-.79)/.21);
+  const near=Math.cos(yaw);
+  sx*=1-.36*w*(1-Math.abs(near));y-=2*w*s(Math.PI*p);rot+=w*5*s(yaw);
+  faceTurn=29*w*s(yaw);faceWidth=mix(1,Math.max(.12,Math.abs(near)),w);face=1-w*(1-ease((near+.08)/.36));
+  break}
  case 13:{
   setShape(circlePath);const push=ease(t/.67);sx=mix(sx,.16,w*push);sy=mix(sy,.16,w*push);face=1-w*push;
   for(let j=0;j<9;j++){let q=(t*.68+j*.079)%1,a=j*TAU/9+.23,rad=(9+40*ease(q))*w;addDot(60+rad*Math.cos(a),60+rad*s(a),(.9+3.4*(1-q))*w,w*Math.sin(q*pi),j%3===1?'#a3c2ec':r.color)}break}
  case 14:{
-  setShape(circlePath);face=1-w;sx=mix(sx,.30,w);sy=mix(sy,.30,w);x+=w*(15+5*s(t*3));y-=w*(5+6*s(t*2.8));
-  for(let j=0;j<3;j++){const X=60+x-7,Y=60+y+j*3;let d=`M${round(X-55+j*7)} ${round(Y+15-j*9)}Q${round(X-25)} ${round(Y+2+j*2)} ${round(X)} ${round(Y)}`;arcSpecs[j]=[[d,''],w*(.58+.25*s(t*8+j)),2.7-j*.45]}
+  const position=u=>{
+   const launch=ease((u-.30)/.34);
+   return [-22*ease(u/.26)+51*launch-29*ease((u-.65)/.35),
+    7*ease(u/.26)-15*launch-5*s(pi*launch)+8*ease((u-.65)/.35)];
+  };
+  const p=unit(t/durations[14]),[dx,dy]=position(p),speed=s(pi*unit((p-.30)/.34));
+  x+=dx*w;y+=dy*w;sx=mix(sx,.59+.12*speed,w);sy=mix(sy,.63-.13*speed,w);rot-=w*(6+9*speed);eyeX+=3*w;
+  for(let j=0;j<2;j++){
+   let trail='';
+   for(let n=0;n<=10;n++){const [a,b]=position(p-.17*n/10);
+    trail+=(n?'L':'M')+round(53+a)+' '+round(61+b+4*j)}
+   arcSpecs[j]=[[trail,''],w*speed*(j?.30:.67),j?1.6:3.1,r.color];
+  }
   break}
  }
  let tap=clock-r.tap;
@@ -244,21 +270,24 @@ function motionPose(r,act,t,weight,clock,base,phase,dt){
  // Keep transitions continuous even when a second action interrupts the first.
  let dissolve=1;
  if(r.previousPose){dissolve=ease((clock-r.changedAt)/.19);attr(r.previousPose,'opacity',round(1-dissolve));if(dissolve>=1){r.previousPose.remove();r.previousPose=null}}
- let p=blendPath(r.path,target,shapeAmount,act===11?circlePath:null,act===11?ease((t-.75)/1.0):0);attr(r.surface,'d',p);attr(r.grain,'d',p);
+ let p=blendPath(r.path,target,shapeAmount);attr(r.surface,'d',p);attr(r.grain,'d',p);
  attr(r.body,'transform',`translate(${round(x)} ${round(y)}) translate(60 60) rotate(${round(rot+r.gazeX*.48*face)}) scale(${round(sx)} ${round(sy)}) translate(-60 -60)`);
  attr(r.body,'opacity',round(opacity*dissolve));[r.eyes,r.decor,r.glasses].forEach(e=>attr(e,'opacity',round(face)));
- attr(r.eyes,'transform',`translate(${round((r.gazeX+eyeX)*face)} ${round((r.gazeY+eyeY)*face)})`);
+ const plane=faceTurn||faceWidth!==1?`translate(${round(60+faceTurn)} 0) scale(${round(faceWidth)} 1) translate(-60 0)`:'';
+ for(const part of [r.decor,r.glasses])attr(part,'transform',plane);
+ attr(r.eyes,'transform',plane+` translate(${round((r.gazeX+eyeX)*face)} ${round((r.gazeY+eyeY)*face)})`);
  r.eyeParts.forEach((e,j)=>{let t=round(eyeW[j])+' '+round(eyeH[j]);if(e.style.scale!==t)e.style.scale=t});
- r.dots.forEach((e,i)=>{const d=dotSpecs[i];if(d){d[3]*=dissolve;['cx','cy','r','opacity','fill'].forEach((k,j)=>attr(e,k,typeof d[j]==='number'?round(d[j]):d[j]))}else attr(e,'opacity',0)});
- r.arcs.forEach((pair,i)=>pair.forEach((e,layer)=>{const a=arcSpecs[i];if(a&&a[0][layer]){attr(e,'d',a[0][layer]);attr(e,'opacity',round(a[1]*dissolve));attr(e,'stroke-width',a[2])}else attr(e,'opacity',0)}));
+ r.dots.forEach((e,i)=>{const d=dotSpecs[i];if(d){const layer=d[5]?r.back:r.front;if(e.parentNode!==layer)layer.append(e);d[3]*=dissolve;['cx','cy','r','opacity','fill'].forEach((k,j)=>attr(e,k,typeof d[j]==='number'?round(d[j]):d[j]))}else attr(e,'opacity',0)});
+ r.arcs.forEach((pair,i)=>pair.forEach((e,layer)=>{const a=arcSpecs[i];if(a&&a[0][layer]){attr(e,'d',a[0][layer]);attr(e,'opacity',round(a[1]*dissolve));attr(e,'stroke-width',a[2]);attr(e,'stroke',a[3]||r.color)}else attr(e,'opacity',0)}));
 }
 function present(r,i,elapsed,now,base='idle',phase='ready',dt=.033,mini=false){
  const d=durations[i];const w=i===0?0:ease(elapsed/.34)*ease((d-elapsed)/.36);
  motionPose(r,i,elapsed,w,now,base,phase,dt)
 }
-function resetTargets(){dirty=true}
+function resetTargets(){dirty=true;if(!frame&&visible&&!document.hidden)frame=requestAnimationFrame(tick)}
 function tick(ms){
- frame=requestAnimationFrame(tick);if(ms-previous<32)return;const dt=Math.min(.12,(ms-previous)/1000);previous=ms;
+ const still=reducedMotion.matches;
+ frame=still?0:requestAnimationFrame(tick);if(!still&&ms-previous<32)return;const dt=Math.min(.12,(ms-previous)/1000);previous=ms;
  const now=ms/1000;
  if(dirty){
   rigs=[...(dialog.open?host:$('#launcher')).querySelectorAll('#big svg.art,.pick svg.art,.manage svg.art,[data-move] svg.art,#mini svg.art')].map(getRig);
@@ -268,11 +297,16 @@ function tick(ms){
   if(!r.svg.isConnected)continue;
   const b=r.svg.closest('[data-move]'),large=r.svg.closest('#big'),hero=large||r.svg.closest('#mini');
   const mode=hero?poseState.base:'idle',phase=hero?poseState.phase:'ready';
-  if(b){const i=Number(b.dataset.move),d=durations[i];const hover=r.hover!=null;
-   let t=hover?((now-r.hover)%(d+.32)):((now+r.phase*.63)%d);
-   // Thumbnails spend more time in their identifiable pose; hovered ones rehearse the whole sequence.
-   if(!hover)t=.36+t/d*(d-.75);
-   present(r,i,t,now,'idle','ready',dt,true)
+  if(b){const i=Number(b.dataset.move),held=still||r.hover==null;
+   if(held&&r.held)continue;
+   r.held=held;
+   const t=held?stillTimes[i]:(now-r.hover)%(durations[i]+.32);
+   present(r,i,t,held?1:now,'idle','ready',dt,true)
+  }else if(still){
+   const i=large&&selection?selection.id:hero&&phase==='thinking'?1:0;
+   if(r.previousPose){r.previousPose.remove();r.previousPose=null}
+   r.gazeX=r.gazeY=r.aimX=r.aimY=0;
+   present(r,i,stillTimes[i],1,mode,phase,dt);
   }else if(large&&selection){
    let t=now-selection.start,i=selection.id;
    if(t<durations[i])present(r,i,t,now,'idle','ready',dt);
@@ -286,19 +320,21 @@ function tick(ms){
 }
 function startClock(){
  cancelAnimationFrame(frame);frame=0;previous=0;resetTargets();
- if(visible && !document.hidden)frame=requestAnimationFrame(tick);
 }
-function stop(){selection=null;resetTargets()}
+let previewEnd;
+function stop(){clearTimeout(previewEnd);selection=null;resetTargets()}
 function feedback(){
  const n=$('#notice');if(!n)return;
  n.textContent=selection?'试播 · '+motionNames[selection.id]:'';
 }
 function play(i){
  const now=performance.now()/1000, svg=$('#big svg');
- if(svg&&selection){const r=getRig(svg);r.previousPose?.remove();const layer=node('g',{'pointer-events':'none','aria-hidden':'true'});for(const e of [r.back,r.body,r.front])layer.append(e.cloneNode(true));r.svg.append(layer);r.previousPose=layer;r.changedAt=now}
- selection={id:i,start:now};const n=$('#notice');
+ if(svg&&selection&&!reducedMotion.matches){const r=getRig(svg);r.previousPose?.remove();const layer=node('g',{'pointer-events':'none','aria-hidden':'true'});for(const e of [r.back,r.body,r.front])layer.append(e.cloneNode(true));r.svg.append(layer);r.previousPose=layer;r.changedAt=now}
+ clearTimeout(previewEnd);selection={id:i,start:now};
+ previewEnd=setTimeout(()=>{selection=null;feedback();resetTargets()},durations[i]*1000);
+ const n=$('#notice');
  if(n)n.textContent='试播 · '+motionNames[i];
- if(svg)getRig(svg).tap=now;
+ if(svg)getRig(svg).tap=-100;
  resetTargets()
 }
 function scene(phase,{replay=false,keepPreview=false}={}){
@@ -332,6 +368,7 @@ root.addEventListener('pointerout',restGaze);root.addEventListener('focusout',re
 root.addEventListener('pointerover',sampleTile);root.addEventListener('focusin',sampleTile);
 root.addEventListener('pointerdown',tapAvatar);root.addEventListener('keydown',e=>{if(e.target.id==='big'&&['Enter',' '].includes(e.key)){e.preventDefault();tapAvatar(e)}});
 document.addEventListener('visibilitychange',startClock);
+reducedMotion.addEventListener('change',startClock);
 function drawControls(){
  $('#big').innerHTML=bot(current());$('#settings').innerHTML='';
  Object.entries(sections).forEach(([k,name])=>{let b=document.createElement('button');b.id='s-'+k;b.textContent=name;b.setAttribute('aria-pressed',k===section);b.onclick=()=>{stop();section=k;drawControls();focusOn('s-'+k)};$('#settings').append(b)});
@@ -358,10 +395,10 @@ let autoRestTimer=0,asleepFromIdle=false;
 function armRest(){
  clearTimeout(autoRestTimer);
  if(!visible||asleepFromIdle||!['ready','done'].includes(poseState.phase)||document.hidden)return;
- autoRestTimer=setTimeout(()=>{if(selection){armRest();return}asleepFromIdle=true;poseState.base='sleeping';syncStatus();feedback()},60000);
+ autoRestTimer=setTimeout(()=>{if(selection){armRest();return}asleepFromIdle=true;poseState.base='sleeping';syncStatus();feedback();resetTargets()},60000);
 }
 function onPresence(){
- if(asleepFromIdle){asleepFromIdle=false;poseState.base=baseFor[poseState.phase];syncStatus();feedback()}
+ if(asleepFromIdle){asleepFromIdle=false;poseState.base=baseFor[poseState.phase];syncStatus();feedback();resetTargets()}
  if(['ready','done'].includes(poseState.phase))armRest();
 }
 document.addEventListener('pointerdown',onPresence);

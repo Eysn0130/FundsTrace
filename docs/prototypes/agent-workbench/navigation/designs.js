@@ -29,6 +29,10 @@ function draw(){
   const label=(common?'共用':variant+' · '+variantLabel(variant))+' · '+pages[view][0];
   document.title=label+' · 循迹设计稿';
   document.querySelector('#board').src=url;document.querySelector('#board').alt=label;
+  const calendar=variant==='B'&&view==='tasks';
+  const live=document.querySelector('#scheduleBoard');
+  if(calendar&&!live.hasAttribute('src'))live.src='feature-page.html?page=tasks&gallery=1';
+  live.hidden=!calendar;document.querySelector('#board').hidden=calendar;
   document.querySelector('#original').href=url;
   const description=view==='plugins'?directions[variant][1]:view==='tasks'?directions[variant][2]:pages[view][1];
   document.querySelector('#caption').textContent=label+'　｜　'+description;

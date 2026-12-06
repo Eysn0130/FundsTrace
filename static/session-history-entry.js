@@ -1,6 +1,7 @@
 import {historyAvailable,openTranscript,mountHistoryWorkspaces} from './session-history.js';
+import {mountArchives} from './archived-conversations.js';
 import {openGlobalSearch} from './agent-global-search.js';
-window.FundsSessionHistory={mountHistoryWorkspaces};
+window.FundsSessionHistory={mountHistoryWorkspaces,mountArchives,historyAvailable};
 if(historyAvailable()&&!location.pathname.startsWith('/synthetic/')){
   const rail=document.querySelector('#appRail'),button=document.createElement('button');
   button.type='button';button.setAttribute('aria-label','全局搜索');button.title='全局搜索';button.setAttribute('aria-haspopup','dialog');

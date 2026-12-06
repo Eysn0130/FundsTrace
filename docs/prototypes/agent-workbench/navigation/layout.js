@@ -1,9 +1,9 @@
 // The outer workbench splitter controls total Agent width; this splitter spends
 // only the space left after reserving a readable conversation.
 export function installLayout(work, drawer, grip, trigger, onClose) {
-  const min=208, chatMin=328, gap=8, threshold=min+gap+chatMin+16;
+  const min=208, chatMin=328, threshold=560;
   let preferred=244, open=false, split=false, drag=null;
-  function maximum(){return Math.min(312,work.clientWidth-chatMin-gap)}
+  function maximum(){return Math.min(312,work.clientWidth-chatMin)}
   function measure(){
     split=work.clientWidth>=threshold;
     const width=split?Math.max(min,Math.min(preferred,maximum())):0;
@@ -27,7 +27,7 @@ export function installLayout(work, drawer, grip, trigger, onClose) {
   grip.onpointerdown=e=>{
     if(!split||e.button!==0)return;
     drag={id:e.pointerId,x:e.clientX,width:drawer.offsetWidth,preferred};
-    grip.setPointerCapture(e.pointerId);grip.focus();work.dataset.navDragging='';e.preventDefault();
+    grip.setPointerCapture(e.pointerId);work.dataset.navDragging='';
   };
   grip.onpointermove=e=>{if(drag?.id===e.pointerId)setWidth(drag.width+e.clientX-drag.x)};
   grip.onpointerup=e=>{if(drag?.id===e.pointerId)finish(false)};

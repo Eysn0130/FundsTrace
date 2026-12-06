@@ -1,5 +1,6 @@
 // Exercise the ordinary FundsTrace settings surface against an isolated official runtime.
 import assert from 'node:assert/strict';
+import {checkArchiveWindows} from './check-archive-windows.mjs';
 import {spawn} from 'node:child_process';
 import {createServer} from 'node:http';
 import {createInterface} from 'node:readline';
@@ -76,7 +77,7 @@ try{
   };
   const shots=process.env.FT_SETTINGS_SCREENSHOTS;
   async function screenshot(name){if(shots){mkdirSync(shots,{recursive:true});await modal.screenshot({path:path.join(shots,name+'.png')})}}
-  await open();assert.deepEqual(await modal.getByRole('tab').allTextContents(),['外观','会话','模型','权限与隐私','快捷键','关于与更新']);
+  await open();assert.deepEqual(await modal.getByRole('tab').allTextContents(),['外观','会话','模型','权限与隐私','已归档的会话','快捷键','关于与更新']);
   await tab('模型').click();await modal.getByRole('button',{name:'编辑',exact:true}).first().waitFor();await screenshot('模型');
   await page.waitForFunction(()=>window.FundsConversationSettings.snapshot?.providers.some(p=>p.id==='deepseek-official'&&p.auth?.canSet));
   const loaded=await service.read(),official=loaded.providers.find(p=>p.id==='deepseek-official');
@@ -345,7 +346,7 @@ try{
   await tab('关于与更新').click();await modal.getByText('DeepSeek Harness',{exact:true}).waitFor();
   await page.setViewportSize({width:390,height:790});
   assert.equal(await modal.getByRole('button',{name:'选择设置分类'}).count(),0);
-  assert.equal(await modal.getByRole('tab').count(),6);
+  assert.equal(await modal.getByRole('tab').count(),7);
   await tab('模型').click();
   assert.ok(await modal.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   await page.setViewportSize({width:1157,height:777});await close();
@@ -411,6 +412,7 @@ try{
   await agent.getByRole('button',{name:'取消归档',exact:true}).click();
   await agent.getByRole('button',{name:'合成历史会话的操作',exact:true}).waitFor({state:'hidden'});
   assert.equal((await queryHistory(false)).items[0].sessionId,saved[0].sessionId);
+  assert.equal((await service.history({action:{op:'archived'},scopes})).items.some(item=>item.sessionId===saved[0].sessionId),false);
   console.log('PASS rename, archive filter, restore and DSH write-through');
   await context.close();service.close();await stopChild(engine);runEngine();await service.read();
   const fresh=await browser.newContext({locale:'zh-CN',viewport:{width:1139,height:777}});
@@ -427,6 +429,30 @@ try{
   assert.equal(Number(await currentMessage.getAttribute('data-seq')),saved[0].seq);
   assert.equal(await currentMessage.locator('mark').innerText(),'青竹校验词');
   console.log('PASS Agent send durable receipt, fresh browser and DSH process, cross-case search and exact native message focus');
+  await service.history({action:{op:'archive',caseId:sourceId,sessionId:saved[0].sessionId,archived:true},scopes});
+  await coldPage.evaluate(()=>FundsAppearance.openSettings('archives'));
+  const archived=coldPage.locator('#fta-panel-archives');
+  await archived.getByRole('searchbox').fill('合成历史会话');
+  await archived.getByRole('button',{name:'合成历史会话',exact:true}).click();
+  const archivedTranscript=archived.locator('.ft-history-transcript');
+  await archivedTranscript.getByText('第二条消息包含青竹校验词',{exact:true}).waitFor();
+  await archivedTranscript.getByRole('button',{name:'返回',exact:true}).click();
+  await archived.getByRole('button',{name:'删除',exact:true}).click();
+  await coldPage.locator('dialog.feedback-confirm:modal').getByRole('button',{name:'取消',exact:true}).click();
+  await archived.getByText('合成历史会话',{exact:true}).waitFor();
+  await archived.getByRole('button',{name:'取消归档',exact:true}).click();
+  await archived.getByText('合成历史会话',{exact:true}).waitFor({state:'hidden'});
+  assert.equal((await queryHistory(false)).items[0].sessionId,saved[0].sessionId);
+  await coldPage.getByRole('button',{name:'关闭设置'}).click();
+  const closedHistory=coldPage.locator('.ft-history-transcript');
+  if(await closedHistory.count())await closedHistory.getByRole('button',{name:'返回',exact:true}).click();
+  const nativeTrigger=coldAgent.locator('#history');
+  if(await nativeTrigger.getAttribute('aria-expanded')!=='true')await nativeTrigger.click();
+  await coldAgent.locator('.nav-thread-pick').filter({hasText:'合成历史会话'}).click();
+  const frame=coldAgent.frameLocator('#transcripts iframe:not([hidden])');
+  await frame.locator('[data-message-id="'+saved[0].messageId+'"]').waitFor();
+  console.log('PASS archive settings preview, cancel delete, restore original case conversation and read back messages after cold start');
+  await checkArchiveWindows({browser,bench,service,scopes});
   if(review){console.log('FundsTrace 历史会话预览：'+away.href+'&navDesign=rail');await coldPage.bringToFront();await coldPage.waitForEvent('close',{timeout:0})}
 }finally{
   await browser?.close();api?.close();service?.close();await stopChild(benchProcess);await stopChild(engine);

@@ -224,3 +224,24 @@ html[data-ft-theme] .funds-update-capsule:is([data-phase="available"],[data-phas
 }
 
 .fta-main .fta-restore { margin-top:var(--space-8); }
+
+.ft-archive-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0 20px}
+.ft-archive-controls :is(input,select){font:inherit;min-width:0;max-width:100%;min-height:34px;padding:5px 9px;color:var(--text-primary);background:var(--surface-input);border:1px solid var(--border);border-radius:var(--control-radius)}
+.ft-archive-controls input{flex:1 1 160px}
+.ft-archive-controls select{flex:0 1 auto}
+.ft-archive-group,.ft-archive-row{display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--border);padding:12px 0}
+.ft-archive-group{margin:12px 0 0;font-size:var(--font-size-body)}
+.ft-archive-group small{margin-left:auto;font-weight:400;color:var(--muted)}
+.ft-archive-row>div{flex:1;min-width:0;overflow-wrap:anywhere}
+.ft-archive-row time{display:block;color:var(--muted);font-size:var(--font-size-meta);margin-top:3px}
+.ft-archive-row button{white-space:nowrap}
+.fta-main .ft-archive-row button.ft-archive-danger{color:var(--state-danger);background:var(--state-danger-surface);border-color:var(--state-danger-border)}
+.ft-archive-row [role=alert]{color:var(--state-danger)}
+
+#fta-panel-archives{position:relative;min-height:200px}
+#fta-panel-archives>.ft-history-transcript{position:absolute;inset:0;min-height:190px;z-index:1}
+.fta-main .ft-archive-row button.ft-archive-title{padding:0;background:transparent;border:0;color:var(--accent-link);white-space:normal;text-align:start;overflow-wrap:anywhere;font-weight:550}
+.fta-main .ft-archive-row button.ft-archive-title:hover{text-decoration:underline}
+
+.fta-main button.fta-archives-link{display:flex;align-items:center;justify-content:space-between;width:100%;margin-top:16px;padding:10px 4px;border:0;border-top:1px solid var(--border);border-radius:0;background:transparent;text-align:start}
+.fta-archives-link::after{content:"";height:6px;width:6px;margin-inline-end:6px;border-inline-end:1.5px solid currentColor;border-block-start:1.5px solid currentColor;transform:rotate(45deg)}

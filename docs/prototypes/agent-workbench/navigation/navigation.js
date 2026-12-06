@@ -1,3 +1,4 @@
+import {discardAttachment} from '../attachments.js';
 import {seedMessages} from '../dsh/seed-copy.js';
 import {extraChatNames} from './session-seeds.js';
 import {installLayout} from './layout.js';
@@ -31,7 +32,7 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
   work.prepend(drawer,grip);
   const pop=el('div','nav-menu');pop.popover='auto';drawer.append(pop);
   const dialog=el('dialog','nav-dialog');dialog.setAttribute('closedby','any');work.append(dialog);
-  const status=el('div','nav-status');status.setAttribute('role','status');drawer.append(status);
+  const dock=window.parent.agentPreviewDock;
   const order=[...sessions.values()].reverse();
   if(demo && order.length>=2){
     for(const name of extraChatNames){
@@ -41,11 +42,12 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
   }
   order.forEach((s,i)=>s.touched??=Date.now()-i*60000);
   let visibleLimit=5,sort='recent',filter='active',dragged=null,menuOwner=null;
-  let hideStatus;
   const keyOf=n=>n?.dataset.focusKey||n?.getAttribute('aria-label');
-  function notify(text){status.textContent=text;clearTimeout(hideStatus);hideStatus=setTimeout(()=>status.textContent='',3000)}
+  function notify(text,severity,undo){dock.chatNotice(window,text,severity,undo)}
   function closePop(){if(pop.matches(':popover-open'))pop.hidePopover()}
   const layout=installLayout(work,drawer,grip,trigger,()=>{closePop();if(dialog.open)dialog.close()});
+  const collapse=button('收起会话侧栏','fold',()=>layout.close(true),'nav-icon-btn nav-collapse',false);
+  collapse.setAttribute('aria-controls',drawer.id);
   function open(focus=false){
     layout.show();render();
     if(focus)(drawer.querySelector('.nav-thread-pick[aria-current=true]')||head.querySelector('button')).focus();
@@ -64,6 +66,7 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
     for(const item of items){
       const [label,glyph,action,selected,disabled]=item;
       const b=button(label,glyph,()=>{closePop();anchor.focus();action()},'nav-menu-row');
+      if(glyph==='trash')b.classList.add('nav-danger');
       b.disabled=!!disabled;if(selected!==undefined){b.setAttribute('aria-pressed',String(selected));if(selected)b.append(icon('check'))}
       pop.append(b);
     }
@@ -105,12 +108,38 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
     try{await window.parent.agentPreviewDock.changeHistory(window,s.id,fields);return true}
     catch{notify('会话未更新，请重试');return false}
   }
-  async function archive(s){
-    const was=s.archived;
-    if(!await persistEdit(s,{op:'archive',archived:!was}))return;
-    s.archived=!was;
-    if(s.archived){s.pinned=false;if(current()===s){const next=order.find(t=>!t.archived);if(next){next.unread=false;activate(next)}else newThread()}}
-    render();notify(was?'已恢复会话':'已归档，可从视图选项中恢复');
+  function applyArchive(id,status){
+    const s=sessions.get(id);if(!s)return;
+    if(status==='removed'){
+      const index=order.indexOf(s);if(index!==-1)order.splice(index,1);
+      sessions.delete(s.id);
+    }else s.archived=status==='archived';
+    if(status!=='restored'){
+      s.pinned=false;
+      if(current()===s){
+        const next=order.find(t=>!t.archived);
+        if(next)activate(next);else{const blank=createSession('新会话','新会话');order.unshift(blank);activate(blank)}
+      }
+    }
+    if(status==='removed'){s.frame?.remove();s.files.forEach(discardAttachment)}
+    render();
+  }
+  async function changeChat(s,status){
+    if(s.historyPending||s.submitting||s.changing||!sessions.has(s.id))return;
+    s.changing=true;
+    try{
+      await dock.updateChat(window,s,status);applyArchive(s.id,status);
+      if(status==='archived')notify('会话已归档','success',()=>s.archived&&changeChat(s,'restored'));
+      else if(status==='restored')notify('已取消归档','success');
+    }catch{notify('会话未更新，请重试','error')}finally{s.changing=false}
+  }
+  const archive=s=>changeChat(s,s.archived?'restored':'archived');
+  async function removeChat(s){
+    if(s.historyPending||s.submitting||s.botRow?.running){notify('请等当前任务结束后再删除');return}
+    const version=s.operationVersion;
+    if(!await dock.confirmChat(window,{title:'删除会话？',message:'「'+s.name+'」将从会话列表和全局搜索中移除。',accept:'删除',danger:true}))return;
+    if(s.historyPending||s.submitting||s.botRow?.running||version!==s.operationVersion){notify('会话已变化，请重新确认');return}
+    await changeChat(s,'removed');
   }
   async function requestArchive(s){
     if(s.archived || !hasSdk){archive(s);return}
@@ -122,7 +151,7 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
       notify('会话已更新，请重新确认');return;
     }
     if(!state.running){if(state.available)archive(s);else notify('会话暂不可归档');return}
-    prompt('停止任务并归档？',null,'停止并归档',async()=>{
+    if(await dock.confirmChat(window,{title:'停止任务并归档？',message:'「'+s.name+'」的当前任务仍在运行。',accept:'停止并归档',danger:true})){
       if(s.archived || s.submitting)return;
       let now;try{now=await bots.snapshot(s)}catch{notify('无法核实会话状态');return}
       if(s.submitting || operation!==s.operationVersion || now.epoch!==state.epoch || now.turn!==state.turn){notify('会话已更新，请重新确认');return}
@@ -132,7 +161,7 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
       try{now=await bots.snapshot(s,row=>row.epoch!==state.epoch || row.turn!==state.turn || (!row.running && row.available))}catch{notify('未收到停止回执，请重试');return}
       if(now.epoch!==state.epoch || now.turn!==state.turn || now.running || !now.available || (s.operationVersion||0)!==completionVersion || s.submitting){notify('任务状态已变化，请重试');return}
       if(!s.archived)archive(s);
-    },el('p','','当前任务仍在运行。'));
+    }
   }
   function fork(s){
     const branch=createSession(s.name+(hasSdk?' · 副本':' · 分支'),s.short,s.seed);
@@ -156,19 +185,28 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
     ];
     if(sort==='manual'&&!s.archived)items.push(['上移','chevron-up',()=>reorder(s,-1),undefined,i===0],['下移','chevron-down',()=>reorder(s,1),undefined,i===group.length-1]);
     items.push(['复制会话 ID','copy',async()=>{try{await navigator.clipboard.writeText(s.id);notify('已复制会话 ID')}catch{notify('浏览器未允许复制')}}],
-      [s.archived?'取消归档':'归档会话','folder',()=>requestArchive(s)]);
+      [s.archived?'取消归档':'归档会话','folder',()=>requestArchive(s)],
+      ['删除','trash',()=>removeChat(s),undefined,s.submitting||s.historyPending||s.botRow?.running]);
     menu(b,items);
   }
   function row(s){
     const r=el('div','nav-thread');r.dataset.active=String(s===current());r.draggable=sort==='manual'&&!s.archived;
-    const pick=button(s.name,s.pinned?'pinned':s.archived?'folder':null,()=>select(s),'nav-thread-pick');
+    const pick=button(s.name,s.archived?'folder':null,()=>select(s),'nav-thread-pick');
     if(s===current())pick.setAttribute('aria-current','true');if(s.unread)pick.prepend(el('i','nav-unread'));
     const more=button(s.name+'的操作','dots',e=>rowMenu(s,e.currentTarget),'nav-ellipsis',false);more.setAttribute('aria-haspopup','true');
     r.oncontextmenu=e=>{e.preventDefault();rowMenu(s,more)};
     r.ondragstart=e=>{dragged=s;e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/plain',s.id)};
     r.ondragover=e=>{if(dragged)e.preventDefault()};r.ondrop=e=>{e.preventDefault();if(dragged)move(dragged,s);dragged=null};r.ondragend=()=>dragged=null;
     pick.dataset.focusKey='thread-'+s.id;more.dataset.focusKey='actions-'+s.id;
-    r.append(pick,more);return r;
+    r.append(pick);
+    if(s.pinned){
+      const unpin=button('取消置顶聊天','pinned',()=>{
+        s.pinned=false;render();
+        body.querySelector('[data-focus-key="'+CSS.escape(pick.dataset.focusKey)+'"]')?.focus({preventScroll:true});
+      },'nav-unpin',false);
+      r.append(unpin);
+    }
+    r.append(more);return r;
   }
   function sectionLabel(label){const n=el('div','nav-group',label);return n}
   function threads(){
@@ -213,7 +251,7 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
   function render(){
     const focused=drawer.contains(document.activeElement)?keyOf(document.activeElement):null;
     const newButton=button('新建会话','new-chat',newThread,'nav-new');
-    head.replaceChildren(newButton);
+    head.replaceChildren(newButton,collapse);
     tabs.replaceChildren(...Object.keys(destinations).map(navButton));
     const actions=el('div','nav-actions');
     const label=el('span','nav-caption');
@@ -226,6 +264,27 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
   }
   document.addEventListener('pointerdown',e=>{if(!drawer.contains(e.target)&&!trigger.contains(e.target)&&e.target!==grip&&!dialog.contains(e.target))outside()},true);
   drawer.addEventListener('keydown',e=>{if(e.key==='Escape'&&!e.defaultPrevented&&!pop.matches(':popover-open')){layout.close(true);e.preventDefault();e.stopPropagation()}});
+  function restoreRecord(row){
+    let session=sessions.get(row.id);
+    if(!session&&row.seedKey){
+      const placeholder=order.find(s=>s.seedKey===row.seedKey);
+      // Two windows can independently turn the same example into distinct journals.
+      if(placeholder&&(placeholder.hasJournal||placeholder.historyPending||placeholder.messages.length||
+          placeholder.composer||placeholder.draft||placeholder.files.length||placeholder.submitting||placeholder.manuallyNamed)){
+        delete placeholder.seedKey;
+      }else session=placeholder;
+    }
+    if(!session&&row.status==='removed')return;
+    if(!session){session=createSession(row.title,row.short,row.seed);order.push(session)}
+    if(session.id!==row.id){sessions.delete(session.id);session.id=row.id;sessions.set(row.id,session)}
+    if(row.seedKey)session.seedKey=row.seedKey;
+    if(row.title){session.name=row.title;session.short=row.short;session.touched=row.stamp}
+    if(row.messages)session.messages=row.messages;
+    if(row.hasJournal&&!session.messages.length){session.hasJournal=true;session.needsJournal=true}
+    if(session===current()&&row.status==='restored')activate(session);
+    applyArchive(session.id,row.status);
+  }
+  dock.previewConversationRows(window).forEach(restoreRecord);
   work.dataset.navDesign='approved';
   render();
   if(startOpen)open();
@@ -237,7 +296,7 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
       openSearch();
     },
   };
-  return {show:open,dismiss,outside,shortcuts,searchRecords,
+  return {show:open,dismiss,outside,shortcuts,searchRecords,applyArchive,restoreRecord,
     openRecord(hit){
       const target=order.find(s=>hit.sessionId?s.id===hit.sessionId:s.seedKey===hit.seedKey);
       if(!target)return false;

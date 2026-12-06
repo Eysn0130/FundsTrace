@@ -3,6 +3,7 @@ import {scheduleView} from './feature-schedule.js?v=global-schedule-2';
 import {content, notice, dialog, button} from './feature-ui.js?v=plugin-art-2';
 
 const host = window.parent === window ? null : window.parent.agentPreviewDock;
+const gallery=!host&&new URLSearchParams(location.search).has('gallery');
 const views = {plugins: pluginView(), tasks: scheduleView()};
 let page,releaseManagement,inventory=false;
 function setInventory(next){
@@ -52,7 +53,7 @@ function back(){
 document.querySelector('#back').onclick=back;
 document.querySelector('#fold').onclick=()=>host?.fold(window);
 document.addEventListener('keydown',e=>{
-  if(e.key==='Escape' && !dialog.open && !document.querySelector(':popover-open') && !e.defaultPrevented){
+  if(!gallery && e.key==='Escape' && !dialog.open && !document.querySelector(':popover-open') && !e.defaultPrevented){
     e.preventDefault();back();
   }
 });
@@ -61,5 +62,7 @@ window.agentFeatures={show,refreshInventory(){
   if(inventory&&!host.hasPluginInventory)setInventory(false);else redraw();
 },leave(){inventory=false;releaseManagement?.();releaseManagement=null;if(page==='plugins')views.plugins.reset();if(page==='tasks')views.tasks.leave()}};
 if (!host) {
+  document.querySelector('#fold').hidden=true;
+  if(gallery)document.querySelector('#back').hidden=true;
   show(new URLSearchParams(location.search).get('page')==='tasks'?'tasks':'plugins');
 }

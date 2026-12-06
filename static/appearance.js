@@ -121,6 +121,9 @@
       const seat = dialog.querySelector(`[data-conversation-settings="${name}"]`);
       if (seat) mountedContributions.set(name, root.FundsConversationSettings.mount(name, seat));
     }
+    if(name==='archives'&&!mountedContributions.has(name)){
+      mountedContributions.set(name,root.FundsSessionHistory.mountArchives(dialog.querySelector('[data-settings-panel=archives]')));
+    }
     if(name==='shortcuts' && !mountedContributions.has(name)){
       const seat=dialog.querySelector('[data-settings-panel="shortcuts"]');
       mountedContributions.set(name,root.FundsConversationShortcuts.mount(seat));
@@ -169,9 +172,10 @@
     dialog.setAttribute('aria-labelledby', 'fta-settings-title');
     const integrated=Boolean(root.FundsConversationSettings);
     dialog.toggleAttribute('data-integrated',integrated);
-    const tabIcons={appearance:'sun',conversation:'messages',models:'rail-model',privacy:'lock',shortcuts:'keyboard',about:'info-circle'};
+    const tabIcons={appearance:'sun',conversation:'messages',models:'rail-model',privacy:'lock',archives:'archive',shortcuts:'keyboard',about:'info-circle'};
     const tabs=[['appearance','外观']];
     if(integrated)tabs.push(['conversation','会话'],['models','模型'],['privacy','权限与隐私']);
+    if(root.FundsSessionHistory?.mountArchives&&(root.FundsSessionHistory.historyAvailable()||root.agentPreviewDock))tabs.push(['archives','已归档的会话']);
     if(root.FundsConversationShortcuts)tabs.push(['shortcuts','快捷键']);
     tabs.push(['about','关于与更新']);
     const themes=[['system','跟随系统'],['light','浅色'],['dark','深色']];
@@ -200,7 +204,7 @@
           ${integrated?'<div class="fta-contribution" data-conversation-settings="appearance"></div>':''}
         </section>
         ${tabs.filter(([id])=>!['appearance','about'].includes(id)).map(([id])=>
-          `<section data-settings-panel="${id}" hidden>${id==='shortcuts'?'':`<div data-conversation-settings="${id}"></div>`}</section>`).join('')}
+          `<section data-settings-panel="${id}" hidden>${['shortcuts','archives'].includes(id)?'':`<div data-conversation-settings="${id}"></div>`}</section>`).join('')}
         <section data-settings-panel="about" hidden>
           <div class="fta-product"><img alt="" src="/static/favicon-32.png"><strong data-product-version>循迹 FundsTrace · 预览版</strong></div>
           <div class="fta-update"><p data-update-state role="status"></p><button type="button" data-check-updates disabled>检查更新</button></div>
@@ -241,9 +245,16 @@
       ['appearance','颜色模式','[name=ft-theme]:checked','主题 浅色 深色 跟随系统'],['appearance','重点色','[name=ft-accent]:checked','颜色'],
       ['appearance','半透明材质','[data-translucency]',''],['about','版本与许可','.fta-license','许可证'],
     ];
+    fixed.push(['archives','已归档的会话','input[type=search]','恢复 归档 聊天']);
     if(root.FundsConversationShortcuts)fixed.push(['shortcuts','快捷键','.ft-shortcuts button','键盘 按键']);
     function selectPage(id){
       find.value='';matches.hidden=true;switchSection(id);
+    }
+    const privacy=dialog.querySelector('[data-settings-panel="privacy"]');
+    if(privacy&&dialog.querySelector('[data-settings-section="archives"]')){
+      const archives=doc.createElement('button');archives.type='button';archives.className='fta-archives-link';
+      archives.textContent='已归档的会话';archives.onclick=()=>{selectPage('archives');dialog.querySelector('.ft-archive-controls input')?.focus()};
+      privacy.append(archives);
     }
     for(const tab of dialog.querySelectorAll('[data-settings-section]')) tab.onclick=()=>selectPage(tab.dataset.settingsSection);
     function findSettings(){

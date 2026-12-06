@@ -17,7 +17,7 @@ const kinds={after:'延时',at:'指定时间',every:'固定间隔',daily:'每日
 export function scheduleView(){
   const host=window.parent!==window?window.parent.agentPreviewDock:null;
   const native=Boolean(host?.hasNativeManagement);
-  const state={selected:Date.parse(dateFormat.format(new Date())+'T00:00:00Z'),tab:'week'};
+  const state={selected:Date.parse(dateFormat.format(new Date())+'T00:00:00Z'),tab:'week',filter:'all'};
   let connection,unsubscribe,update;
   function leave(){
     connection?.dispose();connection=null;unsubscribe?.();unsubscribe=null;update=null;
@@ -78,40 +78,94 @@ export function scheduleView(){
       }):readTasks();
     }catch(err){content.append(el('p','empty','无法读取自动化任务'),button('重试',redraw,'quiet','refresh'));return}
     const today=Date.parse(dateFormat.format(new Date())+'T00:00:00Z');
-    const due=(t,stamp)=>native?t.status==='active'&&t.date===dayKey(stamp):t.enabled&&(t.weekday===-1||t.weekday===(new Date(stamp).getUTCDay()+6)%7);
-    const bucketFor=day=>tasks.filter(t=>due(t,day)).sort((a,b)=>a.time.localeCompare(b.time));
-    content.append(tabs([['week','周计划'],['list','任务列表'],['history','运行记录']],state.tab,v=>{
+    const status=t=>native?t.status:t.enabled?'active':'paused';
+    const filtered=tasks.filter(t=>state.filter==='all'||status(t)===state.filter);
+    const due=(t,day)=>status(t)==='active'&&(native?t.date===dayKey(day):t.weekday===-1||t.weekday===(new Date(day).getUTCDay()+6)%7);
+    const bucketFor=day=>filtered.filter(t=>due(t,day)).sort((a,b)=>a.time.localeCompare(b.time));
+    function tint(node,task){
+      let hash=0;for(const ch of task.id)hash=(Math.imul(hash,31)+ch.codePointAt(0))>>>0;
+      const color=['rose','blue','amber','violet','teal'][hash%5];
+      node.style.setProperty('--task-color','var(--accent-'+color+')');
+    }
+    const toolbar=el('div','schedule-toolbar');
+    const pages=tabs([['week','周计划'],['list','任务列表'],['history','运行记录']],state.tab,v=>{
       state.tab=v;if(v==='history'&&connection)connection.post('history');redraw();
-    }));
+      content.querySelector('.tabs [aria-pressed=true]')?.focus({preventScroll:true});
+    });toolbar.append(pages);
+    const controls=el('div','week-controls');
+    if(state.tab!=='history'){
+      const filter=el('label','status-filter'),select=el('select');
+      select.setAttribute('aria-label','状态筛选');
+      for(const [key,value] of Object.entries({all:'状态筛选',...statuses})){
+        if(key==='ended'&&!native)continue;
+        select.add(new Option(value,key));
+      }
+      select.value=state.filter;
+      select.onchange=()=>{state.filter=select.value;redraw();content.querySelector('.status-filter select').focus({preventScroll:true})};
+      filter.append(icon('filter'),select);controls.append(filter);
+    }
+    toolbar.append(controls);content.append(toolbar);
     function scheduleRow(t,withRule=false){
       const b=button(t.name,()=>details(t),'schedule-row');
-      const timing=el('span','schedule-time');timing.append(art('clock'),el('time','',t.time));
+      tint(b,t);const timing=el('span','schedule-time');timing.append(art('clock'),el('time','',t.time));
       const rule=native?(t.status==='active'?(kinds[t.kind]||t.kind):statuses[t.status]):t.enabled?rhythm(t):'已暂停';
       b.prepend(timing);b.append(withRule?el('small','muted',rule):icon('next'));return b;
     }
     if(state.tab==='week'){
       const start=monday(state.selected),end=start+6*DAY;
-      const top=el('div','week-title'),period=el('div');period.append(art('calendar'),el('strong','',shortDate(start)+' — '+shortDate(end)));
-      const step=delta=>{state.selected+=delta*7*DAY;redraw()};
-      const nav=el('div','actions');nav.append(button('上一周',()=>step(-1),'icon-btn','back',true),button('今天',()=>{state.selected=today;redraw()},'quiet'),button('下一周',()=>step(1),'icon-btn','next',true));top.append(period,nav);content.append(top);
+      const board=el('section','week-board'),top=el('div','week-title');
+      const period=new Intl.DateTimeFormat('zh-CN',{month:'long',day:'numeric',timeZone:'UTC'});
+      const dates=period.formatRange(new Date(start),new Date(end));
+      top.append(el('h2','',dates),el('small','muted',zone));board.append(top);
+      function switchDay(stamp,focus){
+        state.selected=stamp;redraw();content.querySelector(focus)?.focus({preventScroll:true});
+      }
+      const prev=button('上周',()=>switchDay(state.selected-7*DAY,'.prev-week'),'week-step prev-week','back',true);
+      const next=button('下周',()=>switchDay(state.selected+7*DAY,'.next-week'),'week-step next-week','calendar');
+      const now=button('本周',()=>switchDay(today,'.next-week'),'week-step');
+      controls.append(prev);if(start!==monday(today))controls.append(now);controls.append(next);
       const grid=el('div','week-grid');
+      const days=Array.from({length:7},(_,i)=>bucketFor(start+i*DAY));
+      const times=[...new Set(days.flat().map(t=>t.time))].sort();
+      const slots=new Map();let cursor=1;
+      for(const time of times){
+        slots.set(time,cursor);
+        cursor+=Math.max(...days.map(items=>items.filter(t=>t.time===time).length));
+      }
       for(let i=0;i<7;i++){
-        const day=start+i*DAY,items=bucketFor(day);
+        const day=start+i*DAY,items=days[i];
         const cell=el('div','day');cell.dataset.selected=String(day===state.selected);
-        const pick=button(weekdays[i],()=>{state.selected=day;redraw();content.querySelector('.day[data-selected=true] .date-btn')?.focus()},'date-btn');
+        const pick=button(weekdays[i],()=>switchDay(day,'.day[data-selected=true] .date-btn'),'date-btn');
         pick.setAttribute('aria-label',shortDate(day)+' '+weekdays[i]+'，'+items.length+'项任务');pick.setAttribute('aria-pressed',String(day===state.selected));
         if(day===today)pick.setAttribute('aria-current','date');
-        pick.append(el('b','',String(new Date(day).getUTCDate())));
-        const dots=el('span','event-dots');dots.ariaHidden='true';items.slice(0,3).forEach(()=>dots.append(el('i')));pick.append(dots);
-        cell.append(pick);
-        const events=el('div','day-events');for(const t of items){const b=button(t.name,()=>details(t),'calendar-event');b.prepend(el('time','',t.time));b.title=t.name+' '+t.time;events.append(b)}cell.append(events);grid.append(cell);
-      }content.append(grid);
-      const heading=el('div','subhead');heading.append(el('h2','',shortDate(state.selected)),el('span','muted','上海时间'));content.append(heading);
-      const bucket=bucketFor(state.selected);for(const t of bucket)content.append(scheduleRow(t));
-      if(!bucket.length)content.append(el('p','empty','当天没有安排'));
+        pick.append(el('b','',String(new Date(day).getUTCDate()).padStart(2,'0')));
+        const dots=el('span','event-dots');dots.ariaHidden='true';
+        for(const item of items.slice(0,3)){const dot=el('i');tint(dot,item);dots.append(dot)}
+        pick.append(dots);cell.append(pick);
+        const events=el('div','day-events');let lastTime,offset=0;
+        for(const t of items){
+          if(t.time!==lastTime){lastTime=t.time;offset=0}
+          const b=button(t.name,()=>details(t),'calendar-event');
+          b.prepend(el('time','',t.time));b.title=t.name+' '+t.time;tint(b,t);
+          b.style.gridRow=String(slots.get(t.time)+offset++);events.append(b);
+        }
+        cell.append(events);grid.append(cell);
+      }
+      board.append(grid);content.append(board);
+      const agenda=el('section','day-agenda'),heading=el('div','subhead');
+      heading.append(el('h2','',shortDate(state.selected)),el('span','muted','上海时间'));agenda.append(heading);
+      const bucket=bucketFor(state.selected);for(const t of bucket)agenda.append(scheduleRow(t));
+      if(!bucket.length)agenda.append(el('p','empty','当天没有安排'));
+      content.append(agenda);
+      if(state.filter==='paused'||state.filter==='ended'){
+        const rest=el('section','unscheduled');rest.append(el('h2','',statuses[state.filter]));
+        for(const t of filtered)rest.append(scheduleRow(t,true));
+        if(!filtered.length)rest.append(el('p','empty','没有符合条件的任务'));
+        content.append(rest);
+      }
     }else if(state.tab==='list'){
-      for(const t of tasks)content.append(scheduleRow(t,true));
-      if(!tasks.length)content.append(el('p','empty','暂无任务'));
+      for(const t of filtered)content.append(scheduleRow(t,true));
+      if(!filtered.length)content.append(el('p','empty',tasks.length?'没有符合条件的任务':'暂无任务'));
     }else{
       if(native&&remote.history===null){content.append(el('p','empty','正在读取投递记录…'));return}
       const history=[...(remote?.history||[])].sort((a,b)=>Date.parse(b.deliveredAt)-Date.parse(a.deliveredAt));

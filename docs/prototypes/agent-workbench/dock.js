@@ -222,6 +222,38 @@
   const frames = new Map();
   let searchDialog,searchOpening=false,searchIntent=0;
   const searchCases=()=>Array.from(cases.options).filter(option=>option.value&&!option.disabled).map(option=>[option.value,option.text]);
+  // Only the synthetic shell has example sessions without a DSH journal. Remember
+  // their UI lifecycle per case incarnation so reload cannot recreate a removed seed.
+  const recordPrefix='fundstrace.preview.conversations.v1/';
+  function caseStamp(id){return state.cases.find(c=>String(c.id)===id)?.created_at}
+  function previewRows(){
+    const rows=[];
+    for(let i=0;i<localStorage.length;i++){
+      const key=localStorage.key(i);
+      if(!key?.startsWith(recordPrefix))continue;
+      const row=JSON.parse(localStorage.getItem(key));
+      if(caseStamp(row.caseId)&&row.created===caseStamp(row.caseId))rows.push(row);
+    }
+    return rows;
+  }
+  function writePreview(row){
+    if(!caseStamp(row.caseId)||row.created!==caseStamp(row.caseId))throw Error('案件已变化');
+    localStorage.setItem(recordPrefix+JSON.stringify([row.caseId,row.created,row.key,row.seedKey||row.id]),JSON.stringify(row));
+  }
+  function frameFor(sender){
+    const frame=[...frames.values()].find(f=>f.contentWindow===sender);
+    if(!frame||!caseStamp(frame.dataset.caseId))throw Error('会话已关闭');
+    return frame;
+  }
+  function archivalEvent(){window.dispatchEvent(new Event('funds:archives-changed'))}
+  window.addEventListener('storage',e=>{
+    if(e.storageArea!==localStorage||!e.key?.startsWith(recordPrefix)||!e.newValue)return;
+    const row=JSON.parse(e.newValue);
+    if(row.created!==caseStamp(row.caseId))return;
+    frames.get(row.key)?.contentWindow?.agentPreviewPanel?.navigation?.restoreRecord(row);
+    archivalEvent();
+    window.dispatchEvent(new CustomEvent('funds:history-workspace',{detail:row.caseId}));
+  });
   function searchAvailable(sender){
     return current?.contentWindow===sender&&!dock.hidden&&!current.hidden&&current.dataset.key===frameKey(scope());
   }
@@ -238,7 +270,7 @@
         const {openTranscript}=await import('/static/session-history.js');
         const stillCurrent=()=>intent===searchIntent&&caseContext().generation===generation&&scope().caseId===hit.caseId&&!dock.hidden&&!current?.hidden;
         if(!stillCurrent())return false;
-        return await openTranscript(hit,{anchor:dock,current:stillCurrent,validView:()=>caseContext().generation===generation&&scope().caseId===hit.caseId&&!dock.hidden&&!current?.hidden,restore:()=>current?.contentWindow.agentPreviewPanel?.navigation?.focusSearch()});
+        return await openTranscript(hit,{anchor:dock,current:stillCurrent,validView:()=>caseContext().generation===generation&&scope().caseId===hit.caseId&&!dock.hidden&&!current?.hidden,restore:()=>current?.contentWindow?.agentPreviewPanel?.navigation?.focusSearch()});
       }
       if(hit.canvasId!=null && scope().canvasId!==hit.canvasId){
         if(canvases.disabled||!Array.from(canvases.options).some(o=>!o.disabled&&o.value===hit.canvasId))throw Error();
@@ -284,7 +316,7 @@
   function publish() {
     if (!current) return;
     const binding = scope();
-    current.contentWindow.agentPreviewPanel?.bind(binding, options(cases), options(canvases));
+    current.contentWindow?.agentPreviewPanel?.bind(binding, options(cases), options(canvases));
   }
   function bind() {
     const {caseId, canvasId} = scope();
@@ -292,7 +324,7 @@
     if (current?.dataset.key !== key) {
       if(searchDialog?.open)searchDialog.close();
       if (current) {
-        current.contentWindow.agentPreviewPanel?.setPresented(false);
+        current.contentWindow?.agentPreviewPanel?.setPresented(false);
         current.hidden = true;
       }
       current = frames.get(key);
@@ -309,7 +341,7 @@
         current = frame;
       }
       current.hidden = !!featureFrame && !featureFrame.hidden;
-      current.contentWindow.agentPreviewPanel?.setPresented(!dock.hidden && !current.hidden);
+      current.contentWindow?.agentPreviewPanel?.setPresented(!dock.hidden && !current.hidden);
     }
     // bindFeedback fires before the graph has updated both native selectors.
     queueMicrotask(publish);
@@ -318,6 +350,64 @@
   window.agentPreviewDock = {
     botPort,
     get storesHistory(){return Boolean(document.querySelector('meta[name=funds-session-history]'))},
+    confirmChat(sender,options){
+      if(!searchAvailable(sender))return false;
+      return window.FundsFeedbackDialogs.confirm({...options,scope:caseContext()});
+    },
+    chatNotice(sender,title,severity='info',undo){
+      if(!searchAvailable(sender))return;
+      window.FundsFeedback.notify({scope:caseContext(),title,severity,
+        actions:undo?[{id:'undo',label:'撤销',run:()=>{if(searchAvailable(sender))return undo()}}]:[]});
+    },
+    previewConversationRows(sender){
+      const frame=frameFor(sender);return previewRows().filter(r=>r.key===frame.dataset.key);
+    },
+    async updateChat(sender,session,status){
+      if(!searchAvailable(sender))throw Error('案件已切换');
+      const frame=frameFor(sender),caseId=frame.dataset.caseId,created=caseStamp(caseId);
+      if(this.storesHistory)await this.changeHistory(sender,session.id,status==='removed'?{op:'remove'}:{op:'archive',archived:status==='archived'});
+      const row={key:frame.dataset.key,caseId,created,id:session.id,sessionId:'ft-view-'+session.id,seedKey:session.seedKey,status,stamp:Date.now()};
+      if(status!=='removed')Object.assign(row,{title:session.name,seed:session.seed,short:session.short,hasJournal:session.hasJournal||false,
+        messages:this.storesHistory?undefined:session.messages});
+      writePreview(row);archivalEvent();
+    },
+    restoreHistoryView(record){
+      if(!/^ft-view-[a-f0-9-]{36}$/.test(record.sessionId)||!caseStamp(record.caseId))return;
+      const id=record.sessionId.slice(8);
+      const saved=previewRows().find(row=>row.id===id&&row.caseId===record.caseId);
+      const row={...saved,id,sessionId:record.sessionId,caseId:record.caseId,created:caseStamp(record.caseId),
+        key:saved?.key||frameKey({caseId:record.caseId,canvasId:'0'}),seed:saved?.seed||'new',title:record.title,
+        short:record.title.slice(0,4),hasJournal:record.hasMessages!==false,stamp:record.stamp,status:'restored'};
+      writePreview(row);
+      frames.get(row.key)?.contentWindow?.agentPreviewPanel?.navigation?.restoreRecord(row);
+      archivalEvent();
+    },
+    async readArchivedPreview(record,request){
+      const row=previewRows().find(r=>r.id===record.id&&r.key===record.key&&r.status==='archived');
+      if(!row)throw Error('会话已变化');
+      if(row.hasJournal&&this.storesHistory){
+        const {historyRequest}=await import('/static/session-history.js');return historyRequest(request);
+      }
+      const {seedMessages}=await import('./dsh/seed-copy.js');
+      const seeded=seedMessages(row.seed).map((text,i)=>({text,role:i%2?'assistant':'user',id:'preview-'+i}));
+      const messages=[...seeded,...(row.messages||[]).map(m=>({...m,role:'user'}))].map((m,i)=>({...m,seq:i}));
+      const start=request.start||0;
+      return {id:row.sessionId,title:row.title,start,total:messages.length,messages:messages.slice(start,start+25)};
+    },
+    archivedRecords(){return previewRows().filter(r=>r.status==='archived').map(r=>({...r,preview:true}))},
+    async editArchived(record,deleting){
+      const row=previewRows().find(r=>r.caseId===record.caseId&&r.key===record.key&&r.id===record.id&&r.status==='archived');
+      if(!row)throw Error('会话已变化');
+      if(this.storesHistory){
+        const {historyRequest}=await import('/static/session-history.js');
+        await historyRequest({op:deleting?'remove':'archive',archived:false,caseId:row.caseId,sessionId:row.sessionId});
+      }
+      const status=deleting?'removed':'restored';
+      if(deleting){delete row.messages;delete row.title;delete row.short}
+      writePreview({...row,status});
+      frames.get(row.key)?.contentWindow?.agentPreviewPanel?.navigation?.applyArchive(row.id,status);
+      archivalEvent();
+    },
     async changeHistory(sender,id,fields){
       if(!searchAvailable(sender))throw Error('案件已切换');
       const binding=scope(),{historyRequest}=await import('/static/session-history.js');
@@ -339,13 +429,13 @@
       try{
         const {openSearch}=await import('./navigation/global-search.js');
         if(!searchAvailable(sender))return;
-        searchDialog=openSearch({caseList:searchCases,frames,demoCase,reviewSession,openTarget:openSearchTarget,
+        searchDialog=openSearch({caseList:searchCases,frames,demoCase,reviewSession,openTarget:openSearchTarget,previewRows,
           restore(){if(searchAvailable(sender))sender.agentPreviewPanel.navigation.focusSearch()}});
       }finally{searchOpening=false}
     },
     shortcutActions() {
       if (!current || dock.hidden || current.hidden || current.dataset.key !== frameKey(scope())) return null;
-      return current.contentWindow.agentPreviewPanel?.navigation?.shortcuts || null;
+      return current.contentWindow?.agentPreviewPanel?.navigation?.shortcuts || null;
     },
     hasNativeManagement:Boolean(settingsOrigin),
     get hasConversationSettings(){return !!window.FundsConversationSettings},
@@ -374,7 +464,7 @@
     },
     fold(sender) {
       if (!current || (current.contentWindow !== sender && featureFrame?.contentWindow !== sender)) return;
-      current.contentWindow.agentPreviewPanel?.setPresented(false);
+      current.contentWindow?.agentPreviewPanel?.setPresented(false);
       if(searchDialog?.open)searchDialog.close();
       setDockHidden(true);
       (caption.hidden ? shell : caption).append(reopen);
@@ -410,10 +500,10 @@
   };
   reopen.onclick = () => {
     setDockHidden(false);
-    current?.contentWindow.agentPreviewPanel?.setPresented(!current.hidden);
+    current?.contentWindow?.agentPreviewPanel?.setPresented(!current.hidden);
     reopen.hidden = true;
     if (featureFrame && !featureFrame.hidden) featureFrame.focus();
-    else current?.contentWindow.agentPreviewPanel?.focus();
+    else current?.contentWindow?.agentPreviewPanel?.focus();
     window.dispatchEvent(new Event('resize'));
   };
   function syncDesignPage() {
@@ -424,8 +514,8 @@
       featureFrame.hidden = true;
       if (current) {
         current.hidden = false;
-        current.contentWindow.agentPreviewPanel?.setPresented(!dock.hidden);
-        if (!dock.hidden) current.contentWindow.agentPreviewPanel?.focus();
+        current.contentWindow?.agentPreviewPanel?.setPresented(!dock.hidden);
+        if (!dock.hidden) current.contentWindow?.agentPreviewPanel?.focus();
       }
       return;
     }
@@ -442,7 +532,7 @@
       dock.append(featureFrame);
     }
     if (current) {
-      current.contentWindow.agentPreviewPanel?.setPresented(false);
+      current.contentWindow?.agentPreviewPanel?.setPresented(false);
       current.hidden = true;
     }
     featureFrame.hidden = false;
@@ -453,9 +543,9 @@
   }
   window.addEventListener('hashchange',syncDesignPage);
   syncDesignPage();
-  const dismissFloating = () => current?.contentWindow.agentPreviewPanel?.navigation?.outside();
+  const dismissFloating = () => current?.contentWindow?.agentPreviewPanel?.navigation?.outside();
   document.addEventListener('pointerdown', event => {
-    if (!event.target.closest('#agentPreviewSplitter,.ft-global-search')) dismissFloating();
+    if (!event.target.closest('#agentPreviewSplitter,.ft-global-search,.feedback-confirm,.funds-feedback')) dismissFloating();
   }, true);
   for (const page of document.querySelectorAll('#casesFrame, #analysisFrame')) {
     const listen = () => page.contentDocument?.addEventListener('pointerdown', dismissFloating, true);
@@ -472,8 +562,9 @@
     bind();
     const queryToggle = document.getElementById('btnSidebarToggle');
     if (queryToggle?.getAttribute('aria-expanded') === 'true') queryToggle.click();
-    if(window.FundsConversationSettings){
-      const detail=new URLSearchParams(location.search).get('detail');
+    const detail=new URLSearchParams(location.search).get('detail');
+    if(detail==='archived-chats')window.FundsAppearance.openSettings('archives');
+    else if(window.FundsConversationSettings){
       if(detail==='dsh-settings')window.FundsAppearance.openSettings('models');
       else if(['appearance','conversation','privacy','shortcuts','about','models'].includes(detail))window.FundsAppearance.openSettings(detail);
     }

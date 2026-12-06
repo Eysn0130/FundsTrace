@@ -193,6 +193,7 @@ function readWorkspaceTools(target) {
   const header=document.querySelector('#editorToolbar .ribbon-tabbar'),tabs=header?.querySelector('#ribbonTabs');
   const panels=[...document.querySelectorAll('#editorToolbar .ribbon-panel:not([hidden])')].filter(visible);
   const compact=document.querySelector('#ribbonCompact'),compactVisible=visible(compact);
+  const row=compactVisible?compact:panels[0],rail=document.getElementById('ribbonScroll');
   const bars=[header,...panels,...(compactVisible?[compact]:[])].filter(visible);
   const layout=toolbar?.getAttribute('data-ribbon-layout');
   const slotRect=rect(slot),toolbarRect=rect(toolbar),viewport={left:0,top:0,right:innerWidth,bottom:innerHeight};
@@ -231,6 +232,7 @@ function readWorkspaceTools(target) {
   return {width:innerWidth,height:innerHeight,dpr:devicePixelRatio,slot:slotRect,slotClientWidth:slot?.clientWidth||0,toolbar:toolbarRect,
     layout,scale:style?Number(style.getPropertyValue('--toolbar-fit-scale')):null,
     logicalWidth:toolbar?.clientWidth||0,cssHeight:style?parseFloat(style.height):null,
+    commandOverflow:!!row&&row.scrollWidth>row.clientWidth,railHeight:visible(rail)?rect(rail).height:0,
     collapsed:toolbar?.classList.contains('is-collapsed')===true,compactVisible,panels:panels.map(node=>node.id),
     requiredControlsVisible:required.every(id=>{const node=document.getElementById(id);return visible(node)&&header?.contains(node);})
       &&visible(header?.querySelector('[data-ribbon-command="inspectSelection"]'))&&visible(header?.querySelector('[data-ribbon-collapse]')),
@@ -276,6 +278,11 @@ async function verifyWorkspaceToolReachability(read) {
   }
   return result;
 }
+function expectedToolbarHeight(value,collapsed) {
+  const stacked=value.slotClientWidth<720,narrow=value.slotClientWidth<1200;
+  const base=collapsed?(stacked?115:87):(stacked?145:narrow?117:137);
+  return base+(value.commandOverflow?16:0);
+}
 function assertWorkspaceTools(value,{tab,collapsed}) {
   assert.ok(value.slot&&value.toolbar&&value.slot.width>0&&value.toolbar.width>0,'WORKSPACE_TOOLBAR_SLOT_MISSING');
   const r=value.toolbar,s=value.slot,narrow=value.slotClientWidth<1200,stacked=value.slotClientWidth<720;
@@ -283,7 +290,8 @@ function assertWorkspaceTools(value,{tab,collapsed}) {
     &&Math.abs(r.left-s.left)<=1&&Math.abs(r.right-s.right)<=1,'WORKSPACE_TOOLBAR_SLOT_CLIPPED');
   assert.ok(value.scale===1&&value.logicalWidth===value.slotClientWidth&&Math.abs(r.width-value.logicalWidth)<=1&&Math.abs(r.height-value.cssHeight)<=1,'WORKSPACE_TOOLBAR_SCALE');
   assert.equal(value.layout,stacked?'stacked':narrow?'narrow':'wide','WORKSPACE_TOOLBAR_LAYOUT');
-  assert.ok(Math.abs(value.cssHeight-(collapsed?(stacked?115:87):(stacked?145:narrow?117:137)))<.05,'WORKSPACE_TOOLBAR_HEIGHT');
+  assert.equal(value.railHeight,value.commandOverflow?16:0,'WORKSPACE_TOOLBAR_SCROLL_RAIL');
+  assert.ok(Math.abs(value.cssHeight-expectedToolbarHeight(value,collapsed))<.05,'WORKSPACE_TOOLBAR_HEIGHT');
   assert.equal(value.collapsed,collapsed);assert.equal(value.compactVisible,collapsed);
   assert.deepEqual(value.panels,collapsed?[]:[`ribbonPanel-${tab}`]);
   assert.deepEqual(value.bars.map(bar=>bar.id),['ribbon-tabbar',collapsed?'ribbonCompact':`ribbonPanel-${tab}`]);
@@ -1044,7 +1052,7 @@ async function restorePresentationPreferences(snapshot) {
           value=await evaluate(`(${readWorkspaceTools.toString()})()`);
           return value.collapsed===expected.collapsed&&value.compactVisible===expected.collapsed
             &&value.panels.join(',')===(expected.collapsed?'':`ribbonPanel-${expected.tab}`)
-            &&Math.abs(value.cssHeight-(expected.collapsed?(value.slotClientWidth<720?115:87):(value.slotClientWidth<720?145:value.slotClientWidth<1200?117:137)))<.05
+            &&Math.abs(value.cssHeight-expectedToolbarHeight(value,expected.collapsed))<.05
             &&value.slotClientWidth>0&&value.logicalWidth===value.slotClientWidth
             &&value.layout===(value.slotClientWidth<720?'stacked':value.slotClientWidth<1200?'narrow':'wide')&&value.scale===1;
         },5000);

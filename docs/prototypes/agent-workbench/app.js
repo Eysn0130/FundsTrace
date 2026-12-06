@@ -1,3 +1,4 @@
+import {installModelChooser} from './model-chooser.js';
 import {initialChats} from './navigation/session-seeds.js';
 import {mountScopePicker} from './scope-picker.js';
 import {attachmentStrip, stageFiles, discardAttachment} from './attachments.js';
@@ -33,7 +34,7 @@ chromeHeader.addEventListener('wheel', event => {
  if (!event.target.closest('.popover')) wheelTranscript(event, active?.frame);
 }, {passive:false});
 function createSession(name,short,seed='new'){
- const s={id:crypto.randomUUID(),name,short,seed,draft:'',files:[],messages:[],model:'DeepSeek',access:seed==='new' && embedded && parent.agentPreviewDock.hasConversationSettings ? conversationPreferences.defaultPermission || null : 'workspace-write',selection:[0,0],frame:null,ready:false};
+ const s={id:crypto.randomUUID(),name,short,seed,draft:'',files:[],messages:[],access:seed==='new' && embedded && parent.agentPreviewDock.hasConversationSettings ? conversationPreferences.defaultPermission || null : 'workspace-write',selection:[0,0],frame:null,ready:false};
  sessions.set(s.id,s);return s;
 }
 const mode = new URLSearchParams(location.search).get('dock');
@@ -135,11 +136,27 @@ function displaySessionName(){
  $('#history').title=(navigation?'本案工作台 · ':'本案会话 · ')+active.name;
  $('#transcripts').setAttribute('aria-label','当前会话 · '+active.name);
 }
+async function hydrateJournal(s){
+ if(!s.needsJournal)return true;
+ if(s.loadingJournal)return s.loadingJournal;
+ s.loadingJournal=(async()=>{
+   const messages=[];
+   do{
+     const page=await parent.agentPreviewDock.changeHistory(window,s.id,{op:'read',start:messages.length});
+     if(!sessions.has(s.id))return false;
+     messages.push(...page.messages.map(m=>({id:m.id,text:m.text,files:[]})));
+     if(messages.length>=page.total)break;
+   }while(true);
+   s.messages=messages;s.needsJournal=false;syncMessages(s);return true;
+ })().catch(()=>{if(s===active)report(s,'历史消息未能读取，请重新打开会话。');return false})
+ .finally(()=>{s.loadingJournal=null});
+ return s.loadingJournal;
+}
 function activate(s){
- if (active!==s) beam.removeAttribute('data-state');
+ if (active!==s){beam.removeAttribute('data-state');modelChooser.invalidate()}
  closeComposerMenus();
  if(active){active.selection=[ui.draft.selectionStart,ui.draft.selectionEnd]}
- active=s;bots.select(s);bindFrame(s);for(const item of sessions.values())if(item.frame)item.frame.hidden=item!==s;
+ active=s;bots.select(s);bindFrame(s);if(s.needsJournal)void hydrateJournal(s);for(const item of sessions.values())if(item.frame)item.frame.hidden=item!==s;
  ui.draft.value=s.draft;ui.draft.setSelectionRange(...s.selection);renderComposerChoices();displaySessionName();
  closePop();drawFiles();resize();
  syncTranscriptInsets(s.frame);
@@ -224,11 +241,6 @@ function accessChoices(){
   return {value,label,icon:base?.icon || 'workspace-write'};
  });
 }
-const modelChoices = [
- {value:'DeepSeek', label:'DeepSeek', short:'DS'},
- {value:'本机模型', label:'本机模型', short:'本机'},
-];
-
 function pickerTrigger(menu) {
  if(menu.id==='modelMenu')return $('#model');
  const access=$('#access');
@@ -239,17 +251,18 @@ function renderComposerChoices() {
  const access=accessChoices().find(option=>option.value===active.access) ||
   standardAccessChoices.find(option=>option.value===active.access) ||
   {label:active.access || (embedded&&parent.agentPreviewDock.hasConversationSettings?'待同步':'工作区内修改'),icon:'workspace-write'};
- const model=modelChoices.find(option=>option.value===active.model);
+ const model=modelChooser.label();
  const accessName='访问模式，当前：'+access.label;
+ $('#access').toggleAttribute('data-full-access',active.access==='danger-full-access');
  $('#access .access-icon use').setAttribute('href','assets/icons.svg#'+access.icon);
  $('#access .access-label').textContent=access.label;
  $('#access').setAttribute('aria-label',accessName);
  $('#access').title=accessName;
- $('#model .model-name').textContent=model.label;
- $('#model .model-short').textContent=model.short;
- $('#model').title='选择模型 · '+model.label;
+ $('#model .model-name').textContent=model;
+ $('#model .model-short').textContent=model;
+ $('#model').title='模型与推理等级 · '+model;
  $('#model').setAttribute('aria-label',$('#model').title);
- for(const item of ui.form.querySelectorAll('[role="menuitemradio"]')){
+ for(const item of ui.form.querySelectorAll('[data-setting][role="menuitemradio"]')){
   item.setAttribute('aria-checked',String(active[item.dataset.setting]===item.dataset.value));
  }
 }
@@ -312,7 +325,7 @@ function setupChoiceMenu(menu,setting,choices) {
  return setOptions;
 }
 const setAccessOptions=setupChoiceMenu($('#accessMenu'),'access',accessChoices());
-setupChoiceMenu($('#modelMenu'),'model',modelChoices);
+const modelChooser=installModelChooser($('#modelMenu'),()=>active,embedded?parent.agentPreviewDock:null,renderComposerChoices);
 
 function pickFile() {
  pickingFor=active;
@@ -331,7 +344,7 @@ function setClaim(name){
 }
 function openChoice(name){
  const menu=$(name==='permission'?'#accessMenu':'#modelMenu');
- menu.querySelector('input').hidden=false;menu.showPopover({source:pickerTrigger(menu)});
+ const search=menu.querySelector('input');if(search)search.hidden=false;menu.showPopover({source:pickerTrigger(menu)});
 }
 async function runControl(action) {
  const s=active;
@@ -398,6 +411,7 @@ ui.form.onsubmit=e=>{
 };
 async function submitDraft(mode){
  const s=active, draft=s.draft, files=[...s.files];
+ if(s.changing||(s.needsJournal&&!await hydrateJournal(s)))return;
  const claim=s.claim;
  if(claim==='feedback'&&(!draft.trim()||files.length)){report(s,'请填写反馈内容并移除附件');return}
  let intent='';
@@ -423,7 +437,7 @@ async function submitDraft(mode){
  const message={id:result.messageId||(retry?.text===text?retry.id:crypto.randomUUID()),text,files:files.map(f=>({name:f.file.name,size:f.file.size,kind:f.kind}))};
  let historyFailed=false;
  if(keepHistory&&text){
-  try{await parent.agentPreviewDock.recordMessage(window,{id:s.id,name:s.name==='新会话'?text.slice(0,40):s.name},message);s.historyRetry=null}
+  try{await parent.agentPreviewDock.recordMessage(window,{id:s.id,name:s.name==='新会话'?text.slice(0,40):s.name},message);s.hasJournal=true;s.historyRetry=null}
   catch{
    if(!parent.agentPreviewDock.botPort){s.historyRetry={id:message.id,text};report(s,'消息未能保存，草稿已保留。');return}
    historyFailed=true;

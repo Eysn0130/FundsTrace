@@ -8,6 +8,7 @@ button.agent-corner{
 }
 button.agent-fold{flex:none;justify-content:center;padding:0}
 .agent-corner>:is(img,svg){flex:none;width:20px;height:20px}
+.agent-fold>svg{transform:scaleX(-1)}
 .agent-corner>span{min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;opacity:0;font-size:var(--font-size-body);font-weight:550}
 button.agent-corner:is(:hover,:focus-visible,[aria-expanded=true]){
  background:linear-gradient(150deg,#323439,#27292d);box-shadow:inset 0 -1px 3px #0004
