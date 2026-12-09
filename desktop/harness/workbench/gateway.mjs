@@ -4,6 +4,7 @@ import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { listOutputs, readOutput, deleteOutput } from './outputs.mjs';
+import { readTable } from './table.mjs';
 
 const desktopHeader = 'x-fundstrace-desktop';
 const ownerHeader = 'x-ft-owned-view';
@@ -81,6 +82,14 @@ export async function createGateway({ backendOrigin, bootstrap, startHost }) {
       if (!file) { res.writeHead(404).end(); return; }
       res.writeHead(200,{'content-type':'application/octet-stream','cache-control':'no-store','x-content-type-options':'nosniff',
         'content-disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(file.name)}).end(file.bytes);
+      return;
+    }
+    if (action === 'table' && req.method === 'GET') {
+      const file = await readOutput(host.work,url.searchParams.get('id'));
+      if (!file) { res.writeHead(404).end(); return; }
+      const table = readTable(file.bytes,file.name);
+      if (!table) { res.writeHead(415).end(); return; }
+      json(200,table);
       return;
     }
     if (action === 'delete' && req.method === 'POST') {

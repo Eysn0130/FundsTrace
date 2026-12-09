@@ -266,5 +266,3 @@ html[data-upstream-menu] footer .scope{visibility:hidden}
 #usageDetail p{margin:0;white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.usage-fill{transition:none}}
 @media (forced-colors:active){.usage-fill{stroke:Highlight}.usage-track{stroke:GrayText}}
-/* Queued messages sit between the row and the capsule: the row stands clear above them as a whole pill. */
-html[data-upstream-lifted] .scope{margin-bottom:6px;padding-bottom:2px;border-radius:10px}

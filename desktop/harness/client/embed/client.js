@@ -391,6 +391,9 @@ function composerSkin(ctx) {
     // on 2026-12-09, so every phase keeps image 1's 12px gap below the capsule.
     'html[data-ft-embed=""] [data-composer-seat]{padding-top:30px!important;padding-bottom:12px!important}',
     'html[data-ft-embed=""] [data-composer-dock]{display:none!important}',
+    // The panel's case/canvas row (29px) sits on the capsule's top edge; queued messages stack above that row (less the stack gap, plus 4px)
+    // and tuck under it exactly as upstream tucks them under the capsule.
+    'html[data-ft-embed=""] [data-conversation-variant=main] [data-composer-seat] [data-queue-dock]{margin-bottom:19px!important}',
     // Image 1: the capsule sits 11px from both panel edges; the right side gives back the scroller's stable gutter.
     'html[data-ft-embed=""] [data-content-phase]:not([data-content-phase=hero]) [data-slot="conversation.composer.bar"] > [class*="_root"]{padding-inline:11px max(0px,calc(11px - (100vw - 100%)))!important;padding-bottom:0!important}',
     `${C}{display:grid!important;grid-template-columns:44px minmax(0,1fr) auto;grid-template-areas:"attach draft trail";align-items:center;gap:0;`
@@ -457,13 +460,8 @@ function composerSkin(ctx) {
     // A question or approval card takes the capsule's place (upstream composer block): the panel's row steps aside too.
     const blocked = Boolean(card) && !card.getClientRects().length;
     // The row rests on the topmost thing in the seat: queued messages, a question or approval card, else the capsule.
-    const cardTop = card && !blocked ? card.getBoundingClientRect().top : 0;
-    const edge = card && !blocked ? Math.min(...[...seat.querySelectorAll('[data-queue-dock],[data-question-key],[data-approval-key]')]
-      .map(node => node.getBoundingClientRect()).filter(box => box.height > 0).map(box => box.top), cardTop) : 0;
-    // The row tucks behind the capsule's empty top padding; queued messages carry text right at their top,
-    // so above them the row is lifted clear as a whole pill instead of covering them.
-    const lifted = Boolean(card && !blocked && edge < cardTop - .5);
-    const top = card && !blocked ? Math.round(innerHeight - edge) : blocked ? 0 : null;
+    // The row always rests on the capsule (image 1); queued messages stack above the row, see the seat CSS.
+    const top = card && !blocked ? Math.round(innerHeight - card.getBoundingClientRect().top) : blocked ? 0 : null;
     // An open menu or popover over the capsule takes the case/canvas row's place while it is open.
     const menu = blocked || [...document.querySelectorAll('[role=listbox],[role=menu],[role=dialog]')].some(node => node.getClientRects().length);
     // Upstream's usage row stays hidden; the panel shows its context ring and turn count beside the case/canvas row.
@@ -472,10 +470,10 @@ function composerSkin(ctx) {
     const stats = dock ? [...dock.querySelectorAll('[data-composer-stat] button[aria-label]')].map(node => node.getAttribute('aria-label')) : [];
     const usage = ring || stats.length ? {context: ring?.getAttribute('aria-label') || '', percent: Number(/(\d+(?:\.\d+)?)\s*%/.exec(ring?.getAttribute('aria-label') || '')?.[1] ?? NaN),
       turns: Number(stats.map(text => /(\d+)\s*轮/.exec(text)?.[1]).find(Boolean) ?? NaN), stats} : null;
-    const key = top + '|' + menu + '|' + lifted + '|' + JSON.stringify(usage);
+    const key = top + '|' + menu + '|' + JSON.stringify(usage);
     if (key === reported) return;
     reported = key;
-    try { window.parent.FundsComposerTop?.(window, top, menu, usage, lifted); } catch { /* Panel not ready. */ }
+    try { window.parent.FundsComposerTop?.(window, top, menu, usage); } catch { /* Panel not ready. */ }
   };
   let queued = 0;
   const soon = () => { if (!queued) queued = requestAnimationFrame(() => { queued = 0; report(); }); };
