@@ -34,7 +34,11 @@ def test_context_window_members_follow_posting_order(client, make_case, permutat
         assert principal["source_candidates"][0]["source_flow_id"] == nearest["id"]
     tracked = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])],
         "direction": "target" if side == "payee" else "source", "x": 1}).json()
-    assert {str(i) for i in tracked["tracked_ids"]} == expected
+    # N=1 lists the ledger's nearest candidate; the proof reads its own window
+    # (F31 review, Mid 1), where 50.00 + 50.00 in posting order make the 100.00.
+    assert tracked["detail"][0]["candidate_ids"] == [nearest["id"]]
+    assert tracked["detail"][0]["decision"] == {"status": "proven", "rule": "exact_sum"}
+    assert {str(i) for i in tracked["tracked_ids"]} == {anchor["id"], nearest["id"], imported["SYN-B-FARTHER"]["id"]}
 
 
 @pytest.mark.parametrize("closed", [False, True])

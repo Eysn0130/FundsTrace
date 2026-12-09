@@ -16,10 +16,10 @@ still count; only the breakpoint is recorded. Row order orders records only
 inside one closed segment, never across a break or across segments by clock.
 
 The chain reads deposit-type ledgers (a balance rises with a credit). A
-liability ledger (credit card, 贷记卡) runs the other way. TODO(F53): once S0's
-``source_book_kind=liability`` marker exists, the built-in import must not
-offer such a book's rows for direction inference; until then this is a
-documented limit.
+liability ledger (credit card, 贷记卡) runs the other way: a record the
+amount-sign reading marks ``source_book_kind=liability`` (F53) only breaks its
+stream at import and at analysis; that reading itself reads such a book's
+chain with the movement reversed.
 
 Stable API, version 2 (other rules call it; extend, do not change it):
 
@@ -83,7 +83,7 @@ Stable API, version 2 (other rules call it; extend, do not change it):
     (``table_amount_sign.reversal_marks``: role reversal, reversed or
     possibly_reversed, or a pair partner, proven or not); such a record breaks
     its stream in place and is never settled. The one place reversals are
-    recognised is that reading (S0, F69); before it is merged nothing is marked.
+    recognised and paired is that reading (S0, F69).
 ``statement(...)`` and ``read_statement(value)``
     A registered description's balance meaning (``STATEMENT_FIELD``, policy
     STATEMENT_POLICY), extracted once at import and stored with its record:
@@ -132,7 +132,8 @@ REVERSAL_ROLES = frozenset(("reversal", "reversed", "possibly_reversed"))
 # cancellation_role: records imported before the reading carry only that; the
 # reading still names their role, with no partner row.
 REVERSAL_DETAILS = ("reversal_role", "reversal_pair_row", "possible_reversal_pair", "cancellation_role")
-_REVERSAL_MARKS = []
+# table_amount_sign.BOOK_KIND_FIELD / LIABILITY_BOOK (F53).
+BOOK_KIND_FIELD, LIABILITY_BOOK = "source_book_kind", "liability"
 ACCOUNT_KEY_POLICY = "balance-chain-account-v1"
 _ORDINARY = frozenset(("余额", "账户余额", "交易余额", "交易后余额", "账面余额", "联机余额", "当前余额", "结存余额",
                        "本次余额", "本次交易余额", "交易后账面余额", "本笔交易后余额", "本笔交易后账面余额",
@@ -416,13 +417,13 @@ def _member(case_id, source_id, member_path):
                 case when details_json like '%{PENDING_FIELD}%'
                      then json_extract_string(details_json,'$.{PENDING_FIELD}') end pending,
                 {", ".join(f"case when details_json like '%{field}%' then json_extract_string(details_json,'$.{field}') end {field}"
-                           for field in REVERSAL_DETAILS)}
+                           for field in (*REVERSAL_DETAILS, BOOK_KIND_FIELD))}
             from import_records
             where case_id=? and source_id=? and member_path=?
               and (disposition in (select unnest(?::varchar[])) or {marked}))
         select r.source_row,r.record_no,r.disposition,f.id flow_id,f.amount,f.balance,f.currency,
             f.payer_account,f.payee_account,f.self_account,f.trade_time,f.trade_time_utc,s.mapping_json,
-            r.pending,{",".join(f"r.{field}" for field in REVERSAL_DETAILS)}
+            r.pending,{",".join(f"r.{field}" for field in (*REVERSAL_DETAILS, BOOK_KIND_FIELD))}
         from r
         join import_sources s on s.case_id=r.case_id and s.source_id=r.source_id
         left join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no
@@ -436,7 +437,7 @@ def _member(case_id, source_id, member_path):
 
     def placed():
         for row in rows:
-            if row["disposition"] == "cancelled" or reversal_break(
+            if row["disposition"] == "cancelled" or row[BOOK_KIND_FIELD] == LIABILITY_BOOK or reversal_break(
                     {field: row[field] for field in REVERSAL_DETAILS if row[field] is not None}):
                 # A cancelled pair, a reversal candidate or the row it reverses
                 # breaks its own stream in place (its stored account key when it
@@ -483,18 +484,15 @@ def _member(case_id, source_id, member_path):
 def reversal_break(details):
     """Whether the amount-sign reading (table_amount_sign.reversal_marks) puts
     a record in the reversal class: a reversal, the row it reverses, a row
-    possibly reversed, or one row of a pair, proven or not. Until that reading
-    is merged (F69) no record is marked."""
-    if not _REVERSAL_MARKS:
-        try:
-            from .table_amount_sign import reversal_marks
-        except ImportError:
-            reversal_marks = None
-        _REVERSAL_MARKS.append(reversal_marks)
-    marks = _REVERSAL_MARKS[0]
-    if marks is None or not details or not any(field in details for field in REVERSAL_DETAILS):
+    possibly reversed, or one row of a pair, proven or not (F69)."""
+    from .table_amount_sign import reversal_marks
+    if not details:
         return False
-    role, partner, _ = marks(details)
+    # A plain dict of the marks: an import's details may be a pooled mapping.
+    marks = {field: details[field] for field in REVERSAL_DETAILS if field in details}
+    if not marks:
+        return False
+    role, partner, _ = reversal_marks(marks)
     return role in REVERSAL_ROLES or partner is not None
 
 

@@ -40,7 +40,8 @@ def bulk(client, cid, anchor, direction):
     response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor)], "direction": direction, "x": 5})
     assert response.status_code == 200, response.text
     [detail] = response.json()["detail"]
-    return sorted(detail["picked_ids"], key=int), detail["ordering"]
+    # The ledger's nearest candidates, drawn or not (F31 draws only proven ones).
+    return sorted(detail["candidate_ids"], key=int), detail["ordering"]
 
 
 def context(client, cid, anchor, side):
@@ -156,7 +157,7 @@ def test_a_cut_inside_a_day_with_a_midnight_names_its_boundary(client, make_case
     response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(imported["SYN-B-NEXT"]["id"])],
                                                     "direction": "source", "x": 2})
     [detail] = response.json()["detail"]
-    assert sorted(detail["picked_ids"], key=int) == sorted([imported["SYN-B-TEN"]["id"], imported["SYN-B-ELEVEN"]["id"]], key=int)
+    assert sorted(detail["candidate_ids"], key=int) == sorted([imported["SYN-B-TEN"]["id"], imported["SYN-B-ELEVEN"]["id"]], key=int)
     assert detail["ordering"] == {"status": "partial", "reasons": ["neighbor_boundary_order_unknown"]}
     # Three credits leave no cut inside 01-02.
     response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(imported["SYN-B-NEXT"]["id"])],
@@ -176,7 +177,7 @@ def test_an_anchor_day_beyond_the_reading_bound_is_reported_not_cut(client, make
     response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(imported["SYN-B-IN"]["id"])],
                                                     "direction": "target", "x": 1})
     [detail] = response.json()["detail"]
-    assert (detail["picked_ids"], detail["ordering"]) == ([], limited)
+    assert (detail["candidate_ids"], detail["ordering"]) == ([], limited)
     body = client.get(f"/api/context/{imported['SYN-B-IN']['id']}", params={"case_id": cid, "side": "payee", "x": 1}).json()
     assert (body["ordering"], [str(item["id"]) for item in body["rows"]]) == (limited, [imported["SYN-B-IN"]["id"]])
 
@@ -195,7 +196,7 @@ def test_a_cut_after_the_anchor_names_its_boundary_in_the_window_as_in_tracking(
     boundary = {"status": "partial", "reasons": ["neighbor_boundary_order_unknown"]}
     response = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor)], "direction": "target", "x": 1})
     [detail] = response.json()["detail"]
-    assert (detail["picked_ids"], detail["ordering"]) == ([midnight], boundary)
+    assert (detail["candidate_ids"], detail["ordering"]) == ([midnight], boundary)
     body = client.get(f"/api/context/{anchor}", params={"case_id": cid, "side": "payee", "x": 1}).json()
     relations = {str(item["id"]): item["context_relation"] for item in body["rows"]}
     assert (relations, body["ordering"]) == ({anchor: "anchor", midnight: "after"}, boundary)

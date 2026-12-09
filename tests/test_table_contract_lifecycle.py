@@ -139,7 +139,7 @@ def test_balance_conflict_remains_visible_after_older_interpretation_and_package
             # written debit of 10 and only marks its own-balance break (100 → 95).
             assert job["result"]["ok"] == 1 and record["disposition"] == "imported"
             if kind == "contract":
-                assert record["details"]["balance_basis"] == "same_entry_break"
+                assert record["details"]["balance_basis"] == "same_entry_breakpoint"
         else:
             # The other reading of the same physical row stays visible instead of
             # booking it twice.

@@ -305,6 +305,16 @@ def test_xls_cached_critical_formulas_are_unresolved_for_every_cache_and_range_k
     ])
     data = formula_workbook(raw, cache_kind=cache_kind, cached=cached, range_kind=range_kind)
     view, job, records = committed_xls(client, cid, data)
+    if cache_kind in {"number", "string"}:
+        # A stored number or text result is read like the value it shows
+        # (maintainer list F24); the cell stays a formula elsewhere.
+        assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (3, 0)
+        assert [record["reason_code"] for record in records] == ["transaction_valid"] * 3
+        assert money_facts(facts(database, cid)) == [
+            (datetime(2026, 4, 3), "SYN-A", "SYN-B", Decimal("3.00"), "CNY"),
+            (datetime(2026, 4, 4), "SYN-A", "SYN-C", Decimal("3.00"), "CNY"),
+            (datetime(2026, 4, 5), "SYN-P", "SYN-Q", Decimal("2.03"), "USD")]
+        return
     assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (1, 2)
     assert [record["reason_code"] for record in records] == ["formula_value", "formula_value", "transaction_valid"]
     assert all(record["flow_id"] is None and record["details"]["financial_effect"] == "undetermined"
@@ -351,12 +361,15 @@ def test_xls_sparse_shared_reference_preserves_literal_fields_and_noncorner_form
     # first actual formula (row 1, col 3) is not the ref's top-left (row 1, col 0).
     data = formula_workbook(raw, cached=3.0, range_kind="shared", shared_range=(1, 3, 0, 4))
     view, job, records = committed_xls(client, cid, data)
-    assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (1, 2)
+    # The two formula amounts are read by their stored result 3.0 (F24); the
+    # literal fields inside the shared range keep their own values.
+    assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (3, 0)
     assert [record["source_row"] for record in records] == [2, 3, 4]
-    assert [record["reason_code"] for record in records] == ["formula_value", "transaction_valid", "formula_value"]
-    assert records[0]["flow_id"] is None and records[2]["flow_id"] is None
+    assert [record["reason_code"] for record in records] == ["transaction_valid"] * 3
     assert money_facts(facts(database, cid)) == [
-        (datetime(2026, 4, 12), "SYN-A", "SYN-C", Decimal("1.23"), "CNY")]
+        (datetime(2026, 4, 11), "SYN-A", "SYN-B", Decimal("3.00"), "CNY"),
+        (datetime(2026, 4, 12), "SYN-A", "SYN-C", Decimal("1.23"), "CNY"),
+        (datetime(2026, 4, 13), "SYN-A", "SYN-D", Decimal("3.00"), "CNY")]
 
 
 @pytest.mark.parametrize("header", ["date", "amount"])
@@ -442,8 +455,10 @@ def test_xls_all_sheets_reordered_regions_signed_units_and_last_conflict_are_ful
 @pytest.mark.parametrize("headers,invalid,reason", [
     (["date", "account", "counterparty account", "signed amount", "direction"],
      ["2026-05-06", "SYN-A", "SYN-NO", "-1.23", "in"], "conflicting_direction"),
+    # D4 (2026-12-04): a negative against "in" contradicts its flag; the
+    # current reading names that, the historical one held every negative.
     (["date", "account", "counterparty account", "amount", "direction"],
-     ["2026-05-06", "SYN-A", "SYN-NO", "-1.23", "out"], "negative_amount"),
+     ["2026-05-06", "SYN-A", "SYN-NO", "-1.23", "in"], "negative_amount"),
     (["date", "account", "counterparty account", "amount", "direction"],
      ["2026-05-06", "SYN-A", "SYN-NO", "1.234", "out"], "amount_precision"),
     (["date", "account", "counterparty account", "amount", "direction"],
@@ -471,11 +486,11 @@ def test_xls_inherits_exact_financial_rules_without_weakening_conflicts(
         assert job["stage"] == "done", job
         records = source_records(client, cid, view["import_id"])
     assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (1, 1)
-    assert records[0]["reason_code"] == reason
+    assert records[0]["reason_code"] == ("sign_direction_conflict" if current and reason == "negative_amount" else reason)
     assert (records[0]["flow_id"] is not None) == (current and reason == "negative_amount")
     expected = [(datetime(2026, 5, 8), "SYN-P", "SYN-Q", Decimal("2.03"), "USD")]
     if current and reason == "negative_amount":
-        expected.append((datetime(2026, 5, 6), "SYN-A", "SYN-NO", Decimal("-1.23"), ""))
+        expected.append((datetime(2026, 5, 6), "SYN-NO", "SYN-A", Decimal("-1.23"), ""))
     assert money_facts(facts(database, cid)) == sorted(expected, key=lambda row: row[0])
     assert client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"] == [{"currency": "USD", "amount": "2.03"}]
 

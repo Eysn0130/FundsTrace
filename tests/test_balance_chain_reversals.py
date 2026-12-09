@@ -69,26 +69,25 @@ def carried(client, make_case, rows, carrier):
                          ids=["direction-unwritten", "past-cents"])
 def test_x1_a_chain_settled_row_is_never_a_reversal_witness(client, make_case, carrier, before):
     """100 → 95 settles SYN-BEFORE as out 5.00 by the chain alone; it then
-    cannot witness the pair, which stays pending: 1 + 5 + 10 + 2 = 18.00."""
+    cannot witness the pair, which is never cancelled. A single CSV reads the
+    same strict pairing (S0, F65: format, not carrier, decides). The reversal
+    the strict pairing refuses goes on to the chain (S0, review B3, ruling of
+    2026-12-04): its written original (out 10.00) is right before it, 85 → 95,
+    so it is 10.00 received: 1 + 5 + 10 + 10 + 2 = 28.00."""
     rows = pair(before, {"交易金额": "10.00", "交易余额": "85.00", "reversed_to": "95.00"})
     records, totals = carried(client, make_case, rows, carrier)
     assert (3, "imported", "transaction_valid") in records and (4, "imported", "transaction_valid") in records
-    reason = "cancellation_witness_untrusted" if carrier != "csv" else "negative_amount"
-    assert any(row == 5 and disposition == "unresolved" and code == reason for row, disposition, code in records)
-    assert totals == [{"currency": "CNY", "amount": "18.00"}]
+    assert not any(disposition == "cancelled" for _, disposition, _ in records)
+    assert (5, "imported", "transaction_valid") in records
+    assert totals == [{"currency": "CNY", "amount": "28.00"}]
 
 
-def amount_sign_reading():
-    """The reversal class comes from S0's amount-sign reading alone (review of
-    8537611, H1); these regressions wait for it to be merged (F69)."""
-    module = pytest.importorskip("app.table_amount_sign", reason="F69: S0's amount-sign reading not merged yet")
-    if not hasattr(module, "reversal_marks"):
-        pytest.skip("F69: S0's table_amount_sign.reversal_marks not merged yet")
+# The reversal class comes from S0's amount-sign reading alone (review of
+# 8537611, H1; F69): table_amount_sign.reversal_marks.
 
 
 @pytest.mark.parametrize("carrier", CARRIERS)
 def test_x2_a_reversed_original_is_never_settled_by_the_chain(client, make_case, carrier):
-    amount_sign_reading()
     """SYN-PAIR writes no direction; 100 → 90 would settle it as out 10.00,
     but a reversal names it: it stays pending, 1 + 2 = 3.00 on every carrier."""
     rows = pair(None, {"交易金额": "10.00", "交易余额": "90.00", "收付标志": "", "reversed_to": "100.00"})
@@ -100,28 +99,29 @@ def test_x2_a_reversed_original_is_never_settled_by_the_chain(client, make_case,
 
 @pytest.mark.parametrize("carrier", CARRIERS)
 def test_mid1_the_chain_breaks_at_a_reversal_on_every_carrier(client, make_case, carrier):
-    amount_sign_reading()
     """SYN-AFTER (no direction, 100 → 95) is never settled across the pair.
-    The archive pairs the reversal (1 + 2 = 3.00); a single CSV does not
-    (F65), so it also counts the original: 13.00. The chain adds nothing."""
+    Every carrier pairs the reversal (S0, F65: a single CSV states the strict
+    pairing's pairs as D6 pairs): 1 + 2 = 3.00. The chain adds nothing."""
     rows = pair(None, {"交易金额": "10.00", "交易余额": "90.00", "reversed_to": "100.00"},
                 {"交易金额": "5.00", "交易余额": "95.00", "收付标志": ""})
     records, totals = carried(client, make_case, rows, carrier)
     assert (5, "unresolved", "missing_direction") in records
-    assert totals == [{"currency": "CNY", "amount": "13.00" if carrier == "csv" else "3.00"}]
+    assert totals == [{"currency": "CNY", "amount": "3.00"}]
 
 
 def test_a_pair_the_commit_would_refuse_is_revoked_alone(client, make_case, monkeypatch):
     """Two pairs in one member; the second one's witness (SYN-BEFORE, settled
     by the chain) is made to look verified, as before the X1 fix, so the
-    preview's own proof check fails. Only that pair is revoked (both its rows
-    held); the first stays cancelled, and the commit agrees."""
+    preview's own proof check fails. Only that pair is revoked; the first
+    stays cancelled, and the commit agrees."""
     from app import table_cancellations
     observation = table_cancellations._observation
 
     def unguarded(record, source, **kwargs):
         found = observation(record, source, **kwargs)
-        if found["quality"] == "other" and record["disposition"] == "accepted":
+        if found["quality"] == "other" and record["disposition"] == "accepted" and record["source_row"] == 6:
+            # SYN-BEFORE (row 6) only: the refused reversal the chain reads is
+            # "other" too (S0, review B3), and is no witness candidate here.
             # Read as verified and written out, while the stored facts keep the
             # source's blank direction: the commit check refuses that witness.
             found.update(quality="accepted", direction="out")
@@ -141,14 +141,21 @@ def test_a_pair_the_commit_would_refuse_is_revoked_alone(client, make_case, monk
             transaction(**{"交易时间": "2026-01-01 10:06:00", "交易金额": "2.00", "交易余额": "92.00", "交易流水号": "SYN-LAST"})]
     records, totals = carried(client, make_case, rows, "zip")
     assert {(3, "cancelled", "matched_cancellation"), (4, "cancelled", "matched_cancellation"),
-            (6, "imported", "transaction_valid"),
-            (7, "unresolved", "cancellation_structure"), (8, "unresolved", "cancellation_structure")} <= records
-    assert totals == [{"currency": "CNY", "amount": "9.00"}]  # 1 + 1 + 5 + 2; the revoked original is held too
+            (6, "imported", "transaction_valid")} <= records
+    assert not any(row in {7, 8} and disposition == "cancelled" for row, disposition, _ in records)
+    # The revoked pair goes on as any pair the strict pairing refuses (S0,
+    # review B3): the original counts as written (out 10.00) and the reversal
+    # by its own balance, 84 -> 94 (in 10.00): 1 + 1 + 5 + 10 + 10 + 2.
+    assert {(7, "imported", "transaction_valid"), (8, "imported", "transaction_valid")} <= records
+    assert totals == [{"currency": "CNY", "amount": "29.00"}]
 
 
 # Review of 8537611 (H1): however the reversal is written, the original it
 # reverses (no direction written, 100 → 90) is never settled by the chain:
-# 1 + 2 = 3.00 on every carrier. Recognition is S0's (F69).
+# 1 + 2 = 3.00 on every carrier. Recognition is S0's (F69). A positive
+# reversal with a written direction is counted and dotted by S0's ruling
+# (12-05 08:10Z: recognising and pairing are apart; a positive row counts):
+# 1 + 10 + 2 = 13.00, its original still never settled.
 WRITTEN_FORMS = {
     "own-number-citing-the-original": {"交易流水号": "SYN-R", "摘要说明": "冲正 原交易流水号:SYN-PAIR"},
     "own-number": {"交易流水号": "SYN-R"},
@@ -165,18 +172,17 @@ WRITTEN_FORMS = {
 @pytest.mark.parametrize("carrier", CARRIERS)
 @pytest.mark.parametrize("form", sorted(WRITTEN_FORMS))
 def test_h1_every_written_reversal_keeps_its_original_from_the_chain(client, make_case, carrier, form):
-    amount_sign_reading()
     rows = pair(None, {"交易金额": "10.00", "交易余额": "90.00", "收付标志": "", "reversed_to": "100.00"})
     rows[2].update(WRITTEN_FORMS[form])
     if form in {"no-numbers", "placeholder-numbers"}:
         rows[1]["交易流水号"] = rows[2]["交易流水号"]
-    _, totals = carried(client, make_case, rows, carrier)
-    assert totals == [{"currency": "CNY", "amount": "3.00"}]
+    records, totals = carried(client, make_case, rows, carrier)
+    assert (3, "unresolved", "missing_direction") in records
+    assert totals == [{"currency": "CNY", "amount": "13.00" if form == "positive" else "3.00"}]
 
 
 @pytest.mark.parametrize("carrier", CARRIERS)
 def test_h1_a_reversal_flag_column_keeps_its_original_from_the_chain(client, make_case, carrier):
-    amount_sign_reading()
     content = ("交易时间,交易流水号,本方账号,对方账号,收付标志,交易金额,余额,币种,是否冲正,摘要\n"
                "2026-01-01 10:00:00,SYN-W,SYN-OWN,SYN-COUNTER,出,1.00,100.00,CNY,否,转账\n"
                "2026-01-01 10:01:00,SYN-PAIR,SYN-OWN,SYN-COUNTER,,10.00,90.00,CNY,否,转账\n"

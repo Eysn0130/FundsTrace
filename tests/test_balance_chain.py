@@ -252,8 +252,10 @@ def test_i02_an_unwritten_direction_follows_the_balance_difference(client, make_
     assert summary["currency_totals"] == {"CNY": "35.45" if third else "25.45"}
     listed = client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]
     assert sorted((flow["payer_account"], flow["payee_name"], flow["amount"], flow["balance"]) for flow in listed) == expected
-    assert records[3]["disposition"] == "imported" and records[3]["details"]["direction_basis"] == "balance_chain"
-    assert "出账 25.45" in records[3]["details"]["balance_chain_basis"]
+    assert records[3]["disposition"] == "imported" and records[3]["details"]["direction_basis"] == "source_running_balance"
+    # The amount-sign reading's step 4 reads the shared chain (T3 on S0).
+    from app import table_amount_sign
+    assert records[3]["details"]["sign_convention"] == table_amount_sign.RUNNING_CONVENTION
     # The recorded basis travels with a case package and restores the same facts.
     from app import case_packages
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]

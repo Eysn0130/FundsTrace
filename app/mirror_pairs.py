@@ -26,7 +26,7 @@ on the next rebuild. Rules (ticket P0-1, restoring the v0.1.14 graph rule):
    pair needs. Among maximum matchings, pairs naming one number come first,
    then the nearest clocks, then pairs that do not cross either ledger's own
    posting order (a declared 记账顺序号, else the order the balance chain
-   proves (v16), else balances that chain). Physical
+   proves (v18), else balances that chain). Physical
    row order and record IDs never choose. Where this evidence still leaves a
    choice between records that differ (their clocks, posting places, or
    numbers of a shape both sides write), the rule folds none of them: they
@@ -58,7 +58,7 @@ import unicodedata
 from . import db, time_precision
 from .table_import import _ISO_CURRENCIES
 
-POLICY = "ledger-mirror-pairs-v16"
+POLICY = "ledger-mirror-pairs-v18"
 TOLERANCE = timedelta(seconds=120)
 PENDING_WINDOW = timedelta(hours=24)
 GROUP_LIMIT = 64

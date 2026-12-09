@@ -29,14 +29,17 @@ def observations(client, cid):
 
 
 def test_b1_a_pending_row_keeps_its_place_in_the_chain(client, make_case):
-    # 1000 → (a pending -200) 800 → 900 → 950: row 3 rose by 100 from its own
+    # 1000 → (a pending 200) 800 → 900 → 950: row 4 rose by 100 from its own
     # predecessor; read across the pending row it would look like a fall of 100.
+    # The pending row is held for its time (a negative amount is read by its
+    # sign since S0, so it no longer stays pending).
     cid = make_case("Synthetic pending breakpoint")
     view, _ = imported(client, cid, unflagged([
-        ("2026-07-01 09:00:00", "SYN-A", "500.00", "1000.00"), ("2026-07-01 09:10:00", "SYN-B", "-200.00", "800.00"),
+        ("2026-07-01 09:00:00", "SYN-A", "500.00", "1000.00"), ("SYN-UNREADABLE-TIME", "SYN-B", "200.00", "800.00"),
         ("2026-07-01 09:20:00", "SYN-C", "100.00", "900.00"), ("2026-07-01 09:30:00", "SYN-D", "50.00", "950.00")]))
     found = records(client, cid, view)
     assert (found[2]["reason_code"], found[3]["disposition"]) == ("missing_direction", "unresolved")
+    assert found[3]["reason_code"] in {"invalid_time", "missing_time"}
     assert sorted((row["payer_account"], row["payee_account"], row["amount"]) for row in observations(client, cid)) == [
         ("SYN-C", OWN, "100.00"), ("SYN-D", OWN, "50.00")]
 
@@ -175,26 +178,34 @@ def test_mid10_the_break_is_shown_where_the_chain_parts(client, make_case):
     assert set(kind["chain_breaks"]) == {flows[(OWN, "SYN-OUT1")]["id"], flows[(OWN, "SYN-OUT2")]["id"]}
 
 
-@pytest.mark.parametrize("headers,expected", [
-    ("交易时间,本方账号,对方账号,收付标志,交易金额,余额,账户余额,币种", 409),
-    ("交易时间,本方账号,对方账号,收付标志,交易金额,可用余额,币种", 409),
-    ("交易时间,本方账号,对方账号,收付标志,交易金额,币种", 200),
+@pytest.mark.parametrize("headers,balance,expected", [
+    ("交易时间,本方账号,对方账号,收付标志,交易金额,余额,账户余额,币种", "10.00", 200),
+    ("交易时间,本方账号,对方账号,收付标志,交易金额,可用余额,币种", "10.00", 200),
+    ("交易时间,本方账号,对方账号,收付标志,交易金额,币种", "10.00", 200),
+    # The former reading withheld a row whose balance it could not read.
+    ("交易时间,本方账号,对方账号,收付标志,交易金额,余额,币种", "SYN-UNREADABLE", 409),
 ])
-def test_mid6_an_earlier_ready_with_any_balance_column_is_previewed_again(client, database, make_case, headers, expected):
+def test_mid6_an_earlier_ready_with_a_balance_column_is_compared_by_the_reading_gate(
+        client, database, make_case, headers, balance, expected):
+    """A ready saved before the balance reading is compared through the one
+    reading gate (12-05 ruling on T2: each reading compares only itself): it
+    commits when both readings read the rows alike and is refused with
+    balance_reading_repreview when they differ."""
     cid = make_case("Synthetic earlier balance ready")
     cells = {"交易时间": "2026-07-08 10:00:00", "本方账号": OWN, "对方账号": "SYN-B", "收付标志": "收",
-             "交易金额": "10.00", "余额": "10.00", "账户余额": "10.00", "可用余额": "10.00", "币种": "CNY"}
+             "交易金额": "10.00", "余额": balance, "账户余额": balance, "可用余额": balance, "币种": "CNY"}
     content = (headers + "\n" + ",".join(cells[name] for name in headers.split(",")) + "\n").encode()
     view = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("synthetic-ready.csv", content)}).json()
     stored = json.loads(database.q_raw("select request_json from import_sessions where import_id=?",
                                        [view["import_id"]])[0]["request_json"])
-    assert stored.pop("_balance_interpretation") == 1
+    assert stored["_readings"].pop("balance_reading") == 1
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
-    response = client.post(f"/api/v1/cases/{cid}/imports/{view['import_id']}/commit",
-                           json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": []})
-    assert response.status_code == expected, response.text
-    if expected == 409:
-        assert response.json()["error"]["code"] == "preview_changed"
+    from test_amount_spellings import _commit
+    job = _commit(client, cid, view)
+    if expected == 200:
+        assert job["stage"] == "done", job
+    else:
+        assert (job["stage"], job["error_code"]) == ("error", "balance_reading_repreview"), job
 
 
 def test_b4_a_chained_posting_order_settles_a_two_ledger_burst(client, make_case):
@@ -311,8 +322,7 @@ def cancelled_pair(after_direction):
 
 
 def test_a_cancelled_pair_breaks_the_chain_in_place_at_import(client, make_case):
-    from test_balance_chain_reversals import amount_sign_reading
-    amount_sign_reading()  # the import breaks where S0's reading marks the pair (F69)
+    # The import breaks where S0's reading marks the pair (F69).
     # Read across the pair, 100 → 95 would prove the 5.00 an outflow; the
     # cancelled rows break the chain where they stand, so it stays pending.
     cid = make_case("Synthetic cancelled pair at import")

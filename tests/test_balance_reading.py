@@ -32,7 +32,6 @@ def running(balances):
     ("1,000.00 贷", "1000.00"),   # a credit balance, read as an amount is
     ("1,000.00 借", "-1000.00"),  # a debit (overdrawn) balance
     ("abc", None),                 # unreadable: left empty, the cell stays in the original
-    ("2180.00元", None),           # unreadable until the shared amount spellings read 元
 ])
 def test_an_unreadable_or_marked_balance_keeps_the_amount(client, make_case, written, expected):
     cid = make_case("Synthetic balance spelling")
@@ -48,8 +47,8 @@ def test_an_unreadable_or_marked_balance_keeps_the_amount(client, make_case, wri
         assert written in second["details"]["balance_reading"]
 
 
-@pytest.mark.xfail(strict=True, reason="the shared amount reader (cell-format branch) adds 元; balances then read it too")
 def test_a_balance_written_with_yuan_reads_as_its_amount(client, make_case):
+    """The cell reading (T2, cell-reading-v7) reads 元 for balances as for amounts."""
     cid = make_case("Synthetic balance with unit")
     _, flows, _ = imported(client, cid, running(["1,100.00", "2180.00元"]))
     assert {row["amount"]: row["balance"] for row in flows}["80.00"] == "2180.00"
@@ -70,7 +69,7 @@ def test_a_written_direction_is_booked_when_its_own_balances_disagree(client, ma
     [flow] = flows
     assert (flow["amount"], flow["payee_account"], flow["balance"]) == ("100.00", OWN, "1050.00")
     [record] = records
-    assert record["disposition"] == "imported" and record["details"]["balance_basis"] == "same_entry_break"
+    assert record["disposition"] == "imported" and record["details"]["balance_basis"] == "same_entry_breakpoint"
 
 
 def test_a_direction_resting_on_disagreeing_balances_stays_undecided(client, make_case):

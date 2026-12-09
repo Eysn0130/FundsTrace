@@ -22,7 +22,7 @@ def list_load(database, cid):
                 "funds-trace-table-archive-v7", "funds-trace-table-archive-v8",
                 "funds-trace-table-archive-v9", "funds-trace-table-archive-v10",
                 "funds-trace-table-archive-v11", "funds-trace-bank-feedback-v6",
-                "funds-trace-bank-feedback-v8",
+                "funds-trace-bank-feedback-v8", "funds-trace-bank-feedback-v12",
                 *[f"funds-trace-table-v{v}" for v in (41, 44, 47, 50, 53, 56, 59, 62, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 87, 94, 95, 96, 97, 98, 99, 100, 101, 102, 104, 105, 106, 107, 108)],
                 # Registered by the signed snapshot (v109–v161) and the uniform-37
                 # workbook family (v186–v188); each is listed explicitly here.
@@ -137,7 +137,9 @@ def trial_replay_source(version):
 
 
 @pytest.mark.parametrize(("version", "main", "neutral", "reason", "financial"), [
-    (99, ("table.csv", 2), ("table.csv", 5), "invalid_direction", ("SYN-99-PEER", "SYN-99-SELF", None)),
+    # F6 (2026-12-04): the numeric code 02 without a balance chain waits in
+    # the decision channel (missing_direction) instead of being invalid.
+    (99, ("table.csv", 2), ("table.csv", 5), "missing_direction", ("SYN-99-PEER", "SYN-99-SELF", None)),
     (100, ("worksheets/0001", 3), ("worksheets/0002", 2), "missing_time", ("000SYN-100-PEER", "000SYN-100-SELF", "90.00")),
     (101, ("table.csv", 2), ("table.csv", 5), "conflicting_field", ("SYN-101-SELF", "000012300", None)),
 ], ids=["v99", "v100", "v101"])

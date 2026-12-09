@@ -55,7 +55,7 @@ def assert_booked_break(plan, direction, amount, balance):
     assert own in {"SYN-OWN", "SYN-A"} and (row["amount"], row["balance"]) == (Decimal(amount), Decimal(balance))
     details = plan["records"][0]["details"]
     assert plan["records"][0]["disposition"] == "accepted"
-    assert details["balance_basis"] == "same_entry_break" and "validation_issues" not in details
+    assert details["balance_basis"] == "same_entry_breakpoint" and "validation_issues" not in details
 
 
 def assert_unresolved(record, issue=None):
@@ -358,7 +358,7 @@ def test_mixed_explicit_parties_supply_own_effect_for_booked_balance_validation_
     assert not plan["rows"]
     assert_unresolved(plan["records"][0], "conflicting_field")
     details = plan["records"][0]["details"]
-    assert (details["direction_basis"], details["balance_basis"]) == ("explicit_parties", "same_entry_break")
+    assert (details["direction_basis"], details["balance_basis"]) == ("explicit_parties", "same_entry_breakpoint")
     assert "balance_direction_conflict" not in details["validation_issues"].split(",")
 
 

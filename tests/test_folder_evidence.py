@@ -1015,11 +1015,19 @@ def test_missing_counterparty_markers_preserve_observations_without_graph_endpoi
     assert {row["raw_payee_account"] for row in gaps} == {"--", "/"}
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": [row["id"] for row in flows]}).status_code == 200
     graph = client.get("/api/graph", params={"case_id": cid}).json()
-    assert len(graph["nodes"]) == 2 and len(graph["edges"]) == 1
-    assert (graph["edges"][0]["cnt"], graph["edges"][0]["total"]) == (1, '10.25')
-    # Three source observations remain; only one has both graph endpoints.
-    assert_unresolved_funds(graph["edges"][0]["funds"], 1, [("CNY", "10.25")])
-    assert graph["edges"][0]["amount_totals"] == [{"currency": "CNY", "amount": '10.25'}]
+    # The two records whose account is a placeholder still name their counterparty: one grey name leaf
+    # under the own account (F37, docs/graph-interaction.md), never an account or an identity.
+    leaves = [node for node in graph["nodes"] if node.get("name_leaf")]
+    assert [node["name"] for node in leaves] == ["Synthetic counterparty"]
+    accounts = [node for node in graph["nodes"] if not node.get("name_leaf")]
+    edges = [edge for edge in graph["edges"] if edge["target"] != leaves[0]["account"]]
+    assert len(accounts) == 2 and len(edges) == 1
+    assert (edges[0]["cnt"], edges[0]["total"]) == (1, '10.25')
+    # Three source observations remain; only one has both account endpoints.
+    assert_unresolved_funds(edges[0]["funds"], 1, [("CNY", "10.25")])
+    assert edges[0]["amount_totals"] == [{"currency": "CNY", "amount": '10.25'}]
+    [leaf_edge] = [edge for edge in graph["edges"] if edge["target"] == leaves[0]["account"]]
+    assert (leaf_edge["cnt"], leaf_edge["total"]) == (2, '20.50')
     assert not any(row["account_number"] in {"--", "/"} for row in entities(client, cid)["entities"])
     stats = client.get(f"/api/v1/cases/{cid}/stats").json()
     assert (stats["flows"], stats["amount_total"]) == (3, '30.75')

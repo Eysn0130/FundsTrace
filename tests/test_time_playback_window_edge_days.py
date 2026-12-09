@@ -1,3 +1,4 @@
+import pytest
 """A window starting or ending inside a day may or may not hold that day's records of unknown time of day.
 
 The table of test_time_playback_date_only: on 2026-03-04 R2 writes only the date
@@ -105,6 +106,7 @@ def test_the_controller_and_every_export_state_the_start_day_records(client, mak
     assert "不能应用此帧" in shown["frame"]
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # Source observations of negatives (cases before 2026-12-04).
 def test_a_date_only_source_posting_of_the_start_day_is_named_by_every_frame(client, make_case):
     """000A's statement: pays 000B 10.00 at 2037-02-03 09:00:00 and books -5.00 with only the date.
 
@@ -147,6 +149,7 @@ def test_no_frame_counts_the_records_of_unknown_time_of_the_day_a_window_ends_in
     assert counted(projection(client, cid, **END)) == (3, cny("35.00"), [("SYN-A", "SYN-B"), ("SYN-A", "SYN-C"), ("SYN-A", "SYN-E")])
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # Source observations of negatives (cases before 2026-12-04).
 def test_a_date_only_source_posting_of_the_end_day_is_not_drawn_after_the_end(client, make_case):
     """000A's -5.00 has only the date 2037-02-03; the window ends at 10:00 that day."""
     cid = source_postings(client, make_case)

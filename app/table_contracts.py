@@ -33,10 +33,16 @@ MODELS = frozenset(("account_signed", "legacy_magnitude", "split_magnitude"))
 # row leaves unwritten: D4 step 3, recorded on the row it settles.
 CHAIN_DIRECTION_BASIS = "balance_chain"
 DIRECTION_BASES = frozenset(("explicit_direction", "explicit_signed_amount", "split_amount",
-                             "same_entry_book_balances", "explicit_parties", "undetermined", CHAIN_DIRECTION_BASIS))
+                             "same_entry_book_balances", "explicit_parties", "undetermined", CHAIN_DIRECTION_BASIS,
+                             # The amount-sign reading (table_amount_sign).
+                             "source_amount_sign", "source_running_balance", "source_card_action",
+                             "source_code_balance_chain"))
+# D4 item 6 (F11): a written, consistent direction the same-row balances
+# contradict stands; the record only marks the breakpoint.
+BREAKPOINT_BASIS = "same_entry_breakpoint"
 BALANCE_BASES = frozenset(("no_same_entry_pair", "incomplete_same_entry_pair",
                            "same_entry_unvalidated", "same_entry_exact", "same_entry_conflict",
-                           "same_entry_break", "not_account_ledger_layout"))
+                           "not_account_ledger_layout", BREAKPOINT_BASIS))
 # A row states its direction when it writes a direction, a signed or a split
 # amount, or its own account as one written party.
 WRITTEN_DIRECTION_BASES = frozenset(("explicit_direction", "explicit_signed_amount", "split_amount", "explicit_parties"))
@@ -74,14 +80,28 @@ def compile_contract(candidates):
         item.get("same_entry_before") for item in candidates.get("balance_before", ()))))
 
 
+def same_entry_direction(contract, amount, before, after):
+    """The direction the same entry's exact book balances prove, if any."""
+    if contract is None or not contract.paired or before is None or after is None or amount is None:
+        return None
+    with localcontext() as context:
+        context.prec = max(context.prec, 50)
+        delta = after - before
+    if delta.copy_abs() != amount.copy_abs() or not delta:
+        return None
+    return "in" if delta > 0 else "out"
+
+
 def resolve_direction(contract, *, mode, amount, direction, signed_direction,
-                      split_direction, party_direction, before, after):
+                      split_direction, party_direction, before, after, written_break=True):
     """Validate exact same-entry balances; never derive or repair an amount.
 
     D4 step 6 (F11): an amount and direction the row writes are booked as
     written even when its own before/after balances disagree; the record only
-    marks the break (``same_entry_break``). Only a direction that rests on the
+    marks the break (``same_entry_breakpoint``). Only a direction that rests on the
     balances themselves stays unresolved for the decision channel.
+    written_break=False reads as before that ruling (the reading gate's
+    historical balance reading).
     """
     basis = ("explicit_direction" if direction else "explicit_signed_amount" if signed_direction
              else "split_amount" if split_direction else "explicit_parties" if party_direction or mode == "A" else "undetermined")
@@ -107,8 +127,8 @@ def resolve_direction(contract, *, mode, amount, direction, signed_direction,
         issues.append("balance_amount_conflict")
     if direction and effect_direction and direction != effect_direction:
         issues.append("balance_direction_conflict")
-    if issues and notes["direction_basis"] in WRITTEN_DIRECTION_BASES:
-        notes["balance_basis"] = "same_entry_break"
+    if written_break and issues and notes["direction_basis"] in WRITTEN_DIRECTION_BASES:
+        notes["balance_basis"] = BREAKPOINT_BASIS
         return direction, [], notes
     notes["balance_basis"] = "same_entry_conflict" if issues else "same_entry_exact"
     if not issues and not direction and effect_direction:
@@ -137,6 +157,8 @@ def validate_details(details, disposition, reason=None):
         return False
     if details.get("balance_basis") == "same_entry_conflict" and disposition != "unresolved":
         return False
-    if details.get("balance_basis") == "same_entry_break" and details.get("direction_basis") not in WRITTEN_DIRECTION_BASES:
+    # A breakpoint never stands where the direction rests on those balances.
+    if details.get("balance_basis") == BREAKPOINT_BASIS and details.get("direction_basis") in {
+            "same_entry_book_balances", "undetermined"}:
         return False
     return True
