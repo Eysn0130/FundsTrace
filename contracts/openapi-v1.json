@@ -981,6 +981,26 @@
         "title": "FeedbackMember",
         "type": "object"
       },
+      "FeedbackSkippedMember": {
+        "additionalProperties": false,
+        "description": "A package member the reader could not read; it is listed, not imported.",
+        "properties": {
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_path",
+          "reason"
+        ],
+        "title": "FeedbackSkippedMember",
+        "type": "object"
+      },
       "FeedbackSummary": {
         "additionalProperties": false,
         "properties": {
@@ -1025,6 +1045,13 @@
           "non_transaction": {
             "title": "Non Transaction",
             "type": "integer"
+          },
+          "not_imported": {
+            "items": {
+              "$ref": "#/components/schemas/FeedbackSkippedMember"
+            },
+            "title": "Not Imported",
+            "type": "array"
           },
           "profile": {
             "title": "Profile",

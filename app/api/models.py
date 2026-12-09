@@ -320,6 +320,12 @@ class FeedbackExample(ContractModel):
     details: dict[str, str] = Field(default_factory=dict)
 
 
+class FeedbackSkippedMember(ContractModel):
+    """A package member the reader could not read; it is listed, not imported."""
+    member_path: str
+    reason: str
+
+
 class FeedbackSummary(ContractModel):
     profile: str
     record_total: int
@@ -337,6 +343,7 @@ class FeedbackSummary(ContractModel):
     members: list[FeedbackMember]
     review_examples: list[FeedbackExample]
     unresolved_examples: list[FeedbackExample] = Field(default_factory=list)
+    not_imported: list[FeedbackSkippedMember] = Field(default_factory=list, exclude_if=lambda members: not members)
 
 
 class ImportSourceColumn(ContractModel):
