@@ -67,8 +67,9 @@ def test_a_later_file_reads_alike_in_the_case_and_after_its_package(client, make
     content, restored = export_import(client, original)
     meta, names = package_meta(content)
     # The layer only where unnamed cells are stored (B1): numbers alone, or no number, keep format 10.
+    # Its format is 12 (11 is the trace_state layer, merged first).
     assert ("unnamed_numbers" in meta.get("layers", ())) == unnamed, meta
-    assert meta["format"] == (11 if unnamed else 10), meta
+    assert meta["format"] == (12 if unnamed else 10), meta
     if (kind, text) == ("repeated-heading", "same"):
         # Ruling 2026-12-09, 2: a row B1 would join by its numbers first proves its support cell for
         # cell where a text column could read otherwise (a 备注 read into the summary). The package

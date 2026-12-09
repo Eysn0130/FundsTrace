@@ -32,7 +32,7 @@ from app import table_structure_reading
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_ready_evidence
-from .main_accounts import mark_automatic
+from .main_accounts import detect_without_own_column, mark_automatic
 
 
 OWNER_TOKEN = uuid.uuid4().hex
@@ -2727,6 +2727,11 @@ def _mark_mains(cid, receipt, request):
     for account, name in mains.items():
         marked = mark_automatic(cid, account, name)
         receipt["main_detected"].append({"account": marked["account"], "name": marked["name"]})
+    # A batch with no own column (a two-ended table among them) names its main
+    # account by the share rule on commit; the button only runs it again (F29).
+    if found := detect_without_own_column(cid, int(receipt["batch_id"])):
+        if found["account"] not in {item["account"] for item in receipt["main_detected"]}:
+            receipt["main_detected"].append({"account": found["account"], "name": found["name"], "basis": found["basis"]})
 
 
 def _receipt(raw):
@@ -2736,7 +2741,7 @@ def _receipt(raw):
             "self_accounts_count": raw.get("self_accounts_count", 0), "main_matched": raw.get("main_matched", []),
             "accounts_in_batch": raw.get("accounts_in_batch", 0), "main_detected": raw.get("main_detected", [])}
     for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections",
-                "readings"):
+                "trace_skipped", "trace_withdrawn", "readings"):
         if key in raw:
             result[key] = raw[key]
     return result
@@ -3270,6 +3275,39 @@ def _run(import_id, prepared=None):
         # request of this process publishes it once this thread has exited.
         with _unreported_lock:
             _unreported[import_id] = threading.current_thread()
+        # Destinations between main accounts the rule proves are drawn without a
+        # click (F31). Its own transaction: a failure never undoes the import.
+        # Only this batch's steps are considered, and a record the user removed
+        # from the canvas is never put back. A batch past the step limit is
+        # owed and completed by the refresh in chunks; its receipt says so, and
+        # how many automatically drawn steps this batch took off the canvas.
+        try:
+            from . import tracing
+            with db.transaction():
+                # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
+                withdrawn = tracing.after_import(session["case_id"], int(receipt["batch_id"]))
+                traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
+                                               [item["account"] for item in receipt.get("main_detected", [])],
+                                               owe=True, import_id=import_id)
+                if traced["skipped"] is not None:
+                    receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": tracing.BATCH_STEP_LIMIT}
+                if withdrawn:
+                    receipt["trace_withdrawn"] = {"steps": withdrawn}
+                if traced["skipped"] is not None or withdrawn:
+                    db.x("update import_sessions set result_json=? where import_id=? and owner_token=?",
+                         [_json(receipt), import_id, OWNER_TOKEN])
+            if traced["skipped"] is not None:
+                # The owed steps are drawn in the background right away, chunk by chunk.
+                tracing.refresh_later(session["case_id"])
+        except Exception as error:
+            diagnostics.record("import_trace_failed", error=error, import_id=import_id)
+            # The import stands; its tracing waits for the next start or opening of the case.
+            try:
+                with db.transaction():
+                    tracing.mark_stale(session["case_id"], int(receipt["batch_id"]), import_id,
+                                       [item["account"] for item in receipt.get("main_detected", [])])
+            except Exception as marking:
+                diagnostics.record("import_trace_mark_failed", error=marking, import_id=import_id)
         # Report completion only after the data commit has returned.
         with db.transaction():
             db.x("""update import_sessions set stage='done',updated_at=? where import_id=? and owner_token=?
@@ -3952,8 +3990,9 @@ def withdraw_source(case_id, source_id, expected_batch_id):
             raise ServiceError(409, "source_operation_changed", "该原件的导入状态已变化，请重新核对文件信息。")
         if db.q_raw("select 1 from import_sessions where case_id=? and stage in ('parsing','importing') limit 1", [cid]):
             raise ServiceError(409, "import_in_progress", "请在当前案件的导入结算后撤回。")
-        _withdraw_batch(cid, batch_id)
-        return {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id)}
+        withdrawn = _withdraw_batch(cid, batch_id)
+        return {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id),
+                **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 
 
 def withdraw_batch(case_id, batch_id):
@@ -3961,8 +4000,9 @@ def withdraw_batch(case_id, batch_id):
     # the withdrawal reads every committed session as the import left it.
     _report_committed()
     with db.transaction():
-        _withdraw_batch(_cid(case_id), batch_id)
-    return {"ok": True}
+        withdrawn = _withdraw_batch(_cid(case_id), batch_id)
+    # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1).
+    return {"ok": True, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 
 
 def _withdraw_batch(case_id, batch_id):
@@ -3992,6 +4032,10 @@ def _withdraw_batch(case_id, batch_id):
     # batch_id is retained storage ownership, not the historical receipt.
     # Unlinked legacy imports keep their existing deletion behavior; never
     # infer another operation from filenames or resurrect removed facts.
+    removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
+    from . import tracing
+    changed = tracing.changed_records(case_id, "batch_id=?", [batch_id])
+    touched = {account for item in changed for account in item["accounts"]}
     db.x("delete from tracked_flows where case_id=? and flow_id in "
          "(select id from flows where batch_id=? and case_id=?)", [case_id, batch_id, case_id])
     from app import source_ledger
@@ -4015,6 +4059,10 @@ def _withdraw_batch(case_id, batch_id):
     from app import event_resolution, analysis_snapshot
     event_resolution.rebuild(case_id, changed_sources=changed_sources)
     analysis_snapshot.invalidate(case_id)
+    # The dots and receipts that name a withdrawn record go with it; the
+    # anchors they left are decided again on the remaining ledger (F31, F32).
+    from . import tracing
+    return tracing.forget_flows(case_id, removed, touched, changed, batch_id)
 
 
 def get_source_file(case_id, source_id):

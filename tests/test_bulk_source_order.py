@@ -89,11 +89,14 @@ def test_bulk_does_not_split_an_unordered_nearest_boundary_by_import_id(client, 
     imported = import_books(client, cid, rows)
     anchor = imported["SYN-B-IN"]
     assert client.post("/api/main-accounts", json={"case_id": cid, "account": anchor["self_account"]}).status_code == 200
-    for count, expected in [(1, 0), (2, 2)]:
+    # The listed nearest records stop inside the tie at N=1; the proof reads
+    # its own window, and 50+50 takes the whole tie, so it holds in either
+    # order and whatever N lists (F31 review, Mid 1 and B2).
+    for count in (1, 2):
         client.delete("/api/graph", params={"case_id": cid})
         result = client.post("/api/track/bulk", json={"case_id": cid, "flow_ids": [int(anchor["id"])],
                                                     "direction": "target", "x": count}).json()
-        assert result["detail"][0]["picked"] == expected
+        assert result["detail"][0]["picked"] == 2
         assert result["detail"][0]["ordering"]["reasons"] == (["neighbor_boundary_order_unknown"] if count == 1 else [])
 
 
@@ -157,5 +160,6 @@ def test_context_and_bulk_preserve_fractional_second_chronology(client, make_cas
     assert {str(i) for item in wider['suggestions']['sources'] for i in item['ids']} == {imported['SYN-B-IN']['id']}
     assert client.post('/api/main-accounts', json={'case_id': cid, 'account': anchor['self_account']}).status_code == 200
     tracked = client.post('/api/track/bulk', json={'case_id': cid, 'flow_ids': [int(anchor['id'])], 'direction': 'source'}).json()
-    assert tracked['detail'][0]['picked'] == 1
-    assert set(tracked['tracked_ids']) == {int(anchor['id']), int(imported['SYN-B-IN']['id'])}
+    # The ledger's nearest earlier credit; 100.00 is not a proven source of 50.00, so it is not drawn (F31).
+    assert tracked['detail'][0]['candidate_ids'] == [imported['SYN-B-IN']['id']]
+    assert set(tracked['tracked_ids']) == {int(anchor['id'])}

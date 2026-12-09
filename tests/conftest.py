@@ -59,10 +59,19 @@ def database(tmp_path, monkeypatch):
     worker = upgrade_reread._worker
     assert upgrade_reread._running is None and (worker is None or not worker.is_alive()), (
         "a background re-read outlived its test")
+    # Background tracing refreshes finish on this database, never on the next test's.
+    import threading
+    for thread in threading.enumerate():
+        if thread.name.startswith("trace-refresh") and thread is not threading.current_thread():
+            thread.join(timeout=120)
+            assert not thread.is_alive(), "a background tracing refresh outlived its test"
     with db._lock:
         if db._con is not None:
             db._con.close()
         db._con = None
+    from app.services import tracing
+    with tracing._refresh_guard:
+        tracing._unreported.clear()
     # Process memory of returned commits belongs to the database just closed.
     from app.services import imports
     with imports._unreported_lock:

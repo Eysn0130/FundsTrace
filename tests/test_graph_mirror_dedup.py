@@ -324,7 +324,12 @@ def test_missing_parties_keep_known_nodes_without_anonymous_edges_or_fact_change
     before = database.q_raw("select * from flows where case_id=? order by id", [case_id])
     response = client.post("/api/track", json={"case_id": case_id, "flow_ids": ids})
     known = {value for value in (source, target) if value}
-    assert response.status_code == (200 if known else 422), response.text
+    # L6 of the U2 re-review: records with no account at either end are counted, not drawn, and the
+    # request is not refused as a whole (docs/graph-interaction.md, 对手未提供与只有户名).
+    assert response.status_code == 200, response.text
+    if not known:
+        assert response.json() == {"ok": True, "added": 0,
+                                    "undrawable": {"count": 2, "reason": "no_displayable_account"}}
     assert database.q_raw("select * from flows where case_id=? order by id", [case_id]) == before
     # With no known endpoint, only a historical membership can exist.
     if not known:
