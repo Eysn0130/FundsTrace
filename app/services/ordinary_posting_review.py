@@ -207,7 +207,8 @@ class PostingReview:
             with imports._source(sess,snapshot=True) as stream:raw=stream.read()
         doc=p["table_summary"]["documents"][0]
         # Use the same registered decode and delimiter as the product.
-        sheet=table._csv(raw,".csv",imports._table_profile(sess))[0]
+        # Decoded by the reading the session's preview used (F74).
+        sheet=_session_sheet(sess,raw)
         rows=sheet["rows"]
         if (sheet["sha256"]!=ctx["sha"] or [len(rows),len(rows[0])]!=ctx["extent"]
                 or doc["member_path"]!="table.csv" or doc["header_rows"]!=[1]):
@@ -280,7 +281,7 @@ class PostingReview:
                             live,_,_=evidence._ready(case,sid,rv,for_layout=True)
                             require_current(live,{**ctx,"done":True},rv)
                             with imports._source(live,snapshot=True) as src:
-                                active_sheet=table._csv(src.read(),".csv",imports._table_profile(live))[0]
+                                active_sheet=_session_sheet(live,src.read())
                         if active_sheet["sha256"]!=binding["sha256"] or active_sheet["path"]!=binding["member_path"]:
                             raise ValueError("Witness member changed")
                         current=balances.inspect(active_sheet["rows"],n)
@@ -398,3 +399,17 @@ def _decide_row(maker, rows, refs, state, questions, binding, fresh, *, daily, w
     if not choice and review and review["supported"]:
         choice = review["choice"]
     return {**result, "choice": choice, "heads": heads, "review": review, "first_transport": provider.first_transport}
+
+
+def _session_sheet(session, raw):
+    """The session's original decoded as its import decoded it (F74).
+
+    By the readings its source recorded once committed, else its preview's
+    session reading: the structure reading, or only its decoding under the
+    ordinary profile of a table selected into a family (table_decoding).
+    """
+    from . import import_posting_overlap
+    readings = import_posting_overlap._registered_readings(session)
+    # Cells too are read as the import read them (the cell reading, or none).
+    with table.historical_cell_reading(not table.cell_read(readings)):
+        return import_posting_overlap._decode_table(raw, ".csv", imports._table_profile(session), readings)[0]
