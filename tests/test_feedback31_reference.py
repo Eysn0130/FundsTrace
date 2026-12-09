@@ -185,8 +185,10 @@ def test_incomplete_unknown_or_duplicate31_headers_do_not_inherit_reference_cont
     assert "bank_posting_pair_evidence" not in record["details"]
 
 
+# D4 (2026-12-04): a negative with 出 agrees and is booked; one against 进 is
+# a sign conflict, still not admitted.
 @pytest.mark.parametrize("changes,disposition", [({"交易金额": "0"}, "non_monetary"),
-    ({"交易金额": "-12.34"}, "unresolved"), ({"交易金额": "12.345"}, "unresolved"),
+    ({"交易金额": "-12.34", "收付标志": "进"}, "unresolved"), ({"交易金额": "12.345"}, "unresolved"),
     ({"收付标志": "unknown"}, "unresolved"), ({"交易是否成功": "unknown"}, "unresolved"),
     ({"交易币种": "unknown"}, "unresolved"), ({"交易时间": "unknown"}, "unresolved")])
 def test_reference_roles_never_relax_financial_admission(client, make_case, changes, disposition):

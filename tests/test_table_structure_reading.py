@@ -6,6 +6,7 @@ the header is every row's own account. F5: split income/expense headings,
 including a two-row header. F19: footer lines are notes, not pending rows.
 All data is synthetic; expected values are computed by hand from the rows.
 """
+from app.case_packages import LATEST_FORMAT
 import io
 from pathlib import Path
 import json
@@ -249,7 +250,12 @@ def test_a_posted_amount_beside_the_transaction_amount_is_not_a_second_payment(c
     head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易币种", "交易流水号", "入账金额", "入账币种"]
     rows = [["2026-01-05 10:00:00", "SYN-SRC", "000123", "出", "10.00", "USD", "SYN-X", "71.20", "CNY"]]
     view = preview(client, case, lines(head, *rows))
-    assert view["table_summary"]["accepted"] == 1 and view["table_summary"]["currency_totals"] == {"USD": "10.00"}
+    # Ruling (F53, confirmed 2026-12-04): where 入账金额/入账币种 stand beside
+    # 交易金额/交易币种, statistics count the booked amount in the booked
+    # currency once; the transaction amount stays on the record as traceable
+    # evidence and is never counted again. A table's own booked (or account)
+    # currency is used; without one the booked amount is CNY.
+    assert view["table_summary"]["accepted"] == 1 and view["table_summary"]["currency_totals"] == {"CNY": "71.20"}
     assert "income_amt" not in view["mapping"]
 
 
@@ -347,7 +353,7 @@ def test_a_total_that_differs_from_the_rows_is_only_recorded(client, make_case):
     assert_two_flows(flows, stats)
     total = records(client, case, view)[2]
     assert (total["source_row"], total["disposition"]) == (4, "non_transaction")
-    assert basis(total)["total_check"] == [{"column": 7, "stated": "130.00", "computed": "120.00"}]
+    assert basis(total)["total_check"] == [{"column": 7, "stated": "130.00", "computed": "120.00", "currency": "CNY"}]
 
 
 def test_workbook_footer_lines_are_notes(client, make_case):
@@ -1236,9 +1242,11 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
     case = make_case()
     view = preview(client, case, lines(HEAD, *ROWS))
     job = complete(client, case, view)
-    # The cell reading shares the readings layer (merge of the cell-format branch).
+    # Each reading the session used is recorded: the cell reading and the
+    # amount-sign reading share the readings layer.
     expected = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY,
-                table_import.CELL_READING_RECEIPT_KEY: table_import.cell_reading_policy(table_import.CELL_READING_VERSION)}
+                table_import.CELL_READING_RECEIPT_KEY: table_import.cell_reading_policy(table_import.CELL_READING_VERSION),
+                "amount_sign": "amount-sign-reading-v2"}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     page = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()
     assert page["readings"] == expected
@@ -1273,8 +1281,10 @@ def test_x23_an_uncounted_total_row_says_why_on_its_record(client, make_case):
     assert (record["source_row"], record["disposition"], record["reason_code"]) == (
         4, "non_transaction", table_structure_reading.TOTAL_REASON)
     assert record["details"]["reason"] == "合计行，未计入：摘要写明「本页合计」，金额等于本页收付为「出」的各行之和（40.00）"
-    assert basis(record)["total_row"] == {"direction": "出", "word_column": 8,
-                                          "columns": [{"column": 5, "stated": "40.00", "rows_sum": "40.00"}]}
+    # sum_basis: the total agreed with the counted rows as booked (absolute amount, S0 direction).
+    assert basis(record)["total_row"] == {"direction": "出", "currency": "CNY", "word_column": 8,
+                                          "columns": [{"column": 5, "stated": "40.00", "rows_sum": "40.00"}],
+                                          "sum_basis": "booked"}
     assert "total_check" not in basis(record)
 
 
@@ -1330,7 +1340,7 @@ def test_a_package_carrying_source_readings_is_format_10_and_older_ones_restore(
                              (rewritten_meta(old_archive, format=10, base_format=6, layers=["readings"]),
                               "来源读法列须随读法层声明提供"),
                              (rewritten_meta(old_archive, format=10, base_format=6), "格式 10 须声明所带的层"),
-                             (rewritten_meta(archive, format=11), "案件包版本较新，请升级")):
+                             (rewritten_meta(archive, format=LATEST_FORMAT + 1), "案件包版本较新，请升级")):
         refused = client.post("/api/cases/import", files={"file": ("tampered.fundcase", payload)})
         assert refused.status_code == 400 and message in refused.text, refused.text
 
@@ -1437,7 +1447,7 @@ def test_r2_a_total_word_in_the_first_or_another_text_column_is_judged_alike(cli
 
 def test_r2_a_total_line_without_a_time_or_direction_is_checked_not_pending(client, make_case):
     """Item 7 (X24): a dateless, directionless total line is checked against the rows and recorded."""
-    for total, check in (("120.00", None), ("130.00", [{"column": 7, "stated": "130.00", "computed": "120.00"}])):
+    for total, check in (("120.00", None), ("130.00", [{"column": 7, "stated": "130.00", "computed": "120.00", "currency": "CNY"}])):
         case = make_case(total)
         view = preview(client, case, lines(HEAD, *ROWS, ["", "", "", "", "", "", total, "", "", "本页合计"]))
         summary = view["table_summary"]
@@ -1459,7 +1469,7 @@ def test_r2_each_declared_layer_is_checked_on_its_own(client, make_case):
                              (rewritten_meta(archive, base_format=None), "格式 10 缺少有效的基础格式"),
                              (rewritten_meta(archive, layers=["mirror", "readings"]), "同笔认定层的两张表须随声明成对提供"),
                              (rewritten_meta(archive, layers=["same_side", "readings"]), "同侧待核层的数据须随声明提供"),
-                             (rewritten_meta(archive, format=12), "案件包版本较新，请升级")):
+                             (rewritten_meta(archive, format=LATEST_FORMAT + 1), "案件包版本较新，请升级")):
         refused = client.post("/api/cases/import", files={"file": ("tampered.fundcase", payload)})
         assert refused.status_code == 400 and message in refused.text, refused.text
 
@@ -1524,7 +1534,7 @@ def test_r3_packages_written_by_the_former_exporter_restore_unchanged(client, da
     ("format8", {"format": 10}, "格式 10 须声明所带的层"),
     ("format8", {"format": 10, "layers": []}, "格式 10 须声明所带的层"),
     ("format6", {"format": 10, "base_format": 6, "layers": ["readings"]}, "来源读法列须随读法层声明提供"),
-    ("format9", {"format": 11}, "案件包版本较新，请升级"),
+    ("format9", {"format": LATEST_FORMAT + 1}, "案件包版本较新，请升级"),
 ])
 def test_r3_tampered_former_packages_are_refused(client, name, changes, message):
     content = rewritten_meta((FIXTURES / f"{name}.package.zip").read_bytes(), **changes)

@@ -1,6 +1,11 @@
+import pytest
 """Existing case declarations decorate source-only nodes without new identity claims."""
 from test_graph_view_export import export_data
 from test_source_ledger import add_source, changed_payload
+
+# Source observations of negatives come from cases imported before the
+# amount-sign reading (2026-12-04); they are not replayed and stay usable.
+pytestmark = pytest.mark.usefixtures("former_amount_sign_reading")
 
 
 def mark(client, cid, account, name="SYN owner"):

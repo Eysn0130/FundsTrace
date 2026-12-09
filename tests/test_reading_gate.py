@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from app import db
+from app import db, table_structure_reading
 
 from test_amount_spellings import _case, _commit, _preview
 
@@ -46,7 +46,7 @@ def test_a_newer_reading_that_reads_the_rows_alike_commits(client):
     response = client.post(f"/api/v1/cases/{cid}/imports/preview", files={"file": ("alike.xls", blob)})
     assert response.status_code == 200, response.text
     view = response.json()
-    _saved_readings(view, {"table_structure": 1})
+    _saved_readings(view, {"table_structure": table_structure_reading.VERSION})
     job = _commit(client, cid, view)
     assert job["stage"] == "done", job
     flows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
@@ -71,7 +71,7 @@ def test_one_changed_reading_keeps_its_own_code(client):
     cid = _case(client, "Synthetic one reading")
     view = _preview(client, cid, "交易流水号,交易时间,付款账号,收款账号,交易金额\n"
                                  "SYN-1,2024-01-05 09:00:00,SYN-A,SYN-B,RMB100.00\n")
-    _saved_readings(view, {"table_structure": 1})
+    _saved_readings(view, {"table_structure": table_structure_reading.VERSION})
     job = _commit(client, cid, view)
     assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
 
@@ -135,7 +135,7 @@ def test_a_session_under_a_retired_cell_reading_is_previewed_again(client, versi
     where the rows would read alike; version 7 commits."""
     cid = _case(client, f"Synthetic retired cell reading {version}")
     view = _preview(client, cid, f"{_HEAD}\n{_ROW},100.00\n")
-    _saved_readings(view, {"cell_reading": version, "table_structure": 1})
+    _saved_readings(view, {"cell_reading": version, "table_structure": table_structure_reading.VERSION})
     job = _commit(client, cid, view)
     if version == 7:
         assert job["stage"] == "done", job
@@ -156,7 +156,7 @@ def test_a_reading_that_changes_only_the_issues_a_record_shows_is_refused(client
     with 元) let the session commit what its preview never showed."""
     cid = _case(client, f"Synthetic issue change {detail}")
     view = _preview(client, cid, text)
-    _saved_readings(view, {"table_structure": 1})
+    _saved_readings(view, {"table_structure": table_structure_reading.VERSION})
     job = _commit(client, cid, view)
     assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
 
@@ -169,7 +169,7 @@ def test_a_session_the_current_cell_reading_cannot_parse_is_previewed_again(clie
     from app import table_import
     cid = _case(client, "Synthetic current cell reading fails")
     view = _preview(client, cid, f"{_HEAD}\n{_ROW},100.00\n")
-    _saved_readings(view, {"table_structure": 1})
+    _saved_readings(view, {"table_structure": table_structure_reading.VERSION})
     parse = table_import.parse
 
     def failing(*args, **kwargs):

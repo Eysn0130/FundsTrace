@@ -387,9 +387,11 @@ def test_trial_template_direction_uses_existing_enums_on_the_registered_source(
     assert {(row["payer_account"], row["payee_account"], row["amount"]) for row in saved} == expected
 
     unknown = make_case("Synthetic undeclared direction values")
-    bad = preview(client, unknown, original(heading, [("02", "8.34"), ("+", "2.15"), ("-", "3.51")]))
+    # F6 (2026-12-04) reads +/- as written directions; a numeric code without
+    # a balance chain waits in the decision channel instead of being invalid.
+    bad = preview(client, unknown, original(heading, [("02", "8.34"), ("X", "2.15"), ("借贷", "3.51")]))
     assert bad["table_summary"]["profile"] == table_import.BANK_TEMPLATE_TRIAL_PROFILE
-    assert bad["table_summary"]["reason_counts"] == {"invalid_direction": 3}
+    assert bad["table_summary"]["reason_counts"] == {"missing_direction": 1, "invalid_direction": 2}
     assert bad["layout_model_trial"] and bad["table_summary"]["accepted"] == 0
     near = preview(client, unknown, original("进出类型", [("出", "2.15")]))
     assert near["table_summary"]["profile"] == table_import.VOUCHER_REFERENCE_PROFILE
@@ -1368,7 +1370,9 @@ def test_trial_coded_bank_csv_keeps_signs_exact_and_leaves_reversal_unpaired(cli
     # the typed endpoint version (see test_reported_endpoint_refresh); it still
     # accepts none of these coded rows.
     assert (old["table_summary"]["profile"], old["table_summary"]["accepted"]) == (table_import.TYPED_ENDPOINT_PROFILE, 0)
-    assert old["table_summary"]["reason_counts"] == {"missing_direction": 2, "negative_amount": 3}
+    # D4 reads every row's direction (the signs, then the plus signs of the
+    # signed column); the ordinary reader still cannot read the coded currency.
+    assert old["table_summary"]["reason_counts"] == {"invalid_currency": 5}
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     view = preview(client, case, payload)
     assert (view["table_summary"]["accepted"], view["table_summary"]["unresolved"]) == (2, 3)

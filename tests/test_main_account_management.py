@@ -203,7 +203,8 @@ def test_auto_recognition_reports_all_unique_declared_accounts_and_preserves_man
     assert response.status_code == 200, response.text
     receipt = response.json()
     assert {row["account"] for row in receipt["detected"]} == {"000-A", "000-B", "000-C"}
-    assert receipt["batches_scanned"] == 2
+    # The mode-A batch is scanned by the share rule only (F28); its one row ties two accounts.
+    assert receipt["batches_scanned"] == 3
     assert (receipt["added_count"], receipt["manual_preserved"], receipt["existing_auto_count"]) == (1, 1, 1)
     after = marks(client, cid)
     assert after["000-A"] == before

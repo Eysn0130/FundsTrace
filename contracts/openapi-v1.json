@@ -805,6 +805,35 @@
         "title": "CurrencyAmount",
         "type": "object"
       },
+      "DetectedMainAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MainAccountBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account",
+          "name"
+        ],
+        "title": "DetectedMainAccount",
+        "type": "object"
+      },
       "EventSummary": {
         "additionalProperties": false,
         "properties": {
@@ -5957,7 +5986,7 @@
           },
           "main_detected": {
             "items": {
-              "$ref": "#/components/schemas/AccountIdentity"
+              "$ref": "#/components/schemas/DetectedMainAccount"
             },
             "title": "Main Detected",
             "type": "array"
@@ -6064,6 +6093,26 @@
           "total": {
             "title": "Total",
             "type": "integer"
+          },
+          "trace_skipped": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TraceSkipped"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trace_withdrawn": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TraceWithdrawn"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -8481,6 +8530,40 @@
         "title": "IntakeReceipt",
         "type": "object"
       },
+      "MainAccountBasis": {
+        "additionalProperties": false,
+        "description": "Why a batch without an own column names this main account (endpoint share, F28/F29).",
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "rule": {
+            "const": "endpoint_share",
+            "title": "Rule",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rule",
+          "rows",
+          "total",
+          "columns"
+        ],
+        "title": "MainAccountBasis",
+        "type": "object"
+      },
       "MirrorDecisionRequest": {
         "additionalProperties": false,
         "description": "A user's decision on one pending same-pair group (ticket P0-2).\n\n``scope`` \"group\" answers the whole group (``member_ids`` lists every\nmember). \"pair\" names one payer and one payee record of the group\n(``member_ids`` lists exactly those two), any adjacent pair, also in a\ngroup too large to answer as a whole. A whole-group answer to an\noversized group (more than 64 members), and a whole-group \"same\" whose\nsuggested pairs do not pair every member, are refused with 409\n``mirror_pair_scope_required``. Other refusals name their reason:\n``analysis_revision_stale``, ``mirror_group_changed``, and for a pair\n``mirror_pair_sides``, ``mirror_pair_not_adjacent`` or\n``mirror_pair_already_judged``.",
@@ -10366,6 +10449,14 @@
             "title": "Profile",
             "type": "string"
           },
+          "question_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Counted rows with a question attached, by question.",
+            "title": "Question Counts",
+            "type": "object"
+          },
           "reason_counts": {
             "additionalProperties": {
               "type": "integer"
@@ -10407,6 +10498,41 @@
           "members"
         ],
         "title": "TableSummary",
+        "type": "object"
+      },
+      "TraceSkipped": {
+        "additionalProperties": false,
+        "description": "A batch whose steps between main accounts exceed the limit is owed: the refresh draws it in chunks.",
+        "properties": {
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "steps": {
+            "title": "Steps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "steps",
+          "limit"
+        ],
+        "title": "TraceSkipped",
+        "type": "object"
+      },
+      "TraceWithdrawn": {
+        "additionalProperties": false,
+        "description": "Automatically drawn steps this batch took off the canvas: their destinations are no longer proven.",
+        "properties": {
+          "steps": {
+            "title": "Steps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "title": "TraceWithdrawn",
         "type": "object"
       },
       "TrialBusinessReceipt": {
@@ -11171,6 +11297,16 @@
           "source_id": {
             "title": "Source Id",
             "type": "string"
+          },
+          "trace_withdrawn": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TraceWithdrawn"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [

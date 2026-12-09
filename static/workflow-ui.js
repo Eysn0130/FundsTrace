@@ -113,9 +113,12 @@
       });
       action('#ndToggleMain', '主账号标记失败', async current => {
         const isMain = node.is_main === 1, name = profile?.name || node.name || '';
-        await write('/api/main-accounts', { name }, isMain ? 'DELETE' : 'POST');
+        const answer = await write('/api/main-accounts', { name }, isMain ? 'DELETE' : 'POST');
         if (!current()) return;
         toast(isMain ? '已取消主账号标记' : '已标记为主账号，同户名的其他账号也会自动带标');
+        // Automatically drawn steps the change took off the canvas are said, as on import.
+        const withdrawn = Number(answer?.trace_withdrawn?.steps || 0);
+        if (withdrawn) toast(`有 ${withdrawn} 条自动追踪的去向因新数据不再唯一，已撤下。`, 'info');
         await loadGraph();
         if (!current()) return;
         await showNodeDrawer(account, item);

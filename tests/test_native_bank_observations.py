@@ -42,18 +42,18 @@ def test_native28_public_reference_text_signed_source_and_invalid_amount(client,
     page = client.get(base + "/flows", params={"granularity": "observations"}).json()
     assert page["total"] == 4
     flows = {item["trade_no"]: item for item in page["items"]}
+    # D4 (2026-12-04): -2.30 with 出 agrees in flag and sign, a booked outflow.
     assert {key: item["amount"] for key, item in flows.items()} == {
-        "SYN-PRIMARY": "12.34", "": "7.89", "SYN-NEG": "-2.30", "SYN-ZERO": "0.00"}
+        "SYN-PRIMARY": "12.34", "": "7.89", "SYN-NEG": "2.30", "SYN-ZERO": "0.00"}
     assert flows["SYN-PRIMARY"]["summary"] == " SYN original summary\t"
     assert flows[""]["summary"] == ""
     assert all(item["raw_self_account"] == "SYN-A" for item in flows.values())
-    assert flows["SYN-NEG"]["source_ledger"]["signed_amount"] == "-2.30"
-    assert flows["SYN-NEG"]["source_ledger"]["economic_effect"] == "unknown"
+    assert flows["SYN-NEG"]["source_ledger"] is None
+    assert flows["SYN-NEG"]["payer_account"] == "SYN-A"
     report = client.get(base + f"/sources/{job['result']['source_id']}/report").json()["items"]
     assert len(report) == 5
-    negative_reason = "cancellation_action_unproven" if kind == "zip" else "negative_amount"
-    assert [item["reason_code"] for item in report] == ["transaction_valid", "transaction_valid", negative_reason, "zero_amount", invalid_reason]
-    assert report[2]["disposition"] == "unresolved"
+    assert [item["reason_code"] for item in report] == ["transaction_valid", "transaction_valid", "transaction_valid", "zero_amount", invalid_reason]
+    assert report[2]["disposition"] == "imported" and report[2]["details"]["source_signed_amount"] == "-2.30"
     assert report[-1]["disposition"] == "unresolved"
     evidence = {item["column"]: item for item in json.loads(report[0]["details"]["source_field_evidence"])}
     assert evidence["交易流水号"]["role"] == "source_transaction_id"
@@ -61,7 +61,7 @@ def test_native28_public_reference_text_signed_source_and_invalid_amount(client,
     for column in ("摘要说明", "备注", "传票号", "日志号"):
         assert evidence[column]["raw"] == rows[0][column]
     assert all("bank_posting_pair_evidence" not in item["details"] for item in report)
-    assert client.get(base + "/stats").json()["amount_total"] == "20.23"
+    assert client.get(base + "/stats").json()["amount_total"] == "22.53"
     assert client.get(base + f"/sources/{job['result']['source_id']}/file").content == raw
     packed = client.get(f"/api/cases/{cid}/export")
     restored = client.post("/api/cases/import", files={"file": ("native.fundcase", packed.content)})
@@ -79,17 +79,29 @@ def test_missing_counterparty_retains_own_node_and_exact_view_totals(client, mak
     rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
     track(client, cid, rows)
     result = graph(client, cid)
-    node, = result["nodes"]
+    # The counterparty is known by name only: a grey leaf under the own account (F37).
+    leaf, = [item for item in result["nodes"] if item.get("name_leaf")]
+    node, = [item for item in result["nodes"] if not item.get("name_leaf")]
     assert node["account"] == "SYN-A" and node["is_main"] == 1
-    assert result["edges"] == [] and result["transaction_count"] == 1
+    assert (leaf["name"], leaf["name_leaf"]) == ("Synthetic counterparty", {"own_account": "SYN-A"})
+    ends = (leaf["account"], "SYN-A") if direction == "进" else ("SYN-A", leaf["account"])
+    edge, = result["edges"]
+    assert (edge["source"], edge["target"], edge["amount_totals"]) == (*ends, [{"currency": "CNY", "amount": "13.47"}])
+    assert result["transaction_count"] == 1
     side = "in" if direction == "进" else "out"
     assert node[side + "_amt"] == "13.47"
     assert node[("out" if side == "in" else "in") + "_amt"] == "0.00"
     view = client.post("/api/graph/view", json={"case_id": cid, "canvas_id": 0, "scope": "visible",
-        "visible_accounts": ["SYN-A"], "visible_edges": [], "include_undated": True})
+        "visible_accounts": ["SYN-A", leaf["account"]], "visible_edges": [{"source": ends[0], "target": ends[1]}],
+        "include_undated": True})
     assert view.status_code == 200, view.text
-    assert view.json()["nodes"][0][side + "_amt"] == "13.47"
-    assert view.json()["edges"] == []
+    shown = {item["account"]: item for item in view.json()["nodes"]}
+    assert shown["SYN-A"][side + "_amt"] == "13.47"
+    assert [(item["source"], item["target"]) for item in view.json()["edges"]] == [ends]
+    # Hiding the leaf's relation hides its money from the view, as for any relation.
+    hidden = client.post("/api/graph/view", json={"case_id": cid, "canvas_id": 0, "scope": "visible",
+        "visible_accounts": ["SYN-A"], "visible_edges": [], "include_undated": True}).json()
+    assert hidden["edges"] == [] and hidden["nodes"][0][side + "_amt"] == "0.00"
 
 
 def test_native28_old_reference_receipt_interpretation_is_preserved():

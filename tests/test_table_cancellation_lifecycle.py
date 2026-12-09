@@ -144,26 +144,49 @@ def test_manual_conflict_after_v3_is_disclosed_without_hiding_competing_facts(
     assert coverage(client, cid)["unresolved_records"] == expected_gaps
 
 
+@pytest.mark.parametrize("reading", ["former", "current"])
 @pytest.mark.parametrize("legacy_without_journal", [False, True])
-def test_shared_ordinary_flow_with_an_uncancelled_occurrence_stays_effective(client, database, make_case, legacy_without_journal):
+def test_shared_ordinary_flow_with_an_uncancelled_occurrence_stays_effective(client, database, make_case, monkeypatch,
+                                                                              legacy_without_journal, reading):
+    """former: a case imported the complete 32-column table alone before the
+    amount-sign reading, which counted its 10.00 original as an ordinary flow
+    (old cases are not replayed); the same payment alone is a second
+    occurrence of that flow. The ZIP's cancellation reaches only its own
+    occurrence of the same physical row, so the flow stays effective.
+
+    current: the table alone now reads its SYN-PAIR rows as the ZIP does
+    (review H1, 甲: format, not carrier): a pair, neither counted, so only
+    the 1.00 witness is a flow and the payment alone is a new 10.00 flow. The
+    ZIP's pair is then its own: its original is a new flow the cancellation
+    excludes, and the payment alone stays effective (as for the same
+    sequence without the table alone)."""
     cid = make_case("Synthetic shared flow occurrence")
     payload, content = paired_source()
-    assert complete(client, cid, preview(client, cid, payload))["stage"] == "done"
+    with monkeypatch.context() as former:
+        if reading == "former":
+            former.setattr(imports, "AMOUNT_SIGN_READING", False)
+        assert complete(client, cid, preview(client, cid, payload))["stage"] == "done"
+    # former: witness, original and the 冲正 row's no-money observation.
+    assert count(database, "flows", cid) == (3 if reading == "former" else 1)
     other_payload, _ = source([transaction("SYN-PAIR", "SYN-PAIR", "10.00", **{
         "交易时间": "2026-01-01 10:01:00", "交易余额": "90.00", "商户名称": "Synthetic merchant"})])
     duplicate = complete(client, cid, preview(client, cid, other_payload))
-    assert duplicate["result"]["ok"] == 0 and duplicate["result"]["rows_dup"] == 1
+    added = (1, 0) if reading == "former" else (0, 1)
+    assert (duplicate["result"]["rows_dup"], duplicate["result"]["ok"]) == added
     if legacy_without_journal:
         legacy_source = duplicate["result"]["source_id"]
         database.x("delete from import_records where case_id=? and source_id=?", [cid, legacy_source])
         database.x("delete from import_members where case_id=? and source_id=?", [cid, legacy_source])
         database.x("update import_sources set row_kind='csv_record',parser_version='funds-trace-table-v4' where source_id=?",
                    [legacy_source])
-    assert count(database, "flows", cid) == 3
+    assert count(database, "flows", cid) == (3 if reading == "former" else 2)
     job = complete(client, cid, preview(client, cid, content, "synthetic.zip"))
     assert job["stage"] == "done" and job["result"]["table_summary"]["cancelled"] == 2
-    assert job["result"]["table_summary"]["excluded_flows"] == 0
+    assert job["result"]["table_summary"]["excluded_flows"] == (0 if reading == "former" else 1)
+    # Witness 1.00 and the 10.00 payment: 11.00 either way.
     assert count(database, "effective_flows", cid) == 2
+    assert sorted(str(row["amount"]) for row in database.q_raw(
+        "select amount from effective_flows where case_id=?", [cid])) == ["1.00", "10.00"]
 
 
 def test_commit_rechecks_historical_facts_added_after_preview(client, database, make_case, monkeypatch):
@@ -184,11 +207,17 @@ def test_commit_rechecks_historical_facts_added_after_preview(client, database, 
     assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == before
 
 
-def test_historical_flow_linked_to_negative_leg_revokes_the_pair(client, database, make_case):
+def test_historical_flow_linked_to_negative_leg_revokes_the_pair(client, database, make_case, monkeypatch):
     cid = make_case("Synthetic historical negative occurrence")
     payload, content = paired_source()
-    ordinary = preview(client, cid, payload)
-    assert complete(client, cid, ordinary)["stage"] == "done"
+    # The older interpretation is a case imported before the amount-sign
+    # reading: the table alone then counted its 10.00 original as a flow.
+    # (Read today, the table alone pairs SYN-PAIR as the ZIP does, review H1
+    # 甲, so no flow exists to link to the negative leg.)
+    with monkeypatch.context() as former:
+        former.setattr(imports, "AMOUNT_SIGN_READING", False)
+        ordinary = preview(client, cid, payload)
+        assert complete(client, cid, ordinary)["stage"] == "done"
     records = report(client, cid, ordinary)["items"]
     # Represent an older mapped interpretation that persisted positive money
     # for the physical negative occurrence. Its actual flow must remain intact.

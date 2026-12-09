@@ -711,7 +711,8 @@ def test_review_verifies_only_the_exact_counterparty_identifier_column(client, m
         assert original["citation_scope"] == scope
         outcome = response.json()
         assert outcome["evidence_status"] == "supported"
-        assert outcome["business_status"] == "pending"
+        # An original that supports the cited column verifies the record (F32).
+        assert outcome["business_status"] == "verified"
         assert outcome["classification"] == "rule_control"
         assert outcome["analysis_revision"] == result["analysis_revision"]
         for changed in ({"column": 8}, {"source_row": 3 if position == 2 else 2},

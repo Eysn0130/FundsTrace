@@ -28,10 +28,15 @@ DETAILS_FIELDS = frozenset(("source_contract", "contract_sha256", "amount_model"
                            "candidate_scope", "direction_basis", "balance_basis"))
 MODELS = frozenset(("account_signed", "legacy_magnitude", "split_magnitude"))
 DIRECTION_BASES = frozenset(("explicit_direction", "explicit_signed_amount", "split_amount",
-                             "same_entry_book_balances", "explicit_parties", "undetermined"))
+                             "same_entry_book_balances", "explicit_parties", "undetermined",
+                             # The amount-sign reading (table_amount_sign).
+                             "source_amount_sign", "source_running_balance", "source_card_action",
+                             "source_code_balance_chain"))
 BALANCE_BASES = frozenset(("no_same_entry_pair", "incomplete_same_entry_pair",
                            "same_entry_unvalidated", "same_entry_exact", "same_entry_conflict",
-                           "not_account_ledger_layout"))
+                           "not_account_ledger_layout",
+                           # A written, consistent direction the same-row balances contradict (D4 item 6).
+                           "same_entry_breakpoint"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +69,18 @@ def compile_contract(candidates):
                                       separators=(",", ":")).encode()).hexdigest()
     return Contract(digest, model, after, bool(after and any(
         item.get("same_entry_before") for item in candidates.get("balance_before", ()))))
+
+
+def same_entry_direction(contract, amount, before, after):
+    """The direction the same entry's exact book balances prove, if any."""
+    if contract is None or not contract.paired or before is None or after is None or amount is None:
+        return None
+    with localcontext() as context:
+        context.prec = max(context.prec, 50)
+        delta = after - before
+    if delta.copy_abs() != amount.copy_abs() or not delta:
+        return None
+    return "in" if delta > 0 else "out"
 
 
 def resolve_direction(contract, *, mode, amount, direction, signed_direction,
