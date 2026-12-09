@@ -9,6 +9,12 @@ window.addEventListener('funds-trace:workbench', event => {
   if (event.detail === 'ready' || event.detail === 'failed') ipcRenderer.send('funds-trace:workbench', event.detail);
 });
 // Sandboxed preload exposes no generic IPC primitive, token or file path.
+if (typeof process !== 'undefined' && process.argv?.includes('--fundstrace-agent-preview') && process.isMainFrame) {
+  contextBridge.exposeInMainWorld('FundsAgentWorkbench', Object.freeze({
+    open: caseId => ipcRenderer.invoke('fundstrace:agent-open', caseId),
+    revoke: () => ipcRenderer.sendSync('fundstrace:agent-revoke'),
+  }));
+}
 const channel = 'funds-trace:preferences';
 const appearanceChannel = 'funds-trace:appearance';
 const appearanceListeners = new Set();
@@ -19,8 +25,6 @@ ipcRenderer.on(appearanceChannel, (_event, change) => {
   for (const callback of appearanceListeners) { try { callback(lastAppearance); } catch { /* One subscriber cannot interrupt delivery. */ } }
 });
 const preferences = Object.freeze({
-  compareAndSetShortcuts: (expected, value) => ipcRenderer.sendSync(
-    channel, 'compare-shortcuts', 'fund_conversation_shortcuts', [expected, value]) === true,
   getItem: key => ipcRenderer.sendSync(channel, 'get', String(key)),
   setItem: (key, value) => {
     if (ipcRenderer.sendSync(channel, 'set', String(key), String(value)) !== true) throw new Error('偏好设置保存失败');
@@ -70,16 +74,4 @@ contextBridge.exposeInMainWorld('FundsDesktopSources', Object.freeze({
   prepare: ({ caseId, sourceId }) => ipcRenderer.invoke(sourceChannel, 'prepare', { caseId, sourceId }),
   perform: ({ ticket, action }) => ipcRenderer.invoke(sourceChannel, 'perform', { ticket, action }),
   release: ticket => ipcRenderer.invoke(sourceChannel, 'release', { ticket }),
-}));
-const harnessChannel = 'funds-trace:harness-settings';
-contextBridge.exposeInMainWorld('FundsDesktopHarnessSettings', Object.freeze({
-  read: () => ipcRenderer.invoke(harnessChannel, 'read'),
-  change: action => ipcRenderer.invoke(harnessChannel, 'change', action),
-  history: action => ipcRenderer.invoke(harnessChannel, 'history', action),
-  subscribe: callback => {
-    if (typeof callback !== 'function') return () => {};
-    const listener = () => callback();
-    ipcRenderer.on(harnessChannel, listener);
-    return () => ipcRenderer.removeListener(harnessChannel, listener);
-  },
 }));

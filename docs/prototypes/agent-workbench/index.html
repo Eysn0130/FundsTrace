@@ -1,56 +1,9 @@
-<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>循迹 · Agent 工作台</title><link rel="icon" href="assets/aperture.svg"><link rel="stylesheet" href="dsh/command-menu.css"><link rel="stylesheet" href="dsh/command-theme.css"><link rel="stylesheet" href="style.css?v=shared-surface"><link rel="stylesheet" href="composer-beam.css"><link rel="stylesheet" href="agent-corner.css?v=fixed-fold"><script src="/static/appearance.js"></script></head><body>
-<main class="workspace">
-<section class="panel" aria-label="Agent 工作台">
-<header><div class="botbar"><button class="identity agent-corner" id="history" aria-controls="historyPop" aria-label="本案会话" aria-expanded="false"><img src="assets/aperture.svg" alt=""><span id="short"></span></button>
-<div id="agentBot"><template shadowrootmode="open">
-<link rel="stylesheet" href="bot/wardrobe.css?v=shared-surface">
-<button class="topbtn" id="launcher" aria-label="选择默认头像" aria-haspopup="dialog"><span id="mini"></span><span class="pencil"></span><span>循迹</span></button>
-<dialog id="dialog" aria-labelledby="title"><section class="panel"><header class="toolbar"><button id="back" class="icon" aria-label="返回头像选择">←</button><h1 id="title"></h1><span class="spacer"></span><span class="status" id="status"></span><button id="close" class="icon" aria-label="关闭头像面板">✕</button></header><div id="content"></div></section></dialog>
-</template></div>
-<button id="fold" type="button" class="agent-corner agent-fold" aria-label="收起 Agent" title="收起 Agent"><svg aria-hidden="true"><use href="navigation/art/icons.svg#i-fold"/></svg></button></div>
-<div class="popover" id="historyPop" hidden><div class="search"><input id="search" type="search" aria-label="搜索本案会话" placeholder="搜索本案会话"><button id="newInHistory" aria-label="新建会话"><svg aria-hidden="true"><use href="navigation/art/icons.svg#i-new-chat"/></svg></button></div><div id="results"></div><div id="historyApps" hidden><button type="button" data-agent-page="plugins">插件</button><button type="button" data-agent-page="tasks">自动化</button></div></div>
-</header>
-<div id="transcripts" role="region" aria-label="当前会话"></div>
-<footer>
-<div id="commandState" hidden><span></span><button type="button" aria-label="关闭提示">×</button></div>
-<div id="sessionMode" hidden><button type="button" id="goalMode" hidden></button><button type="button" id="planMode" hidden>计划模式</button><button type="button" id="queuedPrompts" hidden></button></div>
-<div class="scope">
-  <button type="button" class="scope-trigger" data-scope="case" aria-label="当前案件" aria-haspopup="dialog" aria-expanded="false" aria-controls="scopePicker"><svg aria-hidden="true"><use href="assets/icons.svg#case1"/></svg>案件</button>
-  <button type="button" class="scope-trigger" data-scope="canvas" aria-label="当前画布" aria-haspopup="dialog" aria-expanded="false" aria-controls="scopePicker"><svg aria-hidden="true"><use href="assets/icons.svg#canvas1"/></svg>画布</button>
-  <div id="scopePicker" popover role="dialog" aria-label="选择案件">
-    <label class="scope-search"><span class="scope-icon search-icon" aria-hidden="true"></span><input type="search" autocomplete="off" aria-label="搜索案件"></label>
-    <button type="button" class="scope-option scope-create"><span class="scope-icon new-icon" aria-hidden="true"></span><span class="scope-name"></span></button>
-    <div class="scope-options"></div>
-  </div>
-</div>
-<form class="composer" id="composer" data-composer-card><span class="composer-beam" aria-hidden="true"><span></span></span><div id="commandOverlay"></div><div id="files" aria-label="本轮附件"></div>
-<div class="draft-line"><button id="claimChip" type="button" hidden></button><textarea id="draft" rows="1" aria-label="消息草稿" placeholder="询问循迹"></textarea></div>
-<button type="button" id="attach" class="attach" aria-label="添加文件或调用指令" title="添加文件或调用指令" aria-haspopup="listbox" aria-controls="commandOverlay" aria-expanded="false"><svg aria-hidden="true"><use href="assets/icons.svg#plus1"/></svg></button>
-<button type="button" id="access" class="composer-choice" popovertarget="accessMenu" aria-controls="accessMenu" aria-haspopup="menu">
-  <svg class="access-icon" aria-hidden="true"><use/></svg><span class="access-label"></span>
-  <svg class="access-chevron" aria-hidden="true"><use href="assets/icons.svg#access-chevron"/></svg>
-</button>
-<button type="button" id="model" class="composer-choice" popovertarget="modelMenu" aria-haspopup="menu">
-  <span class="model-name"></span><span class="model-short"></span><svg aria-hidden="true"><use href="assets/icons.svg#down1"/></svg>
-</button>
-<div class="submit-actions">
-  <button type="button" id="alsoStop" hidden aria-label="停止生成"><svg aria-hidden="true"><use href="assets/icons.svg#dsh-stop"/></svg></button>
-  <button type="submit" id="send" aria-label="发送消息"><svg aria-hidden="true"><use href="assets/icons.svg#dsh-send"/></svg></button>
-</div>
-<div id="accessMenu" class="composer-menu" popover role="menu" aria-label="访问模式">
-</div>
-<div id="modelMenu" class="composer-menu" popover role="menu" aria-label="模型与推理等级"></div>
-</form>
-<dialog id="exportDialog"><strong></strong><p></p><button type="button">关闭</button></dialog>
-<template id="attachmentTemplate">
-  <div class="tile">
-    <svg class="file-glyph" aria-hidden="true"><use/></svg>
-    <small class="file-name"></small><small class="file-error">读取失败</small>
-    <svg class="file-ring" viewBox="0 0 56 56" aria-hidden="true"><path d="M28 1H44A11 11 0 0 1 55 12V44A11 11 0 0 1 44 55H12A11 11 0 0 1 1 44V12A11 11 0 0 1 12 1Z" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100"/></svg>
-    <span class="file-percent" aria-hidden="true"></span><progress class="sr" max="100" value="0"></progress>
-    <button type="button"><svg aria-hidden="true"><use href="assets/icons.svg#x1"/></svg></button>
-  </div>
-</template>
-<input type="file" id="picker" multiple hidden><div class="sr" role="status" id="status"></div></footer>
-</section><button id="reopen" hidden aria-label="展开 Agent 工作台"><img src="assets/aperture.svg" alt="">展开 Agent</button></main>
-<script src="dsh/command-menu.js"></script><script type="module" src="app.js?v=workbench-navigation-3"></script></body></html>
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>循迹案件助手设计稿</title>
+<style>body{max-width:1440px;margin:2rem auto;padding:0 1.5rem;font:1rem/1.6 system-ui}img{max-width:100%;height:auto}figure{margin:2rem 0}</style>
+<h1>循迹案件助手设计稿</h1><p><a href="navigation/designs.html">查看会话导航与功能页矢量稿</a></p>
+<figure><figcaption>工作台</figcaption><img src="review/workbench.png" alt="画布与右侧案件助手的原设计稿"></figure>
+<figure><figcaption>插件页设计</figcaption><img src="review/plugins.png" alt="插件管理原设计稿"></figure>
+<figure><figcaption>自动化页设计</figcaption><img src="review/automation.png" alt="周计划原设计稿"></figure>
+</html>

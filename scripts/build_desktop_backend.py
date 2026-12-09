@@ -27,7 +27,7 @@ UI_ICON_NAMES = (
     "device-floppy", "file-plus", "file-export", "arrow-back-up", "arrow-forward-up",
     "layout-distribute-horizontal", "arrows-maximize", "refresh", "chevron-left",
     "chevron-right", "chevron-up", "chevron-down", "trash", "settings", "upload",
-    "archive", "download", "user-search", "copy", "pencil", "search", "filter", "x",
+    "download", "user-search", "copy", "pencil", "search", "filter", "x",
     "layout-sidebar-left-collapse", "layout-sidebar-left-expand", "check", "dots", "info-circle", "grip-vertical",
     "network", "selection", "selection-clear", "swap", "list", "group", "link",
     "layers", "chart", "route", "play", "star", "shape", "photo", "align-left",
@@ -35,12 +35,12 @@ UI_ICON_NAMES = (
     "zoom-reset", "eye", "eye-off", "eye-restore", "legend", "map", "calendar",
     "target", "font-text", "home", "folder", "minimap-map", "minimap-minus", "minimap-plus",
     "folder-plus", "hash", "external-open", "withdraw-batch",
-    "rail-navigation", "rail-update", "rail-model", "sun", "messages", "keyboard",
+    "rail-navigation", "rail-update", "rail-model",
     "import-file-type-xls", "import-file-type-csv", "import-file-type-tsv", "import-file-type-txt", "import-file-type-generic", "import-file-type-pdf", "import-file-zip",
     "import-circle-check", "import-circle-x", "import-circle-alert", "import-circle-filled", "import-circle-minus", "import-circle", "import-circle-dot", "import-clock", "import-loader",
 )
 STATIC_NAMES = (
-    "navigation.css", "appearance.css", "appearance.js", "conversation-settings.css", "conversation-settings.js", "provider-options.js", "conversation-shortcuts.js", "agent-global-search.js", "session-history.js", "session-history-entry.js", "archived-conversations.js", "session-history.css", "analysis-link.js", "import-workflow.js", "unified-import.js", "import-workspace.css",
+    "navigation.css", "appearance.css", "appearance.js", "analysis-link.js", "import-workflow.js", "unified-import.js", "import-workspace.css",
     "workspace-drafts.js", "workspace-session.js", "account-workspace.js", "app-navigation.js",
     "feedback-core.mjs", "feedback-ui.mjs", "feedback-workspace.js", "feedback-dialogs.js", "feedback.css",
     "index.html", "analysis.html", "license.html", "license.js", "app.js",

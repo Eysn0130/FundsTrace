@@ -1,0 +1,92 @@
+// Explicit test overlay only. The ordinary Harness composition never loads this adapter.
+import assert from 'node:assert/strict';
+import {access, writeFile} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import {isAbsolute, join} from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
+import {pathToFileURL} from 'node:url';
+
+const installed = createRequire(process.argv[1]);
+const {LlmAdapter} = await import(pathToFileURL(installed.resolve('@deepseek-ai/dsh-llm')).href);
+const provider = 'fundstrace-synthetic';
+const model = 'stream-check';
+
+async function hold(gateDir, input, stage, signal) {
+  const filename = join(gateDir, input + '.' + stage);
+  await writeFile(filename, '', {flag: 'wx'});
+  const deadline = Date.now() + 45_000;
+  while (Date.now() < deadline) {
+    signal?.throwIfAborted();
+    try {
+      await access(filename + '.release');
+      return;
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    await delay(60, undefined, {signal});
+  }
+  throw Error('Synthetic acceptance driver did not release ' + stage);
+}
+
+function* textAnswer(text) {
+  yield {type: 'block-start', index: 0, blockType: 'text'};
+  yield {type: 'text-delta', index: 0, text};
+  yield {type: 'block-end', index: 0, block: {type: 'text', text}};
+  yield {type: 'usage', usage: {inputTokens: 7, outputTokens: 4}};
+  yield {type: 'finish', reason: {kind: 'stop'}};
+}
+
+export const inject = ['llm'];
+
+export function apply(ctx) {
+  const gateDir = process.env.FT_HARNESS_TEST_GATE;
+  if (!gateDir || !isAbsolute(gateDir)) throw Error('Missing isolated acceptance directory');
+
+  class SyntheticModel extends LlmAdapter {
+    async listModels() {
+      return [{provider, id: model, name: model}];
+    }
+
+    async resolveModel() {
+      return {provider, id: model, name: model};
+    }
+
+    async *stream(options) {
+      const blocks = options.messages.filter(message => message.role === 'user')
+        .flatMap(message => message.content);
+      const input = blocks.findLast(block => block.type === 'text' && /^FT164-[a-f0-9]{12}$/u.test(block.text))?.text;
+      if (options.purpose) {
+        yield* textAnswer('Synthetic session title');
+        return;
+      }
+      assert.ok(input, 'Expected a generated acceptance message');
+      const callId = 'todo-' + input;
+      const result = options.messages.findLast(message => message.role === 'tool' && message.toolCallId === callId);
+      if (result) {
+        assert.notEqual(result.isError, true);
+        assert.ok(result.content.some(block => block.type === 'text'
+          && block.text === 'Updated todo list: 0 pending, 0 in progress, 1 completed.'));
+        await hold(gateDir, input, 'tool-result', options.signal);
+        yield* textAnswer('complete-' + input);
+        return;
+      }
+      assert.ok(options.tools?.some(tool => tool.name === 'todo_write'));
+      const opening = 'opening-' + input;
+      yield {type: 'block-start', index: 0, blockType: 'text'};
+      yield {type: 'text-delta', index: 0, text: opening};
+      await hold(gateDir, input, 'stream-open', options.signal);
+      const suffix = ' suffix-' + input;
+      yield {type: 'text-delta', index: 0, text: suffix};
+      yield {type: 'block-end', index: 0, block: {type: 'text', text: opening + suffix}};
+
+      const args = JSON.stringify({todos: [{content: callId, status: 'completed'}]});
+      yield {type: 'block-start', index: 1, blockType: 'tool-call'};
+      yield {type: 'tool-call-delta', index: 1, id: callId, name: 'todo_write', argumentsDelta: args};
+      yield {type: 'block-end', index: 1, block: {type: 'tool-call', id: callId, name: 'todo_write', arguments: args}};
+      yield {type: 'usage', usage: {inputTokens: 7, outputTokens: 4}};
+      yield {type: 'finish', reason: {kind: 'tool-calls'}};
+    }
+  }
+
+  ctx.llm.registerAdapter([provider], new SyntheticModel());
+}

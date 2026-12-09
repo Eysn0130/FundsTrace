@@ -3,7 +3,6 @@
 const { app, Menu, dialog, session, screen, ipcMain, nativeTheme, shell } = require('electron');
 const path = require('node:path');
 const os = require('node:os');
-const { pathToFileURL } = require('node:url');
 const fs = require('node:fs/promises');
 const { mkdtempSync, mkdirSync } = require('node:fs');
 const { randomUUID } = require('node:crypto');
@@ -18,11 +17,14 @@ const sourceCopies = require('./source-copies.cjs');
 const models = require('./models.cjs');
 const appIcon = path.join(__dirname, 'assets', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
 
+const synthetic = process.argv.includes('--synthetic');
+const agentWorkbench = !app.isPackaged && synthetic && process.argv.includes('--agent-workbench');
 const modelTrial = process.argv.includes('--model-trial');
 const trialRoot = modelTrial && !app.isPackaged ? mkdtempSync(path.join(os.tmpdir(), 'funds-trace-model-trial-')) : null;
-if (trialRoot) {
-  const profile = path.join(trialRoot, 'profile');
-  const storage = path.join(trialRoot, 'session');
+const isolatedRoot = trialRoot || (agentWorkbench ? mkdtempSync(path.join(os.tmpdir(),'funds-trace-agent-')) : null);
+if (isolatedRoot) {
+  const profile = path.join(isolatedRoot, 'profile');
+  const storage = path.join(isolatedRoot, 'session');
   mkdirSync(profile);
   mkdirSync(storage);
   app.setPath('userData', profile);
@@ -30,10 +32,10 @@ if (trialRoot) {
 }
 app.setName(trialRoot ? 'FundsTrace 隔离试用' : 'FundsTrace');
 app.setAppUserModelId('com.eysn.fundstrace');
-const synthetic = process.argv.includes('--synthetic');
-let backend, preparation, temporaryRoot = trialRoot, quitting = false, shutdownComplete = false, fatalShown = false;
+let agentGateway;
+let backend, preparation, temporaryRoot = isolatedRoot, quitting = false, shutdownComplete = false, fatalShown = false;
 let updateService, installUpdate = false, updateTimer;
-let sourceCopyService, modelService, harnessSettings;
+let sourceCopyService, modelService;
 const owned = new Set();
 const windows = new Set();
 const shells = new Map();
@@ -57,12 +59,12 @@ else {
     void (async () => {
       try {
         await preparation?.catch(() => {});
+        await agentGateway?.dispose();
         await sourceCopyService?.dispose();
         // Aborts transfers and records resumable progress before the process exits.
         await modelService?.dispose();
-        const harnessStopped = await harnessSettings?.dispose();
         const graceful = await backend?.stop();
-        if (installUpdate && (graceful !== true || harnessStopped === false)) {
+        if (installUpdate && graceful !== true) {
           installUpdate = false;
           dialog.showErrorBox('FundsTrace 更新', '数据服务未能正常退出，本次未启动安装。请重新打开应用，确认导入和导出已完成后重试更新。');
         }
@@ -113,12 +115,16 @@ else {
       localSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
       localSession.setPermissionCheckHandler(() => false);
       localSession.webRequest.onBeforeRequest((details, callback) => {
-        callback({ cancel: !requestAllowed(details.url, origin, details.webContentsId, owned) });
+        const socket = owned.has(details.webContentsId) && agentGateway?.allowsSocket(details.webContentsId, details.url);
+        callback({ cancel: !socket && !requestAllowed(details.url, origin, details.webContentsId, owned) });
       });
       localSession.webRequest.onBeforeSendHeaders((details, callback) => {
         const headers = { ...details.requestHeaders };
-        for (const key of Object.keys(headers)) if (key.toLowerCase() === HEADER.toLowerCase()) delete headers[key];
-        if (requestAllowed(details.url, origin, details.webContentsId, owned)) headers[HEADER] = token;
+        for (const key of Object.keys(headers)) if ([HEADER.toLowerCase(), 'x-ft-owned-view', 'x-ft-harness'].includes(key.toLowerCase())) delete headers[key];
+        const admitted = requestAllowed(details.url, origin, details.webContentsId, owned);
+        if (agentGateway && owned.has(details.webContentsId) && (admitted || agentGateway.allowsSocket(details.webContentsId, details.url))) {
+          Object.assign(headers, agentGateway.headersFor(details.webContentsId));
+        } else if (admitted) headers[HEADER] = token;
         callback({ requestHeaders: headers });
       });
       localSession.on('will-download', (event, item, webContents) => {
@@ -139,7 +145,8 @@ else {
         ...(process.platform === 'darwin' ? [{ label: 'FundsTrace', submenu: [{ role: 'about' }, { type: 'separator' }, { role: 'quit' }] }] : []),
         { label: '文件', submenu: [{ label: '资金图谱', click: () => void navigateWorkspace(menuWindow(win), 'home') }, { label: '案件与导入', click: () => void navigateWorkspace(menuWindow(win), 'cases') }, { type: 'separator' }, { role: 'quit' }] },
         { label: '编辑', submenu: [{ role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'selectAll' }] },
-        { label: '显示', submenu: [{ label: '重新加载', accelerator: 'CmdOrCtrl+R', click: () => windowContents(menuWindow(win))?.reload() },
+        { label: '显示', submenu: [...(agentWorkbench ? [{ label: '案件助手', accelerator: 'CmdOrCtrl+Alt+A',
+          click: () => { void windowContents(menuWindow(win))?.executeJavaScript('window.FundsAgentPanel?.toggle()'); } }] : []), { label: '重新加载', accelerator: 'CmdOrCtrl+R', click: () => windowContents(menuWindow(win))?.reload() },
           { label: '实际大小', accelerator: 'CmdOrCtrl+0', click: () => windowContents(menuWindow(win))?.setZoomLevel(0) },
           { label: '放大', accelerator: 'CmdOrCtrl+Plus', click: () => zoom(menuWindow(win), .5) },
           { label: '缩小', accelerator: 'CmdOrCtrl+-', click: () => zoom(menuWindow(win), -.5) },
@@ -182,7 +189,7 @@ else {
         const initialBounds = windowBounds(display.workArea, savedBounds);
         const host = createWindowShell({
           windowOptions: { title: modelTrial ? '循迹 FundsTrace · 隔离试用' : '循迹 FundsTrace', backgroundColor: '#10171f', icon: appIcon, ...initialBounds, show: false },
-          webPreferences: { preload: path.join(__dirname, 'preload.cjs'), session: localSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, allowRunningInsecureContent: false, webviewTag: false, spellcheck: false },
+          webPreferences: { ...(agentWorkbench ? { additionalArguments: ['--fundstrace-agent-preview'] } : {}), preload: path.join(__dirname, 'preload.cjs'), session: localSession, sandbox: true, contextIsolation: true, nodeIntegration: false, webSecurity: true, allowRunningInsecureContent: false, webviewTag: false, spellcheck: false },
           onFailure: () => void fail('FundsTrace 页面进程已停止，请重新打开应用。'), appearance: resolvedAppearance(),
         });
         const { win, contents } = host;
@@ -190,6 +197,12 @@ else {
         shells.set(win, host);
         contents.on('did-finish-load', () => sendBusinessAppearance(contents));
         const contentsId = contents.id;
+        if (agentWorkbench) {
+          contents.on('did-start-navigation', (_event, _url, sameDocument, mainFrame) => {
+            if (mainFrame && !sameDocument) agentGateway?.close(contentsId);
+          });
+          contents.once('destroyed', () => agentGateway?.forget(contentsId));
+        }
         windows.add(win); owned.add(contentsId);
         let displayId = display.id, fitting = false;
         let normalBounds = savedBounds || Object.fromEntries(['x', 'y', 'width', 'height'].map(key => [key, initialBounds[key]]));
@@ -345,7 +358,7 @@ else {
       if (savedWindow?.maximized) primary.maximize();
       primary.show();
       preparation = (async () => {
-        const dataDir = trialRoot ? path.join(trialRoot, 'data') : synthetic
+        const dataDir = isolatedRoot ? path.join(isolatedRoot, 'data') : synthetic
           ? path.join(temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'funds-trace-desktop-')), 'data')
           : path.join(app.getPath('userData'), 'data');
         await fs.mkdir(dataDir, { recursive: true });
@@ -358,6 +371,27 @@ else {
       ({ origin, token } = await backend.ready);
       if (quitting || primary.isDestroyed()) return;
       sourceCopyService = sourceCopies.sourceCopies({ origin, token, shell, app });
+      if (agentWorkbench) {
+        const { createGateway } = await import('./harness/workbench/gateway.mjs');
+        const { prepareHosts } = await import('./harness/workbench/host.mjs');
+        const startHost = await prepareHosts({runtimeDir:process.env.FT_HARNESS_STAGE,
+          nodePath:process.env.FT_HARNESS_NODE, temporaryRoot,
+          fixture:process.argv.includes('--agent-workbench-acceptance') ? {
+            model:'stream-check', gateDir:await fs.realpath(process.env.FT_HARNESS_TEST_GATE),
+            entries:[{id:'fundstrace-synthetic',name:path.join(__dirname,'harness/tests/synthetic-model.mjs')}],
+            overlay:'- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n',
+          } : undefined});
+        agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost});
+        origin = agentGateway.origin;
+        ipcMain.handle('fundstrace:agent-open', (event, caseId) => {
+          if (!updates.allowed(event, origin, owned) || quitting || typeof caseId !== 'string') throw Error('案件不可用');
+          return agentGateway.open(event.sender.id, caseId).catch(() => { throw Error('隔离会话未能启动'); });
+        });
+        ipcMain.on('fundstrace:agent-revoke', event => {
+          if (updates.allowed(event, origin, owned)) agentGateway.close(event.sender.id);
+          event.returnValue = null;
+        });
+      }
       ipcMain.handle(sourceCopies.CHANNEL, (event, action, payload) => {
         if (!updates.allowed(event, origin, owned) || quitting) throw new Error('文件操作不可用');
         if (action === 'prepare') return sourceCopyService.prepare(event, payload);
@@ -428,68 +462,6 @@ else {
         if (action === 'state') return modelService.snapshot();
         const owner = [...windows].find(win => shells.get(win)?.contents === event.sender) || null;
         return modelService.action(action, owner);
-      });
-      const harnessChannel = 'funds-trace:harness-settings';
-      const nodeBinary = process.platform === 'win32' ? 'node.exe' : 'node';
-      let harnessPaths;
-      async function runtimePaths() {
-        if (app.isPackaged) return {
-          runtimeDir:path.join(process.resourcesPath, 'harness-runtime'),
-          executable:path.join(process.resourcesPath, 'harness-node', 'bin', nodeBinary),
-        };
-        if (process.env.FUNDS_TRACE_HARNESS_RUNTIME && process.env.FUNDS_TRACE_HARNESS_NODE) {
-          const { verifyRuntime, verifyNode } = require('./harness/verify-runtime.cjs');
-          const runtimeDir = process.env.FUNDS_TRACE_HARNESS_RUNTIME;
-          const nodeDir = path.resolve(path.dirname(process.env.FUNDS_TRACE_HARNESS_NODE), '..');
-          await verifyRuntime(runtimeDir, process.platform, process.arch);
-          await verifyNode(nodeDir, process.platform, process.arch);
-          return {runtimeDir, executable:path.join(nodeDir, 'bin', nodeBinary)};
-        }
-        const stage = path.resolve(__dirname, '../build/desktop/harness', process.platform + '-' + process.arch + '-rc5');
-        return require('./harness/stage-runtime.cjs').stageRuntime(stage);
-      }
-      function notifyHarnessChange() {
-        for (const host of shells.values()) {
-          const contents = host.contents;
-          if (!quitting && !contents.isDestroyed() && pageAllowed(contents.getURL(), origin)) contents.send(harnessChannel);
-        }
-      }
-      ipcMain.handle(harnessChannel, async (event, action, value) => {
-        const isCurrent = () => !quitting && updates.allowed(event, origin, owned);
-        if (!isCurrent() || !['read', 'change', 'history'].includes(action)) throw Error('设置不可用');
-        try {
-          const adapterRoot = app.isPackaged ? path.join(process.resourcesPath, 'harness-adapter') : path.join(__dirname, 'harness');
-          const { managedSettings } = await import(pathToFileURL(path.join(adapterRoot, 'managed-runtime.mjs')).href);
-          if (!isCurrent()) throw Error('设置不可用');
-          if (!harnessSettings) {
-            harnessPaths ??= Promise.resolve().then(runtimePaths).catch(error => { harnessPaths = undefined; throw error; });
-            const paths = await harnessPaths;
-            if (!isCurrent()) throw Error('设置不可用');
-            harnessSettings ??= managedSettings({...paths,
-              profileDir:path.join(temporaryRoot || app.getPath('userData'), 'agent-harness'), onChange:notifyHarnessChange});
-          }
-          if(action==='history'){
-            if(!['search','read','workspaces','link','unlink','archived','restoreArchived','removeArchived'].includes(value?.op))throw Error('DSH_INVALID');
-            const caseAccess=async()=>{
-              const response=await fetch(origin+'/api/cases',{headers:{[HEADER]:token},redirect:'error'});
-              if(!response.ok||!isCurrent())throw Error('DSH_UNAVAILABLE');
-              const rows=await response.json();
-              return {scopes:rows.filter(c=>c.scoped_canvas_id==null&&c.created_at).map(c=>({id:String(c.id),created:c.created_at})),
-                allowLink:rows.every(c=>c.scoped_canvas_id==null)};
-            };
-            const access=await caseAccess();
-            const result=await harnessSettings.request('history',{action:value,...access},isCurrent);
-            if(!isCurrent()||JSON.stringify(access)!==JSON.stringify(await caseAccess()))throw Error('DSH_CONFLICT');
-            return result;
-          }
-          const result = await harnessSettings.request(action, value, isCurrent);
-          if (!isCurrent()) throw Error('设置不可用');
-          return result;
-        } catch (error) {
-          const publicCodes = ['DSH_INVALID', 'DSH_CONFIRMATION_REQUIRED', 'DSH_UNAVAILABLE', 'DSH_CONFLICT',
-            'DSH_CREDENTIAL_WRITE_FAILED', 'DSH_CREDENTIAL_CLEANUP_FAILED', 'DSH_CREDENTIAL_REQUIRED', 'DSH_REJECTED', 'DSH_TIMEOUT', 'DSH_DISCONNECTED'];
-          throw Error(publicCodes.includes(error?.code) ? error.code : 'DSH_UNAVAILABLE');
-        }
       });
       const workbench = waitForWorkbench(primary, origin, { ipcMain, contents: primaryContents });
       try {

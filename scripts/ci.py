@@ -9,7 +9,15 @@ import subprocess
 import sys
 
 
-GROUPS = ("python", "react", "desktop")
+SOURCE_GROUPS = ("python", "react", "desktop")
+GROUPS = (*SOURCE_GROUPS, "harness")
+HARNESS_INPUTS = {
+    ".github/workflows/pull-request.yml", "scripts/ci.py", "tests/test_ci.py",
+    "desktop/main.cjs", "desktop/preload.cjs", "desktop/window-shell.cjs",
+    "desktop/host-policy.cjs", "desktop/backend.cjs", "desktop/package.json",
+    "desktop/package-lock.json", "desktop_backend.py", "desktop_synthetic.py",
+    "static/app.js", "static/app-navigation.js", "static/index.html", "requirements-dev.lock",
+}
 # Keep in step with scripts/test.py and the workflow's Python matrix and outputs.
 PYTHON_SHARDS = 12
 SHARD_REPORT = re.compile(r"([0-9a-f]{64}) ([0-9]+) ([0-9]+) ([0-9]+)")
@@ -30,13 +38,15 @@ PYTHON_SCRIPTS = {
 
 
 def classify(paths):
-    """Use a small allowlist; unrecognized inputs require every check group."""
+    """Unknown inputs retain all general checks. The macOS job covers its integration inputs."""
     required = set()
     for path in paths:
         name = PurePosixPath(path).name
         suffix = PurePosixPath(path).suffix.lower()
+        if path in HARNESS_INPUTS or (path.startswith("desktop/harness/") and suffix != ".md"):
+            required.add("harness")
         if name.lower() in {"agents.md", "claude.md"}:
-            required.update(GROUPS)
+            required.update(SOURCE_GROUPS)
         elif suffix == ".md" or path == "LICENSE":
             continue
         elif path.startswith("docs/") and (
@@ -55,7 +65,7 @@ def classify(paths):
         }:
             required.add("python")
         else:
-            required.update(GROUPS)
+            required.update(SOURCE_GROUPS)
     return {group: "true" if group in required else "false" for group in GROUPS}
 
 
@@ -74,7 +84,7 @@ def changed_paths(base, head, root):
 def check_gate(needs):
     jobs = {"plan", *GROUPS}
     if not isinstance(needs, dict) or set(needs) != jobs:
-        raise ValueError("CI_NEEDS must contain exactly plan, python, react and desktop")
+        raise ValueError("CI_NEEDS must contain the planner and every check group")
     if not all(isinstance(needs[job], dict) for job in jobs):
         raise ValueError("each CI job must have a result object")
     if needs["plan"].get("result") != "success":
@@ -84,7 +94,7 @@ def check_gate(needs):
         not isinstance(outputs[group], str) or outputs[group] not in {"true", "false"}
         for group in GROUPS
     ):
-        raise ValueError("plan outputs must be exactly python/react/desktop with true/false strings")
+        raise ValueError("plan must select every check group with true/false strings")
     for group in GROUPS:
         expected = "success" if outputs[group] == "true" else "skipped"
         actual = needs[group].get("result")

@@ -1,0 +1,54 @@
+import assert from 'node:assert/strict';
+import { syntheticProvider } from './policy.mjs';
+
+const forbiddenServices = [
+  'terminalController', 'pluginManager', 'pluginMarket', 'deepseekAccount', 'cliAccounts', 'mcpAccounts',
+  'mcpManager', 'remoteConnection', 'productTelemetry', 'productAnalytics', 'sessionTelemetry',
+  'officeKit', 'schedule', 'sessionLogDeepSeek', 'sessionFeedback', 'messageFeedback', 'dynamicCordisRunner'
+];
+const forbiddenClients = [
+  'ui-sidebar-terminal', 'ui-sidebar-browser', 'ui-plugin-market', 'ui-plugin-manager', 'ui-plugin-recommendations',
+  'ui-settings-account', 'ui-account-notifications', 'ui-connector-account', 'ui-settings-session-log',
+  'product-analytics', 'ui-sidebar', 'ui-schedule', 'ui-cordis', 'remote-connection', 'ui-message-feedback', 'ui-settings-web-search'
+].map(name => '@deepseek-ai/dsh-client-' + name);
+const blockedTools = new Set([
+  'tool-bash', 'tool-pwsh', 'tool-bash-persistent', 'tool-pwsh-persistent', 'terminal', 'terminal-bash',
+  'tool-schedule', 'tool-document', 'tool-terminal', 'terminal-panel', 'tool-cordis', 'plugin-manager/tools', 'plugin-market/tools', 'tool-web'
+].map(name => '@deepseek-ai/dsh-' + name));
+
+/** Call after appReady, outside plugin activation. Inspects live host state without creating sessions or making requests. */
+export async function readHarnessPolicy(ctx, {syntheticModel} = {}) {
+  const required = name => {
+    const value = ctx.get(name);
+    assert.ok(value, 'Missing Host service ' + name);
+    return value;
+  };
+  const observedServices = Object.fromEntries(forbiddenServices.map(name => [name, Boolean(ctx.get(name))]));
+  assert.deepEqual(Object.keys(observedServices).filter(name => observedServices[name]), [], 'Forbidden Host service mounted');
+  const graph = required('clientModules').graph().entries.map(row => row.id);
+  for (const id of ['ui-chat', 'ui-settings', 'ui-workspace']) {
+    assert.ok(graph.includes('@deepseek-ai/dsh-client-' + id), 'Incomplete Web client graph: ' + id);
+  }
+  assert.deepEqual(graph.filter(id => forbiddenClients.includes(id)), [], 'Forbidden client modules published');
+
+  const presets = await required('agentPresets').compositionInventory();
+  assert.deepEqual(presets.map(p => p.id).sort(), ['cordis', 'minimal', 'ptc', 'standard']);
+  const presetTools = Object.fromEntries(presets.map(preset => {
+    assert.ok(!preset.broken, 'Unusable preset ' + preset.id + ': ' + preset.broken);
+    const selected = preset.rows.filter(row => blockedTools.has(row.moduleName));
+    assert.ok(selected.length, 'Cannot inspect restricted tools for ' + preset.id);
+    for (const row of selected) assert.equal(row.enabled, false, preset.id + ': ' + row.moduleName);
+    return [preset.id, selected.map(row => row.entryId)];
+  }));
+  const web = required('web').listProviders();
+  assert.deepEqual(web, {search: [], fetch: []}, 'An outbound web provider is registered');
+  const llm = required('llm');
+  const providers = llm.listProviders().map(row => row.id);
+  assert.deepEqual(providers, syntheticModel === undefined ? [] : [syntheticProvider], 'Unexpected active model provider');
+  if (syntheticModel !== undefined) {
+    // Only the audited, memory-only adapter is admitted to discovery.
+    const models = await llm.listModels(syntheticProvider);
+    assert.deepEqual(models.map(row => row.id), [syntheticModel], 'Unexpected synthetic model roster');
+  }
+  return {observedServices, webClientModules:graph.length, presetTools, webProviders:web, modelProviders:providers};
+}

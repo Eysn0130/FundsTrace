@@ -1,0 +1,153 @@
+import http from 'node:http';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+
+const desktopHeader = 'x-fundstrace-desktop';
+const ownerHeader = 'x-ft-owned-view';
+const relayHeaders = ['accept','accept-language','content-type','content-length','range','if-none-match','if-modified-since'];
+const upgradeHeaders = ['connection','upgrade','sec-websocket-key','sec-websocket-version','sec-websocket-protocol'];
+const prefix = '/__agent/';
+const assets = new Map(['panel.js', 'panel.css'].map(name => [prefix + name, new URL(name, import.meta.url)]));
+
+function forward(incoming, port, pathname, credentials, upgrade = false) {
+  const headers = { ...credentials };
+  for (const key of (upgrade ? upgradeHeaders : relayHeaders)) {
+    if (incoming.headers[key]) headers[key] = incoming.headers[key];
+  }
+  return http.request({ hostname:'127.0.0.1', port, path:pathname, method:incoming.method, headers, agent:false });
+}
+
+export async function createGateway({ backendOrigin, bootstrap, startHost }) {
+  const backend = new URL(backendOrigin);
+  if (backend.hostname !== '127.0.0.1' || backend.protocol !== 'http:') throw Error('Expected a local sidecar');
+  const owners = new Map(), keys = new Map();
+  const server = http.createServer();
+  const retirements = new Set();
+  let origin;
+
+  function acquireView(id) {
+    if (!owners.has(id)) {
+      const view = { key:randomBytes(32).toString('hex'), binding:null };
+      owners.set(id,view); keys.set(view.key,view);
+    }
+    return owners.get(id);
+  }
+  function closeBinding(view) {
+    const old = view?.binding;
+    if (!old) return;
+    view.binding = null;
+    old.abort.abort();
+    for (const socket of old.connections) socket.destroy();
+    const stopping = old.opening.then(host => host.stop(), () => {});
+    retirements.add(stopping);
+    void stopping.finally(()=>retirements.delete(stopping));
+  }
+  function authenticated(req) {
+    if (req.headers.host !== new URL(origin).host || (req.headers.origin && req.headers.origin !== origin)
+        || (req.headers['sec-fetch-site'] && !['same-origin','none'].includes(req.headers['sec-fetch-site']))) return;
+    return keys.get(req.headers[ownerHeader]);
+  }
+  function bound(view, path) {
+    const binding = view?.binding;
+    return binding?.host && path.startsWith(binding.path) ? binding : undefined;
+  }
+  function track(binding, socket) {
+    binding.connections.add(socket);
+    socket.once('close',()=>binding.connections.delete(socket));
+  }
+  server.on('request',async (req,res)=>{
+    const view = authenticated(req);
+    if (!view) { res.writeHead(403).end(); return; }
+    const target = req.url;
+    if (!target.startsWith('/') || target.startsWith('//') || /[\\#]/.test(target)) { res.writeHead(400).end(); return; }
+    if (assets.has(target) && req.method === 'GET') {
+      try {
+        const bytes = await readFile(assets.get(target));
+        res.writeHead(200,{'content-type':target.endsWith('.js') ? 'application/javascript':'text/css','cache-control':'no-store'}).end(bytes);
+      } catch { res.writeHead(500).end(); }
+      return;
+    }
+    const binding = bound(view,target);
+    if (!binding && target.startsWith(prefix)) { res.writeHead(410).end(); return; }
+    const next = binding
+      ? forward(req,binding.host.port,'/'+target.slice(binding.path.length),{'x-ft-harness':binding.host.peer})
+      : forward(req,backend.port,target,{[desktopHeader]:bootstrap});
+    if (binding) track(binding,next);
+    next.on('response',response=>{
+      if (binding && view.binding !== binding) { response.destroy(); res.writeHead(410).end(); return; }
+      const headers = {...response.headers};
+      delete headers['set-cookie'];
+      if (binding) {
+        headers['cache-control']='no-store';
+        headers['referrer-policy']='no-referrer';
+        if (response.statusCode >= 300 && response.statusCode < 400 && headers.location) {
+          // The embedded client uses Main-owned peer admission without redirect login.
+          response.destroy();res.writeHead(502).end();return;
+        }
+      }
+      res.writeHead(response.statusCode,headers);
+      response.on('error',()=>res.destroy());
+      response.pipe(res);
+    });
+    next.on('error',()=>{if (!res.headersSent) res.writeHead(502); res.end();});
+    res.on('close',()=>next.destroy());
+    req.pipe(next);
+  });
+  server.on('upgrade',(req,client,head)=>{
+    const view = authenticated(req), binding = bound(view,req.url);
+    if (!binding || req.url !== binding.path+'api/remote.mux') {client.destroy();return;}
+    track(binding,client);
+    const next = forward(req,binding.host.port,'/api/remote.mux',{'x-ft-harness':binding.host.peer},true);
+    track(binding,next);
+    next.on('upgrade',(reply,socket,pending)=>{
+      if (view.binding !== binding || client.destroyed) {socket.destroy();client.destroy();return;}
+      track(binding,socket);
+      client.write('HTTP/1.1 101 Switching Protocols\r\n'+reply.rawHeaders.reduce((s,v,i)=>s+v+(i%2?'\r\n':': '),'')+'\r\n');
+      if (head.length) socket.write(head);
+      if (pending.length) client.write(pending);
+      client.on('error',()=>socket.destroy()); socket.on('error',()=>client.destroy());
+      client.once('close',()=>socket.destroy()); socket.once('close',()=>client.destroy());
+      client.pipe(socket).pipe(client);
+    });
+    next.on('response',r=>{r.destroy();client.destroy();});
+    next.on('error',()=>client.destroy());
+    next.end();
+  });
+  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+  origin='http://127.0.0.1:'+server.address().port;
+  return {
+    origin,
+    headersFor(id) { return {[ownerHeader]:acquireView(id).key}; },
+    allowsSocket(id,url) {
+      const b=owners.get(id)?.binding;
+      return Boolean(b?.host && url === origin.replace('http:','ws:')+b.path+'api/remote.mux');
+    },
+    async open(id,caseId) {
+      const view=acquireView(id);
+      closeBinding(view);
+      const priorStops = [...retirements];
+      const abort=new AbortController(), binding={abort,connections:new Set(),path:prefix+randomUUID()+'/',host:null};
+      binding.opening=(async()=>{
+        if (!/^[1-9][0-9]*$/.test(caseId)) throw Error('Invalid case');
+        const response=await fetch(backendOrigin+'/api/cases',{headers:{[desktopHeader]:bootstrap},redirect:'error',signal:abort.signal});
+        if (!response.ok) throw Error('Case unavailable');
+        const selected=(await response.json()).find(c=>String(c.id)===caseId);
+        if (!selected || !selected.created_at) throw Error('Case unavailable');
+        await Promise.all(priorStops);
+        abort.signal.throwIfAborted();
+        return startHost({caseId,identity:id+'-'+caseId+'-'+selected.created_at,signal:abort.signal});
+      })();
+      view.binding=binding;
+      try { binding.host=await binding.opening; abort.signal.throwIfAborted(); return binding.path; }
+      catch(error) { if(view.binding===binding) closeBinding(view); throw error; }
+    },
+    close(id) {closeBinding(owners.get(id));},
+    forget(id) {const v=owners.get(id);closeBinding(v);if(v)keys.delete(v.key);owners.delete(id);},
+    async dispose() {
+      for(const v of owners.values())closeBinding(v);
+      owners.clear();keys.clear();
+      server.closeAllConnections();
+      await Promise.allSettled([...retirements,new Promise(r=>server.close(r))]);
+    },
+  };
+}

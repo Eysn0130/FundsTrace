@@ -19,6 +19,7 @@ jobs:
       python: ${{ steps.plan.outputs.python }}
       react: ${{ steps.plan.outputs.react }}
       desktop: ${{ steps.plan.outputs.desktop }}
+      harness: ${{ steps.plan.outputs.harness }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -144,10 +145,57 @@ jobs:
       - name: Check publication failure and integrity behavior without cloud access
         run: npm test --prefix ../scripts/release-publisher
 
+  harness:
+    name: Harness workbench (macOS arm64)
+    needs: plan
+    if: needs.plan.outputs.harness == 'true'
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22.22.1'
+          package-manager-cache: false
+      - name: Prepare the FundsTrace backend, frontend and Electron
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.11.5
+          uv venv --python 3.11
+          uv pip sync --python .venv/bin/python --require-hashes requirements-dev.lock
+          npm --prefix frontend ci --no-audit --no-fund
+          npm --prefix frontend run build
+          npm --prefix desktop ci --ignore-scripts --no-audit --no-fund
+          node desktop/node_modules/electron/install.js
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.22.3'
+          package-manager-cache: false
+      - name: Prepare the reviewed Harness stage and the locked test driver
+        run: |
+          test "$(uname -m)" = arm64
+          test "$(node --version)" = v24.22.3
+          test "$(npm --version)" = 11.19.1
+          npm --prefix desktop/harness/tests ci --ignore-scripts --no-audit --no-fund
+          harness_node="$(command -v node)"
+          stage="$(python desktop/harness/runtime/stage.py --node "$harness_node" --target darwin-arm64)"
+          test -f "$stage/manifest.json"
+          echo "FT_HARNESS_NODE=$harness_node" >> "$GITHUB_ENV"
+          echo "FT_HARNESS_STAGE=$stage" >> "$GITHUB_ENV"
+          echo "FUNDS_TRACE_PYTHON=$GITHUB_WORKSPACE/.venv/bin/python" >> "$GITHUB_ENV"
+      - name: Verify the offline SDK handshake
+        run: python desktop/harness/runtime/smoke_sdk.py --node "$FT_HARNESS_NODE" --stage "$FT_HARNESS_STAGE"
+      - name: Run the real Electron workbench with the sandboxed synthetic Host
+        run: '"$FT_HARNESS_NODE" desktop/harness/tests/workbench.mjs'
+
   required:
     name: PR required
     if: ${{ always() }}
-    needs: [plan, python, react, desktop]
+    needs: [plan, python, react, desktop, harness]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

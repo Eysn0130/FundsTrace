@@ -1,0 +1,78 @@
+import assert from 'node:assert/strict';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {createRequire} from 'node:module';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {setTimeout as delay} from 'node:timers/promises';
+import { _electron as electron } from 'playwright-core';
+import {verifyHarnessFlow} from './flow.mjs';
+
+const desktop = fileURLToPath(new URL('../../',import.meta.url));
+const gateDir = await mkdtemp(path.join(tmpdir(),'fundstrace-flow-'));
+const env = {...process.env, FT_HARNESS_TEST_GATE:gateDir};
+delete env.ELECTRON_RUN_AS_NODE;
+let app;
+async function until(read,description) {
+  for(let i=0;i<180;i++){ const result=await read(); if(result)return result; await delay(250); }
+  throw Error(description);
+}
+try {
+  app = await electron.launch({args:[desktop,'--synthetic','--agent-workbench','--agent-workbench-acceptance'],
+    executablePath:process.env.FT_ELECTRON_BINARY || createRequire(path.join(desktop,'package.json'))('electron'),env,timeout:60000});
+  const page=await until(()=>app.context().pages().find(p=>/^http:\/\/127\.0\.0\.1:\d+\//.test(p.url())), 'The synthetic canvas did not open');
+  await page.locator('#caseSelect option').first().waitFor({state:'attached'});
+  await page.waitForFunction(()=>typeof window.FundsAgentPanel?.toggle==='function' && new URL(location.href).searchParams.has('case_id'));
+  assert.equal(await page.locator('#ft-agent-workbench').count(),0);
+  const choices=await page.locator('#caseSelect').evaluate(select=>Array.from(select.options,option=>option.value).filter(id=>/^[1-9]\d*$/.test(id)));
+  const original=await page.locator('#caseSelect').inputValue(), other=choices.find(id=>id!==original);
+  assert.ok(other,'the seed must contain a second case');
+  // Exercise the same action as the native View > 案件助手 command.
+  async function open() {
+    await until(()=>app.evaluate(({Menu, BrowserWindow})=>{
+      const menu=Menu.getApplicationMenu().items.find(item=>item.label==='显示');
+      const action=menu?.submenu.items.find(item=>item.label==='案件助手');
+      if (!action) return false;
+      action.click(action,BrowserWindow.getAllWindows()[0]); return true;
+    }), 'Missing native workbench action');
+    await page.locator('#ft-agent-workbench iframe').waitFor({timeout:45000});
+    const frame=await until(()=>page.frames().find(f=>f.url().includes('/__agent/')&&f.url().endsWith('/')),'Official frame never navigated');
+    assert.equal(new URL(frame.url()).origin,new URL(page.url()).origin);
+    return frame;
+  }
+  const first=await open();
+  const proof=await verifyHarnessFlow(first,gateDir);
+  const oldPath=new URL(first.url()).pathname;
+  // A captured path alone is not sufficient admission even while active.
+  assert.equal((await fetch(first.url())).status,403);
+  await page.evaluate(path=>new Promise((resolve,reject)=>{
+    const url=new URL(path+'api/remote.mux',location.origin);url.protocol='ws:';
+    const socket=new WebSocket(url);
+    socket.onopen=()=>{window.oldAgentSocket=socket;resolve();};socket.onerror=reject;
+  }),oldPath);
+  await page.locator('#caseSelect').selectOption(other);
+  await page.waitForFunction(()=>!document.querySelector('#ft-agent-workbench'));
+  await page.waitForFunction(()=>window.oldAgentSocket.readyState===WebSocket.CLOSED);
+  const staleStatus=()=>page.evaluate(path=>fetch(path,{cache:'no-store'}).then(r=>r.status),oldPath);
+  assert.equal(await staleStatus(),410);
+  const second=await open();
+  await second.locator('[data-ft-composer]').waitFor();
+  assert.notEqual(new URL(second.url()).pathname,oldPath);
+  const isolated=await second.evaluate(async sessionId=>{
+    const method='session/page';
+    const response=await fetch('api/'+method,{method:'POST',headers:{'content-type':'application/json'},
+      body:JSON.stringify({type:'client-request',rpcId:crypto.randomUUID(),method,
+        payload:{args:{request:{address:{kind:'session',sessionId},maxMessages:12}}}})});
+    const {result}=await response.json();
+    return {ok:result.ok,records:result.value?.records?.length};
+  },proof.sessionId);
+  assert.ok(isolated.ok===false || isolated.records===0);
+  assert.ok(!await second.locator('body').innerText().then(text=>text.includes(proof.input)));
+  await page.locator('#caseSelect').selectOption(original);
+  await page.waitForFunction(()=>!document.querySelector('#ft-agent-workbench'));
+  assert.equal(await staleStatus(),410);
+  console.log(JSON.stringify({caseRebind:'A-B-A',staleHttp:410,oldSocket:'closed',priorSessionUnreadable:true,unownedHttp:403,flow:proof}));
+} finally {
+  await app?.close();
+  await rm(gateDir,{recursive:true,force:true});
+}

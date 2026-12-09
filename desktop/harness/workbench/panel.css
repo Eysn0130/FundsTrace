@@ -1,0 +1,11 @@
+html.ft-agent-open { --ft-agent-width: clamp(360px, 42vw, 820px); }
+html.ft-agent-open body { width: calc(100% - var(--ft-agent-width)); }
+#ft-agent-workbench {
+  position: fixed; inset: 0 0 0 auto; width: var(--ft-agent-width); z-index: 45;
+  display: flex; flex-direction: column; background: var(--surface); color: var(--text-primary);
+  border-left: 1px solid var(--border);
+}
+#ft-agent-workbench header { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; }
+#ft-agent-workbench header button { color: inherit; background: transparent; }
+#ft-agent-workbench p { margin: 14px; }
+#ft-agent-workbench iframe { width: 100%; flex: 1; min-height: 0; border: 0; }

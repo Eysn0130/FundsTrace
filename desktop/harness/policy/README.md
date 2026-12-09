@@ -1,0 +1,29 @@
+# Harness 开发版能力策略
+
+本目录适用于上游 `dsh-v0.2.3-alpha.4`、Node 24.22.3 和新建的合成 `web` profile。受管启动使用运行包自己的 YAML 解析器读 `--dump-default-config`，校验官方 225 行配置的 SHA-256，并从这份树生成补丁。Cordis 的 `config` 整字段替换，因此工具限制必须写回四份预设各自的 `config.plugins`，保留其余配置和 `!!js` 表达式。模块、行、预设或默认值发生漂移时，生成器拒绝继续。[固定源码](https://github.com/deepseek-ai/deepseek-harness/tree/da0d9842537f4ce472691d53ad9467eaa5a0b0a8) · [补丁语义](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/vendor/include/src/patch.ts)
+
+| 能力 | 已限制的入口与读回 |
+| --- | --- |
+| 终端 | 关闭侧栏、Host 终端控制器及四种预设的 Bash、PowerShell 和持久终端。检查实际服务、Web 模块和预设激活状态。 |
+| 内置浏览器 | 关闭侧栏浏览器、外部应用打开入口和模型 Web 工具。另关闭全部搜索、抓取适配器，检查两个 Provider 名录均为空。 |
+| 插件市场 | 固定 Web bundle 名单排除可选终端及市场 bundle。关闭插件管理、推荐、Cordis 运行工具、MCP 管理与账号入口。检查 Host 无市场或安装服务、客户端无对应模块。 |
+| 账号及远程连接 | 关闭 DeepSeek 账号、账号推理、账号设置、通知及远程连接。受管入口以 Main 的本地认证插件替换官方 token，保留本地通信。 |
+| 遥测 | 关闭会话 OTel、桌面产品 OTel 和客户端产品分析。子进程另显式设 `DSH_TELEMETRY_DISABLED=1`。 |
+| 会话日志上传 | 整行关闭 `session-log-deepseek` 及其设置入口，另关闭反馈和独立的 `plugin-package-inventory-deepseek`。在有事件的合成子会话上调用官方请求扩展注册表，确认字段和归属头都为空。 |
+
+此外，策略关闭三个正式模型适配器、官方左侧栏、Office Kit 和定时计划，禁止 Web Host 自动打开浏览器或打印地址。日常开发入口的模型名录为空。交互验收可通过独立 fixture 显式添加一个内存模型，传入预期的 `fundstrace-synthetic` 模型名，由读回核对唯一 Provider 和模型。开启合成模型无需凭据或推理服务。
+
+## 接入与复验
+
+1. 用锁定运行包执行 `--profile web --dump-default-config`，将输出传给 `await createHarnessPolicy({runtimeDir,dump})`。
+2. 将补丁及 Main 明确提供的本地插件应用到同一个临时 profile，读取 `--dump-config`。调用 `await verifyHarnessPolicy({runtimeDir,dump,extraEntries,syntheticModel})`，其中 `extraEntries` 是按顺序提供的完整本地插件声明，`syntheticModel` 仅由显式测试入口提供。
+3. 在 `ctx.appReady.onReady` 提交后调用 `await readHarnessPolicy(ctx,{syntheticModel})`。父进程收到成功结果后开放入口。启动检查分别覆盖配置合成、进程实际注册的服务、预设和客户端目录。界面渲染及交互由 Electron 验收检查。
+4. 使用已预置的运行时执行下列独立验收。参数指向包含 `node_modules` 的目录。脚本创建并清理临时 HOME、工作区及会话，只公布测量结果。macOS 使用 Seatbelt 禁止一切出站。Linux 入口检查网络命名空间的接口名单和回环状态，CI 需预先创建独立命名空间并启用 lo。
+
+```sh
+"$HARNESS_NODE" desktop/harness/policy/check.mjs "$HARNESS_RUNTIME_DIR"
+```
+
+三个隐私行为在固定 npm 发布物上以进程内请求准备做过开关对照。启用会话日志时，合成子会话产生 `dsh_session_log` 及两个归属头。仅设 `config.enabled: false` 会保留两个归属头。整行禁用后两者都消失。关闭日志后，`dsh_plugin_packages` 仍由独立插件产生，需另行关闭。原生 DeepSeek HTTP 适配器另外写入匿名用户 ID 以及有会话时的会话 ID。这些标识属于适配器本身，所以开发检查同时要求正式模型名录为空。进程级出站限制、临时数据目录及宿主导航策略仍需独立落实。[会话注册逻辑](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/session/session-log-deepseek/src/index.ts#L206-L224) · [插件清单贡献](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/llm/plugin-package-inventory-deepseek/src/index.ts) · [原生适配器头](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/llm/llm-deepseek/src/adapter.ts#L150-L163)
+
+本机 macOS arm64 使用固定 npm 运行包与 Node 24.22.3，对同一离线 profile 分别传入和省略 `--expose-internals`，均能启动并取得 HMR 服务。官方 Loader 可通过本地原生 addon 取得内部模块，HMR 检查的是 Loader 能力。实际裁剪安装、Windows 和其他 Node 版本需用各自的运行包复验。[Loader 回退](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/vendor/loader/src/internal.ts#L108-L119) · [HMR 启动条件](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/boot/hmr/src/index.ts#L307-L313)

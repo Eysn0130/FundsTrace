@@ -132,6 +132,7 @@ window.addEventListener('unhandledrejection', event => {
   toast(error.message || '当前操作未完成，请重试读取或查看详情。', 'err', error.feedbackScope);
 });
 function selectCase(caseId) {
+  window.FundsAgentPanel?.revoke();
   if (state.ctx) closeContext();
   revokePendingGraphTarget();
   window.FundsMainAccountsActions?.revoke();
@@ -7073,7 +7074,7 @@ function switchTab(name) {
   $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
   $('#tab-search').style.display = name === 'search' ? 'flex' : 'none';
   $('#tab-batches').style.display = name === 'batches' ? 'flex' : 'none';
-  if (name === 'batches') return loadBatches().catch(() => {});
+  if (name === 'batches') loadBatches().catch(() => {});
 }
 
 /* One export task owns its captured case/canvas, even while the dialog is hidden. */
@@ -8088,3 +8089,5 @@ function bindUI() {
   bindContextUI();
 
 }
+
+if (window.FundsAgentWorkbench) void import('/__agent/panel.js');

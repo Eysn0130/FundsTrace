@@ -1,16 +1,13 @@
 """Preview the built UI on loopback with disposable, synthetic state only."""
 import argparse
 import csv
-from contextlib import contextmanager
 from decimal import Decimal
 import hashlib
-from html import escape
 from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
 import socket
-import subprocess
 import sys
 import tempfile
 from urllib.parse import unquote, urlsplit
@@ -112,71 +109,13 @@ def fixture_summary(case_id, rows, shape, seed):
             "seed": seed, "totalsByCurrency": {key: format(value, ".2f") for key, value in sorted(totals.items())}}
 
 
-@contextmanager
-def preview_bot_sdk(root, origin, enabled):
-    """Own the optional offline SDK for exactly this preview process."""
-    if not enabled:
-        yield 0
-        return
-    node = os.environ.get("FT_DSH_NODE")
-    cli = os.environ.get("FT_DSH_CLI")
-    if not node or not cli:
-        raise SystemExit("--agent-bot-sdk requires FT_DSH_NODE and FT_DSH_CLI")
-    with subprocess.Popen(
-        [node, str(root / "scripts/agent_preview/sdk.mjs"), origin],
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
-        env={"FT_DSH_CLI": cli, "PATH": os.defpath, "TMPDIR": tempfile.gettempdir()},
-    ) as child:
-        try:
-            value = child.stdout.readline().strip()
-            if not value.isdecimal() or not 0 < int(value) <= 65535:
-                raise SystemExit("Isolated Bot SDK failed to start")
-            yield int(value)
-        finally:
-            child.stdin.close()
-            if child.poll() is None:
-                child.wait(timeout=10)
-
-
-def register_preview_routes(app, root, metadata, graph_assets=None, *, agent_workbench=False, dsh_settings_origin=None, settings_socket=None):
+def register_preview_routes(app, root, metadata, graph_assets=None):
     """Only the disposable preview registers this route, never app.main itself."""
     from fastapi.responses import HTMLResponse
 
     directory = validate_graph_assets(graph_assets) if graph_assets is not None else root / "static"
     if graph_assets is not None:
         configure_preview_assets(app, directory)
-
-    if settings_socket:
-        from scripts.agent_preview.settings_http import register_settings
-        register_settings(app, settings_socket)
-
-    if agent_workbench:
-        from fastapi.staticfiles import StaticFiles
-
-        class PanelPreviewFiles(StaticFiles):
-            async def get_response(self, path, scope):
-                response = await super().get_response(path, scope)
-                response.headers["Cache-Control"] = "no-cache"
-                return response
-
-        app.mount("/synthetic/agent-panel", PanelPreviewFiles(
-            directory=root / "docs/prototypes/agent-workbench", html=True,
-        ), name="synthetic-agent-panel")
-
-        @app.get("/synthetic/agent-workbench", include_in_schema=False)
-        def agent_workspace():
-            html = (directory / "index.html").read_text(encoding="utf-8")
-            case_id = int(metadata["cases"][0]["caseId"])
-            bot_port = getattr(app.state, "bot_sdk_port", 0)
-            if settings_socket:
-                html = html.replace('<head>', '<head><meta name="funds-conversation-settings" content="/synthetic/settings"><meta name="funds-session-history" content="/synthetic/history">', 1)
-            management = f' data-dsh-settings-origin="{escape(dsh_settings_origin, quote=True)}"' if dsh_settings_origin else ""
-            dock = (
-                '<link rel="stylesheet" href="/synthetic/agent-panel/dock.css">'
-                f'<script defer{management} data-demo-case="{case_id}" data-bot-port="{bot_port}" src="/synthetic/agent-panel/dock.js"></script>'
-            )
-            return HTMLResponse(html.replace("</head>", dock + "</head>", 1),
-                                headers={"Cache-Control": "no-store"})
 
     @app.get("/synthetic/graph-benchmark", include_in_schema=False)
     def graph_benchmark():
@@ -204,28 +143,9 @@ def parse_args(argv=None):
     parser.add_argument("--search-accounts", type=int, default=0, help="Seed 0–100000 untracked synthetic candidate accounts")
     parser.add_argument("--graph-shape", choices=("chain", "hub"), default="chain")
     parser.add_argument("--graph-seed", type=int, default=2026, help="Deterministic public fixture seed")
-    parser.add_argument("--settings-socket", help=argparse.SUPPRESS)
-    parser.add_argument("--agent-settings-origin", help="Origin of the local DSH Web management host paired with this preview")
-    parser.add_argument("--agent-workbench", action="store_true",
-                        help="Add the interactive Agent panel to the disposable G6 workbench")
-    parser.add_argument("--agent-bot-sdk", action="store_true",
-                        help="Drive workbench Bots from pinned DSH using only local synthetic replies")
     parser.add_argument("--graph-assets", type=Path, default=None,
                         help="Synthetic preview only: absolute path to a complete comparison static directory")
     args = parser.parse_args(argv)
-    if args.settings_socket and not args.agent_workbench:
-        parser.error('--settings-socket requires --agent-workbench')
-    if args.agent_settings_origin:
-        try:
-            url = urlsplit(args.agent_settings_origin)
-            origin = f"http://127.0.0.1:{url.port}" if url.port else ""
-        except ValueError:
-            origin = ""
-        if not args.agent_workbench or not origin or args.agent_settings_origin != origin:
-            parser.error("--agent-settings-origin requires --agent-workbench and http://127.0.0.1:<port>")
-
-    if args.agent_bot_sdk and not args.agent_workbench:
-        parser.error("--agent-bot-sdk requires --agent-workbench")
     if not 0 <= args.port <= 65535:
         parser.error("port must be between 0 and 65535")
     if not 0 <= args.search_accounts <= 100000:
@@ -245,12 +165,6 @@ def parse_args(argv=None):
 def main():
     args = parse_args()
     root = Path(__file__).resolve().parents[1]
-    if args.agent_workbench:
-        transcript = root / "docs/prototypes/agent-workbench/dsh"
-        if not all((transcript / name).is_file() for name in ("app.js", "app.css", "command-menu.js", "command-menu.css")):
-            raise SystemExit("Build the Agent preview first: npm --prefix scripts/agent_preview/native-ui ci "
-                               "&& npm --prefix scripts/agent_preview/native-ui run build")
-
     if not (root / "frontend/dist/index.html").is_file():
         raise SystemExit("Build frontend first: cd frontend && npm ci && npm run build")
     sys.path.insert(0, str(root))
@@ -308,8 +222,7 @@ def main():
                         "searchAccounts": args.search_accounts,
                         "rendererAssetsOverride": args.graph_assets is not None,
                         "sourceSha256": source_fingerprint(root, args.graph_assets)}
-            register_preview_routes(app, root, metadata, graph_assets=args.graph_assets,
-                                    agent_workbench=args.agent_workbench, dsh_settings_origin=args.agent_settings_origin, settings_socket=args.settings_socket)
+            register_preview_routes(app, root, metadata, graph_assets=args.graph_assets)
             sample = directory / "synthetic-import.csv"
             with sample.open("w", encoding="utf-8-sig", newline="") as handle:
                 writer = csv.writer(handle)
@@ -322,15 +235,11 @@ def main():
                 origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
                 print(f"Synthetic UI: {origin}/workspace/?case_id={case_id}", flush=True)
                 print(f"Synthetic G6: {origin}/?case_id={case_id}", flush=True)
-                if args.agent_workbench:
-                    print(f"Agent workbench: {origin}/synthetic/agent-workbench?case_id={case_id}", flush=True)
                 print(f"Synthetic graph benchmark: {origin}/synthetic/graph-benchmark?case_id={case_id}&label_mode=auto", flush=True)
                 print(f"Synthetic all-label baseline: {origin}/synthetic/graph-benchmark?case_id={case_id}&label_mode=all", flush=True)
                 print(f"Synthetic CSV: {sample}", flush=True)
                 print("Disposable synthetic state only. Ctrl-C stops and removes it.", flush=True)
-                with preview_bot_sdk(root, origin, args.agent_bot_sdk) as bot_port:
-                    app.state.bot_sdk_port = bot_port
-                    uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False)).run(sockets=[listener])
+                uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False)).run(sockets=[listener])
         finally:
             with db._lock:
                 if db._con is not None:

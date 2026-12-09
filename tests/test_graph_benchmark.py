@@ -84,36 +84,9 @@ def test_benchmark_route_only_registered_by_disposable_preview(client):
     assert "graph-benchmark.js" not in (ROOT / "static/index.html").read_text()
 
 
-def test_agent_workbench_is_an_opt_in_shell_on_the_real_graph(client):
-    url = "/synthetic/agent-workbench"
-    assert client.get(url).status_code == 404
-    for enabled in (False, True):
-        app = FastAPI()
-        register_preview_routes(app, ROOT, {"cases": [{"caseId": "42"}]}, agent_workbench=enabled)
-        with TestClient(app) as preview:
-            page = preview.get(url)
-            panel = preview.get("/synthetic/agent-panel/index.html")
-            assert page.status_code == panel.status_code == (200 if enabled else 404)
-            if enabled:
-                assert 'id="graphContainer"' in page.text
-                assert 'data-demo-case="42"' in page.text
-                assert 'id="composer"' in panel.text
-                assert panel.headers["cache-control"] == "no-cache"
-                script = preview.get("/synthetic/agent-panel/app.js")
-                assert script.headers["cache-control"] == "no-cache"
-                cached = preview.get("/synthetic/agent-panel/app.js",
-                                     headers={"If-None-Match": script.headers["etag"]})
-                assert cached.status_code == 304
-                assert cached.headers["cache-control"] == "no-cache"
-
-
 @pytest.mark.parametrize("arguments", [
     ["--graph-nodes", "1"], ["--graph-nodes", "5001"], ["--graph-shape", "random"],
     ["--graph-seed", "-1"], ["--port", "65536"],
-    ["--agent-settings-origin", "http://127.0.0.1:50819"],
-    ["--agent-workbench", "--agent-settings-origin", "https://example.com"],
-    ["--agent-workbench", "--agent-settings-origin", "http://127.0.0.1:50819/?token=demo"],
-
 ])
 def test_graph_preview_rejects_unbounded_or_unknown_fixture_arguments(arguments):
     with pytest.raises(SystemExit) as error:
