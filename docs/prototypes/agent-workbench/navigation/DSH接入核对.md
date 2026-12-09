@@ -16,7 +16,7 @@
 | 关于与更新 | 产品、内置引擎版本、更新、配置文件与许可 | 更新沿用 FundsTrace 的桌面服务，打开配置文件只在具备能力的本机呈现。 |
 | 插件页 | 插件配置及只读部署清单 | 搜索模块、按预设查看组成，启停和运行参数交给插件管理器。 |
 
-rc.5 的“打开链接”选项由内置侧栏浏览器注册决定；当前 FundsTrace 没有该浏览器，原偏好留在 DSH，设置列表和搜索都不展示它。默认权限、模式和提供商的管理数据属于受管 Host；另起的合成 SDK 流程只验证工作台交互，不作为真实模型、权限执行、预设创作或费用回执。DSH 的桌面更新通道也不接管 FundsTrace 更新。
+“打开链接”选项由内置侧栏浏览器注册决定。FundsTrace 已接入该浏览器（联网开关、首访确认和请求规则由 Main 管，见 `desktop/harness/policy/README.md`），对话里的链接固定在侧栏打开并转到文件区；“新标签页”会被 Main 的弹窗规则拒绝，所以设置列表和搜索仍不展示这个偏好。默认权限、模式和提供商的管理数据属于受管 Host；另起的合成 SDK 流程只验证工作台交互，不作为真实模型、权限执行、预设创作或费用回执。DSH 的桌面更新通道也不接管 FundsTrace 更新。
 
 视觉取舍参考用户提供的 [ChatGPT 外观](https://chatgpt.com/settings/appearance) 页面批注、[Open Claude UI 的表面与交互状态](https://github.com/Caho1/open-claude-ui/blob/main/code-examples/cds-theme.css)、[Open Intelligent UI 的主题层](https://github.com/thesysdev/open-intelligent-ui/blob/main/src/lib/components/theme.css) 和 [UI/UX Pro Max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill)。布局采用页标题、分组标题和对齐的设置行；选中、聚焦、菜单和文字沿用工作台 token。
 

@@ -2,20 +2,20 @@
 // Built-in browser request rules (synthetic addresses only).
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { publicAddress, publicWebUrl, classifyRequest, foreignFrame } = require('../host-policy.cjs');
+const { publicAddress, publicWebUrl, classifyRequest, foreignFrame, resolvableHost } = require('../host-policy.cjs');
 
 const origin = 'http://127.0.0.1:41000';
-const confirmed = host => host === 'web.example.com';
+const confirmed = site => site === 'https://web.example.com';
 
 test('only public internet addresses count as public', () => {
   for (const address of ['8.8.8.8', '2606:4700::1111']) assert.equal(publicAddress(address), true, address);
   for (const address of ['127.0.0.1', '10.1.2.3', '172.16.0.1', '192.168.1.1', '169.254.1.1', '100.64.0.1', '0.0.0.0',
-    '::1', '::', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1', '::ffff:10.0.0.1', '224.0.0.1']) assert.equal(publicAddress(address), false, address);
+    '::1', '::', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1', '::ffff:10.0.0.1', '224.0.0.1', '::7f00:1', '64:ff9b::a00:1', '2002:7f00:1::1', 'fec0::1']) assert.equal(publicAddress(address), false, address);
 });
 
 test('the browser opens only public http(s) addresses without credentials', () => {
   for (const url of ['https://web.example.com/a', 'http://web.example.com/', 'https://8.8.8.8/']) assert.equal(publicWebUrl(url), true, url);
-  for (const url of ['http://localhost:8080/', 'http://app.localhost/', 'http://printer/', 'http://127.0.0.1:41000/', 'http://2130706433/',
+  for (const url of ['http://localhost:8080/', 'http://localhost.:18764/', 'http://app.localhost./', 'http://nas.local./', 'http://printer./', 'http://app.localhost/', 'http://printer/', 'http://127.0.0.1:41000/', 'http://2130706433/',
     'http://0x7f000001/', 'http://[::1]/', 'http://10.0.0.5/', 'https://user:pw@web.example.com/', 'file:///etc/hosts',
     'ftp://web.example.com/', 'http://nas.local/', 'https://web.example.com/' + 'x'.repeat(2100)]) assert.equal(publicWebUrl(url), false, url);
 });
@@ -41,6 +41,11 @@ test('with the network on: confirmed browser pages and their own requests, never
   const on = { origin, network: true, confirmed };
   assert.deepEqual(classifyRequest({ ...on, url: 'https://web.example.com/', initiatorOrigin: origin, resourceType: 'subFrame' }), { allow: true, headers: false });
   assert.equal(classifyRequest({ ...on, url: 'https://other.example.com/', initiatorOrigin: origin, resourceType: 'subFrame' }).allow, false, 'unconfirmed host');
+  assert.equal(classifyRequest({ ...on, url: 'http://web.example.com/', initiatorOrigin: origin, resourceType: 'subFrame' }).allow, false, 'https confirmed does not cover http');
+  // The app window's own document is never an outside page, whoever starts it.
+  for (const initiatorOrigin of [origin, 'https://web.example.com']) {
+    assert.equal(classifyRequest({ ...on, url: 'https://web.example.com/', initiatorOrigin, resourceType: 'mainFrame' }).allow, false);
+  }
   // A remote image in a reply (started by the app document) stays blocked: no zero-click leak.
   assert.equal(classifyRequest({ ...on, url: 'https://web.example.com/p.png?case=1', initiatorOrigin: origin, resourceType: 'image' }).allow, false);
   // Agent-written HTML previews run in opaque sandboxes ("null"): still offline.
@@ -52,7 +57,9 @@ test('with the network on: confirmed browser pages and their own requests, never
   }
 });
 
-test('frames are foreign unless they hold the app\'s own documents', () => {
-  for (const url of [origin + '/', origin + '/__agent/abc/', `blob:${origin}/123`, 'about:blank', 'about:srcdoc', '']) assert.equal(foreignFrame(url, origin), false, url);
-  for (const url of ['https://web.example.com/', 'http://127.0.0.1:18764/', 'data:text/html,x']) assert.equal(foreignFrame(url, origin), true, url);
+test('frames are judged by origin: anything but the app\'s own (opaque children of pages included) is foreign', () => {
+  assert.equal(foreignFrame(origin, origin), false);
+  for (const frameOrigin of ['https://web.example.com', 'null', 'http://127.0.0.1:18764', '']) assert.equal(foreignFrame(frameOrigin, origin), true, frameOrigin);
+  assert.equal(resolvableHost('http://localhost.:18764/x'), 'localhost');
+  assert.equal(resolvableHost('http://[::1]/'), '::1');
 });

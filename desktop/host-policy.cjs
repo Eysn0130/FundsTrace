@@ -50,7 +50,7 @@ function addressRules() {
   nonPublic = new net.BlockList();
   for (const [address, prefix] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
     ['172.16.0.0', 12], ['192.168.0.0', 16], ['192.0.0.0', 24], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]]) nonPublic.addSubnet(address, prefix, 'ipv4');
-  for (const [address, prefix] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) nonPublic.addSubnet(address, prefix, 'ipv6');
+  for (const [address, prefix] of [['::', 96], ['::1', 128], ['64:ff9b::', 96], ['64:ff9b:1::', 48], ['2001:db8::', 32], ['2002::', 16], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8]]) nonPublic.addSubnet(address, prefix, 'ipv6');
 }
 const isIP = value => { addressRules(); return net.isIP(value); };
 /** True for an address on the public internet (loopback, private, link-local, mapped and special ranges are not). */
@@ -70,7 +70,8 @@ function publicWebUrl(url) {
   let parsed;
   try { parsed = new URL(url); } catch { return false; }
   if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || url.length > 2048) return false;
-  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  // A trailing dot names the same host (localhost. is localhost).
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
   if (isIP(host)) return publicAddress(host);
   if (!host.includes('.') || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return false;
   return true;
@@ -85,18 +86,23 @@ function publicWebUrl(url) {
 function classifyRequest({ url, origin, initiatorOrigin, resourceType, network = false, confirmed = () => false, tainted = false }) {
   const fromApp = initiatorOrigin === undefined || initiatorOrigin === '' || initiatorOrigin === origin;
   if (sameOrigin(url, origin)) return { allow: fromApp && !tainted, headers: fromApp && !tainted };
-  if (!network || !publicWebUrl(url)) return { allow: false, headers: false };
+  // The app window's own document is never an outside page.
+  if (!network || resourceType === 'mainFrame' || !publicWebUrl(url)) return { allow: false, headers: false };
   if (fromApp) {
-    const ok = resourceType === 'subFrame' && confirmed(new URL(url).host);
+    const ok = resourceType === 'subFrame' && confirmed(new URL(url).origin);
     return { allow: ok, headers: false };
   }
   const page = initiatorOrigin && initiatorOrigin !== 'null' && publicWebUrl(initiatorOrigin + '/');
   return { allow: Boolean(page), headers: false };
 }
-/** A frame whose document is not the app's (a web page): used to refuse popups and navigations it starts. */
-function foreignFrame(url, origin) {
-  if (!url || url === 'about:blank' || url === 'about:srcdoc') return false;
-  return !(sameOrigin(url, origin) || url.startsWith(`blob:${origin}/`));
+/** A frame whose document is not the app's (by the frame's origin: a web page, or an opaque 'null' origin such as a
+ *  sandboxed or srcdoc child of one): used to refuse popups and navigations it starts. */
+function foreignFrame(frameOrigin, origin) {
+  return frameOrigin !== origin;
+}
+/** The host name to resolve for a URL (no brackets, no trailing dot). */
+function resolvableHost(url) {
+  return new URL(url).hostname.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
 }
 
 function downloadAllowed(url, origin) {
@@ -153,4 +159,4 @@ function launchConfig({ packaged, platform = process.platform, arch = process.ar
     ...(referenceScope === undefined ? {} : { referenceReviewScopeFile: referenceScope }) };
 }
 
-module.exports = { publicAddress, publicWebUrl, classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, launchConfig };
+module.exports = { publicAddress, publicWebUrl, classifyRequest, foreignFrame, resolvableHost, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, launchConfig };

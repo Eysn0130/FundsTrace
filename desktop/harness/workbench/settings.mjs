@@ -74,7 +74,7 @@ export async function writeSnapshot(file, settings) {
 // The settings Host runs on demand: started by the settings page (or a case without a copy) and stopped after it has
 // been idle for idleMs.
 export function workbenchSettings({startHost, onChange, snapshotFile, idleMs = 120000}) {
-  let opening, active, retired = false, controller, idle, busy = 0;
+  let opening, active, retired = false, controller, idle, busy = 0, stopping = null;
   // Copies are written one at a time, newest read last; a copy that cannot be brought up to date is removed, so the
   // next case asks the settings Host instead of using stale values.
   let writing = Promise.resolve();
@@ -89,11 +89,13 @@ export function workbenchSettings({startHost, onChange, snapshotFile, idleMs = 1
       if (!record || busy || retired) return;
       active = undefined;
       record.service.close();
-      void record.host.stop();
+      // A new settings Host for the same profile starts only once this one has fully exited.
+      stopping = record.host.stop().catch(() => {}).finally(() => { stopping = null; });
     }, idleMs);
     idle.unref?.();
   };
   async function launch() {
+    if (stopping) await stopping;
     if (retired) throw Error('Harness stopped');
     controller = new AbortController();
     const host = await startHost({caseId: 'settings', caseKey: 'fundstrace-settings', identity: 'fundstrace-settings',

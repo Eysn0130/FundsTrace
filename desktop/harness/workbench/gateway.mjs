@@ -134,7 +134,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
         // Harness documents may frame outside pages (the built-in browser) only while the network switch is on;
         // images stay the app's own (a remote image in a reply never loads), and no plugins or outside form posts.
         if (String(headers['content-type']||'').startsWith('text/html')) {
-          headers['content-security-policy']="frame-src 'self' blob:"+(webAccess()?' https: http:':'')+"; img-src 'self' data: blob:; object-src 'none'; form-action 'self'";
+          headers['content-security-policy']="frame-src 'self' blob:"+(webAccess()?' https: http:':'')+"; img-src 'self' data: blob:; object-src 'none'; form-action 'self'; webrtc 'block'";
         }
         if (response.statusCode >= 300 && response.statusCode < 400 && headers.location) {
           // The embedded client uses Main-owned peer admission without redirect login.

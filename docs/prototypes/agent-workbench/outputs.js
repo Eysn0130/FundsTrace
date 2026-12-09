@@ -306,6 +306,12 @@
       const r = row(KINDS[key].name, {level: 1, icon: kindIcon(key), lock: key === 'browser' && !webOn, pin: pinToggle(key), onOpen: () => openPage(KINDS[key].page, menuFor)});
       r.addEventListener('pointerenter', closeList);
       items.push(r);
+      // While online, the way back offline sits right under the browser.
+      if (key === 'browser' && webOn) {
+        const off = row('关闭联网', {level: 2, icon: kindIcon('browser'), onOpen: () => { closeMenu(); void webAccess.disable().catch(() => {}); }});
+        off.addEventListener('pointerenter', closeList);
+        items.push(off);
+      }
     }
     tree.replaceChildren(...items);
     const first = tree.querySelector('[role=treeitem]'); if (first) first.tabIndex = 0;
@@ -449,10 +455,10 @@
   });
   function focusRow(label) { [...tree.querySelectorAll('[role=treeitem]')].find(r => r.querySelector('.cf-label')?.textContent === label)?.focus(); }
   // Main asks the user in a native dialog before the browser may go online; off is immediate.
-  async function askNetwork(focus) {
+  async function askNetwork(focus, extra = {}) {
     let on = false;
     try { on = await webAccess.enable(); } catch {}
-    if (on) { webOn = true; openPage('browser', focus); }
+    if (on) { webOn = true; staleFrame = true; openPage('browser', focus, extra); }
   }
   tree.addEventListener('keydown', event => {
     const rows = [...tree.querySelectorAll('[role=treeitem]')], i = rows.indexOf(document.activeElement);
@@ -497,18 +503,18 @@
     delete meta.unread[id]; saveMeta(); paintDot();
     show();
   }
-  function openPage(tab, focus = null) {
-    if (tab === 'browser' && !webOn) { closeMenu(); if (webAccess) void askNetwork(focus); return; }
-    view = {tab, from: 'canvas'};
+  function openPage(tab, focus = null, extra = {}) {
+    if (tab === 'browser' && !webOn) { closeMenu(); if (webAccess) void askNetwork(focus, extra); return; }
+    view = {tab, from: 'canvas', ...extra};
     enter(focus);
     show();
   }
   function show() {
     if (!view) return;
-    const d = view.id && meta.diff[view.id], sessionId = view.mode === 'diff' ? d.sessionId : sessionFor(view.id);
+    const d = view.id && meta.diff[view.id], sessionId = view.sessionId || (view.mode === 'diff' ? d.sessionId : sessionFor(view.id));
     if (!sessionId) { body.hidden = true; gone.hidden = false; gone.replaceChildren(el('p', '', '先在右侧开始一个对话，才能查看本案文件。')); return; }
     body.hidden = false; gone.hidden = true;
-    const target = view.tab ? {tab: view.tab, sessionId}
+    const target = view.tab ? {tab: view.tab, sessionId, ...(view.url ? {url: view.url} : {})}
       : view.mode === 'diff' ? {address: reviewAddress(d), sessionId, params: {index: d.index}} : {address: fileAddress(sessionId, view.id), sessionId};
     // Upstream's own collapse button is 返回 and names where it goes.
     target.back = '返回画布';
@@ -516,9 +522,10 @@
   }
   let frameTarget = null, loads = 0;
   async function load(target, force = false) {
-    const path = await dock().harnessPath?.();
-    if (!path || !view) return;
+    // The latest request wins even if an earlier one is still waiting for the path.
     frameTarget = target;
+    const path = await dock().harnessPath?.();
+    if (!path || !view || frameTarget !== target) return;
     // A fresh number each time, so choosing the same file again still reaches the frame (the tab strip may have moved on).
     const hash = '#ft-preview=' + encodeURIComponent(JSON.stringify({...target, n: ++loads}));
     if (staleFrame) { force = true; staleFrame = false; frame.removeAttribute('src'); }
@@ -626,6 +633,12 @@
   }
   // A conversation card: the file or comparison opens here, remembering it came from the canvas.
   async function openTarget(target, focus) {
+    // A link the conversation opens in the browser tab (only public http(s) addresses are passed on).
+    if (target.tab === 'browser') {
+      const url = typeof target.url === 'string' && /^https?:\/\//i.test(target.url) && target.url.length <= 2048 ? target.url : undefined;
+      openPage('browser', focus, {sessionId: target.sessionId, ...(url ? {url} : {})});
+      return;
+    }
     sync();
     if (!loaded) await refresh();
     const address = String(target.address);

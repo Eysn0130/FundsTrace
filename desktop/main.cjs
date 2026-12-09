@@ -7,7 +7,8 @@ const { pathToFileURL } = require('node:url');
 const fs = require('node:fs/promises');
 const { mkdtempSync, mkdirSync } = require('node:fs');
 const { randomUUID } = require('node:crypto');
-const { launchConfig, HEADER, pageAllowed, popupKind, requestAllowed, downloadAllowed, windowBounds, classifyRequest, publicWebUrl, publicAddress, foreignFrame } = require('./host-policy.cjs');
+const { launchConfig, HEADER, pageAllowed, popupKind, requestAllowed, downloadAllowed, windowBounds, classifyRequest, publicWebUrl, publicAddress, foreignFrame, resolvableHost } = require('./host-policy.cjs');
+const net = require('node:net');
 const { startBackend } = require('./backend.cjs');
 const { CHANNEL, preferenceStore, preferenceRequest, readWindowState } = require('./preferences.cjs');
 const updates = require('./updates.cjs');
@@ -119,39 +120,64 @@ else {
       // Built-in browser network switch (off by default; disposable profiles always start off). Requests are judged
       // by the origin that started them (host-policy classifyRequest), not by the window: the browser tab is an
       // iframe in the same window and session as the app.
-      const web = { on: false, confirmed: new Set(), asking: new Map(), tainted: new Set() };
+      const web = { on: false, confirmed: new Set(), asking: new Map(), tainted: new Set(), resolved: new Map() };
       const fromApp = details => !details.initiatorOrigin || details.initiatorOrigin === origin;
       const decide = details => classifyRequest({ url: details.url, origin, initiatorOrigin: details.initiatorOrigin,
-        resourceType: details.resourceType, network: web.on, confirmed: host => web.confirmed.has(host), tainted: web.tainted.has(details.id) });
-      // First visit to a host: Main shows the full address and asks; names resolving to local or private addresses are refused.
-      async function confirmHost(details) {
-        const url = new URL(details.url), host = url.host;
-        if (web.confirmed.has(host)) return true;
-        if (!web.asking.has(host)) web.asking.set(host, (async () => {
-          try {
-            const resolved = await localSession.resolveHost(url.hostname).catch(() => null);
-            if (!resolved?.endpoints?.length || resolved.endpoints.some(endpoint => !publicAddress(endpoint.address))) return false;
-            const owner = [...windows].find(win => shells.get(win)?.contents?.id === details.webContentsId);
-            const choice = await dialog.showMessageBox(owner, { type: 'question', buttons: ['打开', '取消'], defaultId: 1, cancelId: 1,
-              title: '打开网页', message: '要在内置浏览器中打开这个网站吗？' + (url.protocol === 'http:' ? '（未加密的 http 连接）' : ''),
-              detail: '网站：' + host + '\n完整网址：' + url.href });
-            if (choice.response === 0 && web.on) web.confirmed.add(host);
-            return web.confirmed.has(host);
-          } finally { web.asking.delete(host); }
-        })());
-        return web.asking.get(host);
+        resourceType: details.resourceType, network: web.on, confirmed: site => web.confirmed.has(site), tainted: web.tainted.has(details.id) });
+      // Every outside request (a page's own included, and confirmed sites again) must resolve only to public
+      // addresses: names pointing at this computer or the local network are refused. Answers are kept briefly.
+      async function publicName(url) {
+        const host = resolvableHost(url);
+        if (net.isIP(host)) return publicAddress(host);
+        const cached = web.resolved.get(host);
+        if (cached && cached.until > Date.now()) return cached.ok;
+        let ok = false;
+        try {
+          const answer = await localSession.resolveHost(host);
+          ok = Boolean(answer?.endpoints?.length) && answer.endpoints.every(endpoint => publicAddress(endpoint.address));
+        } catch { ok = false; }
+        web.resolved.set(host, { ok, until: Date.now() + 60000 });
+        return ok;
       }
-      localSession.webRequest.onBeforeRequest(async (details, callback) => {
-        if (!owned.has(details.webContentsId)) return callback({ cancel: true });
-        if (agentGateway?.allowsSocket(details.webContentsId, details.url) && fromApp(details)) return callback({ cancel: false });
-        let outside = false;
-        try { outside = new URL(details.url).origin !== origin; } catch { return callback({ cancel: true }); }
-        if (outside) web.tainted.add(details.id);
-        let verdict = decide(details);
-        if (!verdict.allow && web.on && fromApp(details) && details.resourceType === 'subFrame' && publicWebUrl(details.url)) {
-          if (await confirmHost(details).catch(() => false)) verdict = decide(details);
-        }
-        callback({ cancel: !verdict.allow });
+      // First visit to a site (scheme, host and port): Main shows the full address and asks.
+      async function confirmSite(details) {
+        const url = new URL(details.url), site = url.origin;
+        if (web.confirmed.has(site)) return true;
+        if (!web.asking.has(site)) web.asking.set(site, (async () => {
+          try {
+            const owner = [...windows].find(win => shells.get(win)?.contents?.id === details.webContentsId && !win.isDestroyed());
+            const options = { type: 'question', buttons: ['打开', '取消'], defaultId: 1, cancelId: 1,
+              title: '打开网页', message: '要在内置浏览器中打开这个网站吗？' + (url.protocol === 'http:' ? '（未加密的 http 连接）' : ''),
+              detail: '网站：' + site + '\n完整网址：' + url.href };
+            const choice = await (owner ? dialog.showMessageBox(owner, options) : dialog.showMessageBox(options));
+            if (choice.response === 0 && web.on) web.confirmed.add(site);
+            return web.confirmed.has(site);
+          } finally { web.asking.delete(site); }
+        })());
+        return web.asking.get(site);
+      }
+      // The app's own requests are answered at once; only outside ones wait for name resolution or a confirmation.
+      function judgeNow(details) {
+        if (!owned.has(details.webContentsId)) return false;
+        if (agentGateway?.allowsSocket(details.webContentsId, details.url) && fromApp(details)) return true;
+        let outside;
+        try { outside = new URL(details.url).origin !== origin; } catch { return false; }
+        if (!outside) return decide(details).allow;
+        web.tainted.add(details.id);
+        if (!web.on || details.resourceType === 'mainFrame' || !publicWebUrl(details.url)) return false;
+        return null;
+      }
+      async function judgeOutside(details) {
+        if (!await publicName(details.url) || !web.on) return false;
+        if (decide(details).allow) return true;
+        if (fromApp(details) && details.resourceType === 'subFrame' && await confirmSite(details)) return decide(details).allow;
+        return false;
+      }
+      localSession.webRequest.onBeforeRequest((details, callback) => {
+        let now;
+        try { now = judgeNow(details); } catch { now = false; }
+        if (now !== null) { callback({ cancel: !now }); return; }
+        judgeOutside(details).then(allow => callback({ cancel: !allow }), () => callback({ cancel: true }));
       });
       const forget = details => web.tainted.delete(details.id);
       localSession.webRequest.onCompleted(forget);
@@ -318,11 +344,14 @@ else {
           windows.delete(win); owned.delete(contentsId); shells.delete(win);
         });
         contents.on('will-attach-webview', event => event.preventDefault());
+        // WebRTC never sends UDP around the request rules (no direct peer or STUN traffic to local addresses).
+        contents.setWebRTCIPHandlingPolicy?.('disable_non_proxied_udp');
         contents.on('will-navigate', (event, url) => {
           // A web page in the browser tab never moves the app window, not even to an app page or a download.
-          let initiator = null;
-          try { initiator = event.initiator?.url; } catch {}
-          if (initiator && foreignFrame(initiator, origin)) { event.preventDefault(); return; }
+          // Judged by the starting frame's origin: a web page, or an opaque child of one, never moves the app.
+          let initiator;
+          try { initiator = event.initiator; } catch { initiator = null; }
+          if (initiator === null || (initiator && foreignFrame(initiator.origin, origin))) { event.preventDefault(); return; }
           if (pageAllowed(url, origin)) return;
           event.preventDefault();
           // Older retained pages also use attachment links. Preserve only
@@ -374,7 +403,7 @@ else {
           // The opener cannot be told apart: while any web page is loaded, every popup is refused. The app's own
           // links (全案分析, 版本与许可, exports) open through the page-open request below instead.
           let foreign = false;
-          try { foreign = (contents.mainFrame?.framesInSubtree || []).some(frame => foreignFrame(frame.url, origin)); } catch { foreign = true; }
+          try { foreign = (contents.mainFrame?.framesInSubtree || []).some(frame => foreignFrame(frame.origin, origin)); } catch { foreign = true; }
           if (foreign) return { action: 'deny' };
           const kind = popupKind(url, origin);
           if (kind === 'download') { contents.downloadURL(url); return { action: 'deny' }; }
@@ -561,14 +590,18 @@ else {
         if (operation === 'state') return web.on;
         if (operation === 'off') {
           web.on = false; web.confirmed.clear(); broadcastWeb();
-          // Pages still loaded after the panel removed them lose their binding.
-          setTimeout(() => {
-            for (const host of shells.values()) {
-              let foreign = false;
-              try { foreign = host.contents.mainFrame.framesInSubtree.some(frame => foreignFrame(frame.url, origin)); } catch {}
-              if (foreign) agentGateway?.close(host.contents.id);
+          // Cut connections already open (streams, sockets), then unload any web page still loaded (the panel unloads
+          // its own; this is the fallback). The conversation and the case Host are left alone.
+          void localSession.closeAllConnections().catch(() => {});
+          for (const host of shells.values()) {
+            let frames = [];
+            try { frames = host.contents.mainFrame.framesInSubtree; } catch {}
+            for (const frame of frames) {
+              let web = false;
+              try { web = /^https?:/.test(frame.origin) && frame.origin !== origin; } catch {}
+              if (web) void frame.executeJavaScript('location.replace("about:blank")').catch(() => {});
             }
-          }, 1000);
+          }
           return false;
         }
         if (operation !== 'on') throw Error('不可用');
