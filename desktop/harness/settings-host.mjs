@@ -685,6 +685,8 @@ export function apply(ctx) {
       // In the Agent workbench the Host is sandboxed (no system opens) and the embedded conversation is Chinese only,
       // so the config-file opener and the interface-language row would be controls that do nothing.
       if(workbench)delete view.fields.language;
+      // Provider changes would land outside the settings the policy accepts and reach no case Host yet.
+      if(workbench)view.providersLocked=true;
       return view;
     }
     async function operate(message) {
@@ -700,6 +702,7 @@ export function apply(ctx) {
       const action = message.action;
       if (message.operation !== 'change' || !action || typeof action !== 'object' || Array.isArray(action)) fail();
       if(action.type==='readModelPage')return read(true);
+      if(workbench&&action.type!=='set'&&action.type!=='readCatalog')fail('DSH_UNAVAILABLE');
       if(action.type==='readCatalog')return readCatalog(host,action.id);
       if (action.type === 'openConfig') {
         const controller = controllerRef(host);

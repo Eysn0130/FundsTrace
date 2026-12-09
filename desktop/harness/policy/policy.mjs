@@ -90,8 +90,8 @@ const oneOf = (...values) => value => values.includes(value);
 const between = (min, max) => value => Number.isInteger(value) && value >= min && value <= max;
 export const USER_SETTINGS = Object.freeze({
   'ui-theme': {fontSize: between(10, 22), codeFontSize: between(10, 16), terminalFontSize: between(10, 20),
-    textFontFamily: plain, codeFontFamily: plain, terminalFontFamily: plain, preference: plain},
-  'locale': {preference: plain},
+    textFontFamily: plain, codeFontFamily: plain, terminalFontFamily: plain, preference: oneOf('light', 'dark', 'system')},
+  'locale': {preference: value => value === '' || (typeof value === 'string' && /^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$/.test(value))},
   'ui-chat': {transcriptView: oneOf('compact', 'standard', 'detailed', 'verbose'), collapseTiming: oneOf('completion', 'next-input'),
     foldedReplies: oneOf('all', 'final'), performanceUsage: oneOf('compact', 'detailed'), linkOpening: oneOf('sidebar', 'new-tab')},
   'ui-settings': {enabled: value => typeof value === 'boolean'},
@@ -105,16 +105,20 @@ export const USER_SETTINGS = Object.freeze({
  * expected undefined: check each value against its domain (the settings Host's own user layer).
  * expected object {rowId: {key: value}}: every carried value must equal Main's, and every expected one must be there.
  */
+// Theme and language belong to the embedded conversation, which sets them at run time from FundsTrace; they are
+// never carried by Main and are checked by domain in every Host.
+const RUNTIME_OWNED = new Set(['ui-theme', 'locale']);
 export function withoutUserSettings(rows, expected) {
   const seen = new Set();
   for (const row of rows) {
-    const spec = USER_SETTINGS[row.id];
+    const spec = Object.hasOwn(USER_SETTINGS, row.id) ? USER_SETTINGS[row.id] : undefined;
+    const exact = expected !== undefined && !RUNTIME_OWNED.has(row.id);
     if (!spec || row.config === undefined) continue;
     if (!row.config || typeof row.config !== 'object' || Array.isArray(row.config)) throw Error('Invalid user setting row ' + row.id);
     const rest = {};
     for (const [key, value] of Object.entries(row.config)) {
       if (!Object.hasOwn(spec, key)) { rest[key] = value; continue; }
-      if (expected === undefined) { if (!spec[key](value)) throw Error('Invalid user setting ' + row.id + '.' + key); }
+      if (!exact) { if (!spec[key](value)) throw Error('Invalid user setting ' + row.id + '.' + key); }
       else if (!Object.hasOwn(expected[row.id] || {}, key) || !isDeepStrictEqual(expected[row.id][key], value)) throw Error('Unexpected user setting ' + row.id + '.' + key);
       seen.add(row.id + '.' + key);
     }
@@ -133,7 +137,7 @@ export const withoutDisplayPreferences = rows => withoutUserSettings(rows);
 export function checkedUserSettings(settings) {
   const out = {};
   for (const [id, values] of Object.entries(settings || {})) {
-    const spec = USER_SETTINGS[id];
+    const spec = Object.hasOwn(USER_SETTINGS, id) && !RUNTIME_OWNED.has(id) ? USER_SETTINGS[id] : undefined;
     if (!spec || !values || typeof values !== 'object') throw Error('Invalid user setting row ' + id);
     for (const [key, value] of Object.entries(values)) {
       if (!Object.hasOwn(spec, key) || !spec[key](value)) throw Error('Invalid user setting ' + id + '.' + key);

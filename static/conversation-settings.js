@@ -356,7 +356,9 @@
               body.append(row('API 密钥',input,credentialHelp(provider)));
             }
           }
-          if(state.writable&&(state.providerTypes?.length||state.providers.some(p=>!p.configured)))body.append(button('＋ 添加模型提供商',()=>edit(null),'ft-provider-add'));
+          // Outside models are not connected in the Agent workbench yet (sending case data out needs consent first).
+          if(state.providersLocked){const row=el('div',undefined,'ft-pref-row'),text=el('div',undefined,'ft-pref-text');text.append(el('span','外部模型'),el('small','外部模型还未接入，对话使用本机模型。'));row.append(text);body.append(row)}
+          else if(state.writable&&(state.providerTypes?.length||state.providers.some(p=>!p.configured)))body.append(button('＋ 添加模型提供商',()=>edit(null),'ft-provider-add'));
         }
         if(focus)body.querySelector(focus==='defaultPreset'?'[name=ft-default-preset]:checked':'[data-preference="'+CSS.escape(focus)+'"]')?.focus({preventScroll:true});
       }

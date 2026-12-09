@@ -25,9 +25,9 @@ export async function seedDefaults(home, service) {
 
 // Settings page fields carried into case Hosts, by Harness row and key (the interface language stays Chinese in
 // the embedded conversation, and session logs are not mounted).
+// Font sizes and families share their row with the theme, which the embedded conversation owns at run time, so
+// they are not carried yet.
 const CARRIED = {
-  fontSize: ['ui-theme', 'fontSize'], codeFontSize: ['ui-theme', 'codeFontSize'], terminalFontSize: ['ui-theme', 'terminalFontSize'],
-  textFontFamily: ['ui-theme', 'textFontFamily'], codeFontFamily: ['ui-theme', 'codeFontFamily'], terminalFontFamily: ['ui-theme', 'terminalFontFamily'],
   transcriptView: ['ui-chat', 'transcriptView'], collapseTiming: ['ui-chat', 'collapseTiming'], foldedReplies: ['ui-chat', 'foldedReplies'],
   performanceUsage: ['ui-chat', 'performanceUsage'], linkOpening: ['ui-chat', 'linkOpening'], developerTools: ['ui-settings', 'enabled'],
   permission: ['permission', 'defaultPreset'], busyAction: ['ui-conversation', 'busyEnter'], defaultPreset: ['agent-preset-registry', 'selectedDefault'],
@@ -38,6 +38,8 @@ export function caseSettingsFrom(view) {
     const value = view?.fields?.[field]?.value;
     // Empty font families mean "system default": leave the row's own default in place.
     if (value === undefined || value === '') continue;
+    // Full access is not applied to case conversations until the maintainer decides whether to keep it.
+    if (field === 'permission' && value === 'danger-full-access') continue;
     (out[row] ||= {})[key] = value;
   }
   return out;

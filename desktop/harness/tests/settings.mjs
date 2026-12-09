@@ -30,6 +30,9 @@ try {
   assert.equal(view.fields.sessionLog, undefined, 'session logs are not mounted');
   assert.deepEqual(view.presets.map(preset => preset.id).sort(), ['minimal', 'ptc', 'standard']);
   await service.change({type: 'set', id: 'transcriptView', value: 'compact', revision: view.fields.transcriptView.revision});
+  view = await service.read();
+  // A row with a pinned base config too (the permission presets stay as they are).
+  await service.change({type: 'set', id: 'permission', value: 'read-only', revision: view.fields.permission.revision});
   service.close(); await host.stop();
 
   // Restart: the user layer is kept and accepted by the policy check (values inside their domains).
@@ -37,6 +40,8 @@ try {
   assert.equal(await seedDefaults(path.dirname(host.work), service), false);
   view = await service.read();
   assert.equal(view.fields.transcriptView.value, 'compact', 'the setting survives a restart');
+  assert.equal(view.fields.permission.value, 'read-only');
+  assert.equal(view.providersLocked, true);
   assert.equal(view.fields.developerTools.value, false);
   current = caseSettingsFrom(view);
   service.close(); await host.stop();

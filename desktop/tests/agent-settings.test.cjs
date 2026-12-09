@@ -52,6 +52,12 @@ test('user settings: the settings Host is checked by domain, case Hosts must car
   assert.doesNotThrow(() => withoutUserSettings(rows(), expected));
   assert.throws(() => withoutUserSettings(rows(), { 'ui-chat': { transcriptView: 'compact' } }), /Unexpected user setting permission.defaultPreset/);
   assert.throws(() => withoutUserSettings([{ id: 'web-runtime', name: 'w' }], expected), /Missing user setting/);
+  // Theme and language belong to the embedded conversation: checked by domain even in exact mode, never carried.
+  assert.doesNotThrow(() => withoutUserSettings([...rows(), { id: 'locale', name: 'l', config: { preference: 'zh' } },
+    { id: 'ui-theme', name: 't', config: { preference: 'light' } }], expected));
+  assert.throws(() => withoutUserSettings([{ id: 'ui-theme', name: 't', config: { preference: 'neon' } }], {}), /Invalid user setting ui-theme/);
+  assert.throws(() => checkedUserSettings({ 'ui-theme': { fontSize: 14 } }), /Invalid user setting row ui-theme/);
+  assert.throws(() => checkedUserSettings({ constructor: { a: 1 } }), /Invalid user setting row/);
   // Non-user keys are never accepted as settings.
   assert.throws(() => checkedUserSettings({ 'web-runtime': { openBrowser: true } }), /Invalid user setting row/);
   assert.throws(() => checkedUserSettings({ 'ui-chat': { arbitrary: 1 } }), /Invalid user setting ui-chat.arbitrary/);
@@ -62,7 +68,17 @@ test('the settings page values map to case Host rows, leaving empty font familie
   const { caseSettingsFrom } = await load();
   assert.deepEqual(caseSettingsFrom({ fields: {
     transcriptView: { value: 'verbose' }, textFontFamily: { value: '' }, developerTools: { value: false },
-    permission: { value: 'workspace-write' }, language: { value: 'en' }, defaultPreset: { value: 'standard' } } }), {
+    permission: { value: 'workspace-write' }, language: { value: 'en' }, defaultPreset: { value: 'standard' }, fontSize: { value: 18 } } }), {
     'ui-chat': { transcriptView: 'verbose' }, 'ui-settings': { enabled: false },
     permission: { defaultPreset: 'workspace-write' }, 'agent-preset-registry': { selectedDefault: 'standard' } });
+  // Full access is not carried to case conversations until the maintainer decides.
+  assert.deepEqual(caseSettingsFrom({ fields: { permission: { value: 'danger-full-access' } } }), {});
+});
+
+test('user setting rows never overlap rows the offline policy pins', async () => {
+  const { USER_SETTINGS } = await policy();
+  const source = fs.readFileSync(path.join(__dirname, '..', 'harness', 'policy', 'policy.mjs'), 'utf8');
+  const pinned = new Set([...source.slice(source.indexOf('const disabledRows'), source.indexOf('];', source.indexOf('const disabledRows'))).matchAll(/'([a-z0-9-]+)'/g)].map(m => m[1]));
+  for (const id of ['preset-standard', 'preset-ptc', 'preset-minimal', 'web-runtime', 'subagent-model-selection-settings', 'agent-default-model']) pinned.add(id);
+  for (const id of Object.keys(USER_SETTINGS)) assert.equal(pinned.has(id), false, id);
 });

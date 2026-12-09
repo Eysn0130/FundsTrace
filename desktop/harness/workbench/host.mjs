@@ -136,7 +136,9 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout});
     // A case Host carries exactly the settings page's values (whole rows, read-only home root); the settings Host
     // carries its own user layer, checked against the allowed domains.
-    const caseSettings=role==='case' ? ((await userSettings?.().catch(()=>undefined)) || {}) : undefined;
+    // Fail closed: when settings are expected but cannot be read, the case does not start with upstream defaults.
+    const caseSettings=role==='case' ? (userSettings ? await userSettings() : {}) : undefined;
+    if(role==='case' && (!caseSettings || typeof caseSettings!=='object')) throw Error('Settings unavailable');
     const settingsYaml=caseSettings ? await userSettingsPatch({runtimeDir,dump:base.stdout,settings:caseSettings}) : '';
     const insert=entries.map(e=>'    - id: '+e.id+'\n      name: '+JSON.stringify(e.name)+(e.config?'\n      config: '+JSON.stringify(e.config):'')).join('\n');
     await writeFile(patch,yaml.trimEnd()+'\n'+overlay+(settingsYaml?settingsYaml.trimEnd()+'\n':'')+'\n- insert:\n'+insert+'\n',{mode:0o600});
