@@ -12,14 +12,14 @@ window.__ModuleLoader__.load({
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const failure = result => Error(result?.error?.message || result?.error?.code || '操作未受理');
     return {
-      inject: ['slots', 'sessions', 'workspaces', 'uiWorkspace', 'theme', 'locale', 'modelDirectories', 'remote', 'remote.permissionPresets', 'sidebarRight'],
+      inject: ['slots', 'sessions', 'workspaces', 'uiWorkspace', 'theme', 'locale', 'modelDirectories', 'remote', 'remote.permissionPresets', 'sidebarRight', 'conversation'],
       apply(ctx) {
         // The Agent panel's 插件 and 自动化 pages host the official managers in this frame.
         const managed = {'#fundstrace-plugins': 'plugins', '#fundstrace-schedules': 'schedules'}[location.hash];
         if (managed) return mountManagement(ctx, managed);
         const Empty = () => null;
         // Each replaced surface has a FundsTrace counterpart in the parent panel.
-        for (const name of ['sidebar', 'conversation.header', 'conversation.composer.bar',
+        for (const name of ['sidebar', 'conversation.header',
           'conversation.hero.brand.mark', 'conversation.hero.workspace', 'conversation.hero.agentPreset']) {
           ctx.slots.inject(name, () => ctx.slots.register({name, priority: -100}, Empty));
         }
@@ -28,7 +28,15 @@ window.__ModuleLoader__.load({
         // The FundsTrace panel draws its own empty state, header and composer over this view.
         const style = document.createElement('style');
         style.textContent = [
-          'html[data-ft-embed] [data-content-phase=hero] [data-composer-seat],html[data-ft-embed] [data-home-whale]{display:none!important}',
+          'html[data-ft-embed] [data-home-whale]{display:none!important}',
+          // A new Session shows only the upstream composer at the bottom; the panel draws the avatar above it.
+          'html[data-ft-embed] [data-content-phase=hero] [data-slot="conversation.session"]{display:none!important}',
+          'html[data-ft-embed] [data-content-phase=hero] [data-conversation-scroll]{display:flex!important;flex-direction:column;justify-content:flex-end;height:100%;box-sizing:border-box;overflow:hidden!important}',
+          'html[data-ft-embed] [data-content-phase=hero] [data-composer-seat]{margin-top:auto;padding-inline:16px!important}',
+          'html[data-ft-embed] [data-content-phase=hero] [data-composer-seat] :is([class*="_headline"],[class*="_footer"]){display:none!important}',
+          'html[data-ft-embed] [data-content-phase=hero] [data-composer-seat] :is([class*="_stack"],[class*="_root"]){gap:0!important;padding:0!important;margin:0!important;min-height:0!important}',
+          'html[data-ft-embed] [data-content-phase=hero] [data-composer-seat] :is([class*="_hero"],[class*="_composerHero"],[class*="_root"]){height:auto!important;padding-bottom:0!important}',
+          'html[data-ft-embed] [data-content-phase=hero] [data-composer-seat] [class*="_heroWorkspaceRow"]{display:none!important}',
           'html[data-ft-embed] [data-conversation-scroll]{padding-top:var(--agent-chrome-inset,0px)}',
           // Messages scrolled under the panel header (avatar and buttons) fade out instead of showing through it.
           'html[data-ft-embed=""] [data-conversation-scroll]{-webkit-mask-image:linear-gradient(to bottom,transparent 0,transparent calc(var(--agent-chrome-inset,0px) - 2px),#000 calc(var(--agent-chrome-inset,0px) + 14px));mask-image:linear-gradient(to bottom,transparent 0,transparent calc(var(--agent-chrome-inset,0px) - 2px),#000 calc(var(--agent-chrome-inset,0px) + 14px))}',
@@ -59,6 +67,7 @@ window.__ModuleLoader__.load({
         document.head.append(style);
         ctx.effect(() => () => style.remove(), 'fundstrace: embed style');
         ctx.locale.setLocale('zh');
+        if (!previewing) composerSkin(ctx);
 
         const listeners = new Set();
         let current = null, watched = null, unwatch = () => {}, queued = false;
@@ -102,6 +111,16 @@ window.__ModuleLoader__.load({
           });
         }
         ctx.effect(() => ctx.sessions.list.subscribe(emit), 'fundstrace: session list');
+        // Upstream navigation (branching a message, opening a referenced or subagent Session) moves the main view;
+        // the panel follows it so its session row, avatar and canvas binding stay with what is shown.
+        if (!previewing) {
+          const follow = new MutationObserver(() => {
+            const shown = document.querySelector('[data-conversation-variant=main][data-conversation-session]')?.dataset.conversationSession;
+            if (shown && current && shown !== current && ctx.sessions.list.getSnapshot().byId[shown]) { current = shown; emit(); }
+          });
+          follow.observe(document.body, {subtree: true, attributes: true, attributeFilter: ['data-conversation-session'], childList: true});
+          ctx.effect(() => () => follow.disconnect(), 'fundstrace: follow navigation');
+        }
         ctx.effect(() => ctx.workspaces.list.subscribe(emit), 'fundstrace: workspace list');
         ctx.effect(() => () => { unwatch(); listeners.clear(); delete window.FundsHarnessEmbed; }, 'fundstrace: bridge');
 
@@ -279,6 +298,17 @@ window.__ModuleLoader__.load({
             if (!result.ok) throw failure(result);
             return result.value.matched;
           },
+          // A 成果 file goes into the current draft as the same file chip an @ reference makes.
+          reference(path) {
+            const b = binding(current);
+            if (!b || typeof path !== 'string' || !path || /[\u0000-\u001f\u007f-\u009f"]/u.test(path)) return false;
+            const input = ctx.conversation.input.for(b.ctx);
+            if (!input.canInsertReferences()) return false;
+            const mention = /\s/u.test(path) ? '@"' + path + '"' : '@' + path;
+            const ok = input.addReferences([{source: 'reference', ref: mention, label: path.split('/').pop(), appearance: 'file', clipboardText: mention}]);
+            if (ok) input.focus?.();
+            return ok;
+          },
           async stop(id) {
             const result = await (await face(id)).cancel();
             if (!result.ok) throw failure(result);
@@ -293,6 +323,7 @@ window.__ModuleLoader__.load({
           unarchive: id => ctx.uiWorkspace.unarchiveSession(id),
           pin: id => ctx.uiWorkspace.pinSession(id),
           unpin: id => ctx.uiWorkspace.unpinSession(id),
+          fork: id => ctx.uiWorkspace.forkSession(id),
           async models(id) {
             await face(id);
             const directory = ctx.modelDirectories.directoryFor(id);
@@ -318,6 +349,7 @@ window.__ModuleLoader__.load({
           },
           appearance({theme, tokens}) {
             if (theme === 'dark' || theme === 'light') ctx.theme.setTheme(theme);
+            mirrorAppearance();
             if (tokens) {
               restoreTokens();
               restoreTokens = ctx.theme.overrideTokens('fundstrace', tokens);
@@ -331,6 +363,100 @@ window.__ModuleLoader__.load({
 });
 // Ported from the paired-preview settings surface: the parent page draws the
 // FundsTrace-style overview; DSH owns plugin cards, task data, editors and RPC.
+// The panel's appearance variables, resolved in the panel page, for the restyled upstream composer.
+const MIRRORED = ['accent', 'accent-link', 'action-fill', 'action-hover', 'action-on', 'muted', 'text-primary',
+  'selection-surface', 'focus-ring', 'shadow-color', 'font-size-body', 'line-height-body', 'font-size-meta',
+  'line-height-meta', 'composer-face', 'composer-edge', 'control-highlight', 'surface-raised', 'border', 'menu-shadow', 'interaction-ease'];
+function mirrorAppearance() {
+  try {
+    const footer = window.parent.document.querySelector('footer');
+    if (!footer) return;
+    const style = window.parent.getComputedStyle(footer), root = document.documentElement.style;
+    for (const name of MIRRORED) {
+      const value = style.getPropertyValue('--' + name).trim();
+      if (value) root.setProperty('--ft-' + name, value);
+    }
+  } catch { /* Not inside the FundsTrace panel. */ }
+}
+
+// The upstream composer keeps every interaction (quotes, @ references, / commands, attachments,
+// drafts, history, queue and steer, stop, context meter); FundsTrace only lays it out as the
+// confirmed capsule and tells the panel where its top edge is, so the case/canvas row sits on it.
+function composerSkin(ctx) {
+  const C = 'html[data-ft-embed=""] [data-composer-card]';
+  const expanded = `${C}:is(:not(:has([data-composer-placeholder])),:has([data-slot^="conversation.input.attach"] > *),:has([data-slot="conversation.input.plan"] > *))`;
+  const style = document.createElement('style');
+  style.textContent = [
+    'html[data-ft-embed=""] [data-composer-seat]{padding-top:30px!important;padding-bottom:18px!important}',
+    `${C}{display:grid!important;grid-template-columns:44px minmax(0,1fr) auto;grid-template-areas:"attach draft trail";align-items:center;gap:0;`
+      + 'min-height:44px;padding:0 8px 0 0!important;border-radius:35px!important;border:1px solid var(--ft-composer-edge)!important;'
+      + 'background:var(--ft-composer-face)!important;box-shadow:0 3px 10px -5px var(--ft-shadow-color)!important;transition:border-radius .18s}',
+    `${C} > :is([class*="_row"],[class*="_accessory"]),${C} [class*="_tools"]:not([hidden]){display:contents!important}`,
+    `${C} [class*="_tools"][hidden]{display:none!important}`,
+    `${C} > [data-slot^="conversation.input.attach"]{grid-area:files;min-width:0}`,
+    `${C} [data-input-scroll]{grid-area:draft;min-width:0;max-height:26px;padding:0!important;margin:0!important;overflow:hidden!important;scrollbar-width:thin}`,
+    // The model choice reads as the confirmed text chooser (name and chevron, no icon).
+    `${C} [data-slot="conversation.input.model"] button{display:inline-flex!important;align-items:center;gap:4px;min-height:28px;padding:0 5px!important;border-radius:7px!important;color:var(--ft-muted)!important;background:transparent!important;font-size:var(--ft-font-size-meta)!important;line-height:var(--ft-line-height-meta)!important;white-space:nowrap;max-width:none!important}`,
+    `${C} [data-slot="conversation.input.model"] button:is(:hover,:focus-visible,[aria-expanded=true]){color:var(--ft-text-primary)!important;background:var(--ft-selection-surface)!important}`,
+    `${C} [data-slot="conversation.input.model"] [class*="_triggerIcon"]{display:none!important}`,
+    `${C} [data-slot="conversation.input.model"] [class*="_triggerLabel"]{display:inline!important;max-width:16em;overflow:hidden;text-overflow:ellipsis}`,
+    `${C} :is([data-composer-input],[data-composer-placeholder]){font-size:var(--ft-font-size-body)!important;line-height:var(--ft-line-height-body)!important;padding:3px 1px!important;min-height:0!important}`,
+    `${C} [data-composer-placeholder]{color:transparent!important;inset:0 auto auto 0!important;white-space:nowrap}`,
+    `${C} [data-composer-placeholder]::before{content:"询问循迹";color:var(--ft-muted)}`,
+    `${expanded} [data-composer-placeholder]::before{content:"输入消息…"}`,
+    `${C} [data-composer-input]{caret-color:var(--ft-accent-link);width:100%}`,
+    `${C} [data-input-scroll] > *{width:100%}`,
+    `${C} button[class*="_add"]{grid-area:attach;justify-self:center;width:40px!important;height:40px!important;border-radius:50%!important;color:var(--ft-text-primary)!important;background:transparent!important}`,
+    `${C} [class*="_modes"]{grid-area:modes;display:none!important}`,
+    `${C} > [class*="_row"] [data-slot="conversation.input.left"]{grid-area:left;display:none!important}`,
+    `${C} [class*="_trailing"]{grid-area:trail;display:flex!important;align-items:center;gap:6px;min-width:0}`,
+    `${C} button[class*="_primary"]{width:28px!important;height:28px!important;border-radius:50%!important;background:var(--ft-action-fill)!important;color:var(--ft-action-on)!important;box-shadow:inset 0 1px #ffffff26}`,
+    `${C} button[class*="_primary"]:hover:enabled{background:var(--ft-action-hover)!important}`,
+    `${C} button[class*="_primary"]:disabled{background:color-mix(in srgb,var(--ft-action-fill) 32%,var(--ft-composer-face))!important;color:var(--ft-muted)!important;box-shadow:none}`,
+    `${C} :is(button,[role=button]):focus-visible{outline:2px solid var(--ft-focus-ring)!important;outline-offset:2px}`,
+    // Expanded: attachments, then the message, then the controls row (as the confirmed design).
+    `${expanded}{grid-template-columns:30px auto minmax(0,1fr) auto;grid-template-areas:"files files files files" "draft draft draft draft" "attach modes left trail";`
+      + 'align-items:start;min-height:108px;padding:13px 11px 10px 14px!important;border-radius:19px!important;row-gap:0}',
+    `${expanded} [data-input-scroll]{max-height:92px;min-height:28px;margin-bottom:8px!important;overflow:auto!important}`,
+    `${expanded} button[class*="_add"]{align-self:center;width:29px!important;height:29px!important;background:var(--ft-control-highlight)!important}`,
+    `${expanded} [class*="_modes"]{display:flex!important;align-self:center;align-items:center;gap:4px}`,
+    `${expanded} > [class*="_row"] [data-slot="conversation.input.left"]{display:flex!important;align-self:center;align-items:center;min-width:0}`,
+    `${expanded} [class*="_trailing"]{align-self:center}`,
+    `${expanded} button[class*="_primary"]{width:32px!important;height:32px!important}`,
+    'html[data-ft-embed=""] [data-composer-dock]{padding-inline:14px;min-height:0}',
+    // Reference and command menus read on a solid FundsTrace surface.
+    'html[data-ft-embed=""] [data-composer-overlay] :is([role=listbox],[role=menu]){background:var(--ft-surface-raised)!important;border:1px solid var(--ft-border)!important;box-shadow:var(--ft-menu-shadow)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}',
+    `${C} [class*="_modes"] button{min-height:28px;padding:0 5px!important;border-radius:7px!important;background:transparent!important;color:var(--ft-muted)!important;font-size:var(--ft-font-size-meta)!important}`,
+    `${C} [class*="_modes"] button:is(:hover,:focus-visible,[aria-expanded=true]){color:var(--ft-text-primary)!important;background:var(--ft-selection-surface)!important}`,
+    // The capsule's corner change is motion only when the person allows it.
+    '@media (prefers-reduced-motion:no-preference){html[data-ft-embed=""] [data-composer-card]{transition:border-radius .18s var(--ft-interaction-ease,ease)}}',
+    '@media (forced-colors:active){html[data-ft-embed=""] [data-composer-card]{border-color:CanvasText!important}}',
+  ].join('\n');
+  document.head.append(style);
+  mirrorAppearance();
+  // Tell the panel where the capsule's top edge is, so the case/canvas row stays attached to it.
+  let reported = null;
+  const report = () => {
+    const card = document.querySelector('[data-composer-seat] [data-composer-card]');
+    const top = card && card.getClientRects().length ? Math.round(innerHeight - card.getBoundingClientRect().top) : null;
+    // An open menu or popover over the capsule takes the case/canvas row's place while it is open.
+    const menu = [...document.querySelectorAll('[role=listbox],[role=menu],[role=dialog]')].some(node => node.getClientRects().length);
+    const key = top + '|' + menu;
+    if (key === reported) return;
+    reported = key;
+    try { window.parent.FundsComposerTop?.(window, top, menu); } catch { /* Panel not ready. */ }
+  };
+  const sizes = new ResizeObserver(report);
+  const watch = new MutationObserver(() => {
+    const card = document.querySelector('[data-composer-seat] [data-composer-card]');
+    if (card && !card.dataset.ftWatched) { card.dataset.ftWatched = ''; sizes.observe(card); }
+    report();
+  });
+  watch.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'data-state', 'open']});
+  window.addEventListener('resize', report);
+  ctx.effect(() => () => { style.remove(); sizes.disconnect(); watch.disconnect(); window.removeEventListener('resize', report); }, 'fundstrace: composer skin');
+}
+
 function mountManagement(ctx, mode) {
   const parentOrigin = location.origin;
   // Only the FundsTrace panel (same gateway origin) may host the managers; a cross-origin parent throws here.

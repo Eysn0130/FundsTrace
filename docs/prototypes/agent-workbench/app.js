@@ -87,7 +87,7 @@ const bots = liveMode ? connectLive(avatar, () => {
   $('#short').textContent=active.short; resize(); syncBeam();
   if(active.harnessId&&!active.composer&&!active.composerAsked){active.composerAsked=true;void loadAccess(active)}
  }
-}, {sessions, createSession}) : connectBotSessions(avatar, embedded ? parent.agentPreviewDock.botPort : 0, background => {
+}, {sessions, createSession, activate: s => activate(s)}) : connectBotSessions(avatar, embedded ? parent.agentPreviewDock.botPort : 0, background => {
  if(background){navigation?.refresh();return}
  if (active) { resize(); syncBeam(); }
 });
@@ -121,7 +121,8 @@ function bindFrame(s){
  f.addEventListener('load', () => {
   syncTranscriptInsets(f);
   if (embedded) window.parent.FundsConversationShortcuts?.attachWindow(f.contentWindow);
-  f.contentDocument.addEventListener('keydown',stopShortcut,true);
+  // Live sessions use the upstream double-Esc stop, which already steps aside for menus and approval cards.
+  if(!liveMode)f.contentDocument.addEventListener('keydown',stopShortcut,true);
   for (const type of ['pointerdown','keydown','wheel']) f.contentDocument.addEventListener(type,avatar.onPresence,{passive:true});
   f.contentDocument.addEventListener('pointerdown', () => { closePop(); closeComposerMenus(); scopePicker.close(); navigation?.outside(); });
   // An exposed gutter belongs to the transcript even beside a composited iframe overlay.

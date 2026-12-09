@@ -393,6 +393,9 @@
     caseKey: id => id + '.' + caseStamp(id),
     // 在对话中引用: the workspace-relative name goes into the open conversation's draft.
     quote(id) {
+      if (dock.hidden) return false;
+      const live = current?.contentWindow?.FundsLiveReference;
+      if (live) return live(id);
       const draft = current?.contentWindow?.document.querySelector('#draft');
       if (!draft || dock.hidden) return false;
       const text = '`' + id + '` ';

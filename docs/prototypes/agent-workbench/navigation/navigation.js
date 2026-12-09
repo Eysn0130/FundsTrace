@@ -186,10 +186,11 @@ export function mountNavigation({work,panel,sessions,createSession,activate,curr
       [s.pinned?'取消置顶':'置顶会话',s.pinned?'unpin':'pin',()=>togglePin(s)],
       ['重命名','pencil',()=>prompt('重命名会话',s.name,'保存',async name=>{if(!await persistEdit(s,{op:'rename',title:name}))return;s.manuallyNamed=true;s.name=name;s.short=name.slice(0,4);if(s.frame)s.frame.title=name;if(s===current())activate(s);else render()})],
       [s.unread?'标为已读':'标为未读','eye',()=>{s.unread=!s.unread;render()}],
-      [hasSdk?'复制可见记录':'分叉会话','network',()=>fork(s),undefined,Boolean(live)||!s.messages.length&&!['review','usd'].includes(s.seed)],
+      live?['分叉会话','network',async()=>{try{await live.fork(s)}catch{notify('会话未分叉，请重试')}},undefined,!s.harnessId||s.botRow?.running]
+        :[hasSdk?'复制可见记录':'分叉会话','network',()=>fork(s),undefined,!s.messages.length&&!['review','usd'].includes(s.seed)],
     ];
     if(sort==='manual'&&!s.archived)items.push(['上移','chevron-up',()=>reorder(s,-1),undefined,i===0],['下移','chevron-down',()=>reorder(s,1),undefined,i===group.length-1]);
-    items.push(['复制会话 ID','copy',async()=>{try{await navigator.clipboard.writeText(s.id);notify('已复制会话 ID')}catch{notify('浏览器未允许复制')}}],
+    items.push(['复制会话 ID','copy',async()=>{try{await navigator.clipboard.writeText(s.harnessId||s.id);notify('已复制会话 ID')}catch{notify('浏览器未允许复制')}}],
       [s.archived?'取消归档':'归档会话','folder',()=>requestArchive(s)],
       ['删除','trash',()=>removeChat(s),undefined,s.submitting||s.historyPending||s.botRow?.running]);
     menu(b,items);

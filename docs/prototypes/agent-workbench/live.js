@@ -7,13 +7,23 @@ export function liveAvailable() {
   return window.parent !== window && Boolean(dock()?.harness);
 }
 
-export function connectLive(avatar, invalidate, {sessions, createSession, onSessions}) {
+export function connectLive(avatar, invalidate, {sessions, createSession, onSessions, activate}) {
   const host = document.querySelector('#transcripts');
   const frame = document.createElement('iframe');
   frame.title = '循迹会话 · DeepSeek Harness';
   frame.className = 'harness-live';
   host.append(frame);
   let embed = null, workspaceId = null, active = null, visible = true, state = null, epoch = 0, creating = 0;
+  // The upstream composer inside the frame is the input; the panel keeps only the case/canvas row on top of it.
+  let composerTop = null, composerMenu = false;
+  const syncComposer = () => {
+    const on = composerTop != null && frame.style.visibility !== 'hidden';
+    document.documentElement.toggleAttribute('data-upstream-composer', on);
+    document.documentElement.toggleAttribute('data-upstream-menu', on && composerMenu);
+    if (on) document.querySelector('footer')?.style.setProperty('--upstream-top', composerTop + 'px');
+  };
+  window.FundsLiveReference = path => Boolean(embed?.reference(path));
+  window.FundsComposerTop = (sender, top, menu = false) => { if (sender !== frame.contentWindow) return; composerTop = top; composerMenu = menu; syncComposer(); };
   const known = new Map();
   // Canvas ownership is FundsTrace metadata; Sessions without a mark belong to the first canvas.
   const mapKey = 'fundstrace.agent.canvas.' + dock().caseOf(window);
@@ -35,6 +45,9 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     state = next;
     dock().activity?.(window, next.sessions.filter(item => item.workspaceId === workspaceId)
       .map(item => ({id: item.id, title: item.title || item.displayTitle || '', running: Boolean(item.running), updatedAt: item.updatedAt || 0})));
+    // A Session upstream navigated to from this canvas (a branch, for instance) joins this canvas when nobody owns it.
+    const shown = next.current && active?.harnessId !== next.current ? next.current : null;
+    if (shown && owners()[shown] == null) claim(shown);
     const map = owners();
     const mine = next.sessions.filter(item => item.workspaceId === workspaceId && (map[item.id] ?? '0') === canvas && !(item.blank && !item.title && !known.has(item.id) && ![...sessions.values()].some(s => s.harnessId === item.id)));
     for (const item of mine) {
@@ -42,14 +55,15 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       if (!session) {
         // A Session this panel is creating is claimed when its id returns.
         if (creating) continue;
-        session = createSession(item.displayTitle || '新会话', (item.displayTitle || '新会话').slice(0, 4), 'live', item.id);
+        const label = item.title || (item.blank ? '新会话' : item.displayTitle) || '新会话';
+        session = createSession(label, label.slice(0, 4), 'live', item.id);
         session.harnessId = item.id;
       }
       known.set(item.id, session);
       session.harness = item;
       session.rowVersion ??= 0;
       if (!session.manuallyNamed || item.title) {
-        session.name = item.title || item.displayTitle || session.name;
+        session.name = item.title || (item.blank ? '新会话' : item.displayTitle) || session.name;
         session.short = session.name.slice(0, 4);
       }
       session.touched = item.updatedAt || session.touched;
@@ -72,6 +86,8 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       if (!mine.some(item => item.id === id) && sessions.get(session.id) === session && session !== active) { sessions.delete(session.id); known.delete(id); }
     }
     onSessions?.();
+    const target = shown && [...sessions.values()].find(s => s.harnessId === shown);
+    if (target && target !== active) activate?.(target);
     invalidate();
   }
   const ready = (async () => {
@@ -103,12 +119,21 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     session.creating ??= (async () => {
       creating++;
       try {
-        const id = await embed.start(workspaceId);
+        // Reuse this canvas's unsent blank Session before asking Harness for one, so reloads do not pile up blanks.
+        const held = id => [...sessions.values()].some(other => other !== session && other.harnessId === id);
+        const map = owners();
+        const spare = state?.sessions.find(item => item.workspaceId === workspaceId && item.blank && !item.title && !item.archived
+          && (map[item.id] ?? canvas) === canvas && !held(item.id));
+        const id = spare ? spare.id : await embed.start(workspaceId);
+        // Harness hands back its existing blank Session; an empty panel session already holding it gives way.
+        for (const other of sessions.values()) {
+          if (other !== session && other.harnessId === id && !other.turns && other !== active) { sessions.delete(other.id); known.delete(id); }
+        }
         claim(id);
         session.harnessId = id;
         if (session.manuallyNamed) await embed.rename(session.harnessId, session.name).catch(() => {});
       } finally { creating--; session.creating = null; }
-      if (session === active) { frame.style.visibility = ''; embed.open(session.harnessId); }
+      if (session === active) { frame.style.visibility = ''; syncComposer(); embed.open(session.harnessId); }
       return session.harnessId;
     })();
     return session.creating;
@@ -125,7 +150,10 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       avatar.state(session.botRow?.phase || 'ready', true, session.botBase);
       // A panel session without a Harness Session yet shows the panel's own empty state.
       frame.style.visibility = session.harnessId ? '' : 'hidden';
+      syncComposer();
       if (session.harnessId) void ready.then(() => embed.open(session.harnessId));
+      // A new panel session gets its Harness Session at once, so even the first message uses the upstream composer.
+      else void sessionFor(session).catch(() => {});
     },
     show(next) { visible = next; },
     online() { return Boolean(embed); },
@@ -175,6 +203,14 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
       await ready;
       if (!session.harnessId) return;
       return archived ? embed.archive(session.harnessId, stopActivity) : embed.unarchive(session.harnessId);
+    },
+    // Upstream fork: the copy opens in the main view and the panel follows it into this canvas.
+    async fork(session) {
+      await ready;
+      if (!session.harnessId) return;
+      const id = await embed.fork(session.harnessId);
+      claim(id);
+      embed.open(id);
     },
     async pin(session, pinned) {
       await ready;

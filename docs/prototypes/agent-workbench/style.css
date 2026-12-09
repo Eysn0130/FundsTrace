@@ -242,3 +242,10 @@ html[data-ft-theme=light] button:hover { color:var(--text-primary); }
 #model :is(.model-name,.model-short){max-width:clamp(4.2em,26vw,15em);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 
 #modelMenu button[role=switch]::after{display:none}
+
+/* Live sessions type into the upstream composer (all of its interactions); the case/canvas row rests on its top edge. */
+html[data-upstream-composer] footer{bottom:var(--upstream-top,18px)}
+html[data-upstream-composer] footer .composer{display:none}
+html[data-upstream-composer] footer .scope{margin-bottom:0;padding-bottom:3px}
+html[data-upstream-composer] footer :is(#commandState,#sessionMode){display:none}
+html[data-upstream-menu] footer .scope{visibility:hidden}
