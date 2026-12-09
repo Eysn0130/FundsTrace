@@ -148,6 +148,7 @@ export function workbenchSettings({startHost, onChange, snapshotFile, idleMs = 1
       clearTimeout(idle);
       controller?.abort();
       await opening?.catch(() => {});
+      await stopping;
       const record = active;
       if (!record) return true;
       record.service.close();

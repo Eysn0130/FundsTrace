@@ -129,14 +129,16 @@ else {
       async function publicName(url) {
         const host = resolvableHost(url);
         if (net.isIP(host)) return publicAddress(host);
-        const cached = web.resolved.get(host);
-        if (cached && cached.until > Date.now()) return cached.ok;
+        // Only refusals are remembered (briefly); an allowed name is resolved again each time, so a later answer
+        // pointing at a local address is still caught (Chromium's own cache serves the repeat lookups).
+        const refused = web.resolved.get(host);
+        if (refused && refused > Date.now()) return false;
         let ok = false;
         try {
           const answer = await localSession.resolveHost(host);
           ok = Boolean(answer?.endpoints?.length) && answer.endpoints.every(endpoint => publicAddress(endpoint.address));
         } catch { ok = false; }
-        web.resolved.set(host, { ok, until: Date.now() + 60000 });
+        if (!ok) web.resolved.set(host, Date.now() + 10000);
         return ok;
       }
       // First visit to a site (scheme, host and port): Main shows the full address and asks.
@@ -351,7 +353,10 @@ else {
           // Judged by the starting frame's origin: a web page, or an opaque child of one, never moves the app.
           let initiator;
           try { initiator = event.initiator; } catch { initiator = null; }
-          if (initiator === null || (initiator && foreignFrame(initiator.origin, origin))) { event.preventDefault(); return; }
+          let foreignLoaded = false;
+          try { foreignLoaded = contents.mainFrame.framesInSubtree.some(frame => foreignFrame(frame.origin, origin)); } catch { foreignLoaded = true; }
+          // A starting frame that is already gone counts as foreign only while a web page is loaded.
+          if ((initiator === null && foreignLoaded) || (initiator && foreignFrame(initiator.origin, origin))) { event.preventDefault(); return; }
           if (pageAllowed(url, origin)) return;
           event.preventDefault();
           // Older retained pages also use attachment links. Preserve only
@@ -589,17 +594,16 @@ else {
         if (quitting || !updates.allowed(event, origin, owned)) throw Error('不可用');
         if (operation === 'state') return web.on;
         if (operation === 'off') {
-          web.on = false; web.confirmed.clear(); broadcastWeb();
-          // Cut connections already open (streams, sockets), then unload any web page still loaded (the panel unloads
-          // its own; this is the fallback). The conversation and the case Host are left alone.
-          void localSession.closeAllConnections().catch(() => {});
+          web.on = false; web.confirmed.clear(); web.resolved.clear(); broadcastWeb();
+          // Unload any web page still loaded (the panel unloads its own first; this is the fallback), which ends its
+          // connections. The conversation, the app's own requests and the case Host are left alone.
           for (const host of shells.values()) {
             let frames = [];
             try { frames = host.contents.mainFrame.framesInSubtree; } catch {}
             for (const frame of frames) {
-              let web = false;
-              try { web = /^https?:/.test(frame.origin) && frame.origin !== origin; } catch {}
-              if (web) void frame.executeJavaScript('location.replace("about:blank")').catch(() => {});
+              let page = false;
+              try { page = /^https?:/.test(frame.origin) && frame.origin !== origin; } catch {}
+              if (page) void frame.executeJavaScript('location.replace("about:blank")').catch(() => {});
             }
           }
           return false;

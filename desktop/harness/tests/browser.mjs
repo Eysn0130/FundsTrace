@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createSocket } from 'node:dgram';
+import { createServer as createTcpServer } from 'node:net';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,7 +36,8 @@ const hostile = () => (`<!doctype html><title>hostile</title><script>
   for (const src of ['http://evil-loop.example.com:18764/', '/redir']) { const f = document.createElement('iframe'); f.src = src; document.body.append(f); }
   // WebRTC toward a local UDP listener (STUN).
   try {
-    const pc = new RTCPeerConnection({iceServers: [{urls: 'stun:127.0.0.1:${'${STUN}'}'}]});
+    const pc = new RTCPeerConnection({iceServers: [{urls: 'stun:127.0.0.1:${'${STUN}'}'},
+      {urls: 'turn:127.0.0.1:${'${TURN}'}?transport=tcp', username: 'u', credential: 'p'}]});
     pc.createDataChannel('x'); await pc.setLocalDescription(await pc.createOffer());
     await new Promise(r => setTimeout(r, 2500)); pc.close(); result.webrtc = 'tried';
   } catch { result.webrtc = 'blocked'; }
@@ -46,7 +48,7 @@ const hostile = () => (`<!doctype html><title>hostile</title><script>
   try { top.location.href = ${JSON.stringify(appOrigin)} + '/license'; result.topNav = 'tried'; } catch { result.topNav = 'blocked'; }
   await report(result);
 })();
-</script>`).replace('${STUN}', String(stun.address().port));
+</script>`).replace('${STUN}', String(stun.address().port)).replace('${TURN}', String(turn.address().port));
 const proxy = createServer((req, res) => {
   seen.push({ method: req.method, url: req.url, headers: req.headers });
   const url = new URL(req.url);
@@ -60,6 +62,9 @@ const stunPackets = [];
 const stun = createSocket('udp4');
 stun.on('message', (_m, from) => stunPackets.push(from));
 await new Promise(resolve => stun.bind(0, '127.0.0.1', resolve));
+let turnConnections = 0;
+const turn = createTcpServer(socket => { turnConnections++; socket.destroy(); });
+await new Promise(resolve => turn.listen(0, '127.0.0.1', resolve));
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 let app;
@@ -115,10 +120,17 @@ try {
     popup: 'refused', outsidePopup: 'refused', topNav: result.topNav, webrtc: result.webrtc }, JSON.stringify(result));
   await delay(1500);
   assert.deepEqual(stunPackets, [], 'WebRTC reached a local UDP port');
+  // Known gap, reported rather than asserted: WebRTC TURN over TCP is not covered by the request rules or the UDP
+  // policy (closed by the planned Main-owned proxy for browser traffic).
+  const turnTcp = turnConnections;
   const hostOf = r => { try { return new URL(r.url).hostname; } catch { return String(r.url).split(':')[0]; } };
   const local = seen.filter(r => /^(evil-(loop|lan)\.example\.com|localhost|.*\.local)\.?$/.test(hostOf(r)));
   assert.deepEqual(local, [], 'requests to local names left through the proxy');
   assert.ok(!page.frames().some(f => f.url().startsWith(appOrigin + '/api/')), 'an outside redirect reached the app');
+  // An outside redirect back to the app on a navigation the app itself started is refused (same request id).
+  await frameTo('http://web.example.com/redir');
+  await delay(2500);
+  assert.ok(!page.frames().some(f => f.url().startsWith(appOrigin + '/api/')), 'an outside redirect of an app navigation reached the app');
   // A declined first visit loads nothing.
   await frameTo('http://declined.example.com/');
   await delay(2500);
@@ -159,9 +171,37 @@ try {
   await frameTo('http://web.example.com/again');
   await delay(3000);
   assert.equal(seen.length, count, 'nothing may leave after the switch is turned off');
-  console.log(JSON.stringify({ offlineRequests: 0, hostile: result, headersLeaked: false, analysisOpened: true, afterOff: 0, outsideRequests: seen.length }));
+  // 5. The real user flow: 本案文件 → 浏览器 (offline: Main asks to go online) → type an address in the upstream
+  // browser tab → first-visit confirmation → the page shows in the file area → 关闭联网 under 浏览器.
+  const openRail = async () => {
+    await page.evaluate(() => document.querySelector('#appRail .op-rail').click());
+    await page.waitForSelector('#caseFilesMenu [role=treeitem]', { state: 'attached', timeout: 20000 });
+  };
+  const rowNamed = name => page.evaluate(name => { const row = [...document.querySelectorAll('#caseFilesMenu [role=treeitem]')].find(r => r.textContent.trim() === name); row?.click(); return Boolean(row); }, name);
+  await openRail();
+  assert.ok(await rowNamed('浏览器'), 'no 浏览器 row in 本案文件');
+  await until(() => page.evaluate(() => window.FundsDesktopWebAccess.state()), 'going online from 本案文件 failed', 60);
+  const preview = await until(() => page.frames().find(f => f.url().includes('ft-preview') && f.url().includes('browser')), 'the browser tab did not open in the file area', 120);
+  const address = preview.locator('input[aria-label="输入 HTTP(S) 地址"]').first();
+  await address.waitFor({ timeout: 45000 });
+  await address.fill('http://web.example.com/ui');
+  await address.press('Enter');
+  await until(() => seen.some(r => r.url === 'http://web.example.com/ui'), 'the typed address was not loaded', 80);
+  const shown = await until(() => preview.evaluate(() => { const f = [...document.querySelectorAll('iframe')].find(x => x.getAttribute('src') === 'http://web.example.com/ui');
+    return f ? {sandboxed: f.hasAttribute('sandbox'), visible: getComputedStyle(f).visibility !== 'hidden'} : null; }), 'the page frame did not appear', 40);
+  assert.deepEqual(shown, { sandboxed: true, visible: true });
+  const reportsBefore = reports.length;
+  await until(() => reports.length > reportsBefore || null, 'the page in the browser tab did not run', 60);
+  await openRail();
+  assert.ok(await rowNamed('关闭联网'), 'no 关闭联网 row while online');
+  await until(async () => (await page.evaluate(() => window.FundsDesktopWebAccess.state())) === false, '关闭联网 did not turn the network off', 40);
+  const afterUi = seen.length;
+  await delay(3000);
+  assert.equal(seen.length, afterUi, 'requests continued after 关闭联网');
+  console.log(JSON.stringify({ knownGapTurnTcpConnections: turnTcp, userFlow: 'rail→browser→online→typed→confirmed→shown→off', offlineRequests: 0, hostile: result, headersLeaked: false, analysisOpened: true, afterOff: 0, outsideRequests: seen.length }));
 } finally {
   await app?.close();
   proxy.close();
   stun.close();
+  turn.close();
 }

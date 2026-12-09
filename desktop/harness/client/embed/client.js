@@ -174,6 +174,13 @@ window.__ModuleLoader__.load({
         // A file or diff card opens in FundsTrace's main area instead of this narrow column.
         function forwardResource() {
           const record = ctx.sidebarRight.active();
+          // A browser tab opened here another way (upstream's shortcut) moves to the file area too.
+          if (record?.kind === 'browser') {
+            const dock = window.parent?.parent?.agentPreviewDock;
+            ctx.sidebarRight.close(record.id);
+            if (dock?.preview && current) dock.preview(window, {tab: 'browser', sessionId: current});
+            return;
+          }
           if (!record || !String(record.contentId).startsWith('dsh-resource://')) return;
           const dock = window.parent?.parent?.agentPreviewDock;
           if (!dock?.preview) return;
