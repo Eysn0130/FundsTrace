@@ -366,7 +366,8 @@ window.__ModuleLoader__.load({
 // The panel's appearance variables, resolved in the panel page, for the restyled upstream composer.
 const MIRRORED = ['accent', 'accent-link', 'action-fill', 'action-hover', 'action-on', 'muted', 'text-primary',
   'selection-surface', 'focus-ring', 'shadow-color', 'font-size-body', 'line-height-body', 'font-size-meta',
-  'line-height-meta', 'composer-face', 'composer-edge', 'control-highlight', 'surface-raised', 'border', 'menu-shadow', 'interaction-ease'];
+  'line-height-meta', 'composer-face', 'composer-edge', 'control-highlight', 'surface-raised', 'border', 'menu-shadow', 'interaction-ease',
+  'scope-face', 'state-danger', 'surface-control', 'border-strong', 'text-subtle'];
 function mirrorAppearance() {
   try {
     const footer = window.parent.document.querySelector('footer');
@@ -410,11 +411,19 @@ function composerSkin(ctx) {
     `${C} [data-slot="conversation.input.model"] button{display:inline-flex!important;align-items:center;gap:4px;min-height:28px;padding:0 5px!important;border-radius:7px!important;color:var(--ft-muted)!important;background:transparent!important;font-size:var(--ft-font-size-meta)!important;line-height:var(--ft-line-height-meta)!important;white-space:nowrap;max-width:none!important}`,
     `${C} [data-slot="conversation.input.model"] button:is(:hover,:focus-visible,[aria-expanded=true]){color:var(--ft-text-primary)!important;background:var(--ft-selection-surface)!important}`,
     `${C} [data-slot="conversation.input.model"] [class*="_triggerIcon"]{display:none!important}`,
-    `${C} [data-slot="conversation.input.model"] [class*="_triggerLabel"]{display:inline!important;max-width:16em;overflow:hidden;text-overflow:ellipsis}`,
+    // An open chooser reads as selected (design), not as a focus ring.
+    `${C} button[aria-expanded=true]:not(:focus-visible){outline:none!important;box-shadow:none!important}`,
+    `${C} [data-slot="conversation.input.model"] button[aria-expanded=true]{outline:none!important;border-color:transparent!important}`,
+    `${C} [data-slot="conversation.input.model"] [class*="_triggerLabel"]{display:inline!important;max-width:clamp(4.2em,26vw,15em);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}`,
     `${C} :is([data-composer-input],[data-composer-placeholder]){font-size:var(--ft-font-size-body)!important;line-height:var(--ft-line-height-body)!important;padding:3px 1px!important;min-height:0!important}`,
     `${C} [data-composer-placeholder]{color:transparent!important;inset:0 auto auto 0!important;white-space:nowrap}`,
     `${C} [data-composer-placeholder]::before{content:"询问循迹";color:var(--ft-muted)}`,
     `${expanded} [data-composer-placeholder]::before{content:"输入消息…"}`,
+    // With attachments upstream drops its placeholder; the empty draft still reads 输入消息… as in the design.
+    // An empty editor is "" or a lone paragraph with a line break; anything typed or referenced adds a span or a block.
+    `${C}:not(:has([data-composer-placeholder])) [data-composer-input]:not(:has(span,img,[contenteditable=false]))::before{content:"输入消息…";position:absolute;inset:3px auto auto 1px;color:var(--ft-muted);pointer-events:none;white-space:nowrap}`,
+    `${C} [data-composer-input]{position:relative}`,
+    `${C}:not(:has([data-composer-placeholder])) [data-composer-input]:not(:has(span,img,[contenteditable=false])):focus::before,${C} [data-input-scroll]:focus-within [data-composer-placeholder]::before{color:var(--ft-text-primary)}`,
     `${C} [data-composer-input]{caret-color:var(--ft-accent-link);width:100%}`,
     `${C} [data-input-scroll] > *{width:100%}`,
     `${C} button[class*="_add"]{grid-area:attach;justify-self:center;width:40px!important;height:40px!important;border-radius:50%!important;color:var(--ft-text-primary)!important;background:transparent!important}`,
@@ -437,15 +446,31 @@ function composerSkin(ctx) {
     `${expanded} [class*="_trailing"]{align-self:center}`,
     `${expanded} button[class*="_primary"]{width:32px!important;height:32px!important}`,
     // Reference and command menus read on a solid FundsTrace surface.
-    'html[data-ft-embed=""] [data-composer-overlay] :is([role=listbox],[role=menu]){background:var(--ft-surface-raised)!important;border:1px solid var(--ft-border)!important;box-shadow:var(--ft-menu-shadow)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}',
+    // The + / @ menus use the same pinned menu geometry as the confirmed design (21ea540 command-theme.css):
+    // a frosted surface across the capsule, selection in the workbench's selection colour, selected icon in the link colour.
+    'html[data-ft-embed=""] [data-composer-overlay]{--dsw-radius-lg:16px;--dsw-menu-surface-fill:color-mix(in srgb,var(--ft-surface-control) 64%,transparent);--dsw-specific-menu:var(--dsw-menu-surface-fill);'
+      + '--dsw-menu-backdrop-filter:blur(40px) saturate(150%);--dsw-alias-interactive-bg-hover:var(--ft-selection-surface);'
+      + '--dsw-elevation-prominent:0 0 0 .5px var(--ft-border-strong),0 3px 8px 0 #0000000a,0 0 20px 0 #0000000d}',
+    'html[data-ft-embed=""] [data-composer-overlay] [role=option][aria-selected=true]{--dsw-alias-label-primary:var(--ft-text-primary);--dsw-alias-menu-icon:var(--ft-accent-link);--dsw-alias-label-tertiary:var(--ft-text-subtle);color:var(--ft-text-primary)}',
+    // Access mode and model menus: the design's compact menu (4px inset, 12px corners, 32px rows, checked row in the selection colour).
+    'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *){padding:4px!important;border:1px solid var(--ft-border-strong)!important;border-radius:12px!important;background:var(--ft-surface-control)!important;box-shadow:var(--ft-menu-shadow)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}',
+    'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) :is([role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]){min-height:32px!important;padding:4px 8px!important;border-radius:7px!important;font-size:var(--ft-font-size-body)!important;gap:8px}',
+    'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) :is([role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]):is(:hover,:focus-visible,[aria-checked=true],[class*="_selected"]){background:var(--ft-selection-surface)!important;color:var(--ft-text-primary)!important}',
+    'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) svg{width:15px;height:15px}',
     `${C} [class*="_modes"] button{min-height:28px;padding:0 5px!important;border-radius:7px!important;background:transparent!important;color:var(--ft-muted)!important;font-size:var(--ft-font-size-meta)!important}`,
     `${C} [class*="_modes"] button:is(:hover,:focus-visible,[aria-expanded=true]){color:var(--ft-text-primary)!important;background:var(--ft-selection-surface)!important}`,
+    ...attachmentTiles(),
+    // Dragging files over the conversation: the design's dashed outline on the capsule instead of upstream's full-panel mask.
+    // The mask stays in the page (upstream's drop handling is unchanged); it is only not drawn.
+    'html[data-ft-embed=""] [role=status]:has(> [class*="_wrap"] > [class*="_illustration"]){visibility:hidden!important;background:none!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}',
+    'html[data-ft-embed=""]:has([role=status] > [class*="_wrap"] > [class*="_illustration"]) [data-conversation-variant=main] [data-composer-card]{outline:2px dashed var(--ft-accent)!important;outline-offset:2px}',
     // The capsule's corner change is motion only when the person allows it.
     '@media (prefers-reduced-motion:no-preference){html[data-ft-embed=""] [data-composer-card]{transition:border-radius .18s var(--ft-interaction-ease,ease)}}',
     '@media (forced-colors:active){html[data-ft-embed=""] [data-composer-card]{border-color:CanvasText!important}}',
   ].join('\n');
   document.head.append(style);
   mirrorAppearance();
+  const stopTiles = tileProgress();
   // The panel restyles itself after it forwards an appearance change; follow its root so the capsule never lags.
   let themeWatch = null;
   try {
@@ -487,7 +512,88 @@ function composerSkin(ctx) {
   });
   watch.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'data-state', 'open', 'aria-label']});
   window.addEventListener('resize', report);
-  ctx.effect(() => () => { cancelAnimationFrame(queued); style.remove(); sizes.disconnect(); watch.disconnect(); themeWatch?.disconnect(); window.removeEventListener('resize', report); }, 'fundstrace: composer skin');
+  ctx.effect(() => () => { stopTiles(); cancelAnimationFrame(queued); style.remove(); sizes.disconnect(); watch.disconnect(); themeWatch?.disconnect(); window.removeEventListener('resize', report); }, 'fundstrace: composer skin');
+}
+
+// Attachments read as the confirmed 56px tiles (21ea540): kind glyph and name, a progress ring with its
+// percentage while the file uploads, the remove button once it is ready, thumbnails for images.
+// Upstream still stages, uploads, retries and removes; only its cards are drawn this way.
+const TILE_KINDS = {
+  spreadsheet: ['#328af0', 'xls xlsx xlsm xlsb ods csv tsv numbers'],
+  presentation: ['#9975ee', 'ppt pptx pptm pps ppsx odp key'],
+  code: ['#00aa9e', 'ts tsx js jsx mjs cjs json jsonl py rs go java kt swift cs c cpp h hpp rb php sh sql html htm css scss vue svelte xml yml yaml toml'],
+  video: ['#747ff0', 'mp4 m4v mov webm mkv avi wmv mpeg mpg 3gp'],
+};
+const TILE_PAGE = '<path fill="C" d="M4 2h10l6 6v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path fill="#fff" opacity=".43" d="M14 2v4a2 2 0 0 0 2 2h4z"/>';
+const TILE_MARKS = {
+  document: '<path d="M14.5 12v4.5a3 3 0 0 1-6 0v-5a1.7 1.7 0 0 1 3.4 0v5a.5.5 0 0 1-1 0v-4" fill="none" stroke="white" stroke-width="1.35" stroke-linecap="round"/>',
+  spreadsheet: '<g fill="none" stroke="white" stroke-width="1.45"><rect x="7.2" y="10.5" width="9.6" height="7.5" rx="1.2"/><path d="M7.4 13.4h9.2m-6.2-2.7v7.2"/></g>',
+  presentation: '<g stroke="white" fill="none" stroke-width="1.45" stroke-linecap="round"><rect x="7" y="11" width="10" height="6.4" rx="1.3"/><path d="M9 11l1-2h4l1 2"/></g>',
+  code: '<path d="m12 9 4.6 2.6v5L12 19l-4.6-2.4v-5zM7.5 11.6l4.5 2.5 4.5-2.5M12 14v5" stroke="white" fill="none" stroke-width="1.4" stroke-linejoin="round"/>',
+  video: '<path d="M9.5 10v7l6-3.5z" fill="white" stroke="white" stroke-width="1.4" stroke-linejoin="round"/>',
+};
+const tileGlyph = (kind, color) => 'url("data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">' + TILE_PAGE.replace('C', color) + TILE_MARKS[kind] + '</svg>') + '")';
+function attachmentTiles() {
+  const A = 'html[data-ft-embed=""] [data-composer-card] [data-slot="conversation.input.attachments"]';
+  const card = `${A} [class*="_card"]`, image = `${A} [class*="_imageItem"]`;
+  const rules = [
+    '@property --ft-tile{syntax:"<integer>";inherits:true;initial-value:0}',
+    '@keyframes ft-tile-read{from{--ft-tile:0}to{--ft-tile:99}}',
+    `${A} > [class*="_rail"]{padding:12px 1px 9px!important;margin:0!important}`,
+    `${A} [role=group][class*="_rail"]{padding:0!important}`,
+    `${A} [role=group][class*="_rail"]{gap:7px!important;overflow-x:auto!important;scrollbar-width:thin!important}`,
+    `${A} [class*="_arrow"]{display:none!important}`,
+    `${A} [class*="_item"]{height:56px!important}`,
+    `${card}{--ft-tile-color:#989ca4;--ft-tile-glyph:${tileGlyph('document', '#989ca4')};position:relative;isolation:isolate;display:flex!important;flex-direction:column;justify-content:space-between;align-items:stretch!important;`
+      + 'gap:0!important;width:56px!important;height:56px!important;padding:5px 6px 4px!important;border:0!important;border-radius:12px!important;background:var(--ft-scope-face)!important;box-shadow:inset 0 0 0 1px var(--ft-composer-edge);overflow:hidden}',
+    `${card} [class*="_icon"]{width:24px!important;height:24px!important;background:var(--ft-tile-glyph) center/24px 24px no-repeat}`,
+    `${card} [class*="_icon"] > *{display:none!important}`,
+    `${card} :is([class*="_body"],[class*="_retry"]){display:block!important;padding:0!important;min-width:0}`,
+    `${card} [class*="_name"]{display:block;font-size:9px!important;line-height:12px!important;font-weight:400!important;color:var(--ft-muted)!important;padding:0!important}`,
+    `${card} [class*="_meta"]{display:none!important}`,
+    `${card} [class*="_metaFailed"]{display:block!important;font-size:9px!important;line-height:12px!important;color:var(--ft-state-danger)!important}`,
+    `${card}:has([class*="_metaFailed"]) [class*="_name"]{display:none}`,
+    `${card}:has([class*="_metaFailed"])::before{content:"读取失败";position:absolute;left:6px;bottom:4px;font-size:9px;line-height:12px;color:var(--ft-state-danger)}`,
+    `${card}:has([class*="_metaFailed"]) [class*="_metaFailed"]{display:none!important}`,
+    `${card} :is([class*="_progressTrack"],[class*="_spinner"]){display:none!important}`,
+    // Uploading: a ring along the tile edge and its percentage at the top right (the actual share when upstream reports one).
+    `${card}:has([class*="_progressTrack"],[class*="_spinner"])::after{content:"";position:absolute;inset:0;border-radius:12px;padding:2px;pointer-events:none;`
+      + 'background:conic-gradient(var(--ft-accent) calc(var(--ft-tile) * 1%),transparent 0);'
+      + '-webkit-mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0)}',
+    `${card}:has([class*="_progressTrack"],[class*="_spinner"])::before{counter-reset:ft-tile var(--ft-tile);content:counter(ft-tile) "%";position:absolute;top:3px;right:3px;padding:0 2px;border-radius:5px;`
+      + 'font-size:9px;line-height:15px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--ft-accent-link);background:var(--ft-scope-face);pointer-events:none}',
+    `${card}:has([class*="_progressTrack"],[class*="_spinner"]):not([data-ft-read]){animation:ft-tile-read 1.1s ease-out forwards}`,
+    `${card}:has([class*="_progressTrack"],[class*="_spinner"]) [class*="_remove"]{opacity:0!important;filter:blur(2px)}`,
+    `${card}:has([class*="_progressTrack"],[class*="_spinner"]):is(:hover,:focus-within) [class*="_remove"]{opacity:1!important;filter:none}`,
+    `${card}:has([class*="_progressTrack"],[class*="_spinner"]):is(:hover,:focus-within)::before{opacity:0}`,
+    `${A} [class*="_remove"]{display:grid!important;place-items:center;top:3px!important;right:3px!important;width:16px!important;height:16px!important;border-radius:50%!important;color:var(--ft-text-primary)!important;background:var(--ft-surface-raised)!important;opacity:1;transition:opacity .16s ease,filter .16s ease}`,
+    `${A} [class*="_remove"] svg{width:10px!important;height:10px!important}`,
+    `${card}:has([class*="_metaFailed"]) [class*="_remove"]{color:var(--ft-state-danger)!important}`,
+    `${image}{width:56px!important;height:56px!important}`,
+    `${image} [class*="_thumbnail"]{width:56px!important;height:56px!important;border:0!important;border-radius:12px!important;box-shadow:inset 0 0 0 1px var(--ft-composer-edge)}`,
+    `${image} [class*="_remove"]{color:#fff!important;background:#222a3580!important}`,
+    `${image} [class*="_progressTrack"]{left:6px!important;right:6px!important;bottom:4px!important}`,
+    `${image} [class*="_thumbnailFailed"]{box-shadow:inset 0 0 0 1px var(--ft-state-danger)}`,
+    '@media (prefers-reduced-motion:reduce){html[data-ft-embed=""] [data-slot="conversation.input.attachments"] [class*="_card"]{animation:none!important;--ft-tile:99}}',
+    `@media (forced-colors:active){${card}{border:1px solid CanvasText!important}}`,
+  ];
+  for (const [kind, [color, extensions]] of Object.entries(TILE_KINDS)) {
+    rules.push(extensions.split(' ').map(ext => `${card}[title$=".${ext}" i]`).join(',') + `{--ft-tile-color:${color};--ft-tile-glyph:${tileGlyph(kind, color)}}`);
+  }
+  return rules;
+}
+// When upstream reports how much of a file has gone up, the ring and percentage show that share.
+function tileProgress() {
+  const sync = () => {
+    for (const bar of document.querySelectorAll('[data-slot="conversation.input.attachments"] [class*="_card"] [class*="_progressBar"][style]')) {
+      const value = Math.max(0, Math.min(99, Math.round(parseFloat(bar.style.width) || 0)));
+      const tile = bar.closest('[class*="_card"]');
+      tile.dataset.ftRead = ''; tile.style.setProperty('--ft-tile', String(value));
+    }
+  };
+  const watch = new MutationObserver(sync);
+  watch.observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ['style']});
+  return () => watch.disconnect();
 }
 
 function mountManagement(ctx, mode) {

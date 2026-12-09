@@ -541,6 +541,7 @@ const scopePicker=mountScopePicker($('.scope'),embedded?parent.agentPreviewDock:
     const percent=Number.isFinite(usage.percent)?Math.max(0,Math.min(100,usage.percent)):0,turns=Number.isFinite(usage.turns)?usage.turns:0;
     fill.setAttribute('stroke-dasharray',percent+' 100');
     count.textContent=turns>99?'99+':String(turns);
+    button.dataset.digits=String(count.textContent.length);
     pct.textContent=Number.isFinite(usage.percent)?Math.round(usage.percent)+'%':'';
     button.dataset.level=percent>=90?'full':percent>=75?'high':'';
     const label=[usage.context,...usage.stats].filter(Boolean);
@@ -549,6 +550,10 @@ const scopePicker=mountScopePicker($('.scope'),embedded?parent.agentPreviewDock:
     detail.replaceChildren(...label.map(text=>{const row=document.createElement('p');row.textContent=text;return row;}));
   };
 }
+
+// The case, canvas and usage popovers close on a click anywhere else, including inside the conversation
+// frame or the rest of the app (both take focus from this document, which the platform's light dismiss misses).
+window.addEventListener('blur',()=>{for(const id of ['scopePicker','usageDetail']){const pop=document.getElementById(id);if(pop?.matches(':popover-open'))pop.hidePopover();}});
 
 if (embedded) {
   window.agentPreviewPanel = {

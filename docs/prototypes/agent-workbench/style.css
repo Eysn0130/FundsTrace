@@ -266,3 +266,7 @@ html[data-upstream-menu] footer .scope{visibility:hidden}
 #usageDetail p{margin:0;white-space:nowrap}
 @media (prefers-reduced-motion:reduce){.usage-fill{transition:none}}
 @media (forced-colors:active){.usage-fill{stroke:Highlight}.usage-track{stroke:GrayText}}
+
+/* Two digits (and 99+) need a smaller numeral to stay inside the ring. */
+.scope-usage[data-digits="2"] text{font-size:7px}
+.scope-usage[data-digits="3"] text{font-size:5.6px}
