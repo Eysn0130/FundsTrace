@@ -379,7 +379,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .ribbon-collapse-button .ui-icon { width: 15px; height: 15px; }
 #ribbonPanels { height: var(--ribbon-panel-height); }
 #ribbonPanels[hidden] { display: none !important; }
-.ribbon-panel { height: var(--ribbon-panel-height); display: flex; padding: 4px 10px 3px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+.ribbon-panel { height: var(--ribbon-panel-height); display: flex; padding: 4px 10px 3px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
 .ribbon-group { display: flex; flex-direction: column; justify-content: space-between; min-width: max-content; flex: 0 0 auto; border-right: 1px solid var(--border); padding: 0 10px; }
 .ribbon-group:first-child { padding-left: 2px; }
 .ribbon-group:last-child { border-right: 0; }
@@ -461,7 +461,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .ribbon-quick .ribbon-action .ui-icon { width: 21px; height: 21px; }
 #btnCanvasSave .ui-icon { filter:var(--icon-accent-filter); }
 .funds-ribbon.is-collapsed { height: calc(var(--ribbon-context-height) + 43px); }
-#ribbonCompact { display: flex; align-items: center; height: 42px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; padding: 2px 8px; gap: 3px; }
+#ribbonCompact { display: flex; align-items: center; height: 42px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; padding: 2px 8px; gap: 3px; }
 /* The always-visible top row already owns the details action. */
 #ribbonCompact > [data-ribbon-command="inspectSelection"] { display: none; }
 #ribbonCompact .ribbon-bundle { flex: none; }
@@ -479,6 +479,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 #ribbonCompact select, #ribbonCompact input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]) { min-height: 26px; height: 26px; }
 #ribbonCompact .ribbon-divider { height: 23px; }
 #ribbonCompact .ribbon-expand-button { display: none; }
+/* Classic (always shown) scrollbars: macOS overlay scrollbars hide until scrolled, so a clipped ribbon gave no hint it scrolls. */
 .ribbon-panel::-webkit-scrollbar, #ribbonCompact::-webkit-scrollbar { height: 8px; }
 .ribbon-panel::-webkit-scrollbar-thumb, #ribbonCompact::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 6px; }
 
