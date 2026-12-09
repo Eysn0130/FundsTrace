@@ -79,17 +79,29 @@ def test_missing_counterparty_retains_own_node_and_exact_view_totals(client, mak
     rows = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
     track(client, cid, rows)
     result = graph(client, cid)
-    node, = result["nodes"]
+    # The counterparty is known by name only: a grey leaf under the own account (F37).
+    leaf, = [item for item in result["nodes"] if item.get("name_leaf")]
+    node, = [item for item in result["nodes"] if not item.get("name_leaf")]
     assert node["account"] == "SYN-A" and node["is_main"] == 1
-    assert result["edges"] == [] and result["transaction_count"] == 1
+    assert (leaf["name"], leaf["name_leaf"]) == ("Synthetic counterparty", {"own_account": "SYN-A"})
+    ends = (leaf["account"], "SYN-A") if direction == "进" else ("SYN-A", leaf["account"])
+    edge, = result["edges"]
+    assert (edge["source"], edge["target"], edge["amount_totals"]) == (*ends, [{"currency": "CNY", "amount": "13.47"}])
+    assert result["transaction_count"] == 1
     side = "in" if direction == "进" else "out"
     assert node[side + "_amt"] == "13.47"
     assert node[("out" if side == "in" else "in") + "_amt"] == "0.00"
     view = client.post("/api/graph/view", json={"case_id": cid, "canvas_id": 0, "scope": "visible",
-        "visible_accounts": ["SYN-A"], "visible_edges": [], "include_undated": True})
+        "visible_accounts": ["SYN-A", leaf["account"]], "visible_edges": [{"source": ends[0], "target": ends[1]}],
+        "include_undated": True})
     assert view.status_code == 200, view.text
-    assert view.json()["nodes"][0][side + "_amt"] == "13.47"
-    assert view.json()["edges"] == []
+    shown = {item["account"]: item for item in view.json()["nodes"]}
+    assert shown["SYN-A"][side + "_amt"] == "13.47"
+    assert [(item["source"], item["target"]) for item in view.json()["edges"]] == [ends]
+    # Hiding the leaf's relation hides its money from the view, as for any relation.
+    hidden = client.post("/api/graph/view", json={"case_id": cid, "canvas_id": 0, "scope": "visible",
+        "visible_accounts": ["SYN-A"], "visible_edges": [], "include_undated": True}).json()
+    assert hidden["edges"] == [] and hidden["nodes"][0][side + "_amt"] == "0.00"
 
 
 def test_native28_old_reference_receipt_interpretation_is_preserved():

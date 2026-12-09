@@ -791,6 +791,22 @@ test('bulk success feedback retains anchors, direction, skipped accounts and zer
   }
 });
 
+test('bulk feedback names ordering doubts only where no rule answered, and the undrawable count', async () => {
+  const f = editor(); f.h.element('#bulkDir').value = 'target';
+  f.intercept(path => {
+    if (path !== '/api/track/bulk') return null;
+    f.tracked.set('1:0', [1, 2]);
+    const cut = { status: 'partial', reasons: ['neighbor_boundary_order_unknown'] };
+    return response({ ok: true, anchors: 3, tracked: 2, tracked_ids: [1, 2], skipped_not_main: [], undrawable: { count: 1, reason: 'no_displayable_account' },
+      detail: [{ is_main: true, picked: 1, ordering: cut, decision: { status: 'proven', rule: 'exact_sum' } },
+        { is_main: true, picked: 1, ordering: cut, decision: { status: 'judged', rule: 'user_judgment' } },
+        { is_main: true, picked: 0, reason: 'undetermined', ordering: cut, decision: { status: 'none', rule: null } }] });
+  });
+  assert.equal(await f.h.element('#btnBulkTrack').onclick(), true);
+  assert.ok(f.messages.some(item => item.message === '去向追踪完成：已处理 3 条原始锚点记录；1 条两端都没有可显示的账号，未追踪'
+    + '；1 项锚点存在先后依据不足的记录，未按导入顺序选取'), JSON.stringify(f.messages));
+});
+
 test('bulk tracking uses retained offscreen anchors and sends their exact IDs', async () => {
   const f = editor(), exact = '9007199254740993999';
   f.env.window.FundsTableDrafts = { selectedIds: () => ['1', exact] };

@@ -70,11 +70,33 @@ SAME_SIDE_PKG_COLS = {
     "same_side_decisions": "decision_id, seq, verdict, actor, policy, created_at_utc, supersedes, scope",
     "same_side_decision_members": "decision_id, side, source_sha256, source_size, member_path, member_sha256, source_row, flow_id",
 }
+# Tracing state (F31, F32), the "trace_state" layer: verification evidence
+# read from an original row while it was available, the dots of undecided
+# steps and the user's judgments on them, each bound to its records'
+# original-row identities, and the records the user removed from a canvas.
+TRACE_PKG_COLS = {
+    "trace_verifications": "flow_id, anchor_id, verifier, source_sha256, member_path, member_sha256, source_row, receipt_json",
+    "trace_pending": "canvas_id, anchor_id, direction, reason, candidate_ids, identities",
+    "untracked_flows": "canvas_id, flow_id",
+    "trace_judgments": "anchor_id, direction, chosen_id, anchor_identity, chosen_identity, judged_at, state",
+    "trace_requests": "canvas_id, anchor_id, direction, drawn_ids, origin, withdrawn",
+    # Which tracing rule decided this state, whether a re-decision waits, and
+    # the imports whose drawing between main accounts is owed (High 1 of the
+    # re-review). A package without them restores as waiting.
+    "trace_status": "policy, stale",
+    "trace_unfinished": "batch_id, accounts",
+}
+TRACE_OPTIONAL = {"trace_status", "trace_unfinished"}
+# The tracing state is the "trace_state" layer, introduced by format 11,
+# after the readings layer.
+TRACE_FORMAT = 11
+PACKAGE_LAYERS = {**PACKAGE_LAYERS, "trace_state": TRACE_FORMAT}
+LATEST_FORMAT = max(PACKAGE_LAYERS.values())
 _ALL_PKG_COLS = {**CASE_PKG_COLS, **PROVENANCE_PKG_COLS, **JOURNAL_PKG_COLS, **EVIDENCE_PKG_COLS, **OPERATION_PKG_COLS,
-                 **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS}
+                 **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS, **TRACE_PKG_COLS}
 _PHOTO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpg|jpeg|png|webp|bmp)", re.I)
 _TYPES = {
-    "id": "bigint", "flow_id": "bigint", "batch_id": "bigint", "canvas_id": "bigint",
+    "id": "bigint", "flow_id": "bigint", "anchor_id": "bigint", "batch_id": "bigint", "canvas_id": "bigint",
     "trade_time_utc": "timestamp", "trade_time": "timestamp", "tracked_at": "timestamp", "imported_at": "timestamp",
     "updated_at": "timestamp", "marked_at": "timestamp", "amount": "decimal(18,2)",
     "balance": "decimal(18,2)", "rows_total": "bigint", "rows_imported": "bigint",
@@ -83,6 +105,7 @@ _TYPES = {
     "active": "boolean", "source_row": "bigint", "size_bytes": "bigint", "record_no": "bigint", "row_count": "bigint",
     "seq": "bigint", "score_same": "bigint", "created_at_utc": "timestamp",
     "header_row": "bigint", "header_width": "bigint", "column_index": "bigint", "source_size": "bigint",
+    "chosen_id": "bigint", "judged_at": "timestamp", "stale": "boolean",
 }
 _BIGINT_MIN, _BIGINT_MAX = -(2**63), 2**63 - 1
 
@@ -148,6 +171,17 @@ def export_package(case_id):
             has_cells = any(con.execute(f"select 1 from {table} where case_id=? limit 1", [case_id]).fetchone()
                             for table in ("source_number_cells", "same_side_groups"))
             base_format = 7 if has_zoned else 6 if has_operations else 5 if has_resolution else 4 if has_table_records else 3 if has_cancellation_rules else 2
+            # Tracing state (the trace_state layer): receipts read from
+            # originals the package does not carry, dots, judgments, removals.
+            from .services import trace_review, tracing
+            traced = {"trace_verifications": trace_review.packaged_verifications(case_id),
+                      "trace_pending": tracing.packaged_pending(case_id),
+                      "untracked_flows": tracing.packaged_removals(case_id),
+                      "trace_judgments": tracing.packaged_judgments(case_id),
+                      "trace_requests": tracing.packaged_requests(case_id)}
+            status, unfinished = tracing.packaged_status(case_id), tracing.packaged_unfinished(case_id)
+            verifications = any(traced.values()) or bool(unfinished) or any(row["stale"] for row in status)
+            traced.update(trace_status=status, trace_unfinished=unfinished)
             has_readings = bool(con.execute("select 1 from import_sources where case_id=? and readings_json is not null limit 1",
                                             [case_id]).fetchone())
             metadata={
@@ -157,9 +191,11 @@ def export_package(case_id):
             }
             if decisions or same_side or has_cells:
                 metadata["base_format"] = base_format
-            if has_readings:
-                metadata.update(format=READINGS_FORMAT, base_format=base_format, layers=[
-                    *(("mirror",) if decisions else ()), *(("same_side",) if same_side or has_cells else ()), "readings"])
+            # Each layer the case has is declared; the number is the highest layer's.
+            layers = [*(("mirror",) if decisions else ()), *(("same_side",) if same_side or has_cells else ()),
+                      *(("readings",) if has_readings else ()), *(("trace_state",) if verifications else ())]
+            if has_readings or verifications:
+                metadata.update(format=max(PACKAGE_LAYERS[layer] for layer in layers), base_format=base_format, layers=layers)
             from .services import materials
             material_metadata=materials.package_metadata(case_id)
             if material_metadata is not None:
@@ -200,8 +236,14 @@ def export_package(case_id):
                 if table.startswith("source_") and table in SAME_SIDE_PKG_COLS and not has_cells \
                         or table.startswith("same_side_") and not same_side:
                     continue
+                if table in TRACE_PKG_COLS and not verifications:
+                    continue
                 path = Path(tmp) / f"{table}.parquet"
-                if table == "mirror_decisions":
+                if table in TRACE_PKG_COLS:
+                    columns = [column.strip() for column in TRACE_PKG_COLS[table].split(",")]
+                    con.sql("select " + ", ".join(f"unnest(?::{_TYPES.get(column, 'varchar')}[]) \"{column}\"" for column in columns),
+                            params=[[item[column] for item in traced[table]] for column in columns]).write_parquet(str(path))
+                elif table == "mirror_decisions":
                     con.sql("""select decision_id, seq, verdict, actor, score_same, basis_json, policy, created_at_utc,
                             case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes
                         from mirror_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
@@ -258,7 +300,7 @@ def _invalid(message):
     raise HTTPException(400, f"案件包无效：{message}")
 
 
-def _package_layers(meta, names, mirror_members, same_side_members):
+def _package_layers(meta, names, mirror_members, same_side_members, trace_members=frozenset()):
     """The layers a package declares, each checked on its own; None for a package declaring none.
 
     A package from format 10 lists its layers (at least one); a format
@@ -295,6 +337,9 @@ def _package_layers(meta, names, mirror_members, same_side_members):
         _invalid("同侧待核层的数据须随声明提供，认定表须成对提供")
     if "readings" in layers and "import_sources.parquet" not in names:
         _invalid("读法层须带来源追溯表")
+    core = {f"{table}.parquet" for table in TRACE_PKG_COLS if table not in TRACE_OPTIONAL}
+    if not (core <= set(trace_members) if "trace_state" in layers else not trace_members):
+        _invalid("追踪状态层的各表须随声明全部提供，未声明时不得提供")
     return frozenset(layers)
 
 
@@ -2069,7 +2114,8 @@ def _validate_package(content, directory):
                 _invalid("不支持的格式版本")
             mirror_members = {f"{table}.parquet" for table in MIRROR_PKG_COLS} & set(names)
             same_side_members = {f"{table}.parquet" for table in SAME_SIDE_PKG_COLS} & set(names)
-            layers = _package_layers(meta, names, mirror_members, same_side_members)
+            trace_members = {f"{table}.parquet" for table in TRACE_PKG_COLS} & set(names)
+            layers = _package_layers(meta, names, mirror_members, same_side_members, trace_members)
             readings_format = layers is not None and "readings" in layers
             if layers is not None:
                 meta["format"] = meta.pop("base_format")
@@ -2082,11 +2128,11 @@ def _validate_package(content, directory):
                     _invalid("同笔认定表必须成对提供")
                 decided = {f"{table}.parquet" for table in ("same_side_decisions", "same_side_decision_members")} & set(names)
                 if meta["format"] == 8 and same_side_members or meta["format"] == 9 and (
-                        not same_side_members or len(decided) == 1):
-                    _invalid("同侧待核数据只属于格式 9，认定表须成对提供")
+                        not same_side_members or len(decided) == 1) or trace_members:
+                    _invalid("同侧待核数据只属于格式 9，认定表须成对提供；追踪状态须声明为层")
                 meta["format"] = meta["base_format"]
-            elif mirror_members or same_side_members or "base_format" in meta:
-                _invalid("同笔认定表只属于格式 8，同侧待核数据只属于格式 9")
+            elif mirror_members or same_side_members or trace_members or "base_format" in meta:
+                _invalid("同笔认定表只属于格式 8，同侧待核数据只属于格式 9，追踪状态须声明为层")
             source_members = {f"{table}.parquet" for table in PROVENANCE_PKG_COLS} & set(names)
             if source_members and (meta["format"] not in (2, 3, 4, 5, 6, 7) or len(source_members) != 2):
                 _invalid("来源追溯表必须在格式 2、3、4 中成对提供")
@@ -2134,7 +2180,7 @@ def _validate_package(content, directory):
                     for field in integral_fields:
                         if check.execute(f"select 1 from read_parquet(?) where {field} is null or not regexp_full_match(cast({field} as varchar),'[0-9]+') limit 1", [str(path)]).fetchone():
                             _invalid(f"{table} 整数字段无效")
-                casts = ",".join(f"cast({c} as {_TYPES.get(c, 'varchar')}) as {c}" for c in cols)
+                casts = ",".join(f"cast(\"{c}\" as {_TYPES.get(c, 'varchar')}) as \"{c}\"" for c in cols)
                 check.execute(f"create table {table} as select {casts} from read_parquet(?)", [str(path)])
                 if table == "import_sources" and SOURCE_READINGS_COL in cols:
                     from .importer import valid_readings
@@ -2167,7 +2213,12 @@ def _validate_package(content, directory):
                        else "source_id,member_path,source_row,column_index" if table == "source_number_cells"
                        else "source_id,member_path" if table == "source_number_members"
                        else "decision_id,side,source_sha256,source_size,member_path,member_sha256,source_row"
-                       if table == "same_side_decision_members" else "account")
+                       if table == "same_side_decision_members" else "flow_id" if table == "trace_verifications"
+                       else "canvas_id,anchor_id,direction" if table == "trace_pending"
+                       else "canvas_id,flow_id" if table == "untracked_flows"
+                       else "anchor_id,direction,chosen_id" if table == "trace_judgments"
+                       else "canvas_id,anchor_id,direction" if table == "trace_requests"
+                       else "policy" if table == "trace_status" else "batch_id" if table == "trace_unfinished" else "account")
                 if check.execute(f"select 1 from {table} group by {key} having count(*) > 1 limit 1").fetchone():
                     _invalid(f"{table} 标识重复")
                 required = key.split(",")
@@ -2175,6 +2226,41 @@ def _validate_package(content, directory):
                     _invalid(f"{table} 标识为空")
                 if "id" in required and check.execute(f"select 1 from {table} where id <= 0 limit 1").fetchone():
                     _invalid(f"{table} 标识无效")
+            # Tracing state (the trace_state layer): every column present and well formed,
+            # every record and canvas a record and canvas of the package. A
+            # receipt or dot that names other original rows is judged on restore.
+            canvases_known = "(select id from canvases)" if "canvases" in paths else "(select 0 where false)"
+            trace_checks = {
+                "trace_verifications": f"""select 1 from trace_verifications where flow_id is null or anchor_id is null
+                    or verifier is null or source_sha256 is null or member_path is null or member_sha256 is null
+                    or source_row is null or source_row < 1 or receipt_json is null or not json_valid(receipt_json)
+                    or json_type(receipt_json) <> 'OBJECT' or flow_id not in (select id from flows)
+                    or anchor_id <> 0 and anchor_id not in (select id from flows) limit 1""",
+                "trace_pending": f"""select 1 from trace_pending where reason is null or direction not in ('source','target')
+                    or candidate_ids is null or not json_valid(candidate_ids) or json_type(candidate_ids) <> 'ARRAY'
+                    or identities is null or not json_valid(identities) or json_type(identities) <> 'OBJECT'
+                    or anchor_id not in (select id from flows) or canvas_id <> 0 and canvas_id not in {canvases_known} limit 1""",
+                "untracked_flows": f"""select 1 from untracked_flows where flow_id not in (select id from flows)
+                    or canvas_id <> 0 and canvas_id not in {canvases_known} limit 1""",
+                "trace_judgments": """select 1 from trace_judgments where direction not in ('source','target')
+                    or state not in ('active','dormant') or judged_at is null
+                    or anchor_identity is null or not json_valid(anchor_identity) or json_type(anchor_identity) <> 'ARRAY'
+                    or chosen_identity is null or not json_valid(chosen_identity) or json_type(chosen_identity) <> 'ARRAY'
+                    or anchor_id not in (select id from flows) limit 1""",
+                "trace_status": """select 1 from trace_status where policy is null or stale is null
+                    or (select count(*) from trace_status) > 1 limit 1""",
+                "trace_unfinished": f"""select 1 from trace_unfinished where batch_id is null or accounts is null
+                    or not json_valid(accounts) or json_type(accounts) <> 'ARRAY'
+                    or batch_id <> 0 and batch_id not in {"(select id from batches)" if "batches" in paths else "(select 0 where false)"}
+                    limit 1""",
+                "trace_requests": f"""select 1 from trace_requests where direction not in ('source','target')
+                    or origin not in ('user','auto')
+                    or drawn_ids is null or not json_valid(drawn_ids) or json_type(drawn_ids) <> 'ARRAY'
+                    or anchor_id not in (select id from flows) or canvas_id <> 0 and canvas_id not in {canvases_known} limit 1""",
+            }
+            for table, query in trace_checks.items():
+                if table in paths and check.execute(query).fetchone():
+                    _invalid(f"{table} 内容无效")
             if "mirror_decisions" in paths:
                 with_sources = "import_sources" in paths
                 checks = [
@@ -2575,6 +2661,24 @@ def import_package(content):
                     event_resolution.rebuild(new_cid)
                     from . import analysis_snapshot
                     analysis_snapshot.invalidate(new_cid)
+                    # Tracing state (the trace_state layer): receipts and dots are admitted
+                    # only for records the restored case holds with the same
+                    # original rows; a dot that does not match is decided again.
+                    # A restore never puts a record on a canvas.
+                    from .services import trace_review, tracing
+                    if "untracked_flows" in paths:
+                        tracing.restore_removals(con, new_cid, paths["untracked_flows"], mappings["flows"], mappings["canvases"])
+                    if "trace_verifications" in paths:
+                        trace_review.restore_verifications(con, new_cid, paths["trace_verifications"], mappings["flows"])
+                    if "trace_judgments" in paths:
+                        tracing.restore_judgments(con, new_cid, paths["trace_judgments"], mappings["flows"])
+                    if "trace_requests" in paths:
+                        tracing.restore_requests(con, new_cid, paths["trace_requests"], mappings["flows"], mappings["canvases"])
+                    if "trace_pending" in paths:
+                        tracing.restore_pending(con, new_cid, paths["trace_pending"], mappings["flows"], mappings["canvases"])
+                    # The restored dots and steps are the package's; the restore is no re-decision. A source
+                    # that waited for one, owed a drawing or another rule version waits likewise.
+                    tracing.restore_status(con, new_cid, paths, mappings["batches"])
                     for mapping in mappings.values():
                         con.execute(f"drop table {mapping}")
                     destination = photo_root / f"c{new_cid}"
@@ -2611,7 +2715,7 @@ def delete_package_case(case_id):
                     shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("source_ledger_index", "flow_source_cards", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "source_ledger_index", "flow_source_cards", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])

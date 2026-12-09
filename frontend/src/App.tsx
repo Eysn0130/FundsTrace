@@ -113,6 +113,8 @@ export function App({ api = defaultApi, actionsForCase, embedded = new URLSearch
       withdrawImportSource: withdrawImportSource ? async (caseId, sourceId, batchId, signal) => {
         const result = await withdrawImportSource(caseId, sourceId, batchId, signal);
         if (signal?.aborted || result.case_id !== caseId || result.source_id !== sourceId || result.batch_id !== batchId) return result;
+        if (result.trace_withdrawn?.steps && isOwnContext()) feedbackPort?.notify({ id: `trace-withdrawn:${sourceId}`, operation: 'import',
+          severity: 'info', title: `有 ${result.trace_withdrawn.steps} 条自动追踪的去向因新数据不再唯一，已撤下。` });
         try {
           await ownBridge().request('data-changed', {}, signal);
         } catch {

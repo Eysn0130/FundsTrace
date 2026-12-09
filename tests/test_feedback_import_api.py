@@ -134,10 +134,15 @@ def test_zip_missing_counterparty_preserves_facts_without_graph_connections(clie
     profile = client.get("/api/accounts/SYN-A/profile", params={"case_id": cid}).json()
     assert profile["cnt"] == 4 and profile["funds"]["count"] == {"lower": 0, "upper": 4}
     assert profile["funds"]["observation_count"] == 4 and all(r["acct"] for r in profile["top_counterparties"])
-    # Known parties remain visible; incomplete observations add no anonymous edge.
+    # Known parties remain visible; a record with no counterparty adds no node or edge. One known by
+    # name only is a grey leaf under its own account (F37, docs/graph-interaction.md), never an account.
     graph = client.get("/api/graph", params={"case_id": cid}).json()
-    assert {n["account"] for n in graph["nodes"]} == {"SYN-A", "SYN-B"}
-    assert {(e["source"], e["target"]) for e in graph["edges"]} == {("SYN-A", "SYN-B")}
+    leaves = {n["account"]: n for n in graph["nodes"] if n.get("name_leaf")}
+    assert {n["account"] for n in graph["nodes"] if not n.get("name_leaf")} == {"SYN-A", "SYN-B"}
+    assert [(n["name"], n["name_leaf"]["own_account"]) for n in leaves.values()] == [("Synthetic name without account", "SYN-A")]
+    assert {(e["source"], e["target"]) for e in graph["edges"] if not {e["source"], e["target"]} & set(leaves)} == {("SYN-A", "SYN-B")}
+    assert {frozenset((e["source"], e["target"])) for e in graph["edges"] if {e["source"], e["target"]} & set(leaves)} \
+        == {frozenset(("SYN-A", leaf)) for leaf in leaves}
     assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == facts
 
 
