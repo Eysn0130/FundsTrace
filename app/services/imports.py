@@ -879,6 +879,57 @@ def _bind_archive_header_history(case_id, plan, rows, stats, source):
     _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
 
 
+def _bind_reading_history(case_id, plan, rows, stats):
+    """A row an earlier structure reading registered differently is held (F75).
+
+    When a member (path and digest) of this upload was registered by a source
+    still active under another table structure reading (an earlier version,
+    or none), and the same physical row now reads to other money facts, or to
+    a transaction where that source recorded a total, footer or other
+    non-transaction line, the row is held under the existing history
+    interception: withdraw the old source, then upload again.
+    """
+    from app.table_cancellation_links import active_support_sql
+    structure = table_structure_reading
+    if not rows or not plan.get(structure.PLAN_FLAG):
+        return
+    records = plan["records"]
+    members = [(member["member_path"], member["sha256"]) for member in plan["members"]]
+    wanted = ",".join("(?,?)" for _ in members)
+    fields = table_import.STORED_FLOW_FIELDS
+    cursor = db.con().execute(f"""
+        select r.member_path,r.source_row,i.readings_json,f.id,{','.join('f.' + field for field in fields)}
+        from import_records r
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        join (values {wanted}) wanted(member_path,sha256) on wanted.member_path=m.member_path and wanted.sha256=m.sha256
+        join import_sources i on i.case_id=r.case_id and i.source_id=r.source_id
+        left join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+        left join flows f on f.case_id=s.case_id and f.id=s.flow_id
+        where r.case_id=? and (f.id is not null or r.disposition in ('non_transaction','auxiliary'))
+          and {active_support_sql('i')}
+        """, [value for member in members for value in member] + [case_id])
+    requested = {}
+    for row in rows:
+        record = records[row["_source_row"] - 1]
+        requested[record["member_path"], record["source_row"]] = row
+    conflicting = set()
+    while batch := cursor.fetchmany(1024):
+        for path, position, readings, flow_id, *facts in batch:
+            row = requested.get((path, position))
+            if row is None:
+                continue
+            try:
+                stored = json.loads(readings or "{}")
+            except (TypeError, ValueError):
+                stored = {}
+            if isinstance(stored, dict) and stored.get(structure.RECEIPT_KEY) == structure.POLICY:
+                continue
+            if flow_id is None or (importer._row_key(dict(zip(fields, facts)))
+                                   != importer._row_key(row, default_currency="CNY")):
+                conflicting.add(row["_source_row"])
+    _table_history_conflicts(plan, rows, stats, conflicting, reason=table_import.READING_HISTORY_REASON)
+
+
 def _bind_table_history(case_id, plan, rows, stats):
     """A new interpretation of the same physical row is not a second payment.
 
@@ -1103,6 +1154,9 @@ def _bind_table_plan_history(case_id, parsed, *, source=None):
                 plan.pop("_trial_occurrence_links", None)
         evidence_resolution.reject_historical_overlap(case_id, plan)
     if case_id is not None and plan is not None:
+        # A row an earlier structure reading registered differently names
+        # its own remedy (withdraw the old source), ahead of the generic hold.
+        _bind_reading_history(case_id, plan, rows, stats)
         _bind_archive_header_history(case_id, plan, rows, stats, source)
         _bind_stored_cancellation_history(case_id, plan, rows, stats, source)
     if case_id is not None and plan is not None and plan["profile"] in table_import.SUPPORTED_PROFILES:

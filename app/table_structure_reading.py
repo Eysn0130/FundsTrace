@@ -86,8 +86,7 @@ TOTAL_QUESTION_COUNT = "_total_line_questions"
 # A total its page's counted and listed rows both miss, beside rows read but
 # not counted: held, never counted (F75).
 TOTAL_PENDING_REASON = "total_line_pending"
-TOTAL_PENDING_TEXT = ("像合计行待核：{heading}写明「{word}」，金额（{amounts}）与本页计入行和列示行之和都对不上，"
-                      "本页另有未计入的行，本行不计入")
+TOTAL_PENDING_TEXT = "像合计行待核：{heading}写明「{word}」，金额（{amounts}）{why}{rows}，本行不计入"
 SUMMARY_ROW_REASON = "summary_row"
 SUMMARY_ROW_DEFAULT = "汇总行，未计入：与同一工作簿明细表当天同方向同币种各行之和相等"
 SUMMARY_ROW_TEXT = "汇总行，未计入：金额等于同一工作簿明细表当天同方向同币种各行之和（{items}）"
@@ -121,9 +120,19 @@ def pause():
     _ACTIVE.set(False)
 
 
+def _keyed(value):
+    """Notes with every mapping key a string, so one row's notes never fail the whole table."""
+    if isinstance(value, dict):
+        return {str(key): _keyed(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_keyed(item) for item in value]
+    return value
+
+
 def detail(notes):
     """The record detail naming what this reading did to the row."""
-    return json.dumps({"policy": POLICY, **notes}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return json.dumps(_keyed({"policy": POLICY, **notes}), ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"), default=str)
 
 
 def plain(text):
