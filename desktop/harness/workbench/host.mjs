@@ -13,6 +13,11 @@ import { verifyStage, verifyNode } from '../runtime/verify.cjs';
 const run = promisify(execFile);
 const adapterRoot = fileURLToPath(new URL('../', import.meta.url));
 
+function ancestors(p) {
+  const out=[];
+  for (let level=path.dirname(p); ; level=path.dirname(level)) { out.push(level); if (path.dirname(level)===level) return out; }
+}
+
 function confined(node, paths) {
   if (process.platform === 'darwin') {
     const read = ['/System','/usr','/Library','/dev','/private/etc','/private/var/db/timezone',...paths.read];
@@ -20,6 +25,9 @@ function confined(node, paths) {
     const profile = '(version 1)(allow default)(deny file-read*)(deny file-write*)(deny network*)(allow file-read-metadata)(allow file-read* (literal "/"))'
       +'(allow file-read* '+read.map(rule).join(' ')+')'
       +'(allow file-read* file-write* '+[paths.home,...paths.testWrite].map(rule).join(' ')+' (literal "/dev/null"))'
+      // Upstream attachment storage fsyncs every ancestor of DSH_HOME on POSIX (a read-only directory handle each);
+      // each ancestor's own entry names become listable; the contents of its other children stay unreadable.
+      +'(allow file-read-data '+ancestors(paths.home).map(p=>'(literal '+JSON.stringify(p)+')').join(' ')+')'
       +'(allow network-bind network-inbound (local ip "localhost:*"))'
       // Only the local review model's loopback port; no other outbound connection.
       +(paths.modelPort ? '(allow network-outbound (remote ip "localhost:'+paths.modelPort+'"))' : '');

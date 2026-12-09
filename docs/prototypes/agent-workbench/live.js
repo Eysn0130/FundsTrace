@@ -25,6 +25,9 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
   window.FundsLiveReference = path => Boolean(embed?.reference(path));
   window.FundsComposerTop = (sender, top, menu = false) => { if (sender !== frame.contentWindow) return; composerTop = top; composerMenu = menu; syncComposer(); };
   const known = new Map();
+  let seen = new Set();
+  // Another canvas's panel may claim a Session; re-read ownership when it does.
+  window.addEventListener('storage', event => { if (event.key === mapKey && state) apply(state); });
   // Canvas ownership is FundsTrace metadata; Sessions without a mark belong to the first canvas.
   const mapKey = 'fundstrace.agent.canvas.' + dock().caseOf(window);
   const canvas = String(dock().canvasOf(window));
@@ -45,9 +48,11 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
     state = next;
     dock().activity?.(window, next.sessions.filter(item => item.workspaceId === workspaceId)
       .map(item => ({id: item.id, title: item.title || item.displayTitle || '', running: Boolean(item.running), updatedAt: item.updatedAt || 0})));
-    // A Session upstream navigated to from this canvas (a branch, for instance) joins this canvas when nobody owns it.
-    const shown = next.current && active?.harnessId !== next.current ? next.current : null;
-    if (shown && owners()[shown] == null) claim(shown);
+    // A Session upstream navigated to from this canvas (a branch, for instance) joins this canvas when it is new
+    // since the last snapshot; while the panel itself is switching or creating, the panel's choice stands.
+    const shown = !creating && active?.harnessId && next.current && active.harnessId !== next.current ? next.current : null;
+    if (shown && owners()[shown] == null && !seen.has(shown)) claim(shown);
+    seen = new Set(next.sessions.map(item => item.id));
     const map = owners();
     const mine = next.sessions.filter(item => item.workspaceId === workspaceId && (map[item.id] ?? '0') === canvas && !(item.blank && !item.title && !known.has(item.id) && ![...sessions.values()].some(s => s.harnessId === item.id)));
     for (const item of mine) {

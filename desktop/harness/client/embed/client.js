@@ -32,7 +32,7 @@ window.__ModuleLoader__.load({
           // A new Session shows only the upstream composer at the bottom; the panel draws the avatar above it.
           'html[data-ft-embed] [data-content-phase=hero] [data-slot="conversation.session"]{display:none!important}',
           'html[data-ft-embed] [data-content-phase=hero] [data-conversation-scroll]{display:flex!important;flex-direction:column;justify-content:flex-end;height:100%;box-sizing:border-box;overflow:hidden!important}',
-          'html[data-ft-embed] [data-content-phase=hero] [data-composer-seat]{margin-top:auto;padding-inline:16px!important}',
+          'html[data-ft-embed] [data-content-phase=hero] [data-composer-seat]{margin-top:auto;padding-inline:11px max(0px,calc(11px - (100vw - 100%)))!important}',
           'html[data-ft-embed] [data-content-phase=hero] [data-composer-seat] :is([class*="_headline"],[class*="_footer"]){display:none!important}',
           'html[data-ft-embed] [data-content-phase=hero] [data-composer-seat] :is([class*="_stack"],[class*="_root"]){gap:0!important;padding:0!important;margin:0!important;min-height:0!important}',
           'html[data-ft-embed] [data-content-phase=hero] [data-composer-seat] :is([class*="_hero"],[class*="_composerHero"],[class*="_root"]){height:auto!important;padding-bottom:0!important}',
@@ -388,12 +388,19 @@ function composerSkin(ctx) {
   const style = document.createElement('style');
   style.textContent = [
     'html[data-ft-embed=""] [data-composer-seat]{padding-top:30px!important;padding-bottom:18px!important}',
+    // With no usage row under it (a blank Session), the capsule sits at image 1's 12px from the bottom.
+    'html[data-ft-embed=""] [data-content-phase=hero] [data-composer-seat]{padding-bottom:12px!important}',
+    // Image 1: the capsule sits 11px from both panel edges; the right side gives back the scroller's stable gutter.
+    'html[data-ft-embed=""] [data-content-phase]:not([data-content-phase=hero]) [data-slot="conversation.composer.bar"] > [class*="_root"]{padding-inline:11px max(0px,calc(11px - (100vw - 100%)))!important}',
     `${C}{display:grid!important;grid-template-columns:44px minmax(0,1fr) auto;grid-template-areas:"attach draft trail";align-items:center;gap:0;`
       + 'min-height:44px;padding:0 8px 0 0!important;border-radius:35px!important;border:1px solid var(--ft-composer-edge)!important;'
       + 'background:var(--ft-composer-face)!important;box-shadow:0 3px 10px -5px var(--ft-shadow-color)!important;transition:border-radius .18s}',
     `${C} > :is([class*="_row"],[class*="_accessory"]),${C} [class*="_tools"]:not([hidden]){display:contents!important}`,
     `${C} [class*="_tools"][hidden]{display:none!important}`,
-    `${C} > [data-slot^="conversation.input.attach"]{grid-area:files;min-width:0}`,
+    // Upstream slot wrappers are display:contents, so their rendered children take the grid area.
+    // The upstream width handles sit outside a narrow panel; clip keeps focus from scrolling the column sideways.
+    `html[data-ft-embed=""] [data-conversation-content][data-conversation-variant=main]{overflow-x:clip}`,
+    `${C} > [data-slot^="conversation.input.attach"], ${C} > [data-slot^="conversation.input.attach"] > *{grid-area:files;min-width:0}`,
     `${C} [data-input-scroll]{grid-area:draft;min-width:0;max-height:26px;padding:0!important;margin:0!important;overflow:hidden!important;scrollbar-width:thin}`,
     // The model choice reads as the confirmed text chooser (name and chevron, no icon).
     `${C} [data-slot="conversation.input.model"] button{display:inline-flex!important;align-items:center;gap:4px;min-height:28px;padding:0 5px!important;border-radius:7px!important;color:var(--ft-muted)!important;background:transparent!important;font-size:var(--ft-font-size-meta)!important;line-height:var(--ft-line-height-meta)!important;white-space:nowrap;max-width:none!important}`,
@@ -410,20 +417,22 @@ function composerSkin(ctx) {
     `${C} [class*="_modes"]{grid-area:modes;display:none!important}`,
     `${C} > [class*="_row"] [data-slot="conversation.input.left"]{grid-area:left;display:none!important}`,
     `${C} [class*="_trailing"]{grid-area:trail;display:flex!important;align-items:center;gap:6px;min-width:0}`,
+    `${C} [aria-label^="选择模型"] svg{width:13px!important;height:13px!important}`,
+    `${C} [aria-label^="访问模式"] [class*="_chevron"]{display:none!important}`,
     `${C} button[class*="_primary"]{width:28px!important;height:28px!important;border-radius:50%!important;background:var(--ft-action-fill)!important;color:var(--ft-action-on)!important;box-shadow:inset 0 1px #ffffff26}`,
     `${C} button[class*="_primary"]:hover:enabled{background:var(--ft-action-hover)!important}`,
-    `${C} button[class*="_primary"]:disabled{background:color-mix(in srgb,var(--ft-action-fill) 32%,var(--ft-composer-face))!important;color:var(--ft-muted)!important;box-shadow:none}`,
+    `${C} button[class*="_primary"]:disabled{background:color-mix(in srgb,var(--ft-action-fill) 32%,var(--ft-composer-face))!important;color:var(--ft-muted)!important;box-shadow:none;opacity:1!important}`,
     `${C} :is(button,[role=button]):focus-visible{outline:2px solid var(--ft-focus-ring)!important;outline-offset:2px}`,
     // Expanded: attachments, then the message, then the controls row (as the confirmed design).
     `${expanded}{grid-template-columns:30px auto minmax(0,1fr) auto;grid-template-areas:"files files files files" "draft draft draft draft" "attach modes left trail";`
-      + 'align-items:start;min-height:108px;padding:13px 11px 10px 14px!important;border-radius:19px!important;row-gap:0}',
+      + 'align-items:start;min-height:108px;padding:3px 11px 6px 14px!important;border-radius:19px!important;row-gap:0}',
     `${expanded} [data-input-scroll]{max-height:92px;min-height:28px;margin-bottom:8px!important;overflow:auto!important}`,
     `${expanded} button[class*="_add"]{align-self:center;width:29px!important;height:29px!important;background:var(--ft-control-highlight)!important}`,
     `${expanded} [class*="_modes"]{display:flex!important;align-self:center;align-items:center;gap:4px}`,
     `${expanded} > [class*="_row"] [data-slot="conversation.input.left"]{display:flex!important;align-self:center;align-items:center;min-width:0}`,
     `${expanded} [class*="_trailing"]{align-self:center}`,
     `${expanded} button[class*="_primary"]{width:32px!important;height:32px!important}`,
-    'html[data-ft-embed=""] [data-composer-dock]{padding-inline:14px;min-height:0}',
+    'html[data-ft-embed=""] [data-composer-dock]{padding-inline:14px;min-height:0;box-sizing:border-box;max-width:100%}',
     // Reference and command menus read on a solid FundsTrace surface.
     'html[data-ft-embed=""] [data-composer-overlay] :is([role=listbox],[role=menu]){background:var(--ft-surface-raised)!important;border:1px solid var(--ft-border)!important;box-shadow:var(--ft-menu-shadow)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}',
     `${C} [class*="_modes"] button{min-height:28px;padding:0 5px!important;border-radius:7px!important;background:transparent!important;color:var(--ft-muted)!important;font-size:var(--ft-font-size-meta)!important}`,
@@ -434,13 +443,25 @@ function composerSkin(ctx) {
   ].join('\n');
   document.head.append(style);
   mirrorAppearance();
+  // The panel restyles itself after it forwards an appearance change; follow its root so the capsule never lags.
+  let themeWatch = null;
+  try {
+    themeWatch = new MutationObserver(mirrorAppearance);
+    themeWatch.observe(window.parent.document.documentElement, {attributes: true, attributeFilter: ['style', 'class', 'data-ft-theme', 'data-ft-accent', 'data-ft-translucency']});
+  } catch { /* Not inside the FundsTrace panel. */ }
   // Tell the panel where the capsule's top edge is, so the case/canvas row stays attached to it.
   let reported = null;
   const report = () => {
-    const card = document.querySelector('[data-composer-seat] [data-composer-card]');
-    const top = card && card.getClientRects().length ? Math.round(innerHeight - card.getBoundingClientRect().top) : null;
+    const seat = document.querySelector('[data-conversation-variant=main] [data-composer-seat]');
+    const card = seat?.querySelector('[data-composer-card]');
+    // A question or approval card takes the capsule's place (upstream composer block): the panel's row steps aside too.
+    const blocked = Boolean(card) && !card.getClientRects().length;
+    // The row rests on the topmost thing in the seat: queued messages, a question or approval card, else the capsule.
+    const edge = card && !blocked ? Math.min(...[card, ...seat.querySelectorAll('[data-queue-dock],[data-question-key],[data-approval-key]')]
+      .map(node => node.getBoundingClientRect()).filter(box => box.height > 0).map(box => box.top), card.getBoundingClientRect().top) : 0;
+    const top = card && !blocked ? Math.round(innerHeight - edge) : blocked ? 0 : null;
     // An open menu or popover over the capsule takes the case/canvas row's place while it is open.
-    const menu = [...document.querySelectorAll('[role=listbox],[role=menu],[role=dialog]')].some(node => node.getClientRects().length);
+    const menu = blocked || [...document.querySelectorAll('[role=listbox],[role=menu],[role=dialog]')].some(node => node.getClientRects().length);
     const key = top + '|' + menu;
     if (key === reported) return;
     reported = key;
@@ -448,13 +469,15 @@ function composerSkin(ctx) {
   };
   const sizes = new ResizeObserver(report);
   const watch = new MutationObserver(() => {
-    const card = document.querySelector('[data-composer-seat] [data-composer-card]');
-    if (card && !card.dataset.ftWatched) { card.dataset.ftWatched = ''; sizes.observe(card); }
+    const card = document.querySelector('[data-conversation-variant=main] [data-composer-seat] [data-composer-card]');
+    for (const node of [card, document.querySelector('[data-conversation-variant=main] [data-composer-seat]')]) {
+      if (node && !node.dataset.ftWatched) { node.dataset.ftWatched = ''; sizes.observe(node); }
+    }
     report();
   });
   watch.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'data-state', 'open']});
   window.addEventListener('resize', report);
-  ctx.effect(() => () => { style.remove(); sizes.disconnect(); watch.disconnect(); window.removeEventListener('resize', report); }, 'fundstrace: composer skin');
+  ctx.effect(() => () => { style.remove(); sizes.disconnect(); watch.disconnect(); themeWatch?.disconnect(); window.removeEventListener('resize', report); }, 'fundstrace: composer skin');
 }
 
 function mountManagement(ctx, mode) {
