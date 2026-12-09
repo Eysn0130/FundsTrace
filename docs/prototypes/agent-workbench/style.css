@@ -260,7 +260,7 @@ html[data-upstream-menu] footer .scope{visibility:hidden}
 .usage-fill{stroke:currentColor;stroke-linecap:round;transition:stroke-dasharray .3s var(--interaction-ease,ease)}
 .scope-usage[data-level=high] .usage-fill{stroke:var(--state-warning)}
 .scope-usage[data-level=full] .usage-fill{stroke:var(--state-danger)}
-.scope-usage text{fill:currentColor;font-size:8.5px;font-weight:600;text-anchor:middle;dominant-baseline:middle;font-variant-numeric:tabular-nums}
+.scope-usage text{fill:currentColor;font-size:7.2px;font-weight:500;letter-spacing:-.02em;text-anchor:middle;dominant-baseline:middle;font-variant-numeric:tabular-nums}
 .usage-pct{font-variant-numeric:tabular-nums}
 #usageDetail{position:fixed;position-anchor:--usage;inset:auto;right:anchor(right);bottom:calc(anchor(top) + 6px);position-try-fallbacks:flip-block;margin:0;padding:8px 12px;min-width:180px;border:1px solid var(--border-strong);border-radius:10px;background:var(--surface-raised);color:var(--text-primary);box-shadow:0 12px 32px #0006;font-size:var(--font-size-meta);line-height:1.7}
 #usageDetail p{margin:0;white-space:nowrap}
@@ -268,5 +268,5 @@ html[data-upstream-menu] footer .scope{visibility:hidden}
 @media (forced-colors:active){.usage-fill{stroke:Highlight}.usage-track{stroke:GrayText}}
 
 /* Two digits (and 99+) need a smaller numeral to stay inside the ring. */
-.scope-usage[data-digits="2"] text{font-size:7px}
-.scope-usage[data-digits="3"] text{font-size:5.6px}
+.scope-usage[data-digits="2"] text{font-size:6.2px}
+.scope-usage[data-digits="3"] text{font-size:4.9px}
