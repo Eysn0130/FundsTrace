@@ -157,7 +157,7 @@ class DiskSampler:
                         missing = Path(error.filename) if error.filename else None
                         if (not isinstance(error, FileNotFoundError) or missing is None
                                 or missing.parent != self.runtime / "data"
-                                or not missing.name.startswith("funds-trace-binding-")):
+                                or not missing.name.startswith(("funds-trace-binding-", "funds-trace-plan-"))):
                             raise error
                         disappeared += 1
                         if len(examples) < 4:
