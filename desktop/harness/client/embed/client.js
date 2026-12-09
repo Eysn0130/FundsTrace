@@ -461,6 +461,9 @@ function composerSkin(ctx) {
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) :is([role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]){min-height:32px!important;padding:4px 8px!important;border-radius:7px!important;font-size:var(--ft-font-size-body)!important;gap:8px}',
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) :is([role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]):is(:hover,:focus-visible,[aria-checked=true],[class*="_selected"]){background:var(--ft-selection-surface)!important;color:var(--ft-text-primary)!important}',
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) svg{width:15px;height:15px}',
+    // Switches in composer menus follow the design's team switch: accent track and white knob when on.
+    'html[data-ft-embed=""] [class*="_settingsMenu"] [role=switch][aria-checked=true]{background:var(--ft-accent)!important}',
+    'html[data-ft-embed=""] [class*="_settingsMenu"] [role=switch][aria-checked=true] [class*="_thumb"]{background:#fff!important}',
     // Values and arrows in menu rows are secondary, as in the confirmed model menu.
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) [class*="_cellValue"]{color:var(--ft-text-subtle)!important;font-size:var(--ft-font-size-meta)!important}',
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) svg[class*="_cellChevron"]{width:12px;height:12px;color:var(--ft-text-subtle)}',
