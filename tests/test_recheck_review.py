@@ -395,11 +395,12 @@ def test_the_balance_proves_a_reprint_only_through_the_next_rows_movement(client
 # Review of 1866aa1, H1: two exports of one payment under a heading written twice (two 备注). The reader
 # labels the columns "备注 [列6]" and "备注 [列7]"; the second is unnamed in the original header, at
 # capture as at import (``_named_cells``). The same text is one kind of row (DA then DB, DB then DA: one
-# payment); other text may be one number (DA then DZ: a dot) in a table. An archive member reads both
-# columns into the summary (a reading difference, F62), so there DZ is another payment's facts: two
-# payments, no dot, when the two come in one archive (its alignment reads them); across two archive
-# uploads the guard on alternate column readings holds the later one (hotfix #162). Whatever the
-# carrier, a row said pending has a dot.
+# payment). DA then DZ: since #165 (cell reading v7) a table also joins the two 备注 columns into the
+# summary, so the stored summaries of DA and DZ differ as they do in an archive member; across two
+# uploads the guard on alternate column readings holds the later row, in a table as in two archives
+# (1 payment and 1 held row; coordinator ruling 2026-12-09: rather held than swallowed, no rule that a
+# repeated heading's column is not a fact). Within one archive or directory the alignment reads both
+# rows: two payments, no dot. Whatever the carrier, a row said pending has a dot.
 # (1866aa1: the table counted DB again, 2 payments, no dot; it read the member as having no unnamed cell.)
 REPEATED_HEAD = [*PAYMENT_HEAD, "备注", "备注"]
 DA = _table([REPEATED_HEAD, [*PAYMENT_ROW, "合成", "SYN-a"]], "csv")
@@ -431,9 +432,10 @@ def _said_pending_has_a_dot(client, case_id):
 @pytest.mark.parametrize("files,expected", [
     ((("SYN-DA.csv", DA), ("SYN-DB.csv", DB)), {"*": (1, "100.00", [])}),
     ((("SYN-DB.csv", DB), ("SYN-DA.csv", DA)), {"*": (1, "100.00", [])}),
-    # Across two archive uploads the guard holds the later row (hotfix #162: an extra column read into
-    # the summary must never book the same rows twice); within one upload the alignment decides.
-    ((("SYN-DA.csv", DA), ("SYN-DZ.csv", DZ)), {"table": (2, "200.00", [1]), "zip-each": (1, "100.00", []),
+    # Across two uploads (two tables or two archives) the guard holds the later row (hotfix #162: an
+    # extra column read into the summary must never book the same rows twice; #165 reading v7 makes the
+    # table read the second 备注 into the summary too); within one upload the alignment decides.
+    ((("SYN-DA.csv", DA), ("SYN-DZ.csv", DZ)), {"table": (1, "100.00", []), "zip-each": (1, "100.00", []),
                                                 "*": (2, "200.00", [])}),
 ], ids=["da-db", "db-da", "da-dz"])
 def test_exports_under_a_repeated_heading_read_alike_in_every_carrier(client, make_case, carrier, files, expected):

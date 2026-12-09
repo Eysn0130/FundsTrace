@@ -69,6 +69,23 @@ def test_a_later_file_reads_alike_in_the_case_and_after_its_package(client, make
     # The layer only where unnamed cells are stored (B1): numbers alone, or no number, keep format 10.
     assert ("unnamed_numbers" in meta.get("layers", ())) == unnamed, meta
     assert meta["format"] == (11 if unnamed else 10), meta
+    if (kind, text) == ("repeated-heading", "same"):
+        # Ruling 2026-12-09, 2: a row B1 would join by its numbers first proves its support cell for
+        # cell where a text column could read otherwise (a 备注 read into the summary). The package
+        # carries no original, and the stored number cells hold neither the registered headings nor
+        # its other literals: the proof that decides in the case (the same header and cells, a copy)
+        # lacks evidence, as do the column-set and shared-literal proofs; the row has no transaction
+        # number either. After the round trip the other export is held (registered_original_unreadable),
+        # never counted twice; in the case the original proves it a duplicate.
+        from app.services import import_posting_overlap
+        view, receipt = _upload(client, restored, *later)
+        records = client.get(f"/api/v1/cases/{restored}/imports/{view['import_id']}/records").json()["items"]
+        assert [(record["disposition"], record["reason_code"]) for record in records] == [
+            ("unresolved", import_posting_overlap.UNREADABLE_REASON)]
+        assert ((receipt["ok"], receipt["rows_dup"]), _paid(client, restored)) == ((0, 0), (1, "100.00", []))
+        assert _reading(client, original, *later) == ((0, 1), (1, "100.00", []),
+                                                      [(("SYN-jan.csv", 2), ("SYN-later.csv", 2))], [])
+        return
     assert _reading(client, restored, *later) == _reading(client, original, *later)
 
 

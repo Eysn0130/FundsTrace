@@ -1232,7 +1232,11 @@ def support_decision(item, original, competitors, old, group, witnesses, *, by_n
     number for number). Its cells are read as B1 reads them: unnamed cells
     and later columns of a repeated name state the same text on both rows
     (H-a, H-b), and a time written with ``T`` on one row and a space on the
-    other is one spelling (item 6). Every other proof is the same.
+    other is one spelling (item 6). Every other proof is the same; where the
+    registered original can no longer be read, its stored number cells hold
+    neither its headings nor its other literals, so the column proofs lack
+    evidence and the row is ``registered_original_unreadable`` (ruling
+    2026-12-09, 2), after the proofs this upload decides alone.
     """
     if len(group) != 1 or witnesses:
         return None, "same_key_competition"
@@ -2604,11 +2608,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                 # must prove its support cell for cell (``support_decision``),
                 # else it stays pending as it did before B1 (ruling 2026-12-09,
                 # b). A registered row whose original can no longer be read is
-                # met by its stored cells, as after a package (M5).
+                # not joined by its number cells alone: the proofs run on what
+                # is left (its stored number cells, this upload's full text),
+                # and the one its stored cells cannot decide holds the row as
+                # ``registered_original_unreadable`` (ruling 2026-12-09, 2).
                 by_numbers = (folding and pos in reading and previous[src][2] not in _BY_ORIGINALS
                               and fid in reading[pos][1])
                 if ((pos in separate or folding and pos in reading and previous[src][2] not in _BY_ORIGINALS
-                     and (not by_numbers or other is None))
+                     and not by_numbers)
                         and own == (importer._posting_key(prior), prior.get("self_account") or "",
                                     prior.get("self_name") or "")):
                     # Decided above, flow by flow (B1, D3): by its numbers, by
@@ -2663,7 +2670,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                     met_apart = True
                     continue
                 held.add(item["_source_row"])
-                contested[item["_source_row"]]=(item,original,key,number,by_numbers)
+                contested[item["_source_row"]]=(item,original,key,number,by_numbers,
+                                                by_numbers and (other is None or other[2] is None))
                 if special_pair:
                     unproved_here.add(item["_source_row"])
                 elif other is None and registered_numbers((fid, prior, src, old_member, sha, old_number, alternate)) is None:
@@ -2782,7 +2790,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
             note = plan.get("_source_reference_notes", {}).get(pos)
             if note and note not in details.get("reason", ""):
                 details["reason"] = (details.get("reason", "") + " " + note).strip()
-        for pos,(item,original,key,number,by_numbers) in contested.items():
+        for pos,(item,original,key,number,by_numbers,unread) in contested.items():
             fid,reason=support_decision(item,original,history.get(key,()),old,incoming[key],read_only[key],
                                         by_numbers=by_numbers)
             if fid is not None:
@@ -2793,6 +2801,13 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                     (pos, fid, number, history.get(key,())))
             elif reason == "short_reference":
                 plan.setdefault("_card_conflict_notes",{})[pos]=SHORT_REFERENCE_NOTE
+            if fid is None and unread:
+                # A row B1 would join beside a registered row whose original
+                # can no longer be read: its stored number cells hold neither
+                # the registered headings nor its other literals, so the
+                # column proofs (and the same-original proof above) lack
+                # evidence. Held under that name (ruling 2026-12-09, 2).
+                hold_reasons[pos] = UNREADABLE_REASON
         # The rows of this file proved one posting share one release below.
         unproved.update((pos, one.find(pos)) for pos in unproved_here)
         for anchor,entries in established.items():
