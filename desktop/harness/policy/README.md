@@ -33,5 +33,6 @@
 - 创造模式（`preset-cordis`）整行禁用，读回断言只剩标准、PTC、极简三份预设。
 - 子智能体选模型：设置页（`ui-settings-subagent`）禁用，`subagent-model-selection-settings` 钉为 `{enabled:false, allowedModels:[]}`，子智能体跟随会话模型；读回断言没有可选路由。
 - Agent 工作台模式下，设置页连到一个设置角色的 Host：与案件 Host 同运行包、同沙箱、同策略，多插 `settings-host` 桥。新建设置 profile 时把“显示代码工作视图”写成关。
-- 已知限制：设置角色的用户层写入（如上面这一项）会让同一 home 下次启动的指纹不符；现在设置 home 每次运行新建，只在设置 Host 意外退出后影响本次运行。设置 home 持久化前，须为设置角色加“值域校验后剔除白名单字段再比指纹”。设置值目前还不会带到案件 Host（另一工单）。
-
+- 用户设置（`USER_SETTINGS`）：只有这些行、这些键可以和钉死配置不同——字号与字体、工作步骤展示、收起时机、收起后回复、用量显示、链接打开方式、代码工作视图、默认权限、生成期间发送、默认预设，以及原有的语言与主题偏好。设置 Host 的用户层按值域校验后剔除再比指纹，所以设置 home 持久保留、重启后仍通过；每个案件 Host 由 Main 用整行补丁带入设置页当前值（`home` 根只读），校验要求逐项与 Main 给的值全等、缺一项也拒绝，再剔除比指纹。其余任何差异照旧拒绝启动。
+- 回归：`FT_HARNESS_STAGE=… FT_HARNESS_NODE=… node desktop/harness/tests/settings.mjs`（改设置、重启设置 Host 后仍保留，案件 Host 带着该值启动）；`desktop/tests/agent-settings.test.cjs`（值域、全等、缺项）。
+- 开发版 `--agent-workbench` 整个 profile 是一次性的（每次启动新建），所以应用重启后设置不保留属预期；设置 home 在 userData 下，安装版接入工作台时即持久。

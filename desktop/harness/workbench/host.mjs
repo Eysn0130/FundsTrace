@@ -8,7 +8,7 @@ import { networkInterfaces } from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHarnessPolicy, verifyHarnessPolicy, localProvider } from '../policy/policy.mjs';
+import { createHarnessPolicy, verifyHarnessPolicy, userSettingsPatch, localProvider } from '../policy/policy.mjs';
 import { verifyStage, verifyNode } from '../runtime/verify.cjs';
 
 const run = promisify(execFile);
@@ -60,7 +60,9 @@ async function availablePort() {
 }
 
 // All paths and optional fixture entries come from the development launcher in Main.
-export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,localModel}) {
+// userSettings() returns the settings page's current values for new case Hosts ({row: {key: value}}).
+// settingsRoot keeps the settings Host's home across runs (the settings themselves live there).
+export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,localModel,userSettings,settingsRoot}) {
   runtimeDir=await realpath(runtimeDir);
   const node=await verifyNode(nodePath);
   const {cliPath}=await verifyStage(runtimeDir);
@@ -92,7 +94,9 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const entries=role==='settings' ? [...extraEntries,settingsEntry] : extraEntries;
     // Reopen history only for this window and the same case incarnation.
     const digest=createHash('sha256').update(identity).digest('hex');
-    const home=path.join(await realpath(temporaryRoot),'agent-case-'+digest);
+    const root=role==='settings'&&settingsRoot ? settingsRoot : temporaryRoot;
+    if(root===settingsRoot) await mkdir(root,{mode:0o700,recursive:true});
+    const home=path.join(await realpath(root),'agent-case-'+digest);
     await mkdir(home,{mode:0o700,recursive:true});
     // The settings Host's home is never purged with closed cases (it holds settings and credentials).
     const record=homes.get(home) ?? {caseKey,running:0,keep:role==='settings'};
@@ -130,11 +134,15 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const base=await run(command,[...args,'--dump-default-config'],options);
     const patch=path.join(home,'workbench.yml');
     const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout});
+    // A case Host carries exactly the settings page's values (whole rows, read-only home root); the settings Host
+    // carries its own user layer, checked against the allowed domains.
+    const caseSettings=role==='case' ? ((await userSettings?.().catch(()=>undefined)) || {}) : undefined;
+    const settingsYaml=caseSettings ? await userSettingsPatch({runtimeDir,dump:base.stdout,settings:caseSettings}) : '';
     const insert=entries.map(e=>'    - id: '+e.id+'\n      name: '+JSON.stringify(e.name)+(e.config?'\n      config: '+JSON.stringify(e.config):'')).join('\n');
-    await writeFile(patch,yaml.trimEnd()+'\n'+overlay+'\n- insert:\n'+insert+'\n',{mode:0o600});
+    await writeFile(patch,yaml.trimEnd()+'\n'+overlay+(settingsYaml?settingsYaml.trimEnd()+'\n':'')+'\n- insert:\n'+insert+'\n',{mode:0o600});
     args.push('--patch',patch);
     const merged=await run(command,[...args,'--dump-config'],options);
-    await verifyHarnessPolicy({runtimeDir,dump:merged.stdout,extraEntries:entries,syntheticModel:fixture?.model,route});
+    await verifyHarnessPolicy({runtimeDir,dump:merged.stdout,extraEntries:entries,syntheticModel:fixture?.model,route,userSettings:caseSettings});
     const port=await availablePort(), peer=randomBytes(32).toString('hex');
     signal.throwIfAborted();
     const child=spawn(command,[...args,'--host','127.0.0.1','--port',String(port),'--no-open'],

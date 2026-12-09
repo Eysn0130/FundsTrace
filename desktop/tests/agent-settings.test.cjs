@@ -33,3 +33,36 @@ test('a failed first seeding is retried on the next start', async t => {
   await assert.rejects(seedDefaults(home, failing), /not ready/);
   assert.equal(fs.existsSync(path.join(home, 'fundstrace-defaults-v1')), false);
 });
+
+const policy = () => import(pathToFileURL(path.join(__dirname, '..', 'harness', 'policy', 'policy.mjs')).href);
+
+test('user settings: the settings Host is checked by domain, case Hosts must carry exactly Main\'s values', async () => {
+  const { withoutUserSettings, checkedUserSettings } = await policy();
+  const rows = () => [
+    { id: 'ui-chat', name: 'x', config: { transcriptView: 'compact' } },
+    { id: 'permission', name: 'p', config: { presets: { a: 1 }, defaultPreset: 'read-only' } },
+    { id: 'web-runtime', name: 'w', config: { openBrowser: false } },
+  ];
+  // Domain mode strips valid user keys and keeps the pinned rest.
+  assert.deepEqual(withoutUserSettings(rows()), [
+    { id: 'ui-chat', name: 'x' }, { id: 'permission', name: 'p', config: { presets: { a: 1 } } }, { id: 'web-runtime', name: 'w', config: { openBrowser: false } }]);
+  assert.throws(() => withoutUserSettings([{ id: 'ui-chat', name: 'x', config: { transcriptView: 'everything' } }]), /Invalid user setting/);
+  // Exact mode: values must match, and every expected one must be present.
+  const expected = { 'ui-chat': { transcriptView: 'compact' }, permission: { defaultPreset: 'read-only' } };
+  assert.doesNotThrow(() => withoutUserSettings(rows(), expected));
+  assert.throws(() => withoutUserSettings(rows(), { 'ui-chat': { transcriptView: 'compact' } }), /Unexpected user setting permission.defaultPreset/);
+  assert.throws(() => withoutUserSettings([{ id: 'web-runtime', name: 'w' }], expected), /Missing user setting/);
+  // Non-user keys are never accepted as settings.
+  assert.throws(() => checkedUserSettings({ 'web-runtime': { openBrowser: true } }), /Invalid user setting row/);
+  assert.throws(() => checkedUserSettings({ 'ui-chat': { arbitrary: 1 } }), /Invalid user setting ui-chat.arbitrary/);
+  assert.throws(() => checkedUserSettings({ 'agent-preset-registry': { selectedDefault: 'cordis' } }), /Invalid user setting/);
+});
+
+test('the settings page values map to case Host rows, leaving empty font families at their default', async () => {
+  const { caseSettingsFrom } = await load();
+  assert.deepEqual(caseSettingsFrom({ fields: {
+    transcriptView: { value: 'verbose' }, textFontFamily: { value: '' }, developerTools: { value: false },
+    permission: { value: 'workspace-write' }, language: { value: 'en' }, defaultPreset: { value: 'standard' } } }), {
+    'ui-chat': { transcriptView: 'verbose' }, 'ui-settings': { enabled: false },
+    permission: { defaultPreset: 'workspace-write' }, 'agent-preset-registry': { selectedDefault: 'standard' } });
+});

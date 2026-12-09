@@ -36,7 +36,7 @@ app.setAppUserModelId('com.eysn.fundstrace');
 let agentGateway;
 let backend, preparation, temporaryRoot = isolatedRoot, quitting = false, shutdownComplete = false, fatalShown = false;
 let updateService, installUpdate = false, updateTimer;
-let sourceCopyService, modelService, harnessSettings, workbenchStartHost;
+let sourceCopyService, modelService, harnessSettings, workbenchStartHost, notifyHarnessChangeSoon;
 const owned = new Set();
 const windows = new Set();
 const shells = new Map();
@@ -377,7 +377,11 @@ else {
         const { createGateway } = await import('./harness/workbench/gateway.mjs');
         const { prepareHosts } = await import('./harness/workbench/host.mjs');
         const localPort = Number(process.env.FT_AGENT_LOCAL_MODEL_PORT) || 0;
+        // The settings page's values reach each new case Host; settings themselves persist beside the profile.
+        let workbenchSettingsService;
+        const settingsFor = async () => workbenchSettingsService?.caseSettings();
         const startHost = await prepareHosts({runtimeDir:process.env.FT_HARNESS_STAGE,
+          userSettings:settingsFor, settingsRoot:path.join(app.getPath('userData'), 'agent-workbench-settings'),
           nodePath:process.env.FT_HARNESS_NODE, temporaryRoot,
           localModel: localPort ? {port:localPort, model:process.env.FT_AGENT_LOCAL_MODEL || 'qwen35-4b'} : undefined,
           fixture:process.argv.includes('--agent-workbench-acceptance') ? {
@@ -389,6 +393,8 @@ else {
         // Main's own requests keep going to the data service; the windows load through the gateway.
         backendOrigin = origin;
         workbenchStartHost = startHost;
+        const { workbenchSettings } = await import('./harness/workbench/settings.mjs');
+        harnessSettings = workbenchSettingsService = workbenchSettings({startHost, onChange:() => notifyHarnessChangeSoon?.()});
         origin = agentGateway.origin;
         ipcMain.handle('fundstrace:agent-open', (event, caseId) => {
           if (!updates.allowed(event, origin, owned) || quitting || typeof caseId !== 'string') throw Error('案件不可用');
@@ -489,6 +495,7 @@ else {
         const stage = path.resolve(__dirname, '../build/desktop/harness', process.platform + '-' + process.arch + '-rc5');
         return require('./harness/stage-runtime.cjs').stageRuntime(stage);
       }
+      notifyHarnessChangeSoon = () => notifyHarnessChange();
       function notifyHarnessChange() {
         for (const host of shells.values()) {
           const contents = host.contents;
@@ -503,10 +510,6 @@ else {
           const { managedSettings } = await import(pathToFileURL(path.join(adapterRoot, 'managed-runtime.mjs')).href);
           if (!isCurrent()) throw Error('设置不可用');
           // With the Agent workbench, settings run on the workbench's own Harness (one version for the whole product).
-          if (!harnessSettings && workbenchStartHost) {
-            const { workbenchSettings } = await import(pathToFileURL(path.join(adapterRoot, 'workbench', 'settings.mjs')).href);
-            harnessSettings ??= workbenchSettings({startHost:workbenchStartHost, onChange:notifyHarnessChange});
-          }
           if (!harnessSettings) {
             harnessPaths ??= Promise.resolve().then(runtimePaths).catch(error => { harnessPaths = undefined; throw error; });
             const paths = await harnessPaths;

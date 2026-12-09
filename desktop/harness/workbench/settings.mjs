@@ -23,6 +23,26 @@ export async function seedDefaults(home, service) {
   return true;
 }
 
+// Settings page fields carried into case Hosts, by Harness row and key (the interface language stays Chinese in
+// the embedded conversation, and session logs are not mounted).
+const CARRIED = {
+  fontSize: ['ui-theme', 'fontSize'], codeFontSize: ['ui-theme', 'codeFontSize'], terminalFontSize: ['ui-theme', 'terminalFontSize'],
+  textFontFamily: ['ui-theme', 'textFontFamily'], codeFontFamily: ['ui-theme', 'codeFontFamily'], terminalFontFamily: ['ui-theme', 'terminalFontFamily'],
+  transcriptView: ['ui-chat', 'transcriptView'], collapseTiming: ['ui-chat', 'collapseTiming'], foldedReplies: ['ui-chat', 'foldedReplies'],
+  performanceUsage: ['ui-chat', 'performanceUsage'], linkOpening: ['ui-chat', 'linkOpening'], developerTools: ['ui-settings', 'enabled'],
+  permission: ['permission', 'defaultPreset'], busyAction: ['ui-conversation', 'busyEnter'], defaultPreset: ['agent-preset-registry', 'selectedDefault'],
+};
+export function caseSettingsFrom(view) {
+  const out = {};
+  for (const [field, [row, key]] of Object.entries(CARRIED)) {
+    const value = view?.fields?.[field]?.value;
+    // Empty font families mean "system default": leave the row's own default in place.
+    if (value === undefined || value === '') continue;
+    (out[row] ||= {})[key] = value;
+  }
+  return out;
+}
+
 export function workbenchSettings({startHost, onChange}) {
   let opening, active, retired = false, controller;
   async function launch() {
@@ -48,6 +68,8 @@ export function workbenchSettings({startHost, onChange}) {
     return opening;
   }
   return {
+    // Current values for a case Host about to start (starting the settings Host if needed).
+    async caseSettings() { const {service} = await get(); return caseSettingsFrom(await service.read()); },
     async request(action, value, isCurrent) {
       if (!isCurrent()) throw Error('Settings client is no longer available');
       const {service} = await get();

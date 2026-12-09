@@ -82,21 +82,83 @@ export async function createHarnessPolicy({runtimeDir, dump}) {
  * extraEntries contains complete appended entries from trusted local integration code.
  * syntheticModel is the explicit test-only model name for provider fundstrace-synthetic.
  */
-// The settings page persists display language and theme in the profile's user layer.
-// Only those two preference keys may differ from the pinned composition.
-export function withoutDisplayPreferences(rows) {
+// Settings the user may change (the settings page writes them into a profile's user layer). They are the only
+// difference from the pinned composition a Host may carry: the settings Host checks their values against these
+// domains; each case Host must carry exactly the values Main passed it (or none). The rest stays pinned.
+const plain = value => typeof value === 'string' && value.length <= 256 && !/[\u0000-\u001F\u007F]/u.test(value);
+const oneOf = (...values) => value => values.includes(value);
+const between = (min, max) => value => Number.isInteger(value) && value >= min && value <= max;
+export const USER_SETTINGS = Object.freeze({
+  'ui-theme': {fontSize: between(10, 22), codeFontSize: between(10, 16), terminalFontSize: between(10, 20),
+    textFontFamily: plain, codeFontFamily: plain, terminalFontFamily: plain, preference: plain},
+  'locale': {preference: plain},
+  'ui-chat': {transcriptView: oneOf('compact', 'standard', 'detailed', 'verbose'), collapseTiming: oneOf('completion', 'next-input'),
+    foldedReplies: oneOf('all', 'final'), performanceUsage: oneOf('compact', 'detailed'), linkOpening: oneOf('sidebar', 'new-tab')},
+  'ui-settings': {enabled: value => typeof value === 'boolean'},
+  'permission': {defaultPreset: oneOf('read-only', 'workspace-write', 'danger-full-access')},
+  'ui-conversation': {busyEnter: oneOf('queue', 'steer')},
+  'agent-preset-registry': {selectedDefault: oneOf('standard', 'ptc', 'minimal')},
+});
+
+/**
+ * Remove user settings from effective rows before the structural comparison.
+ * expected undefined: check each value against its domain (the settings Host's own user layer).
+ * expected object {rowId: {key: value}}: every carried value must equal Main's, and every expected one must be there.
+ */
+export function withoutUserSettings(rows, expected) {
+  const seen = new Set();
   for (const row of rows) {
-    if ((row.id !== 'locale' && row.id !== 'ui-theme') || row.config === undefined) continue;
-    const {preference, ...rest} = row.config;
-    if (preference !== undefined && typeof preference !== 'string') throw Error('Invalid display preference');
+    const spec = USER_SETTINGS[row.id];
+    if (!spec || row.config === undefined) continue;
+    if (!row.config || typeof row.config !== 'object' || Array.isArray(row.config)) throw Error('Invalid user setting row ' + row.id);
+    const rest = {};
+    for (const [key, value] of Object.entries(row.config)) {
+      if (!Object.hasOwn(spec, key)) { rest[key] = value; continue; }
+      if (expected === undefined) { if (!spec[key](value)) throw Error('Invalid user setting ' + row.id + '.' + key); }
+      else if (!Object.hasOwn(expected[row.id] || {}, key) || !isDeepStrictEqual(expected[row.id][key], value)) throw Error('Unexpected user setting ' + row.id + '.' + key);
+      seen.add(row.id + '.' + key);
+    }
     if (Object.keys(rest).length) row.config = rest; else delete row.config;
+  }
+  if (expected !== undefined) {
+    for (const [id, values] of Object.entries(expected)) for (const key of Object.keys(values)) {
+      if (!seen.has(id + '.' + key)) throw Error('Missing user setting ' + id + '.' + key);
+    }
   }
   return rows;
 }
+export const withoutDisplayPreferences = rows => withoutUserSettings(rows);
 
-export async function verifyHarnessPolicy({runtimeDir, dump, extraEntries = [], syntheticModel, route}) {
+/** Check Main's settings for case Hosts: known rows and keys, values inside their domains. */
+export function checkedUserSettings(settings) {
+  const out = {};
+  for (const [id, values] of Object.entries(settings || {})) {
+    const spec = USER_SETTINGS[id];
+    if (!spec || !values || typeof values !== 'object') throw Error('Invalid user setting row ' + id);
+    for (const [key, value] of Object.entries(values)) {
+      if (!Object.hasOwn(spec, key) || !spec[key](value)) throw Error('Invalid user setting ' + id + '.' + key);
+      (out[id] ||= {})[key] = value;
+    }
+  }
+  return out;
+}
+
+/** Whole-row patch entries carrying user settings into a case Host (rows replace their config whole, so the
+ *  pinned default config of each row is kept and the user values added to it). */
+export async function userSettingsPatch({runtimeDir, dump, settings}) {
+  const {parseEntryYaml, stringifyEntryYaml} = await codec(runtimeDir);
+  const byId = new Map(parseEntryYaml(dump).map(row => [row.id, row]));
+  const patches = Object.entries(checkedUserSettings(settings)).map(([id, values]) => {
+    const row = byId.get(id);
+    if (!row) throw Error('Missing Harness capability ' + id);
+    return {id, name: row.name, config: {...(row.config || {}), ...values}};
+  });
+  return patches.length ? stringifyEntryYaml(patches) : '';
+}
+
+export async function verifyHarnessPolicy({runtimeDir, dump, extraEntries = [], syntheticModel, route, userSettings}) {
   const {parseEntryYaml} = await codec(runtimeDir);
-  const rows = withoutDisplayPreferences(parseEntryYaml(dump));
+  const rows = withoutUserSettings(parseEntryYaml(dump), userSettings === undefined ? undefined : checkedUserSettings(userSettings));
   if (!Array.isArray(rows) || rows.length < extraEntries.length) throw Error('Invalid effective web entry list');
   if (extraEntries.length) {
     const trailing = rows.splice(rows.length - extraEntries.length);
