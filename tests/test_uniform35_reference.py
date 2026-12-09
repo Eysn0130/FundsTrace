@@ -70,7 +70,9 @@ def test_only_the_exact35_signature_inherits_reference_roles(client, make_case, 
     assert result["ok"] == 0 and result["table_summary"]["unresolved"] == 1
 
 
-@pytest.mark.parametrize("changes", [{"交易金额": "-12.34"}, {"交易金额": "12.345"}, {"币种": "unknown"},
+# D4 (2026-12-04): a negative with 出 agrees and is booked; one against 进 is
+# a sign conflict, still not admitted.
+@pytest.mark.parametrize("changes", [{"交易金额": "-12.34", "借贷标志": "进"}, {"交易金额": "12.345"}, {"币种": "unknown"},
     {"借贷标志": "unknown"}, {"交易时间": "unknown"}, {"交易是否成功": "unknown"},
     {"本方账号": "", "本方卡号": "", "查询账号": "SYN-QUERY-ONLY"}])
 def test_35_reference_roles_do_not_relax_core_values_or_promote_queries(client, make_case, changes):

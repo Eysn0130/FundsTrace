@@ -167,10 +167,12 @@ def test_authorized_cross_version_reimport_supports_withdrawal_and_reopen(
         client, database, make_case, monkeypatch, route, old_profile, remove_old_first):
     cid = make_case("Synthetic time version upgrade")
     with monkeypatch.context() as old:
+        # New uploads read with the current reader version (the amount-sign
+        # reading, v9/v10); pinning it simulates an older upload.
         if route == "feedback":
             old.setattr(feedback_import, "PROFILE", old_profile)
         elif route == "evidence-zip":
-            old.setattr(feedback_import, "MICROSECOND_EVIDENCE_PROFILE", old_profile)
+            old.setattr(feedback_import, "SIGNED_EVIDENCE_PROFILE", old_profile)
         else:
             old.setattr(table_archive, "evidence_profile", lambda _: old_profile)
         prior, content = upload(client, cid, route, original_rows(VALID))
@@ -326,6 +328,8 @@ def test_invalid_cancellation_time_cannot_exclude_accepted_money(client, make_ca
     assert job["stage"] == "done", job
     page = flows(client, cid)
     assert page["total"] == (3 if route == "table-directory" and invalid != "2026-01-01 10:61:00.1000017" else 2)
+    # Review B3: a reversal the strict pairing could not place (its time) keeps
+    # that finding; the balance chain does not read it either.
     assert page["funds"]["observation_count"] == 2
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
     assert not any(r["disposition"] == "cancelled" for r in records)

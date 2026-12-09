@@ -15,6 +15,11 @@ os.environ.pop("FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE", None)
 
 from app import db, license as licensing  # noqa: E402
 from app.main import app  # noqa: E402
+# Define provider subclasses (official_review_gateway subclasses
+# desktop_model_trial._LoopbackProvider) before any test replaces the base
+# with a stub; a first import under such a patch fails, so a test's outcome
+# would depend on which test imported the module first.
+from app.services import ordinary_posting_review  # noqa: E402,F401
 from fastapi.testclient import TestClient  # noqa: E402
 
 
@@ -36,6 +41,15 @@ def _reset_first_screen():
     # must not hold a later test's redo back for the full limit.
     from app.services import imports
     imports._activity.update(page=None, expected=False, done=set())
+
+
+@pytest.fixture
+def former_amount_sign_reading(monkeypatch):
+    """Import tables as releases before 2026-12-04 did: a negative is a no-money
+    source observation. Old cases keep such observations (they are not
+    replayed), so the source-ledger regressions still exercise them."""
+    from app.services import imports
+    monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", False)
 
 
 @pytest.fixture
