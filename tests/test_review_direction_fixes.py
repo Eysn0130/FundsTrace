@@ -1072,3 +1072,25 @@ def test_a_source_read_by_the_amount_sign_reading_and_its_export_imported_again(
     records = _records(client, case_id, again)
     assert {row: records[row]["reason_code"] for row in (3, 4)} == {3: "reversal_pair", 4: "reversal_pair"}
     assert (_money_flows(client, case_id), _totals(_stats(client, case_id))) == before
+
+
+# Final review of cff7524 ---------------------------------------------------
+
+@pytest.mark.parametrize("words", ["冲正手续费", "冲正费", "手续费冲正", "撤销汇款手续费", "撤销转账手续费", "POS撤销手续费",
+                                   "抹账手续费", "退汇手续费"])
+def test_final_a_reversal_naming_a_charge_never_pairs_by_the_balance(client, make_case, words):
+    """1.00 借 (1000), 5.00 贷 利息 (1005) and 5.00 借 with a reversal word
+    beside a charge (back to 1000): a fee is named, so the balance alone
+    pairs nothing. Both count (1 + 5 + 5 = 11.00); the charge row is a
+    reversal whose original is not determined, dotted in every carrier."""
+    from app import table_amount_sign
+    headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "余额", "交易币种", "交易流水号", "摘要"]
+    rows = [["2030-07-06 09:00:00", A, B, "1.00", "出", "1000.00", "CNY", "SYN-F0", "转账"],
+            ["2030-07-06 10:00:00", A, B, "5.00", "进", "1005.00", "CNY", "SYN-F1", "利息"],
+            ["2030-07-06 11:00:00", A, B, "5.00", "出", "1000.00", "CNY", "SYN-F2", words]]
+    for carrier, case_id, view in _carriers(client, make_case, f"Charge {words}", headers, rows):
+        assert _totals(_stats(client, case_id)) == {"CNY": "11.00"}, carrier
+        records = _records(client, case_id, view)
+        assert records[3]["reason_code"] != "reversal_pair", carrier
+        assert table_amount_sign.reversal_marks(records[4]["details"]) == ("reversal", None, False), carrier
+        assert _dotted(client, case_id)[0] == 1, carrier

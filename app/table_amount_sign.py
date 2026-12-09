@@ -179,15 +179,28 @@ def reversal(text):
     return bool(_REVERSAL.search(text) or _REVOKED.search(_NOT_REVOKED.sub(" ", text)))
 
 
+# A charge in the reversal's own cell (冲正手续费, 撤销汇款手续费): a fee, not
+# the transaction, is named; it never pairs by the balance alone. 消费 is a
+# purchase, not a fee.
+_CHARGE = re.compile(r"(?<![消])[费費]|佣金|利息")
+
+
 def strong_reversal(text):
     """Whether a recognised reversal is worded strongly enough to pair by the
     balance alone: 冲正, 冲销, 抹账, 退汇, or 撤销 of a transaction (POS撤销,
-    撤销-转账, 已撤销) or as a whole cell."""
+    撤销-转账, 已撤销) or as a whole cell, in a cell (the summary and type
+    cells are joined by "；") that names no charge (费, 手续费, 服务费, 佣金,
+    利息, …)."""
     if not reversal(text):
         return False
-    text = _NEGATED.sub(" ", text or "")
-    return bool(_REVERSAL.search(text) or _STRONG_REVOKED.search(text)
-                or any(cell in _REVOKE for cell in _CELLS.split(text)))
+    for cell in (text or "").split("；"):
+        if not reversal(cell) or _CHARGE.search(cell):
+            continue
+        cell = _NEGATED.sub(" ", cell)
+        if (_REVERSAL.search(cell) or _STRONG_REVOKED.search(cell)
+                or any(part in _REVOKE for part in _CELLS.split(cell))):
+            return True
+    return False
 
 
 def refund(text):
