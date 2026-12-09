@@ -963,3 +963,24 @@ def test_a_long_number_or_another_digit_lead_is_still_a_new_region(client, make_
     # 1 flow CNY 14.37; the second page waits for its own account.
     booked, unresolved, _reasons, totals = money(carried(client, make_case, "service.csv", reprint_with([service])))
     assert (booked, totals) == (1, {"CNY": "14.37"}) and unresolved >= 1
+
+
+# Boundary of the money-only comparison (full run of ba6bb49) ---------------
+
+@pytest.mark.parametrize("carrier", ["alone", "zip", "directory"])
+def test_a_source_recording_no_reading_is_compared_by_every_fact(client, database, make_case, carrier):
+    # Only a source recording an earlier structure reading (v1) is read again as the same money. A source
+    # recording none (another profile or mapping) keeps all thirteen facts: the same ten payments
+    # registered without their 交易说明 are held, never duplicates: still 10 flows, CNY 55.00.
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", "交易说明"]
+    payload = lines(head, *[[f"2026-01-05 10:{number:02d}:00", "SYN-SRC", f"SYN-{number:03d}", "出",
+                             f"{number}.00", "CNY", "合成说明"] for number in range(1, 11)])
+    case = make_case(f"{carrier} no reading")
+    _uploader(client, case, carrier, "v2.csv", payload)
+    database.x("update import_sources set readings_json=null where case_id=?", [case])
+    database.x("update flows set summary=null where case_id=?", [case])
+    again = _uploader(client, case, carrier, "v2.csv", payload)
+    stats = client.get(f"/api/v1/cases/{case}/stats").json()
+    assert (stats["flows"], stats["amount_totals"]) == (10, [{"currency": "CNY", "amount": "55.00"}])
+    assert [record["disposition"] for record in again] == ["unresolved"] * 10, {
+        (r["reason_code"], r["details"].get("reason")) for r in again}

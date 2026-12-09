@@ -918,13 +918,16 @@ def _bind_reading_history(case_id, plan, rows, stats):
 
     When a member (path and digest) of this upload was registered by a source
     still active under another table structure reading (an earlier version,
-    or none), the same physical row is compared by its money facts only
-    (time, amount, currency, both accounts, and whether it is money at all).
-    Other money, or a transaction where that source recorded a total, footer
-    or other non-transaction line, is held under the existing history
-    interception: withdraw the old source, then upload again. The same money
-    read with other text or balance (a column the new reading names) is the
-    registered flow again: written as its duplicate, never a new flow.
+    or none), other money, or a transaction where that source recorded a
+    total, footer or other non-transaction line, is held under the existing
+    history interception: withdraw the old source, then upload again.
+
+    Only a source that records an earlier structure reading (v1) is compared
+    by money facts alone (time, amount, currency, both accounts, money or
+    not): the same money read with other text or balance (a column the new
+    reading names) is the registered flow again, written as its duplicate.
+    A source that records no reading (another profile or mapping) keeps every
+    fact: any difference is held, as the other history checks hold it.
     """
     from app.table_cancellation_links import active_support_sql
     structure = table_structure_reading
@@ -935,7 +938,8 @@ def _bind_reading_history(case_id, plan, rows, stats):
     wanted = ",".join("(?,?)" for _ in members)
     fields = table_import.STORED_FLOW_FIELDS
     cursor = db.con().execute(f"""
-        select r.member_path,r.source_row,f.id,{','.join('f.' + field for field in fields)}
+        select r.member_path,r.source_row,json_extract_string(i.readings_json,'$.{structure.RECEIPT_KEY}'),f.id,
+               {','.join('f.' + field for field in fields)}
         from import_records r
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
         join (values {wanted}) wanted(member_path,sha256) on wanted.member_path=m.member_path and wanted.sha256=m.sha256
@@ -957,14 +961,18 @@ def _bind_reading_history(case_id, plan, rows, stats):
     conflicting = store.mapping() if store is not None else set()
     links = {}
     while batch:
-        for path, position, flow_id, *facts in batch:
+        for path, position, recorded, flow_id, *facts in batch:
             row = requested.get((path, position))
             if row is None:
                 continue
-            if flow_id is None or _reading_facts(dict(zip(fields, facts))) != _reading_facts(row):
+            stored = dict(zip(fields, facts))
+            if flow_id is None or _reading_facts(stored) != _reading_facts(row):
                 conflicting.add(row["_source_row"])
-            elif importer._row_key(dict(zip(fields, facts))) != importer._row_key(row, default_currency="CNY"):
-                links[row["_source_row"]] = flow_id
+            elif importer._row_key(stored) != importer._row_key(row, default_currency="CNY"):
+                if recorded:
+                    links[row["_source_row"]] = flow_id
+                else:
+                    conflicting.add(row["_source_row"])
         batch = cursor.fetchmany(1024)
     if links:
         plan[READING_HISTORY_LINKS] = {position: flow for position, flow in links.items() if position not in conflicting}
