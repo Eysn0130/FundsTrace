@@ -248,6 +248,11 @@ def _recorded_card_posting(row, locator):
 
 def pair_review(case_id, anchor, *, product=False, limit=_PAIR_REVIEW_LIMIT, source_cache=None):
     result = _pair_review(case_id, anchor, product=product, limit=limit, source_cache=source_cache)
+    # A pair the two-ledger rules folded is that rule's conclusion here too (ruling of 2026-12-04 on S2b),
+    # unless a competing record contests it (mirror_pairs.rule_conclusions).
+    from .. import mirror_pairs
+    if rule := mirror_pairs.rule_conclusions(case_id, [anchor["id"]]).get(int(anchor["id"])):
+        result = {**result, "two_ledger_rule": rule}
     if (product and result["status"] == "unknown" and result["reason"] == "no_scoped_event_proof"
             and not result["candidate_ids"] and not result["more"]):
         from . import trial_pair_comparison

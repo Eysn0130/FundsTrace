@@ -70,6 +70,7 @@ const comparisonMessages = {
   different_amount_currency: '所选两行可排除同币同额的镜像配对。其他经济关系待核。',
   other_ledger_correspondence: '所选两行各有已核对侧，排除这组账面配对。交易结算待核。',
   source_account_text_pending: '两条原行按本方账号互指。同笔对应待核，原金额与各自余额分别保留。',
+  two_ledger_rule: '两条原行的记录已按两侧同笔规则认定为同一笔，可在画布的同笔核对里改答为两笔。',
 };
 
 function SignedAmountDetails({review}: {review:ImportSignedAmountReview}) {
@@ -256,7 +257,8 @@ export function ImportReview({client,scopeSignal,sourceId,memberPath,reserveIssu
       {!!pickedRows.length && <><span>已选原始第 {pickedRows.map(row => row.source_row).join('、')} 行</span>
         <button type="button" className="ft-text-button" onClick={resetComparison}>清空选择</button></>}
       <p role="status" aria-label="双侧核对结果">{pair?.error || (pair?.result && <>
-        {correspondence ? (ledgerLog ? '两条原行对应同一笔账面往来。可回查两条原行及各自余额，交易结算待核。'
+        {pair.result.two_ledger_rule ? `两条原行的记录${pair.result.two_ledger_rule.statement}（在画布的同笔核对里改答）。`
+          : correspondence ? (ledgerLog ? '两条原行对应同一笔账面往来。可回查两条原行及各自余额，交易结算待核。'
           : '两条原行的两端与交易流水号在本表相互印证。可回查两条原行及各自余额，交易是否成功仍待核。')
           : comparisonMessages[pair.result.reason] ?? '双侧关系待核。'}
         {' '}{pair.result.rows.map(row => `原始第 ${row.source_row} 行${row.own_account_column != null && row.direction_column != null

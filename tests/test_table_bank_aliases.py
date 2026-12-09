@@ -141,10 +141,14 @@ def test_newly_recognized_bank_formula_is_a_critical_unexecuted_cell():
 
 @pytest.mark.parametrize("own_header", ["本方账号", "本方卡号"])
 def test_bank_recognition_cannot_hide_an_unsafe_numeric_identifier(own_header):
-    result = parse(["date", own_header, "交易对方账号", "交易对方账号开户行", "direction", "amount"],
-                   [["2026-01-01", 1234567890123456, "SYN-OTHER", "Synthetic source bank", "out", "1.23"]], ".xlsx")
-    assert not result["rows"]
-    assert "unsafe_account_number" in result["records"][0]["details"]["validation_issues"].split(",")
+    """F12: the row counts. A 16-digit number ending in 0 (what a spreadsheet keeps of a typed one) is kept
+    as the scientific notation of what it holds, never as a plausible full number; an exact one below 2**53
+    not ending in 0 was written by a program and is read as written (review of b57bdd9)."""
+    for number, read in ((1234567890123450, "1.23456789012345E+15"), (1234567890123456, "1234567890123456")):
+        result = parse(["date", own_header, "交易对方账号", "交易对方账号开户行", "direction", "amount"],
+                       [["2026-01-01", number, "SYN-OTHER", "Synthetic source bank", "out", "1.23"]], ".xlsx")
+        [row] = result["rows"]
+        assert (row["payer_account"], row["self_account"]) == (read, read)
 
 
 @pytest.mark.parametrize("version", range(5, 13))

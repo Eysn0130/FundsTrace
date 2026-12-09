@@ -47,6 +47,8 @@ export function FlowSources({ caseId, flowId, client, scopeSignal, actions }: { 
     {loading && <p role="status" className="muted">正在加载来源…</p>}
     {error && <div role="alert" className="error-banner">{error}<button onClick={() => setReload(value => value + 1)}>重试来源查询</button></div>}
     {downloadError && <div role="alert" className="error-banner">{downloadError}</div>}
+    {data?.account_readings?.length ? <div className="source-record" aria-label="号码认定依据"><strong>号码认定依据</strong>
+      {data.account_readings.map(text => <p key={text}>{text}</p>)}</div> : null}
     {data && !data.total && <p className="source-empty">未记录来源。历史流水无法据此还原原始文件或源行位置。</p>}
     {data?.items.map(source => <article className="source-record" key={`${source.source_id}:${source.source_row}:${source.observation_flow_id || flowId}`}>
       <div className="source-record-heading"><strong>{source.filename}</strong><span className="status-label">{source.disposition === 'duplicate' ? '重复记录关联' : '首次导入关联'}</span></div>

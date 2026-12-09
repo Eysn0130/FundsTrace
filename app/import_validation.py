@@ -222,13 +222,17 @@ def _staged_manifest(plan, rows, members, standalone_csv_keys):
     return manifest
 
 
-def verify_table_write(case_id, source_id, profile, manifest):
+def verify_table_write(case_id, source_id, profile, manifest, money_only=None):
     """Read every new source link, including reused flows, before committing.
 
     Ordinary tables historically deduplicate thirteen facts, excluding self
     metadata. Preserve that rule for duplicates; inserted rows and all bank
-    envelope links must also preserve the supplied self metadata.
+    envelope links must also preserve the supplied self metadata. A row an
+    earlier structure reading registered as the same money (``money_only``:
+    position -> money facts) is a duplicate whose money facts must agree (F75).
     """
+    from .importer import money_facts
+    money_only = money_only or {}
     cursor = db.con().execute(f"""
         select s.source_row,s.disposition,{','.join('f.' + name for name in _STORED_FIELDS)}
         from flow_sources s left join flows f on f.case_id=s.case_id and f.id=s.flow_id
@@ -240,6 +244,10 @@ def verify_table_write(case_id, source_id, profile, manifest):
             if expected is None or disposition not in {"imported", "duplicate"}:
                 raise IntegrityError("unexpected source link")
             stored = dict(zip(_STORED_FIELDS, values))
+            if position in money_only:
+                if disposition != "duplicate" or money_facts(stored) != money_only[position]:
+                    raise IntegrityError("stored facts disagree")
+                continue
             actual = _facts(stored)
             if actual[0] != expected[0] and disposition == "duplicate" and profile not in table_archive.SUPPORTED_PROFILES:
                 # An ordinary duplicate may link the same reading under the

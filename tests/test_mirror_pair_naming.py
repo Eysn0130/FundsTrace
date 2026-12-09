@@ -104,12 +104,37 @@ def voucher_case(client, make_case):
     cid = make_case("Synthetic review 7 named pair")
     register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 09:00:00", "100.00", "900.00", "采购物料"),
                                                           ("2026-01-02 09:30:00", "100.00", "800.00", "设备检修")]))
-    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 10:00:00", "100.00", "600.00", "设备检修")]))
+    # Five days on: past the three-day rule (F35), so the user names the pair.
+    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-07 10:00:00", "100.00", "600.00", "设备检修")]))
     graph = tracked(client, cid)
     by_summary = {}
     for item in listing(client, cid)["items"]:
         by_summary[(item["summary"], item["trade_time"][-8:])] = item["id"]
     return cid, graph, by_summary
+
+
+def test_the_pair_left_after_naming_another_one_apart_still_waits(client, make_case):
+    """voucher_case with the receipt the next day and both ledgers covering 25 December to 10 January
+    (review of b57bdd9, medium 3): the user says 采购物料 and the receipt are two payments. 设备检修 and the
+    receipt are then each other's only candidate within 3 days, but only because of that answer: they wait,
+    with a dot. On b57bdd9 the three-day rule folded them."""
+    cid = make_case("Synthetic review 7 named apart then near")
+    register(client, cid, book("payer.csv", A, B, "借", [("2025-12-25 09:00:00", "1.00", "999.00", "手续费"),
+                                                          ("2026-01-02 09:00:00", "100.00", "899.00", "采购物料"),
+                                                          ("2026-01-02 09:30:00", "100.00", "799.00", "设备检修"),
+                                                          ("2026-01-10 09:00:00", "2.00", "797.00", "手续费")]))
+    register(client, cid, book("payee.csv", B, A, "贷", [("2025-12-25 09:00:00", "3.00", "503.00", "利息"),
+                                                          ("2026-01-03 10:00:00", "100.00", "603.00", "设备检修"),
+                                                          ("2026-01-10 09:00:00", "4.00", "607.00", "利息")]))
+    graph = tracked(client, cid)
+    [group] = graph["mirror_pending"]
+    items = listing(client, cid)["items"]
+    payee = next(item["id"] for item in items if item["summary"] == "设备检修" and item["self_account"] == B)
+    payer = next(item["id"] for item in items if item["summary"] == "采购物料")
+    assert name_pair(client, cid, group, payer, payee, "separate").status_code == 200
+    after = client.get("/api/graph", params={"case_id": cid}).json()
+    assert [item["mirror_role"] for item in listing(client, cid)["items"] if item["amount"] == "100.00"] == [None, None, None]
+    assert len(after["mirror_pending"]) == 1
 
 
 def test_review_7_the_user_names_the_pair_the_voucher_supports(client, make_case):
@@ -125,7 +150,7 @@ def test_review_7_the_user_names_the_pair_the_voucher_supports(client, make_case
     assert listed == [(purchase, repair_in, True), (repair_out, repair_in, False)]
     assert [(item["payer"]["trade_time"], item["payer"]["amount"], item["payer"]["summary"]) for item in page["items"]] == [
         ("2026-01-02 09:00:00", "100.00", "采购物料"), ("2026-01-02 09:30:00", "100.00", "设备检修")]
-    assert page["items"][0]["payee"] == {"id": repair_in, "trade_time": "2026-01-02 10:00:00", "amount": "100.00",
+    assert page["items"][0]["payee"] == {"id": repair_in, "trade_time": "2026-01-07 10:00:00", "amount": "100.00",
                                          "currency": "CNY", "summary": "设备检修", "trade_no": "SYN-B-0002-LOCAL-0001",
                                          "balance": "600.00", "source_file": "payee.csv", "source_sheet": None, "source_row": 2}
     # Anchored at the 09:30 row, its pair comes first.
@@ -172,18 +197,18 @@ def refused(response, status, code):
 
 
 def test_review_7_a_named_pair_must_be_adjacent(client, make_case):
-    # Out 01-01 10:00 and 01-03 08:00, in 01-02 09:00 and 01-04 07:00: one
-    # chained group, but 01-01 10:00 and 01-04 07:00 are days apart.
+    # Out 01-01 and 01-09, in 01-05 and 01-13, each 4 days from the next (past the three-day rule, within
+    # the 10-day window, F35): one chained group, but 01-01 and 01-13 are 12 days apart.
     cid = make_case("Synthetic review 7 distant pair")
     register(client, cid, book("payer.csv", A, B, "借", [("2026-01-01 10:00:00", "100.00", "900.00", "转账"),
-                                                          ("2026-01-03 08:00:00", "100.00", "800.00", "转账")]))
-    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 09:00:00", "100.00", "600.00", "转账"),
-                                                          ("2026-01-04 07:00:00", "100.00", "700.00", "转账")]))
+                                                          ("2026-01-09 08:00:00", "100.00", "800.00", "转账")]))
+    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-05 09:00:00", "100.00", "600.00", "转账"),
+                                                          ("2026-01-13 07:00:00", "100.00", "700.00", "转账")]))
     graph = tracked(client, cid)
     group, = graph["mirror_pending"]
     by_time = {item["trade_time"][:16]: item["id"] for item in listing(client, cid)["items"]}
     assert pairs(client, cid, group)["total"] == 3
-    refused(name_pair(client, cid, group, by_time["2026-01-01 10:00"], by_time["2026-01-04 07:00"], "same",
+    refused(name_pair(client, cid, group, by_time["2026-01-01 10:00"], by_time["2026-01-13 07:00"], "same",
                       graph["analysis_revision"]), 409, "mirror_pair_not_adjacent")
 
 

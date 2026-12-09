@@ -288,6 +288,28 @@ def test_a_rule_pair_can_also_be_named_as_a_pair(client, make_case):
 
 # 4. A visible pair already told apart needs no dot and no export note -------
 
+def test_a_pair_left_unique_by_an_answer_keeps_its_dot(client, make_case):
+    """The case below with Q the next day and both ledgers covering 25 December to 10 January (review of
+    b57bdd9, medium 3): told apart from P1, Q is P2's only candidate within 3 days only because of that
+    answer. P2 and Q wait with a dot on the canvas; on b57bdd9 the three-day rule folded them."""
+    cid = make_case("Synthetic visible pair told apart then near")
+    register(client, cid, book("payer.csv", A, B, "借", [("2025-12-25 09:00:00", "1.00", "999.00", "手续费"),
+                                                          ("2026-01-02 10:00:00", "100.00", "899.00", "转账"),
+                                                          ("2026-01-02 10:30:00", "100.00", "799.00", "转账"),
+                                                          ("2026-01-10 09:00:00", "2.00", "797.00", "手续费")]))
+    register(client, cid, book("payee.csv", B, A, "贷", [("2025-12-25 09:00:00", "3.00", "503.00", "利息"),
+                                                          ("2026-01-03 11:00:00", "100.00", "603.00", "转账"),
+                                                          ("2026-01-10 09:00:00", "4.00", "607.00", "利息")]))
+    from test_mirror_pair_naming import name_pair
+    by_time = {item["trade_time"]: item["id"] for item in listing(client, cid)["items"] if item["amount"] == "100.00"}
+    p1, p2, q = by_time["2026-01-02 10:00:00"], by_time["2026-01-02 10:30:00"], by_time["2026-01-03 11:00:00"]
+    track_all(client, cid)
+    [group] = graph(client, cid)["mirror_pending"]
+    assert name_pair(client, cid, group, p1, q, "separate").status_code == 200
+    [again] = graph(client, cid)["mirror_pending"]
+    assert again["open_pairs"] == [[p2, q]]
+
+
 def test_a_visible_pair_already_told_apart_is_not_reported_undecided(client, make_case):
     import io
     import openpyxl
@@ -296,7 +318,8 @@ def test_a_visible_pair_already_told_apart_is_not_reported_undecided(client, mak
     cid = make_case("Synthetic visible pair told apart")
     register(client, cid, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "转账"),
                                                           ("2026-01-02 10:30:00", "100.00", "800.00", "转账")]))
-    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-02 11:00:00", "100.00", "600.00", "转账")]))
+    # Five days on (F35): told apart from P1, Q still waits with P2 instead of folding by the three-day rule.
+    register(client, cid, book("payee.csv", B, A, "贷", [("2026-01-07 11:00:00", "100.00", "600.00", "转账")]))
     by_time = {item["trade_time"][-8:]: item["id"] for item in listing(client, cid)["items"]}
     p1, q = by_time["10:00:00"], by_time["11:00:00"]
     # P2 stays off the canvas: only P1 and Q are shown.
@@ -373,7 +396,7 @@ def same_bank_case(client, make_case):
     out = feedback(**{"交易账号": "SYN-A", "交易卡号": "SYN-CA", "交易对手账卡号": "SYN-CB", "对手开户银行": bank,
                       "交易金额": "100.00", "交易时间": "2026-01-01 10:00:00"})
     into = feedback(**{"交易账号": "SYN-B", "交易卡号": "SYN-CB", "交易对手账卡号": "SYN-CA", "对手开户银行": bank,
-                       "收付标志": "入", "交易流水号": "SYN-T2", "交易金额": "100.00", "交易时间": "2026-01-01 10:10:00"})
+                       "收付标志": "入", "交易流水号": "SYN-T2", "交易金额": "100.00", "交易时间": "2026-01-06 10:10:00"})
     accepted(client, cid, [(f"SYN-REQUEST/{bank}交易明细信息.csv", table("transaction", [out, into])),
                            ("manifest.csv", table("task", [{"请求单号": "SYN-REQUEST", "银行名称": bank}]))], scope_bank=None)
     ids = [row["id"] for row in client.get(f"/api/v1/cases/{cid}/flows", params={"granularity": "observations"}).json()["items"]]
@@ -428,10 +451,10 @@ def test_a_previous_policy_database_is_recounted_and_keeps_its_verdicts(client, 
     database.x("delete from mirror_pairs where case_id=?", [cid])
     database.x("insert into mirror_pairs(case_id,flow_id,kept_id,peer_id,rule) values (?,?,?,?,'120s'),(?,?,?,?,'120s')",
                [cid, ids["P1"], ids["P1"], ids["Q2"], cid, ids["Q2"], ids["P1"], ids["P1"]])
-    # A second case answered by the user under v7: one transfer, 10 minutes apart.
+    # A second case answered by the user under v7: one transfer, 5 days apart (past the three-day rule, F35).
     judged = make_case("Synthetic v7 verdict")
     register(client, judged, book("payer.csv", A, B, "借", [("2026-01-02 10:00:00", "100.00", "900.00", "转账")]))
-    register(client, judged, book("payee.csv", B, A, "贷", [("2026-01-02 10:10:00", "100.00", "600.00", "转账")]))
+    register(client, judged, book("payee.csv", B, A, "贷", [("2026-01-07 10:10:00", "100.00", "600.00", "转账")]))
     [group] = track_all(client, judged)["mirror_pending"]
     assert decide(client, judged, group, "same").status_code == 200
     database.x("update mirror_state set policy='ledger-mirror-pairs-v7' where case_id in (?,?)", [cid, judged])

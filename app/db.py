@@ -482,6 +482,35 @@ create table if not exists mirror_pairs (
 create table if not exists mirror_state (
     case_id integer primary key, policy varchar not null
 );
+-- Card-to-account aliases the user's "same" answers state (F34): derived
+-- with mirror_pairs from the standing decisions, never packaged.
+create table if not exists mirror_card_aliases (
+    case_id integer not null, card varchar not null, account varchar not null, decision_id varchar not null,
+    primary key (case_id, card, decision_id)
+);
+-- Spellings of one account number that meet in a case, read as their
+-- letters-and-digits key (F15, account_keys): derived, never packaged.
+create table if not exists account_spellings (
+    case_id integer not null, raw varchar not null, account varchar not null,
+    primary key (case_id, raw)
+);
+-- Spellings of one key that do not join (split at other places, or under
+-- conflicting names): each with the accounts the others are read as. Derived.
+create table if not exists account_spelling_matches (
+    case_id integer not null, raw varchar not null, account varchar not null,
+    primary key (case_id, raw, account)
+);
+-- A record's masked or scientific-notation number (F15/F12, account_keys):
+-- the account it is read on, the rule's basis when it is a full number of the
+-- case, and every full number its visible digits fit. Derived, never packaged.
+create table if not exists account_partials (
+    case_id integer not null, flow_id bigint not null, raw varchar not null, account varchar not null,
+    basis varchar not null, primary key (case_id, flow_id, raw)
+);
+create table if not exists account_partial_matches (
+    case_id integer not null, flow_id bigint not null, raw varchar not null, account varchar not null,
+    primary key (case_id, flow_id, raw, account)
+);
 -- Pending judgment groups (ticket P0-2): derived with mirror_pairs, never
 -- packaged. Members count as recorded until a decision (P0-3).
 create table if not exists mirror_groups (
@@ -855,12 +884,12 @@ def con():
                     select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
                       case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
                         and {counterparty.sql_is_placeholder('f.payer_account')} then ''
-                        else coalesce(pe.entity_id,f.payer_account) end payer_account,
+                        else coalesce(pe.entity_id,pa.account,pp.account,ps.account,f.payer_account) end payer_account,
                       case when qe.entity_id is null and (f.payee_account is distinct from f.self_account
                           or f.payee_account = f.payer_account and not {payer_is_counter})
                         and {counterparty.sql_is_placeholder('f.payee_account')} then ''
-                        else coalesce(qe.entity_id,f.payee_account) end payee_account,
-                      coalesce(se.entity_id,f.self_account) self_account,
+                        else coalesce(qe.entity_id,qa.account,qp.account,qs.account,f.payee_account) end payee_account,
+                      coalesce(se.entity_id,sa.account,sp.account,ss.account,f.self_account) self_account,
                       coalesce(nullif(p.bank,''),f.payer_bank) payer_bank,
                       coalesce(nullif(q.bank,''),f.payee_bank) payee_bank,
                       f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account,
@@ -885,7 +914,22 @@ def con():
                     left join resolved_endpoints se on se.case_id=f.case_id and se.flow_id=f.id and se.role='self'
                     left join resolution_entities p on p.case_id=f.case_id and p.entity_id=pe.entity_id
                     left join resolution_entities q on q.case_id=f.case_id and q.entity_id=qe.entity_id
-                    left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id"""
+                    left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id
+                    left join account_spellings ps on pe.entity_id is null and ps.case_id=f.case_id and ps.raw=f.payer_account
+                    left join account_spellings qs on qe.entity_id is null and qs.case_id=f.case_id and qs.raw=f.payee_account
+                    left join account_spellings ss on se.entity_id is null and ss.case_id=f.case_id and ss.raw=f.self_account
+                    left join account_partials pp on pe.entity_id is null and pp.case_id=f.case_id and pp.flow_id=f.id
+                      and pp.raw=f.payer_account
+                    left join account_partials qp on qe.entity_id is null and qp.case_id=f.case_id and qp.flow_id=f.id
+                      and qp.raw=f.payee_account
+                    left join account_partials sp on se.entity_id is null and sp.case_id=f.case_id and sp.flow_id=f.id
+                      and sp.raw=f.self_account
+                    left join card_account_aliases pa on pe.entity_id is null and pa.case_id=f.case_id
+                      and pa.card=coalesce(pp.account,ps.account,f.payer_account)
+                    left join card_account_aliases qa on qe.entity_id is null and qa.case_id=f.case_id
+                      and qa.card=coalesce(qp.account,qs.account,f.payee_account)
+                    left join card_account_aliases sa on se.entity_id is null and sa.case_id=f.case_id
+                      and sa.card=coalesce(sp.account,ss.account,f.self_account)"""
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 source_ledger.install_visible_view(candidate, effective_projection)
                 candidate.execute("""create or replace view effective_account_subjects as
@@ -897,6 +941,9 @@ def con():
                       union select distinct f.case_id,f.self_account,e.entity_id
                         from flows f join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='self'
                       union select case_id,raw_account,account from resolution_subject_aliases
+                      union select case_id,card,account from card_account_aliases
+                      union select s.case_id,s.raw,coalesce(a.account,s.account) from account_spellings s
+                        left join card_account_aliases a on a.case_id=s.case_id and a.card=s.account
                     ), unique_aliases as (
                       select case_id,raw_account,min(entity_id) entity_id from aliases
                         where coalesce(raw_account,'')<>'' and coalesce(entity_id,'')<>''

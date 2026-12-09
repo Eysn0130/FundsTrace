@@ -31,6 +31,7 @@ from app import db, importer, feedback_import, table_import, table_archive, impo
 from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
 from app import table_amount_sign
 from app import table_structure_reading
+from app import long_number_reading
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_ready_evidence
@@ -121,6 +122,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "balance_reading_repreview": "余额的读法已更新（读不懂的余额不再扣住本行、写明的方向不因本行余额对不上而推翻、余额链可认定未写的方向或超过两位小数的金额），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
+           long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
            "reading_repreview": "原表的多项读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
            "layout_preview_changed": "已确认物理表区的案件来源发生变化，请上传原件重新核对",
@@ -409,7 +411,8 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
            reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
            transaction_text_columns=False, member_isolation=None, upload_notes=None, defer_unreadable=False,
-           amount_sign=None, structure_reading=True, source_name="", cell_reading=True, balance_reading=True):
+           amount_sign=None, structure_reading=True, source_name="", cell_reading=True, balance_reading=True,
+           long_numbers=True):
     if not balance_reading:
         # The former balance reading, for the reading gate's comparison.
         with table_import.historical_balance_reading():
@@ -426,7 +429,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                           transaction_text_columns=transaction_text_columns, member_isolation=member_isolation,
                           upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                           amount_sign=amount_sign, structure_reading=structure_reading, source_name=source_name,
-                          cell_reading=cell_reading)
+                          cell_reading=cell_reading, long_numbers=long_numbers)
     if not cell_reading:
         # The historical cell reading, for the reading gate's comparison.
         with table_import.historical_cell_reading():
@@ -442,7 +445,8 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                           reported_direction_codes=reported_direction_codes, posting_selection=posting_selection,
                           transaction_text_columns=transaction_text_columns, member_isolation=member_isolation,
                           upload_notes=upload_notes, defer_unreadable=defer_unreadable,
-                          amount_sign=amount_sign, structure_reading=structure_reading, source_name=source_name)
+                          amount_sign=amount_sign, structure_reading=structure_reading, source_name=source_name,
+                          long_numbers=long_numbers)
     # Never retain a previous large preview beside a newly parsed plan.
     import_preview_cache.discard()
     if amount_sign is None:
@@ -528,7 +532,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                             _trial_members=trial_members, member_isolation=member_isolation,
                                             upload_notes=upload_notes, defer_unreadable=defer_unreadable,
                                             narrative_decisions=narrative_decisions, amount_sign=amount_sign,
-                                            structure_reading=structure_reading,
+                                            structure_reading=structure_reading, long_numbers=long_numbers,
                                             **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
                         else _standalone_table(source, suffix=suffix, mode=mode, mapping=mapping,
                                                 profile=table_profile,
@@ -544,6 +548,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                                 _ordinary_source_posting=True, _posting_selection=posting_selection,
                                                 _amount_sign=amount_sign,
                                                 _structure_reading=structure_reading, _source_name=source_name,
+                                                _long_numbers=long_numbers,
                                                 _trial_xlsx=(intake_policy == _INTAKE_POLICY and _auto_event_profile
                                                              and table_profile == table_import.VOUCHER_REFERENCE_PROFILE
                                                              and suffix == ".xlsx"),
@@ -785,6 +790,11 @@ def _remember_history_admission(request, plan):
 def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_import.HISTORY_CONFLICT_BASIS,
                              reason="同一来源已存在不同资金解释，本次未新增流水，防止重复累计", named=None):
     """Hold rows as unresolved; ``named`` gives some their own (reason code, text) instead of conflicting_field."""
+    linked = plan.get(READING_HISTORY_LINKS) or {}
+    if linked and conflicting and reason != table_import.READING_HISTORY_REASON:
+        # A row an earlier structure reading registered as the same money is
+        # that flow again (F75): only its text or balance differs.
+        conflicting = {number for number in conflicting if number not in linked}
     if not conflicting:
         return
     _note_history_admission(plan, conflicting, basis, rows)
@@ -923,6 +933,83 @@ def _bind_archive_header_history(case_id, plan, rows, stats, source):
                 or bridged in bridge and bridge[bridged] != value):
             conflicting.add(number)
     _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
+
+
+# Plan key: {record number: flow id} of rows an earlier structure reading
+# registered as the same money with other text or balance (F75).
+READING_HISTORY_LINKS = "_reading_history_links"
+
+
+def _reading_facts(row):
+    """The money facts a structure reading must agree on: time, amount, currency and both accounts."""
+    from .import_posting_overlap import _key
+    return _key({**row, "currency": row.get("currency") or "CNY"})
+
+
+def _bind_reading_history(case_id, plan, rows, stats):
+    """A row an earlier structure reading registered as other money is held (F75).
+
+    When a member (path and digest) of this upload was registered by a source
+    still active under another table structure reading (an earlier version,
+    or none), other money, or a transaction where that source recorded a
+    total, footer or other non-transaction line, is held under the existing
+    history interception: withdraw the old source, then upload again.
+
+    Only a source that records an earlier structure reading (v1) is compared
+    by money facts alone (time, amount, currency, both accounts, money or
+    not): the same money read with other text or balance (a column the new
+    reading names) is the registered flow again, written as its duplicate.
+    A source that records no reading (another profile or mapping) keeps every
+    fact: any difference is held, as the other history checks hold it.
+    """
+    from app.table_cancellation_links import active_support_sql
+    structure = table_structure_reading
+    if not rows or not plan.get(structure.PLAN_FLAG):
+        return
+    records = plan["records"]
+    members = [(member["member_path"], member["sha256"]) for member in plan["members"]]
+    wanted = ",".join("(?,?)" for _ in members)
+    fields = table_import.STORED_FLOW_FIELDS
+    cursor = db.con().execute(f"""
+        select r.member_path,r.source_row,json_extract_string(i.readings_json,'$.{structure.RECEIPT_KEY}'),f.id,
+               {','.join('f.' + field for field in fields)}
+        from import_records r
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        join (values {wanted}) wanted(member_path,sha256) on wanted.member_path=m.member_path and wanted.sha256=m.sha256
+        join import_sources i on i.case_id=r.case_id and i.source_id=r.source_id
+        left join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+        left join flows f on f.case_id=s.case_id and f.id=s.flow_id
+        where r.case_id=? and (f.id is not null or r.disposition in ('non_transaction','auxiliary'))
+          and coalesce(json_extract_string(i.readings_json,'$.{structure.RECEIPT_KEY}'),'')<>?
+          and {active_support_sql('i')}
+        """, [value for member in members for value in member] + [case_id, structure.POLICY])
+    batch = cursor.fetchmany(1024)
+    if not batch:
+        return
+    store = plan.get("_plan_store")
+    requested = store.mapping() if store is not None else {}
+    for row in rows:
+        record = records[row["_source_row"] - 1]
+        requested[record["member_path"], record["source_row"]] = row
+    conflicting = store.mapping() if store is not None else set()
+    links = {}
+    while batch:
+        for path, position, recorded, flow_id, *facts in batch:
+            row = requested.get((path, position))
+            if row is None:
+                continue
+            stored = dict(zip(fields, facts))
+            if flow_id is None or _reading_facts(stored) != _reading_facts(row):
+                conflicting.add(row["_source_row"])
+            elif importer._row_key(stored) != importer._row_key(row, default_currency="CNY"):
+                if recorded:
+                    links[row["_source_row"]] = flow_id
+                else:
+                    conflicting.add(row["_source_row"])
+        batch = cursor.fetchmany(1024)
+    if links:
+        plan[READING_HISTORY_LINKS] = {position: flow for position, flow in links.items() if position not in conflicting}
+    _table_history_conflicts(plan, rows, stats, conflicting, reason=table_import.READING_HISTORY_REASON)
 
 
 def _bind_occurrence_history(case_id, plan, rows, stats):
@@ -1195,6 +1282,9 @@ def _bind_table_plan_history(case_id, parsed, *, source=None):
                 plan.pop("_trial_occurrence_links", None)
         evidence_resolution.reject_historical_overlap(case_id, plan)
     if case_id is not None and plan is not None:
+        # A row an earlier structure reading registered differently names
+        # its own remedy (withdraw the old source), ahead of the generic hold.
+        _bind_reading_history(case_id, plan, rows, stats)
         _bind_archive_header_history(case_id, plan, rows, stats, source)
         _bind_stored_cancellation_history(case_id, plan, rows, stats, source)
         _bind_occurrence_history(case_id, plan, rows, stats)
@@ -1329,6 +1419,8 @@ def _table_summary(plan, filename=None):
     # rows were all left as an unknown table, is listed as not imported.
     headerless = {document["member_path"]: document["sheet"] for document in plan["documents"]
                   if document.get("sheet") and "role" not in document and document.get("header_row") is None}
+    # Rows counted with a question attached (a total its rows do not make, F75).
+    questions = plan.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT, 0)
     if headerless:
         counts = dict.fromkeys(headerless, 0)
         for record in plan["records"]:
@@ -1352,6 +1444,8 @@ def _table_summary(plan, filename=None):
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             **({"member_failures": failures} if failures else {}),
             **({"documents_kept": kept} if kept else {}),
+            **({"question_counts": {table_import.table_structure_reading.TOTAL_QUESTION_FIELD: questions}}
+               if questions else {}),
             "mapping_evidence": [{key: str(value) for key, value in entry.items()}
                                  for entry in plan["mapping_evidence"]],
             "unsupported_attachments": stats["reason_counts"].get("unsupported_attachment", 0),
@@ -2232,6 +2326,7 @@ def _reading_options(session, request):
             "structure_reading": _session_reading(request, table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION,
             # L8: and by its amount-sign reading.
             "amount_sign": table_amount_sign.session_read(request),
+            "long_numbers": _session_reading(request, long_number_reading.RECEIPT_KEY) == long_number_reading.VERSION,
             **_member_reading_options(request)}
 
 
@@ -2754,6 +2849,7 @@ _READING_GATES = {
     table_structure_reading.RECEIPT_KEY: (table_structure_reading.VERSION, table_structure_reading.REPREVIEW),
     table_amount_sign.RECEIPT_KEY: (table_amount_sign.VERSION, table_amount_sign.REPREVIEW),
     table_import.BALANCE_READING_RECEIPT_KEY: (table_import.BALANCE_READING_VERSION, "balance_reading_repreview"),
+    long_number_reading.RECEIPT_KEY: (long_number_reading.VERSION, long_number_reading.REPREVIEW),
 }
 # The record details each reading's comparison includes: what a record shows
 # as its outcome (review of 26da7f0). Explanations such as currency_basis or
@@ -2761,6 +2857,10 @@ _READING_GATES = {
 _OUTCOME_DETAILS = frozenset({"validation_issues", "financial_effect", "reversal_role", "reversal_pair_row",
                               "possible_reversal_pair", "amount_sign_question", "source_book_kind"})
 _READING_DETAILS = {name: _OUTCOME_DETAILS for name in _READING_GATES}
+# Structure reading v2 (F75) marks a counted row that reads like a total its
+# page does not make (total_line_question); a held total is its own reason
+# code (total_line_pending), compared with every record's reason.
+_READING_DETAILS[table_structure_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {table_structure_reading.TOTAL_QUESTION_FIELD}
 # The amount-sign reading's dots, pairs and questions (table_amount_sign.COMPARED_DETAILS).
 _READING_DETAILS[table_amount_sign.RECEIPT_KEY] = _OUTCOME_DETAILS | table_amount_sign.COMPARED_DETAILS
 
@@ -2783,6 +2883,8 @@ def _reading_off(name, request):
         return {"amount_sign": False}
     if name == table_import.BALANCE_READING_RECEIPT_KEY:
         return {"balance_reading": False}
+    if name == long_number_reading.RECEIPT_KEY:
+        return {"long_numbers": False}
     return {"structure_reading": False}
 
 
@@ -2796,12 +2898,14 @@ def _readings_off(names, request):
 
 _READING_NAMES = {table_import.CELL_READING_RECEIPT_KEY: "单元格读法", table_structure_reading.RECEIPT_KEY: "表格结构读法",
                   table_amount_sign.RECEIPT_KEY: "金额正负号的收付读法",
-                  table_import.BALANCE_READING_RECEIPT_KEY: "余额读法"}
+                  table_import.BALANCE_READING_RECEIPT_KEY: "余额读法",
+                  long_number_reading.RECEIPT_KEY: long_number_reading.LABEL}
 _REPREVIEW_READINGS = "_repreview_readings"
 # Keys sessions saved before the readings dictionary carried.
 _LEGACY_READING_KEYS = {table_import.CELL_READING_RECEIPT_KEY: table_import.CELL_READING_KEY,
                         table_structure_reading.RECEIPT_KEY: table_structure_reading.SESSION_KEY,
-                        table_amount_sign.RECEIPT_KEY: table_amount_sign.SESSION_KEY}
+                        table_amount_sign.RECEIPT_KEY: table_amount_sign.SESSION_KEY,
+                        long_number_reading.RECEIPT_KEY: long_number_reading.SESSION_KEY}
 
 
 def _current_readings():
@@ -2852,6 +2956,8 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
             continue  # The amount-sign reading did not read this source (a frozen profile).
         if name == table_import.BALANCE_READING_RECEIPT_KEY and not (plan or {}).get(table_import.BALANCE_AFFECTED):
             continue  # No balance column the reading reads.
+        if name == long_number_reading.RECEIPT_KEY and not long_number_reading.applies(plan):
+            continue  # No workbook: the long-number reading cannot read it otherwise.
         if name == table_import.CELL_READING_RECEIPT_KEY:
             if plan is None:
                 continue
@@ -2951,9 +3057,10 @@ def _run(import_id):
                         # 26da7f0).
                         # The amount-sign reading only reinterprets rows a
                         # parse read; it never makes a source unreadable.
-                        # Nor does the balance reading.
+                        # Nor do the balance and long-number readings.
                         concerned = [name for name in pending if name not in {
-                                     table_amount_sign.RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY} and (
+                                     table_amount_sign.RECEIPT_KEY, table_import.BALANCE_READING_RECEIPT_KEY,
+                                     long_number_reading.RECEIPT_KEY} and (
                                      name != table_structure_reading.RECEIPT_KEY
                                      or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES))]
                         if not concerned:
@@ -3080,15 +3187,26 @@ def _run(import_id):
                     (plan or table_plan)["records"] = journal_records
                     _close_staging(parsed)
             overlap_keys=(table_plan or {}).get("_card_posting_keys",{})
+            # A row an earlier structure reading registered as the same money
+            # is written as that flow's duplicate (F75), unless the overlap
+            # check placed it itself (importer.commit_rows reading_links).
             overlap_links=(table_plan or {}).get("_card_existing_postings",{})
+            reading_links=(table_plan or {}).get(READING_HISTORY_LINKS,{})
             if overlap_keys or overlap_links:
                 active_positions={row["_source_row"] for row in rows}
                 overlap_keys={n:k for n,k in overlap_keys.items() if n in active_positions and k[3] in active_positions}
                 overlap_links={n:v for n,v in overlap_links.items() if n in active_positions}
+            reading_money=None
+            if reading_links:
+                # Read before the writer: a staged plan's rows close with it.
+                reading_money={row["_source_row"]: importer.money_facts(row) for row in rows
+                               if row["_source_row"] in reading_links}
+                reading_links={n:v for n,v in reading_links.items() if n in reading_money}
             receipt = importer.commit_rows(session["filename"], mode, rows, stats,
                                            case_id=session["case_id"], provenance=provenance,
                                            standalone_csv_keys=standalone_keys,
                                            posting_keys=overlap_keys, posting_links=overlap_links,
+                                           reading_links=reading_links,
                                            trial_occurrence_links=(table_plan or {}).get("_trial_occurrence_links"),
                                            **({"verified_reference_rows": {
                                                record["record_no"]: record["details"][table_import.VERIFIED_REFERENCE_OCCURRENCE]
@@ -3124,7 +3242,11 @@ def _run(import_id):
                 _write_feedback_journal(session["case_id"], import_id, table_plan)
                 from .import_posting_overlap import record_number_cells
                 record_number_cells(session["case_id"], import_id, table_plan)
-                import_validation.verify_table_write(session["case_id"], import_id, table_plan["profile"], manifest)
+                # Positional, as every caller and wrapper of the read-back
+                # takes it; the money-only rows (F75) only when there are any.
+                import_validation.verify_table_write(
+                    session["case_id"], import_id, table_plan["profile"], manifest,
+                    *((reading_money,) if reading_money else ()))
                 if is_pdf_text:
                     actual = db.q_raw("""select f.self_account from flows f join flow_sources s
                         on f.case_id=s.case_id and f.id=s.flow_id where s.case_id=? and s.source_id=?
@@ -3703,7 +3825,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
             if SOURCE_CURRENCY_INTERPRETATION_KEY in stored:
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = stored[SOURCE_CURRENCY_INTERPRETATION_KEY]
             for key in (READINGS_KEY, table_import.CELL_READING_KEY, table_structure_reading.SESSION_KEY,
-                        table_amount_sign.SESSION_KEY):
+                        table_amount_sign.SESSION_KEY, long_number_reading.SESSION_KEY):
                 if key in stored:
                     request[key] = stored[key]
             if _stored_bank_name_policy(stored):

@@ -261,12 +261,12 @@ def test_xls_identifiers_preserve_long_text_cards_leading_zero_formats_and_safe_
         ["2026-03-07", Cell(12345, "0.00E+00"), "", "SYN-NO", "out", "7.89"],
     ])])
     view, job, records = committed_xls(client, cid, data)
-    assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (5, 2)
+    # F12: an exact 16-digit number below 2**53 not ending in 0 counts, read as written (review of b57bdd9).
+    assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (6, 1)
     assert [row["payer_account"] for row in facts(database, cid)] == [
-        "00012345678901234567", "00012345", "12345", "=SYN-ACCOUNT", "00011112222333344445"]
-    assert [record["reason_code"] for record in records[-2:]] == [
-        "unsafe_account_number", "unsupported_identity_format"]
-    assert all(record["flow_id"] is None for record in records[-2:])
+        "00012345678901234567", "00012345", "12345", "=SYN-ACCOUNT", "00011112222333344445", "1234567890123456"]
+    assert [record["reason_code"] for record in records[-1:]] == ["unsupported_identity_format"]
+    assert records[-1]["flow_id"] is None
 
 
 @pytest.mark.parametrize("field", ["date", "account", "counterparty account", "direction", "amount", "balance", "currency"])
