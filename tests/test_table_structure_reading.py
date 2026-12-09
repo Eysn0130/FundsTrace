@@ -113,7 +113,7 @@ def test_a_ready_session_from_before_the_structure_reading_needs_a_new_preview(c
     view = preview(client, case, lines(HEAD, *ROWS, ["打印时间：2024-02-01 10:00:00"] + [""] * 9))
     stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
                                    [view["import_id"]])[0]["request_json"])
-    assert stored.pop(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION
+    assert stored["_readings"].pop(table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
     job = complete(client, case, view)
     assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", table_structure_reading.REPREVIEW, True), job
@@ -1195,7 +1195,7 @@ def former_ready(client, database, case, filename, payload, carrier):
     view = preview(client, case, payload, filename)
     stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
                                    [view["import_id"]])[0]["request_json"])
-    assert stored.pop(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION
+    assert stored["_readings"].pop(table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
     return view
 
@@ -1236,9 +1236,11 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
     case = make_case()
     view = preview(client, case, lines(HEAD, *ROWS))
     job = complete(client, case, view)
-    # The duplicate reading of a table source is recorded beside it (review of 8fd8bad, L3, on ft-cx1).
+    # The cell reading shares the readings layer (merge of the cell-format branch), and the duplicate
+    # reading of a table source is recorded beside them (review of 8fd8bad, L3, on ft-cx1).
     from app.services import import_posting_overlap
     expected = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY,
+                table_import.CELL_READING_RECEIPT_KEY: table_import.cell_reading_policy(table_import.CELL_READING_VERSION),
                 "posting_identity": import_posting_overlap.POSTING_IDENTITY_READING}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     page = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()
@@ -1369,11 +1371,18 @@ def test_r2_a_former_session_differing_only_in_its_balance_needs_a_new_preview(c
         assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
 
 
-def test_r2_a_former_session_the_reading_cannot_parse_needs_a_new_preview(client, database, make_case, monkeypatch):
+@pytest.mark.parametrize(("pending", "code"), [
+    ((table_structure_reading.RECEIPT_KEY,), table_structure_reading.REPREVIEW),
+    ((table_structure_reading.RECEIPT_KEY, "cell_reading"), "reading_repreview"),
+], ids=["structure", "structure-and-cell"])
+def test_r2_a_former_session_the_reading_cannot_parse_needs_a_new_preview(client, database, make_case, monkeypatch,
+                                                                          pending, code):
     """Item 5: a former table-v158 session whose endpoint scope this reading reads otherwise is refused as 409.
 
     The former reading took the closing print-time line as endpoint evidence
-    and pinned table-v158; this reading no longer does.
+    and pinned table-v158; this reading no longer does. Review of 26da7f0
+    (low 2): which of several pending readings fails cannot be told, so a
+    session from before both is refused as reading_repreview naming them.
     """
     from contextlib import contextmanager
     current = table_structure_reading.reading
@@ -1390,7 +1399,8 @@ def test_r2_a_former_session_the_reading_cannot_parse_needs_a_new_preview(client
     assert view["table_summary"]["profile"] == table_import.TYPED_ENDPOINT_PROFILE
     stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
                                    [view["import_id"]])[0]["request_json"])
-    stored.pop(table_structure_reading.SESSION_KEY)
+    for name in pending:
+        stored["_readings"].pop(name)
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
     base = f"/api/v1/cases/{case}/imports/{view['import_id']}"
     response = client.post(base + "/commit", json={"mode": view["mode"], "mapping": view["mapping"], "mark_accounts": [],
@@ -1398,7 +1408,9 @@ def test_r2_a_former_session_the_reading_cannot_parse_needs_a_new_preview(client
     assert response.status_code == 200, response.text
     from test_reported_endpoint_refresh import poll
     job = poll(client, case, view["import_id"])
-    assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", table_structure_reading.REPREVIEW, True), job
+    assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", code, True), job
+    if len(pending) > 1:
+        assert "单元格读法" in job["error"] and "表格结构读法" in job["error"]
     assert client.get(f"/api/v1/cases/{case}/flows").json()["total"] == 0
 
 

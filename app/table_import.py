@@ -8,10 +8,14 @@ from __future__ import annotations
 
 from bisect import bisect_left
 from collections import Counter
+import contextlib
+import contextvars
 import csv
+import dataclasses
 import datetime as dt
 from dataclasses import dataclass
 from decimal import Decimal, DecimalException, localcontext
+import functools
 from functools import lru_cache
 import hashlib
 import io
@@ -24,6 +28,7 @@ import unicodedata
 import zipfile
 
 from .importer import FIELD_SYNONYMS, READING_SYNONYMS, _row_key
+from . import money
 from .table_mapping import (
     ACCOUNT_CARD_FIELDS, counter_instrument_role, document_number_header, identity_field,
     payer_bank_identifier, reported_counter_bank_name_header,
@@ -811,8 +816,19 @@ _CNY_SYMBOLS = frozenset(("¥", "￥", "CNY¥", "CNY￥"))
 _TRADITIONAL_CNY_NAMES = frozenset(("人民幣", "人民幣元"))
 
 
+_cny_alias = money.cny_spelling
+
+
+def _aliased_cny(value):
+    """A currency cell naming CNY only by a spelling the historical reading did not know (156, 本币, CNH, rmb, ＣＮＹ)."""
+    return (value not in _CNY_SYMBOLS and value not in _TRADITIONAL_CNY_NAMES
+            and _CURRENCY.get(value, value.upper()) not in _ISO_CURRENCIES and _cny_alias(value))
+
+
 def _source_currency(value):
-    """The currency code a bound currency cell names: ¥, ￥ or 人民幣 is CNY, else the parsed name or the value itself."""
+    """The currency code a bound currency cell names: ¥, ￥, 人民幣 or a CNY spelling is CNY, else the parsed name or the value itself."""
+    if _aliased_cny(value) and _read_spelling(2):
+        return "CNY"
     return "CNY" if value in _CNY_SYMBOLS or value in _TRADITIONAL_CNY_NAMES else _CURRENCY.get(value, value.upper())
 
 
@@ -908,6 +924,8 @@ def _currency_word_kind(word):
         return "foreign"
     if re.fullmatch(r"\d{3}", word) and (code := _ISO_NUMERIC_CURRENCIES.get(int(word))):
         return "CNY" if code == "CNY" else "numeric"
+    if _cny_alias(word) and _read_spelling(2):  # CNH, 本币 (F9)
+        return "CNY"
     return None
 
 
@@ -1163,24 +1181,35 @@ def _cny_words(value):
     words = [word for word in re.split(r"[\s,，;；、/|()（）\[\]【】:：。]+", _simplified(value or "")) if word]
     if not words:
         return None
-    named = [word for word in words if word not in _CURRENCY_QUALIFIERS]
-    return bool(named) and all(_norm(word) in _CNY_LITERALS or word.upper() == "CNY" for word in named)
+    historical = [word for word in words if word not in _CURRENCY_QUALIFIERS]
+    if historical and all(_norm(word) in _CNY_LITERALS or word.upper() == "CNY" for word in historical):
+        return True
+    # 本币 qualifies a named currency (人民币（本币）); written alone it names CNY (F9).
+    named = historical or [word for word in words if word == "本币"]
+    return (bool(named) and all(_norm(word) in _CNY_LITERALS or word.upper() == "CNY" or _cny_alias(word) for word in named)
+            and _read_spelling(2))  # CNH, 本币 or 156 (F9)
 
 
 # The closed list of label values a table without a currency column lets
 # pass: empty or a dash, all (全部, 所有, ALL, 不限), or CNY written plainly
-# (人民币, 人民币元, CNY, RMB, 元, ¥, 156, 01), also run together or with a cash
-# or remittance qualifier (CNY人民币, CNY¥, 人民币（现钞）, 人民币现钞).
+# (人民币, 人民币元, CNY, RMB, CNH, 本币, 元, ¥, 156, 01), also run together or with a
+# cash or remittance qualifier (CNY人民币, CNY¥, 人民币（现钞）, 人民币现钞).
 _PERMITTED_CURRENCY_WORDS = frozenset(("全部", "所有", "all", "不限", "156", "01"))
-_PERMITTED_CNY_WORD = re.compile(r"(?:cny|rmb|人民币元?|人民幣元?|元|¥)+(?:现钞|现汇|钞户|汇户|钞|汇)?")
+_PERMITTED_CNY_WORD = re.compile(r"(?:cny|cnh|rmb|人民币元?|人民幣元?|本币|元|¥)+(?:现钞|现汇|钞户|汇户|钞|汇)?")
+_HISTORICAL_PERMITTED_CNY_WORD = re.compile(r"(?:cny|rmb|人民币元?|人民幣元?|元|¥)+(?:现钞|现汇|钞户|汇户|钞|汇)?")
 
 
 def _permitted_currency_value(value):
     """Whether a label value is on the closed list; nothing written passes, a qualifier alone (现汇) does not."""
     words = _currency_words(value)
-    named = [word for word in words if word not in _CURRENCY_QUALIFIERS]
-    return (not words or bool(named)) and all(
+    historical = [word for word in words if word not in _CURRENCY_QUALIFIERS]
+    if (not words or bool(historical)) and all((normal := _norm(word)) in _PERMITTED_CURRENCY_WORDS
+                                               or _HISTORICAL_PERMITTED_CNY_WORD.fullmatch(normal) for word in historical):
+        return True
+    named = historical or [word for word in words if word == "本币"]
+    return ((not words or bool(named)) and all(
         (normal := _norm(word)) in _PERMITTED_CURRENCY_WORDS or _PERMITTED_CNY_WORD.fullmatch(normal) for word in named)
+        and _read_spelling(2))  # CNH, 本币 (F9)
 
 
 def _preamble_withholds_cny(rows):
@@ -1287,7 +1316,15 @@ def _enum(value):
 def _unit_token(value):
     # Unit values are financial enums, not header names. Keep all signs and
     # punctuation; whitespace alone may separate the known English words.
-    return re.sub(r"\s+", "", _enum(value))
+    token = re.sub(r"\s+", "", _enum(value))
+    if token in _CNY_UNIT_NAMES and _read_spelling(1):
+        return _CNY_UNIT_NAMES[token]
+    return token
+
+
+# The CNY written as the unit of an amount (金额（RMB）, 金额（人民币）) is the
+# yuan unit that already declares the column CNY (maintainer list F8).
+_CNY_UNIT_NAMES = {"rmb": "cny", "人民币": "人民币元"}
 
 
 _EXTRA = {
@@ -1460,6 +1497,11 @@ class _WorkbookValue:
     formula: bool = False
     date_only: bool = False
     invalid_type: bool = False
+    # The formula text a stored result cites ("=" when the format keeps none).
+    formula_text: str = ""
+    # A formula cell's stored result, as the plain cell the transaction fields
+    # read (F24); a header, an identity record or a closed adapter does not.
+    stored: object = None
 
 
 class _XlsxError(str):
@@ -1479,6 +1521,23 @@ def _text(value):
     if isinstance(value, (dt.datetime, dt.date, dt.time)):
         return value.isoformat(sep=" ") if isinstance(value, dt.datetime) else value.isoformat()
     return str(value).strip()
+
+
+def _text_field_cell(value):
+    """A summary or channel cell's text, or None when it cannot be read.
+
+    Both commit routes read these cells alike. A formula reads by the result
+    the workbook stored, as transaction fields do (F24); a formula without a
+    stored result, an Excel error or an invalid typed cell adds no text.
+    """
+    if isinstance(value, (_XlsxError, _WorkbookValue)) and (
+            isinstance(value, _XlsxError) or value.formula or value.invalid_type):
+        if not _read_spelling(6):
+            return _text(value)  # the former reading took such a cell's text as written
+        if not isinstance(value, _WorkbookValue) or not value.formula or value.stored is None:
+            return None
+        value = value.stored
+    return _text(value)
 
 
 def _cell_present(value):
@@ -1522,11 +1581,27 @@ def _uniform37_workbook_header(headers, profile):
 
 
 def _evidence_value(value, profile):
-    # v7 adds evidence to the XLS reader without granting its formula cache
-    # authority over identities, event references or posting-order declarations.
-    if profile in XLS_EVIDENCE_ARCHIVE_PROFILES and isinstance(value, _WorkbookValue) and (value.formula or value.invalid_type):
+    # Formula text is never evidence (identity, display account, entity key);
+    # rows pass their adopted cells (_adopted_cells), so a formula left here
+    # had no result adopted. v7 keeps XLS invalid typed cells out as well.
+    if isinstance(value, _WorkbookValue) and (value.formula or profile in XLS_EVIDENCE_ARCHIVE_PROFILES and value.invalid_type):
         return None
     return _raw(value)
+
+
+def _adopted_cells(row, candidates):
+    """A transaction row's cells as its fields adopted them, for evidence.
+
+    Review of the F24 change: in every format a formula cell's evidence is
+    the value the row adopted, the result the workbook stored where the cell
+    serves a field of the row and that result is valid, otherwise nothing.
+    """
+    if not any(isinstance(cell, _WorkbookValue) and cell.formula for cell in row) or not _read_spelling(6):
+        return row
+    columns = {item["index"] for field, items in (candidates or {}).items() if field != "feedback_reason"
+               for item in items if "index" in item}
+    return [(cell.stored if index in columns else None) if isinstance(cell, _WorkbookValue) and cell.formula else cell
+            for index, cell in enumerate(row)]
 
 
 def _header_parts(value, profile=IDENTITY_PROFILE):
@@ -3651,7 +3726,7 @@ def _excel(raw, suffix, *, mark_errors=False):
         from openpyxl import load_workbook
         from openpyxl.styles.numbers import is_datetime
         workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
-        sheets = []
+        sheets, stored_books = [], []
         try:
             digest = hashlib.sha256(raw).hexdigest()
             count = 0
@@ -3662,6 +3737,7 @@ def _excel(raw, suffix, *, mark_errors=False):
                 # rows/columns and must not authorize silent source truncation.
                 sheet.reset_dimensions()
                 direction_error_cells = set()
+                stored = _StoredResults(raw, stored_books, index)
 
                 def values():
                     for row_no, cells in enumerate(sheet.iter_rows(values_only=False), 1):
@@ -3670,6 +3746,7 @@ def _excel(raw, suffix, *, mark_errors=False):
                             value = cell.value
                             cell_type = getattr(cell, "data_type", "")
                             formula = cell_type == "f"
+                            result = stored.result(row_no, column_index) if formula else None
                             if cell_type == "e" and table_direction_recheck.could_be_literal(value):
                                 # Preserve historical cell values while withholding
                                 # declaration authority from typed Excel errors.
@@ -3678,10 +3755,12 @@ def _excel(raw, suffix, *, mark_errors=False):
                                 value = _XlsxError(value)
                             if formula or isinstance(value, (int, float, dt.date, dt.time)):
                                 fmt = getattr(cell, "number_format", "General")
-                                # Excel format codes ignore letter case (YYYY-MM-DD, DD/MM/YYYY), as the XLS reader reads them.
-                                date_only = (isinstance(value, dt.date) and not isinstance(value, dt.datetime)) or (
-                                    isinstance(value, dt.datetime) and value.time() == dt.time() and is_datetime((fmt or "").lower()) == "date")
-                                value = _WorkbookValue(value, fmt, formula, date_only)
+                                # A formula keeps its text as the cell value; the result
+                                # Excel stored is offered to the transaction fields (F24).
+                                kept = None if result is None else _WorkbookValue(
+                                    result, fmt, False, _shown_date_only(result, fmt, is_datetime),
+                                    formula_text=value if isinstance(value, str) and value else "=")
+                                value = _WorkbookValue(value, fmt, formula, _shown_date_only(value, fmt, is_datetime), stored=kept)
                             row.append(value)
                         yield row
 
@@ -3698,6 +3777,8 @@ def _excel(raw, suffix, *, mark_errors=False):
                                "direction_error_cells": direction_error_cells})
         finally:
             workbook.close()
+            for book in stored_books:
+                book.close()
         return sheets
     except TableImportError:
         raise
@@ -3705,7 +3786,171 @@ def _excel(raw, suffix, *, mark_errors=False):
         raise TableImportError("Excel工作簿损坏、加密或格式不受支持") from None
 
 
+def _shown_date_only(value, fmt, is_datetime):
+    """Whether a workbook value shows only a date: a date, or a midnight under a
+    date format (Excel format codes ignore letter case, as the XLS reader reads them)."""
+    return (isinstance(value, dt.date) and not isinstance(value, dt.datetime)) or (
+        isinstance(value, dt.datetime) and value.time() == dt.time() and is_datetime((fmt or "").lower()) == "date")
+
+
+class _StoredResults:
+    """The results Excel stored for one worksheet's formula cells (F24).
+
+    The workbook is read once more for them, only when a formula is met. A
+    stored result counts when it is text, a number or a date or time: an
+    error, a boolean or no stored value (a file a program wrote and Excel never
+    recalculated) leaves the formula unread.
+    """
+
+    def __init__(self, raw, books, index):
+        self.raw, self.books, self.index = raw, books, index
+        self.rows, self.number, self.cells = None, 0, ()
+
+    def result(self, row_no, column):
+        if self.rows is None:
+            if not self.books:
+                from openpyxl import load_workbook
+                self.books.append(load_workbook(io.BytesIO(self.raw), read_only=True, data_only=True, keep_links=False))
+            sheet = self.books[0].worksheets[self.index - 1]
+            sheet.reset_dimensions()
+            self.rows = enumerate(sheet.iter_rows(values_only=False), 1)
+        while self.number < row_no:
+            self.number, self.cells = next(self.rows, (float("inf"), ()))
+        if self.number != row_no or column >= len(self.cells):
+            return None
+        cell = self.cells[column]
+        value = cell.value
+        if getattr(cell, "data_type", "") == "e" or isinstance(value, bool) or value is None or value == "":
+            return None
+        return value if isinstance(value, (str, int, float, dt.date, dt.time)) else None
+
+
+# Ordinary cell spellings read since a session reading version (maintainer
+# list 2026-12-04). A plan records the newest version whose spelling changed
+# how one of its cells reads; a ready saved under an earlier version is asked
+# for a new preview instead of booking such rows unseen. Parser versions are
+# unchanged; stored receipts are not reinterpreted.
+# Version 7 reads amounts (F8), currencies (F9), times (F10), workbook
+# formula results in transaction fields only (F24) and the summary columns
+# joined as a commit without the layout revision joins them (F54). Any change
+# of what the reading reads takes a new version; a number is never reused.
+# 1-6 named interim builds that never reached a release, and whose rules
+# changed under the same numbers: a ready saved under one is previewed again,
+# never compared (review of 26da7f0).
+CELL_READING_KEY = "_cell_reading_interpretation"
+CELL_READING_VERSION = 7
+RETIRED_CELL_READINGS = frozenset(range(1, 7))
+# The name and version a committed source records for the cell reading it
+# actually committed under (importer.SOURCE_READINGS): {"cell_reading": "cell-reading-v7"}.
+CELL_READING_RECEIPT_KEY = "cell_reading"
+
+
+# Set on a parsed plan: whether its cells were read by the current cell
+# reading, so the source records it and a later re-read reads alike.
+CELL_PLAN_FLAG = "_cell_reading_read"
+
+
+def cell_reading_policy(version):
+    return f"cell-reading-v{version}"
+
+
+def cell_reading_on():
+    """Whether cells are read by the current cell reading (not inside historical_cell_reading)."""
+    return not table_time_formats.READINGS_OFF.get()
+
+
+def source_readings(plan):
+    """The session-level readings a parsed plan was read by, as a source records them (name -> version).
+
+    ``posting_identity``: the commit read the rows anew under the current
+    duplicate reading (held_rows, commit=True; the re-preview gate let an
+    older session through only when both readings hold the same rows), so a
+    plan whose rows that reading read (its number members captured) records
+    it (review of 1866aa1, M1). Its profiles come from the registry; the
+    upgrade re-read (upgrade_reread.current_readings) asks this same test.
+    """
+    readings = dict(table_structure_reading.readings_of(plan))
+    if plan.get(CELL_PLAN_FLAG):
+        readings[CELL_READING_RECEIPT_KEY] = cell_reading_policy(CELL_READING_VERSION)
+    from .services.import_posting_overlap import NUMBER_MEMBERS, POSTING_IDENTITY_READING
+    from . import importer
+    if plan.get("profile") in importer.reading_profiles("posting_identity") and NUMBER_MEMBERS in plan:
+        readings["posting_identity"] = POSTING_IDENTITY_READING
+    return readings
+
+
+def cell_read(readings):
+    """Whether a source's recorded readings include the current cell reading."""
+    return (readings or {}).get(CELL_READING_RECEIPT_KEY) == cell_reading_policy(CELL_READING_VERSION)
+def _read_spelling(version):
+    """Whether this read applies cell reading ``version``'s new spelling or rule.
+
+    ``version`` names the list the rule came from (amounts 1, currencies 2,
+    times 3, formula results and joined summaries 6), all part of the cell
+    reading. False inside historical_cell_reading(), where every cell is read
+    as before the cell reading.
+    """
+    return not table_time_formats.READINGS_OFF.get()
+
+
+@contextlib.contextmanager
+def historical_cell_reading(off=True):
+    """Read every cell as before the cell reading (for the commit's reading gate)."""
+    token = table_time_formats.READINGS_OFF.set(bool(off))
+    try:
+        yield
+    finally:
+        table_time_formats.READINGS_OFF.reset(token)
+
+
+# Full-width ASCII forms (１００．００, －, （）, ，, ￥), the ideographic and
+# no-break spaces and the minus sign U+2212 written as their plain forms.
+_PLAIN_FORMS = {**{code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}, 0xFFE5: 0xA5,
+                0x3000: 0x20, 0x00A0: 0x20, 0x202F: 0x20, 0x2212: 0x2D}
+# One currency mark around the whole number: ¥, RMB or CNY before it (after a
+# sign) or after it, or the unit 元 after it. The rest holds no other mark.
+_AMOUNT_MARK = re.compile(r"(?P<sign>[+-]?)\s*(?P<lead>¥|rmb|cny)\s*(?P<number>[^\s¥元a-z][^¥元a-z]*)"
+                          r"|(?P<body>[^¥元a-z]*[^\s¥元a-z])\s*(?P<trail>¥|元|rmb|cny)", re.I)
+# Thousands separated by single spaces (1 000.00, 12 345 678.90); 1 00.00 is not.
+_SPACE_GROUPS = re.compile(r"[+-]?\d{1,3}(?: \d{3})+(?:\.\d+)?")
+
+
+def _plain_amount(written):
+    """An ordinary amount spelling in the historical grammar, or None when nothing changes (F8).
+
+    Full-width forms read as plain ones, a trailing minus as a leading one, a
+    currency mark around the number is dropped and space thousands separators
+    are removed when they group by three. Anything else is left as written.
+    """
+    raw = written.translate(_PLAIN_FORMS).strip()
+    if raw.endswith("-") and not raw.startswith(("+", "-", "(")):
+        raw = "-" + raw[:-1].rstrip()
+    if mark := _AMOUNT_MARK.fullmatch(raw):
+        raw = mark["sign"] + mark["number"] if mark["lead"] else mark["body"]
+    if _SPACE_GROUPS.fullmatch(raw):
+        raw = raw.replace(" ", "")
+    return None if raw == written else raw
+
+
+def _written_cny(value):
+    """Whether an amount cell names CNY by an RMB or CNY mark around its number (RMB100.00, 100.00 CNY)."""
+    raw = _text(value).translate(_PLAIN_FORMS).strip().removesuffix("-").rstrip()
+    mark = _AMOUNT_MARK.fullmatch(raw)
+    return mark is not None and (mark["lead"] or mark["trail"]).lower() in {"rmb", "cny"} and _read_spelling(1)
+
+
 def _money(value, candidate):
+    """Read an amount cell exactly; an ordinary spelling the historical grammar rejects is read in it."""
+    amount, error = _historical_money(value, candidate)
+    if error != "invalid_amount" or (plain := _plain_amount(_text(value))) is None:
+        return amount, error
+    plain_amount, plain_error = _historical_money(plain, candidate)
+    if plain_error != "invalid_amount" and _read_spelling(1):
+        return plain_amount, plain_error
+    return amount, error
+
+
+def _historical_money(value, candidate):
     raw = _text(value)
     if not raw or raw.lower() in {"null", "none", "nan", "--", "-"}:
         return None, None
@@ -3756,7 +4001,20 @@ def _money(value, candidate):
 _COMPACT_DATED_CLOCK = re.compile(r"[0-9]{8} [0-9]{2}:[0-9]{2}:[0-9]{2}")
 
 
-def _time(value, *, compact_dated_clock=False):
+def _time(value, *, compact_dated_clock=False, day_month=None):
+    """Read a date or date-time cell; an ordinary spelling the historical grammar rejects is read in it (F10).
+
+    ``day_month`` is the order the cell's whole column proves for d/m/yyyy dates.
+    """
+    parsed = _historical_time(value, compact_dated_clock=compact_dated_clock)
+    if parsed is None and isinstance(_raw(value), str) and (
+            plain := table_time_formats.plain_time(_text(value), day_month=day_month)) is not None:
+        if (plain_parsed := _historical_time(plain)) is not None and _read_spelling(3):
+            parsed = plain_parsed
+    return parsed
+
+
+def _historical_time(value, *, compact_dated_clock=False):
     value = _raw(value)
     if isinstance(value, dt.datetime):
         return value if value.tzinfo is None else None
@@ -3795,7 +4053,8 @@ def _date_only(value):
     if isinstance(value, dt.date):
         return True
     raw = _text(value).replace("年", "-").replace("月", "-").replace("日", "")
-    return bool(re.fullmatch(r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{8}", raw))
+    # A d/m/yyyy or m/d/yyyy date is a date too, whichever order its column proves (F10).
+    return bool(re.fullmatch(r"\d{4}[-/.]\d{1,2}[-/.]\d{1,2}|\d{8}|\d{1,2}([-/.])\d{1,2}\1\d{4}", raw))
 
 
 def _shown_time(value):
@@ -4058,6 +4317,53 @@ def validate_corroborated_trade_clock(value, raw):
         return False
 
 
+def _plain_clock(raw):
+    clock = (plain := table_time_formats.plain_clock(raw)) and table_financial.clock(plain)
+    return clock if clock is not None and _read_spelling(3) else None
+
+
+def _day_month_order(proof):
+    """The order one column of one table region proves (F10): 'dmy' when one of
+    its d/m/yyyy dates has a first part over 12, 'mdy' when one has a second
+    part over 12, 'undecided' when none does or both orders are proved."""
+    first, second = proof
+    return "dmy" if first and not second else "mdy" if second and not first else "undecided"
+
+
+def _day_month_candidates(candidates, row, member, headers, orders, proofs):
+    """This row's time candidates carrying the day/month order their column of the region proves.
+
+    A proof belongs to the member (sheet), the exact header text of the region
+    and the column: every block of the sheet under the same header text (a
+    page header printed again, one bank's accounts one after another) shares
+    it, and another header text is another proof. Every row read adds its
+    d/m/yyyy dates to ``proofs``; ``orders`` holds what a first pass of the
+    whole source proved (None in that first pass, where every such date is
+    undecided), so the order never depends on where the proving date stands.
+    """
+    fields = ("trade_time", "time_part")
+    shaped = {}
+    for field in fields:
+        for item in candidates.get(field, ()):
+            if parts := table_time_formats.day_month_parts(_text(_value(row, item))):
+                shaped[item["index"]] = parts
+    if not shaped:
+        return candidates
+    region = (member, tuple(_text(header) for header in headers))
+    for column, (first, second) in shaped.items():
+        proof = proofs.setdefault((*region, column), [False, False])
+        proof[0] |= first > 12 >= second
+        proof[1] |= second > 12 >= first
+    known = orders or {}
+    return {field: [{**item, "day_month": known.get((*region, item["index"]), "undecided")}
+                    if field in fields and item["index"] in shaped else item for item in items]
+            for field, items in candidates.items()}
+
+
+def _undecided_day_month(row_candidates):
+    """The 1-based column whose day/month order its dates do not prove, if this row reads one."""
+    return next((item["index"] + 1 for field in ("trade_time", "time_part") for item in row_candidates.get(field, ())
+                 if item.get("day_month") == "undecided"), None)
 def _posting_days(row, candidates):
     """The structure reading's day of each written posting-role time (P1), else []."""
     days = []
@@ -4077,6 +4383,9 @@ def _financial_times(row, candidates, issues, *, corroboration_notes=None, compa
             return corroborated
     clocks, dates = [], []
     present = False
+    # A clock cell beside a separate date cell also reads 09.05.03, 90503 and
+    # a fraction of seven to nine digits (F10).
+    dated = any(_text(value := _value(row, item)) and _date_only(value) for item in candidates.get("trade_time", []))
     for item in candidates.get("time_part", []):
         source = _value(row, item)
         raw = _text(source)
@@ -4088,6 +4397,8 @@ def _financial_times(row, candidates, issues, *, corroboration_notes=None, compa
                 continue
             value = (table_time_formats.precise_clock(raw) if item.get("precise_time") and item.get("time_format") == "HHMMSSFFFFFF"
                      else table_financial.clock(raw))
+            if value is None and dated and not item.get("time_format"):
+                value = _plain_clock(raw)
             if value is None:
                 issues.append("invalid_time")
             else:
@@ -4105,6 +4416,9 @@ def _financial_times(row, candidates, issues, *, corroboration_notes=None, compa
             issues.append("invalid_time")
             continue
         clock = table_financial.clock(raw)
+        if (clock is None and dated and not item.get("time_format") and not _date_only(value)
+                and _norm(item.get("source_name", "")) in _CLOCK_HEADERS):
+            clock = _plain_clock(raw)
         if clock is not None:
             clocks.append(clock)
             if source_parts is not None:
@@ -4118,7 +4432,8 @@ def _financial_times(row, candidates, issues, *, corroboration_notes=None, compa
     for item, value, declared_date, compact in dates:
         zoned = table_time_formats.source_time_value(_text(value))
         parsed = (_time(zoned["wall_clock"]) if any(item.get("zoned_time") for item in candidates.get("trade_time", []))
-                  and zoned["basis"] == "explicit_offset" else _time(value, compact_dated_clock=compact))
+                  and zoned["basis"] == "explicit_offset" else _time(value, compact_dated_clock=compact,
+                                                                     day_month=item.get("day_month")))
         if parsed is None:
             issues.append("invalid_time")
             continue
@@ -4182,8 +4497,29 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         candidates, financial_issues = _financial_candidates(row, candidates)
         issues.extend(financial_issues)
     critical_fields = set(candidates) - {"summary", "channel", "feedback_reason"}
-    if any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula for field in critical_fields for item in candidates[field]):
+    if any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula and value.stored is None
+           for field in critical_fields for item in candidates[field]):
         return None, "unresolved", "formula_value", {"financial_effect": "undetermined", "validation_issues": "formula_value"}
+    # A formula in a transaction field is read by the result Excel stored (F24).
+    stored_columns = {item["index"] for field in critical_fields for item in candidates[field]
+                      if "index" in item and isinstance(value := _value(row, item), _WorkbookValue) and value.stored is not None}
+    if stored_columns and not _read_spelling(6):
+        # The historical reading held any formula in a transaction field.
+        return None, "unresolved", "formula_value", {"financial_effect": "undetermined", "validation_issues": "formula_value"}
+    if stored_columns:
+        row = [cell.stored if index in stored_columns else cell for index, cell in enumerate(row)]
+    formula_columns = sorted(index + 1 for index in stored_columns)
+    # Summary and channel cells read a formula by its stored result too
+    # (_text_field_cell); one without a stored result adds no text, said so
+    # on the record (review of fa3ce0e, medium).
+    # Only the cells whose text the row adopts (review of 9874ead, low 2): a
+    # summary heading the source names (摘要说明) is read alone, its remarks not.
+    text_items = _adopted_text_items(candidates)
+    text_formulas = {item["index"]: cell for item in text_items
+                     if "index" in item and isinstance(cell := _value(row, item), _WorkbookValue) and cell.formula}
+    text_shown = any(cell.stored.formula_text not in ("", "=") for cell in text_formulas.values() if cell.stored is not None)
+    formula_columns = sorted({*formula_columns, *(index + 1 for index, cell in text_formulas.items() if cell.stored is not None)})
+    unread_text_columns = sorted(index + 1 for index, cell in text_formulas.items() if cell.stored is None)
     if any((isinstance(value := _value(row, item), _WorkbookValue) and value.invalid_type)
            or (isinstance(value, _XlsxError) and any("region_parent_row" in claim
                for items in candidates.values() for claim in items))
@@ -4411,11 +4747,15 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         source_summary = [item for item in candidates.get(field, []) if item.get("source_text_role") == "summary"]
         if field == "summary" and source_summary:
             _field(row, {field: source_summary}, field, issues)
-            value = _raw(_value(row, source_summary[0]))
+            cell = _value(row, source_summary[0])
+            value = _raw(cell)
+            if isinstance(cell, (_XlsxError, _WorkbookValue)) and (
+                    isinstance(cell, _XlsxError) or cell.formula or cell.invalid_type):
+                value = _text_field_cell(cell) or ""
             fields[field] = value if isinstance(value, str) else _text(value)
         else:
-            fragments = list(dict.fromkeys(_text(_value(row, item)) for item in candidates.get(field, []) if _text(_value(row, item))))
-            fields[field] = "；".join(fragments)
+            texts = (_text_field_cell(_value(row, item)) for item in candidates.get(field, []))
+            fields[field] = "；".join(dict.fromkeys(text for text in texts if text))
     if not coded_account and not fields["self_account"] and candidates.get("self_card") and candidates.get("self_account"):
         # This fallback is bounded to the explicit source pair, not arbitrary cards.
         account_columns = candidates["self_account"]
@@ -4541,7 +4881,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             currencies.append("CNY")
         else:
             issues.append("invalid_currency")
-    signs_only = True
+    signs_only, aliased = True, None
     for candidate in currency_candidates:
         if candidate.get("coded_bank_csv"):
             continue
@@ -4550,6 +4890,7 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             continue
         has_reported_currency = True
         signs_only = signs_only and value in _CNY_SYMBOLS
+        aliased = aliased or (value if _aliased_cny(value) else None)
         currency = _source_currency(value)
         if currency not in _ISO_CURRENCIES:
             issues.append("invalid_currency")
@@ -4580,7 +4921,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
             required_currency or amount is not None and amount != 0 and not observation_only):
         issues.append("invalid_currency")
     currency = currencies[0] if currencies else ("CNY" if default_cny or blank_cny else "")
-    unit_currencies = {candidate.get("unit_currency") for name in (*table_financial.MONEY_FIELDS, *(table_contracts.MONEY_FIELDS if source_contract else ())) for candidate in candidates.get(name, []) if candidate.get("unit_currency") and _text(_value(row, candidate))}
+    # A money cell written with an RMB or CNY mark states CNY like such a heading (F8).
+    unit_currencies = {candidate.get("unit_currency") or "CNY" for name in (*table_financial.MONEY_FIELDS, *(table_contracts.MONEY_FIELDS if source_contract else ())) for candidate in candidates.get(name, []) if _text(_value(row, candidate)) and (candidate.get("unit_currency") or _written_cny(_value(row, candidate)))}
     if unit_currencies and unit_currencies != {currency}:
         issues.append("currency_unit_conflict")
     # Keep the conflict and unit checks above on their established inputs.
@@ -4597,6 +4939,8 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
         # ¥ is also the yen sign: the row yields to a currency-like column of
         # the row or a preamble as a blank cell does (see parse).
         notes["currency_basis"] = SIGN_CURRENCY_CNY_BASIS
+    elif currencies and currency == "CNY" and aliased:
+        notes["currency_basis"] = f"原表币种栏本行写{aliased}，按人民币计"
     elif not currencies:
         notes["currency_basis"] = (DEFAULT_CNY_BASIS if currency == "CNY" else "来源币种未明确，按原始记录保留")
     if mode == "B":
@@ -4651,7 +4995,44 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     result.update(zoned_fields)
     if retain_endpoint_role:
         notes["_resolved_own_side"] = "payee" if direction == "in" else "payer" if direction == "out" else ""
+    if formula_columns:
+        # An XLSX cell keeps its formula text for the original view; a BIFF8 one cannot show it ("=").
+        shown = text_shown or any(isinstance(value := _value(row, item), _WorkbookValue) and value.formula_text not in ("", "=")
+                                  for field in critical_fields for item in candidates[field] if "index" in item)
+        basis = (f"原表第 {'、'.join(map(str, formula_columns))} 列{_FORMULA_BASIS}"
+                 + ("；公式原文见原格。" if shown else "。"))
+        # Another reason does not drop the formula basis: both are recorded.
+        notes["reason"] = _joined_reasons(notes.get("reason", ""), basis)
+    if unread_text_columns:
+        # No stored result, or an error or boolean one (review of 9874ead, low 1).
+        unread = f"原表第 {'、'.join(map(str, unread_text_columns))} 列为公式，没有可用的计算结果，未读。"
+        notes["reason"] = _joined_reasons(notes.get("reason", ""), unread)
     return result, "accepted", "transaction_valid", {**notes, "financial_effect": "source_reported", "flow_sha256": flow_digest(result)}
+
+
+_FORMULA_BASIS = "为公式，按工作簿保存的计算结果读"
+
+
+def _adopted_text_items(candidates):
+    """The summary and channel candidates whose text a row adopts."""
+    items = []
+    for field in ("summary", "channel"):
+        named = [item for item in candidates.get(field, []) if item.get("source_text_role") == "summary"]
+        items.extend(named[:1] if field == "summary" and named else candidates.get(field, []))
+    return items
+
+
+def _joined_reasons(first, second):
+    """Two record reasons, one after the other, without a stray space."""
+    if not first:
+        return second
+    return first + ("" if first.endswith(("。", "；", "！", "？")) else "。") + second
+
+
+def _beside_formula_basis(details, reason):
+    """``reason`` followed by the formula basis the row already records (review of F24, low 5)."""
+    previous = details.get("reason", "")
+    return _joined_reasons(reason, previous) if _FORMULA_BASIS in previous else reason
 
 
 def _role_conflict(outcome):
@@ -5597,11 +5978,13 @@ def _append_auxiliary_sheet(plan, sheet, *, details_pool=None, tiers=(), confirm
         wrong_scope = wrong_field_notes.get(index) if wrong_field_notes else None
         if wrong_scope is not None:
             valid, reason = False, WRONG_FIELD_NOTE_ROW
-        if valid and plan["profile"] in XLS_EVIDENCE_ARCHIVE_PROFILES:
-            if any(isinstance(value, _WorkbookValue) and value.formula for value in row[:meaningful_width]):
-                valid, reason = False, "formula_value"
-            elif any(isinstance(value, _WorkbookValue) and value.invalid_type for value in row[:meaningful_width]):
-                valid, reason = False, "invalid_cell_type"
+        if valid and any(isinstance(value, _WorkbookValue) and value.formula for value in row[:meaningful_width]):
+            # Account identity data never trusts a formula, whether XLS or XLSX
+            # (maintainer list F24: stored results serve transaction fields only).
+            valid, reason = False, "formula_value"
+        elif (valid and plan["profile"] in XLS_EVIDENCE_ARCHIVE_PROFILES
+              and any(isinstance(value, _WorkbookValue) and value.invalid_type for value in row[:meaningful_width])):
+            valid, reason = False, "invalid_cell_type"
         details = {"sheet": sheet["name"], "source_row": str(index), "source_role": role,
                    "financial_effect": "not_a_flow" if valid else "undetermined",
                    "reason": REASONS[reason], **contract.details()}
@@ -7006,6 +7389,7 @@ def parse(source, *, _structure_reading=False, _source_name="", **options):
         plan = _parse_entry(source, **options)
     if isinstance(plan, dict):
         plan[table_structure_reading.PLAN_FLAG] = enabled
+        plan[CELL_PLAN_FLAG] = cell_reading_on()
     return plan
 
 
@@ -7053,6 +7437,37 @@ def _parse_entry(source, *, suffix, mode=None, mapping=None, reference_policy=No
                   ordinary_source_posting=_ordinary_source_posting, posting_selection=_posting_selection,
                   transaction_text_columns=_transaction_text_columns, foreign_elsewhere=_foreign_elsewhere,
                   report_currency_notes=_report_currency_notes)
+
+
+def _registered_feedback_layout(headers, profile):
+    """A fixed feedback layout (28, 31, 32, 35, 37 or 39 columns).
+
+    These layouts never read a formula's stored result in a transaction
+    field, whatever route or format reaches them (review of the F24 change,
+    medium 4): such a row stays pending as formula_value. Summary and channel
+    cells read as in an ordinary table (review of fa3ce0e, medium).
+    """
+    from . import feedback_import
+    names = [_text(_header_value(header, profile)) for header in headers]
+    signature = frozenset(names)
+    if len(names) != len(signature):
+        return _uniform37_workbook_header(headers, profile)
+    return (signature in {frozenset(feedback_import.COLUMNS), BANK_FEEDBACK_31_COLUMNS, BANK_FEEDBACK_32_COLUMNS,
+                          UNIFORM_FEEDBACK_35_COLUMNS, UNIFORM_FEEDBACK_37_COLUMNS, BANK_FEEDBACK_39_COLUMNS})
+
+
+def _without_stored_results(row, candidates):
+    """A fixed feedback layout's row with no stored formula result in its
+    transaction fields: a formula there stays pending as formula_value. Its
+    summary and channel cells read as in an ordinary table (review of fa3ce0e)."""
+    columns = {item["index"] for field, items in (candidates or {}).items()
+               if field not in {"summary", "channel", "feedback_reason"} for item in items if "index" in item}
+    if not any(isinstance(cell, _WorkbookValue) and cell.stored is not None and index in columns
+               for index, cell in enumerate(row)):
+        return row
+    return [dataclasses.replace(cell, stored=None)
+            if isinstance(cell, _WorkbookValue) and cell.stored is not None and index in columns else cell
+            for index, cell in enumerate(row)]
 
 
 def _region_row_headers(headers, profile):
@@ -7240,7 +7655,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
            prove_previous_money=False, reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, ordinary_source_posting=False,
            posting_selection=None, transaction_text_columns=False, foreign_elsewhere=None,
-          withhold_sheets=None, report_currency_notes=False, withhold_yen=None):
+          withhold_sheets=None, report_currency_notes=False, withhold_yen=None, day_month_orders=None):
     """Interpret every source record and return a write-free versioned plan.
 
     foreign_elsewhere names another member of the same upload that states a
@@ -7250,6 +7665,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     the ¥ currency cells of sheets whose notes name the yen (see _yen_note_row).
     """
     arguments = dict(locals())
+    day_month_proofs = {}
     suffix = suffix.lower()
     archive_member = ((profile in {ARCHIVE_MEMBER_PROFILE, GUARDED_ARCHIVE_PROFILE, PRECISE_ARCHIVE_PROFILE, REFERENCE_ROLE_ARCHIVE_PROFILE, OPTIONAL_REFERENCE_ARCHIVE_PROFILE, TIME_ROLE_ARCHIVE_PROFILE, ZONED_ARCHIVE_PROFILE, SOURCE_CONTRACT_ARCHIVE_PROFILE, SOURCE_TEXT_ARCHIVE_PROFILE, BANK31_VARIANT_ARCHIVE_PROFILE, SOURCE_LEDGER_ARCHIVE_PROFILE, POSTING_PAIR_ARCHIVE_PROFILE, AUXILIARY_SCOPE_ARCHIVE_PROFILE, NATIVE_OBSERVATION_ARCHIVE_PROFILE, UNORIENTED_ARCHIVE_PROFILE, NATIVE31_ARCHIVE_PROFILE, SOURCE_OBSERVATION_ARCHIVE_PROFILE, AUXILIARY_ROWS_ARCHIVE_PROFILE, *BANK_SOURCE_CSV_ARCHIVE_PROFILES} and suffix == ".csv"
                        or profile in EVIDENCE_ARCHIVE_PROFILES and suffix in {".csv", ".txt", ".tsv", ".xlsx"}
@@ -7750,6 +8166,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
         verified_empty_rows = set(verified_reference.get("fallback_rows", ())) if verified_reference else set()
         source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
         header_names, feedback_header_names = _region_row_headers(headers, profile)
+        fixed_layout = _registered_feedback_layout(headers, profile)
         combined_column = table_counterparty.source_column(header_names) if profile == BANK_COMPONENT_TRIAL_PROFILE else None
         movement_units = table_movement_units.collect(
             raw_rows, header_no, candidates, profile, sections, sheet.get("included_positions"),
@@ -7835,6 +8252,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if initial_tier and initial_tier["status"] == "verified":
                         tier_binding = table_tiered_headers.binding(sheet["sha256"], initial_tier)
                 continue
+            if fixed_layout:
+                row = _without_stored_results(row, candidates)
             number = len(plan["records"]) + 1
             key = record_key(sheet["path"], sheet["sha256"], index)
             details = {"sheet": sheet["name"], "source_row": str(index), "financial_effect": "not_a_flow"}
@@ -7888,6 +8307,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
                 source_contract = table_contracts.compile_contract(candidates)
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
+                fixed_layout = _registered_feedback_layout(headers, profile)
                 declarations = _direction_declarations(headers, pending_leaf, direction_error_cells, recheck_enabled)
                 ambiguous_layouts.clear()
                 plan["mapping_evidence"].extend(_region_evidence(headers, candidates, labels, sheet["path"], pending_leaf))
@@ -7970,6 +8390,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     reported_bank_name_roles=reported_bank_name_roles, direction_alternatives=direction_alternatives)
                 source_contract = table_contracts.compile_contract(candidates) if profile in CONTRACT_PROFILES else None
                 header_names, feedback_header_names = _region_row_headers(headers, profile)
+                fixed_layout = _registered_feedback_layout(headers, profile)
                 combined_column = table_counterparty.source_column(header_names) if profile == BANK_COMPONENT_TRIAL_PROFILE else None
                 if profile == PAYMENT_SOURCE_PROFILE:
                     if headers != payer_header or any(candidates.get(f, ()) != cols for f, cols in initial_money_columns.items()):
@@ -8028,6 +8449,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     movement_units, document["header_rows"][-1], index, row, candidates)
                 if sheet["path"] in workbook_money_issues:
                     money_problem, unit_origin = "unknown_unit", workbook_money_issues[sheet["path"]]
+                row_money_candidates = _day_month_candidates(row_money_candidates, row, sheet["path"], headers,
+                                                             day_month_orders, day_month_proofs)
                 interpreted = True
                 if structure:
                     _add_to_sums(page_sums, row, candidates)
@@ -8048,6 +8471,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                         row, headers, row_candidates, outcome, declarations, header_row=document["header_rows"][-1],
                         source_row=index, error_cells=direction_error_cells, interpreter=interpreter, options=options)
                 result, disposition, reason, parsed_details = outcome
+                if reason == "invalid_time" and (column := _undecided_day_month(row_candidates)):
+                    # The row waits for the order to be decided at its original position (F10).
+                    parsed_details["reason"] = f"原表第 {column} 列日期的日、月顺序不能由整列确定，待决。"
                 if structure and result is not None and (posted := next((
                         item for item in candidates.get("trade_time", ())
                         if item.get("posting_date_only") and _time(_value(row, item)) is not None), None)):
@@ -8058,9 +8484,9 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if money_problem and disposition not in {"non_transaction", "auxiliary"}:
                     result, disposition, reason = None, "unresolved", money_problem
                     parsed_details = {"financial_effect": "undetermined", "validation_issues": reason,
-                                      "reason": unit_origin}
+                                      "reason": _beside_formula_basis(parsed_details, unit_origin)}
                 elif unit_origin and result is not None:
-                    parsed_details["reason"] = "交易金额依据原表尺度核定：" + unit_origin
+                    parsed_details["reason"] = _beside_formula_basis(parsed_details, "交易金额依据原表尺度核定：" + unit_origin)
                 # An Excel amount format showing another currency (€, US$, $)
                 # contradicts a CNY reading no cell writes out: the default, a
                 # blank or a ¥ currency cell.
@@ -8165,8 +8591,16 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     if len(primary_values) == len(voucher_values) == 1 and primary_values != voucher_values:
                         plan["_reference_choice_conflict"] = True
                 if profile in EVIDENCE_ARCHIVE_PROFILES:
-                    if (profile not in NATIVE_OBSERVATION_PROFILES
-                            and feedback_header_names is not None and "time_role_declaration" not in row_candidates
+                    closed_member = (profile not in NATIVE_OBSERVATION_PROFILES and feedback_header_names is not None
+                                     and "time_role_declaration" not in row_candidates)
+                    if closed_member and any(
+                            isinstance(cell := _value(row, item), _WorkbookValue) and cell.formula
+                            for field, items in row_candidates.items() if field not in {"summary", "channel", "feedback_reason"}
+                            for item in items):
+                        # The closed feedback adapter does not read a formula's stored result (F24).
+                        result, disposition, reason = None, "unresolved", "formula_value"
+                        parsed_details = {"financial_effect": "undetermined", "validation_issues": reason}
+                    elif (closed_member
                             and not (profile in XLS_EVIDENCE_ARCHIVE_PROFILES and reason in {"formula_value", "invalid_cell_type"})):
                         result, disposition, reason, parsed_details = _feedback_member_outcome(
                             headers, row, (result, disposition, reason, parsed_details), profile,
@@ -8300,7 +8734,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 from . import evidence_resolution
                 include_counter = neutral_observation
                 if feedback_header_names is not None:
-                    source_cells = {name: _text(_evidence_value(value, profile)) for name, value in zip(header_names, row)}
+                    source_cells = {name: _text(_evidence_value(value, profile)) for name, value in zip(header_names, _adopted_cells(row, candidates))}
                     if profile in BANK_SOURCE_ARCHIVE_PROFILES:
                         # Use the same resolved role as the admitted or retained ledger row.
                         feedback_direction = "in" if own_side == "payee" else "out" if own_side == "payer" else "unknown"
@@ -8313,7 +8747,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     proof_columns, fallback_roles = (_identity_proof_candidates(candidates, own_side)
                                                      if manual_mapping_evidence else (candidates, ()))
                     identity_evidence = evidence_resolution.transaction_evidence(
-                        header_names, [_evidence_value(v, profile) for v in row], proof_columns, identity_result, _identity_pair,
+                        header_names, [_evidence_value(v, profile) for v in _adopted_cells(row, candidates)], proof_columns, identity_result, _identity_pair,
                         own_side=own_side, include_counter=include_counter, excluded_account_fallback=fallback_roles)
                     if identity_evidence is not None:
                         details[evidence_resolution.DETAIL_FIELD] = identity_evidence
@@ -8323,13 +8757,13 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 from . import event_resolution
                 details.update(event_resolution.parse_fields(
                     header_names,
-                    [None if isinstance(value, _WorkbookValue) and (value.formula or value.invalid_type) else _raw(value) for value in row],
+                    [None if isinstance(value, _WorkbookValue) and (value.formula or value.invalid_type) else _raw(value) for value in _adopted_cells(row, candidates)],
                     accepted=result is not None, posting_scope=document["header_rows"][-1]))
             if (profile in POSTING_PAIR_PROFILES and len(row) == len(headers)
                     and disposition in {"accepted", "unresolved", "non_monetary"}
                     and reason not in {"preamble", "blank_record", "repeated_header", "ambiguous_region_header", DIRECTION_POSTING_REVIEW_REASON}):
                 from . import bank_posting_pairs
-                pair_contract = bank_posting_pairs.capture(header_names, [_text(_evidence_value(v, profile)) for v in row])
+                pair_contract = bank_posting_pairs.capture(header_names, [_text(_evidence_value(v, profile)) for v in _adopted_cells(row, candidates)])
                 if pair_contract is not None:
                     details[bank_posting_pairs.FIELD] = pair_contract
             # The envelope owns one bounded decoded cache for all members.
@@ -8361,7 +8795,7 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                     and result.get("trade_no") and result.get("self_account") and result.get("balance") is not None):
                 # One complete source member may report a posting twice with
                 # only its branch label changed. Preserve both physical rows.
-                observed = [(name, _raw(_evidence_value(cell, profile))) for name, cell in zip(header_names, row)
+                observed = [(name, _raw(_evidence_value(cell, profile))) for name, cell in zip(header_names, _adopted_cells(row, candidates))
                             if name != "交易网点名称"]
                 result["_source_posting_repeat_key"] = hashlib.sha256(json.dumps(observed, ensure_ascii=False,
                     separators=(",", ":"), default=str).encode()).hexdigest()
@@ -8387,6 +8821,18 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
     if use_tiers and not recorded_tier:
         raise TableImportError("分层规则无法重放已登记的表头边界")
     notes = {path: currency_note_row(kept, note_transactions[path]) for path, kept in note_rows.items()}
+    proven = {key: order for key, proof in day_month_proofs.items() if (order := _day_month_order(proof)) != "undecided"}
+    if day_month_orders is None and proven:
+        # A region column proved its day/month order: read the source again
+        # with each region's order (F10). The first pass held such dates.
+        plan["rows"].clear()
+        plan["records"].clear()
+        note_rows.clear()
+        for sheet in sheets:
+            sheet["rows"] = []
+        decoded = (None if arguments["decoded_csv"] is None
+                   else _DecodedCSV(raw, arguments["suffix"].lower(), arguments["profile"]))
+        return _parse(**{**arguments, "source": raw, "decoded_csv": decoded, "day_month_orders": proven})
     if withhold_sheets is None and (defaulted or yen_signed):
         names = {sheet["path"]: sheet["name"] or sheet["path"] for sheet in sheets}
         needed = {}
@@ -8519,7 +8965,10 @@ def _feedback_member_outcome(headers, cells, generic, profile, *, header_names=N
     from . import feedback_import
     if header_names is None:
         header_names = (_text(header) for header in headers)
-    source = {header: _text(value) for header, value in zip(header_names, cells)}
+    # Formula cells reaching the adapter are text cells (a formula in a
+    # transaction field is held first): read by the stored result, or no text.
+    source = {header: (_text_field_cell(value) or "") if isinstance(value, _WorkbookValue) and value.formula else _text(value)
+              for header, value in zip(header_names, cells)}
     row, disposition, reason, legacy_details, _context = feedback_import._transaction(
         source, feedback_import.MICROSECOND_EVIDENCE_PROFILE if profile in MICROSECOND_ARCHIVE_PROFILES
         else feedback_import.EVIDENCE_PROFILE, transaction_status_policy=transaction_status_policy)

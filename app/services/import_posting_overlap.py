@@ -74,7 +74,9 @@ def _registered_sheets(stream, suffix, profile, wanted, decoded=None, *, reading
     ``unreadable`` (its member paths) so its rows are held under their own
     reason, never read as an unreadable member and folded or booked anew.
     """
-    recorded = tuple(sorted((readings or {}).items()))
+    # Only the structure reading decodes otherwise (_decode_table); other
+    # recorded readings (posting_identity) leave the decoded sheets alike.
+    recorded = table.table_structure_reading.structured(readings)
 
     def sheets_of(leaf, read, kind):
         if decoded is None:
@@ -269,7 +271,8 @@ def _registered_readings(session):
 
     A committed source records them with its provenance (readings_json); one
     registered before the readings records none and is re-read by the former
-    readings. A session not yet committed answers by its own key.
+    readings. A session not yet committed answers by its readings dictionary
+    (or the key saved before it).
     """
     source = session.get("import_id")
     stored = db.q_raw("select readings_json from import_sources where source_id=?", [source]) if source else []
@@ -284,7 +287,13 @@ def _registered_readings(session):
     except (TypeError, ValueError):
         request = {}
     structure = table.table_structure_reading
-    return {structure.RECEIPT_KEY: structure.POLICY} if request.get(structure.SESSION_KEY) == structure.VERSION else {}
+    saved = request.get("_readings") if isinstance(request.get("_readings"), dict) else {}
+    readings = {}
+    if saved.get(structure.RECEIPT_KEY, request.get(structure.SESSION_KEY)) == structure.VERSION:
+        readings[structure.RECEIPT_KEY] = structure.POLICY
+    if saved.get(table.CELL_READING_RECEIPT_KEY, request.get(table.CELL_READING_KEY)) == table.CELL_READING_VERSION:
+        readings[table.CELL_READING_RECEIPT_KEY] = table.cell_reading_policy(table.CELL_READING_VERSION)
+    return readings
 
 
 def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False, decoded=None,
@@ -294,7 +303,7 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
     A read failure yields no rows, or is raised to a caller that must tell it
     from a row it could not place. The headers are read as the original was
     read when it was imported: by the ``readings`` it recorded (name ->
-    version; for this upload its plan's, table_structure_reading.readings_of)
+    version; for this upload its plan's, table_import.source_readings)
     or, for a registered source, those its provenance or session records; a
     container member of a dedicated family keeps its
     own reading, as in the parse. A member holding accepted rows that no
@@ -311,8 +320,10 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
     structure = table.table_structure_reading
     reading = structure.structured(readings)
     try:
+        # Cells read by the cell reading the original was imported under.
         with snapshot({**session, "source_state": session.get("source_state", "retained")}, snapshot=True) as stream, \
-                structure.reading(reading, session.get("filename") or ""):
+                structure.reading(reading, session.get("filename") or ""), \
+                table.historical_cell_reading(not table.cell_read(readings)):
             for path, sheet in _registered_sheets(stream, suffix, profile, wanted, decoded, readings=readings,
                                                   unreadable=failed):
                 with (structure.reading(False) if reading and profile in table.ARCHIVE_STRUCTURE_PROFILES
@@ -360,11 +371,34 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                                         counts[value.strip(),_book_scope(source_row,card)]+=1
                             recognized = frozenset(item["index"] for items in columns.values() for item in items
                                                    if isinstance(item.get("index"), int))
-                            layouts[first] = headings, alternatives, ref, any(widths), card, counts, recognized
-                        headings, alternatives, ref, has_text, card, counts, recognized = layouts[first]
+                            layouts[first] = headings, alternatives, ref, any(widths), card, counts, recognized, columns
+                        headings, alternatives, ref, has_text, card, counts, recognized, columns = layouts[first]
+                        # A formula the row adopts reads by the result the workbook
+                        # stored, as the import read it (_adopted_cells); only one
+                        # without a usable stored result cannot be compared
+                        # (review of dcd789e).
+                        adopted = {item["index"] for field, items in columns.items() if field != "feedback_reason"
+                                   for item in items if isinstance(item.get("index"), int)}
+                        # A summary or channel cell reads as on import
+                        # (_text_field_cell): a formula without a usable result or
+                        # an error adds no text and the row stays comparable
+                        # (review of 0f2fd7e). Only a transaction field's formula
+                        # without a result, held as formula_value on import,
+                        # leaves the row incomparable.
+                        texts = {item["index"] for field in _TEXT for item in columns.get(field, ())
+                                 if isinstance(item.get("index"), int)}
+                        texts -= {item["index"] for field, items in columns.items()
+                                  if field not in _TEXT and field != "feedback_reason"
+                                  for item in items if isinstance(item.get("index"), int)}
+                        values = [(table._text_field_cell(v) or "") if i in texts and isinstance(v, (table._XlsxError, table._WorkbookValue))
+                                  and (isinstance(v, table._XlsxError) or v.formula or v.invalid_type) else v
+                                  for i, v in enumerate(values)]
+                        unread = any(isinstance(v, table._WorkbookValue) and v.formula and v.stored is None
+                                     for i, v in enumerate(values) if i in adopted)
+                        values = table._adopted_cells(values, columns)
                         literals = tuple(table._literal_tier_cell(v) for v in values)
-                        invalid = any(isinstance(v, table._XlsxError) or isinstance(v, table._WorkbookValue)
-                                      and (v.formula or v.invalid_type) for v in values)
+                        invalid = unread or any(isinstance(v, table._XlsxError) or isinstance(v, table._WorkbookValue)
+                                                and (v.formula or v.invalid_type) for v in values)
                         reference = (headings[ref], literals[ref]) if ref is not None and isinstance(literals[ref], str) and literals[ref] else None
                         citation = (None, None)
                         if exclusivity and reference and not invalid:
@@ -1449,7 +1483,7 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
         if record["member_path"] in members and record.get("source_row"):
             wanted[record["member_path"]].add(int(record["source_row"]))
     found = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, decoded=decoded,
-                           readings=table.table_structure_reading.readings_of(plan))
+                           readings=table.source_readings(plan))
     roles = defaultdict(set)
     for column in plan.get("mapping_evidence", ()):
         roles[column["member_path"], column["header_row"]].add(column["column_index"] - 1)
@@ -1699,7 +1733,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             wanted[record["member_path"]].add(record["source_row"])
     unreadable_here, unreadable_old = set(), defaultdict(set)
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
-                            readings=table.table_structure_reading.readings_of(plan), unreadable=unreadable_here)
+                            readings=table.source_readings(plan), unreadable=unreadable_here)
     old = {}
     for src, (prior_members, positions, profile) in previous.items():
         saved = db.q_raw("""select * from import_sessions
