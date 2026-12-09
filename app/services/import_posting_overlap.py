@@ -1320,10 +1320,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         for item in (*incoming[key],*read_only[key]):
             record = plan["records"][item["_source_row"] - 1]
             wanted[record["member_path"]].add(record["source_row"])
-    unreadable_here, unreadable_old, joined_old = set(), defaultdict(set), defaultdict(set)
+    unreadable_here, unreadable_old, joined_old, joined_here = set(), defaultdict(set), defaultdict(set), set()
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
                             readings=table.table_structure_reading.readings_of(plan), unreadable=unreadable_here,
-                            merged=plan_merged_columns(plan))
+                            joined=joined_here, merged=plan_merged_columns(plan))
     old = {}
     for src, (prior_members, positions, profile) in previous.items():
         saved = db.q_raw("""select * from import_sessions
@@ -1389,13 +1389,20 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         membership, established, deferred = _card_sets(comparison, roles, plan)
         held.update(deferred & authorized)
         decided.update(deferred & authorized)
-        # A registered misaligned line its import joined back (F23) carries a
-        # text rebuilt from split cells: a copy differing from it only in a
-        # text column (摘要 written 货款，首付 for 货款,首付) is neither the
-        # same row nor proof of another payment. It stays pending (F74).
-        for item, _member, _number, _original in present:
-            if any((entry[3], entry[5]) in joined_old.get(entry[2], ()) and _text_only_difference(item, entry[1])
-                   for entry in history.get(key, ())):
+        # A misaligned line joined back on import (F23) carries a text rebuilt
+        # from split cells: a row differing from it only in a text column
+        # (摘要 货款，首付 beside 货款,首付) is neither the same row nor proof of
+        # another payment, whichever side was joined back, a registered row
+        # or one of this upload, and two members of one upload alike: the
+        # later row stays pending (F74).
+        ordered = sorted(present, key=lambda entry: (member_order.get(entry[1], 0), entry[2]))
+        for place, (item, member, number, _original) in enumerate(ordered):
+            mine = (member, number) in joined_here
+            if any(((entry[3], entry[5]) in joined_old.get(entry[2], ()) or mine)
+                   and _text_only_difference(item, entry[1]) for entry in history.get(key, ())) or any(
+                    peer_member != member and (mine or (peer_member, peer_number) in joined_here)
+                    and _text_only_difference(item, peer)
+                    for peer, peer_member, peer_number, _ in ordered[:place]):
                 held.add(item["_source_row"])
                 decided.add(item["_source_row"])
         source_notes = {}

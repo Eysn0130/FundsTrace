@@ -215,3 +215,71 @@ def test_a_program_not_knowing_table_decoding_refuses_its_package_plainly(client
     with pytest.raises(Exception) as refused:
         case_packages.import_package(package)
     assert "来源读法版本无效" in str(refused.value)
+
+
+# Second review of 73706e2 ---------------------------------------------------
+
+def four_row_versions(two_texts=False):
+    """(B, DIFF, SAME): four ledger rows (100.00) whose R3 summary is split by a bare comma, written 货款，首付,
+    or quoted alike; with two_texts a 交易渠道 column precedes the rest."""
+    rows = ledger_rows(4)
+    if two_texts:
+        rows = [[row[0], "网银", *row[1:]] for row in rows]
+    head = CHANNEL_LEDGER if two_texts else LEDGER
+    width = len(head) - 1
+
+    def written(summary):
+        out = list(rows)
+        out[1] = ",".join(rows[1][:width]) + "," + summary
+        return raw_lines(head, *out)
+    return written("货款,首付"), written("货款，首付"), written('"货款,首付"')
+
+
+def unresolved(client, case):
+    return client.get(f"/api/v1/cases/{case}/stats").json()["import_coverage"]["unresolved_records"]
+
+
+@pytest.mark.parametrize("two_texts", [False, True], ids=["one-text", "two-texts"])
+@pytest.mark.parametrize("first_name", ["DIFF", "B"])
+@pytest.mark.parametrize("carrier", ["alone", "zip", "directory"])
+def test_a_joined_back_row_and_another_spelling_meet_in_either_order(client, make_case, carrier, first_name, two_texts):
+    # 高: whichever side was joined back, B (货款,首付 split) and DIFF (货款，首付) meet as 4 flows, 100.00,
+    # and one row pending.
+    b, diff, _same = four_row_versions(two_texts)
+    first, second = (diff, b) if first_name == "DIFF" else (b, diff)
+    case = make_case(f"{carrier} {first_name} {two_texts}")
+    send(client, case, carrier, [("first.csv", first)])
+    send(client, case, carrier, [("second.csv", second)])
+    assert (money(client, case), unresolved(client, case)) == ((4, [{"currency": "CNY", "amount": "100.00"}]), 1)
+
+
+@pytest.mark.parametrize("two_texts", [False, True], ids=["one-text", "two-texts"])
+@pytest.mark.parametrize("order", ["B first", "DIFF first"])
+@pytest.mark.parametrize("carrier", ["zip", "directory"])
+def test_a_joined_back_row_and_another_spelling_in_one_upload(client, make_case, carrier, order, two_texts):
+    # 高: B and DIFF in one upload, in either order: 4 flows, 100.00, one row pending.
+    b, diff, _same = four_row_versions(two_texts)
+    files = [("b.csv", b), ("d.csv", diff)]
+    if order == "DIFF first":
+        files.reverse()
+    case = make_case(f"{carrier} {order} {two_texts}")
+    send(client, case, carrier, files)
+    assert (money(client, case), unresolved(client, case)) == ((4, [{"currency": "CNY", "amount": "100.00"}]), 1)
+
+
+@pytest.mark.parametrize("order", ["B first", "SAME first"])
+@pytest.mark.parametrize("carrier", ["alone", "zip", "directory", "together-zip", "together-directory"])
+def test_a_joined_back_row_and_the_same_text_are_duplicates(client, make_case, carrier, order):
+    # 高 (control): B and SAME (the summary quoted alike) are the same rows: 4 flows, 100.00, nothing pending.
+    b, _diff, same = four_row_versions()
+    files = [("b.csv", b), ("s.csv", same)]
+    if order == "SAME first":
+        files.reverse()
+    case = make_case(f"{carrier} {order}")
+    if carrier.startswith("together-"):
+        send(client, case, carrier.split("-")[1], files)
+    else:
+        send(client, case, carrier, files[:1])
+        again = send(client, case, carrier, files[1:])
+        assert {record["disposition"] for record in again} == {"duplicate"}, [r["reason_code"] for r in again]
+    assert (money(client, case), unresolved(client, case)) == ((4, [{"currency": "CNY", "amount": "100.00"}]), 0)
