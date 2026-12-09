@@ -128,18 +128,27 @@ def test_a_restored_case_meets_the_same_export_again(client, database, make_case
     assert {(record["disposition"], record["reason_code"]) for record in found} == {("duplicate", "transaction_valid")}
 
 
-def test_a_registered_row_with_unknown_numbers_holds_its_copy(client, database, make_case):
+# Registered numbers that are unknown (no number cells and no readable
+# original) are not "no number": nothing can be compared, so every carrier
+# holds the copy under the same reason (coordinator ruling on 5781676). Only
+# rows that carry no number (placeholders included) are counted apart with a
+# dot (M5, item 11).
+CARRIERS = ["alone", "zip", "directory"]
+
+
+@pytest.mark.parametrize("carrier", CARRIERS)
+def test_a_registered_row_with_unknown_numbers_holds_its_copy(client, database, make_case, carrier):
     """Ruling 3: no number cells and no original: the copy is held for review, never booked again.
 
     Without a transaction number: on ft-cx1 a stored transaction number of the record's own decides
     alone (review of 8fd8bad, M5), so the rows of such an export join their flows instead."""
-    case = make_case()
-    send(client, case, "zip", [("export.csv", table(3, "data", False))])
+    case = make_case(carrier)
+    send(client, case, carrier, [("export.csv", table(3, "data", False))])
     # As a source committed before its number cells were recorded, whose original was cleaned since.
     database.x("delete from source_number_cells where case_id=?", [case])
     database.x("delete from source_number_members where case_id=?", [case])
     database.x("update import_sessions set source_state='cleaned' where case_id=?", [case])
-    view = preview_of(client, case, "zip", [("export.csv", table(3, "plain", False))])
+    view = preview_of(client, case, carrier, [("export.csv", table(3, "plain", False))])
     assert view["table_summary"]["reason_counts"] == {import_posting_overlap.NUMBER_UNKNOWN_REASON: 3}
     found = commit(client, case, view)
     assert money(client, case) == EXPECTED
@@ -156,13 +165,14 @@ def test_a_registered_row_with_unknown_numbers_holds_its_copy(client, database, 
         [restored.json()["case_id"]])) == [import_posting_overlap.NUMBER_UNKNOWN_REASON] * 3
 
 
-def test_an_accepted_member_that_no_longer_decodes_holds_its_rows(client, database, make_case, monkeypatch):
+@pytest.mark.parametrize("carrier", CARRIERS)
+def test_an_accepted_member_that_no_longer_decodes_holds_its_rows(client, database, make_case, monkeypatch, carrier):
     """Item 2: a registered member the re-read cannot decode holds the rows it meets under its own reason.
 
     Without a transaction number, as above (on ft-cx1 a stored own transaction number decides alone)."""
     from app import diagnostics
-    case = make_case()
-    send(client, case, "zip", [("export.csv", table(3, "data", False))])
+    case = make_case(carrier)
+    send(client, case, carrier, [("export.csv", table(3, "data", False))])
     registered = database.q("select source_id from import_sources where case_id=?", [case])[0]["source_id"]
     # Its rows' numbers can only come from its retained original now.
     database.x("delete from source_number_cells where case_id=?", [case])
@@ -188,7 +198,7 @@ def test_an_accepted_member_that_no_longer_decodes_holds_its_rows(client, databa
 
     monkeypatch.setattr(import_posting_overlap, "_decode_table", broken)
     monkeypatch.setattr(import_posting_overlap, "_original_rows", tracking)
-    view = preview_of(client, case, "zip", [("export.csv", table(3, "plain", False))])
+    view = preview_of(client, case, carrier, [("export.csv", table(3, "plain", False))])
     assert view["table_summary"]["reason_counts"] == {import_posting_overlap.UNREADABLE_REASON: 3}
     found = commit(client, case, view)
     assert money(client, case) == EXPECTED

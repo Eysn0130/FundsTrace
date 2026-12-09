@@ -397,8 +397,9 @@ def test_the_balance_proves_a_reprint_only_through_the_next_rows_movement(client
 # capture as at import (``_named_cells``). The same text is one kind of row (DA then DB, DB then DA: one
 # payment); other text may be one number (DA then DZ: a dot) in a table. An archive member reads both
 # columns into the summary (a reading difference, F62), so there DZ is another payment's facts: two
-# payments, no dot, whether the two come in one archive or two (the archive alignment reads them; no
-# guard on alternate column readings holds them). Whatever the carrier, a row said pending has a dot.
+# payments, no dot, when the two come in one archive (its alignment reads them); across two archive
+# uploads the guard on alternate column readings holds the later one (hotfix #162). Whatever the
+# carrier, a row said pending has a dot.
 # (1866aa1: the table counted DB again, 2 payments, no dot; it read the member as having no unnamed cell.)
 REPEATED_HEAD = [*PAYMENT_HEAD, "备注", "备注"]
 DA = _table([REPEATED_HEAD, [*PAYMENT_ROW, "合成", "SYN-a"]], "csv")

@@ -1949,6 +1949,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             cells, unnamed = named
             return row[0], _issued_numbers(cells), _row_ordinals(cells), _unnamed_texts(unnamed)
 
+        def unknown_reason(entries):
+            """The hold reason beside registered rows whose numbers are unknown (#162): their
+            original failed to re-read, else it is gone and their cells were never recorded."""
+            return (UNREADABLE_REASON if any(entry[3] in unreadable_old.get(entry[2], ()) for entry in entries)
+                    else NUMBER_UNKNOWN_REASON)
+
         def by_original(entry):
             """Whether a registered row's source decides its duplicates by comparing originals."""
             return previous[entry[2]][2] in table.CSV_DIRECT_ORIGINAL_PROFILES | table.BANK_FEEDBACK39_WORKBOOK_PROFILES
@@ -1956,7 +1962,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         def archive_targets(item, member, number, original, numbers, scope, unnamed=()):
             """The registered flows a record of this upload may join (B1), in their stable order.
 
-            ``("unknown",)`` instead when it would join a flow but for a
+            ``("unknown", reason)`` instead when it would join a flow but for a
             registered row whose numbers are unknown (its original cleaned
             before its cells were recorded; F68): the record is held, never
             new (hotfix #162).
@@ -1972,7 +1978,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             """
             mapped_here = region_mapped(member, original)
             by_flow = defaultdict(list)
-            unknown = False
+            unknown = None
             for entry in history.get(key, ()):
                 by_flow[entry[0]].append(entry)
             found_flows = []
@@ -1994,7 +2000,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 if (not own_serial and any(numbers_read is None for numbers_read in found)
                         and all(numbers_read is None or vector_relation(numbers, numbers_read[1]) == "same"
                                 and (own_numbered or numbers_read[3] == unnamed) for numbers_read in found)):
-                    unknown = True
+                    unknown = unknown or unknown_reason(
+                        [entry for entry, numbers_read in zip(entries, found) if numbers_read is None])
                     continue
                 if all(own_serial if numbers_read is None else vector_relation(numbers, numbers_read[1]) == "same"
                        and (own_numbered or numbers_read[3] == unnamed)
@@ -2010,7 +2017,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                         return ("held", next(cells for cells in respelled if cells != []))
                     found_flows.append(fid)
             if not found_flows and unknown:
-                return ("unknown",)
+                return ("unknown", unknown)
             return in_stable_order(found_flows)
 
         # A member of an archive is a file (review of 4720ea7, item 3): inside
@@ -2187,13 +2194,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                             continue
                         leader = posting[0]
                         targets = archive_targets(*leader[1:])
-                        if targets == ("unknown",):
+                        if targets[:1] == ("unknown",):
                             # A registered row of its facts whose numbers are
                             # unknown: held under its own reason (hotfix #162).
-                            unread = any(entry[3] in unreadable_old.get(entry[2], ()) for entry in history.get(key, ()))
                             for record in posting:
                                 held.add(record[0])
-                                hold_reasons[record[0]] = UNREADABLE_REASON if unread else NUMBER_UNKNOWN_REASON
+                                hold_reasons[record[0]] = targets[1]
                             continue
                         if isinstance(targets, tuple):
                             # Respelled beside a registered row whose other cells differ or
@@ -2375,14 +2381,15 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                         if entry[4] == own_bytes[0]:
                             continue
                         numbers = registered_numbers(entry)
-                        # Cells that can no longer be read are unknown, never the
-                        # same: read conservatively as possibly one number, the
-                        # row counted on its own and left to the user (Codex
-                        # recheck of 99d0198, items 6 and 11). Unless the stored
-                        # fields decide (M5): the facts both rows share include
-                        # the transaction number, and as this row's own number it
-                        # names one posting, which no original is needed to read.
-                        relation = (("same" if own_serial else "possible") if numbers is None
+                        # Numbers that can no longer be read are unknown, never
+                        # the same and never "no number": nothing can be
+                        # compared, so the row is held as an archive record is
+                        # (hotfix #162; coordinator ruling on 5781676). Unless
+                        # the stored fields decide (M5): the facts both rows
+                        # share include the transaction number, and as this
+                        # row's own number it names one posting, which no
+                        # original is needed to read.
+                        relation = (("same" if own_serial else "unknown") if numbers is None
                                     else vector_relation(own_numbers, numbers[1]))
                         # A number of the row's own decides before unnamed cells
                         # (M-b); otherwise their text, known or not, must agree.
@@ -2396,11 +2403,13 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                         return "distinct"
                     if "possible" in found:
                         return "possible"
+                    if "unknown" in found:
+                        return "unknown"
                     return "same"
 
                 replay = replays.get(pos)
                 if (replay is not None and replay not in created.get(own_bytes, ())
-                        and state(flows.get(replay, ())) not in (None, "same")):
+                        and state(flows.get(replay, ())) not in (None, "same", "unknown")):
                     # The row was folded into a flow another row wrote, under a
                     # former rule: it keeps that flow only while it reads as
                     # every other row of it (``correct_former_folds``).
@@ -2429,6 +2438,14 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                           and (found := state(entries)) is not None}
                 numbers = (own_numbers, _row_ordinals(own_cells))
                 joinable = in_stable_order(fid for fid, found in states.items() if found == "same")
+                if replay is None and not joinable and "unknown" in states.values():
+                    # Beside a registered row of its facts whose numbers are
+                    # unknown: held under its own reason, never new (#162).
+                    held.add(pos)
+                    hold_reasons[pos] = unknown_reason(
+                        [entry for fid, found in states.items() if found == "unknown" for entry in flows[fid]
+                         if entry[4] != own_bytes[0] and registered_numbers(entry) is None])
+                    continue
                 # Its replayed flow, else a flow it reads as row for row, is
                 # chosen below for the whole file (the multiset alignment).
                 reading[pos] = (replay, joinable, len(flows))

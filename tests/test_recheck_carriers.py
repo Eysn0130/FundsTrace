@@ -109,14 +109,24 @@ def _restored_as_format_six(client, case_id):
 def test_a_supplement_after_an_old_package_is_counted_and_left_to_the_user(client, make_case, packaged):
     """Item 11. SYN-1-23, then SYN123 (may be one number): 200 and a pending pair. On 99d0198, after a
     format-6 package (which carries neither originals nor number cells) the supplement ended silently at
-    100: nothing new, nothing duplicate. Unknown cells read as possibly the same, never as the same."""
+    100: nothing new, nothing duplicate. Unknown registered numbers are not "no number": nothing can be
+    compared, so the supplement is held under overlap_number_unknown, never silent and never booked
+    (coordinator ruling on 5781676, as an archive or a directory holds it, hotfix #162)."""
+    from app.services import import_posting_overlap
     case_id = make_case()
     _upload(client, case_id, "SYN-A.csv", _numbered("SYN-1-23"))
     if packaged:
         case_id = _restored_as_format_six(client, case_id)
     view, receipt = _upload(client, case_id, "SYN-B.csv", _numbered("SYN123"))
-    assert (receipt["ok"], receipt["rows_dup"]) == (1, 0)
-    assert _paid(client, case_id) == (2, "200.00", [1])
+    if not packaged:
+        assert (receipt["ok"], receipt["rows_dup"]) == (1, 0)
+        assert _paid(client, case_id) == (2, "200.00", [1])
+        return
+    assert (receipt["ok"], receipt["rows_dup"]) == (0, 0)
+    assert _paid(client, case_id) == (1, "100.00", [])
+    records = client.get(f"/api/v1/cases/{case_id}/imports/{view['import_id']}/records").json()["items"]
+    assert [(record["disposition"], record["reason_code"]) for record in records] == [
+        ("unresolved", import_posting_overlap.NUMBER_UNKNOWN_REASON)]
 
 
 # Item 5: a source read through its originals (direct CSV v179, bank 39-column
