@@ -8,10 +8,11 @@ import { isDeepStrictEqual } from 'node:util';
 const version = '0.2.3-alpha.4';
 // SHA-256 of the parsed, ordered web entry tree in the official npm release.
 const defaultFingerprint = 'd0c364d68484e0703ee49180bfcc59395acf561f0855ed2320249a5fc2e9a48e';
-const policyFingerprint = '922dbcecc554409382f21bb8584045ba1470c5124de9284e38c9d96dbb07cb6b';
+const policyFingerprint = '6152b2cef7dbe04d331c6f79dc637717a3a9d2002fc685beec5ea9f1e28792c5';
 export const syntheticProvider = 'fundstrace-synthetic';
 export const localProvider = 'fundstrace-local';
-const presets = ['preset-standard', 'preset-ptc', 'preset-minimal', 'preset-cordis'];
+// Creation mode (preset-cordis, plugin authoring and tool composition) is not offered; it is disabled below.
+const presets = ['preset-standard', 'preset-ptc', 'preset-minimal'];
 
 const disabledRows = [
   // The user's own terminal (terminal-controller, ui-sidebar-terminal) is mounted; Agent shells stay off below.
@@ -28,7 +29,9 @@ const disabledRows = [
   // open-in-app would let any file (pages, scripts, terminal documents) reach an unsandboxed default application;
   // 本案文件's 在文件夹中显示 / 用其他应用打开 go through Main's own allow-list instead.
   'open-in-app', 'ui-open-in-app', 'ui-sidebar', 'authentication-token', 'office-kit', 'skill-office',
-  'workspace-dependencies'
+  'workspace-dependencies',
+  // Creation mode and the subagent model picker page (subagents follow the Session's model).
+  'preset-cordis', 'ui-settings-subagent'
 ];
 const restrictedPresetRows = new Set([
   'tool-bash', 'tool-pwsh', 'persistent-shell', 'pty', 'terminal-bash', 'persistent-bash', 'terminal-pwsh',
@@ -66,6 +69,9 @@ export async function createHarnessPolicy({runtimeDir, dump}) {
     disablePresetTools(config.plugins);
     patches.push({id, name, config});
   }
+  // Subagents may not pick their own (possibly external) model: the setting is pinned off.
+  const subagent = byId.get('subagent-model-selection-settings');
+  patches.push({id:subagent.id, name:subagent.name, config:{enabled:false, allowedModels:[]}});
   const runtime = byId.get('web-runtime');
   patches.push({id:runtime.id, name:runtime.name, config:{...runtime.config, openBrowser:false, printUrl:false}});
   return stringifyEntryYaml(patches);

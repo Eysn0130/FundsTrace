@@ -652,6 +652,7 @@ export function apply(ctx) {
   if (typeof process.send !== 'function' || !root || !path.isAbsolute(root) || root === homedir() ||
       [homedir(),userInfo().homedir].some(home => [home,path.join(home,'.dsh'),path.join(home,'.deepseek')].includes(path.resolve(root)))) return;
   const {version,localeIds} = startupMetadata();
+  const workbench = process.env.FT_WORKBENCH_SANDBOX === '1';
   ctx.inject(['settings'], host => {
     const send = message => { if (process.connected) process.send({channel,...message}, () => {}); };
     let resolveHistory;
@@ -680,7 +681,10 @@ export function apply(ctx) {
       }
       const view = {version,canReadAccountModels,writable:host.settings.writable,fields:fieldProjection(host,rows,presets,localeIds),
         presets,providers,providerTypes:protocols.length ? [{id:'custom',protocols,revision:pi.revision,advanced:advancedProvider(pi,['providers','new-route'],'custom')}] : [],
-        canOpenConfig:Boolean(controllerRef(host)?.openSettingsDocument),inventory:await inventory(host)};
+        canOpenConfig:Boolean(controllerRef(host)?.openSettingsDocument)&&!workbench,inventory:await inventory(host)};
+      // In the Agent workbench the Host is sandboxed (no system opens) and the embedded conversation is Chinese only,
+      // so the config-file opener and the interface-language row would be controls that do nothing.
+      if(workbench)delete view.fields.language;
       return view;
     }
     async function operate(message) {

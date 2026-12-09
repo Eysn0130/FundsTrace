@@ -36,7 +36,7 @@ app.setAppUserModelId('com.eysn.fundstrace');
 let agentGateway;
 let backend, preparation, temporaryRoot = isolatedRoot, quitting = false, shutdownComplete = false, fatalShown = false;
 let updateService, installUpdate = false, updateTimer;
-let sourceCopyService, modelService, harnessSettings;
+let sourceCopyService, modelService, harnessSettings, workbenchStartHost;
 const owned = new Set();
 const windows = new Set();
 const shells = new Map();
@@ -98,7 +98,7 @@ else {
         removeItem: key => transientPreferences.delete(key),
       } : preferenceStore(app.getPath('userData'));
       const savedWindow = readWindowState(preferences.getItem('fund_window_state'));
-      let origin, token;
+      let origin, token, backendOrigin;
       let startup;
       const savedAppearance = () => appearance.readAppearance(preferences.getItem('fund_appearance')) || appearance.DEFAULT;
       const resolvedAppearance = () => appearance.resolveAppearance(savedAppearance(), nativeTheme?.shouldUseDarkColors ?? true);
@@ -386,6 +386,9 @@ else {
             overlay:'- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n',
           } : undefined});
         agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell});
+        // Main's own requests keep going to the data service; the windows load through the gateway.
+        backendOrigin = origin;
+        workbenchStartHost = startHost;
         origin = agentGateway.origin;
         ipcMain.handle('fundstrace:agent-open', (event, caseId) => {
           if (!updates.allowed(event, origin, owned) || quitting || typeof caseId !== 'string') throw Error('案件不可用');
@@ -499,6 +502,11 @@ else {
           const adapterRoot = app.isPackaged ? path.join(process.resourcesPath, 'harness-adapter') : path.join(__dirname, 'harness');
           const { managedSettings } = await import(pathToFileURL(path.join(adapterRoot, 'managed-runtime.mjs')).href);
           if (!isCurrent()) throw Error('设置不可用');
+          // With the Agent workbench, settings run on the workbench's own Harness (one version for the whole product).
+          if (!harnessSettings && workbenchStartHost) {
+            const { workbenchSettings } = await import(pathToFileURL(path.join(adapterRoot, 'workbench', 'settings.mjs')).href);
+            harnessSettings ??= workbenchSettings({startHost:workbenchStartHost, onChange:notifyHarnessChange});
+          }
           if (!harnessSettings) {
             harnessPaths ??= Promise.resolve().then(runtimePaths).catch(error => { harnessPaths = undefined; throw error; });
             const paths = await harnessPaths;
@@ -509,7 +517,7 @@ else {
           if(action==='history'){
             if(!['search','read','workspaces','link','unlink','archived','restoreArchived','removeArchived'].includes(value?.op))throw Error('DSH_INVALID');
             const caseAccess=async()=>{
-              const response=await fetch(origin+'/api/cases',{headers:{[HEADER]:token},redirect:'error'});
+              const response=await fetch((backendOrigin||origin)+'/api/cases',{headers:{[HEADER]:token},redirect:'error'});
               if(!response.ok||!isCurrent())throw Error('DSH_UNAVAILABLE');
               const rows=await response.json();
               return {scopes:rows.filter(c=>c.scoped_canvas_id==null&&c.created_at).map(c=>({id:String(c.id),created:c.created_at})),

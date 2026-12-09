@@ -32,7 +32,7 @@ export async function readHarnessPolicy(ctx, {syntheticModel, localModel} = {}) 
   assert.deepEqual(graph.filter(id => forbiddenClients.includes(id)), [], 'Forbidden client modules published');
 
   const presets = await required('agentPresets').compositionInventory();
-  assert.deepEqual(presets.map(p => p.id).sort(), ['cordis', 'minimal', 'ptc', 'standard']);
+  assert.deepEqual(presets.map(p => p.id).sort(), ['minimal', 'ptc', 'standard']);
   const presetTools = Object.fromEntries(presets.map(preset => {
     assert.ok(!preset.broken, 'Unusable preset ' + preset.id + ': ' + preset.broken);
     const selected = preset.rows.filter(row => blockedTools.has(row.moduleName));
@@ -48,6 +48,8 @@ export async function readHarnessPolicy(ctx, {syntheticModel, localModel} = {}) 
   assert.deepEqual(providers, expected, 'Unexpected active model provider');
   // The user's own terminal tab is mounted; the Agent shell tools above stay disabled in every preset.
   for (const service of ['pluginManager', 'schedule', 'terminalController']) assert.ok(ctx.get(service), 'Missing Host service ' + service);
+  // Subagents follow the Session's model: no child route can be chosen.
+  assert.equal(ctx.get('subagentModelSelection')?.allowedRoutes?.(), undefined, 'Subagent model selection enabled');
   // No Host-wide Agent terminal tool is registered (terminal_* or user_terminal_* would reach a shell or the user's screen).
   const toolNames = required('tools').getAll().map(tool => String(tool?.name ?? tool?.id ?? tool));
   assert.deepEqual(toolNames.filter(name => /^(user_)?terminal_/.test(name)), [], 'Agent terminal tool registered');

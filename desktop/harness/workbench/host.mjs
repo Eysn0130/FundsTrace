@@ -86,7 +86,10 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   }
   // Homes of deleted cases (or replaced case incarnations) are removed once nothing runs in them.
   const homes=new Map();
-  const startHost=async ({caseId,caseKey=caseId,identity,signal})=>{
+  // role 'settings' starts the one settings Host: same runtime, sandbox and policy, plus the settings bridge plugin.
+  const settingsEntry={id:'fundstrace-native-settings',name:path.join(adapterRoot,'settings-host.mjs')};
+  const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case'})=>{
+    const entries=role==='settings' ? [...extraEntries,settingsEntry] : extraEntries;
     // Reopen history only for this window and the same case incarnation.
     const digest=createHash('sha256').update(identity).digest('hex');
     const home=path.join(await realpath(temporaryRoot),'agent-case-'+digest);
@@ -114,20 +117,22 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       await rules.truncate(0); await rules.writeFile(workspaceRules(work));
     } finally { await rules.close(); }
     const env={HOME:home,USERPROFILE:home,DSH_HOME:path.join(home,'dsh'),DSH_AGENTS_HOME:path.join(home,'agents'),
-      TMPDIR:temp,PATH:path.dirname(node)+':/usr/bin:/bin',DSH_TELEMETRY_DISABLED:'1'};
+      TMPDIR:temp,PATH:path.dirname(node)+':/usr/bin:/bin',DSH_TELEMETRY_DISABLED:'1',FT_WORKBENCH_SANDBOX:'1'};
     if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }
     if (route) { env.FT_HARNESS_LOCAL_MODEL=route.model; env.FT_LOCAL_MODEL_KEY='loopback-no-auth'; }
-    const [command,...before]=confined(node,{home,write:[work,temp,path.join(home,'dsh'),agents],modelPort:route?localModel.port:0,testWrite:fixture?[fixture.gateDir]:[],read:[node,path.dirname(path.dirname(node)),runtimeDir,adapterRoot,...(fixture?.read || [])]});
+    const [command,...before]=confined(node,{home,write:[work,temp,path.join(home,'dsh'),agents],modelPort:route?localModel.port:0,testWrite:fixture?[fixture.gateDir]:[],read:[node,path.dirname(path.dirname(node)),runtimeDir,adapterRoot,
+      // Harness validates a local plugin's dsh requirements from its nearest package.json (desktop/package.json).
+      path.join(adapterRoot,'..','package.json'),...(fixture?.read || [])]});
     const args=[...before,cliPath,'--profile','web'];
     const options={cwd:work,env,signal,timeout:30000,maxBuffer:1024*1024};
     const base=await run(command,[...args,'--dump-default-config'],options);
     const patch=path.join(home,'workbench.yml');
     const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout});
-    const insert=extraEntries.map(e=>'    - id: '+e.id+'\n      name: '+JSON.stringify(e.name)+(e.config?'\n      config: '+JSON.stringify(e.config):'')).join('\n');
+    const insert=entries.map(e=>'    - id: '+e.id+'\n      name: '+JSON.stringify(e.name)+(e.config?'\n      config: '+JSON.stringify(e.config):'')).join('\n');
     await writeFile(patch,yaml.trimEnd()+'\n'+overlay+'\n- insert:\n'+insert+'\n',{mode:0o600});
     args.push('--patch',patch);
     const merged=await run(command,[...args,'--dump-config'],options);
-    await verifyHarnessPolicy({runtimeDir,dump:merged.stdout,extraEntries,syntheticModel:fixture?.model,route});
+    await verifyHarnessPolicy({runtimeDir,dump:merged.stdout,extraEntries:entries,syntheticModel:fixture?.model,route});
     const port=await availablePort(), peer=randomBytes(32).toString('hex');
     signal.throwIfAborted();
     const child=spawn(command,[...args,'--host','127.0.0.1','--port',String(port),'--no-open'],
@@ -141,10 +146,15 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     };
     try {
       const deadline=AbortSignal.any([signal,AbortSignal.timeout(30000)]);
-      const ready=once(child,'message',{signal:deadline});
+      // The settings bridge shares this pipe: wait for the policy readback itself, ignoring its messages.
+      const ready=new Promise((resolve,reject)=>{
+        const onMessage=message=>{ if(message?.type==='fundstrace-policy-ready'){child.off('message',onMessage);resolve([message]);} };
+        child.on('message',onMessage);
+        deadline.addEventListener('abort',()=>{child.off('message',onMessage);reject(deadline.reason);},{once:true});
+      });
       const first=await Promise.race([ready,exited.then(()=>[])]);
       if(first[0]?.type!=='fundstrace-policy-ready') throw Error('Harness offline policy unavailable');
-      return {port,peer,work,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
+      return {port,peer,work,child:role==='settings'?child:undefined,exited,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
     } catch(error) {try{await stop();}finally{release();}throw error;}
     } catch(error) { release(); throw error; }
   };

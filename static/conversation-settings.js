@@ -317,10 +317,16 @@
           void window.FundsSessionHistory?.mountHistoryWorkspaces(workspaces,section);
         }else if(id==='privacy'){
           fieldGroup(section,body,'访问权限',['permission'],{permission:'只用于之后创建的会话。'});
-          fieldGroup(section,body,'数据共享',['sessionLog'],{sessionLog:'允许符合条件的官方 DeepSeek 模型请求附带会话日志。'});
+          if(state.fields.sessionLog)fieldGroup(section,body,'数据共享',['sessionLog'],{sessionLog:'允许符合条件的官方 DeepSeek 模型请求附带会话日志。'});
+          else{
+            // The offline build mounts no session-log upload at all: say so instead of a switch that does nothing.
+            heading(body,'数据共享');
+            const row=el('div',undefined,'ft-pref-row ft-pref-static'),text=el('div',undefined,'ft-pref-text');
+            text.append(el('span','发送会话日志'),el('small','离线版不发送会话日志。'));row.append(text);body.append(row);
+          }
         }else if(id==='about'){
           if(state.version){const line=el('div',undefined,'ft-pref-row');line.append(el('span','DeepSeek Harness'),el('span',state.version));body.append(line)}
-          if(state.canOpenConfig&&desktop)body.append(button('打开配置文件',()=>section.change({type:'openConfig'})));
+          if(state.canOpenConfig&&desktop&&state.fields.developerTools?.value===true)body.append(button('打开配置文件',()=>section.change({type:'openConfig'})));
         }else if(id==='models'){
           for(const provider of state.providers.filter(p=>p.configured||p.kind==='official')){
             const item=el('div',undefined,'ft-provider'),identity=el('div',undefined,'ft-pref-text');
