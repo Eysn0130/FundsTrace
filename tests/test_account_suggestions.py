@@ -106,8 +106,9 @@ def test_source_is_a_union_of_flow_and_identity_accounts_without_fabricated_rows
 
 def test_limit_plus_one_pages_are_repeatable_and_do_not_duplicate_or_skip_accounts(client, database, make_case, flow_row):
     cid = make_case()
+    # Not all zeros: an all-zero account in an endpoint column is no counterparty (F14).
     for number in range(23):
-        account = f"000{number:03d}"
+        account = f"100{number:03d}"
         for alias in ("张三丰", "张别名"):
             flow(database, cid, flow_row, account, alias)
     expected = [row["account"] for row in suggestions(client, cid, "张", page_size=50)["items"]]
@@ -262,16 +263,17 @@ def test_free_entity_query_finds_all_homonyms_identity_and_account_rows_without_
     cid, other = make_case("Free entity A"), make_case("Free entity B")
     expected = []
     # More than both the default suggestion page and its maximum page size.
+    # Not all zeros: an all-zero account in an endpoint column is no counterparty (F14).
     for number in range(63):
-        account = f"000{number:03d}"
+        account = f"100{number:03d}"
         expected.append(flow(database, cid, flow_row, account, "张三丰"))
-    received = insert_flow(database, cid, flow_row, payer_account="TAIL", payee_account="000000",
+    received = insert_flow(database, cid, flow_row, payer_account="TAIL", payee_account="100000",
                            payer_name="Sender", payee_name="张三丰")
     expected.append(received)
-    foreign = flow(database, other, flow_row, "000000", "张三丰")
-    foreign_only = flow(database, other, flow_row, "000099", "张三丰")
-    identity(database, cid, "000000", "SYN-IDENTITY-A")
-    identity(database, other, "000000", "SYN-IDENTITY-B")
+    foreign = flow(database, other, flow_row, "100000", "张三丰")
+    foreign_only = flow(database, other, flow_row, "100099", "张三丰")
+    identity(database, cid, "100000", "SYN-IDENTITY-A")
+    identity(database, other, "100000", "SYN-IDENTITY-B")
     response = client.get("/api/flows", params={"case_id": cid, "entity": "张", "size": 500})
     assert response.status_code == 200, response.text
     result = response.json()
@@ -286,14 +288,14 @@ def test_free_entity_query_finds_all_homonyms_identity_and_account_rows_without_
     by_id = client.get("/api/flows", params={"case_id": cid, "entity": "IDENTITY-A"}).json()
     assert by_id["total"] == 2 and {row["id"] for row in by_id["rows"]} == {expected[0], received}
     assert client.get("/api/flows", params={"case_id": cid, "entity": "IDENTITY-B"}).json()["total"] == 0
-    fullwidth_account = "００００００"
+    fullwidth_account = "１０００００"
     by_account = client.get("/api/flows", params={"case_id": cid, "entity": f" {fullwidth_account} "}).json()
     assert by_account["total"] == 2 and {row["id"] for row in by_account["rows"]} == {expected[0], received}
     # Existing account semantics still only inspect account columns.
     assert client.get("/api/flows", params={"case_id": cid, "account": "张"}).json()["total"] == 0
-    legacy = client.get("/api/flows", params={"case_id": cid, "account": "0000"}).json()
-    assert client.get("/api/flows", params={"case_id": cid, "account": "0000", "entity": ""}).json() == legacy
-    combined = client.get("/api/flows", params={"case_id": cid, "entity": "张", "account": "000000", "account_exact": True,
+    legacy = client.get("/api/flows", params={"case_id": cid, "account": "1000"}).json()
+    assert client.get("/api/flows", params={"case_id": cid, "account": "1000", "entity": ""}).json() == legacy
+    combined = client.get("/api/flows", params={"case_id": cid, "entity": "张", "account": "100000", "account_exact": True,
                                                "name": "Sender", "counter": "TAIL", "counter_exact": True}).json()
     assert combined["total"] == 1 and [row["id"] for row in combined["rows"]] == [received]
 
