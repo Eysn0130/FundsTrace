@@ -1323,9 +1323,11 @@ def test_native32_log_proves_scoped_ledger_correspondence_not_settlement(client,
         assert {pos for proof in pair["ledger_correspondence"]["witness_rows"] for pos in proof} >= {3, 5, 8, 9}
         answer = client.post(base + "/review-model-trial", json={"kind": "pair", "anchor_id": ids[anchor],
             "canvas_id": "0", "review_token": ctx.json()["review"]["token"]}).raise_for_status().json()
-        # The 120-second rule folded these two records (see the canvas below): the native answer is that rule.
+        # The 120-second rule folded these two records (see the canvas below), but the review also holds the
+        # later record of the same ends and money: a competitor, so the rule's choice is no answer here and the
+        # log's own correspondence answers, as on main (better a dot than a wrong fold).
         assert (answer["state"], answer["reason"], answer["receipt"]["status"]) == (
-            "rule", "two_ledger_rule_same", "pending")
+            "rule", "ledger_observations_linked", "pending")
         assert answer["first_calls"] == answer["recheck_calls"] == 0
     added = client.post("/api/track", json={"case_id": case, "canvas_id": 0, "flow_ids": [int(key) for key in ids.values()]})
     assert added.status_code == 200
@@ -1617,9 +1619,13 @@ def test_registered_csv32_cross_source_cards_recall_only_reciprocal_observation_
         # F34: A's card and B's are each stated beside their own accounts, so the two ledgers meet on one
         # relation. A's payment at 11:00:09 and B's receipt at 11:00:15 (6 s) fold by the 120-second rule; with
         # ten receipts at 11:00:15-11:00:24 the nearest (6 s) is the unique best; at the clock boundary the
-        # receipt 120 s later is the only one within 120 s (121 s is beyond). The native answer is that rule.
+        # receipt 120 s later is the only one within 120 s (121 s is beyond). The native answer is that rule,
+        # except for A's payment among ten receipts of the same money: they compete, the rule's choice of the
+        # nearest is no evidence, and the review keeps its own question as on main (better a dot than a wrong
+        # fold). B's receipt sees only A's payment: the rule answers.
+        competing = variant.endswith("competition") and focus == flow
         assert (model["state"], model["reason"], model["first_calls"], model["recheck_calls"]) == (
-                "rule", "two_ledger_rule_same", 0, 0)
+                ("pending", "source_card_text_pending", 0, 0) if competing else ("rule", "two_ledger_rule_same", 0, 0))
         assert model["receipt"]["status"] == "pending" and not model["receipt"].get("event_id")
         assert model["packet"]["facts"]["source_card_clock_window_seconds"] == 120
         if variant == "competition" and focus == flow:

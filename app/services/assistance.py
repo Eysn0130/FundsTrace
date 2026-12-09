@@ -416,10 +416,18 @@ def _pair(case_id, review, anchor_id, *, product=False):
                     and all(anchor.get(k) not in ("", None) and anchor[k] == value[k] for k in comparable)
                     and {anchor.get("self_account"), value.get("self_account")} == ends and len(ends) == 2):
                 ids.append(other)
+    # A pair the two-ledger rules folded is that rule's conclusion here (ruling of 2026-12-04 on S2b) only
+    # when no other candidate of the review has the anchor's ends, amount and currency. Such a competitor (a
+    # second record in the window, a same-day record written with its date only) keeps the review's question:
+    # the rule's choice among them is no evidence of which one it is (better a dot than a wrong fold).
+    rule = pair.get("two_ledger_rule")
+    if rule and any(other != int(rule["peer_id"]) and all(rows[other].get(k) == anchor.get(k) for k in comparable)
+                    for other in ids):
+        rule = None
     facts = {"anchor_ref": f"F{anchor_id}", "rule_status": pair["status"], "rule_reason": pair["reason"],
              "more_candidates": pair["more"] or len(ids) > _LIMIT,
-             "needs_model": pair["status"] != "confirmed" and not pair.get("two_ledger_rule")}
-    if rule := pair.get("two_ledger_rule"):
+             "needs_model": pair["status"] != "confirmed" and not rule}
+    if rule:
         facts["two_ledger_rule"] = rule
     subjects = [anchor_id, *ids[:_LIMIT]]
     separate = _other_book_postings(case_id, rows, subjects) if product and pair["status"] == "confirmed" else []
