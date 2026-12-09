@@ -67,7 +67,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       // The loopback llama server needs no key; pi-ai still requires a non-empty one.
       provider:localProvider, displayName:'本机复核模型', api:'openai-completions', apiKeyEnv:'FT_LOCAL_MODEL_KEY',
       baseURL:'http://127.0.0.1:'+localModel.port+'/v1',
-      models:[{id:localModel.model, name:'Qwen3.5-4B（本机）', contextWindow:32768}],
+      models:[{id:localModel.model, name:'循迹助手', contextWindow:32768}],
     }});
     overlay='- id: agent-default-model\n  config:\n    provider: '+localProvider+'\n    model: '+localModel.model+'\n';
   }
