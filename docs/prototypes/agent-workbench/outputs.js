@@ -499,9 +499,17 @@
     else frame.src = path + hash;
   }
   function reloadFrame() { if (view && frameTarget) { frame.removeAttribute('src'); load(frameTarget, true); } }
+  // Upstream's full screen fills the window content area here: the Agent panel steps aside and comes back after.
+  let foldedForFull = false;
+  function fullScreen(on) {
+    const dockHidden = document.getElementById('agentPreviewDock')?.hidden;
+    if (on && !dockHidden) { foldedForFull = true; window.FundsAgentPanel?.toggle(); }
+    else if (!on && foldedForFull) { foldedForFull = false; if (dockHidden) window.FundsAgentPanel?.toggle(); }
+  }
   // 返回 leaves the page; upstream keeps the open tabs for the next visit.
   function leave() {
     closeMenu();
+    if (foldedForFull) fullScreen(false);
     const focus = returnFocus; returnFocus = null;
     nav.show('home');
     if (focus?.isConnected) focus.focus();
@@ -509,6 +517,7 @@
   window.addEventListener('message', event => {
     if (event.origin !== location.origin || event.source !== frame.contentWindow) return;
     if (event.data?.type === 'fundstrace-preview:escape') leave();
+    else if (event.data?.type === 'fundstrace-preview:fullscreen') fullScreen(event.data.on === true);
     else if (event.data?.type === 'fundstrace-preview:unavailable') window.FundsFeedback?.notify?.({scope: caseContext(), title: (KINDS[event.data.tab]?.name || '这个工具') + '暂不可用', severity: 'warning'});
   });
 

@@ -75,8 +75,9 @@ window.__ModuleLoader__.load({
           '',
           // The left main area shows only the native file preview and diff column.
           'html[data-ft-embed=preview] [data-conversation-content]{display:none!important}',
-          'html[data-ft-embed=preview] [data-sidebar-collapsed]{grid-template-columns:0 0 minmax(0,1fr)!important}',
-          'html[data-ft-embed=preview] [data-sidebar-collapsed]>:not([data-rightbar-col]){visibility:hidden;overflow:hidden}',
+          // Docked or in upstream's full screen, the document column is the whole frame (the frame itself is the left area).
+          'html[data-ft-embed=preview] :is([data-sidebar-collapsed],[data-rightbar-fullscreen]){grid-template-columns:0 0 minmax(0,1fr)!important}',
+          'html[data-ft-embed=preview] :is([data-sidebar-collapsed],[data-rightbar-fullscreen])>:not([data-rightbar-col]){visibility:hidden;overflow:hidden}',
           'html[data-ft-embed=preview] [data-rightbar-col]{width:auto!important;max-width:none!important;min-width:0!important}',
           // The file view is upstream's desktop document area as is: tab strip with +, split, full screen and the
           // collapse button (which returns to the canvas or 成果 list), path row and file navigator.
@@ -285,8 +286,17 @@ window.__ModuleLoader__.load({
               for (let node = walker.nextNode(); node; node = walker.nextNode()) if (/^(收起侧边栏|收起右侧边栏)$/.test(node.data.trim())) node.data = label;
             }
           };
-          const naming = new MutationObserver(name);
-          naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label']});
+          // Full screen means the whole window content area in FundsTrace: the Agent panel steps aside meanwhile.
+          let full = null;
+          const fullscreen = () => {
+            const mode = document.querySelector('[data-sidebar-right-mode]');
+            const on = Boolean(mode) && mode.getAttribute('data-sidebar-right-mode') !== 'fullscreen';
+            if (on === full) return;
+            full = on;
+            window.parent.postMessage({type: 'fundstrace-preview:fullscreen', on}, location.origin);
+          };
+          const naming = new MutationObserver(() => { name(); fullscreen(); });
+          naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label', 'data-sidebar-right-mode']});
           window.addEventListener('click', back, true);
           // Upstream's collapse shortcut (Ctrl/Cmd with Shift or Alt + B) goes back too, instead of emptying the area.
           const backKey = event => {
