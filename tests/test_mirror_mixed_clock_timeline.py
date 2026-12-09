@@ -53,7 +53,8 @@ def test_a_same_verdict_across_time_bases_keeps_the_timeline_unavailable(client,
 def test_a_same_verdict_within_one_basis_stays_playable(client, make_case):
     cid = make_case("Synthetic single clock verdict")
     register(client, cid, ledger("payer.csv", [f"2026-01-02 11:00:00,{A},{B},借,100.00,900.00"]))
-    register(client, cid, ledger("payee.csv", [f"2026-01-02 11:10:00,{B},{A},贷,100.00,600.00"]))
+    # Five days on: past the three-day rule (F35), so the pair waits for the user.
+    register(client, cid, ledger("payee.csv", [f"2026-01-07 11:10:00,{B},{A},贷,100.00,600.00"]))
     ids = [int(item["id"]) for item in listing(client, cid)["items"]]
     assert client.post("/api/track", json={"case_id": cid, "flow_ids": ids}).status_code == 200
     [group] = client.get("/api/graph", params={"case_id": cid}).json()["mirror_pending"]

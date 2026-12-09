@@ -4339,7 +4339,7 @@ function renderNodeWorkspace(workspace) {
   const cardBasis = node.display_card_order === 'undated' ? '当前范围的明确交易卡号缺少时间，稳定选取一张代表卡。' : ({transaction_card: '代表卡取自当前范围最后一笔明确卡号的交易，不表示银行当前有效状态。', tied_transaction_cards: '同刻卡号缺少可比先后依据，稳定选取一张代表卡。', conflicting_transaction_cards: '当前范围的来源卡号存在冲突，已回退账号；卡号保留供检索和复核。', associated_card: '当前范围没有明确交易卡号，使用有依据的关联卡。'})[node.display_basis] || '';
   const avatar = photo ? `<img class="node-avatar" src="${esc(photo)}" alt="${esc(name)}的节点照片">` : '<span class="node-avatar node-avatar-empty"><img class="ui-icon" src="/static/ui-icons/user-search.svg" alt=""></span>';
   $('#drawerBody').innerHTML = `
-    <section class="node-identity"><div class="node-person">${avatar}<div><h2>${esc(name)}</h2><div class="mono">${esc(node.display_account || profile.display_account || node.account_number || profile.account_number || account)}</div>${(profile.cards || node.cards || []).length > 0 ? `<details><summary>账号与关联卡号</summary><p class="mono">原账号 ${esc(profile.account_number || node.account_number || '—')}</p><p>${esc(cardBasis)}</p><p class="mono">${(profile.cards || node.cards).map(esc).join('<br>')}</p>${(node.shared_accounts || []).length ? `<p>同卡其他账号</p><p class="mono">${node.shared_accounts.map(esc).join('<br>')}</p>` : ''}</details>` : ''}${profile.kind === 'subaccount' || node.kind === 'subaccount' ? `<p class="mono">子账户 ${esc(profile.account_number || node.account_number)}</p>` : ''}${profile.status === 'conflict' || node.status === 'conflict' ? '<p>卡账关系存在冲突，已保留来源声明</p>' : ''}${badge ? `<span class="node-badge">${esc(badge)}</span>` : ''}</div></div><div class="node-quick"><button class="btn small" id="ndBrowse" data-node-action type="button">查看流水</button><button class="btn small" id="ndNeighborhood" data-node-action type="button">查看已上图邻域</button></div></section>
+    <section class="node-identity"><div class="node-person">${avatar}<div><h2>${esc(name)}</h2><div class="mono">${esc(node.display_account || profile.display_account || node.account_number || profile.account_number || account)}</div>${(profile.cards || node.cards || []).length > 0 ? `<details><summary>账号与关联卡号</summary><p class="mono">原账号 ${esc(profile.account_number || node.account_number || '—')}</p><p>${esc(cardBasis)}</p><p class="mono">${(profile.cards || node.cards).map(esc).join('<br>')}</p>${(node.shared_accounts || []).length ? `<p>同卡其他账号</p><p class="mono">${node.shared_accounts.map(esc).join('<br>')}</p>` : ''}</details>` : ''}${(node.identity_basis || []).length ? `<div class="node-identity-basis"><p>号码认定依据</p>${node.identity_basis.map(text => `<p>${esc(text)}</p>`).join('')}</div>` : ''}${profile.kind === 'subaccount' || node.kind === 'subaccount' ? `<p class="mono">子账户 ${esc(profile.account_number || node.account_number)}</p>` : ''}${profile.status === 'conflict' || node.status === 'conflict' ? '<p>卡账关系存在冲突，已保留来源声明</p>' : ''}${badge ? `<span class="node-badge">${esc(badge)}</span>` : ''}</div></div><div class="node-quick"><button class="btn small" id="ndBrowse" data-node-action type="button">查看流水</button><button class="btn small" id="ndNeighborhood" data-node-action type="button">查看已上图邻域</button></div></section>
     <section class="node-section"><h3>身份资料</h3><div class="node-form-grid"><div><label for="ndIdInput">身份证号</label><div class="node-field"><input id="ndIdInput" placeholder="未填写" autocomplete="off" value="${esc(draft.idValue)}"><button class="btn small primary" id="ndIdSave" data-node-action type="button">保存</button></div></div><div class="node-photo"><span class="node-field-label">节点照片</span><div class="node-field">${photo ? `<img id="ndPhotoImg" class="node-photo-thumb" src="${esc(photo)}" alt="当前节点照片">` : ''}<span class="muted">${photo ? '已设置照片' : '未设置照片'}</span><input type="file" id="ndPhotoFile" accept=".jpg,.jpeg,.png,.webp,.bmp" hidden><button class="btn small" id="ndPhotoUp" data-node-action type="button">选择照片</button><button class="btn small icon-button" id="ndPhotoMore" data-node-action type="button" aria-label="照片操作" aria-haspopup="menu" aria-controls="nodePhotoMenu" aria-expanded="false"><img class="ui-icon" src="/static/ui-icons/dots.svg" alt=""></button></div></div></div></section>
     <section class="node-section"><h3>图谱显示</h3><div class="node-form-grid"><div><span class="node-field-label">主账号</span><div class="node-field"><span class="muted">${node.is_main === 1 ? '已标记' : '未标记'}</span><button class="btn small" id="ndToggleMain" data-node-action type="button">${node.is_main === 1 ? '取消主账号标记' : '设为主账号'}</button></div></div><div><label for="ndFocusScale">重点展示</label><div class="node-field"><select id="ndFocusScale"><option value="1">正常大小</option>${[1.5,2,2.5,3,3.5,4].map(value => `<option value="${value}" ${draft.focusValue === value ? 'selected' : ''}>放大 ${value} 倍</option>`).join('')}</select><button class="btn small primary" id="ndFocusApply" data-node-action type="button">应用</button></div></div></div></section>
     <section class="node-section node-statistics"><div class="node-section-head"><h3>交易统计</h3><div class="node-scope" role="group" aria-label="统计范围"><button id="ndScopeCase" class="btn small" type="button" aria-pressed="true">本案件</button><button id="ndScopeGraph" class="btn small" type="button" aria-pressed="false">当前图谱</button></div></div><div id="ndStats" class="node-stats"></div><p id="ndStatsScope" class="muted"></p></section>
@@ -5032,7 +5032,10 @@ const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current
  * row the modal opens at: a suggested pair whole on the edge and still open,
  * else the payer of the first open pair shown. A window showing one side
  * only has no dot. A group listed without open pairs (past the server's
- * limit) is marked by a member of each side on the edge. */
+ * limit) is marked by a member of each side on the edge. An open pair whose
+ * two records sit on two edges (a counterparty's card on one ledger, its
+ * owner's account on the other, linked by name only: F34) marks both, each
+ * opening at its own record. */
 function mirrorDotEdgeHits(edges, pending) {
   const groups = [], hits = new Map();
   for (const group of pending || []) {
@@ -5045,12 +5048,22 @@ function mirrorDotEdgeHits(edges, pending) {
     groups.push({ group_key: group.group_key, payers, payees, pairs, open });
   }
   if (!groups.length) return hits;
+  const drawn = new Set();
+  for (const edge of edges || []) {
+    if (edge && edge.kind !== 'source_ledger') for (const id of edge.ids || []) drawn.add(String(id));
+  }
   for (const edge of edges || []) {
     if (!edge || edge.kind === 'source_ledger') continue;
     const ids = (edge.ids || []).map(String), shown = new Set(ids), found = [];
     for (const group of groups) {
       const whole = ([left, right]) => shown.has(left) && shown.has(right);
       const open = group.open ? group.open.filter(whole) : null;
+      const across = open && !open.length
+        ? group.open.find(pair => pair.some(id => shown.has(id)) && pair.every(id => drawn.has(id))) : null;
+      if (across) {
+        found.push({ group_key: group.group_key, anchor: across.find(id => shown.has(id)) });
+        continue;
+      }
       const payer = open ? open[0]?.[0] : ids.find(id => group.payers.has(id));
       if (payer == null || !open && !ids.some(id => group.payees.has(id))) continue;
       const pair = group.pairs.find(item => whole(item)
@@ -5268,7 +5281,10 @@ function mirrorGroupBasis(group) {
   const facts = group.facts || {}, money = moneyHtml(facts.amount, facts.currency);
   const multi = (facts.payer_count || 0) > 1 || (facts.payee_count || 0) > 1;
   const conflicts = [facts.reference_conflict && (multi ? '含同域不同号的参考号' : '两侧参考号同域不同号'),
-    facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同')].filter(Boolean).map(text => ` · ${text}`).join('');
+    facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同'),
+    facts.ambiguous_accounts && '号码可能对应多个本方账户，不折叠也不配对',
+    facts.serial_conflict && `时间最近的是第 ${esc(facts.serial_conflict.nearest_row ?? '—')} 行，流水号相同的是第 ${esc(facts.serial_conflict.same_serial_row ?? '—')} 行`,
+    facts.same_serial && '流水号相同'].filter(Boolean).map(text => ` · ${text}`).join('');
   if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
   // A pair a rule folded, or one the user answered, names its two records'
   // clocks: several of them can hold the same anchor.
@@ -5300,6 +5316,7 @@ function mirrorSameUnavailable(group) {
 
 function mirrorSameBlocked(group, multi) {
   if (group.oversize) return `记录过多（${fmtCount(group.member_ids.length)} 条），请在下方逐对认定`;
+  if (group.facts?.ambiguous_accounts) return '号码可能对应多个本方账户，不给建议配对，请在下方逐对认定';
   if (Number(group.facts?.pair_count) > 0) return '两侧条数不同或有记录配不上，请在下方逐对指定哪一对是同一笔';
   return group.facts?.reference_conflict
     ? `两侧参考号同域不同号，无法配成${multi ? '同一批' : '同一笔'}；可答${multi ? '各自独立' : '两笔'}${multi ? '或逐对认定' : ''}`
@@ -6557,7 +6574,9 @@ function renderContextModelTrial(wrap, selection, detail) {
       const ledger = value.state === 'rule' && value.reason === 'ledger_observations_linked' && facts.ledger_correspondence;
       const otherCandidates = ledger && (facts.more_candidates ||
         value.packet.candidates.some(candidate => candidate.id !== `F${ledger.peer_id}`));
-      status.textContent = range ? `按可核账面条件，可关联 ${receipt.currency} ${receipt.lower}–${receipt.upper}，实际本金归属待核。` :
+      const twoLedger = value.state === 'rule' && value.reason === 'two_ledger_rule_same' && facts.two_ledger_rule;
+      status.textContent = twoLedger ? `${twoLedger.statement}（在同笔核对里改答）。` :
+        range ? `按可核账面条件，可关联 ${receipt.currency} ${receipt.lower}–${receipt.upper}，实际本金归属待核。` :
         orderUpper ? `按下列条件，所选入账合计至多承接 ${orderUpper.currency} ${orderUpper.joint_upper}。实际份额待核。` :
         paired ? `已核证同笔。保留 ${receipt.observations} 条原始观察，统计一笔 ${receipt.currency} ${receipt.amount}。` :
         ledger ? ['已核实两条原行对应同一笔账面往来，交易结算待核。', windowNote,

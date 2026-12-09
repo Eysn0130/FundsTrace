@@ -237,9 +237,11 @@ def test_all_worksheets_have_disjoint_identities_and_unknown_sheet_is_not_lost()
 
 
 def test_numeric_excel_account_with_more_than_fifteen_digits_is_not_asserted_lossless():
+    """F12: the row counts; the number is the scientific notation of the 15 digits a workbook keeps."""
     plan = workbook_plan(("Synthetic", [["date", "payer_account", "payee_account", "amount"], ["2026-01-01", 1234567890123456789, "B", "1.23"]]))
-    assert not plan["rows"]
-    assert plan["records"][0]["reason_code"] == "unsafe_account_number"
+    assert [row["payer_account"] for row in plan["rows"]] == ["1.23456789012346E+18"]
+    negative = workbook_plan(("Synthetic", [["date", "payer_account", "payee_account", "amount"], ["2026-01-01", -1234567890123456789, "B", "1.23"]]))
+    assert not negative["rows"] and negative["records"][0]["reason_code"] == "unsafe_account_number"
 
 
 def test_all_unresolved_is_a_complete_plan_not_manual_mapping_error():

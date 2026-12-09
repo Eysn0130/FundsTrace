@@ -395,7 +395,12 @@ def test_native32_registration_lookup_and_selected_rows_keep_original_roles_and_
     source = {row["source_row"]: row for row in records}
     selection = {"member_path": "table.csv", "record_nos": [source[3]["record_no"], source[6]["record_no"]]}
     result = client.post(path + "/compare", json=selection).raise_for_status().json()
-    assert result["reason"] == "source_account_text_pending" and result["event_attribution"] == "unknown"
+    # Ruling of 2026-12-04 23:47Z on S2b: every review reads the canvas's one conclusion about two ledgers'
+    # records. a's 5.00 to b and b's 5.00 from a at 10:01 are each the other's only record within 120
+    # seconds, and the canvas folds them below (as on main, ticket P0-1), so the comparison answers by that
+    # rule instead of the former source_account_text_pending; the registration context, its roles and dates
+    # stay in the answer unchanged.
+    assert result["reason"] == "two_ledger_rule" and result["event_attribution"] == "unknown"
     proof = result["account_pair_lead"]["registration_context"]
     assert proof["different_name"] and proof["different_document"] and proof["source_role_only"]
     linked = {row["posting_source_row"]: row for row in proof["matches"]}

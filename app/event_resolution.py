@@ -247,7 +247,9 @@ def rebuild(case_id, *, changed_sources=None, force_full=False, pair_decision=No
     Mirror pairs depend on the final event membership (confirmed and conflict
     members never fold), so they are recomputed after every return path.
     """
-    from . import mirror_pairs, same_side_pairs
+    from . import account_keys, mirror_pairs, same_side_pairs
+    # Spellings of one account number are one account (F15) for every reader below.
+    account_keys.refresh(case_id)
     result = _rebuild_events(case_id, changed_sources=changed_sources, force_full=force_full,
                              pair_decision=pair_decision)
     # Same-side folds read event membership and come before the two-ledger

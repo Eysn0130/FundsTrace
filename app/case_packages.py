@@ -249,18 +249,16 @@ def export_package(case_id):
                         from mirror_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
                             params=[decisions, case_id, decisions]).write_parquet(str(path))
                 elif table == "mirror_decision_members":
-                    # A carried decision keeps its members that are still records
-                    # of this case; a source withdrawn since is not referenced.
-                    con.sql("""select distinct m.decision_id, m.flow_id, m.side,
-                            case when s.source_id is null then '' else m.source_id end source_id,
-                            case when s.source_id is null then 0 else m.source_row end source_row,
-                            case when s.source_id is null then '' else m.sha256 end sha256,
-                            case when s.source_id is null then '' else m.parser_version end parser_version
-                        from mirror_decision_members m
-                        join flows f on f.case_id=m.case_id and f.id=m.flow_id
-                        left join import_sources s on s.case_id=m.case_id and s.source_id=m.source_id
-                        where m.case_id=? and m.decision_id in (select unnest(?::varchar[]))""",
-                            params=[case_id, decisions]).write_parquet(str(path))
+                    # A carried decision keeps its members that are records of
+                    # this case now: the record it was given on, or the one
+                    # holding that original row again (mirror_pairs._decisions),
+                    # with that record's current sources.
+                    from app import mirror_pairs
+                    members = mirror_pairs.decision_members(case_id, decisions)
+                    con.sql("""select unnest(?::varchar[]) decision_id, unnest(?::bigint[]) flow_id,
+                            unnest(?::varchar[]) side, unnest(?::varchar[]) source_id, unnest(?::bigint[]) source_row,
+                            unnest(?::varchar[]) sha256, unnest(?::varchar[]) parser_version""",
+                            params=[list(column) for column in zip(*members)] if members else [[]] * 7).write_parquet(str(path))
                 elif table == "same_side_decisions":
                     con.sql("""select decision_id, seq, verdict, actor, policy, created_at_utc,
                             case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes,
@@ -2751,7 +2749,7 @@ def delete_package_case(case_id):
                     shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "source_ledger_index", "flow_source_cards", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "source_ledger_index", "flow_source_cards", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_card_aliases", "account_spellings", "account_spelling_matches", "account_partials", "account_partial_matches", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])

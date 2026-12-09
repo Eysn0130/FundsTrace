@@ -161,9 +161,11 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
         # An interim build's reading (1-6) is never committed: preview again.
         assert (job["stage"], job["error_code"]) == ("error", "cell_reading_repreview"), job
         return
-    # The structure and amount-sign readings record themselves beside it in the same layer.
+    # The structure and amount-sign readings record themselves beside it in the same layer, and so does
+    # the long-number reading every workbook source records (F12; ruling of 2026-12-04 22:43Z, low 1).
     expected = {"cell_reading": f"cell-reading-v{table_import.CELL_READING_VERSION}",
-                "table_structure": table_structure_reading.POLICY, "amount_sign": "amount-sign-reading-v2"}
+                "table_structure": table_structure_reading.POLICY, "amount_sign": "amount-sign-reading-v2",
+                "xlsx_long_numbers": "xlsx-long-number-reading-v1"}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     records = f"/api/v1/cases/{cid}/imports/{view['import_id']}/records"
     assert client.get(records).json()["readings"] == expected

@@ -19,3 +19,14 @@ describe('versioned table source positions', () => {
       expect(screen.queryByText(/行号口径未标定/)).toBeNull();
     });
 });
+
+describe('account readings', () => {
+  it('states on what account a masked or scientific-notation number is read, and why (F15/F12)', async () => {
+    const sentence = '按可见位 6222…4444 与户名李四，认定为账号 6222000033334444（规则）';
+    const client = { sources: async () => ({ case_id: '1', flow_id: '2', total: 0, page: 1, page_size: 50, items: [],
+      account_readings: [sentence] }) } as unknown as FundsCaseClientV1;
+    render(<FlowSources caseId="1" flowId="2" client={client} scopeSignal={new AbortController().signal} />);
+    expect(await screen.findByText(sentence)).not.toBeNull();
+    expect(screen.getByLabelText('号码认定依据')).not.toBeNull();
+  });
+});

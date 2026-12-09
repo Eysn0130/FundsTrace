@@ -249,13 +249,13 @@ def test_a_counterparty_record_keeps_its_time_and_says_whose_ledger_wrote_it(cli
         plain("SYN-A", "SYN-A", "SYN-B", "2026-06-02 10:00:00", "SYN-A1", "58.93")]))], scope_bank=None)
     accepted(client, case, [("payee.csv", csv_rows([
         plain("SYN-B", "SYN-B", "SYN-C", "2026-06-02 10:01:00", "SYN-B0", "58.93", "1"),
-        plain("SYN-B", "SYN-A", "SYN-B", "2026-06-02 10:05:00", "SYN-B1", "100.00", "2")]))], scope_bank=None)
+        plain("SYN-B", "SYN-A", "SYN-B", "2026-06-07 10:05:00", "SYN-B1", "100.00", "2")]))], scope_bank=None)
     result, html, _ = run(client, case, "SYN-A", "SYN-C", minimum="41.07", window=5)
-    # Two unmerged records of A paying B: A's at 10:00 and, over 120 seconds later, B's own at 10:05.
+    # Two unmerged records of A paying B: A's at 10:00 and B's own 5 days later (past the three-day rule, F35).
     found = {(check["credit_time"], check["credit_time_source"]): (path["temporal_status"], check["order"])
              for path in result["paths"]["paths"] for check in path["hop_checks"]}
     assert found == {("2026-06-02 10:00:00", "counterparty_ledger"): ("continuous", "credit_first"),
-                     ("2026-06-02 10:05:00", "own_ledger"): ("reversed", "debit_first")}
+                     ("2026-06-07 10:05:00", "own_ledger"): ("reversed", "debit_first")}
     assert all(check["debit_time_source"] == "own_ledger"
                for path in result["paths"]["paths"] for check in path["hop_checks"])
     [pair] = result["fast_flows"]["pairs"]

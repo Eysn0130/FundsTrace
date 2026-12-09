@@ -379,22 +379,22 @@ def test_an_answer_the_payment_cannot_hold_with_another_is_marked_dormant_until_
 # (its 120-second window, or its day for date-only records) is settled jointly;
 # every other component settles per relation exactly as before.
 #
-# Day d (every third day, so no two days' records are within 24 hours): E_d the
-# payer's evidence record and R_d the payee's, in one evidence member (shared
-# typed endpoints); R_d is booked the next day, 25 hours later, so E_d and R_d
+# Day d (every 25th day): E_d the payer's evidence record and R_d the payee's,
+# in one evidence member (shared typed endpoints); R_d is booked 12 days later,
+# more than 10 days from any E (the same-pair window, F35), so E_d and R_d
 # neither fold nor wait. P_d and Q_d are the plain ledgers' rows, 20 seconds
 # apart: the rule folds them. Each day: E_d, R_d and P_d≡Q_d, three payments.
 # Numbers: E_d SYNP{d}, P_d SYN-P-{d} (may be one: a same-side pair), Q_d SYN-Q-{d},
 # R_d SYN-R-{d}.
 def _recurring(days, tie=None):
     """The evidence member, the payer's and the payee's plain ledgers for ``days`` days; on day ``tie`` R
-    is booked 20 seconds after E, as Q is, instead of the next day."""
+    is booked 20 seconds after E, as Q is, instead of 12 days later."""
     import datetime
     base = datetime.date(2026, 1, 1)
     evidence, payer, payee = [LEDGER], [LEDGER], [LEDGER]
     for day in range(days):
-        date = base + datetime.timedelta(days=3 * day)
-        later = (date, "10:00:20") if day == tie else (date + datetime.timedelta(days=1), "11:00:00")
+        date = base + datetime.timedelta(days=25 * day)
+        later = (date, "10:00:20") if day == tie else (date + datetime.timedelta(days=12), "11:00:00")
         evidence.append(f"{date} 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYNP{day:03d}\n")
         evidence.append(f"{later[0]} {later[1]},SYN-B-0002,SYN-A-0001,贷,100.00,SYN-R-{day:03d}\n")
         payer.append(f"{date} 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYN-P-{day:03d}\n")
@@ -477,7 +477,8 @@ def test_a_tie_in_the_payments_own_window_among_recurring_transfers_still_waits(
 def _crowded(count):
     """``count`` payments at one second, their receipts 20 seconds later, each ledger's balances chaining
     (so the posting order is known): one plain 120-second component of 2 × count records. E is the
-    payer's evidence record of the first payment, R the payee's evidence record of it, booked the next day."""
+    payer's evidence record of the first payment, R the payee's evidence record of it, booked 13 days later
+    (beyond the 10-day same-pair window, F35)."""
     head = LEDGER.replace("\n", ",余额\n")
     payer, payee = [head], [head]
     for index in range(count):
@@ -485,7 +486,7 @@ def _crowded(count):
         payee.append(f"2026-01-02 10:00:20,SYN-B-0002,SYN-A-0001,贷,100.00,SYN-Q-{index:03d},{1000 + 100 * index}.00\n")
     # E states the balance P_0 states: the same posting, as a same-side pair needs.
     evidence = (head + "2026-01-02 10:00:00,SYN-A-0001,SYN-B-0002,借,100.00,SYNP000,9000.00\n"
-                "2026-01-03 11:00:00,SYN-B-0002,SYN-A-0001,贷,100.00,SYN-R-000,500.00\n")
+                "2026-01-15 11:00:00,SYN-B-0002,SYN-A-0001,贷,100.00,SYN-R-000,500.00\n")
     return {"F": ("ledger.csv", evidence.encode()), "P": ("payer.csv", "".join(payer).encode()),
             "Q": ("payee.csv", "".join(payee).encode())}
 

@@ -1769,6 +1769,13 @@
       "FlowSourceList": {
         "additionalProperties": false,
         "properties": {
+          "account_readings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Account Readings",
+            "type": "array"
+          },
           "case_id": {
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
@@ -6750,7 +6757,8 @@
               "source_role_unproved",
               "different_amount_currency",
               "other_ledger_correspondence",
-              "source_account_text_pending"
+              "source_account_text_pending",
+              "two_ledger_rule"
             ],
             "title": "Reason",
             "type": "string"
@@ -6797,10 +6805,21 @@
           "status": {
             "enum": [
               "excluded",
-              "pending"
+              "pending",
+              "same_by_rule"
             ],
             "title": "Status",
             "type": "string"
+          },
+          "two_ledger_rule": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportRowTwoLedgerRule"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -7106,6 +7125,36 @@
           "selected_differences"
         ],
         "title": "ImportRowReferenceCompetition",
+        "type": "object"
+      },
+      "ImportRowTwoLedgerRule": {
+        "additionalProperties": false,
+        "description": "The two-ledger rule that folded the two rows' records as one transfer; the user may answer two payments.",
+        "properties": {
+          "rule": {
+            "enum": [
+              "120s",
+              "same_day",
+              "three_day"
+            ],
+            "title": "Rule",
+            "type": "string"
+          },
+          "same_serial": {
+            "title": "Same Serial",
+            "type": "boolean"
+          },
+          "statement": {
+            "title": "Statement",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "same_serial",
+          "statement"
+        ],
+        "title": "ImportRowTwoLedgerRule",
         "type": "object"
       },
       "ImportRuleLayoutEvidence": {

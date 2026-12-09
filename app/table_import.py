@@ -37,6 +37,7 @@ from . import table_financial, table_contracts, table_time_formats, table_source
 from . import table_amount_sign, table_status
 from . import reported_account_material, source_transaction_status, table_counterparty, table_direction_recheck, table_tiered_headers
 from . import table_structure_reading
+from . import long_number_reading
 
 
 IDENTITY_PROFILE = "funds-trace-table-v5"
@@ -4315,6 +4316,7 @@ def cell_reading_on():
 def source_readings(plan):
     """The session-level readings a parsed plan was read by, as a source records them (name -> version)."""
     readings = dict(table_structure_reading.readings_of(plan))
+    readings.update(long_number_reading.readings_of(plan))
     if plan.get(CELL_PLAN_FLAG):
         readings[CELL_READING_RECEIPT_KEY] = cell_reading_policy(CELL_READING_VERSION)
     if table_amount_sign.AFFECTED in plan:
@@ -4532,8 +4534,15 @@ def _field(row, candidates, name, issues, *, normalize=None):
             if isinstance(raw, (int, float)) and not isinstance(raw, bool):
                 try:
                     integer = int(raw)
-                    if raw != integer or integer < 0 or len(str(integer)) > 15:
+                    if raw != integer or integer < 0:
                         issues.append("unsafe_account_number")
+                    elif len(str(integer)) > 15:
+                        # F12 (long_number_reading): the row still counts.
+                        read = long_number_reading.read(integer, raw)
+                        if read is None:
+                            issues.append("unsafe_account_number")
+                        else:
+                            value = read
                     elif value.number_format not in {"General", "0", "@"}:
                         if re.fullmatch(r"0+", value.number_format):
                             value = str(integer).zfill(len(value.number_format))
@@ -5368,7 +5377,9 @@ def _interpret(row, candidates, mode, *, reference_policy=None, financial=False,
     for field in ("payer_account", "payee_account", "self_account", "self_card", "counter_account", "counter_card"):
         for candidate in candidates.get(field, []):
             value = _raw(_value(row, candidate))
-            if isinstance(value, (int, float)) and not isinstance(value, bool) and len(str(abs(int(value)))) > 15:
+            # A long non-negative whole number is read as scientific notation (_field, F12).
+            if (isinstance(value, (int, float)) and not isinstance(value, bool) and len(str(abs(int(value)))) > 15
+                    and (value < 0 or value != int(value) or not long_number_reading.active())):
                 issues.append("unsafe_account_number")
     if mode == "A" and not ((fields["payer_account"] or fields["payer_name"]) and (fields["payee_account"] or fields["payee_name"])):
         issues.append("missing_identity")
@@ -8258,7 +8269,7 @@ def confirmed_plan_sha256(plan):
 SOURCE_POSTING_HOLDS_KEY = "_source_posting_holds_v1"
 
 
-def parse(source, *, _structure_reading=False, _source_name="", **options):
+def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=True, **options):
     """Interpret a table; ``_structure_reading`` applies table_structure_reading.
 
     The reading is for a new or re-made ordinary preview and the sessions it
@@ -8267,7 +8278,8 @@ def parse(source, *, _structure_reading=False, _source_name="", **options):
     profile = options.get("profile") or (TIME_ROLE_XLS_PROFILE if options["suffix"].lower() == ".xls" else PROFILE)
     enabled = _structure_reading and profile in READING_PROFILES and not any(options.get(key) for key in (
         "_trial_csv", "_trial_xlsx", "_trial_archive_member", "_confirmed_layout"))
-    with table_structure_reading.reading(enabled, _source_name):
+    with (table_structure_reading.reading(enabled, _source_name), long_number_reading.reading(_long_numbers),
+          long_number_reading.recording() as long_numbers):
         plan = _parse_entry(source, **options)
     if isinstance(plan, dict):
         # A table selected into a profile that keeps its own reading (a
@@ -8278,6 +8290,9 @@ def parse(source, *, _structure_reading=False, _source_name="", **options):
         if enabled and not rows_read and plan.get("profile") not in CSV_DIRECT_ORIGINAL_PROFILES:
             plan[table_structure_reading.DECODED_AS] = profile
         plan[CELL_PLAN_FLAG] = cell_reading_on()
+        plan[long_number_reading.PLAN_FLAG] = bool(_long_numbers)
+        if long_numbers[0]:
+            plan[long_number_reading.AFFECTED] = True
     return plan
 
 
