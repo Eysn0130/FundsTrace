@@ -31,6 +31,7 @@
     try { meta = JSON.parse(localStorage.getItem(metaKey())) || {}; } catch { meta = {}; }
     for (const key of ['pins', 'unread', 'seen', 'src', 'diff']) meta[key] ||= {};
     meta.recent ||= [];
+    meta.tabs = Array.isArray(meta.tabs) ? meta.tabs.filter(id => typeof id === 'string') : [];
   };
   const saveMeta = () => localStorage.setItem(metaKey(), JSON.stringify(meta));
   const nameOf = id => id.split('/').pop();
@@ -42,7 +43,26 @@
   const page = el('section'); page.id = 'outputsPage'; page.className = 'outputs-page'; page.setAttribute('aria-label', '成果');
   host.append(page);
   const list = el('div', 'op-list'), fileView = el('div', 'op-file');
-  page.append(list, fileView);
+
+  // Tab bar: the fixed 成果 tab, the open files as one tablist, the file's own actions, and 返回画布 last.
+  const bar = el('header', 'op-bar');
+  const sep = () => { const s = el('span', 'op-vr'); s.setAttribute('aria-hidden', 'true'); return s; };
+  const home = el('button', 'op-home', '成果'); home.type = 'button';
+  const strip = el('div', 'op-tabs'); strip.setAttribute('role', 'tablist'); strip.setAttribute('aria-label', '打开的文件');
+  // Native focusgroup (Chromium 150+) gives the strip one Tab stop and arrow-key movement; otherwise a roving tabindex.
+  const nativeGroup = Object.hasOwn(HTMLElement.prototype, 'focusGroup');
+  if (nativeGroup) strip.setAttribute('focusgroup', 'tablist nomemory');
+  const grow = el('span', 'op-grow');
+  const seg = el('div', 'op-seg'); seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', '查看内容或改动');
+  const segContent = el('button', '', '内容'), segDiff = el('button', '', '改动');
+  segContent.type = segDiff.type = 'button'; seg.append(segContent, segDiff);
+  const exportButton = el('button', 'op-export', '导出'); exportButton.type = 'button';
+  const more = el('button', 'op-more'); more.type = 'button'; more.setAttribute('aria-label', '更多'); more.title = '更多';
+  more.dataset.toolbarMenu = 'outputsMoreMenu'; more.append(icon('dots'));
+  const toCanvas = el('button', 'op-canvas', '返回画布'); toCanvas.type = 'button';
+  bar.append(home, sep(), strip, grow, seg, exportButton, more, sep(), toCanvas);
+  const live = el('div', 'op-live'); live.setAttribute('aria-live', 'polite');
+  page.append(bar, list, fileView, live);
 
   // List state
   const listHead = el('header', 'op-head'), heading = el('h1', 'op-title', '成果'), filters = el('div', 'op-filters');
@@ -51,33 +71,16 @@
   const rows = el('div', 'op-rows'); rows.setAttribute('role', 'list');
   list.append(listHead, rows);
 
-  // File state
-  const bar = el('header', 'op-bar');
-  const back = el('button', 'op-back'); back.type = 'button';
-  const backLabel = el('span'); back.append(icon('chevron-left'), backLabel);
-  const vr = el('span', 'op-vr'); vr.setAttribute('aria-hidden', 'true');
-  const nameButton = el('button', 'op-name'); nameButton.type = 'button'; nameButton.dataset.toolbarMenu = 'outputsFileMenu';
-  const nameText = el('span', 'op-name-text'); const nameKind = el('span', 'op-name-kind');
-  nameButton.append(nameKind, nameText, icon('chevron-down'));
-  const writing = el('span', 'op-writing'); writing.append(el('span', 'op-breath'), el('span', '', '循迹正在写入')); writing.hidden = true;
-  const grow = el('span', 'op-grow');
-  const seg = el('div', 'op-seg'); seg.setAttribute('role', 'group'); seg.setAttribute('aria-label', '查看内容或改动');
-  const segContent = el('button', '', '内容'), segDiff = el('button', '', '改动');
-  segContent.type = segDiff.type = 'button'; seg.append(segContent, segDiff);
-  const exportButton = el('button', 'op-export', '导出'); exportButton.type = 'button';
-  const more = el('button', 'op-more'); more.type = 'button'; more.setAttribute('aria-label', '更多'); more.title = '更多';
-  more.dataset.toolbarMenu = 'outputsMoreMenu'; more.append(icon('dots'));
-  bar.append(back, vr, nameButton, writing, grow, seg, exportButton, more);
-  const body = el('div', 'op-body');
+  // File state: the selected tab's panel
+  const body = el('div', 'op-body'); body.setAttribute('role', 'tabpanel');
   const gone = el('div', 'op-gone'); gone.hidden = true;
-  fileView.append(bar, body, gone);
+  fileView.append(body, gone);
   const frame = el('iframe', 'op-frame'); frame.title = '文件内容'; body.append(frame);
 
   // Menus (shared .toolbar-menu behaviour)
-  const fileMenu = el('div'); fileMenu.id = 'outputsFileMenu'; fileMenu.hidden = true;
   const moreMenu = el('div'); moreMenu.id = 'outputsMoreMenu'; moreMenu.hidden = true;
   const rowMenu = el('div'); rowMenu.id = 'outputsRowMenu'; rowMenu.hidden = true;
-  document.body.append(fileMenu, moreMenu, rowMenu);
+  document.body.append(moreMenu, rowMenu);
   const menuItem = (label, iconName, run, cls = '') => {
     const b = el('button', 'toolbar-menu-item ' + cls); b.type = 'button'; b.setAttribute('role', 'menuitem');
     if (iconName) b.append(icon(iconName));
@@ -99,7 +102,7 @@
   // The global search entry mounts from a module that may load after this one.
   new MutationObserver(() => { const s = rail.querySelector('button[aria-label="全局搜索"]'); if (s && s.nextSibling !== railSep) placeRail(); })
     .observe(rail, {childList: true});
-  railButton.onclick = () => { origin = null; window.FundsAppNavigation.show('outputs'); };
+  railButton.onclick = () => { origin = null; if (view) view.from = 'outputs'; window.FundsAppNavigation.show('outputs'); };
 
   const nav = window.FundsAppNavigation;
   nav.registerPage('outputs', {element: page, shown(active) {
@@ -132,12 +135,11 @@
         if (view) {
           const now = fileById(view.id);
           if (!now) showGone();
-          else if (before !== undefined && now.mtime !== before) {
-            writing.hidden = !running();
-            if (!running()) reloadFrame();
-          }
+          // Opened before the list arrived (a restored page, a card clicked early): show it now that it exists.
+          else if (!gone.hidden && gone.querySelector('.op-export')) openFile(view.id, {from: view.from, mode: view.mode, focusTab: false});
+          else if (before !== undefined && now.mtime !== before && !running()) reloadFrame();
         }
-        drawList(); paintDot();
+        drawList(); paintWriting(); paintDot();
       } catch { if (want === caseId) { loaded = true; drawList(); } }
       finally { refreshing = null; }
     })();
@@ -218,24 +220,6 @@
       menuItem('删除', 'trash', () => remove(id), 'danger'),
     );
   }
-  function fillFileMenu() {
-    fileMenu.replaceChildren();
-    const recent = meta.recent.filter(id => fileById(id)).slice(0, 5);
-    const add = (title, ids) => {
-      if (!ids.length) return;
-      fileMenu.append(el('div', 'op-menu-group', title));
-      for (const id of ids) {
-        const item = menuItem(nameOf(id), null, () => openFile(id, {from: view?.from || 'outputs', focus: origin}));
-        item.prepend(kindIcon(fileById(id).kind));
-        if (view?.id === id) { item.append(icon('check')); item.setAttribute('aria-current', 'true'); }
-        fileMenu.append(item);
-      }
-    };
-    add('最近打开', recent);
-    add('本案全部', files.map(f => f.id).filter(id => !recent.includes(id)));
-    fileMenu.append(menuItem('查看全部成果', null, () => showList(true)));
-  }
-  nameButton.addEventListener('click', fillFileMenu, true);
   more.addEventListener('click', () => view && fillMenu(moreMenu, view.id, false), true);
 
   // ---- file view ---------------------------------------------------------
@@ -244,33 +228,32 @@
     if (src && sessions.some(s => s.id === src)) return src;
     return [...sessions].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0]?.id || src || null;
   }
-  async function openFile(id, {from = 'canvas', focus = null, mode = 'content'} = {}) {
+  async function openFile(id, {from = 'canvas', focus = null, mode = 'content', focusTab = true} = {}) {
     closeMenus();
-    if (!view) returnFocus = focus || document.activeElement;
+    if (nav.page !== 'outputs') returnFocus = focus || document.activeElement;
     origin = from;
     if (!loaded) await refresh();
     view = {id, from, mode: mode === 'diff' && meta.diff[id] ? 'diff' : 'content'};
+    if (!meta.tabs.includes(id)) meta.tabs.push(id);
     list.hidden = true; fileView.hidden = false;
     if (nav.page !== 'outputs') nav.show('outputs');
-    const f = fileById(id);
-    backLabel.textContent = from === 'canvas' ? '返回画布' : '返回成果';
-    nameText.textContent = nameOf(id);
-    nameKind.replaceChildren(kindIcon(f?.kind || 'other'));
-    if (!f) { showGone(); nameButton.focus(); return; }
-    gone.hidden = true; body.hidden = false;
-    if (meta.unread[id]) { delete meta.unread[id]; }
-    meta.recent = [id, ...meta.recent.filter(x => x !== id)].slice(0, 8); saveMeta(); paintDot();
-    seg.hidden = !meta.diff[id];
-    exportButton.hidden = more.hidden = false;
-    show();
-    nameButton.focus();
+    drawTabs();
+    if (!fileById(id)) showGone();
+    else {
+      gone.hidden = true; body.hidden = false;
+      delete meta.unread[id];
+      meta.recent = [id, ...meta.recent.filter(x => x !== id)].slice(0, 8);
+      paintDot(); show();
+    }
+    saveMeta(); paintActions();
+    if (focusTab) currentTab()?.focus({preventScroll: true});
   }
   function show() {
     if (!view) return;
     segContent.setAttribute('aria-pressed', String(view.mode === 'content'));
     segDiff.setAttribute('aria-pressed', String(view.mode === 'diff'));
     const d = meta.diff[view.id], sessionId = view.mode === 'diff' ? d.sessionId : sessionFor(view.id);
-    if (!sessionId) { body.hidden = true; gone.hidden = false; gone.replaceChildren(el('p', '', '先在右侧开始一个对话，才能查看文件。'), backButton()); return; }
+    if (!sessionId) { body.hidden = true; gone.hidden = false; gone.replaceChildren(el('p', '', '先在右侧开始一个对话，才能查看文件。')); return; }
     const target = view.mode === 'diff' ? {address: reviewAddress(d), sessionId, params: {index: d.index}} : {address: fileAddress(sessionId, view.id), sessionId};
     load(target);
   }
@@ -286,27 +269,302 @@
   function reloadFrame() { if (view && frameTarget) { frame.removeAttribute('src'); load(frameTarget, true); } }
   segContent.onclick = () => { if (view && view.mode !== 'content') { view.mode = 'content'; show(); } };
   segDiff.onclick = () => { if (view && view.mode !== 'diff' && meta.diff[view.id]) { view.mode = 'diff'; show(); } };
-  function backButton() { const b = el('button', 'op-export', origin === 'canvas' ? '返回画布' : '返回成果'); b.type = 'button'; b.onclick = goBack; return b; }
+  function paintActions() {
+    seg.hidden = !view || !meta.diff[view.id] || !fileById(view.id);
+    exportButton.hidden = more.hidden = !view || !fileById(view.id);
+  }
   function showGone() {
-    body.hidden = true; seg.hidden = exportButton.hidden = more.hidden = true; writing.hidden = true;
-    gone.hidden = false; gone.replaceChildren(kindIcon('other'), el('p', '', '文件已删除'), backButton());
+    body.hidden = true; gone.hidden = false;
+    const close = el('button', 'op-export', '关闭这个标签'); close.type = 'button';
+    close.onclick = () => view && closeTabs([view.id]);
+    gone.replaceChildren(kindIcon('other'), el('p', '', '文件已删除'), close);
   }
   function showList(keepOrigin = false) {
     closeMenus();
     view = null; frameTarget = null; frame.removeAttribute('src');
     fileView.hidden = true; list.hidden = false;
     if (!keepOrigin) origin = null;
-    drawList();
+    drawTabs(); paintActions(); drawList();
   }
-  function goBack() {
+  // 返回画布 leaves the page; the open tab stays and comes back with the 成果 rail entry.
+  function leave() {
     closeMenus();
-    const from = view?.from, focus = returnFocus;
-    returnFocus = null;
-    if (from === 'canvas') { showList(); nav.show('home'); }
-    else { const id = view?.id; showList(); focus?.isConnected ? focus.focus() : rows.querySelector('[data-id="' + CSS.escape(id || '') + '"] .op-open')?.focus(); return; }
+    const focus = returnFocus; returnFocus = null;
+    nav.show('home');
     if (focus?.isConnected) focus.focus();
   }
-  back.onclick = goBack;
+  function goBack() {
+    if (view?.from === 'canvas') { leave(); return; }
+    const id = view?.id;
+    showList();
+    (rows.querySelector('[data-id="' + CSS.escape(id || '') + '"] .op-open') || home).focus();
+  }
+  home.onclick = () => { if (view) showList(true); };
+  toCanvas.onclick = leave;
+
+  // ---- tabs --------------------------------------------------------------
+  let closed = [], tabSeq = 0, drag = null, swallowClick = false, announceTimer = 0;
+  const currentTab = () => strip.querySelector('[aria-selected="true"]');
+  const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function announce(text) {
+    clearTimeout(announceTimer); live.textContent = '';
+    announceTimer = setTimeout(() => { live.textContent = text; }, 150);
+  }
+  function tabFor(id) {
+    const item = el('div', 'op-tab'); item.setAttribute('role', 'none'); item.dataset.id = id;
+    const tab = el('button', 'op-tab-main'); tab.type = 'button'; tab.setAttribute('role', 'tab'); tab.id = 'op-tab-' + (++tabSeq);
+    tab.append(kindIcon(fileById(id)?.kind || 'other'), el('span', 'op-tab-label', nameOf(id)));
+    tab.title = id;
+    // Pointer-only affordance beside the tab (never inside it); keyboard users close with Delete or the context menu.
+    const x = el('span', 'op-tab-close'); x.setAttribute('aria-hidden', 'true'); x.title = '关闭'; x.append(icon('x'));
+    item.append(tab, x);
+    return item;
+  }
+  function drawTabs() {
+    const focused = strip.contains(document.activeElement) ? document.activeElement.closest('.op-tab')?.dataset.id : null;
+    strip.replaceChildren(...meta.tabs.map(tabFor));
+    paintSelection(); paintWriting();
+    if (focused) strip.querySelector('[data-id="' + CSS.escape(focused) + '"] [role=tab]')?.focus({preventScroll: true});
+  }
+  function paintSelection() {
+    home.setAttribute('aria-current', view ? 'false' : 'page');
+    const tabs = [...strip.querySelectorAll('[role=tab]')];
+    for (const tab of tabs) {
+      const on = tab.parentElement.dataset.id === view?.id;
+      tab.setAttribute('aria-selected', String(on));
+      tab.toggleAttribute('focusgroupstart', on);
+      if (!nativeGroup) tab.tabIndex = -1;
+    }
+    const selected = currentTab();
+    if (!nativeGroup && tabs.length) (selected || tabs[0]).tabIndex = 0;
+    if (selected) {
+      body.setAttribute('aria-labelledby', selected.id);
+      selected.parentElement.scrollIntoView({block: 'nearest', inline: 'nearest', container: 'nearest'});
+    }
+  }
+  function paintWriting() {
+    const now = running();
+    for (const item of strip.children) {
+      const id = item.dataset.id, f = fileById(id), src = meta.src[id]?.sessionId;
+      const on = !!(now && f && f.mtime >= runStart && (!src || sessions.some(s => s.id === src && s.running)));
+      item.toggleAttribute('data-writing', on);
+      item.firstChild.ariaDescription = on ? '循迹正在写入' : '';
+    }
+  }
+  function saveOrder() { meta.tabs = [...strip.children].map(item => item.dataset.id); saveMeta(); }
+  const place = (item, ref) => strip.moveBefore ? strip.moveBefore(item, ref) : strip.insertBefore(item, ref);
+  // FLIP: every tab travels from where it was to where it lands.
+  function flip(mutate) {
+    const items = [...strip.children], was = new Map(items.map(i => [i, i.getBoundingClientRect().left]));
+    mutate();
+    if (calm()) return;
+    for (const i of items) {
+      const dx = was.get(i) - i.getBoundingClientRect().left;
+      if (Math.abs(dx) > .5) i.animate([{translate: dx + 'px 0'}, {translate: '0 0'}], {duration: 180, easing: 'cubic-bezier(.2,0,0,1)'});
+    }
+  }
+  const where = item => '「' + nameOf(item.dataset.id) + '」移到第 ' + ([...strip.children].indexOf(item) + 1) + ' 个，共 ' + strip.children.length + ' 个';
+  function shift(item, step) {
+    const ref = step < 0 ? item.previousElementSibling : item.nextElementSibling?.nextElementSibling ?? null;
+    if (step < 0 ? !ref : !item.nextElementSibling) return;
+    const tab = item.firstChild, focused = document.activeElement === tab;
+    flip(() => place(item, ref));
+    if (focused && document.activeElement !== tab) tab.focus({preventScroll: true});
+    item.scrollIntoView({block: 'nearest', inline: 'nearest', container: 'nearest'});
+    saveOrder(); announce(where(item));
+  }
+  async function closeTabs(ids, {ask = ids.length > 1} = {}) {
+    ids = ids.filter(id => meta.tabs.includes(id));
+    if (!ids.length) return;
+    if (ask) {
+      const ok = await window.FundsFeedbackDialogs.confirm({title: '关闭 ' + ids.length + ' 个标签？', message: '只关闭标签，文件仍在「成果」里，可随时重新打开。', accept: '关闭', scope: caseContext()});
+      if (!ok) return;
+    }
+    const hadFocus = strip.contains(document.activeElement) || fileView.contains(document.activeElement);
+    const order = meta.tabs, at = view ? order.indexOf(view.id) : -1;
+    meta.tabs = order.filter(id => !ids.includes(id));
+    // Remember where each closed tab stood, so reopening puts it back in place.
+    closed = [...ids.map(id => ({id, at: order.indexOf(id)})).reverse(), ...closed.filter(c => !ids.includes(c.id))].slice(0, 10);
+    saveMeta();
+    announce(ids.length > 1 ? '已关闭 ' + ids.length + ' 个标签' : '已关闭「' + nameOf(ids[0]) + '」');
+    if (view && ids.includes(view.id)) {
+      const next = order.slice(at + 1).find(id => meta.tabs.includes(id)) || order.slice(0, at).reverse().find(id => meta.tabs.includes(id));
+      if (next) { openFile(next, {from: view.from, focusTab: hadFocus}); return; }
+      showList(true);
+    } else drawTabs();
+    if (hadFocus) (currentTab() || home).focus({preventScroll: true});
+  }
+  function reopen() {
+    while (closed.length) {
+      const {id, at} = closed.shift();
+      if (!fileById(id)) continue;
+      if (!meta.tabs.includes(id)) meta.tabs.splice(Math.min(at, meta.tabs.length), 0, id);
+      openFile(id, {from: view?.from || 'outputs'}); return true;
+    }
+    return false;
+  }
+
+  strip.addEventListener('click', event => {
+    const item = event.target.closest('.op-tab');
+    if (!item) return;
+    if (swallowClick) { swallowClick = false; return; }
+    if (event.target.closest('.op-tab-close')) { closeTabs([item.dataset.id]); return; }
+    if (view?.id !== item.dataset.id) openFile(item.dataset.id, {from: view?.from || 'outputs'});
+  });
+  strip.addEventListener('mousedown', event => { if (event.button === 1) event.preventDefault(); });
+  strip.addEventListener('auxclick', event => {
+    const item = event.button === 1 && event.target.closest('.op-tab');
+    if (item) { event.preventDefault(); closeTabs([item.dataset.id]); }
+  });
+  // A vertical wheel scrolls the row sideways.
+  strip.addEventListener('wheel', event => {
+    if (event.ctrlKey || Math.abs(event.deltaX) >= Math.abs(event.deltaY) || strip.scrollWidth <= strip.clientWidth) return;
+    event.preventDefault(); strip.scrollLeft += event.deltaY;
+  }, {passive: false});
+  strip.addEventListener('keydown', event => {
+    const tab = event.target.closest?.('[role=tab]');
+    if (!tab) return;
+    const item = tab.parentElement;
+    if (event.key === 'Delete') { event.preventDefault(); closeTabs([item.dataset.id]); return; }
+    if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
+      event.preventDefault(); const r = item.getBoundingClientRect(); openCtx(item, r.left, r.bottom + 4); return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault(); event.stopPropagation(); shift(item, event.key === 'ArrowLeft' ? -1 : 1); return;
+    }
+    if (nativeGroup || event.ctrlKey || event.metaKey || event.altKey) return;
+    const tabs = [...strip.querySelectorAll('[role=tab]')], i = tabs.indexOf(tab);
+    const next = tabs[{ArrowLeft: i - 1, ArrowRight: i + 1, Home: 0, End: tabs.length - 1}[event.key]];
+    if (!next) return;
+    event.preventDefault(); tab.tabIndex = -1; next.tabIndex = 0; next.focus();
+  });
+  page.addEventListener('keydown', event => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.defaultPrevented) return;
+    const key = event.key.toLowerCase();
+    if (key === 'w' && !event.shiftKey && view) { event.preventDefault(); closeTabs([view.id]); }
+    else if (key === 't' && event.shiftKey) { event.preventDefault(); reopen(); }
+  });
+
+  // Drag to reorder: the tab itself follows the pointer, the others stay, a line marks where it lands.
+  function dropSpot(clientX) {
+    const r = strip.getBoundingClientRect();
+    const x = Math.min(Math.max(clientX, r.left), r.right) - r.left - strip.clientLeft + strip.scrollLeft;
+    for (const i of strip.children) if (i !== drag.item && i.offsetLeft + i.offsetWidth / 2 > x) return i;
+    return null;
+  }
+  function follow() {
+    const d = drag;
+    d.item.style.translate = (d.lastX - d.x + strip.scrollLeft - d.scroll) + 'px 0';
+    d.spot = dropSpot(d.lastX);
+    const still = d.spot === d.item.nextElementSibling || (d.spot === null && !d.item.nextElementSibling);
+    if (still) { delete bar.dataset.drop; return; }
+    const r = strip.getBoundingClientRect(), last = [...strip.children].filter(i => i !== d.item).pop();
+    const x = d.spot ? d.spot.getBoundingClientRect().left - 2 : last.getBoundingClientRect().right + 2;
+    bar.style.setProperty('--drop-x', Math.min(Math.max(x, r.left + 1), r.right - 1) + 'px');
+    bar.style.setProperty('--drop-y', (r.top + (r.height - 24) / 2) + 'px');
+    bar.dataset.drop = '';
+  }
+  function edgeScroll(time) {
+    const d = drag;
+    if (!d?.live) return;
+    const dt = Math.min(48, time - (d.time ?? time)); d.time = time;
+    const r = strip.getBoundingClientRect(), zone = Math.min(d.item.offsetWidth, r.width / 3);
+    let v = 0;
+    if (d.lastX < r.left + zone) v = -Math.min(2, (r.left + zone - d.lastX) / zone);
+    else if (d.lastX > r.right - zone) v = Math.min(2, (d.lastX - (r.right - zone)) / zone);
+    if (v) { const before = strip.scrollLeft; strip.scrollLeft += v * dt * .6; if (strip.scrollLeft !== before) follow(); }
+    d.frame = requestAnimationFrame(edgeScroll);
+  }
+  function endDrag(commit) {
+    const d = drag; drag = null;
+    if (!d?.live) return;
+    cancelAnimationFrame(d.frame);
+    delete bar.dataset.drop; page.classList.remove('op-dragging'); d.item.classList.remove('op-lifted');
+    if (d.tab.hasPointerCapture(d.pointer)) d.tab.releasePointerCapture(d.pointer);
+    swallowClick = true;
+    const moved = commit && d.spot !== undefined && d.spot !== d.item.nextElementSibling && !(d.spot === null && !d.item.nextElementSibling);
+    flip(() => { d.item.style.translate = ''; if (moved) place(d.item, d.spot); });
+    if (moved) { d.item.scrollIntoView({block: 'nearest', inline: 'nearest', container: 'nearest'}); saveOrder(); announce(where(d.item)); }
+    else if (!commit) announce('已取消移动');
+  }
+  strip.addEventListener('pointerdown', event => {
+    swallowClick = false;
+    const tab = event.target.closest('[role=tab]');
+    if (!tab || event.button !== 0 || drag || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    drag = {tab, item: tab.parentElement, pointer: event.pointerId, x: event.clientX, lastX: event.clientX, scroll: strip.scrollLeft, live: false};
+  });
+  document.addEventListener('pointermove', event => {
+    const d = drag;
+    if (!d || event.pointerId !== d.pointer) return;
+    d.lastX = event.clientX;
+    if (!d.live) {
+      if (Math.abs(event.clientX - d.x) < 4) return;
+      d.live = true; d.tab.setPointerCapture(d.pointer);
+      page.classList.add('op-dragging'); d.item.classList.add('op-lifted');
+      d.frame = requestAnimationFrame(edgeScroll);
+    }
+    follow();
+  });
+  document.addEventListener('pointerup', event => { if (drag && event.pointerId === drag.pointer) { if (drag.live) endDrag(true); else drag = null; } });
+  document.addEventListener('pointercancel', event => { if (drag && event.pointerId === drag.pointer) { if (drag.live) endDrag(false); else drag = null; } });
+  window.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && drag?.live) { event.preventDefault(); event.stopImmediatePropagation(); endDrag(false); }
+  }, true);
+
+  // Context menu (pointer or the menu key): a popover sharing .toolbar-menu's look.
+  const ctx = el('div', 'toolbar-menu op-ctx'); ctx.id = 'outputsTabMenu'; ctx.setAttribute('role', 'menu'); ctx.setAttribute('aria-label', '标签操作');
+  // Manual popover: on macOS the menu opens on the right button's press, and auto light-dismiss would close it on the release.
+  ctx.popover = 'manual';
+  document.body.append(ctx);
+  let ctxFor = null;
+  function openCtx(item, x, y) {
+    ctxFor = item;
+    if (ctx.matches(':popover-open')) ctx.hidePopover();
+    const id = item.dataset.id, ids = meta.tabs, i = ids.indexOf(id);
+    const act = (label, run, disabled = false) => {
+      const b = el('button', 'toolbar-menu-item', label); b.type = 'button'; b.setAttribute('role', 'menuitem'); b.tabIndex = -1;
+      if (disabled) b.setAttribute('aria-disabled', 'true');
+      b.onclick = () => { if (disabled) return; ctx.hidePopover(); if (item.isConnected) item.firstChild.focus({preventScroll: true}); run(); };
+      return b;
+    };
+    const line = () => { const s = el('div', 'toolbar-menu-separator'); s.setAttribute('role', 'separator'); return s; };
+    ctx.replaceChildren(
+      act('关闭', () => closeTabs([id])),
+      act('关闭其他', () => closeTabs(ids.filter(x => x !== id)), ids.length < 2),
+      act('关闭右侧全部', () => closeTabs(ids.slice(i + 1)), i === ids.length - 1),
+      line(),
+      act('向左移动', () => shift(item, -1), i === 0),
+      act('向右移动', () => shift(item, 1), i === ids.length - 1),
+      line(),
+      act('重新打开关闭的标签', reopen, !closed.some(c => fileById(c.id))),
+    );
+    ctx.style.left = x + 'px'; ctx.style.top = y + 'px';
+    ctx.showPopover();
+    const box = ctx.getBoundingClientRect();
+    ctx.style.left = Math.max(8, Math.min(x, innerWidth - box.width - 8)) + 'px';
+    ctx.style.top = Math.max(8, Math.min(y, innerHeight - box.height - 8)) + 'px';
+    ctx.querySelector('[role=menuitem]:not([aria-disabled])')?.focus();
+  }
+  strip.addEventListener('contextmenu', event => {
+    const item = event.target.closest('.op-tab');
+    if (!item) return;
+    event.preventDefault();
+    if (ctx.matches(':popover-open') && ctxFor === item) return;
+    const keyboard = event.button !== 2 && !event.clientX && !event.clientY, r = item.getBoundingClientRect();
+    openCtx(item, keyboard ? r.left : event.clientX, keyboard ? r.bottom + 4 : event.clientY);
+  });
+  ctx.addEventListener('keydown', event => {
+    const items = [...ctx.querySelectorAll('[role=menuitem]:not([aria-disabled])')], i = items.indexOf(document.activeElement);
+    const next = {ArrowDown: items[(i + 1) % items.length], ArrowUp: items[(i - 1 + items.length) % items.length], Home: items[0], End: items.at(-1)}[event.key];
+    if (next) { event.preventDefault(); next.focus(); }
+    else if (event.key === 'Tab' || event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); ctx.hidePopover(); }
+  });
+  document.addEventListener('pointerdown', event => { if (ctx.matches(':popover-open') && !ctx.contains(event.target)) ctx.hidePopover(); }, true);
+  window.addEventListener('blur', () => { if (ctx.matches(':popover-open')) ctx.hidePopover(); });
+  strip.addEventListener('scroll', () => { if (ctx.matches(':popover-open')) ctx.hidePopover(); });
+  ctx.addEventListener('toggle', event => {
+    if (event.newState === 'closed' && ctxFor?.isConnected && (ctx.contains(document.activeElement) || document.activeElement === document.body)) ctxFor.firstChild.focus({preventScroll: true});
+  });
   page.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || !view || window.FundsToolbarMenu?.isOpen() || document.querySelector('dialog[open]')) return;
     event.preventDefault(); goBack();
@@ -333,8 +591,8 @@
     const result = response?.ok ? await response.json() : null;
     if (!result?.deleted) { window.FundsFeedback?.notify?.({scope: caseContext(), title: '未能删除文件', severity: 'warning'}); return; }
     delete meta.pins[id]; delete meta.unread[id]; delete meta.src[id]; delete meta.diff[id]; delete meta.seen[id];
-    meta.recent = meta.recent.filter(x => x !== id); saveMeta();
-    if (view?.id === id) showList();
+    meta.recent = meta.recent.filter(x => x !== id); meta.tabs = meta.tabs.filter(x => x !== id); saveMeta();
+    if (view?.id === id) showList(true); else drawTabs();
     await refresh();
     rows.querySelector('.op-open')?.focus();
   }
@@ -344,8 +602,8 @@
     const next = String(caseContext().caseId || '');
     if (next === caseId) return;
     generation++; caseId = next; files = []; loaded = false; sessions = [];
-    loadMeta();
-    if (view) showList();
+    loadMeta(); closed = [];
+    if (view) showList(); else drawTabs();
     drawList(); paintDot();
     if (caseId) refresh();
   }
@@ -359,7 +617,7 @@
       meta.diff[file.path] = {sessionId: report.sessionId, seq: report.seq, turn: report.turn, index: file.index};
     }
     saveMeta();
-    refresh().then(() => { if (view && meta.diff[view.id]) seg.hidden = false; });
+    refresh().then(paintActions);
   }
   function activity(list) {
     sync();
@@ -369,8 +627,8 @@
     if (now && !was) runStart = Date.now();
     clearInterval(pollTimer); pollTimer = 0;
     if (now) pollTimer = setInterval(refresh, 2000);
-    if (was && !now) { writing.hidden = true; refresh().then(() => { if (view && fileById(view.id)?.mtime >= runStart - 1000) reloadFrame(); }); }
-    if (view) { const src = meta.src[view.id]?.sessionId; writing.hidden = !(now && (!src || sessions.some(s => s.id === src && s.running)) && fileById(view.id)?.mtime >= runStart); }
+    if (was && !now) refresh().then(() => { if (view && fileById(view.id)?.mtime >= runStart - 1000) reloadFrame(); });
+    paintWriting();
   }
   // A conversation card: the file or comparison opens here, remembering it came from the canvas.
   async function openTarget(target, focus) {
@@ -394,6 +652,6 @@
   }
 
   list.hidden = false; fileView.hidden = true;
-  sync();
+  sync(); paintActions();
   window.FundsAgentOutputs = Object.freeze({openTarget, produced, activity, sync, refresh});
 })();

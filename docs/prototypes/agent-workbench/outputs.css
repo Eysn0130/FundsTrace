@@ -14,9 +14,9 @@
 .op-kind {width:20px;height:20px;flex:none;color:var(--accent)}
 
 /* list */
-.op-head {height:44px;flex:0 0 44px;display:flex;align-items:center;gap:8px;padding:0 12px 0 20px;border-bottom:1px solid var(--border)}
-.op-title {margin:0;font-size:18px;line-height:26px;font-weight:600}
-.op-filters {display:flex;gap:4px;margin-left:auto}
+.op-head {height:40px;flex:0 0 40px;display:flex;align-items:center;gap:8px;padding:0 12px 0 16px}
+.op-title {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+.op-filters {display:flex;gap:4px}
 .op-filters button {height:28px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;transition:background 120ms var(--interaction-ease)}
 .op-filters button:hover {background:var(--surface-control)}
 .op-filters button[aria-pressed="true"] {background:var(--selection-surface);color:var(--text-primary);font-weight:600}
@@ -34,36 +34,69 @@
 .op-row-more:hover {background:var(--surface-control)}
 .op-empty {margin:auto;padding:64px 0;text-align:center;color:var(--muted)}
 
-/* file view */
-.op-bar {height:44px;flex:0 0 44px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--border);background:var(--surface)}
-.op-back {height:28px;display:inline-flex;align-items:center;gap:4px;padding:0 8px 0 4px;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;transition:background 120ms var(--interaction-ease)}
-.op-back:hover {background:var(--surface-control);color:var(--text-primary)}
-.op-vr {width:1px;height:16px;background:var(--border-strong)}
-.op-name {height:28px;max-width:420px;min-width:0;display:inline-flex;align-items:center;gap:8px;padding:0 8px 0 6px;border:0;border-radius:6px;background:transparent;font-weight:600;cursor:pointer}
-.op-name:hover, .op-name[aria-expanded="true"] {background:var(--surface-control)}
-.op-name-kind {display:contents}
-.op-name-text {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.op-name .ui-icon {width:12px;height:12px}
-.op-writing {display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:18px;color:var(--muted)}
-.op-breath {width:6px;height:6px;border-radius:50%;background:var(--accent);animation:op-breath 1.6s var(--interaction-ease) infinite}
+/* tab bar: one 44px row (成果 | open files | file actions | 返回画布) */
+@property --fade-start {syntax:"<length>";inherits:false;initial-value:0px}
+@property --fade-end {syntax:"<length>";inherits:false;initial-value:0px}
+.op-bar {height:44px;flex:0 0 44px;display:flex;align-items:center;gap:4px;padding:0 12px 0 8px;border-bottom:1px solid var(--border);background:var(--surface)}
+.op-home {height:32px;flex:none;padding:0 12px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;transition:background 120ms var(--interaction-ease)}
+.op-home:hover {background:var(--surface-control);color:var(--text-primary)}
+.op-home[aria-current="page"] {border-color:var(--border-strong);background:var(--surface-control);color:var(--text-primary);font-weight:600}
+.op-vr {width:1px;height:16px;flex:none;margin:0 4px;background:var(--border-strong)}
+.op-tabs {position:relative;flex:0 1 auto;min-width:0;height:44px;display:flex;align-items:center;gap:4px;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;overscroll-behavior-x:contain;
+  --fade-size:16px;scroll-padding-inline:var(--fade-size);
+  mask:linear-gradient(#000,#000) no-clip subtract,
+    linear-gradient(to right,#000,transparent) 0 0 / var(--fade-start) 100% no-repeat no-clip,
+    linear-gradient(to right,transparent,#000) 100% 0 / var(--fade-end) 100% no-repeat no-clip;
+  animation:op-fade-start linear both, op-fade-end linear both;animation-timeline:scroll(self inline);
+  animation-range:0 var(--fade-size), calc(100% - var(--fade-size)) 100%}
+@keyframes op-fade-start {to {--fade-start:var(--fade-size)}}
+@keyframes op-fade-end {from {--fade-end:var(--fade-size)}}
+.op-tabs:empty {display:none}
+.op-tabs:empty + .op-grow {margin-left:-9px}
+.op-tab {position:relative;flex:0 1 180px;min-width:40px;height:32px;display:flex;container-type:inline-size}
+/* Too narrow for a readable name: the kind icon alone, centred; the full name stays in the accessible name and tooltip. */
+/* Its close button would cover the whole tab, so a narrow tab closes by middle click, Delete or the menu instead. */
+@container (max-width: 64px) {.op-tab-main {justify-content:center;padding:0!important} .op-tab-label, .op-tab .op-tab-close {display:none!important}}
+.op-tab:has([aria-selected="true"]) {min-width:120px}
+.op-tab-main {flex:1;min-width:0;display:flex;align-items:center;gap:6px;padding:0 8px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;-webkit-user-select:none;user-select:none;transition:background 120ms var(--interaction-ease)}
+.op-tab-main:hover {background:var(--surface-control);color:var(--text-primary)}
+.op-tab-main[aria-selected="true"] {border-color:var(--border-strong);background:var(--surface-control);color:var(--text-primary);font-weight:600}
+.outputs-page .op-tab-main:focus-visible {outline-offset:-2px}
+.op-tab-main .op-kind {width:16px;height:16px}
+.op-tab-label {flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left}
+.op-tab-close {position:absolute;top:6px;right:6px;width:20px;height:20px;display:none;place-items:center;border-radius:5px;background:var(--surface-control);cursor:pointer}
+.op-tab-close:hover {background:var(--surface-control-hover)}
+.op-tab-close .ui-icon {width:12px;height:12px}
+.op-tab:is(:hover,:has(:focus-visible)):not(.op-lifted) .op-tab-close {display:grid}
+.op-tab:is(:hover,:has(:focus-visible)):not(.op-lifted) .op-tab-main {padding-right:28px}
+.op-tab[data-writing] .op-tab-main::after {content:"";width:6px;height:6px;flex:none;border-radius:50%;background:var(--accent);animation:op-breath 1.6s var(--interaction-ease) infinite}
 @keyframes op-breath {0%,100%{opacity:.35;transform:scale(.85)}50%{opacity:1;transform:scale(1)}}
+.op-tab.op-lifted {z-index:2;border-radius:8px;box-shadow:0 4px 14px var(--shadow-color)}
+.op-dragging, .op-dragging * {cursor:grabbing!important}
+.op-dragging .op-body {pointer-events:none}
+.op-bar[data-drop]::after {content:"";position:fixed;left:var(--drop-x);top:var(--drop-y);width:2px;height:24px;margin-left:-1px;border-radius:1px;background:var(--accent);pointer-events:none}
 .op-grow {flex:1}
-.op-seg {height:28px;display:inline-flex;padding:2px;border-radius:6px;background:var(--surface-control)}
+.op-seg {height:28px;flex:none;display:inline-flex;padding:2px;border-radius:6px;background:var(--surface-control)}
 .op-seg button {height:24px;padding:0 10px;border:0;border-radius:5px;background:transparent;color:var(--muted);cursor:pointer}
 .op-seg button[aria-pressed="true"] {background:var(--selection-surface);color:var(--text-primary);font-weight:600}
-.op-export {height:28px;padding:0 12px;border:1px solid var(--border-strong);border-radius:6px;background:var(--surface-control);cursor:pointer;transition:background 120ms var(--interaction-ease)}
+.op-export {height:28px;flex:none;padding:0 12px;border:1px solid var(--border-strong);border-radius:6px;background:var(--surface-control);cursor:pointer;transition:background 120ms var(--interaction-ease)}
 .op-export:hover {background:var(--surface-control-hover)}
-.op-more {width:28px;height:28px;display:grid;place-items:center;border:0;border-radius:6px;background:transparent;cursor:pointer}
+.op-more {width:28px;height:28px;flex:none;display:grid;place-items:center;border:0;border-radius:6px;background:transparent;cursor:pointer}
 .op-more:hover, .op-more[aria-expanded="true"] {background:var(--surface-control)}
+.op-canvas {height:28px;flex:none;padding:0 8px;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;transition:background 120ms var(--interaction-ease)}
+.op-canvas:hover {background:var(--surface-control);color:var(--text-primary)}
+.op-live {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* the selected tab's panel */
 .op-body {flex:1;min-height:0;display:flex}
 .op-frame {flex:1;width:100%;border:0;background:var(--surface)}
 .op-gone {flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--muted)}
 .op-gone .op-kind {width:40px;height:40px;color:var(--text-subtle)}
 .op-gone p {margin:0}
+.op-ctx {--menu-width:200px;inset:auto}
 
 /* menus share .toolbar-menu; group titles and the danger row are local */
-#outputsFileMenu, #outputsMoreMenu, #outputsRowMenu {--menu-width:240px}
-#outputsFileMenu {--menu-width:300px;max-height:60vh}
+#outputsMoreMenu, #outputsRowMenu {--menu-width:240px}
 .op-menu-group {padding:8px 12px 3px;font-size:12px;line-height:18px;color:var(--muted);font-weight:500}
 .toolbar-menu-item .op-kind {width:18px;height:18px}
 .toolbar-menu-item > span {flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -76,4 +109,7 @@
 @media (forced-colors: active) {
   .op-filters button[aria-pressed="true"], .op-seg button[aria-pressed="true"] {outline:1px solid Highlight}
   .op-row:is(:hover,:focus-within) {outline:1px solid Highlight}
+  .op-tab-main[aria-selected="true"], .op-home[aria-current="page"] {border-color:Highlight}
+  .op-bar[data-drop]::after {background:Highlight}
+  .op-tab[data-writing] .op-tab-main::after {background:CanvasText}
 }
