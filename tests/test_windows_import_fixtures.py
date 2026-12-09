@@ -98,6 +98,7 @@ def test_public_controls_preserve_reasons_and_do_not_poison_neighbors(client, ma
         assert client.get(f'/api/v1/cases/{cid}/flows').json()['items'][0]['payer_account'] == '00011112222333344445'
 
 
+@pytest.mark.usefixtures('former_amount_sign_reading')  # Its oracle keeps the negatives as source observations (before 2026-12-04).
 @pytest.mark.parametrize('current', [False, True])
 @pytest.mark.parametrize('conflict', [False, True])
 def test_public_chain_has_independent_literal_raw_and_effective_oracles(client, make_case, fixture_dir, tmp_path, monkeypatch, conflict, current):

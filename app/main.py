@@ -963,6 +963,7 @@ def _graph(case_id: int, canvas_id: int, view=None):
                 edges[0]["source_observation_notice"] = note
                 result["source_observation_notice"] = note
     source_ledger.attach_graph(case_id, canvas_id, result, view)
+    source_ledger.attach_reversal_suspects(case_id, result)
     # Pending same-pair groups with both sides on this canvas (ticket P0-2).
     result["mirror_pending"] = mirror_pairs.pending_on_canvas(case_id, canvas_id)
     # Same-side rows no rule proves one payment or two (app/same_side_pairs.py).
@@ -1485,8 +1486,15 @@ def context_summary(body: ContextSummaryIn,
 @app.get("/api/context/{anchor_id}/record/{flow_id}")
 def context_record(anchor_id: int, flow_id: int, case_id: int, canvas_id: int = 0,
                    review_token: str = Header(alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
-    return trace_review.original(case_id, canvas_id, anchor_id, flow_id, review_token,
-                                 product=getattr(app.state, "desktop_model_trial", None) is not None)
+    result = trace_review.original(case_id, canvas_id, anchor_id, flow_id, review_token,
+                                   product=getattr(app.state, "desktop_model_trial", None) is not None)
+    from . import source_ledger
+    with db.read_lock():
+        note = source_ledger.direction_question_note(case_id, flow_id)
+    if note:
+        # The yellow dot of an undecided direction opens this explanation.
+        result["message"] = note + (" " + result["message"] if result.get("message") else "")
+    return result
 
 
 class ContextCitationIn(BaseModel):
@@ -2579,18 +2587,22 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         raise HTTPException(422, "带分析修订或画布成员摘要的导出必须指定案件")
     if case_id is None:
         return ""
-    from . import analysis_snapshot, mirror_pairs, same_side_pairs
+    from . import analysis_snapshot, mirror_pairs, same_side_pairs, source_ledger
     with db._lock:
         if expected is not None:
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership)
         if not note:
             return ""
-        # Two-ledger groups, then same-side groups (D8): both still counted as recorded.
+        # Two-ledger groups, then same-side groups (D8): both still counted as
+        # recorded; then rows whose direction is undecided (not counted).
         return "；".join(text for text in (
             mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)),
             same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, flow_ids),
-                                 same_side_pairs.outside_count(case_id, canvas_id, flow_ids))) if text)
+                                 same_side_pairs.outside_count(case_id, canvas_id, flow_ids)),
+            source_ledger.direction_question_export_note(
+                source_ledger.direction_question_count(case_id, canvas_id, flow_ids),
+                source_ledger.question_counts(case_id))) if text)
 
 
 def _graph_png_bytes(image: str) -> bytes:

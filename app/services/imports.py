@@ -12,6 +12,7 @@ from contextlib import ExitStack, closing, nullcontext
 from copy import deepcopy
 from decimal import Decimal, localcontext
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -28,6 +29,7 @@ import anyio
 
 from app import db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
+from app import table_amount_sign
 from app import table_structure_reading
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
@@ -40,6 +42,9 @@ TABLE_PROFILE = table_import.PROFILE
 _CONFIRMED_LAYOUT = "_confirmed_layout_v1"
 SOURCE_CURRENCY_INTERPRETATION_KEY = "_source_currency_interpretation"
 SOURCE_CURRENCY_INTERPRETATION_VERSION = 6
+# The amount-sign reading (D4, table_amount_sign) of new table sessions.
+# Regressions of the former reading (old cases' source observations) turn it off.
+AMOUNT_SIGN_READING = True
 _REFRESHED_MONEY_READY = "_refreshed_money_ready"
 _MONEY_MAPPING_FIELDS = {"amount", "income_amt", "expense_amt"}
 _BANK_NAME_SOURCE_ONLY_POLICY = "reported-counter-bank-name-source-only-v1"
@@ -112,6 +117,7 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "preview_history_changed": "本案其他来源已变化，可入账的原行与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览接纳的行现在待核。请按同一原件重新预览后确认。",
+           "amount_sign_repreview": "金额正负号的收付读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
            "reading_repreview": "原表的多项读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
@@ -402,7 +408,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
            reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
            transaction_text_columns=False, member_isolation=None, upload_notes=None, defer_unreadable=False,
-           structure_reading=True, source_name="", cell_reading=True):
+           amount_sign=None, structure_reading=True, source_name="", cell_reading=True):
     if not cell_reading:
         # The historical cell reading, for the reading gate's comparison.
         with table_import.historical_cell_reading():
@@ -418,9 +424,11 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                           reported_direction_codes=reported_direction_codes, posting_selection=posting_selection,
                           transaction_text_columns=transaction_text_columns, member_isolation=member_isolation,
                           upload_notes=upload_notes, defer_unreadable=defer_unreadable,
-                          structure_reading=structure_reading, source_name=source_name)
+                          amount_sign=amount_sign, structure_reading=structure_reading, source_name=source_name)
     # Never retain a previous large preview beside a newly parsed plan.
     import_preview_cache.discard()
+    if amount_sign is None:
+        amount_sign = AMOUNT_SIGN_READING
     status_option = {"transaction_status_policy": transaction_status_policy} if transaction_status_policy else {}
     try:
         if reference_policy is not None and table_profile not in table_import.VOUCHER_REFERENCE_PROFILES:
@@ -501,9 +509,10 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                             pdf_member_observations=pdf_member_observations,
                                             _trial_members=trial_members, member_isolation=member_isolation,
                                             upload_notes=upload_notes, defer_unreadable=defer_unreadable,
-                                            narrative_decisions=narrative_decisions, structure_reading=structure_reading,
+                                            narrative_decisions=narrative_decisions, amount_sign=amount_sign,
+                                            structure_reading=structure_reading,
                                             **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
-                        else table_import.parse(source, suffix=suffix, mode=mode, mapping=mapping,
+                        else _standalone_table(source, suffix=suffix, mode=mode, mapping=mapping,
                                                 profile=table_profile,
                                                 voucher_reference=reference_policy is not None,
                                                 _manual_mapping_evidence=manual_mapping_evidence,
@@ -515,6 +524,7 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                                 _direction_alternatives=direction_alternatives,
                                                 _reported_direction_codes=reported_direction_codes,
                                                 _ordinary_source_posting=True, _posting_selection=posting_selection,
+                                                _amount_sign=amount_sign,
                                                 _structure_reading=structure_reading, _source_name=source_name,
                                                 _trial_xlsx=(intake_policy == _INTAKE_POLICY and _auto_event_profile
                                                              and table_profile == table_import.VOUCHER_REFERENCE_PROFILE
@@ -2020,7 +2030,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             try:
                 parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
                                 source_name=filename,
-                                feedback_profile=feedback_import.MICROSECOND_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
+                                feedback_profile=feedback_import.SIGNED_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
                                 _auto_event_profile=table_profile in table_import.CLOSED_BANK_SUCCESSORS,
                                 intake_policy=_INTAKE_POLICY if intake_trial else None,
                                 pdf_member_observations=pdf_member_observations, narrative_decisions=intake_trial,
@@ -2291,6 +2301,8 @@ def _reading_options(session, request):
     """Read a saved session's source as its preview did: by its file name and its reading (L9)."""
     return {"source_name": session["filename"],
             "structure_reading": _session_reading(request, table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION,
+            # L8: and by its amount-sign reading.
+            "amount_sign": table_amount_sign.session_read(request),
             **_member_reading_options(request)}
 
 
@@ -2811,6 +2823,7 @@ READINGS_KEY = "_readings"
 _READING_GATES = {
     table_import.CELL_READING_RECEIPT_KEY: (table_import.CELL_READING_VERSION, "cell_reading_repreview"),
     table_structure_reading.RECEIPT_KEY: (table_structure_reading.VERSION, table_structure_reading.REPREVIEW),
+    table_amount_sign.RECEIPT_KEY: (table_amount_sign.VERSION, table_amount_sign.REPREVIEW),
 }
 # The record details each reading's comparison includes: what a record shows
 # as its outcome (review of 26da7f0). Explanations such as currency_basis or
@@ -2822,6 +2835,8 @@ _READING_DETAILS = {name: _OUTCOME_DETAILS for name in _READING_GATES}
 # page does not make (total_line_question); a held total is its own reason
 # code (total_line_pending), compared with every record's reason.
 _READING_DETAILS[table_structure_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {table_structure_reading.TOTAL_QUESTION_FIELD}
+# The amount-sign reading's dots, pairs and questions (table_amount_sign.COMPARED_DETAILS).
+_READING_DETAILS[table_amount_sign.RECEIPT_KEY] = _OUTCOME_DETAILS | table_amount_sign.COMPARED_DETAILS
 
 
 def _reading_details(names):
@@ -2838,6 +2853,8 @@ def _reading_off(name, request):
     """
     if name == table_import.CELL_READING_RECEIPT_KEY:
         return {"cell_reading": False}
+    if name == table_amount_sign.RECEIPT_KEY:
+        return {"amount_sign": False}
     return {"structure_reading": False}
 
 
@@ -2849,11 +2866,13 @@ def _readings_off(names, request):
     return options
 
 
-_READING_NAMES = {table_import.CELL_READING_RECEIPT_KEY: "单元格读法", table_structure_reading.RECEIPT_KEY: "表格结构读法"}
+_READING_NAMES = {table_import.CELL_READING_RECEIPT_KEY: "单元格读法", table_structure_reading.RECEIPT_KEY: "表格结构读法",
+                  table_amount_sign.RECEIPT_KEY: "金额正负号的收付读法"}
 _REPREVIEW_READINGS = "_repreview_readings"
 # Keys sessions saved before the readings dictionary carried.
 _LEGACY_READING_KEYS = {table_import.CELL_READING_RECEIPT_KEY: table_import.CELL_READING_KEY,
-                        table_structure_reading.RECEIPT_KEY: table_structure_reading.SESSION_KEY}
+                        table_structure_reading.RECEIPT_KEY: table_structure_reading.SESSION_KEY,
+                        table_amount_sign.RECEIPT_KEY: table_amount_sign.SESSION_KEY}
 
 
 def _current_readings():
@@ -2900,6 +2919,8 @@ def _refuse_changed_readings(parsed, request, pending, former, import_id):
     for name in pending:
         if name == table_structure_reading.RECEIPT_KEY and not _structure_reading_profile(parsed):
             continue
+        if name == table_amount_sign.RECEIPT_KEY and table_amount_sign.AFFECTED not in (plan or {}):
+            continue  # The amount-sign reading did not read this source (a frozen profile).
         if name == table_import.CELL_READING_RECEIPT_KEY:
             if plan is None:
                 continue
@@ -2997,8 +3018,11 @@ def _run(import_id):
                         # those fail too. Which pending reading fails cannot
                         # be told, so several are named together (review of
                         # 26da7f0).
-                        concerned = [name for name in pending if name != table_structure_reading.RECEIPT_KEY
-                                     or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)]
+                        # The amount-sign reading only reinterprets rows a
+                        # parse read; it never makes a source unreadable.
+                        concerned = [name for name in pending if name != table_amount_sign.RECEIPT_KEY and (
+                                     name != table_structure_reading.RECEIPT_KEY
+                                     or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES))]
                         if not concerned:
                             raise
                         _close_staging(former(**_readings_off(concerned, request)))
@@ -3158,6 +3182,8 @@ def _run(import_id):
                 receipt["readings"] = provenance["readings"]
             db.x("insert into import_source_operations(case_id,source_id,batch_id,active) values (?,?,?,true)",
                  [session["case_id"], import_id, receipt["batch_id"]])
+            if "readings" in provenance:
+                receipt["readings"] = provenance["readings"]
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 db.x("insert into evidence_sources(case_id,source_id,batch_id,active) values (?,?,?,true)", [session["case_id"], import_id, receipt["batch_id"]])
             if provenance["parser_version"] in evidence_resolution.OCCURRENCE_PROFILES:
@@ -3349,6 +3375,30 @@ def _previous_ordinary_money(session, stored, profile):
                                                    "reference_policy", _REFERENCE_COLUMNS_TRIAL)))
 
 
+def _standalone_table(source, **options):
+    """Parse one table upload. A complete 32-column bank feedback CSV is read
+    with the same strict reversal pairing as inside an archive (review H1,
+    甲): format, not carrier, decides; its pairs are stated as D6 pairs."""
+    if options.get("suffix", "").lower() != ".csv" or not options.get("_amount_sign"):
+        return table_import.parse(source, **options)
+    options["_strict_pairing"] = frozenset({table_import.BANK_FEEDBACK_32_COLUMNS})
+    plan = table_import.parse(source, **options)
+    # A complete 32-column header always carries its pairing hand-off, even
+    # when the reading decides nothing itself (review NOFALL).
+    if table_amount_sign.FALLBACK not in plan:
+        return plan
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        payload = bytes(source)
+    else:
+        source.seek(0)
+        payload = source.read()
+
+    def reparse(overrides):
+        return table_import.parse(io.BytesIO(payload), **options, _amount_sign_overrides=overrides)
+    from app import table_cancellations
+    return table_cancellations.resolve_strict(plan, payload, reparse, record=False)
+
+
 def _previous_money_equivalent(session, stored, columns, profile, manifest):
     if (not manifest or session["surface"] != "v1" or profile != table_import.VOUCHER_REFERENCE_PROFILE
             or not _previous_ordinary_money(session, stored, profile)):
@@ -3370,6 +3420,7 @@ def _previous_money_equivalent(session, stored, columns, profile, manifest):
             plan = table_import.parse(original, suffix=session["suffix"], profile=profile,
                                       mode=session["mode"] if overrides else None, mapping=mapping if overrides else None,
                                       _auto_event_profile=True, _manual_mapping_evidence=overrides, _prove_previous_money=True,
+                                      _amount_sign=table_amount_sign.session_read(stored),
                                       _structure_reading=_session_reading(stored, table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION,
                                       _source_name=session["filename"])
     except table_import.TableImportError:
@@ -3517,7 +3568,8 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
                    _structure_reading=_session_reading(stored, table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION,
                    _source_name=session["filename"],
                    voucher_reference=stored.get("reference_policy") is not None,
-                   reference_policy=stored.get("reference_policy"), _manual_mapping_evidence=overrides)
+                   reference_policy=stored.get("reference_policy"), _manual_mapping_evidence=overrides,
+                   _amount_sign=table_amount_sign.session_read(stored))
     try:
         plans = [table_import.parse(original, profile=version, **options) for version in (profile, updated)]
     except table_import.TableImportError:
@@ -3732,7 +3784,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                 request[_HISTORY_ADMISSION] = stored[_HISTORY_ADMISSION]
             if SOURCE_CURRENCY_INTERPRETATION_KEY in stored:
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = stored[SOURCE_CURRENCY_INTERPRETATION_KEY]
-            for key in (READINGS_KEY, table_import.CELL_READING_KEY, table_structure_reading.SESSION_KEY):
+            for key in (READINGS_KEY, table_import.CELL_READING_KEY, table_structure_reading.SESSION_KEY,
+                        table_amount_sign.SESSION_KEY):
                 if key in stored:
                     request[key] = stored[key]
             if _stored_bank_name_policy(stored):

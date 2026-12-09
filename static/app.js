@@ -1760,9 +1760,12 @@ function initGraph() {
       // whose 同侧 column lists the pairs (one dot per edge, D7).
       const drawn = state.graphView.mirrorDotEdges?.get(edgeKey(ev.item.getModel())) || [];
       const review = hit => hit.kind === 'same_side' || hit.kind === 'trace';
-      const hits = drawn.filter(hit => !review(hit)), anchor = drawn.find(review);
+      const question = hit => hit.kind === 'direction_question' || hit.kind === 'possible_reversal';
+      const hits = drawn.filter(hit => !review(hit) && !question(hit)), anchor = drawn.find(review);
+      const asked = drawn.find(question);
       if (hits.length) requestMirrorJudgment('dot', hits);
       else if (anchor) void openContext(String(anchor.anchor)).catch(() => {});
+      else if (asked) void openDirectionQuestion(String(asked.anchor)).catch(() => {});
       return;
     }
     c.focus?.({ preventScroll: true });
@@ -2303,8 +2306,20 @@ const MIRROR_DOT_SHAPES=['funds-mirror-dot-target','funds-mirror-dot'];
 function syncMirrorDot(item,key,model,placed) {
   const group=item.getContainer?.(), children=group?.get?.('children')||[];
   const existing=MIRROR_DOT_SHAPES.map(name=>children.find(shape=>shape.get('name')===name));
-  const box=placed?.bbox, view=state.graphView;
-  if(!view.mirrorDotEdges?.has(key)||view.exportDepth||model.label===undefined||!box
+  const box=placed?.bbox, view=state.graphView, hits=view.mirrorDotEdges?.get(key);
+  // A source relation without money has no amount label: its direction
+  // question's dot sits on the line's midpoint instead.
+  const middle=hits?.some(hit=>hit.kind==='direction_question')&&(model.data||model).kind==='source_ledger'
+    ?item.getKeyShape?.()?.getPoint?.(.5):null;
+  if(middle&&!view.exportDepth&&Number.isFinite(middle.x)&&Number.isFinite(middle.y)){
+    const attrs=[{x:middle.x,y:middle.y,r:7,fill:'rgba(0,0,0,0)',cursor:'pointer'},{x:middle.x,y:middle.y,r:2.5,fill:'#ffb81c',stroke:'#7a4b00',lineWidth:.8,cursor:'pointer'}];
+    MIRROR_DOT_SHAPES.forEach((name,index)=>{
+      if(existing[index]){existing[index].attr(attrs[index]);existing[index].show?.();}
+      else group?.addShape?.('circle',{name,capture:true,attrs:attrs[index]});
+    });
+    return;
+  }
+  if(!hits||view.exportDepth||model.label===undefined||!box
     ||![box.minX,box.maxX,box.minY].every(Number.isFinite)) { existing.forEach(shape=>shape?.remove?.(true)); return; }
   const lines=String(model.label).split('\n');
   // The label is centred: with time or summary lines, the amount line is narrower.
@@ -3273,7 +3288,8 @@ function renderGraph(rebinding = null) {
     ? FundsGraphPresentation.displayData(scoped, state.presentation) : scoped;
   const g = window.FundsInvestigation?.scopeGraph?.(filtered, projected) || filtered;
   view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending),
-    sameSideDotEdgeHits(g.edges, full.same_side_pending), traceDotEdgeHits(g.edges, full.trace_pending));
+    sameSideDotEdgeHits(g.edges, full.same_side_pending), traceDotEdgeHits(g.edges, full.trace_pending),
+    directionQuestionDotHits(g.edges));
   view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length)).map(n => n.account));
   updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), full.undrawn, full.trace_stale);
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
@@ -5094,6 +5110,23 @@ function sameSideDotEdgeHits(edges, pending) {
   return hits;
 }
 
+/* Source relations (no money) holding a row whose direction the rules and
+ * the decision channel (2+1) left undecided: the yellow dot opens that row's
+ * detail, whose note names the original cells and why. No user direction
+ * choice is offered (ruling of 2026-12-04). */
+function directionQuestionDotHits(edges) {
+  const hits = new Map();
+  for (const edge of edges || []) {
+    const ids = edge?.kind === 'source_ledger' ? (edge.direction_question?.ids || []).map(String) : [];
+    if (ids.length) hits.set(edgeKey(edge), [{ kind: 'direction_question', anchor: ids[0], ids }]);
+    // A money relation holding a pair the strict reversal pairing refused:
+    // both rows count by their proven directions; the dot opens why.
+    const suspects = edge && edge.kind !== 'source_ledger' ? (edge.possible_reversal?.ids || []).map(String) : [];
+    if (suspects.length) hits.set(edgeKey(edge), [{ kind: 'possible_reversal', anchor: suspects[0], ids: suspects }]);
+  }
+  return hits;
+}
+
 /* Anchors of a traced step the rule could not decide (F31): nothing was drawn
  * for that step, and the anchor's edge carries the dot, which opens the trace
  * review at the anchor. */
@@ -5106,6 +5139,11 @@ function traceDotEdgeHits(edges, pending) {
     if (anchor != null) hits.set(edgeKey(edge), [{ anchor, kind: 'trace' }]);
   }
   return hits;
+}
+
+async function openDirectionQuestion(id) {
+  await openContext(id);
+  if (state.ctx?.data?.review?.token && String(state.ctx.flowId) === String(id)) await openContextRecord(id, null);
 }
 
 function mergeDotHits(...maps) {

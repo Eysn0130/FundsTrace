@@ -8,6 +8,7 @@ import pytest
 from app import case_packages, feedback_import
 from test_feedback_import_api import archive, complete, preview, transaction
 from test_feedback_package import _archive, _members, _mutate
+from package_formats import layered
 
 # These regressions exercise historical feedback profiles, not new native28 intake.
 pytestmark = pytest.mark.usefixtures("legacy_feedback_reader")
@@ -151,7 +152,7 @@ def test_cancellation_package_round_trip_preserves_effective_exclusion_and_ids_r
     import_version(client, cid, content, monkeypatch, feedback_import.PREVIOUS_PROFILE)
     import_version(client, cid, content, monkeypatch, feedback_import.CANCELLATION_PROFILE)
     package, _ = case_packages.export_package(cid)
-    assert json.loads(_members(package)["meta.json"])["format"] == 6
+    assert layered(json.loads(_members(package)["meta.json"])) == 6
     result = case_packages.import_package(package)
     restored = result["case_id"]
     assert restored != cid

@@ -18,7 +18,9 @@ def raw_observations():
         "交易对手账卡号": "SYN-COUNTER-Y" if index == 2 else "SYN-COUNTER-X",
         "对手户名": "SYN counter", "对手开户银行": "SYN counter bank"})
         for index, value in enumerate(("12.34", "0.02", "3.21"))]
-    rows.append(unknown("0.00", **{"交易流水号": "SYN-RAW-ZERO", "交易账号": "SYN-RAW-OWN-0", "交易卡号": "SYN-RAW-CARD-0", "收付标志": "-\t"}))
+    # An unmapped code. F6 (2026-12-04) reads "-" as a written outflow, so
+    # this zero row carries "*" instead.
+    rows.append(unknown("0.00", **{"交易流水号": "SYN-RAW-ZERO", "交易账号": "SYN-RAW-OWN-0", "交易卡号": "SYN-RAW-CARD-0", "收付标志": "*\t"}))
     return rows
 
 
@@ -38,7 +40,7 @@ def test_unknown_direction_keeps_known_counterparty_and_unmapped_code_as_source_
         assert row["payer_account"] == row["payee_account"] == ""
         info = row["source_ledger"]
         assert info["direction"] == "unknown"
-        assert info["source_direction"] == ("-\t" if row["trade_no"] == "SYN-RAW-ZERO" else "\t")
+        assert info["source_direction"] == ("*\t" if row["trade_no"] == "SYN-RAW-ZERO" else "\t")
         assert info.get("counter_account", "") == ("" if row["trade_no"] == "SYN-RAW-ZERO" else "SYN-COUNTER-Y" if row["trade_no"] == "SYN-RAW-2" else "SYN-COUNTER-X")
     response = client.get(base + "/flows", params={"account": "SYN-COUNTER-X"})
     assert response.status_code == 200, response.text
@@ -62,7 +64,7 @@ def test_unknown_direction_keeps_known_counterparty_and_unmapped_code_as_source_
         records = [dict(zip(values[0], row)) for row in values[1:]]
         assert len(records) == 4
         assert {row['来源对方账号'] for row in records} == {None, 'SYN-COUNTER-X', 'SYN-COUNTER-Y'}
-        assert {row['来源标注方向'] for row in records} == {'\t', '-\t'}
+        assert {row['来源标注方向'] for row in records} == {'\t', '*\t'}
         assert {row['来源对方开户行'] for row in records} == {None, 'SYN counter bank'}
     assert client.get(base + f"/sources/{view['import_id']}/file").content == raw
     packed = client.get(f"/api/cases/{cid}/export")

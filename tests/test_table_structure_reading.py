@@ -250,7 +250,12 @@ def test_a_posted_amount_beside_the_transaction_amount_is_not_a_second_payment(c
     head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易币种", "交易流水号", "入账金额", "入账币种"]
     rows = [["2026-01-05 10:00:00", "SYN-SRC", "000123", "出", "10.00", "USD", "SYN-X", "71.20", "CNY"]]
     view = preview(client, case, lines(head, *rows))
-    assert view["table_summary"]["accepted"] == 1 and view["table_summary"]["currency_totals"] == {"USD": "10.00"}
+    # Ruling (F53, confirmed 2026-12-04): where 入账金额/入账币种 stand beside
+    # 交易金额/交易币种, statistics count the booked amount in the booked
+    # currency once; the transaction amount stays on the record as traceable
+    # evidence and is never counted again. A table's own booked (or account)
+    # currency is used; without one the booked amount is CNY.
+    assert view["table_summary"]["accepted"] == 1 and view["table_summary"]["currency_totals"] == {"CNY": "71.20"}
     assert "income_amt" not in view["mapping"]
 
 
@@ -1237,9 +1242,11 @@ def test_a_committed_source_records_its_reading_through_a_package_round_trip(cli
     case = make_case()
     view = preview(client, case, lines(HEAD, *ROWS))
     job = complete(client, case, view)
-    # The cell reading shares the readings layer (merge of the cell-format branch).
+    # Each reading the session used is recorded: the cell reading and the
+    # amount-sign reading share the readings layer.
     expected = {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY,
-                table_import.CELL_READING_RECEIPT_KEY: table_import.cell_reading_policy(table_import.CELL_READING_VERSION)}
+                table_import.CELL_READING_RECEIPT_KEY: table_import.cell_reading_policy(table_import.CELL_READING_VERSION),
+                "amount_sign": "amount-sign-reading-v2"}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     page = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/records").json()
     assert page["readings"] == expected

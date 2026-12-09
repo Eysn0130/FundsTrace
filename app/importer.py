@@ -794,7 +794,9 @@ def _ledger_key(books, r, default_currency=""):
 # summaries) of table_import.CELL_READING_KEY; versions 1-6 were interim
 # builds and are never committed.
 SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "table-structure-reading-v2"}),
-                   "cell_reading": frozenset({"cell-reading-v7"})}
+                   "cell_reading": frozenset({"cell-reading-v7"}),
+                   # v2 (F69) adds the reversal marks; v1 sources keep their record.
+                   "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2"})}
 
 
 def valid_readings(readings):
