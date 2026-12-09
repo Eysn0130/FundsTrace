@@ -1,7 +1,7 @@
 // The 成果 page reads only the files Agent turns leave in the case's private
 // working folder. Identifiers are workspace-relative paths; absolute paths stay
 // in Main. Hidden, temporary and linked entries are never listed or served.
-import { lstat, open, readdir, unlink } from 'node:fs/promises';
+import { lstat, open, readdir, rename } from 'node:fs/promises';
 import path from 'node:path';
 
 const LIMIT = 2000, DEPTH = 6;
@@ -51,16 +51,28 @@ export async function resolveOutput(work, id) {
   return info.isFile() ? current : null;
 }
 
-export async function readOutput(work, id) {
+/** Rename a listed file in place (same folder); the new name must be a plain, visible file name that is not taken. */
+export async function renameOutput(work, id, name) {
   const file = await resolveOutput(work, id);
-  if (!file) return null;
-  const handle = await open(file, 'r');
-  try { return {name: path.basename(file), bytes: await handle.readFile()}; } finally { await handle.close(); }
+  if (!file || typeof name !== 'string') return null;
+  name = name.trim();
+  if (!name || name.length > 255 || /[\\/:*?"<>|\0]/.test(name) || hidden(name) || name === '.' || name === '..') return null;
+  const target = path.join(path.dirname(file), name);
+  if (target === file) return id;
+  if (await lstat(target).catch(() => null)) return null;
+  await rename(file, target);
+  return id.split('/').slice(0, -1).concat(name).join('/');
 }
 
-export async function deleteOutput(work, id) {
+// Files the system may open in their default application: documents, sheets, slides, images and plain text.
+// Programs, scripts, shortcuts and web pages (which could run code or go online) are never handed to the system.
+const openable = new Set(['doc','docx','xls','xlsx','ppt','pptx','pdf','rtf','odt','ods','odp','csv','tsv','txt','md','markdown','json','png','jpg','jpeg','gif','webp','bmp']);
+export const systemOpenable = name => openable.has(path.extname(name).slice(1).toLowerCase());
+
+/** Move a listed file to the system trash through the host's trash function (recoverable there). */
+export async function trashOutput(work, id, trash) {
   const file = await resolveOutput(work, id);
   if (!file) return false;
-  await unlink(file);
+  await trash(file);
   return true;
 }

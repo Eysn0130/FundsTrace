@@ -18,6 +18,33 @@ window.__ModuleLoader__.load({
         const managed = {'#fundstrace-plugins': 'plugins', '#fundstrace-schedules': 'schedules'}[location.hash];
         if (managed) return mountManagement(ctx, managed);
         const Empty = () => null;
+        // The panel's 本案文件 menu sorts and draws files the way upstream does: its own file-type classification
+        // and the same file-type glyphs its tabs and file tree show (rendered once per kind, then reused).
+        const primitives = require('@deepseek-ai/dsh-client-ui-primitives/client');
+        const {createElement} = require('react'), {flushSync} = require('react-dom'), {createRoot} = require('react-dom/client');
+        const glyphs = new Map();
+        const glyphOf = kind => {
+          if (!glyphs.has(kind)) {
+            // Rendered here, then carried out with upstream's resolved colours inlined (its classes stay in this frame).
+            const box = document.createElement('div'), root = createRoot(box);
+            box.style.cssText = 'position:fixed;left:-99px;top:0;visibility:hidden';
+            document.body.append(box);
+            flushSync(() => root.render(createElement(primitives.FileTypeIcon, {kind, size: 16})));
+            const svg = box.querySelector('svg');
+            if (svg) {
+              svg.style.color = getComputedStyle(svg).color;
+              for (const node of svg.querySelectorAll('[fill^="var("]')) node.setAttribute('fill', getComputedStyle(node).fill);
+              svg.removeAttribute('class');
+            }
+            glyphs.set(kind, box.innerHTML); root.unmount(); box.remove();
+          }
+          return glyphs.get(kind);
+        };
+        window.FundsFileTypes = Object.freeze({
+          classify: names => names.map(name => primitives.classifyFileType(String(name))),
+          glyph: kind => glyphOf(String(kind)),
+          icon: id => { const symbol = document.getElementById(String(id)); return symbol?.tagName.toLowerCase() === 'symbol' ? symbol.outerHTML : ''; },
+        });
         // Each replaced surface has a FundsTrace counterpart in the parent panel.
         for (const name of ['sidebar', 'conversation.header',
           'conversation.hero.brand.mark', 'conversation.hero.workspace', 'conversation.hero.agentPreset']) {
@@ -204,7 +231,8 @@ window.__ModuleLoader__.load({
           const show = async () => {
             let target;
             try { target = JSON.parse(decodeURIComponent(location.hash.slice('#ft-preview='.length))); } catch { return; }
-            if (!target?.sessionId || !String(target.address).startsWith('dsh-resource://')) return;
+            const page = ['files', 'terminal', 'browser'].includes(target?.tab) ? target.tab : null;
+            if (!target?.sessionId || (!page && !String(target.address).startsWith('dsh-resource://'))) return;
             // Startup restoration may replace an early navigation; open once the Session is listed.
             for (let i = 0; i < 100 && !ctx.sessions.list.getSnapshot().ids.includes(target.sessionId); i++) await wait(100);
             for (let i = 0; i < 20 && !binding(target.sessionId); i++) {
@@ -216,7 +244,9 @@ window.__ModuleLoader__.load({
             await wait(100);
             const params = Number.isSafeInteger(target.params?.index) ? {index: target.params.index} : undefined;
             // Upstream's tab strip keeps every opened file and comparison, as in the desktop app.
-            ctx.sidebarRight.openResource(target.address, {revealIfOpened: true, ...(params ? {params} : {})});
+            // 本案文件's 全部文件, 终端 and 浏览器 open upstream's own pages; files open as resources.
+            if (page) ctx.sidebarRight.openTab(page);
+            else ctx.sidebarRight.openResource(target.address, {revealIfOpened: true, ...(params ? {params} : {})});
             window.parent?.postMessage({type: 'fundstrace-preview:shown', address: target.address}, location.origin);
             await wait(100);
             if (!ctx.sidebarRight.isExpanded()) ctx.sidebarRight.toggleExpanded();
@@ -242,7 +272,18 @@ window.__ModuleLoader__.load({
           const naming = new MutationObserver(name);
           naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label']});
           window.addEventListener('click', back, true);
-          ctx.effect(() => () => { naming.disconnect(); window.removeEventListener('click', back, true); }, 'fundstrace: preview back');
+          // A file moved to the trash from 本案文件 closes its open tab here.
+          const closeFile = event => {
+            if (event.origin !== location.origin || event.source !== window.parent || event.data?.type !== 'fundstrace-preview:close') return;
+            const wanted = '/' + String(event.data.path || '');
+            for (const record of ctx.sidebarRight.tabsIn?.(current) || []) {
+              const address = String(record.address ?? record.resource?.address ?? '');
+              let decoded = ''; try { decoded = decodeURIComponent(address); } catch { continue; }
+              if (address.startsWith('dsh-resource://file/') && decoded.endsWith(wanted)) ctx.sidebarRight.close(record.id);
+            }
+          };
+          window.addEventListener('message', closeFile);
+          ctx.effect(() => () => { naming.disconnect(); window.removeEventListener('click', back, true); window.removeEventListener('message', closeFile); }, 'fundstrace: preview back');
           const escape = event => { if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('[role=dialog],[role=menu]')) window.parent.postMessage({type: 'fundstrace-preview:escape'}, location.origin); };
           window.addEventListener('keydown', escape);
           // Public theme tokens take the FundsTrace appearance variables (resolved in the parent page).

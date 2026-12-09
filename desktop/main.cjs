@@ -385,7 +385,7 @@ else {
             entries:[{id:'fundstrace-synthetic',name:path.join(__dirname,'harness/tests/synthetic-model.mjs')}],
             overlay:'- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n',
           } : undefined});
-        agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost});
+        agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell});
         origin = agentGateway.origin;
         ipcMain.handle('fundstrace:agent-open', (event, caseId) => {
           if (!updates.allowed(event, origin, owned) || quitting || typeof caseId !== 'string') throw Error('案件不可用');

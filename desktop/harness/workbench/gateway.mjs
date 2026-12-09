@@ -3,8 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listOutputs, readOutput, deleteOutput } from './outputs.mjs';
-import { readTable } from './table.mjs';
+import { listOutputs, resolveOutput, renameOutput, trashOutput, systemOpenable } from './outputs.mjs';
 
 const desktopHeader = 'x-fundstrace-desktop';
 const ownerHeader = 'x-ft-owned-view';
@@ -36,7 +35,7 @@ function forward(incoming, port, pathname, credentials, upgrade = false) {
   return http.request({ hostname:'127.0.0.1', port, path:pathname, method:incoming.method, headers, agent:false });
 }
 
-export async function createGateway({ backendOrigin, bootstrap, startHost }) {
+export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system }) {
   const backend = new URL(backendOrigin);
   if (backend.hostname !== '127.0.0.1' || backend.protocol !== 'http:') throw Error('Expected a local sidecar');
   const owners = new Map(), keys = new Map();
@@ -77,26 +76,18 @@ export async function createGateway({ backendOrigin, bootstrap, startHost }) {
     const url = new URL(target,'http://local'), action = url.pathname.slice((prefix+'outputs/').length);
     const json = (status,value) => res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(value));
     if (action === 'list' && req.method === 'GET') { json(200,await listOutputs(host.work)); return; }
-    if (action === 'file' && req.method === 'GET') {
-      const file = await readOutput(host.work,url.searchParams.get('id'));
-      if (!file) { res.writeHead(404).end(); return; }
-      res.writeHead(200,{'content-type':'application/octet-stream','cache-control':'no-store','x-content-type-options':'nosniff',
-        'content-disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(file.name)}).end(file.bytes);
-      return;
-    }
-    if (action === 'table' && req.method === 'GET') {
-      const file = await readOutput(host.work,url.searchParams.get('id'));
-      if (!file) { res.writeHead(404).end(); return; }
-      const table = readTable(file.bytes,file.name);
-      if (!table) { res.writeHead(415).end(); return; }
-      json(200,table);
-      return;
-    }
-    if (action === 'delete' && req.method === 'POST') {
+    // 本案文件 row actions: only listed files inside this case's working folder; the host's shell does the rest.
+    if (req.method === 'POST' && ['rename','trash','reveal','open'].includes(action)) {
       let body = '';
       for await (const chunk of req) { body += chunk; if (body.length > 4096) { res.writeHead(413).end(); return; } }
-      let id; try { id = JSON.parse(body).id; } catch { res.writeHead(400).end(); return; }
-      json(200,{deleted:await deleteOutput(host.work,id)});
+      let input; try { input = JSON.parse(body); } catch { res.writeHead(400).end(); return; }
+      if (action === 'rename') { json(200,{id:await renameOutput(host.work,input.id,input.name)}); return; }
+      if (action === 'trash') { json(200,{trashed:await trashOutput(host.work,input.id,file => system.trashItem(file)).catch(() => false)}); return; }
+      const file = await resolveOutput(host.work,input.id);
+      if (!file) { json(200,{done:false}); return; }
+      if (action === 'reveal') { system.showItemInFolder(file); json(200,{done:true}); return; }
+      if (!systemOpenable(file)) { json(200,{done:false,reason:'type'}); return; }
+      json(200,{done:!(await system.openPath(file))});
       return;
     }
     res.writeHead(404).end();
