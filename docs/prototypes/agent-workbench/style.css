@@ -246,7 +246,9 @@ html[data-ft-theme=light] button:hover { color:var(--text-primary); }
 /* Live sessions type into the upstream composer (all of its interactions); the case/canvas row rests on its top edge. */
 html[data-upstream-composer] footer{bottom:var(--upstream-top,18px)}
 html[data-upstream-composer] footer .composer{display:none}
-html[data-upstream-composer] footer .scope{margin-bottom:0;padding-bottom:3px}
+html[data-upstream-composer] footer .scope{box-sizing:border-box;height:34px;margin:0 28px;padding:4px 8px;gap:12px;border-radius:16px 16px 0 0}
+html[data-upstream-composer] footer .scope-trigger{padding:0 2px;gap:4px}
+html[data-upstream-composer] footer .scope-trigger svg{width:16px;height:16px}
 html[data-upstream-composer] footer :is(#commandState,#sessionMode){display:none}
 html[data-upstream-menu] footer .scope{visibility:hidden}
 
