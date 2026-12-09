@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
-import { syntheticProvider } from './policy.mjs';
+import { syntheticProvider, localProvider } from './policy.mjs';
 
 const forbiddenServices = [
-  'terminalController', 'pluginManager', 'pluginMarket', 'deepseekAccount', 'cliAccounts', 'mcpAccounts',
+  'terminalController', 'pluginMarket', 'deepseekAccount', 'cliAccounts', 'mcpAccounts',
   'mcpManager', 'remoteConnection', 'productTelemetry', 'productAnalytics', 'sessionTelemetry',
-  'officeKit', 'schedule', 'sessionLogDeepSeek', 'sessionFeedback', 'messageFeedback', 'dynamicCordisRunner'
+  'officeKit', 'sessionLogDeepSeek', 'sessionFeedback', 'messageFeedback', 'dynamicCordisRunner'
 ];
 const forbiddenClients = [
-  'ui-sidebar-terminal', 'ui-sidebar-browser', 'ui-plugin-market', 'ui-plugin-manager', 'ui-plugin-recommendations',
+  'ui-sidebar-terminal', 'ui-sidebar-browser', 'ui-plugin-market', 'ui-plugin-recommendations',
   'ui-settings-account', 'ui-account-notifications', 'ui-connector-account', 'ui-settings-session-log',
-  'product-analytics', 'ui-sidebar', 'ui-schedule', 'ui-cordis', 'remote-connection', 'ui-message-feedback', 'ui-settings-web-search'
+  'product-analytics', 'ui-sidebar', 'ui-cordis', 'remote-connection', 'ui-message-feedback', 'ui-settings-web-search'
 ].map(name => '@deepseek-ai/dsh-client-' + name);
 const blockedTools = new Set([
   'tool-bash', 'tool-pwsh', 'tool-bash-persistent', 'tool-pwsh-persistent', 'terminal', 'terminal-bash',
@@ -17,7 +17,7 @@ const blockedTools = new Set([
 ].map(name => '@deepseek-ai/dsh-' + name));
 
 /** Call after appReady, outside plugin activation. Inspects live host state without creating sessions or making requests. */
-export async function readHarnessPolicy(ctx, {syntheticModel} = {}) {
+export async function readHarnessPolicy(ctx, {syntheticModel, localModel} = {}) {
   const required = name => {
     const value = ctx.get(name);
     assert.ok(value, 'Missing Host service ' + name);
@@ -44,7 +44,9 @@ export async function readHarnessPolicy(ctx, {syntheticModel} = {}) {
   assert.deepEqual(web, {search: [], fetch: []}, 'An outbound web provider is registered');
   const llm = required('llm');
   const providers = llm.listProviders().map(row => row.id);
-  assert.deepEqual(providers, syntheticModel === undefined ? [] : [syntheticProvider], 'Unexpected active model provider');
+  const expected = syntheticModel !== undefined ? [syntheticProvider] : localModel ? [localProvider] : [];
+  assert.deepEqual(providers, expected, 'Unexpected active model provider');
+  for (const service of ['pluginManager', 'schedule']) assert.ok(ctx.get(service), 'Missing Host service ' + service);
   if (syntheticModel !== undefined) {
     // Only the audited, memory-only adapter is admitted to discovery.
     const models = await llm.listModels(syntheticProvider);

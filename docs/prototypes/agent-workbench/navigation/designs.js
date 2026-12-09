@@ -14,9 +14,11 @@ const directions = {
   C: ['案件概览','左边选择条目，右边直接编辑。图中展示子智能体的运行限制与模型选择。','以任务及其运行时间线组织页面，优先回查结果与证据。'],
 };
 const pluginNames={A:'四卡总览',B:'双栏设置',C:'列表与详情'};
+const mode={A:'list',B:'rail',C:'case'};
 const params = new URLSearchParams(location.search);
 let variant = Object.hasOwn(directions,params.get('variant')) ? params.get('variant') : 'A';
 let view = Object.hasOwn(pages,params.get('view')) ? params.get('view') : 'plugins';
+const host = parent!==window && parent.location.origin===location.origin ? parent.agentPreviewDock : null;
 const link=(v,p)=>'?'+new URLSearchParams({variant:v,view:p});
 function draw(){
   const art = ['threads','plugins','tasks'].includes(view) ? variant+'-'+view : view==='icons'?'icon-family':view;
@@ -27,6 +29,10 @@ function draw(){
   const label=(common?'共用':variant+' · '+variantLabel(variant))+' · '+pages[view][0];
   document.title=label+' · 循迹设计稿';
   document.querySelector('#board').src=url;document.querySelector('#board').alt=label;
+  const calendar=variant==='B'&&view==='tasks';
+  const live=document.querySelector('#scheduleBoard');
+  if(calendar&&!live.hasAttribute('src'))live.src='feature-page.html?page=tasks&gallery=1';
+  live.hidden=!calendar;document.querySelector('#board').hidden=calendar;
   document.querySelector('#original').href=url;
   const description=view==='plugins'?directions[variant][1]:view==='tasks'?directions[variant][2]:pages[view][1];
   document.querySelector('#caption').textContent=label+'　｜　'+description;
@@ -37,5 +43,9 @@ function draw(){
     if(v===variant&&p===view)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');
     a.onclick=e=>{if(e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;e.preventDefault();variant=v;view=p;history.replaceState(null,'',link(v,p));draw()};
   }
+  const back=document.querySelector('#return');
+  back.href='/synthetic/agent-workbench?case_id=2&navDesign='+mode[variant];
+  if(host)back.onclick=e=>{e.preventDefault();host.closeDesignPage(window,mode[variant])};
 }
 draw();
+window.addEventListener('keydown',e=>{if(e.key==='Escape'&&host)host.closeDesignPage(window,mode[variant])});

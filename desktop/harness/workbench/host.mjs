@@ -7,7 +7,7 @@ import { networkInterfaces } from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHarnessPolicy, verifyHarnessPolicy } from '../policy/policy.mjs';
+import { createHarnessPolicy, verifyHarnessPolicy, localProvider } from '../policy/policy.mjs';
 import { verifyStage, verifyNode } from '../runtime/verify.cjs';
 
 const run = promisify(execFile);
@@ -20,7 +20,9 @@ function confined(node, paths) {
     const profile = '(version 1)(allow default)(deny file-read*)(deny file-write*)(deny network*)(allow file-read-metadata)(allow file-read* (literal "/"))'
       +'(allow file-read* '+read.map(rule).join(' ')+')'
       +'(allow file-read* file-write* '+[paths.home,...paths.testWrite].map(rule).join(' ')+' (literal "/dev/null"))'
-      +'(allow network-bind network-inbound (local ip "localhost:*"))';
+      +'(allow network-bind network-inbound (local ip "localhost:*"))'
+      // Only the local review model's loopback port; no other outbound connection.
+      +(paths.modelPort ? '(allow network-outbound (remote ip "localhost:'+paths.modelPort+'"))' : '');
     return ['/usr/bin/sandbox-exec','-p',profile,node];
   }
   if (process.platform === 'linux' && process.env.CI === 'true'
@@ -37,7 +39,7 @@ async function availablePort() {
 }
 
 // All paths and optional fixture entries come from the development launcher in Main.
-export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture}) {
+export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,localModel}) {
   runtimeDir=await realpath(runtimeDir);
   const node=await verifyNode(nodePath);
   const {cliPath}=await verifyStage(runtimeDir);
@@ -45,9 +47,22 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture}) 
   if (stdout.trim()!=='v24.22.3') throw Error('Unexpected Harness Node version');
   const extraEntries=[
     {id:'fundstrace-peer',name:path.join(adapterRoot,'workbench/auth.mjs')},
-    ...['composer','sidebar','brand'].map(name=>({id:'fundstrace-'+name,name:path.join(adapterRoot,'client',name,'index.js')})),
+    {id:'fundstrace-embed',name:path.join(adapterRoot,'client','embed','index.js')},
     ...(fixture?.entries || []),
   ];
+  // The default foreground model is the local 2+1 review model; users may add API providers in settings.
+  let route, overlay=fixture?.overlay || '';
+  if (!fixture && localModel) {
+    if (!Number.isInteger(localModel.port) || localModel.port<1024 || localModel.port>65535 || !/^[A-Za-z0-9._-]+$/.test(localModel.model)) throw Error('Invalid local model');
+    route={provider:localProvider, model:localModel.model};
+    extraEntries.push({id:'fundstrace-local-model', name:'@deepseek-ai/dsh-llm-pi-ai/provider', config:{
+      // The loopback llama server needs no key; pi-ai still requires a non-empty one.
+      provider:localProvider, displayName:'本机复核模型', api:'openai-completions', apiKeyEnv:'FT_LOCAL_MODEL_KEY',
+      baseURL:'http://127.0.0.1:'+localModel.port+'/v1',
+      models:[{id:localModel.model, name:'Qwen3.5-4B（本机）', contextWindow:32768}],
+    }});
+    overlay='- id: agent-default-model\n  config:\n    provider: '+localProvider+'\n    model: '+localModel.model+'\n';
+  }
   return async ({caseId,identity,signal})=>{
     // Reopen history only for this window and the same case incarnation.
     const digest=createHash('sha256').update(identity).digest('hex');
@@ -58,17 +73,18 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture}) 
     const env={HOME:home,USERPROFILE:home,DSH_HOME:path.join(home,'dsh'),DSH_AGENTS_HOME:path.join(home,'agents'),
       TMPDIR:temp,PATH:path.dirname(node)+':/usr/bin:/bin',DSH_TELEMETRY_DISABLED:'1'};
     if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }
-    const [command,...before]=confined(node,{home,testWrite:fixture?[fixture.gateDir]:[],read:[node,path.dirname(path.dirname(node)),runtimeDir,adapterRoot,...(fixture?.read || [])]});
+    if (route) { env.FT_HARNESS_LOCAL_MODEL=route.model; env.FT_LOCAL_MODEL_KEY='loopback-no-auth'; }
+    const [command,...before]=confined(node,{home,modelPort:route?localModel.port:0,testWrite:fixture?[fixture.gateDir]:[],read:[node,path.dirname(path.dirname(node)),runtimeDir,adapterRoot,...(fixture?.read || [])]});
     const args=[...before,cliPath,'--profile','web'];
     const options={cwd:work,env,signal,timeout:30000,maxBuffer:1024*1024};
     const base=await run(command,[...args,'--dump-default-config'],options);
     const patch=path.join(home,'workbench.yml');
     const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout});
-    const insert=extraEntries.map(e=>'    - id: '+e.id+'\n      name: '+JSON.stringify(e.name)).join('\n');
-    await writeFile(patch,yaml.trimEnd()+'\n'+(fixture?.overlay || '')+'\n- insert:\n'+insert+'\n',{mode:0o600});
+    const insert=extraEntries.map(e=>'    - id: '+e.id+'\n      name: '+JSON.stringify(e.name)+(e.config?'\n      config: '+JSON.stringify(e.config):'')).join('\n');
+    await writeFile(patch,yaml.trimEnd()+'\n'+overlay+'\n- insert:\n'+insert+'\n',{mode:0o600});
     args.push('--patch',patch);
     const merged=await run(command,[...args,'--dump-config'],options);
-    await verifyHarnessPolicy({runtimeDir,dump:merged.stdout,extraEntries,syntheticModel:fixture?.model});
+    await verifyHarnessPolicy({runtimeDir,dump:merged.stdout,extraEntries,syntheticModel:fixture?.model,route});
     const port=await availablePort(), peer=randomBytes(32).toString('hex');
     signal.throwIfAborted();
     const child=spawn(command,[...args,'--host','127.0.0.1','--port',String(port),'--no-open'],

@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto');
 const { pageAllowed } = require('./host-policy.cjs');
 const CHANNEL = 'funds-trace:preferences';
 const labels = new Set(['money', 'time', 'summary', 'currency']);
-const keys = new Set(['fund_case', 'fund_edge_type', 'fund_show_ids', 'fund_show_photos', 'fund_edge_label', 'fund_edge_labels', 'fund_sidebar_width', 'fund_appearance', 'fund_minimap_expanded']);
+const keys = new Set(['fund_case', 'fund_edge_type', 'fund_show_ids', 'fund_show_photos', 'fund_edge_label', 'fund_edge_labels', 'fund_sidebar_width', 'fund_appearance', 'fund_minimap_expanded', 'fund_conversation_shortcuts']);
 
 function readAppearance(value) {
   if (typeof value !== 'string' || value.length > 256) return null;
@@ -32,7 +32,28 @@ function readWindowState(value) {
   } catch { return null; }
 }
 
+// Window actions are a closed set; this preference cannot add commands or accelerators to Main.
+function validConversationShortcuts(raw) {
+  if (typeof raw !== 'string' || raw.length > 6144) return false;
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const keyCode = /^(?:Key[A-Z]|Digit[0-9]|F(?:[1-9]|1[0-9]|2[0-4])|Slash|Comma|Period|Backslash|Backquote|Minus|Equal|BracketLeft|BracketRight|Semicolon|Quote|Enter|Escape|Space|Tab|Backspace|Delete|Arrow(?:Up|Down|Left|Right))$/;
+  try {
+    const doc = JSON.parse(raw);
+    if (!record(doc) || Object.keys(doc).sort().join() !== 'profiles,schemaVersion' || ![1,2].includes(doc.schemaVersion) || !record(doc.profiles)) return false;
+    return Object.entries(doc.profiles).every(([profile, overrides]) => /^(?:web|desktop):(?:macos|windows|linux)$/.test(profile)
+      && record(overrides) && Object.entries(overrides).every(([id,binding]) => {
+        if (!['settings.open','sidebar.left.toggle','session.new','session.search'].includes(id)) return false;
+        if (binding === null) return true;
+        if (!record(binding) || !keyCode.test(binding.code) || typeof binding.code !== 'string' || !Array.isArray(binding.modifiers)) return false;
+        if (!Object.keys(binding).every(k => ['code','secondCode','modifiers'].includes(k))) return false;
+        if (Object.hasOwn(binding,'secondCode') && (doc.schemaVersion < 2 || typeof binding.secondCode !== 'string' || !keyCode.test(binding.secondCode) || binding.secondCode === binding.code)) return false;
+        return binding.modifiers.length <= 5 && binding.modifiers.every(m => ['primary','control','alt','shift','meta'].includes(m));
+      }));
+  } catch { return false; }
+}
+
 function validPreference(key, value) {
+  if (key === 'fund_conversation_shortcuts') return validConversationShortcuts(value);
   if (typeof value !== 'string' || value.length > 256) return false;
   switch (key) {
     case 'fund_appearance': return readAppearance(value) !== null;
@@ -91,6 +112,10 @@ function preferenceRequest(store, event, origin, owned, operation, key, value) {
   if (!sender || sender.isDestroyed() || !owned.has(sender.id) || !frame || frame !== sender.mainFrame || !pageAllowed(frame.url, origin)) return null;
   if (typeof key !== 'string' || !keys.has(key)) return null;
   if (operation === 'get') return store.getItem(key);
+  if (key === 'fund_conversation_shortcuts') {
+    return operation === 'compare-shortcuts' && Array.isArray(value) && value.length === 2
+      && value[0] === store.getItem(key) && validConversationShortcuts(value[1]) && store.setItem(key, value[1]);
+  }
   if (operation === 'set') return validPreference(key, value) && store.setItem(key, value);
   if (operation === 'remove') return store.removeItem(key);
   return null;

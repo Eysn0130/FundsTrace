@@ -15,7 +15,7 @@ from unittest.mock import patch
 from scripts import ci, test as regression
 
 
-GROUPS = ("python", "react", "desktop", "harness")
+GROUPS = ("python", "react", "desktop")
 ROOT = Path(__file__).resolve().parents[1]
 DIGEST = "0" * 64
 
@@ -122,10 +122,10 @@ class ClassificationTests(unittest.TestCase):
             "contracts/openapi-v1.json": flags("python", "react"),
             "app/api/models.py": flags("python", "react"),
             "scripts/export_api_contract.py": flags("python", "react"),
-            "desktop/main.cjs": flags("python", "desktop", "harness"),
-            "desktop/package-lock.json": flags("python", "desktop", "harness"),
-            "desktop_backend.py": flags("python", "desktop", "harness"),
-            "desktop_synthetic.py": flags("python", "desktop", "harness"),
+            "desktop/main.cjs": flags("python", "desktop"),
+            "desktop/package-lock.json": flags("python", "desktop"),
+            "desktop_backend.py": flags("python", "desktop"),
+            "desktop_synthetic.py": flags("python", "desktop"),
             "requirements-desktop.lock": flags("python", "desktop"),
             "scripts/build-windows.ps1": flags("python", "desktop"),
             "scripts/build_desktop_backend.py": flags("python", "desktop"),
@@ -136,32 +136,11 @@ class ClassificationTests(unittest.TestCase):
                 self.assertEqual(ci.classify([path]), expected)
         self.assertEqual(ci.classify(["app/db.py", "frontend/src/App.tsx"]), flags("python", "react"))
 
-    def test_harness_paths_select_the_real_integration(self):
-        for path in ["desktop/harness/client/brand/index.js", "desktop/harness/policy/policy.mjs",
-                     "desktop/harness/runtime/package-lock.json", "desktop/harness/tests/workbench.mjs",
-                     "desktop/preload.cjs", "static/app.js", ".github/workflows/pull-request.yml",
-                     "scripts/ci.py", "requirements-dev.lock", "tests/test_ci.py"]:
-            with self.subTest(path=path):
-                self.assertEqual(ci.classify([path])["harness"], "true")
-        for path in ["desktop/harness/policy/README.md", "desktop/issuer/main.cjs",
-                     "app/parsers/bank.py", "static/graph-labels.js", "frontend/src/App.tsx"]:
-            with self.subTest(path=path):
-                self.assertEqual(ci.classify([path])["harness"], "false")
-
-    def test_workflow_gates_the_macos_electron_entry(self):
-        workflow = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
-        job = workflow.split("\n  harness:\n", 1)[1].split("\n  required:\n", 1)[0]
-        self.assertIn("if: needs.plan.outputs.harness == 'true'", job)
-        self.assertIn("runs-on: macos-15\n", job)
-        self.assertIn("desktop/harness/tests/workbench.mjs", job)
-        self.assertIn("harness: ${{ steps.plan.outputs.harness }}", workflow)
-        self.assertRegex(workflow.split("\n  required:\n", 1)[1], r"needs: \[[^\]]*\bharness\b")
-
     def test_governance_shared_inputs_and_unknown_paths_fail_closed(self):
         paths = [
             "AGENTS.md", "CLAUDE.md", "docs/AGENTS.md", "frontend/CLAUDE.md",
-            "requirements.txt", "requirements-dev.in",
-            "pyproject.toml", ".python-version", "scripts/test.py",
+            "requirements.txt", "requirements-dev.in", "requirements-dev.lock",
+            "pyproject.toml", ".python-version", "scripts/test.py", "scripts/ci.py",
             ".github/workflows/ci.yml", ".gitignore", "new-module/logic.py",
             "docs/examples/verify.py", "docs/examples/result.json",
             "docs/examples/flows.csv", "docs/examples/flows.xlsx",
@@ -169,7 +148,7 @@ class ClassificationTests(unittest.TestCase):
         ]
         for path in paths:
             with self.subTest(path=path):
-                self.assertEqual(ci.classify([path]), flags("python", "react", "desktop"))
+                self.assertEqual(ci.classify([path]), flags(*GROUPS))
 
 
 class GitDiffTests(unittest.TestCase):
@@ -229,7 +208,7 @@ class GitDiffTests(unittest.TestCase):
 
 class GateTests(unittest.TestCase):
     def test_docs_only_and_every_required_group_combination_pass(self):
-        for mask in range(1 << len(GROUPS)):
+        for mask in range(8):
             groups = [group for index, group in enumerate(GROUPS) if mask & (1 << index)]
             with self.subTest(groups=groups):
                 ci.check_gate(needs_for(*groups))
@@ -327,7 +306,7 @@ class CommandTests(unittest.TestCase):
             ) as changed, redirect_stdout(stdout):
                 result = ci.main(["plan", "--base", "a" * 40, "--head", "b" * 40])
             self.assertEqual(result, 0)
-            self.assertEqual(output.read_text(encoding="utf-8"), "existing=value\npython=false\nreact=true\ndesktop=false\nharness=false\n")
+            self.assertEqual(output.read_text(encoding="utf-8"), "existing=value\npython=false\nreact=true\ndesktop=false\n")
             self.assertIn("1 changed paths", stdout.getvalue())
             self.assertEqual(changed.call_args.args[:2], ("a" * 40, "b" * 40))
 

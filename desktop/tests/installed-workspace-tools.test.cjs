@@ -22,12 +22,13 @@ function workspace({collapsed=false,slotLeft=56,width=1024,scale=1,scrolling=fal
     nodes.set(id,value);if(parent?.children)parent.children.push(value);return value;
   };
   const slotWidth=width-slotLeft,narrow=slotWidth<1200,stacked=slotWidth<720,headerHeight=stacked?72:44,
-    height=collapsed?(stacked?115:87):(stacked?145:narrow?117:137);
+    height=(collapsed?(stacked?115:87):(stacked?145:narrow?117:137))+(scrolling?16:0);
   const slot=node('graphPage',box(slotLeft,0,slotWidth,688));
   const toolbar=node('editorToolbar',box(slotLeft,0,slotWidth*scale,height*scale),slot);
   toolbar.clientWidth=slotWidth;toolbar.style.height=String(height);toolbar.attributes={'data-ribbon-layout':stacked?'stacked':narrow?'narrow':'wide'};
   toolbar.style.getPropertyValue=key=>key==='--toolbar-fit-scale'?String(scale):'';
   toolbar.classList={contains:name=>name==='is-collapsed'&&collapsed};
+  node('ribbonScroll',box(slotLeft+8,height-17,slotWidth-16,16),toolbar).hidden=!scrolling;
   const header=node('ribbon-tabbar',box(slotLeft,0,slotWidth,headerHeight),toolbar);
   const tabs=node('ribbonTabs',box(slotLeft+8,0,tabScroll?120:240,28),header);
   tabs.style.overflowX='auto';tabs.scrollWidth=240;header.selectors.set('#ribbonTabs',tabs);
@@ -68,7 +69,8 @@ async function toolsFixture(options) {
   assert.ok(start>=0&&end>start);
   const fixture=workspace(options),context=vm.createContext({...fixture,assert});
   vm.runInContext(source.slice(start,end),context);
-  return {...fixture,read:()=>context.readWorkspaceTools(),verify:()=>context.verifyWorkspaceToolReachability(context.readWorkspaceTools),
+  return {...fixture,expectedToolbarHeight:context.expectedToolbarHeight,
+    read:()=>context.readWorkspaceTools(),verify:()=>context.verifyWorkspaceToolReachability(context.readWorkspaceTools),
     readImport:()=>context.readImportEntry(),check:value=>context.assertWorkspaceTools(value,{tab:'common',collapsed:options?.collapsed===true})};
 }
 
@@ -223,7 +225,7 @@ test('inspection waits for settled height and unscaled slot width without waitin
     const fixture=await toolsFixture(),samples=[];
     if(clipping)fixture.nodes.get('caseSelect').bounds.left=20;
     let reads=0;
-    const context=vm.createContext({samples,assertWorkspaceTools:value=>fixture.check(value),
+    const context=vm.createContext({samples,expectedToolbarHeight:fixture.expectedToolbarHeight,assertWorkspaceTools:value=>fixture.check(value),
       readWorkspaceTools(){},evaluate:async()=>{
         const value=fixture.read();
         if(++reads===1){if(pending==='height')value.cssHeight=100;else value.scale=.8;}
@@ -244,7 +246,7 @@ test('the actual inspection records bounded reachability evidence instead of acc
   for(const frozen of [false,true]) {
     const fixture=await toolsFixture({scrolling:true}),samples=[];let probes=0;
     fixture.nodes.get('ribbonPanel-common').scrollLocked=frozen;
-    const context=vm.createContext({samples,readWorkspaceTools(){},verifyWorkspaceToolReachability(){},
+    const context=vm.createContext({samples,expectedToolbarHeight:fixture.expectedToolbarHeight,readWorkspaceTools(){},verifyWorkspaceToolReachability(){},
       assertWorkspaceTools:value=>fixture.check(value),until:async check=>{assert.equal(await check(),true);},
       evaluate:async expression=>{if(expression.includes('verifyWorkspaceToolReachability')){probes++;return fixture.verify();}return fixture.read();}});
     vm.runInContext(`${source.slice(start,end)};globalThis.inspect=inspect;`,context);

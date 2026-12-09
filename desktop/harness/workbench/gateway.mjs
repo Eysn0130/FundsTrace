@@ -1,13 +1,30 @@
 import http from 'node:http';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { readFile, realpath } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const desktopHeader = 'x-fundstrace-desktop';
 const ownerHeader = 'x-ft-owned-view';
 const relayHeaders = ['accept','accept-language','content-type','content-length','range','if-none-match','if-modified-since'];
 const upgradeHeaders = ['connection','upgrade','sec-websocket-key','sec-websocket-version','sec-websocket-protocol'];
 const prefix = '/__agent/';
-const assets = new Map(['panel.js', 'panel.css'].map(name => [prefix + name, new URL(name, import.meta.url)]));
+const assets = new Map([['loader.js', 'loader.js']].map(([route, name]) => [prefix + route, new URL(name, import.meta.url)]));
+// FundsTrace's own workbench chrome: the confirmed panel, sidebar, composer and avatar.
+const uiPrefix = prefix + 'ui/';
+const uiRoot = fileURLToPath(new URL('../../../docs/prototypes/agent-workbench/', import.meta.url));
+const uiTypes = {'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css','.html':'text/html; charset=utf-8',
+  '.svg':'image/svg+xml','.png':'image/png','.json':'application/json','.woff2':'font/woff2','.txt':'text/plain; charset=utf-8'};
+
+async function uiAsset(target) {
+  const relative = decodeURIComponent(new URL(target, 'http://local').pathname.slice(uiPrefix.length));
+  const type = uiTypes[path.extname(relative)];
+  if (!type || relative.split('/').some(part => !part || part.startsWith('.'))) return null;
+  const root = await realpath(uiRoot);
+  const file = await realpath(path.join(root, relative)).catch(() => null);
+  if (!file || !file.startsWith(root + path.sep)) return null;
+  return {type, bytes:await readFile(file)};
+}
 
 function forward(incoming, port, pathname, credentials, upgrade = false) {
   const headers = { ...credentials };
@@ -65,6 +82,12 @@ export async function createGateway({ backendOrigin, bootstrap, startHost }) {
         const bytes = await readFile(assets.get(target));
         res.writeHead(200,{'content-type':target.endsWith('.js') ? 'application/javascript':'text/css','cache-control':'no-store'}).end(bytes);
       } catch { res.writeHead(500).end(); }
+      return;
+    }
+    if (target.startsWith(uiPrefix) && req.method === 'GET') {
+      const asset = await uiAsset(target).catch(() => null);
+      if (!asset) { res.writeHead(404).end(); return; }
+      res.writeHead(200,{'content-type':asset.type,'cache-control':'no-store','x-content-type-options':'nosniff'}).end(asset.bytes);
       return;
     }
     const binding = bound(view,target);

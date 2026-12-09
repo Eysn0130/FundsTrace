@@ -8,23 +8,24 @@ import { isDeepStrictEqual } from 'node:util';
 const version = '0.2.3-alpha.4';
 // SHA-256 of the parsed, ordered web entry tree in the official npm release.
 const defaultFingerprint = 'd0c364d68484e0703ee49180bfcc59395acf561f0855ed2320249a5fc2e9a48e';
-const policyFingerprint = 'f96abf83418c9c6b4f9886355001cf5719ce4ca0ab69d1e967be73e6423b7df2';
+const policyFingerprint = '74f7633b06f7552234dcf90ecd3c4647a95adcb1ed03901a21f0bd9c750396fc';
 export const syntheticProvider = 'fundstrace-synthetic';
+export const localProvider = 'fundstrace-local';
 const presets = ['preset-standard', 'preset-ptc', 'preset-minimal', 'preset-cordis'];
 
 const disabledRows = [
   'terminal-controller', 'ui-sidebar-terminal', 'ui-sidebar-browser', 'tool-bash', 'tool-pwsh',
-  'plugin-manager', 'tool-plugin-manager', 'ui-plugin-manager', 'plugin-recommendations',
+  'tool-plugin-manager', 'plugin-recommendations',
   'client-ui-plugin-recommendations', 'creation-recommendations', 'client-ui-creation-recommendations',
   'cordis-host-runner', 'cordis-client-runner', 'ui-cordis',
   'deepseek-account', 'llm-deepseek-account', 'ui-settings-account', 'ui-account-notifications',
   'cli-account', 'mcp-account', 'ui-connector-account', 'remote-connection', 'mcp-manager', 'mcp-resources',
   'desktop-product-telemetry', 'product-analytics', 'session-telemetry-otel', 'session-log-deepseek',
   'ui-settings-session-log', 'plugin-package-inventory-deepseek', 'session-title-llm',
-  'llm-deepseek', 'llm-pi-ai', 'web-search-deepseek', 'web-deepseek-api', 'web-fetch-http', 'tool-web',
+  'llm-deepseek', 'web-search-deepseek', 'web-deepseek-api', 'web-fetch-http', 'tool-web',
   'ui-settings-web-search', 'message-feedback', 'command-feedback', 'ui-message-feedback',
   'open-in-app', 'ui-open-in-app', 'ui-sidebar', 'authentication-token', 'office-kit', 'skill-office',
-  'workspace-dependencies', 'schedule', 'ui-schedule'
+  'workspace-dependencies'
 ];
 const restrictedPresetRows = new Set([
   'tool-bash', 'tool-pwsh', 'persistent-shell', 'pty', 'terminal-bash', 'persistent-bash', 'terminal-pwsh',
@@ -72,15 +73,32 @@ export async function createHarnessPolicy({runtimeDir, dump}) {
  * extraEntries contains complete appended entries from trusted local integration code.
  * syntheticModel is the explicit test-only model name for provider fundstrace-synthetic.
  */
-export async function verifyHarnessPolicy({runtimeDir, dump, extraEntries = [], syntheticModel}) {
+// The settings page persists display language and theme in the profile's user layer.
+// Only those two preference keys may differ from the pinned composition.
+export function withoutDisplayPreferences(rows) {
+  for (const row of rows) {
+    if ((row.id !== 'locale' && row.id !== 'ui-theme') || row.config === undefined) continue;
+    const {preference, ...rest} = row.config;
+    if (preference !== undefined && typeof preference !== 'string') throw Error('Invalid display preference');
+    if (Object.keys(rest).length) row.config = rest; else delete row.config;
+  }
+  return rows;
+}
+
+export async function verifyHarnessPolicy({runtimeDir, dump, extraEntries = [], syntheticModel, route}) {
   const {parseEntryYaml} = await codec(runtimeDir);
-  const rows = parseEntryYaml(dump);
+  const rows = withoutDisplayPreferences(parseEntryYaml(dump));
   if (!Array.isArray(rows) || rows.length < extraEntries.length) throw Error('Invalid effective web entry list');
   if (extraEntries.length) {
     const trailing = rows.splice(rows.length - extraEntries.length);
     const expected = extraEntries.map(entry => path.isAbsolute(entry.name)
       ? {...entry, name:pathToFileURL(entry.name).href} : entry);
     if (!isDeepStrictEqual(trailing, expected)) throw Error('Unexpected additional Harness plugins');
+  }
+  if (route !== undefined) {
+    const row = rows.find(entry => entry.id === 'agent-default-model');
+    if (route.provider !== localProvider || !isDeepStrictEqual(row?.config, route)) throw Error('Unexpected local default route');
+    row.config = {provider:'deepseek-official', model:'deepseek-flash'};
   }
   if (syntheticModel !== undefined) {
     if (typeof syntheticModel !== 'string' || !syntheticModel) throw Error('Invalid synthetic model');

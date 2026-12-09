@@ -1,5 +1,5 @@
 {
-  "name": "@fundstrace/sidebar",
+  "name": "@fundstrace/embed",
   "version": "1.0.0",
   "type": "module",
   "main": "index.js",
@@ -12,9 +12,14 @@
     "client": {
       "platform": "web",
       "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-workspace",
         "@deepseek-ai/dsh-client-ui-layout",
-        "@deepseek-ai/dsh-client-ui-session"
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-model-selection",
+        "@deepseek-ai/dsh-client-ui-permission-presets",
+        "@deepseek-ai/dsh-client-ui-theme",
+        "@deepseek-ai/dsh-client-locale"
       ]
     }
   }

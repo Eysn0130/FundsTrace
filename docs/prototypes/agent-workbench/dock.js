@@ -1,0 +1,603 @@
+// This entry is mounted only by the disposable synthetic preview.
+(() => {
+  'use strict';
+  const demoCase = document.currentScript.dataset.demoCase;
+  // Live mode: the desktop gateway serves this panel and one isolated Harness per case.
+  const live = document.currentScript.dataset.harness === 'live' && window.FundsAgentWorkbench;
+  const base = new URL('.', document.currentScript.src).pathname;
+  let harnessCase = null, harnessPath = null;
+  const settingsOrigin = document.currentScript.dataset.dshSettingsOrigin;
+  const sectionNames={plugins:'插件管理',schedules:'自动化'};
+  let conversationPreferences=Object.freeze({});
+  function syncConversationPreferences(){
+    const service=window.FundsConversationSettings;
+    if(!service)return;
+    conversationPreferences=service.preferences();
+    for(const f of frames.values())f.contentWindow.agentPreviewPanel?.preferences?.(conversationPreferences);
+    featureFrame?.contentWindow?.agentFeatures?.refreshInventory?.();
+  }
+  const managementFrame=(container,mode,onClose,onPlugins)=>{
+    if (!settingsOrigin) throw new Error('未配置 DSH Web 宿主');
+    const allowed = new URL(settingsOrigin);
+    if (allowed.origin !== settingsOrigin || allowed.protocol !== 'http:' || allowed.hostname !== '127.0.0.1' || !allowed.port || allowed.origin === location.origin) throw new Error('无效的 DSH 管理地址');
+    const owner = container.ownerDocument, frame = owner.createElement('iframe');
+    frame.className='fta-agent-settings-frame'; frame.title=sectionNames[mode];
+    frame.referrerPolicy='origin'; frame.inert=true;frame.style.visibility='hidden';
+    frame.sandbox='allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';
+    const url=settingsOrigin+'/#fundstrace-'+mode;
+    const status=owner.createElement('p');
+    status.className='fta-description';status.setAttribute('role','status');
+    status.hidden=true;
+    let timeout=setTimeout(()=>{status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false},9000);
+    frame.src=url;
+    function appearance(){
+      const probe=owner.createElement('span');probe.hidden=true;container.append(probe);
+      const colors={};
+      for(const key of ['surface-raised','surface-input','surface-control','text-primary','text-subtle','accent','action-fill','action-on','selection-surface','border','focus-ring']){
+        probe.style.color='var(--'+key+')';colors[key]=owner.defaultView.getComputedStyle(probe).color;
+      }
+      probe.remove();
+      frame.contentWindow?.postMessage({type:'fundstrace:surface-theme',theme:document.documentElement.dataset.ftTheme,colors},settingsOrigin);
+    }
+    const recipient=owner.defaultView;
+    function receive(event){
+      if(event.origin!==settingsOrigin||event.source!==frame.contentWindow)return;
+      switch(event.data?.type){
+        case 'fundstrace-settings:ready':clearTimeout(timeout);status.hidden=true;frame.inert=false;frame.style.visibility='visible';appearance();break;
+        case 'fundstrace-settings:unavailable':frame.inert=true;frame.style.visibility='hidden';status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false;break;
+        case 'fundstrace-settings:close':onClose();break;
+        case 'fundstrace-settings:plugins':onPlugins();break;
+      }
+    }
+    recipient.addEventListener('message',receive);recipient.addEventListener('funds-appearance-change',appearance);
+    container.replaceChildren(status,frame);
+    return ()=>{clearTimeout(timeout);recipient.removeEventListener('message',receive);recipient.removeEventListener('funds-appearance-change',appearance);container.replaceChildren()};
+  };
+  const requested = new URLSearchParams(location.search).get('navDesign');
+  const reviewSession = ['list', 'rail', 'case', 'approved'].includes(requested);
+  const frameKey = ({caseId,canvasId}) => reviewSession ? caseId : caseId+'/'+canvasId;
+  const botPort = reviewSession ? 0 : Number(document.currentScript.dataset.botPort) || 0;
+  const shell = document.getElementById('appShell');
+  const cases = document.getElementById('caseSelect');
+  const canvases = document.getElementById('canvasSel');
+  const dock = document.createElement('aside');
+  dock.id = 'agentPreviewDock';
+  if (new URLSearchParams(location.search).get('preview') === 'compact-minimum') dock.dataset.minimum = '';
+  dock.setAttribute('aria-label', 'Agent 工作台');
+  shell.append(dock);
+
+  const setDockHidden = installDockSplitter();
+  function installDockSplitter() {
+    const rail = document.getElementById('appRail');
+    const workspace = document.getElementById('workspace');
+    const edge = document.createElement('div');
+    edge.id = 'agentPreviewSplitter';
+    edge.tabIndex = 0;
+    edge.setAttribute('role', 'separator');
+    edge.setAttribute('aria-orientation', 'vertical');
+    edge.setAttribute('aria-label', 'Agent 工作台宽度');
+    edge.setAttribute('aria-controls', dock.id);
+    edge.setAttribute('aria-description', '左方向键加宽，右方向键缩窄；回车切换宽度。');
+    edge.innerHTML = '<span class="splitter-grip" aria-hidden="true"><svg viewBox="0 0 18 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6.5 5-3 3 3 3"/><path d="m11.5 5 3 3-3 3"/></svg></span>';
+    shell.insertBefore(edge, dock);
+
+    const minimum = 320;
+    const readingWidth = 460;
+    const start = dock.hasAttribute('data-minimum') ? minimum : null;
+    const preferred = {split:start, overlay:start};
+    let layout;
+    let lastWide = readingWidth;
+    let lower, upper, initialWidth, shown;
+    let drag = null;
+    let frame = 0;
+    let suppressClick = false;
+
+    function paint() {
+      const width = Math.min(upper, Math.max(lower, preferred[layout] ?? initialWidth));
+      shell.style.setProperty('--agent-pane-width', width + 'px');
+      edge.setAttribute('aria-valuenow', String(width));
+      edge.setAttribute('aria-valuetext', width + ' 像素');
+      edge.dataset.limit = width === lower ? 'min' : width === upper ? 'max' : '';
+      const direction = width === lower ? '向左拖动加宽' : width === upper ? '向右拖动缩窄' : '左右拖动调宽';
+      edge.title = direction + ' · 单击' + (width === lower ? '展开到阅读宽度' : '恢复最窄宽度');
+      shown = width;
+    }
+    function measure() {
+      const inset = parseFloat(getComputedStyle(shell).getPropertyValue('--app-page-inset')) || 0;
+      const available = Math.max(0, shell.clientWidth - rail.offsetWidth - 2 * inset);
+      const sideQuery = !workspace.classList.contains('sidebar-collapsed') && workspace.dataset.workspaceView !== 'split';
+      // The query view's own resize policy reserves 200px for the graph at 560px.
+      const keepLeft = sideQuery ? 560 : 400;
+      const overlay = available < minimum + keepLeft;
+      const nextLayout = overlay ? 'overlay' : 'split';
+      const maxWidth = Math.min(660, overlay ? available : available - keepLeft);
+      if (drag && (nextLayout !== layout || maxWidth !== upper)) finish(true);
+      // Opening the left query must not also widen the Agent over that query.
+      if (layout === 'split' && overlay) preferred.overlay = shown;
+      layout = nextLayout;
+      shell.toggleAttribute('data-agent-overlay', overlay);
+      upper = maxWidth;
+      lower = Math.min(minimum, upper);
+      initialWidth = overlay ? 390 : Math.min(530, Math.round(shell.clientWidth * .3));
+      edge.setAttribute('aria-valuemin', String(lower));
+      edge.setAttribute('aria-valuemax', String(upper));
+      edge.hidden = dock.hidden || lower === upper;
+      paint();
+    }
+    function moveTo(width) {
+      preferred[layout] = Math.min(upper, Math.max(lower, Math.round(width)));
+      paint();
+    }
+    function toggleWidth() {
+      if (shown > lower) {
+        lastWide = shown;
+        moveTo(lower);
+      } else {
+        moveTo(lastWide);
+      }
+    }
+    function flushDrag() {
+      frame = 0;
+      if (drag?.moved) moveTo(drag.width + drag.x - drag.latest);
+    }
+    function finish(cancelled) {
+      if (!drag) return;
+      cancelAnimationFrame(frame);
+      if (cancelled) {
+        preferred[layout] = drag.preference;
+        paint();
+      } else {
+        flushDrag();
+      }
+      suppressClick = cancelled || drag.moved;
+      const id = drag.id;
+      drag = null;
+      frame = 0;
+      shell.removeAttribute('data-agent-dragging');
+      if (edge.hasPointerCapture(id)) edge.releasePointerCapture(id);
+    }
+
+    edge.addEventListener('pointerdown', event => {
+      if (drag || !event.isPrimary || event.button !== 0 || edge.hidden) return;
+      edge.focus({preventScroll:true});
+      edge.setPointerCapture(event.pointerId);
+      drag = {id:event.pointerId, x:event.clientX, latest:event.clientX, width:shown, preference:preferred[layout], moved:false};
+      suppressClick = false;
+      shell.setAttribute('data-agent-dragging', '');
+      event.preventDefault();
+    });
+    edge.addEventListener('pointermove', event => {
+      if (drag?.id !== event.pointerId) return;
+      drag.latest = event.clientX;
+      if (Math.abs(drag.x - drag.latest) >= 3) drag.moved = true;
+      if (drag.moved && !frame) frame = requestAnimationFrame(flushDrag);
+    });
+    edge.addEventListener('pointerup', event => {
+      if (drag?.id !== event.pointerId) return;
+      drag.latest = event.clientX;
+      if (Math.abs(drag.x - drag.latest) >= 3) drag.moved = true;
+      finish(false);
+    });
+    for (const type of ['pointercancel','lostpointercapture']) {
+      edge.addEventListener(type, event => { if (drag?.id === event.pointerId) finish(true); });
+    }
+    window.addEventListener('blur', () => finish(true));
+    edge.addEventListener('click', event => {
+      if (!suppressClick || event.detail === 0) toggleWidth();
+      suppressClick = false;
+    });
+    edge.addEventListener('keydown', event => {
+      if (event.key === 'Escape' && drag) { event.preventDefault(); finish(true); return; }
+      if (drag) return;
+      const step = event.shiftKey ? 64 : 16;
+      switch (event.key) {
+        case 'ArrowLeft': moveTo(shown + step); break;
+        case 'ArrowRight': moveTo(shown - step); break;
+        case 'Home': moveTo(lower); break;
+        case 'End': moveTo(upper); break;
+        case 'Enter':
+        case ' ': if (!event.repeat) toggleWidth(); break;
+        default: return;
+      }
+      event.preventDefault();
+    });
+    const observer = new ResizeObserver(measure);
+    observer.observe(shell);
+    observer.observe(rail);
+    new MutationObserver(measure).observe(workspace, {attributes:true, attributeFilter:['class','data-workspace-view']});
+    measure();
+    return hidden => {
+      finish(true);
+      dock.hidden = hidden;
+      measure();
+    };
+  }
+
+  const reopen = document.createElement('button');
+  reopen.type = 'button';
+  reopen.id = 'agentPreviewReopen';
+  reopen.textContent = '展开 Agent';
+  reopen.hidden = true;
+  const caption = document.getElementById('browserCaption');
+  caption.append(reopen);
+
+  let current = null;
+  let featureFrame = null;
+  const frames = new Map();
+  let searchDialog,searchOpening=false,searchIntent=0;
+  const searchCases=()=>Array.from(cases.options).filter(option=>option.value&&!option.disabled).map(option=>[option.value,option.text]);
+  // Only the synthetic shell has example sessions without a DSH journal. Remember
+  // their UI lifecycle per case incarnation so reload cannot recreate a removed seed.
+  const recordPrefix='fundstrace.preview.conversations.v1/';
+  function caseStamp(id){return state.cases.find(c=>String(c.id)===id)?.created_at}
+  function previewRows(){
+    const rows=[];
+    for(let i=0;i<localStorage.length;i++){
+      const key=localStorage.key(i);
+      if(!key?.startsWith(recordPrefix))continue;
+      const row=JSON.parse(localStorage.getItem(key));
+      if(caseStamp(row.caseId)&&row.created===caseStamp(row.caseId))rows.push(row);
+    }
+    return rows;
+  }
+  function writePreview(row){
+    if(!caseStamp(row.caseId)||row.created!==caseStamp(row.caseId))throw Error('案件已变化');
+    localStorage.setItem(recordPrefix+JSON.stringify([row.caseId,row.created,row.key,row.seedKey||row.id]),JSON.stringify(row));
+  }
+  function frameFor(sender){
+    const frame=[...frames.values()].find(f=>f.contentWindow===sender);
+    if(!frame||!caseStamp(frame.dataset.caseId))throw Error('会话已关闭');
+    return frame;
+  }
+  function archivalEvent(){window.dispatchEvent(new Event('funds:archives-changed'))}
+  window.addEventListener('storage',e=>{
+    if(e.storageArea!==localStorage||!e.key?.startsWith(recordPrefix)||!e.newValue)return;
+    const row=JSON.parse(e.newValue);
+    if(row.created!==caseStamp(row.caseId))return;
+    frames.get(row.key)?.contentWindow?.agentPreviewPanel?.navigation?.restoreRecord(row);
+    archivalEvent();
+    window.dispatchEvent(new CustomEvent('funds:history-workspace',{detail:row.caseId}));
+  });
+  function searchAvailable(sender){
+    return current?.contentWindow===sender&&!dock.hidden&&!current.hidden&&current.dataset.key===frameKey(scope());
+  }
+  async function openSearchTarget(hit){
+    const intent=++searchIntent;
+    try{
+      const offered=()=>searchCases().some(([id])=>id===hit.caseId);
+      if(!offered())throw Error();
+      const before=caseContext(),switching=String(before.caseId)!==hit.caseId;
+      const generation=before.generation+(switching?1:0);
+      if(switching&&!await openManagedCase(hit.caseId,before))return false;
+      if(intent!==searchIntent||!offered()||scope().caseId!==hit.caseId||caseContext().generation!==generation)return false;
+      if(hit.history){
+        const {openTranscript}=await import('/static/session-history.js');
+        const stillCurrent=()=>intent===searchIntent&&caseContext().generation===generation&&scope().caseId===hit.caseId&&!dock.hidden&&!current?.hidden;
+        if(!stillCurrent())return false;
+        return await openTranscript(hit,{anchor:dock,current:stillCurrent,validView:()=>caseContext().generation===generation&&scope().caseId===hit.caseId&&!dock.hidden&&!current?.hidden,restore:()=>current?.contentWindow?.agentPreviewPanel?.navigation?.focusSearch()});
+      }
+      if(hit.canvasId!=null && scope().canvasId!==hit.canvasId){
+        if(canvases.disabled||!Array.from(canvases.options).some(o=>!o.disabled&&o.value===hit.canvasId))throw Error();
+        canvases.value=hit.canvasId;
+        await canvases.onchange({target:canvases});
+      }
+      if(intent!==searchIntent||caseContext().generation!==generation||scope().caseId!==hit.caseId||(hit.canvasId!=null&&scope().canvasId!==hit.canvasId))return false;
+      if(hit.type==='project'||hit.type==='page'||hit.batchId){
+        if(!await window.FundsAppNavigation.showHomeAndWait()||intent!==searchIntent||caseContext().generation!==generation)return false;
+      }
+      if(hit.type==='project'||hit.type==='page')return true;
+      if(hit.batchId){
+        document.getElementById('workspace').fundsWorkspaceShell?.setSidebarCollapsed(false);
+        await switchTab('batches');if(intent!==searchIntent||caseContext().generation!==generation)return false;
+        const row=document.querySelector('#batchList [data-batch-id="'+CSS.escape(hit.batchId)+'"] button');
+        if(!row)throw Error();
+        row.focus();return true;
+      }
+      const frame=current;
+      if(!frame||!searchAvailable(frame.contentWindow))return false;
+      // A newly visited case creates its panel asynchronously.
+      if(!frame.contentWindow.agentPreviewPanel?.navigation){
+        await new Promise((resolve,reject)=>{
+          const ready=e=>{if(e.detail===frame){cleanup();resolve()}};
+          const timeout=setTimeout(()=>{cleanup();reject(Error())},8000);
+          function cleanup(){clearTimeout(timeout);window.removeEventListener('funds-search-panel-ready',ready)}
+          window.addEventListener('funds-search-panel-ready',ready);
+        });
+      }
+      if(intent!==searchIntent||current!==frame||!searchAvailable(frame.contentWindow)||caseContext().generation!==generation)return false;
+      if(!frame.contentWindow.agentPreviewPanel.navigation.openRecord(hit))throw Error();
+      return true;
+    }catch{if(intent===searchIntent)toast('搜索结果已不可用，请重新搜索。','warn');return false}
+  }
+
+  function scope() {
+    const {caseId, canvasId} = caseContext();
+    return {caseId: String(caseId), canvasId: String(canvasId || 0)};
+  }
+  function options(select) {
+    return Array.from(select.options, option => [option.value, option.text]);
+  }
+  function publish() {
+    if (!current) return;
+    const binding = scope();
+    current.contentWindow?.agentPreviewPanel?.bind(binding, options(cases), options(canvases));
+  }
+  function bind() {
+    const {caseId, canvasId} = scope();
+    const key = frameKey({caseId,canvasId});
+    if (current?.dataset.key !== key) {
+      if(searchDialog?.open)searchDialog.close();
+      // The window holds one Harness binding; another case's panels lose it on switch.
+      if (live && harnessCase !== null && harnessCase !== caseId) {
+        for (const [k, f] of frames) if (f.dataset.caseId !== caseId) { f.remove(); frames.delete(k); if (current === f) current = null; }
+        harnessCase = null; harnessPath = null;
+        window.FundsAgentWorkbench.revoke();
+      }
+      if (current) {
+        current.contentWindow?.agentPreviewPanel?.setPresented(false);
+        current.hidden = true;
+      }
+      current = frames.get(key);
+      if (!current) {
+        const frame = document.createElement('iframe');
+        frame.title = 'Agent 工作台面板';
+        frame.dataset.key = key;
+        frame.dataset.caseId=caseId;frame.dataset.canvasId=canvasId;
+        const seed = caseId === demoCase && canvasId === '0' ? 'review' : 'new';
+        frame.src = base + 'index.html?dock=' + seed + (reviewSession ? '&navOpen=1' : '');
+        frame.addEventListener('load', () => { if (current === frame) publish(); });
+        dock.append(frame);
+        frames.set(key, frame);
+        current = frame;
+      }
+      current.hidden = !!featureFrame && !featureFrame.hidden;
+      current.contentWindow?.agentPreviewPanel?.setPresented(!dock.hidden && !current.hidden);
+    }
+    // bindFeedback fires before the graph has updated both native selectors.
+    queueMicrotask(publish);
+  }
+
+  window.agentPreviewDock = {
+    botPort: live ? 0 : botPort,
+    get storesHistory(){return !live && Boolean(document.querySelector('meta[name=funds-session-history]'))},
+    harness: live ? (sender => {
+      const caseId = frameFor(sender).dataset.caseId;
+      if (harnessCase !== caseId) { harnessCase = caseId; harnessPath = window.FundsAgentWorkbench.open(caseId); harnessPath.catch(() => { if (harnessCase === caseId) { harnessCase = null; harnessPath = null; } }); }
+      return harnessPath;
+    }) : undefined,
+    canvasOf(sender){return frameFor(sender).dataset.canvasId},
+    caseOf(sender){const id=frameFor(sender).dataset.caseId;return id+'.'+caseStamp(id)},
+    appearanceFor(embed){
+      const theme=()=>embed.appearance({theme:document.documentElement.dataset.ftTheme==='dark'?'dark':'light'});
+      theme();window.addEventListener('funds-appearance-change',theme);
+    },
+    confirmChat(sender,options){
+      if(!searchAvailable(sender))return false;
+      return window.FundsFeedbackDialogs.confirm({...options,scope:caseContext()});
+    },
+    chatNotice(sender,title,severity='info',undo){
+      if(!searchAvailable(sender))return;
+      window.FundsFeedback.notify({scope:caseContext(),title,severity,
+        actions:undo?[{id:'undo',label:'撤销',run:()=>{if(searchAvailable(sender))return undo()}}]:[]});
+    },
+    previewConversationRows(sender){
+      if(live)return [];
+      const frame=frameFor(sender);return previewRows().filter(r=>r.key===frame.dataset.key);
+    },
+    async updateChat(sender,session,status){
+      if(!searchAvailable(sender))throw Error('案件已切换');
+      if(live){archivalEvent();return}
+      const frame=frameFor(sender),caseId=frame.dataset.caseId,created=caseStamp(caseId);
+      if(this.storesHistory)await this.changeHistory(sender,session.id,status==='removed'?{op:'remove'}:{op:'archive',archived:status==='archived'});
+      const row={key:frame.dataset.key,caseId,created,id:session.id,sessionId:'ft-view-'+session.id,seedKey:session.seedKey,status,stamp:Date.now()};
+      if(status!=='removed')Object.assign(row,{title:session.name,seed:session.seed,short:session.short,hasJournal:session.hasJournal||false,
+        messages:this.storesHistory?undefined:session.messages});
+      writePreview(row);archivalEvent();
+    },
+    restoreHistoryView(record){
+      if(!/^ft-view-[a-f0-9-]{36}$/.test(record.sessionId)||!caseStamp(record.caseId))return;
+      const id=record.sessionId.slice(8);
+      const saved=previewRows().find(row=>row.id===id&&row.caseId===record.caseId);
+      const row={...saved,id,sessionId:record.sessionId,caseId:record.caseId,created:caseStamp(record.caseId),
+        key:saved?.key||frameKey({caseId:record.caseId,canvasId:'0'}),seed:saved?.seed||'new',title:record.title,
+        short:record.title.slice(0,4),hasJournal:record.hasMessages!==false,stamp:record.stamp,status:'restored'};
+      writePreview(row);
+      frames.get(row.key)?.contentWindow?.agentPreviewPanel?.navigation?.restoreRecord(row);
+      archivalEvent();
+    },
+    async readArchivedPreview(record,request){
+      const row=previewRows().find(r=>r.id===record.id&&r.key===record.key&&r.status==='archived');
+      if(!row)throw Error('会话已变化');
+      if(row.hasJournal&&this.storesHistory){
+        const {historyRequest}=await import('/static/session-history.js');return historyRequest(request);
+      }
+      const {seedMessages}=await import('./dsh/seed-copy.js');
+      const seeded=seedMessages(row.seed).map((text,i)=>({text,role:i%2?'assistant':'user',id:'preview-'+i}));
+      const messages=[...seeded,...(row.messages||[]).map(m=>({...m,role:'user'}))].map((m,i)=>({...m,seq:i}));
+      const start=request.start||0;
+      return {id:row.sessionId,title:row.title,start,total:messages.length,messages:messages.slice(start,start+25)};
+    },
+    archivedRecords(){return previewRows().filter(r=>r.status==='archived').map(r=>({...r,preview:true}))},
+    async editArchived(record,deleting){
+      const row=previewRows().find(r=>r.caseId===record.caseId&&r.key===record.key&&r.id===record.id&&r.status==='archived');
+      if(!row)throw Error('会话已变化');
+      if(this.storesHistory){
+        const {historyRequest}=await import('/static/session-history.js');
+        await historyRequest({op:deleting?'remove':'archive',archived:false,caseId:row.caseId,sessionId:row.sessionId});
+      }
+      const status=deleting?'removed':'restored';
+      if(deleting){delete row.messages;delete row.title;delete row.short}
+      writePreview({...row,status});
+      frames.get(row.key)?.contentWindow?.agentPreviewPanel?.navigation?.applyArchive(row.id,status);
+      archivalEvent();
+    },
+    async changeHistory(sender,id,fields){
+      if(!searchAvailable(sender))throw Error('案件已切换');
+      const binding=scope(),{historyRequest}=await import('/static/session-history.js');
+      if(!searchAvailable(sender)||scope().caseId!==binding.caseId)throw Error('案件已切换');
+      return historyRequest({...fields,caseId:binding.caseId,sessionId:'ft-view-'+id});
+    },
+    async recordMessage(sender,session,message){
+      if(!searchAvailable(sender))throw Error('案件已切换');
+      const binding=scope(),{historyRequest}=await import('/static/session-history.js');
+      if(!searchAvailable(sender)||scope().caseId!==binding.caseId)throw Error('案件已切换');
+      return historyRequest({op:'record',caseId:binding.caseId,sessionId:'ft-view-'+session.id,title:session.name,messageId:message.id,text:message.text});
+    },
+    navigationReady(sender){
+      if(current?.contentWindow===sender)window.dispatchEvent(new CustomEvent('funds-search-panel-ready',{detail:current}));
+    },
+    async openSearch(sender){
+      if(searchOpening||searchDialog?.open||!searchAvailable(sender))return;
+      searchOpening=true;searchIntent++;
+      try{
+        const {openSearch}=await import('./navigation/global-search.js');
+        if(!searchAvailable(sender))return;
+        searchDialog=openSearch({caseList:searchCases,frames,demoCase,reviewSession,openTarget:openSearchTarget,previewRows,
+          restore(){if(searchAvailable(sender))sender.agentPreviewPanel.navigation.focusSearch()}});
+      }finally{searchOpening=false}
+    },
+    shortcutActions() {
+      if (!current || dock.hidden || current.hidden || current.dataset.key !== frameKey(scope())) return null;
+      return current.contentWindow?.agentPreviewPanel?.navigation?.shortcuts || null;
+    },
+    hasNativeManagement:Boolean(settingsOrigin),
+    get hasConversationSettings(){return !!window.FundsConversationSettings},
+    get hasPluginInventory(){return !!window.FundsConversationSettings?.snapshot?.inventory},
+    get conversationPreferences(){return conversationPreferences},
+    mountPluginInventory(sender,container,close){
+      if(featureFrame?.contentWindow!==sender || container.ownerDocument.defaultView!==sender)throw Error('无效的插件清单');
+      return window.FundsConversationSettings.mountInventory(container);
+    },
+    mountScheduleHost(sender,container,close){
+      if(featureFrame?.contentWindow!==sender || container.ownerDocument.defaultView!==sender)throw Error('无效的自动化面板');
+      return managementFrame(container,'schedules',close,()=>{});
+    },
+    mountPluginManager(sender,container,close){
+      if(featureFrame?.contentWindow!==sender || container.ownerDocument.defaultView!==sender)throw Error('无效的插件面板');
+      return managementFrame(container,'plugins',close,()=>{});
+    },
+    openDesignPage(sender, page) {
+      if (dock.hidden || (current?.contentWindow !== sender && featureFrame?.contentWindow !== sender) || !['plugins','tasks'].includes(page)) return;
+      location.hash='agent-design/'+page;
+    },
+    closeDesignPage(sender) {
+      if (!featureFrame || featureFrame.contentWindow !== sender) return;
+      history.replaceState(history.state,'',location.pathname+location.search);
+      syncDesignPage();
+    },
+    fold(sender) {
+      if (!current || (current.contentWindow !== sender && featureFrame?.contentWindow !== sender)) return;
+      current.contentWindow?.agentPreviewPanel?.setPresented(false);
+      if(searchDialog?.open)searchDialog.close();
+      setDockHidden(true);
+      (caption.hidden ? shell : caption).append(reopen);
+      reopen.hidden = false;
+      reopen.focus();
+      window.dispatchEvent(new Event('resize'));
+    },
+    create(sender, field) {
+      const binding=scope();
+      if (current?.contentWindow !== sender || current.dataset.key !== frameKey(binding) || dock.hidden) return;
+      if (field==='canvas') {
+        document.getElementById('btnCanvasNew').click();
+      } else if (field==='case') {
+        document.getElementById('btnCaseActions').click();
+        const dialog=document.getElementById('caseActions');
+        // If a previous operation is awaiting reconciliation, resume its existing dialog.
+        if (dialog.open && !document.getElementById('caseHome').hidden)
+          document.getElementById('btnNewCase').click();
+      }
+    },
+    choose(sender, field, id) {
+      const binding=scope();
+      if (current?.contentWindow !== sender || dock.hidden || current.dataset.key !== frameKey(binding)) return;
+      const select = field === 'case' ? cases : field === 'canvas' ? canvases : null;
+      if (!select || select.disabled || !Array.from(select.options).some(o => o.value === id && !o.disabled)) return;
+      if (select.value !== id) {
+        select.value = id;
+        select.dispatchEvent(new Event('change', {bubbles:true}));
+        // A cancelled or deferred native switch leaves the previous binding active.
+        publish();
+      }
+    },
+  };
+  reopen.onclick = () => {
+    setDockHidden(false);
+    current?.contentWindow?.agentPreviewPanel?.setPresented(!current.hidden);
+    reopen.hidden = true;
+    if (featureFrame && !featureFrame.hidden) featureFrame.focus();
+    else current?.contentWindow?.agentPreviewPanel?.focus();
+    window.dispatchEvent(new Event('resize'));
+  };
+  function syncDesignPage() {
+    const page = location.hash.match(/^#agent-design\/(plugins|tasks)$/)?.[1];
+    if (!page) {
+      if (!featureFrame || featureFrame.hidden) return;
+      featureFrame.contentWindow.agentFeatures?.leave?.();
+      featureFrame.hidden = true;
+      if (current) {
+        current.hidden = false;
+        current.contentWindow?.agentPreviewPanel?.setPresented(!dock.hidden);
+        if (!dock.hidden) current.contentWindow?.agentPreviewPanel?.focus();
+      }
+      return;
+    }
+    if (!featureFrame) {
+      featureFrame = document.createElement('iframe');
+      featureFrame.id = 'agentDesignPage';
+      featureFrame.src = base + 'navigation/feature-page.html?v=plugin-rows-3';
+      featureFrame.addEventListener('load', () => {
+        window.FundsConversationShortcuts?.attachWindow(featureFrame.contentWindow);
+        publish();
+        const page = location.hash.match(/^#agent-design\/(plugins|tasks)$/)?.[1];
+        if (page) featureFrame.contentWindow.agentFeatures?.show(page);
+      });
+      dock.append(featureFrame);
+    }
+    if (current) {
+      current.contentWindow?.agentPreviewPanel?.setPresented(false);
+      current.hidden = true;
+    }
+    featureFrame.hidden = false;
+    featureFrame.title = page === 'plugins' ? 'Agent 插件' : 'Agent 自动化';
+    publish();
+    featureFrame.contentWindow.agentFeatures?.show(page);
+    if (!dock.hidden) featureFrame.focus();
+  }
+  window.addEventListener('hashchange',syncDesignPage);
+  syncDesignPage();
+  const dismissFloating = () => current?.contentWindow?.agentPreviewPanel?.navigation?.outside();
+  document.addEventListener('pointerdown', event => {
+    if (!event.target.closest('#agentPreviewSplitter,.ft-global-search,.feedback-confirm,.funds-feedback')) dismissFloating();
+  }, true);
+  for (const page of document.querySelectorAll('#casesFrame, #analysisFrame')) {
+    const listen = () => page.contentDocument?.addEventListener('pointerdown', dismissFloating, true);
+    page.addEventListener('load', listen);
+    listen();
+  }
+  window.addEventListener('funds-conversation-settings-change',syncConversationPreferences);
+  syncConversationPreferences();
+  window.addEventListener('funds:feedback-binding', bind);
+  const lists = new MutationObserver(publish);
+  for (const select of [cases, canvases]) lists.observe(select, {childList:true, subtree:true, characterData:true});
+  window.FundsAgentPanel = {
+    toggle() {
+      if (dock.hidden) reopen.onclick();
+      else if (current) window.agentPreviewDock.fold(current.contentWindow);
+    },
+  };
+  const workbenchReady = event => {
+    if (event.detail !== 'ready') return;
+    bind();
+    const queryToggle = document.getElementById('btnSidebarToggle');
+    if (queryToggle?.getAttribute('aria-expanded') === 'true') queryToggle.click();
+    const detail=new URLSearchParams(location.search).get('detail');
+    if(detail==='archived-chats')window.FundsAppearance.openSettings('archives');
+    else if(window.FundsConversationSettings){
+      if(detail==='dsh-settings')window.FundsAppearance.openSettings('models');
+      else if(['appearance','conversation','privacy','shortcuts','about','models'].includes(detail))window.FundsAppearance.openSettings(detail);
+    }
+  };
+  if (window.fundsWorkbenchReady) workbenchReady({detail:'ready'});
+  else window.addEventListener('funds-trace:workbench', workbenchReady, {once:true});
+})();

@@ -15,7 +15,7 @@ export function apply(ctx) {
   });
   ctx.appReady.onReady(() => setImmediate(async () => {
     try {
-      const readback = await readHarnessPolicy(ctx, {syntheticModel:process.env.FT_HARNESS_TEST_MODEL});
+      const readback = await readHarnessPolicy(ctx, {syntheticModel:process.env.FT_HARNESS_TEST_MODEL, localModel:process.env.FT_HARNESS_LOCAL_MODEL});
       await ctx.workspaceController.create({path:process.cwd()});
       process.send?.({type:'fundstrace-policy-ready',readback});
     } catch { process.exit(1); }
