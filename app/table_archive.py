@@ -2384,6 +2384,9 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
         # A member read through the long-number reading marks the whole source (F12).
         if part.get(table_import.long_number_reading.AFFECTED):
             plan[table_import.long_number_reading.AFFECTED] = True
+        if questions := part.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT):
+            counted = table_import.table_structure_reading.TOTAL_QUESTION_COUNT
+            plan[counted] = plan.get(counted, 0) + questions
         if part.get("profile") in table_import.TRIAL_TABLE_PROFILES:
             family = prefix
             plan["profile"] = TRIAL_MEMBER_PROFILE
