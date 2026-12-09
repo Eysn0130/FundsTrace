@@ -260,6 +260,94 @@ create table if not exists focus_nodes (
     primary key (case_id, account)
 );
 
+-- A traced step the rule could not decide (F31): the anchor's dot on that canvas.
+create table if not exists trace_pending (
+    case_id integer not null,
+    canvas_id bigint not null,
+    anchor_id bigint not null,
+    direction varchar not null,
+    reason varchar not null,
+    candidate_ids varchar not null,
+    recorded_at timestamp default (current_timestamp at time zone 'UTC'),
+    primary key (case_id, canvas_id, anchor_id, direction)
+);
+
+-- A record the user removed from a canvas: automatic tracing never puts it back.
+create table if not exists untracked_flows (
+    case_id integer not null,
+    canvas_id bigint not null,
+    flow_id bigint not null,
+    removed_at timestamp default (current_timestamp at time zone 'UTC'),
+    primary key (case_id, canvas_id, flow_id)
+);
+
+-- The tracing rule a case's traced steps and dots were last decided by, and
+-- whether a re-decision failed since: such a case is decided again on the
+-- next start or when it is opened.
+create table if not exists trace_status (
+    case_id integer primary key,
+    policy varchar not null,
+    stale boolean not null default false,
+    updated_at timestamp default (current_timestamp at time zone 'UTC')
+);
+
+-- An import whose automatic drawing between main accounts did not complete:
+-- it is completed on the next start or opening of the case, as the import
+-- would have drawn it.
+create table if not exists trace_unfinished (
+    case_id integer not null,
+    batch_id bigint not null,
+    import_id varchar,
+    accounts varchar not null default '[]',
+    primary key (case_id, batch_id)
+);
+
+-- A step the user traced (anchor and direction on a canvas) and the records
+-- it last drew: a ledger change (a withdrawal, an import) decides it again.
+create table if not exists trace_requests (
+    case_id integer not null,
+    canvas_id bigint not null,
+    anchor_id bigint not null,
+    direction varchar not null,
+    drawn_ids varchar not null default '[]',
+    requested_at timestamp default (current_timestamp at time zone 'UTC'),
+    origin varchar not null default 'user',
+    primary key (case_id, canvas_id, anchor_id, direction)
+);
+-- A step drawn by the automatic tracing between main accounts is kept as
+-- such ('auto'): it is decided again like a traced one, without a dot.
+alter table trace_requests add column if not exists origin varchar default 'user';
+-- Why an automatic step that drew no longer does (its decision changed), shown in its review.
+alter table trace_requests add column if not exists withdrawn varchar;
+
+-- The user's judgment on an undecided traced step: the record chosen in the
+-- review opened at the anchor, both bound to their original rows (or their
+-- content, without one). It precedes the rule. When a chosen record is gone
+-- or no longer that row, the judgment sleeps, visibly, until judged again.
+create table if not exists trace_judgments (
+    case_id integer not null,
+    anchor_id bigint not null,
+    direction varchar not null,
+    chosen_id bigint not null,
+    anchor_identity varchar not null,
+    chosen_identity varchar not null,
+    judged_at timestamp not null,
+    state varchar not null default 'active',
+    primary key (case_id, anchor_id, direction, chosen_id)
+);
+
+-- The original-row check of a record's counterparty, written back to the
+-- record (F32), valid while the record keeps the original row it read (the
+-- receipt's record identity), or else for the revision it was made at.
+create table if not exists trace_verifications (
+    case_id integer not null,
+    flow_id bigint not null,
+    analysis_revision varchar not null,
+    receipt_json varchar not null,
+    recorded_at timestamp default (current_timestamp at time zone 'UTC'),
+    primary key (case_id, flow_id)
+);
+
 create sequence if not exists canvas_seq;
 
 create table if not exists canvases (
@@ -683,7 +771,7 @@ def con():
                 # Materialize each lookup before joining the next table: new
                 # rows in this transaction can have zero cardinality estimates,
                 # otherwise the optimizer joins every flow by case first.
-                from . import table_cancellation_links, table_archive, source_ledger
+                from . import table_cancellation_links, table_archive, source_ledger, counterparty
                 source_ledger.install_source_views(candidate)
                 candidate.execute(f"""create or replace view source_effective_flows as
                     with recursive {table_cancellation_links.ctes()},
@@ -755,10 +843,22 @@ def con():
                     ) and not exists (
                       select 1 from table_cancelled_flows c where c.case_id=f.case_id and c.flow_id=f.id
                     )""")
-                effective_projection = """
+                # A placeholder counterparty (counterparty.py) names no account:
+                # the key is blank, the original cell stays in raw_* and display.
+                # An own account written like a placeholder (000000) keeps its key;
+                # a counterparty cell equal to it is still no counterparty, never a
+                # loop: the side named for the own account is kept, else the payer.
+                payer_is_counter = ("(f.payer_account = f.payee_account and coalesce(f.payee_name,'') = coalesce(f.self_name,'')"
+                                    " and coalesce(f.payer_name,'') <> coalesce(f.self_name,''))")
+                effective_projection = f"""
                     select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
-                      coalesce(pe.entity_id,f.payer_account) payer_account,
-                      coalesce(qe.entity_id,f.payee_account) payee_account,
+                      case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
+                        and {counterparty.sql_is_placeholder('f.payer_account')} then ''
+                        else coalesce(pe.entity_id,f.payer_account) end payer_account,
+                      case when qe.entity_id is null and (f.payee_account is distinct from f.self_account
+                          or f.payee_account = f.payer_account and not {payer_is_counter})
+                        and {counterparty.sql_is_placeholder('f.payee_account')} then ''
+                        else coalesce(qe.entity_id,f.payee_account) end payee_account,
                       coalesce(se.entity_id,f.self_account) self_account,
                       coalesce(nullif(p.bank,''),f.payer_bank) payer_bank,
                       coalesce(nullif(q.bank,''),f.payee_bank) payee_bank,

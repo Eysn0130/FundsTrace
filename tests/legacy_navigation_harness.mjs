@@ -1025,11 +1025,14 @@ for (const revoke of ['case A-B-A', 'canvas A-B-A', 'view revision', 'graph repl
   });
 }
 
-test('a main-account role read rejects inconsistent membership before patching any graph metadata', async () => {
+test('a main-account role read with other membership reads the canvas anew without patching any graph metadata', async () => {
+  // Marking or unmarking a main account may draw or take off automatic steps (review of d1151cd).
   const h = harness('app.js'); installSyntheticHub(h, 3);
   const before = h.run('JSON.stringify({facts:state.lastGraph,main:[...state.mainAccounts],revision:state.graphView.revision})');
+  h.run('globalThis.__reloads = 0; loadGraph = async () => { globalThis.__reloads += 1; }');
   h.network(() => response({ nodes: [{account:'SYN-HUB',is_main:0}] }));
-  await assert.rejects(h.run(`refreshMainAccountRoles(caseContext(),[])`), /图谱已变化/);
+  await h.run(`refreshMainAccountRoles(caseContext(),[])`);
+  assert.equal(h.run('globalThis.__reloads'), 1);
   assert.equal(h.run('JSON.stringify({facts:state.lastGraph,main:[...state.mainAccounts],revision:state.graphView.revision})'), before);
 });
 

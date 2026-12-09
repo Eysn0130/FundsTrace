@@ -278,6 +278,18 @@ class AccountCandidate(AccountIdentity):
     count: int
 
 
+class MainAccountBasis(ContractModel):
+    """Why a batch without an own column names this main account (endpoint share, F28/F29)."""
+    rule: Literal["endpoint_share"]
+    rows: int
+    total: int
+    columns: list[str]
+
+
+class DetectedMainAccount(AccountIdentity):
+    basis: MainAccountBasis | None = Field(default=None, exclude_if=lambda basis: basis is None)
+
+
 class BadExample(ContractModel):
     row: str
     reason: str
@@ -881,6 +893,17 @@ class ImportSourceCorrection(ContractModel):
     to_flow_id: Identifier
 
 
+class TraceSkipped(ContractModel):
+    """A batch whose steps between main accounts exceed the limit is owed: the refresh draws it in chunks."""
+    steps: int
+    limit: int
+
+
+class TraceWithdrawn(ContractModel):
+    """Automatically drawn steps this batch took off the canvas: their destinations are no longer proven."""
+    steps: int
+
+
 class ImportResult(ContractModel):
     resolution: ResolutionSummary | None = None
     total: int
@@ -893,13 +916,15 @@ class ImportResult(ContractModel):
     self_accounts_count: int
     main_matched: list[str]
     accounts_in_batch: int
-    main_detected: list[AccountIdentity]
+    main_detected: list[DetectedMainAccount]
     source_id: str | None = None
     feedback: FeedbackSummary | None = None
     table_summary: TableSummary | None = None
     layout_decision: ImportLayoutDecision | None = Field(default=None, exclude_if=lambda decision: decision is None)
     rows_corrected: int = Field(default=0, exclude_if=lambda count: not count)
     source_corrections: list[ImportSourceCorrection] = Field(default_factory=list, exclude_if=lambda items: not items)
+    trace_skipped: TraceSkipped | None = Field(default=None, exclude_if=lambda value: value is None)
+    trace_withdrawn: TraceWithdrawn | None = Field(default=None, exclude_if=lambda value: value is None)
     # One batch of an upload that exceeded a package limit: atomic on its own.
     batch: ImportBatch | None = Field(default=None, exclude_if=lambda batch: batch is None)
     # How the file, or each member, was read, as a versioned label (biff-v1, html-v2, text-v1, ...).
@@ -1125,6 +1150,7 @@ class WithdrawnImport(ContractModel):
     case_id: Identifier
     source_id: str
     batch_id: Identifier
+    trace_withdrawn: TraceWithdrawn | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CleanupRequest(ContractModel):

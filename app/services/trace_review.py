@@ -7,7 +7,6 @@ from hashlib import file_digest
 import csv
 import io
 import json
-from time import monotonic
 from uuid import uuid4
 import zipfile
 
@@ -28,7 +27,6 @@ class Review:
     anchor_id: int
     revision: str
     flow_ids: frozenset[int]
-    expires: float
     canvas_membership: str | None
     directions: tuple[frozenset[int], frozenset[int]]
     trace_cards: dict = field(default_factory=dict)
@@ -38,7 +36,6 @@ class Review:
 # All callers that issue, use or revoke a review hold the existing DB lock.
 _reviews: dict[str, Review] = {}
 _MAX_OPEN = 128
-_VALID_FOR_SECONDS = 900
 _EDGE_RELATED_LIMIT = 500
 _PAIR_REVIEW_LIMIT = 64
 _CARD_MIRROR_REASON = "source_card_text_pending"
@@ -56,8 +53,7 @@ def _issue(case_id, canvas_id, anchor_id, revision, rows, forward, reverse, *, m
     while len(_reviews) >= _MAX_OPEN:
         del _reviews[next(iter(_reviews))]
     token = uuid4().hex
-    _reviews[token] = Review(case_id, canvas_id, anchor_id, revision, frozenset(rows),
-                             monotonic() + _VALID_FOR_SECONDS, membership,
+    _reviews[token] = Review(case_id, canvas_id, anchor_id, revision, frozenset(rows), membership,
                              tuple(frozenset(row["id"] for row in direction) for direction in (forward, reverse)),
                              {key: tuple(item["evidence"] for item in items)
                               for key, items in (trace_cards or {}).items()},
@@ -67,8 +63,7 @@ def _issue(case_id, canvas_id, anchor_id, revision, rows, forward, reverse, *, m
 
 def _require(token, case_id, canvas_id, *, anchor_id=None):
     review = _reviews.get(token)
-    if (review is None or review.expires <= monotonic()
-            or (review.case_id, review.canvas_id) != (case_id, canvas_id)
+    if (review is None or (review.case_id, review.canvas_id) != (case_id, canvas_id)
             or anchor_id is not None and review.anchor_id != anchor_id):
         raise HTTPException(409, "核对窗口已失效，请重新打开核对")
     if analysis_snapshot.revision(case_id) != review.revision:
@@ -77,13 +72,19 @@ def _require(token, case_id, canvas_id, *, anchor_id=None):
         raise HTTPException(409, "核对画布已失效，请重新打开核对")
     if review.canvas_membership is not None and canvas_membership(case_id, canvas_id) != review.canvas_membership:
         raise HTTPException(409, "图谱上的关系成员已更新，请重新打开核对")
+    # No time limit (F30): while the case, its sources and the canvas are as
+    # the review read them, the review stays usable, however long it was open.
+    # Any change above rejects it, as does closing it or its eviction past
+    # _MAX_OPEN open reviews.
     return review
 
 
 def verify_selection(token, case_id, canvas_id, removed, added):
+    """The review the selection was made in; its anchor is the step the user judges."""
     review = _require(token, case_id, canvas_id)
     if removed or not set(added) <= review.flow_ids:
         raise HTTPException(409, "只能上图本次核对中手选的原始记录")
+    return review
 
 
 def revoke(token, case_id, canvas_id):
@@ -1681,6 +1682,14 @@ def _reviewed_record(case_id, canvas_id, anchor_id, flow_id, token):
 
 
 def original(case_id, canvas_id, anchor_id, flow_id, token, *, product=False):
+    """The record's original row, with the verification written back to it (F32)."""
+    result = _original(case_id, canvas_id, anchor_id, flow_id, token, product=product)
+    with db._lock:
+        result["verification"] = stored_verification(case_id, flow_id)
+    return result
+
+
+def _original(case_id, canvas_id, anchor_id, flow_id, token, *, product=False):
     with db._lock:
         from . import book_scope
         if books := book_scope.active:
@@ -1859,9 +1868,16 @@ def _counterparty_column_verdict(raw_rows, locator, row, region, candidate, cita
 def verify_counterparty_column(case_id, canvas_id, anchor_id, flow_id, token, revision, candidate, citation):
     """Admit a field-only historical receipt against the current locked binding."""
     def outcome(status, reason):
-        return {"proposition": "counterparty_identifier_column", "classification": "rule_control",
-                "analysis_revision": revision, "business_status": "pending", "evidence_status": status,
-                "reason": reason, "flow_id": str(flow_id), "candidate": candidate, "citation": citation}
+        cited = (db.q("""select m.sha256 from import_members m where m.case_id=? and m.source_id=? and m.member_path=?""",
+                      [case_id, citation.get("source_id"), citation.get("member_path")]) if status == "supported" else [])
+        record = (citation["sha256"], citation["member_path"], cited[0]["sha256"], citation["source_row"]) if cited else None
+        receipt = _verification_receipt(revision, flow_id, status, reason, candidate, citation, anchor_id=anchor_id,
+                                        record=record)
+        if status == "supported":
+            # A check the original supports verifies the record; one it does
+            # not leaves the record as it was (F32).
+            _store_verification(case_id, receipt)
+        return receipt
 
     with db._lock:
         review, row = _reviewed_record(case_id, canvas_id, anchor_id, flow_id, token)
@@ -1909,3 +1925,336 @@ def verify_counterparty_column(case_id, canvas_id, anchor_id, flow_id, token, re
         if not imports.source_is_available(case_id, source):
             return outcome("insufficient", "original_unavailable")
         return outcome(status, reason)
+
+
+# The verdict a receipt records; a carried receipt of another verifier is not trusted.
+VERIFIER = "counterparty-identifier-column-v1"
+# Rows read from one original member at a time; a failed read is split down to single rows.
+_READ_CHUNK = 64
+
+
+def _verification_receipt(revision, flow_id, status, reason, candidate=None, citation=None, *, automatic=False,
+                          anchor_id=None, record=None):
+    """A rule-control receipt; an original that supports the cited column verifies it (F32).
+
+    ``record`` is the identity of the record's original row the receipt rests
+    on (source digest, member path and digest, physical row): the receipt
+    holds while the record keeps that row, whatever else is written later."""
+    return {"proposition": "counterparty_identifier_column", "classification": "rule_control",
+            "analysis_revision": revision, "business_status": "verified" if status == "supported" else "pending",
+            "evidence_status": status, "reason": reason, "flow_id": str(flow_id), "candidate": candidate,
+            "citation": citation, "verifier": VERIFIER, "record": list(record) if record else None,
+            "anchor_id": str(anchor_id) if anchor_id else None, **({"verified_by": "automatic"} if automatic else {})}
+
+
+def flow_identities(case_id, flow_ids):
+    """Each record's original-row identity: (source digest, member path, member digest, physical row).
+
+    One row per record, chosen by content (an imported row first), never by
+    source IDs, so a restored case names the same row."""
+    ids = sorted({int(flow_id) for flow_id in flow_ids})
+    if not ids:
+        return {}
+    return {row["flow_id"]: (row["sha256"], row["member_path"], row["member_sha256"], int(row["source_row"]))
+            for row in db.q("""select fs.flow_id,s.sha256,r.member_path,m.sha256 member_sha256,r.source_row
+                from flow_sources fs join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+                join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+                join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+                where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition<>'removed'
+                qualify row_number() over (partition by fs.flow_id order by (r.disposition='imported') desc,
+                    s.sha256,r.member_path,r.source_row)=1""", [case_id, ids])}
+
+
+def holds_identity(case_id, flow_id, identity):
+    """Whether the record still has that original row."""
+    sha, member_path, member_sha, source_row = identity
+    return bool(db.q("""select 1 from flow_sources fs join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+        join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        where fs.case_id=? and fs.flow_id=? and s.sha256=? and r.member_path=? and m.sha256=? and r.source_row=?
+          and r.disposition<>'removed' limit 1""", [case_id, int(flow_id), sha, member_path, member_sha, int(source_row)]))
+
+
+def _store_verification(case_id, *receipts):
+    if receipts:
+        db.x("""insert into trace_verifications(case_id,flow_id,analysis_revision,receipt_json)
+                select ?,unnest(?::bigint[]),unnest(?::varchar[]),unnest(?::varchar[])
+                on conflict(case_id,flow_id) do update set analysis_revision=excluded.analysis_revision,
+                  receipt_json=excluded.receipt_json,recorded_at=excluded.recorded_at""",
+             [case_id, [int(receipt["flow_id"]) for receipt in receipts],
+              [receipt["analysis_revision"] for receipt in receipts],
+              [json.dumps(receipt, ensure_ascii=False) for receipt in receipts]])
+
+
+def _stored(case_id, flow_ids):
+    """The written-back receipts that still hold: by their original row, else by the current revision."""
+    ids = sorted({int(flow_id) for flow_id in flow_ids})
+    if not ids:
+        return {}
+    revision = analysis_snapshot.revision(case_id)
+    found = {}
+    for row in db.q("""select flow_id,analysis_revision,receipt_json from trace_verifications
+            where case_id=? and flow_id in (select unnest(?::bigint[]))""", [case_id, ids]):
+        receipt = json.loads(row["receipt_json"])
+        record = receipt.get("record")
+        if record and holds_identity(case_id, row["flow_id"], record) or not record and row["analysis_revision"] == revision:
+            found[int(row["flow_id"])] = receipt
+    return found
+
+
+def stored_verification(case_id, flow_id):
+    """The verification written back for a record, while the record it rests on is unchanged; else None."""
+    return _stored(case_id, [flow_id]).get(int(flow_id))
+
+
+def auto_verify(case_id, flow_ids, anchors=None):
+    """Check destinations' counterparties against their original rows before adoption (F32).
+
+    The cited column is the one each original row fills for the counterparty
+    (its account, else its card; for a two-ended table, the end that is not
+    the account the anchor and the record share), read by the same verdict as
+    the manual check. The records are read in one query and each original
+    member in row chunks within the page budget, a failed chunk again row by
+    row; a row that cannot be read is a read failure (``original_unreadable``).
+    An earlier verified result is never downgraded by a later automatic one.
+    The receipts are written back and returned by flow ID, each naming the
+    anchor it was adopted for (``anchors``); the caller holds the case transaction."""
+    anchors = anchors or {}
+    revision = analysis_snapshot.revision(case_id)
+    ids = sorted({int(flow_id) for flow_id in flow_ids})
+    if not ids:
+        return {}
+    rows = {row["id"]: row for row in db.q(
+        "select * from effective_visible_flows where case_id=? and id in (select unnest(?::bigint[]))",
+        [case_id, sorted({*ids, *map(int, anchors.values())})])}
+    locators = {}
+    for item in _locators(case_id, ids, include_ledger=True, every_source=True):
+        if item["flow_id"] not in locators and item["disposition"] in {"imported", "duplicate"} and item["suffix"]:
+            locators[item["flow_id"]] = item
+    identities = flow_identities(case_id, ids)
+    receipts, members = {}, defaultdict(list)
+    for flow_id in ids:
+        if flow_id in rows and flow_id in locators:
+            locator = locators[flow_id]
+            members[(locator["source_id"], locator["member_path"])].append(flow_id)
+        else:
+            receipts[flow_id] = _verification_receipt(revision, flow_id, "insufficient", "original_unavailable", automatic=True,
+                                                      anchor_id=anchors.get(flow_id), record=identities.get(flow_id))
+    for (source_id, _member), member_ids in members.items():
+        shared = {key: _shared_account(rows.get(key), rows.get(int(anchors[key])) if key in anchors else None)
+                  for key in member_ids}
+        receipts.update(_member_verdicts(case_id, source_id, [(rows[key], locators[key]) for key in member_ids],
+                                         revision, anchors, shared))
+    earlier = _stored(case_id, ids)
+    for flow_id, old in earlier.items():
+        if old.get("business_status") == "verified" and receipts[flow_id].get("business_status") != "verified":
+            receipts[flow_id] = old
+    _store_verification(case_id, *(receipt for flow_id, receipt in receipts.items() if receipt is not earlier.get(flow_id)))
+    return receipts
+
+
+def _shared_account(row, anchor):
+    """The account a step's record and its anchor share: the record's own side, not its counterparty."""
+    if not row or not anchor:
+        return None
+    shared = {row.get("raw_payer_account"), row.get("raw_payee_account")} & {
+        anchor.get("raw_payer_account"), anchor.get("raw_payee_account")} - {None, ""}
+    return next(iter(shared)) if len(shared) == 1 else None
+
+
+def _read_rows(case_id, source_id, locator, document, evidence, positions, extra):
+    """Cells of the wanted rows, chunked within the page budget; positions no read could deliver are returned apart."""
+    source_roles = [entry for entry in evidence
+                    if not (entry.get("field") in ACCOUNT_CARD_FIELDS and entry.get("basis") == "manual_override")]
+    session = imports._source_session(case_id, source_id)
+    cells, failed = {}, set()
+    queue = [sorted(positions)[start:start + _READ_CHUNK] for start in range(0, len(positions), _READ_CHUNK)]
+    while queue:
+        chunk = queue.pop()
+        try:
+            with imports._source(session, snapshot=True) as stream:
+                cells.update(import_originals.read_cells(stream, locator["suffix"], locator, document, source_roles,
+                                                         {*chunk, *extra}, locator["parser_version"]))
+        except (OSError, ValueError, KeyError, IndexError, StopIteration, csv.Error,
+                zipfile.BadZipFile, import_originals.ET.ParseError):
+            if len(chunk) == 1:
+                failed.update(chunk)
+            else:
+                queue += [chunk[:len(chunk) // 2], chunk[len(chunk) // 2:]]
+    return cells, failed
+
+
+def _two_ended_region(locator, evidence):
+    """For a table with a payer and a payee on every row: the header row and each end's account column."""
+    columns = {entry["field"]: entry for entry in evidence
+               if entry.get("field") in {"payer_account", "payee_account"} and entry.get("candidate_count") == "1"}
+    if set(columns) != {"payer_account", "payee_account"} or len({entry.get("header_row") for entry in columns.values()}) != 1:
+        return None
+    header_row = columns["payer_account"].get("header_row")
+    if not str(header_row or "").isdecimal() or not 0 < int(header_row) < locator["source_row"]:
+        return None
+    return int(header_row), {side: int(entry["column_index"]) for side, entry in columns.items()}
+
+
+def _member_verdicts(case_id, source_id, entries, revision, anchors, shared):
+    """The automatic verdicts of one original member's rows, from chunked reads of its cells."""
+    def receipt(row, locator, status, reason, candidate=None, citation=None):
+        identity = (locator["sha256"], locator["member_path"], locator["member_sha256"], int(locator["source_row"]))
+        return row["id"], _verification_receipt(revision, row["id"], status, reason, candidate, citation, automatic=True,
+                                                anchor_id=anchors.get(int(row["id"])), record=identity)
+    document, evidence = _original_layout(case_id, entries[0][1])
+    plans, positions, extra = {}, set(), set()
+    result = {}
+    for row, locator in entries:
+        if scope := _citation_scope(locator):
+            region = _counterparty_region(locator, evidence)
+            if region:
+                plans[row["id"]] = ("ledger", region, scope)
+                positions.add(locator["source_row"])
+                parents = {int(entry["parent_row"]) for entry in region if "parent_row" in entry}
+                if parents:
+                    extra |= parents | {scope["header_row"]}
+                continue
+        if (two := _two_ended_region(locator, evidence)) and shared.get(row["id"]):
+            plans[row["id"]] = ("two_ended", two, None)
+            positions.add(locator["source_row"])
+            continue
+        result.update([receipt(row, locator, "insufficient", "counterparty_role_unproven")])
+    if not plans:
+        return result
+    try:
+        cells, failed = _read_rows(case_id, source_id, entries[0][1], document, evidence, positions, extra)
+    except ServiceError as error:
+        if error.status != 409:
+            raise
+        return {**result, **dict(receipt(row, locator, "insufficient", "original_unavailable")
+                                 for row, locator in entries if row["id"] in plans)}
+    for row, locator in entries:
+        if row["id"] not in plans:
+            continue
+        if locator["source_row"] in failed or locator["source_row"] not in cells:
+            result.update([receipt(row, locator, "insufficient", "original_unreadable")])
+            continue
+        kind, region, scope = plans[row["id"]]
+        line = {cell["column"]: cell for cell in cells[locator["source_row"]]}
+        if kind == "two_ended":
+            header_row, columns = region
+            side = "payee" if row.get("raw_payer_account") == shared[row["id"]] else "payer"
+            column = columns[side + "_account"]
+            citation = {**{key: locator[key] for key in ("source_id", "sha256", "parser_version", "member_path", "source_row")},
+                        "header_row": header_row, "column": column}
+            value = table_import._text(line[column]["value"]) if column in line else ""
+            if not value:
+                result.update([receipt(row, locator, "insufficient", "counterparty_role_unproven")])
+            elif value == row.get("raw_" + side + "_account"):
+                result.update([receipt(row, locator, "supported", "registered_counterparty_column", "account", citation)])
+            else:
+                result.update([receipt(row, locator, "refuted", "counterparty_column_mismatch", "account", citation)])
+            continue
+        filled = {}
+        for entry in region:
+            column = int(entry["column_index"])
+            heading = _counterparty_heading_kind(entry)
+            if heading and heading not in filled and column in line and table_import._text(line[column]["value"]):
+                filled[heading] = column
+        candidate = next((heading for heading in ("account", "card") if heading in filled), None)
+        if candidate is None:
+            result.update([receipt(row, locator, "insufficient", "counterparty_role_unproven")])
+            continue
+        citation = {**scope, "column": filled[candidate]}
+        status, reason = _counterparty_column_verdict(cells, locator, row, region, candidate, citation)
+        result.update([receipt(row, locator, status, reason, candidate, citation)])
+    return result
+
+
+def carried_verifications(case_id, flow_ids, anchors=None):
+    """The receipts of records whose originals this case does not hold (a restored package).
+
+    Nothing is read again: a receipt the package carried and the restore
+    trusted stays; a record without one reads pending, ``original_unavailable``.
+    Returned by flow ID; the caller holds the case transaction."""
+    anchors = anchors or {}
+    revision = analysis_snapshot.revision(case_id)
+    ids = sorted({int(flow_id) for flow_id in flow_ids})
+    receipts = _stored(case_id, ids)
+    identities = flow_identities(case_id, ids)
+    missing = [_verification_receipt(revision, flow_id, "insufficient", "original_unavailable", automatic=True,
+                                     anchor_id=anchors.get(flow_id), record=identities.get(flow_id))
+               for flow_id in ids if flow_id not in receipts]
+    _store_verification(case_id, *missing)
+    return {**receipts, **{int(receipt["flow_id"]): receipt for receipt in missing}}
+
+
+# ---------------- verification evidence in a case package (format 10) ----------------
+
+def packaged_verifications(case_id):
+    """The receipts a package carries, each bound to the original row it rests on.
+
+    A package is not signed: a carried receipt states that the record was so
+    verified before export, as recorded in the package. Only receipts that
+    still hold and name their original row travel."""
+    rows = db.q("select flow_id,receipt_json from trace_verifications where case_id=? order by flow_id", [case_id])
+    held = _stored(case_id, [row["flow_id"] for row in rows])
+    flows = {row["id"] for row in db.q("select id from flows where case_id=?", [case_id])}
+    carried = []
+    for flow_id, receipt in sorted(held.items()):
+        record = receipt.get("record")
+        anchor = int(receipt["anchor_id"]) if receipt.get("anchor_id") else 0
+        if not record or receipt.get("verifier") != VERIFIER:
+            continue
+        if anchor and anchor not in flows:
+            # The anchor that led to the check was withdrawn; the check rests on
+            # the record's own original row and travels without it (L3).
+            anchor, receipt = 0, {**receipt, "anchor_id": None}
+        carried.append({"flow_id": flow_id, "anchor_id": anchor, "verifier": VERIFIER,
+                        "source_sha256": record[0], "member_path": record[1], "member_sha256": record[2],
+                        "source_row": int(record[3]), "receipt_json": json.dumps(receipt, ensure_ascii=False)})
+    return carried
+
+
+def restore_verifications(con, case_id, path, flow_mapping):
+    """Admit carried receipts whose original rows the restored case holds with the same identity.
+
+    A receipt is bound to its record's original row (source digest, member
+    path and digest, physical row), to its record and anchor flows and to its
+    verifier. One that does not match is not trusted: the record reads pending,
+    ``original_unavailable``, with a diagnostic; it never fails the restore."""
+    from .. import diagnostics
+    revision = analysis_snapshot.revision(case_id)
+    rows = con.execute(f"""select p.flow_id,f.new_id,p.anchor_id,a.new_id,p.verifier,p.source_sha256,p.member_path,
+            p.member_sha256,p.source_row,p.receipt_json
+        from read_parquet(?) p left join {flow_mapping} f on f.old_id=p.flow_id
+        left join {flow_mapping} a on a.old_id=p.anchor_id order by p.flow_id""", [str(path)]).fetchall()
+    trusted, untrusted = [], []
+    for old_flow, flow_id, old_anchor, anchor_id, verifier, source_sha256, member_path, member_sha256, source_row, text in rows:
+        if flow_id is None:
+            continue
+        identity = (source_sha256, member_path, member_sha256, source_row)
+        try:
+            receipt = json.loads(text)
+            citation = receipt.get("citation")
+            consistent = (isinstance(receipt, dict) and verifier == VERIFIER == receipt.get("verifier")
+                          and receipt.get("flow_id") == str(old_flow) and receipt.get("record") == list(identity)
+                          and receipt.get("business_status") == ("verified" if receipt.get("evidence_status") == "supported" else "pending")
+                          and (citation is None or (citation.get("sha256"), citation.get("member_path"), citation.get("source_row"))
+                               == (source_sha256, member_path, source_row))
+                          and (receipt.get("anchor_id") or None) == (str(old_anchor) if old_anchor else None)
+                          and (not old_anchor or anchor_id is not None))
+        except (TypeError, ValueError, KeyError, AttributeError):
+            consistent = False
+        held = consistent and con.execute("""select fs.source_id from flow_sources fs
+            join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+            where fs.case_id=? and fs.flow_id=? and s.sha256=? and r.member_path=? and r.source_row=? and m.sha256=?
+            order by fs.source_id limit 1""", [case_id, flow_id, source_sha256, member_path, source_row, member_sha256]).fetchone()
+        if held:
+            trusted.append({**receipt, "analysis_revision": revision, "flow_id": str(flow_id),
+                            "anchor_id": str(anchor_id) if old_anchor else None,
+                            "citation": {**citation, "source_id": held[0]} if citation else None,
+                            "restored_from_package": True})
+        else:
+            diagnostics.record("package_verification_untrusted", flow_id=int(old_flow))
+            untrusted.append(_verification_receipt(revision, flow_id, "insufficient", "original_unavailable",
+                                                   automatic=True, anchor_id=anchor_id))
+    _store_verification(case_id, *trusted, *untrusted)

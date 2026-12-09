@@ -131,7 +131,11 @@ def test_main_analysis_canvas_creation_keeps_its_retry_contract_and_rejects_excl
     created = client.post('/api/canvases/from-flows', json=body)
     assert created.status_code == 200, created.text
     shown = client.get('/api/graph', params={'case_id': cid, 'canvas_id': created.json()['canvas_id']}).json()
-    assert {node['account'] for node in shown['nodes']} == {'A'} and shown['edges'] == []
+    # A counterparty known by name only ends at a grey leaf under its own account (F37).
+    [leaf] = [node for node in shown['nodes'] if node.get('name_leaf')]
+    assert {node['account'] for node in shown['nodes']} == {'A', leaf['account']}
+    assert (leaf['name'], leaf['name_leaf']) == ('Synthetic recipient', {'own_account': 'A'})
+    assert [(edge['source'], edge['target'], edge['ids']) for edge in shown['edges']] == [('A', leaf['account'], [anchor])]
     after = database.q_raw('select * from canvases where case_id=? order by id', [cid])
     assert after[:len(before)] == before and len(after) == len(before) + 1
     assert database.q_raw('select * from flows where case_id=? order by id', [cid]) == facts

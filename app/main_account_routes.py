@@ -30,11 +30,27 @@ def _case_transaction(case_id):
         yield connection
 
 
+def _mains(case_id):
+    return {row["account"] for row in db.q("select account from effective_main_accounts where case_id=?", [case_id])}
+
+
+def _retraced(case_id, change):
+    """Mark or unmark main accounts, then register and decide the automatic steps again as an import
+    does; the answer says how many automatically drawn steps went (Mid of the review of d1151cd)."""
+    from .services import tracing
+    before = _mains(case_id)
+    result = change()
+    withdrawn = tracing.mains_changed(case_id, before ^ _mains(case_id))
+    if withdrawn and isinstance(result, dict):
+        result = {**result, "trace_withdrawn": {"steps": withdrawn}}
+    return result
+
+
 @router.post("/api/main-accounts/auto")
 def auto_detect_all(case_id_in: CaseIdIn):
     """扫描当前案件的全部单账户（模式B）批次，自动识别主账号（存量数据一键识别）"""
     with _case_transaction(case_id_in.case_id):
-        return main_account_service.auto_detect_all(case_id_in.case_id)
+        return _retraced(case_id_in.case_id, lambda: main_account_service.auto_detect_all(case_id_in.case_id))
 
 
 @router.get("/api/main-accounts/candidates")
@@ -55,7 +71,7 @@ def list_main_accounts(case_id: int = 1):
 def clear_auto_main_accounts(body: CaseIdIn):
     """清除本案件全部"自动识别"的主账号标记（手动标记保留）"""
     with _case_transaction(body.case_id):
-        return main_account_service.clear_auto_main_accounts(body.case_id)
+        return _retraced(body.case_id, lambda: main_account_service.clear_auto_main_accounts(body.case_id))
 
 
 @router.get("/api/debug/batch-accounts")
@@ -68,7 +84,7 @@ def debug_batch_accounts(case_id: int = 1):
 def mark_main_account(body: MainAccountIn):
     try:
         with _case_transaction(body.case_id):
-            return main_account_service.mark_main_account(body.case_id, body.account, body.name)
+            return _retraced(body.case_id, lambda: main_account_service.mark_main_account(body.case_id, body.account, body.name))
     except ServiceError as error:
         raise HTTPException(error.status, error.message) from None
 
@@ -77,6 +93,6 @@ def mark_main_account(body: MainAccountIn):
 def unmark_main_account(body: MainAccountIn):
     try:
         with _case_transaction(body.case_id):
-            return main_account_service.unmark_main_account(body.case_id, body.account)
+            return _retraced(body.case_id, lambda: main_account_service.unmark_main_account(body.case_id, body.account))
     except ServiceError as error:
         raise HTTPException(error.status, error.message) from None

@@ -6,6 +6,7 @@ the header is every row's own account. F5: split income/expense headings,
 including a two-row header. F19: footer lines are notes, not pending rows.
 All data is synthetic; expected values are computed by hand from the rows.
 """
+from app.case_packages import LATEST_FORMAT
 import io
 from pathlib import Path
 import json
@@ -1330,7 +1331,7 @@ def test_a_package_carrying_source_readings_is_format_10_and_older_ones_restore(
                              (rewritten_meta(old_archive, format=10, base_format=6, layers=["readings"]),
                               "来源读法列须随读法层声明提供"),
                              (rewritten_meta(old_archive, format=10, base_format=6), "格式 10 须声明所带的层"),
-                             (rewritten_meta(archive, format=11), "案件包版本较新，请升级")):
+                             (rewritten_meta(archive, format=LATEST_FORMAT + 1), "案件包版本较新，请升级")):
         refused = client.post("/api/cases/import", files={"file": ("tampered.fundcase", payload)})
         assert refused.status_code == 400 and message in refused.text, refused.text
 
@@ -1459,7 +1460,7 @@ def test_r2_each_declared_layer_is_checked_on_its_own(client, make_case):
                              (rewritten_meta(archive, base_format=None), "格式 10 缺少有效的基础格式"),
                              (rewritten_meta(archive, layers=["mirror", "readings"]), "同笔认定层的两张表须随声明成对提供"),
                              (rewritten_meta(archive, layers=["same_side", "readings"]), "同侧待核层的数据须随声明提供"),
-                             (rewritten_meta(archive, format=12), "案件包版本较新，请升级")):
+                             (rewritten_meta(archive, format=LATEST_FORMAT + 1), "案件包版本较新，请升级")):
         refused = client.post("/api/cases/import", files={"file": ("tampered.fundcase", payload)})
         assert refused.status_code == 400 and message in refused.text, refused.text
 
@@ -1524,7 +1525,7 @@ def test_r3_packages_written_by_the_former_exporter_restore_unchanged(client, da
     ("format8", {"format": 10}, "格式 10 须声明所带的层"),
     ("format8", {"format": 10, "layers": []}, "格式 10 须声明所带的层"),
     ("format6", {"format": 10, "base_format": 6, "layers": ["readings"]}, "来源读法列须随读法层声明提供"),
-    ("format9", {"format": 11}, "案件包版本较新，请升级"),
+    ("format9", {"format": LATEST_FORMAT + 1}, "案件包版本较新，请升级"),
 ])
 def test_r3_tampered_former_packages_are_refused(client, name, changes, message):
     content = rewritten_meta((FIXTURES / f"{name}.package.zip").read_bytes(), **changes)
