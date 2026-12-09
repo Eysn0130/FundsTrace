@@ -387,11 +387,12 @@ function composerSkin(ctx) {
   const expanded = `${C}:is(:not(:has([data-composer-placeholder])),:has([data-slot^="conversation.input.attach"] > *),:has([data-slot="conversation.input.plan"] > *))`;
   const style = document.createElement('style');
   style.textContent = [
-    'html[data-ft-embed=""] [data-composer-seat]{padding-top:30px!important;padding-bottom:18px!important}',
-    // With no usage row under it (a blank Session), the capsule sits at image 1's 12px from the bottom.
-    'html[data-ft-embed=""] [data-content-phase=hero] [data-composer-seat]{padding-bottom:12px!important}',
+    // The maintainer dropped upstream's usage row (turns/steps/speed, tokens/cache, context ring) under the capsule
+    // on 2026-12-09, so every phase keeps image 1's 12px gap below the capsule.
+    'html[data-ft-embed=""] [data-composer-seat]{padding-top:30px!important;padding-bottom:12px!important}',
+    'html[data-ft-embed=""] [data-composer-dock]{display:none!important}',
     // Image 1: the capsule sits 11px from both panel edges; the right side gives back the scroller's stable gutter.
-    'html[data-ft-embed=""] [data-content-phase]:not([data-content-phase=hero]) [data-slot="conversation.composer.bar"] > [class*="_root"]{padding-inline:11px max(0px,calc(11px - (100vw - 100%)))!important}',
+    'html[data-ft-embed=""] [data-content-phase]:not([data-content-phase=hero]) [data-slot="conversation.composer.bar"] > [class*="_root"]{padding-inline:11px max(0px,calc(11px - (100vw - 100%)))!important;padding-bottom:0!important}',
     `${C}{display:grid!important;grid-template-columns:44px minmax(0,1fr) auto;grid-template-areas:"attach draft trail";align-items:center;gap:0;`
       + 'min-height:44px;padding:0 8px 0 0!important;border-radius:35px!important;border:1px solid var(--ft-composer-edge)!important;'
       + 'background:var(--ft-composer-face)!important;box-shadow:0 3px 10px -5px var(--ft-shadow-color)!important;transition:border-radius .18s}',
@@ -432,7 +433,6 @@ function composerSkin(ctx) {
     `${expanded} > [class*="_row"] [data-slot="conversation.input.left"]{display:flex!important;align-self:center;align-items:center;min-width:0}`,
     `${expanded} [class*="_trailing"]{align-self:center}`,
     `${expanded} button[class*="_primary"]{width:32px!important;height:32px!important}`,
-    'html[data-ft-embed=""] [data-composer-dock]{padding-inline:14px;min-height:0;box-sizing:border-box;max-width:100%}',
     // Reference and command menus read on a solid FundsTrace surface.
     'html[data-ft-embed=""] [data-composer-overlay] :is([role=listbox],[role=menu]){background:var(--ft-surface-raised)!important;border:1px solid var(--ft-border)!important;box-shadow:var(--ft-menu-shadow)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}',
     `${C} [class*="_modes"] button{min-height:28px;padding:0 5px!important;border-radius:7px!important;background:transparent!important;color:var(--ft-muted)!important;font-size:var(--ft-font-size-meta)!important}`,
