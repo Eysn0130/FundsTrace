@@ -845,12 +845,18 @@ def con():
                     )""")
                 # A placeholder counterparty (counterparty.py) names no account:
                 # the key is blank, the original cell stays in raw_* and display.
+                # An own account written like a placeholder (000000) keeps its key;
+                # a counterparty cell equal to it is still no counterparty, never a
+                # loop: the side named for the own account is kept, else the payer.
+                payer_is_counter = ("(f.payer_account = f.payee_account and coalesce(f.payee_name,'') = coalesce(f.self_name,'')"
+                                    " and coalesce(f.payer_name,'') <> coalesce(f.self_name,''))")
                 effective_projection = f"""
                     select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
-                      case when pe.entity_id is null and f.payer_account is distinct from f.self_account
+                      case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
                         and {counterparty.sql_is_placeholder('f.payer_account')} then ''
                         else coalesce(pe.entity_id,f.payer_account) end payer_account,
-                      case when qe.entity_id is null and f.payee_account is distinct from f.self_account
+                      case when qe.entity_id is null and (f.payee_account is distinct from f.self_account
+                          or f.payee_account = f.payer_account and not {payer_is_counter})
                         and {counterparty.sql_is_placeholder('f.payee_account')} then ''
                         else coalesce(qe.entity_id,f.payee_account) end payee_account,
                       coalesce(se.entity_id,f.self_account) self_account,

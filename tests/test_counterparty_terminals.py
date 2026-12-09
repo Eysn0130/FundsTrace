@@ -311,3 +311,40 @@ def test_a_name_that_could_be_real_is_a_counterparty_but_na_in_an_account_column
     assert [edge_money(edge) for edge in value["edges"]] == [Decimal("10.00")]
     nodes = {node["account"]: node for node in value["nodes"]}
     assert subtotal_lines(nodes[ZHANG]) == {("other", "out"): Decimal("50.00")}
+
+
+# Final review of d8b2ce1 ---------------------------------------------------------
+
+@pytest.mark.parametrize("marker", ["000000", "无", "--"])
+def test_a_placeholder_counterparty_of_direction_unknown_records_is_no_account(client, make_case, marker):
+    """High: two direction-unknown records of different own accounts give the same placeholder as counterparty;
+    it names no entity, no registry account and joins nothing."""
+    from test_account_registry import listing
+    from test_folder_evidence import entities
+    from test_native_bank_observations import upload_bytes
+    from test_source_contract_68 import HEADERS
+    from test_source_ledger import add_source
+    from test_unknown_direction_source import unknown
+    cid = make_case("SYN unknown direction placeholder")
+    rows = [unknown(交易账号=own, 交易卡号=own + "-CARD", 交易对手账卡号=marker, 交易流水号=f"SYN-U-{own}", 凭证号=f"SYN-V-{own}")
+            for own in ("SYN-U1", "SYN-U2")]
+    raw, name = upload_bytes(rows, "csv", HEADERS)
+    add_source(client, cid, raw, name)
+    assert not any(marker in (item["account_number"], *item.get("cards", [])) for item in entities(client, cid)["entities"])
+    assert marker not in {item["account"] for item in listing(client, cid)["items"]}
+    items = client.get(f"/api/v1/cases/{cid}/flows").json()["items"]
+    assert len(items) == 2
+    keys = [{row["payer_account"], row["payee_account"]} - {""} for row in items]
+    assert not keys[0] & keys[1], "the placeholder joins unrelated records"
+
+
+def test_an_own_account_written_as_zeros_draws_no_loop_to_a_zero_counterparty(client, database, make_case, flow_row):
+    """Low 2: own account 000000 paying a counterparty written 000000: no counterparty, no loop edge."""
+    cid = make_case("SYN zero own account")
+    flow_id = insert_flow(database, cid, flow_row, payer_account="000000", payer_name="合成本方", payee_account="000000",
+                          payee_name="", self_account="000000", self_name="合成本方")
+    row = database.q_raw("select payer_account,payee_account from effective_flows where id=?", [flow_id])[0]
+    assert (row["payer_account"], row["payee_account"]) == ("000000", "")
+    assert client.post("/api/track", json={"case_id": cid, "flow_ids": [flow_id]}).status_code == 200
+    graph = client.get("/api/graph", params={"case_id": cid}).json()
+    assert [node["account"] for node in graph["nodes"]] == ["000000"] and graph["edges"] == []
