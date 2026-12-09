@@ -2295,23 +2295,24 @@ class _PageSums(dict):
         following = _PageSums()
         for key, entry in self.items():
             following[key] = {"counted": [Decimal(0), entry["counted"][1]], "listed": [Decimal(0), entry["listed"][1]],
-                              "rows": 0, "uncounted": []}
+                              "running": [Decimal(0), entry["running"][1]], "rows": 0, "uncounted": []}
         return following
 
     def restart(self):
         for entry in self.values():
-            entry["counted"][0] = entry["listed"][0] = Decimal(0)
+            entry["counted"][0] = entry["listed"][0] = entry["running"][0] = Decimal(0)
             entry["rows"], entry["uncounted"] = 0, []
         self.details, self.block = [], False
 
 
 # Page sums (F75): (currency, normalised direction) -> {"counted": [page,
 # region] of the rows whose money is counted, "listed": [page, region] of every
-# readable amount, "rows": the page's rows, "uncounted": the page's rows read
-# but not counted}. Only the keys a total checks are restarted.
+# readable amount, "running": [page, region] of the counted timed 累计 and 总计
+# rows (X23), "rows": the page's rows, "uncounted": the page's rows read but
+# not counted}. Only the keys a total checks are restarted.
 def _sum_entry(sums, key):
     return sums.setdefault(key, {"counted": [Decimal(0), Decimal(0)], "listed": [Decimal(0), Decimal(0)],
-                                 "rows": 0, "uncounted": []})
+                                 "running": [Decimal(0), Decimal(0)], "rows": 0, "uncounted": []})
 
 
 def _page_currencies(sums):
@@ -2327,11 +2328,13 @@ def _row_currency(row, candidates, sums):
     return next(iter(currencies)) if len(currencies) == 1 else None
 
 
-def _add_to_sums(sums, row, candidates, currency, number, counted):
+def _add_to_sums(sums, row, candidates, currency, number, counted, running=False):
     """Add a data row's readable amounts to the page and region sums of its currency and direction.
 
     A counted row enters the counted and the listed sums; a row read but not
-    counted (failed, invalid, pending) only the listed ones, and is named.
+    counted (failed, invalid, pending) only the listed ones, and is named. A
+    counted timed 累计 or 总计 (``running``, X23) is also kept apart, so a later
+    total can be compared without it (F75).
     """
     for field in _FOOTER_MONEY_FIELDS:
         for item in candidates.get(field, ()):
@@ -2341,6 +2344,8 @@ def _add_to_sums(sums, row, candidates, currency, number, counted):
                 entry["rows"] += 1
                 if counted:
                     entry["counted"] = [entry["counted"][0] + value, entry["counted"][1] + value]
+                    if running:
+                        entry["running"] = [entry["running"][0] + value, entry["running"][1] + value]
                 elif number not in entry["uncounted"]:
                     entry["uncounted"].append(number)
 
@@ -2373,7 +2378,7 @@ def _total_candidate(row, candidates, says=table_structure_reading.total_cell):
 
 
 def _total_row_amounts(row, candidates, sums):
-    """Each amount a total row states: {column, value, key (currency, direction), counted, listed, uncounted}.
+    """Each amount a total row states: {column, value, key (currency, direction), counted, listed, running, uncounted}.
 
     The sums are the page's for the total's currency and normalised direction;
     None when the direction is unwritten or the currency cannot be told.
@@ -2392,20 +2397,31 @@ def _total_row_amounts(row, candidates, sums):
                           "counted": (entry["counted"][0] if entry else Decimal(0)) if known else None,
                           "region": (entry["counted"][1] if entry else Decimal(0)) if known else None,
                           "listed": (entry["listed"][0] if entry else Decimal(0)) if known else None,
+                          "running": (tuple(entry["running"]) if entry else (Decimal(0), Decimal(0))) if known else None,
                           "uncounted": list(entry["uncounted"]) if entry else []})
     return found
 
 
+def _compared(item, kind, without):
+    """A total amount's sum of one kind, the counted timed 累计 and 总计 rows (X23) left out when ``without``."""
+    return item[kind] - item["running"][kind == "region"] if without else item[kind]
+
+
 def _total_match(stated):
-    """How a total row's amounts meet its page: "counted", "listed" (with rows not counted), or None."""
-    if stated and all(item["counted"] is not None and item["value"] == item["counted"] for item in stated):
-        return "counted"
-    if stated and all(item["listed"] is not None and item["value"] == item["listed"] for item in stated):
-        return "listed"
-    if stated and all(item.get("region") is not None and item["value"] == item["region"] for item in stated):
-        # A running total (累计, 总计): every counted row of its currency and
-        # direction in the statement so far.
-        return "region"
+    """How a total row's amounts meet its page: (kind, without), or None.
+
+    kind is "counted", "listed" (with rows not counted) or "region" (a running
+    total: every counted row of its currency and direction in the statement so
+    far). ``without`` is True when the sums match only once the timed 累计 and
+    总计 rows counted as transactions (X23) are left out: either way the
+    total is not counted (F75).
+    """
+    if not stated:
+        return None
+    for without in (False, True):
+        for kind in ("counted", "listed", "region"):
+            if all(item[kind] is not None and item["value"] == _compared(item, kind, without) for item in stated):
+                return kind, without
     return None
 
 
@@ -2449,15 +2465,16 @@ def _total_row_note(row, candidates, sums, headers):
     heading = _text(headers[index]) if index < len(headers) else ""
     stated = _total_row_amounts(row, candidates, sums)
     match = _total_match(stated)
+    kind, without = match or ("counted", False)
     if not side:
         side = "、".join(dict.fromkeys({"in": "收入", "out": "支出"}.get(item["key"][1], "") for item in stated)) or "未写"
     columns = [{"column": item["column"] + 1, "stated": format(item["value"], ".2f"),
-                "rows_sum": None if item[match or "counted"] is None else format(item[match or "counted"], ".2f")}
+                "rows_sum": None if item[kind] is None else format(_compared(item, kind, without), ".2f")}
                for item in stated]
     uncounted = sorted({number for item in stated for number in item["uncounted"]}
                        | (set(getattr(sums, "details", ())) if match is None else set()))
     note = {"direction": side, "currency": stated[0]["key"][0], "word_column": index + 1, "columns": columns}
-    if match == "listed":
+    if match and kind == "listed":
         note["uncounted_rows"] = uncounted
     amounts = "、".join(item["stated"] for item in columns)
     if match is None:
@@ -2470,12 +2487,17 @@ def _total_row_note(row, candidates, sums, headers):
     else:
         text = table_structure_reading.TOTAL_ROW_TEXT.format(
             heading=heading or f"第 {index + 1} 列", word=word, side=side, amounts=amounts)
-        if match == "listed":
+        if kind == "listed":
             text += f"（含未计入的第 {'、'.join(map(str, uncounted))} 行）"
-        elif match == "region":
+        elif kind == "region":
             # A running total: the statement's counted rows so far, not this page's.
             text = text.replace("等于本页收付为", "等于本表区至今收付为") + "（累计）"
             note["running_total"] = True
+        if any(item["running"][kind == "region"] for item in stated):
+            # The sums compared held counted timed 累计 or 总计 rows (X23):
+            # the basis says whether the total matched with or without them.
+            note["counted_running_rows"] = "excluded" if without else "included"
+            text += "（不含按交易计入的累计、总计行）" if without else "（含按交易计入的累计、总计行）"
     return note, text
 
 
@@ -2504,7 +2526,8 @@ def _footer_total_check(row, candidates, sums):
 
     A total is compared within its currency (the one it states, else the
     page's only one), with the counted rows since the previous total and with
-    the whole region; either agreeing is a match. A total of no tellable
+    the whole region, each with or without the counted timed 累计 and 总计
+    rows (X23); any agreeing is a match. A total of no tellable
     currency on a page of several gives no match: each currency's page sum is
     recorded. The page restarts when its block of totals ends (F75).
     """
@@ -2525,7 +2548,8 @@ def _footer_total_check(row, candidates, sums):
             checked.update(key for key in sums if key[0] == currency and (category is None or key[1] == category))
             page, region = (_page_sum(sums, currency, category, "counted"),
                             _page_sum(sums, currency, category, "counted", 1))
-            if stated not in (page, region):
+            running = (_page_sum(sums, currency, category, "running"), _page_sum(sums, currency, category, "running", 1))
+            if stated not in (page, region, page - running[0], region - running[1]):
                 differences.append({"column": item["index"] + 1, "stated": format(stated, ".2f"),
                                     "computed": format(page, ".2f"), "currency": currency})
     return differences
@@ -2675,26 +2699,41 @@ _LEDGER_LABEL = re.compile(r"账号|帐号|卡号|户名|账户|帐户|账簿|�
 # four-digit groups split by spaces or dashes (F75).
 _ACCOUNT_SHAPE = re.compile(r"(?<![\d.,])(?:\d{10,}|\d{4}(?:[ -]\d{4}){2,4})(?![\d.,])")
 _OTHER_HOLDER = re.compile("(另一|另外|其他|其它)(位|个|名)?(客户|账户|帐户|户)")
-# A service line names a phone (F75): the number right after its label is the
-# phone, never an account (0755-8888-9999, 0755 8888 9999, (0755)8888-9999).
-_SERVICE_LABEL = re.compile("客服电话|服务电话|服务热线|咨询电话|客服热线|联系电话")
-_SERVICE_NUMBER = re.compile(rf"({_SERVICE_LABEL.pattern})\s*:?\s*\+?[\d(][\d()\-–—]*(?: [\d(][\d()\-–—]{{1,3}}(?!\d))*")
+# A service line (F75): fixed lead words (no digits, no names), a service
+# label and the phone right after it (0755-8888-9999, 0755 8888 9999,
+# (0755)8888-9999, 400-888-9999, 95599). A number of more than 12 digits
+# after a label is no phone: it is read as any other number.
+_SERVICE_LINE = re.compile(
+    r"(?:(?:如有疑问|如有问题|如有异议|如需咨询|如需帮助|请拨打|请致电|请联系|敬请致电|欢迎致电|欢迎拨打|可拨打|可致电"
+    r"|详询|拨打|致电|全国统一)[\s,、;:.。!]*)*"
+    r"(?:客服电话|服务电话|服务热线|咨询电话|客服热线|联系电话)\s*:?\s*"
+    r"(?P<phone>\+?[\d(][\d()\-–—]*(?: [\d(][\d()\-–—]{1,3}(?!\d))*)")
 # Page marks (F75): a page number has one to four digits.
 _PAGE_MARK = re.compile(r"第\s*\d{1,4}\s*页|共\s*\d{1,4}\s*页|过次页|承前页")
 _PAGE_NUMBER = re.compile(r"[\s—\-–_]*\d{1,4}[\s—\-–_]*")
 
 
-def _neutral_cell(text):
-    """Whether a written cell states nothing about an account (F75): wholly a page mark, a remark or a service line.
+def _without_service_lines(text, keep_words=False):
+    """A cell's NFKC text without its service lines, or only without their phones (``keep_words``)."""
+    def replaced(found):
+        if len(re.sub(r"\D", "", found["phone"])) > 12:
+            return found[0]
+        return found[0][:found.start("phone") - found.start()] if keep_words else ""
+    return _SERVICE_LINE.sub(replaced, unicodedata.normalize("NFKC", text))
 
-    A cell opening with 备注, or naming a service line, is neutral. Otherwise
-    a bare page number (- 3 -), or page marks (第 N 页, 共 N 页, 过次页, 承前页)
-    with only blanks and punctuation beside them; 合成乙 对账单 第 2 页 is not.
+
+def _neutral_cell(text):
+    """Whether a written cell states nothing about an account (F75): wholly page marks, a remark or service lines.
+
+    A cell opening with 备注 is neutral, and so is a bare page number (- 3 -).
+    Otherwise page marks (第 N 页, 共 N 页, 过次页, 承前页) and service lines
+    (lead words, a service label and its phone) removed must leave only blanks
+    and punctuation: 合成乙 对账单 第 2 页 and 合成乙 客服电话 95599 are not.
     """
     text = unicodedata.normalize("NFKC", text)
-    if text.lstrip().startswith("备注") or _SERVICE_LABEL.search(text) or _PAGE_NUMBER.fullmatch(text):
+    if text.lstrip().startswith("备注") or _PAGE_NUMBER.fullmatch(text):
         return True
-    rest = _PAGE_MARK.sub("", text)
+    rest = _PAGE_MARK.sub("", _without_service_lines(text))
     return rest != text and all(char.isspace() or unicodedata.category(char).startswith("P") for char in rest)
 
 
@@ -2714,8 +2753,7 @@ def _account_shapes(texts):
 
     A date-time run, or the number right after a service label, is none.
     """
-    return {digits for text in texts
-            for found in _ACCOUNT_SHAPE.findall(_SERVICE_NUMBER.sub(r"\1", unicodedata.normalize("NFKC", text)))
+    return {digits for text in texts for found in _ACCOUNT_SHAPE.findall(_without_service_lines(text, keep_words=True))
             if not _date_digits(digits := re.sub(r"\D", "", found))}
 
 
@@ -9175,18 +9213,20 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if page_sums.block and not closing:
                     page_sums.restart()
                 page_sums.block = page_sums.block or closing
-                if counted and (table_structure_reading.TOTAL_QUESTION_FIELD in details or _total_candidate(
-                        row, candidates, table_structure_reading.running_total_cell)):
-                    # A total candidate counted as a transaction (marked), or
-                    # a timed 累计 or 总计 counted as one (X23 ruling), never
+                if counted and table_structure_reading.TOTAL_QUESTION_FIELD in details:
+                    # A total candidate counted as a transaction (marked) never
                     # enters a later total's sums (F75).
                     summable = False
                 if summable:
                     # A blank currency is read for a row not counted as for a
-                    # counted one: the CNY default, never no currency.
+                    # counted one: the CNY default, never no currency. A timed
+                    # 累计 or 总计 counted as a transaction (X23 ruling) is
+                    # summed and kept apart: a later total may include it or not.
                     _add_to_sums(page_sums, row, candidates,
                                  (result.get("currency") or "CNY") if counted and result is not None
-                                 else _written_currency(row, candidates) or "CNY", index, counted)
+                                 else _written_currency(row, candidates) or "CNY", index, counted,
+                                 running=counted and _total_candidate(row, candidates,
+                                                                      table_structure_reading.running_total_cell))
                 if not counted and ((not closing and record["disposition"] in ("unresolved", "non_monetary"))
                                     or summable) and index not in page_sums.details:
                     page_sums.details.append(index)

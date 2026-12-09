@@ -458,5 +458,8 @@ _RUNNING_TOTAL_CELL = re.compile(r"(?:总计|累计)(?:金额)?:?")
 
 
 def running_total_cell(text):
-    """Whether a cell says nothing but 总计 or 累计 (累计：, 总计金额): with a time, a payment (X23) never summed (F75)."""
+    """Whether a cell says nothing but 总计 or 累计 (累计：, 总计金额).
+
+    With a time such a row is a payment (X23); a later total may include it or leave it out (F75).
+    """
     return bool(_RUNNING_TOTAL_CELL.fullmatch(plain(text)))

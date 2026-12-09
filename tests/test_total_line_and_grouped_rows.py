@@ -878,3 +878,68 @@ def test_a_timed_running_total_counted_as_a_payment_never_enters_a_later_total(c
                     row(3, "", "出", "15.00", "CNY", "", "合计"))
     booked, _unresolved, reasons, totals = money(carried(client, make_case, f"x23-{word}.csv", payload))
     assert (booked, totals, reasons.get("total_line")) == (3, {"CNY": "25.00"}, 1), reasons
+
+
+# Review of fa518f1 --------------------------------------------------------
+
+# 高-1: a number of more than 12 digits after a service label is no phone; it is checked as an account.
+LONG_AFTER_LABEL = {"contact-run": ["联系电话 0000999988887777"], "service-groups": ["客服电话：0000-9999-8888-7777"],
+                    "service-then-card": ["客服电话 95599 0000 9999 8888 7777"]}
+# 高-2: a cell naming a service line is neutral only as lead words, the label and its phone, nothing else.
+NAMED_SERVICE = {"name-number-service": ["合成乙 000099998 客服电话 95599"], "name-service": ["合成乙 客服电话 95599"],
+                 "service-number": ["客服电话 95599 000099998"], "service-title": ["客服电话：95599 合成乙对账单"]}
+
+
+@pytest.mark.parametrize("middle", [*LONG_AFTER_LABEL.values(), ["打印时间：2025-01-04 联系电话 0000999988887777"],
+                                    *NAMED_SERVICE.values(), ["合成乙 联系电话：13800000000"]],
+                         ids=[*LONG_AFTER_LABEL, "footer-contact-run", *NAMED_SERVICE, "name-contact"])
+def test_a_reprint_after_a_long_number_or_a_name_on_a_service_line_is_a_new_region(client, make_case, middle):
+    # Only R3 is the first account's: 1 flow CNY 14.37; the second page waits for its own account.
+    booked, unresolved, _reasons, totals = money(carried(client, make_case, "service.csv", reprint_with(middle)))
+    assert (booked, totals) == (1, {"CNY": "14.37"}) and unresolved >= 1
+
+
+@pytest.mark.parametrize("middle", [*LONG_AFTER_LABEL.values(), *NAMED_SERVICE.values()],
+                         ids=[*LONG_AFTER_LABEL, *NAMED_SERVICE])
+def test_a_workbook_reprint_after_a_long_number_or_a_name_on_a_service_line_is_a_new_region(client, make_case,
+                                                                                              middle):
+    booked, unresolved, _reasons, totals = money(carried(client, make_case, "service.xlsx", reprint_book(middle),
+                                                         carriers=WORKBOOK_CARRIERS))
+    assert (booked, totals) == (1, {"CNY": "14.37"}) and unresolved >= 1
+
+
+@pytest.mark.parametrize("service", ["联系电话：13800000000", "客服电话：(0755)8888-9999", "服务热线 400-888-9999",
+                                     "如有疑问，请致电客服电话：95599。", "全国统一客服热线 0755 8888 9999"])
+def test_a_service_line_of_lead_words_a_label_and_a_phone_keeps_the_statement(client, make_case, service):
+    # Control: lead words, a service label and a phone of at most 12 digits: one statement, 2 flows.
+    booked, _unresolved, _reasons, totals = money(carried(client, make_case, "service.csv", reprint_with([service])))
+    assert (booked, totals) == (2, {"CNY": "14.37", "USD": "2.81"})
+
+
+def x23_page(word, stated):
+    """出 10; a timed ``word`` 出 10 counted as a payment (X23); 出 5; a timed 合计 出 ``stated``."""
+    return lines(HEAD, row(0, "000123", "出", "10.00", "CNY", "SYN-01", "合成消费甲"),
+                 row(1, "", "出", "10.00", "CNY", "", word),
+                 row(2, "000124", "出", "5.00", "CNY", "SYN-02", "合成消费乙"),
+                 row(3, "", "出", stated, "CNY", "", "合计"))
+
+
+@pytest.mark.parametrize("word", ["累计", "总计"])
+def test_a_total_including_a_counted_running_total_is_not_counted(client, make_case, word):
+    # 中-1: 合计 出 25 is every counted row, the X23 row included: a total line, 3 flows, CNY 25.00.
+    booked, _unresolved, reasons, totals = money(carried(client, make_case, f"x23-25-{word}.csv", x23_page(word, "25.00")))
+    assert (booked, totals, reasons.get("total_line")) == (3, {"CNY": "25.00"}, 1), reasons
+
+
+@pytest.mark.parametrize("stated,compared,said", [("25.00", "included", "（含按交易计入的累计、总计行）"),
+                                                  ("15.00", "excluded", "（不含按交易计入的累计、总计行）")])
+def test_a_total_names_whether_it_compared_the_counted_running_total(client, make_case, stated, compared, said):
+    case = make_case(stated)
+    view = preview(client, case, x23_page("累计", stated))
+    committed(client, case, view)
+    total = records(client, case, view)[-1]
+    assert total["reason_code"] == "total_line"
+    note = json.loads(total["details"]["table_structure_basis"])["total_row"]
+    assert note["counted_running_rows"] == compared
+    assert note["columns"] == [{"column": 5, "stated": stated, "rows_sum": stated}]
+    assert total["details"]["reason"].endswith(said), total["details"]["reason"]
