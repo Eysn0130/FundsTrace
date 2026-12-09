@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 const version = '0.2.3-alpha.4';
 // SHA-256 of the parsed, ordered web entry tree in the official npm release.
 const defaultFingerprint = 'd0c364d68484e0703ee49180bfcc59395acf561f0855ed2320249a5fc2e9a48e';
-const policyFingerprint = 'ce87fcba4d9fee3e32728e11ce22d8d58c9873690446b4edb962a8438c7f1213';
+const policyFingerprint = '922dbcecc554409382f21bb8584045ba1470c5124de9284e38c9d96dbb07cb6b';
 export const syntheticProvider = 'fundstrace-synthetic';
 export const localProvider = 'fundstrace-local';
 const presets = ['preset-standard', 'preset-ptc', 'preset-minimal', 'preset-cordis'];
@@ -25,8 +25,9 @@ const disabledRows = [
   'ui-settings-session-log', 'plugin-package-inventory-deepseek', 'session-title-llm',
   'llm-deepseek', 'web-search-deepseek', 'web-deepseek-api', 'web-fetch-http', 'tool-web',
   'ui-settings-web-search', 'message-feedback', 'command-feedback', 'ui-message-feedback',
-  // open-in-app hands case files to local applications only; it is mounted with its client.
-  'ui-sidebar', 'authentication-token', 'office-kit', 'skill-office',
+  // open-in-app would let any file (pages, scripts, terminal documents) reach an unsandboxed default application;
+  // 本案文件's 在文件夹中显示 / 用其他应用打开 go through Main's own allow-list instead.
+  'open-in-app', 'ui-open-in-app', 'ui-sidebar', 'authentication-token', 'office-kit', 'skill-office',
   'workspace-dependencies'
 ];
 const restrictedPresetRows = new Set([

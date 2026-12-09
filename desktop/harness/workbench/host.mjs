@@ -24,12 +24,20 @@ function confined(node, paths) {
     const rule = p => '(subpath '+JSON.stringify(p)+')';
     const profile = '(version 1)(allow default)(deny file-read*)(deny file-write*)(deny network*)(allow file-read-metadata)(allow file-read* (literal "/"))'
       +'(allow file-read* '+read.map(rule).join(' ')+')'
-      +'(allow file-read* file-write* '+[paths.home,...paths.testWrite].map(rule).join(' ')+' (literal "/dev/null"))'
+      // The case home is readable; only its working, temporary and Harness folders are writable, so nothing can plant
+      // shell start-up files (.zshenv, .bashrc) in HOME for the user's terminal tab to run.
+      +'(allow file-read* '+rule(paths.home)+')'
+      +'(allow file-read* file-write* '+[...paths.write,...paths.testWrite].map(rule).join(' ')+' (literal "/dev/null"))'
       // Upstream attachment storage fsyncs every ancestor of DSH_HOME on POSIX (a read-only directory handle each);
       // each ancestor's own entry names become listable; the contents of its other children stay unreadable.
       +'(allow file-read-data '+ancestors(paths.home).map(p=>'(literal '+JSON.stringify(p)+')').join(' ')+')'
-      // The user's own terminal tab needs a pseudo-terminal; its shell stays inside this same confinement.
-      +'(allow pseudo-tty)(allow file-read* file-write* file-ioctl (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))'
+      // The user's own terminal tab needs a pseudo-terminal: only terminals this sandbox allocated (the pty extension),
+      // never another process's /dev/ttys*. Its shell stays inside this same confinement.
+      +'(deny file-read* file-write* (regex #"^/dev/ttys[0-9]+$"))'
+      +'(allow file-read* file-write* (literal "/dev/ptmx"))'
+      +'(allow file-read* file-write* (require-all (regex #"^/dev/ttys[0-9]+$") (extension "com.apple.sandbox.pty")))'
+      // Nothing inside hands work to the system outside the sandbox: no LaunchServices opens, launchd jobs or Apple events.
+      +'(deny lsopen)(deny job-creation)(deny appleevent-send)'
       +'(allow network-bind network-inbound (local ip "localhost:*"))'
       // Only the local review model's loopback port; no other outbound connection.
       +(paths.modelPort ? '(allow network-outbound (remote ip "localhost:'+paths.modelPort+'"))' : '');
@@ -84,8 +92,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     homes.set(home,record); record.running++;
     let released=false;
     const release=()=>{ if(!released){released=true;record.running--;} };
-    const work=path.join(home,'workspace'),temp=path.join(home,'tmp');
-    await Promise.all([work,temp].map(p=>mkdir(p,{mode:0o700,recursive:true})));
+    const work=path.join(home,'workspace'),temp=path.join(home,'tmp'),agents=path.join(home,'agents');
+    await Promise.all([work,temp,agents].map(p=>mkdir(p,{mode:0o700,recursive:true})));
     // Harness loads <DSH_HOME>/AGENTS.md as the user-global instruction; the workspace stays clean.
     await mkdir(path.join(home,'dsh'),{mode:0o700,recursive:true});
     await writeFile(path.join(home,'dsh','AGENTS.md'),workspaceRules(work),{mode:0o600});
@@ -93,7 +101,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       TMPDIR:temp,PATH:path.dirname(node)+':/usr/bin:/bin',DSH_TELEMETRY_DISABLED:'1'};
     if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }
     if (route) { env.FT_HARNESS_LOCAL_MODEL=route.model; env.FT_LOCAL_MODEL_KEY='loopback-no-auth'; }
-    const [command,...before]=confined(node,{home,modelPort:route?localModel.port:0,testWrite:fixture?[fixture.gateDir]:[],read:[node,path.dirname(path.dirname(node)),runtimeDir,adapterRoot,...(fixture?.read || [])]});
+    const [command,...before]=confined(node,{home,write:[work,temp,path.join(home,'dsh'),agents],modelPort:route?localModel.port:0,testWrite:fixture?[fixture.gateDir]:[],read:[node,path.dirname(path.dirname(node)),runtimeDir,adapterRoot,...(fixture?.read || [])]});
     const args=[...before,cliPath,'--profile','web'];
     const options={cwd:work,env,signal,timeout:30000,maxBuffer:1024*1024};
     const base=await run(command,[...args,'--dump-default-config'],options);

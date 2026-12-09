@@ -202,7 +202,7 @@ node_modules/@deepseek-ai/dsh-experimental-session-search	0.2.3-alpha.4	MIT	deve
 node_modules/@deepseek-ai/dsh-experimental-session-titles-bundle	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
 node_modules/@deepseek-ai/dsh-experimental-speech-to-text	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
 node_modules/@deepseek-ai/dsh-experimental-speech-to-text-sensevoice	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
-node_modules/@deepseek-ai/dsh-experimental-terminal-bundle	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
+node_modules/@deepseek-ai/dsh-experimental-terminal-bundle	0.2.3-alpha.4	MIT	excluded: Agent terminal tools outside this copy	excluded: Agent terminal tools outside this copy	excluded: Agent terminal tools outside this copy
 node_modules/@deepseek-ai/dsh-experimental-tool-worktree	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
 node_modules/@deepseek-ai/dsh-experimental-translator	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
 node_modules/@deepseek-ai/dsh-experimental-voice-input-bundle	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
@@ -337,7 +337,7 @@ node_modules/@deepseek-ai/dsh-subprocess-local	0.2.3-alpha.4	MIT	development: in
 node_modules/@deepseek-ai/dsh-system-prompt	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
 node_modules/@deepseek-ai/dsh-terminal	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
 node_modules/@deepseek-ai/dsh-terminal-bash	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
-node_modules/@deepseek-ai/dsh-terminal-panel	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
+node_modules/@deepseek-ai/dsh-terminal-panel	0.2.3-alpha.4	MIT	excluded: Agent terminal tools outside this copy	excluded: Agent terminal tools outside this copy	excluded: Agent terminal tools outside this copy
 node_modules/@deepseek-ai/dsh-text-to-speech	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
 node_modules/@deepseek-ai/dsh-text-to-speech-deepseek	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
 node_modules/@deepseek-ai/dsh-time-context	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
@@ -370,7 +370,7 @@ node_modules/@deepseek-ai/dsh-tool-skill	0.2.3-alpha.4	MIT	development: includes
 node_modules/@deepseek-ai/dsh-tool-str-replace-editor	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
 node_modules/@deepseek-ai/dsh-tool-subagent	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
 node_modules/@deepseek-ai/dsh-tool-subagent-control	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
-node_modules/@deepseek-ai/dsh-tool-terminal	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
+node_modules/@deepseek-ai/dsh-tool-terminal	0.2.3-alpha.4	MIT	excluded: Agent terminal tools outside this copy	excluded: Agent terminal tools outside this copy	excluded: Agent terminal tools outside this copy
 node_modules/@deepseek-ai/dsh-tool-todo	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
 node_modules/@deepseek-ai/dsh-tool-web	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices
 node_modules/@deepseek-ai/dsh-tool-workflow	0.2.3-alpha.4	MIT	development: includes notices	development: includes notices	development: includes notices

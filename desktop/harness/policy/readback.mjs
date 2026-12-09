@@ -48,6 +48,9 @@ export async function readHarnessPolicy(ctx, {syntheticModel, localModel} = {}) 
   assert.deepEqual(providers, expected, 'Unexpected active model provider');
   // The user's own terminal tab is mounted; the Agent shell tools above stay disabled in every preset.
   for (const service of ['pluginManager', 'schedule', 'terminalController']) assert.ok(ctx.get(service), 'Missing Host service ' + service);
+  // No Host-wide Agent terminal tool is registered (terminal_* or user_terminal_* would reach a shell or the user's screen).
+  const toolNames = required('tools').getAll().map(tool => String(tool?.name ?? tool?.id ?? tool));
+  assert.deepEqual(toolNames.filter(name => /^(user_)?terminal_/.test(name)), [], 'Agent terminal tool registered');
   if (syntheticModel !== undefined) {
     // Only the audited, memory-only adapter is admitted to discovery.
     const models = await llm.listModels(syntheticProvider);

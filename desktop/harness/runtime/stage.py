@@ -77,6 +77,10 @@ def excluded(name):
     if name in {"@deepseek-ai/dsh-cua-macos", "@deepseek-ai/dsh-cua-windows",
                 "@deepseek-ai/dsh-experimental-inspector"}:
         return "bundled native or third-party developer resources outside acceptance"
+    # The optional Agent terminal tools (the plugin page's terminal bundle) stay out: only the user's own terminal tab ships.
+    if name in {"@deepseek-ai/dsh-experimental-terminal-bundle", "@deepseek-ai/dsh-terminal-panel",
+                "@deepseek-ai/dsh-tool-terminal"}:
+        return "Agent terminal tools outside this copy"
     return None
 
 

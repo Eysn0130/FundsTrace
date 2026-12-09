@@ -48,8 +48,12 @@
   const saveMeta = () => localStorage.setItem(metaKey(), JSON.stringify(meta));
   // Pins are a global preference kept by the desktop's preference store (the web profile partition is not persistent).
   const store = window.FundsPreferences || null;
-  const readPins = () => { try { return JSON.parse((store ? store.getItem(prefKey) : localStorage.getItem(pinKey)) || '[]'); } catch { return []; } };
-  const writePins = list => { try { if (store) store.setItem(prefKey, JSON.stringify(list)); else localStorage.setItem(pinKey, JSON.stringify(list)); } catch { /* Kept for this window only. */ } };
+  let unsaved = null;
+  const readPins = () => { if (unsaved) return unsaved; try { return JSON.parse((store ? store.getItem(prefKey) : localStorage.getItem(pinKey)) || '[]'); } catch { return []; } };
+  const writePins = list => {
+    try { if (store) store.setItem(prefKey, JSON.stringify(list)); else localStorage.setItem(pinKey, JSON.stringify(list)); unsaved = null; }
+    catch { unsaved = list; window.FundsFeedback?.notify?.({scope: caseContext(), title: '置顶未能保存，只在本次使用中有效', severity: 'warning'}); }
+  };
   const pins = () => { const p = readPins(); return Array.isArray(p) ? p.filter(k => KINDS[k] && k !== 'browser') : []; };
   const nameOf = id => id.split('/').pop();
   const fileById = id => files.find(f => f.id === id);
@@ -342,19 +346,23 @@
   function openActions(item, f, x, y) {
     closeActions(); actionsFor = item;
     const busy = writing(fileById(f.id) || f);
-    let gate = null;
-    const act = (label, run, disabled = false, hint = '') => {
+    // guarded: rename and trash are refused at click time too if a turn started writing the file meanwhile.
+    const act = (label, run, disabled = false, hint = '', guarded = false) => {
       const b = el('button', 'cf-row', label); b.type = 'button'; b.setAttribute('role', 'menuitem'); b.tabIndex = -1;
       if (disabled) { b.setAttribute('aria-disabled', 'true'); b.title = hint; }
-      b.onclick = () => { if (disabled || (gate && writing(fileById(gate.id) || gate))) return; closeActions(); run(); };
+      b.onclick = () => {
+      if (disabled) return;
+      if (guarded && writing(fileById(f.id) || f)) { window.FundsFeedback?.notify?.({scope: caseContext(), title: hint, severity: 'info'}); closeActions(); return; }
+      closeActions(); run();
+    };
       return b;
     };
     const hint = '循迹正在写这个文件，写完后再操作';
     actions.replaceChildren(
-      (gate = f, act('重命名', () => rename(item, f), busy, hint)),
+      act('重命名', () => rename(item, f), busy, hint, true),
       act('在文件夹中显示', () => fileAction('reveal', {id: f.id})),
       act('用其他应用打开', async () => { const r = await fileAction('open', {id: f.id}); if (!r?.done) window.FundsFeedback?.notify?.({scope: caseContext(), title: r?.reason === 'type' ? '这类文件不交给其他应用打开' : '未能打开这个文件', severity: 'warning'}); }),
-      act('移到回收站', () => trash(f), busy, hint),
+      act('移到回收站', () => trash(f), busy, hint, true),
     );
     actions.lastChild.classList.add('cf-danger');
     actions.showPopover({source: item});
@@ -409,7 +417,9 @@
   // Redraw the open file list after a change, anchored to its (possibly redrawn) row or rail button.
   function relist() {
     if (!listKind) return;
-    const key = listKind, anchor = tree.querySelector('[data-kind="' + key + '"]') || pinButtons.find(b => b.dataset.kind === key) || listFor;
+    // The open list keeps its own anchor (a rail pin or a menu row); a redrawn menu row replaces it only while the menu is open.
+    const key = listKind, inMenu = menu.matches(':popover-open') && tree.querySelector('[data-kind="' + key + '"]');
+    const anchor = inMenu || (listFor?.isConnected ? listFor : pinButtons.find(b => b.dataset.kind === key));
     if (anchor?.isConnected) showList(anchor, key, true, true); else closeList();
   }
   // A pinned kind on the rail opens its list on its own.

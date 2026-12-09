@@ -1,7 +1,7 @@
 // 本案文件 lists only the files in the case's private working folder and acts on
 // them for Main. Identifiers are workspace-relative paths; absolute paths stay
 // in Main. Hidden, temporary and linked entries are never listed or acted on.
-import { link, lstat, readdir, realpath, rename, unlink } from 'node:fs/promises';
+import { link, lstat, open, readdir, realpath, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
 const LIMIT = 2000, DEPTH = 6;
@@ -71,8 +71,16 @@ export async function renameOutput(work, id, name) {
     await rename(file, target);
     return next;
   }
-  try { await link(file, target); } catch { return null; }
-  await unlink(file);
+  try { await link(file, target); }
+  catch (error) {
+    if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV'].includes(error?.code)) return null;
+    // Volumes without hard links (FAT, exFAT, some network shares): claim the name exclusively, then move onto it.
+    try { await (await open(target, 'wx')).close(); } catch { return null; }
+    try { await rename(file, target); } catch { await unlink(target).catch(() => {}); return null; }
+    return next;
+  }
+  // If the old name cannot be removed (a file held open on Windows), undo the new name instead of leaving two.
+  try { await unlink(file); } catch { await unlink(target).catch(() => {}); return null; }
   return next;
 }
 

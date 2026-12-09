@@ -37,6 +37,10 @@ test('agent outputs list only the case workspace files, relative and without hid
     fs.writeFileSync(path.join(work, '报告', '占用.csv'), 'x');
     assert.equal(await renameOutput(work, '报告/清单.csv', '占用.csv'), null);
     assert.equal(await renameOutput(work, '报告/清单.csv', '往来.csv'), '报告/往来.csv');
+    // A case-only rename is allowed (same file on case-insensitive volumes, a plain rename elsewhere).
+    fs.writeFileSync(path.join(work, 'Report.md'), 'x');
+    assert.equal(await renameOutput(work, 'Report.md', 'report.md'), 'report.md');
+    assert.deepEqual(fs.readdirSync(work).filter(name => /^report\.md$/i.test(name)), ['report.md']);
     assert.equal(fs.readFileSync(path.join(work, '报告', '往来.csv'), 'utf8'), '序号,金额\n1,0.10\n');
     // Trash goes through the host's trash function with the resolved file.
     const trashed = [];
