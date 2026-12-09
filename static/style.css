@@ -349,7 +349,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 @media (prefers-reduced-motion: reduce) { .data-tools-dialog[open], .data-tools-progress .ui-icon { animation: none !important; } }
 
 /* ---------- Four-tab ribbon and single-row compact tools ---------- */
-.workspace-toolbar { --ribbon-context-height: 44px; --ribbon-panel-height: 92px; position: relative; flex: 0 0 auto; min-width: 0; height: calc(var(--ribbon-context-height) + var(--ribbon-panel-height) + 1px); background: var(--surface); border-bottom: 1px solid var(--border); z-index: 21; transition: height var(--workspace-ease); }
+.workspace-toolbar { --ribbon-context-height: 44px; --ribbon-panel-height: 92px; position: relative; flex: 0 0 auto; min-width: 0; height: calc(var(--ribbon-context-height) + var(--ribbon-row-height, var(--ribbon-panel-height)) + 1px); background: var(--surface); border-bottom: 1px solid var(--border); z-index: 21; transition: height var(--workspace-ease); }
 /* Fit the slot without scaling text, controls or hit areas. */
 #topbar, .workspace-toolbar { width: var(--toolbar-fit-width, 100%); }
 #graphToolbar { height: 100%; min-width: 0; }
@@ -460,7 +460,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .ribbon-quick .ribbon-action span { display: none; }
 .ribbon-quick .ribbon-action .ui-icon { width: 21px; height: 21px; }
 #btnCanvasSave .ui-icon { filter:var(--icon-accent-filter); }
-.funds-ribbon.is-collapsed { height: calc(var(--ribbon-context-height) + 43px); }
+.funds-ribbon.is-collapsed { --ribbon-row-height: 42px; }
 #ribbonCompact { display: flex; align-items: center; height: 42px; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; padding: 2px 8px; gap: 3px; }
 /* The always-visible top row already owns the details action. */
 #ribbonCompact > [data-ribbon-command="inspectSelection"] { display: none; }
@@ -490,6 +490,41 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .workspace-collapse:hover { background: var(--surface-control-hover); border-color: var(--border-strong); }
 #btnToolbarToggle { width: 48px; height: 20px; bottom: -10px; left: 50%; transform: translateX(-50%); }
 .workspace-toolbar:hover #btnToolbarToggle, .workspace-collapse:focus-visible { opacity: 1; }
+/* Overflow shows a floating thumb over the command row's bottom gutter: no track, border or layout height. */
+#editorToolbar { --ribbon-rail-inset: 3px; }
+#editorToolbar.is-collapsed { --ribbon-rail-inset: 1px; }
+#editorToolbar:has(#ribbonScroll:not([hidden])) :is(.ribbon-panel, #ribbonCompact) { scrollbar-width: none; }
+#editorToolbar:has(#ribbonScroll:not([hidden])) :is(.ribbon-panel, #ribbonCompact)::-webkit-scrollbar { display: none; }
+#editorToolbar:has(#ribbonScroll:not([hidden])) #btnToolbarToggle { top: calc(100% + 2px); bottom: auto; }
+#ribbonScroll {
+  appearance: none; position: absolute; z-index: 2; left: 10px; right: 10px; bottom: var(--ribbon-rail-inset);
+  width: auto; height: 6px; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 3px; outline: 0;
+  background: transparent; box-shadow: none; opacity: .55; transition: opacity .16s ease;
+  --thumb-fill: color-mix(in srgb, var(--text-subtle) 70%, transparent);
+}
+#ribbonScroll[hidden] { display: none; }
+#editorToolbar:hover #ribbonScroll, #ribbonScroll:focus-visible, #ribbonScroll:active { opacity: 1; }
+#ribbonScroll:is(:hover, :active) { --thumb-fill: var(--text-muted, var(--text-subtle)); }
+#ribbonScroll::-webkit-slider-runnable-track { height: 6px; background: transparent; border: 0; box-shadow: none; }
+#ribbonScroll::-webkit-slider-thumb {
+  appearance: none; width: max(32px, var(--ribbon-thumb-width)); height: 4px; margin-top: 1px;
+  border: 0; border-radius: 2px; background: var(--thumb-fill); box-shadow: none; cursor: grab;
+  transition: height .12s ease, margin-top .12s ease;
+}
+#ribbonScroll:is(:hover, :active)::-webkit-slider-thumb { height: 6px; margin-top: 0; border-radius: 3px; }
+#ribbonScroll:active::-webkit-slider-thumb { cursor: grabbing; }
+#ribbonScroll::-moz-range-track { height: 6px; background: transparent; border: 0; }
+#ribbonScroll::-moz-range-thumb {
+  width: max(32px, var(--ribbon-thumb-width)); height: 4px;
+  border: 0; border-radius: 2px; background: var(--thumb-fill); cursor: grab;
+}
+#ribbonScroll:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+#ribbonScroll:focus-visible::-moz-range-thumb { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) { #ribbonScroll, #ribbonScroll::-webkit-slider-thumb { transition: none; } }
+@media (forced-colors: active) {
+  #ribbonScroll { --thumb-fill: ButtonText; --focus-ring: Highlight; forced-color-adjust: none; opacity: 1; }
+}
+
 /* Header remains one line with every action visible at the shared logical width. */
 #topbar { flex-wrap: nowrap; min-height: 56px; padding: 7px 14px; gap: 13px; overflow: hidden; }
 .logo { font-size: 19px; }
@@ -518,7 +553,6 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 #editorToolbar .ribbon-panel select { min-height: 28px; height: 28px; }
 /* The context row reflows inside its slot; commands keep their own scroller. */
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) { --ribbon-context-height: 72px; --ribbon-panel-height: 72px; }
-#editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]).is-collapsed { height: calc(var(--ribbon-context-height) + 43px); }
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) .ribbon-tabbar { display: grid; grid-template-columns: minmax(0,1fr) auto minmax(80px,auto) 28px; grid-template-rows: 36px 36px; height: var(--ribbon-context-height); gap: 0 6px; align-items: center; }
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) #ribbonTabs { grid-area: 1 / 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) #ribbonTabs [role="tab"] { min-height: 36px; }
@@ -546,7 +580,6 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 #editorToolbar:is([data-ribbon-layout="narrow"],[data-ribbon-layout="stacked"]) :is(#btnCanvasClone,#btnCanvasRemove) { display: none; }
 /* Medium slots retain one context row, with names yielding space to history. */
 #editorToolbar[data-ribbon-layout="narrow"] { --ribbon-context-height: 44px; }
-#editorToolbar[data-ribbon-layout="narrow"].is-collapsed { height: calc(var(--ribbon-context-height) + 43px); }
 #editorToolbar[data-ribbon-layout="narrow"] .ribbon-tabbar { display: flex; height: var(--ribbon-context-height); gap: 5px; }
 #editorToolbar[data-ribbon-layout="narrow"] #ribbonTabs [role="tab"] { min-width: 48px; padding-left: 8px; padding-right: 8px; min-height: 44px; }
 #editorToolbar[data-ribbon-layout="narrow"] #graphToolbar .case-box { flex: 1 1 242px; width: auto; min-width: 198px; }
