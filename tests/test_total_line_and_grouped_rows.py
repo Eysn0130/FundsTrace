@@ -636,3 +636,151 @@ def test_a_question_on_a_row_downgraded_later_is_not_counted(client, make_case):
     view = preview(client, make_case(), payload)
     assert view["table_summary"]["accepted"] == 0
     assert view["table_summary"].get("question_counts", {}).get(table_structure_reading.TOTAL_QUESTION_FIELD, 0) == 0
+
+
+# Review of f80a096 --------------------------------------------------------
+
+PAGED = ["交易时间", "对方户名", "收付标志", "交易金额", "币种", "备用栏"]
+
+
+def paged(layout, pages=10, size=20):
+    """10 pages of 20 payments of 1.00 under one own account, the header reprinted on every page."""
+    lines_out = [OWN]
+    for page in range(1, pages + 1):
+        lines_out.append(PAGED)
+        for number in range(size):
+            stamp = f"2025-{page:02d}-{number + 1:02d} 10:00:00"
+            spare = f"{page:02d}{number:02d}0000111122223333" if layout == "serials" else ""
+            counter = "合成客户服务部" if layout == "customer" else f"合成乙{number}"
+            lines_out.append([stamp, counter, "出", "1.00", "CNY", spare])
+        if layout in ("customer", "serials"):
+            # A row left pending (its amount unreadable) whose counterparty names a 客户, or whose unmapped
+            # column holds a long serial.
+            lines_out.append([f"2025-{page:02d}-28 10:00:00", "合成客户服务部" if layout == "customer" else "合成丙",
+                              "出", "壹元", "CNY", f"{page:02d}990000111122224444" if layout == "serials" else ""])
+        if layout == "page-marks":
+            lines_out.append([f"第 {page} 页 共 {pages} 页"])
+            lines_out.append([f"— {page} —"])
+            lines_out.append(["过次页"])
+        if layout == "stamps":
+            lines_out.append(["打印时间20250104102030"])
+            lines_out.append(["客服电话：95599"])
+    return lines(*lines_out)
+
+
+@pytest.mark.parametrize("layout", ["page-marks", "stamps", "customer", "serials"])
+def test_ten_reprinted_pages_of_one_statement_are_all_counted(client, make_case, layout):
+    # 中1: page marks, a compact print stamp and a service line, a pending row naming a 客户 in its
+    # counterparty, or long serials in an unmapped column never stop the statement: 200 flows, CNY 200.00.
+    booked, _unresolved, _reasons, totals = money(carried(client, make_case, f"{layout}.csv", paged(layout)))
+    assert (booked, totals) == (200, {"CNY": "200.00"})
+
+
+def test_a_later_page_reprinting_the_own_account_continues_the_statement(client, make_case):
+    # 中1: page 2 follows another account (not continued); page 3 reprints the first account: pages 1 and 3
+    # are the statement's, 2 flows CNY 15.00; page 2's row waits.
+    payload = lines(OWN, REPRINT, ["2025-01-03 10:00:00", "SYN-CP1", "出", "10.00", "CNY"],
+                    ["账号：0000999988887777"], REPRINT, ["2025-01-04 10:00:00", "SYN-CP2", "出", "2.81", "USD"],
+                    OWN, REPRINT, ["2025-01-05 10:00:00", "SYN-CP3", "出", "5.00", "CNY"])
+    booked, unresolved, _reasons, totals = money(carried(client, make_case, "resume.csv", payload))
+    assert (booked, totals) == (2, {"CNY": "15.00"}) and unresolved >= 1
+
+
+@pytest.mark.parametrize("order", ["小计 first", "合计 first"])
+def test_two_totals_of_one_key_in_a_block_both_close_the_page(client, make_case, order):
+    # 中3: 出 10, 出 20, then timed 小计 出 30 and 合计 出 30: both totals, 2 flows CNY 30.00.
+    closing = [row(2, "", "出", "30.00", "CNY", "", "小计"), row(3, "", "出", "30.00", "CNY", "", "合计")]
+    if order == "合计 first":
+        closing.reverse()
+    payload = lines(HEAD, row(0, "000123", "出", "10.00", "CNY", "SYN-01", "合成消费甲"),
+                    row(1, "000124", "出", "20.00", "CNY", "SYN-02", "合成消费乙"), *closing)
+    booked, _unresolved, reasons, totals = money(carried(client, make_case, f"block2-{order}.csv", payload))
+    assert (booked, totals, reasons.get("total_line")) == (2, {"CNY": "30.00"}, 2), reasons
+
+
+@pytest.mark.parametrize("order", ["小计 first", "合计 first"])
+def test_a_later_page_after_a_two_total_block_closes_alike(client, make_case, order):
+    # 中3: page 1 出 10 + 20 with 小计 30 and 合计 30; page 2 出 5 + 7 with 小计 12 and 合计 42 (the
+    # statement so far): 4 flows, CNY 42.00.
+    first = [row(2, "", "出", "30.00", "CNY", "", "小计"), row(3, "", "出", "30.00", "CNY", "", "合计")]
+    second = [row(6, "", "出", "12.00", "CNY", "", "小计"), row(7, "", "出", "42.00", "CNY", "", "合计")]
+    if order == "合计 first":
+        first.reverse()
+        second.reverse()
+    payload = lines(HEAD, row(0, "000123", "出", "10.00", "CNY", "SYN-01", "合成消费甲"),
+                    row(1, "000124", "出", "20.00", "CNY", "SYN-02", "合成消费乙"), *first,
+                    row(4, "000125", "出", "5.00", "CNY", "SYN-03", "合成消费丙"),
+                    row(5, "000126", "出", "7.00", "CNY", "SYN-04", "合成消费丁"), *second)
+    booked, _unresolved, reasons, totals = money(carried(client, make_case, f"pages-{order}.csv", payload))
+    assert (booked, totals, reasons.get("total_line")) == (4, {"CNY": "42.00"}, 4), reasons
+
+
+@pytest.mark.parametrize("reprinted", [False, True], ids=["one-region", "reprinted-header"])
+def test_a_running_total_on_every_page_is_not_counted(client, make_case, reprinted):
+    # 中3: 出 10 with 小计 10 and 合计 10; then 出 5 with 小计 5 and 合计 15, the statement so far (on the
+    # same region, or below a reprinted header): 2 flows, CNY 15.00. A timed 累计 or 总计 stays a payment
+    # (X23 ruling), so the running total here is worded 合计.
+    page2 = [row(3, "000124", "出", "5.00", "CNY", "SYN-02", "合成消费乙"),
+             row(4, "", "出", "5.00", "CNY", "", "小计"), row(5, "", "出", "15.00", "CNY", "", "合计")]
+    payload = lines(HEAD, row(0, "000123", "出", "10.00", "CNY", "SYN-01", "合成消费甲"),
+                    row(1, "", "出", "10.00", "CNY", "", "小计"), row(2, "", "出", "10.00", "CNY", "", "合计"),
+                    *([HEAD] if reprinted else []), *page2)
+    booked, _unresolved, reasons, totals = money(carried(client, make_case, f"running-{reprinted}.csv", payload))
+    assert (booked, totals, reasons.get("total_line")) == (2, {"CNY": "15.00"}, 4), reasons
+
+
+def test_a_total_counted_as_a_payment_never_enters_a_later_total(client, make_case):
+    # 中3: 出 10; a timed 小计 出 99 matching nothing is a payment (marked); then 出 5 and 合计 出 15 equals
+    # the two detail rows, not the marked one: 3 flows, CNY 114.00, one total line.
+    payload = lines(HEAD, row(0, "000123", "出", "10.00", "CNY", "SYN-01", "合成消费甲"),
+                    row(1, "", "出", "99.00", "CNY", "", "小计"),
+                    row(2, "000124", "出", "5.00", "CNY", "SYN-02", "合成消费乙"),
+                    row(3, "", "出", "15.00", "CNY", "", "合计"))
+    booked, _unresolved, reasons, totals = money(carried(client, make_case, "marked.csv", payload))
+    assert (booked, totals, reasons.get("total_line")) == (3, {"CNY": "114.00"}, 1), reasons
+
+
+def _uploader(client, case, carrier, filename, payload):
+    import zipfile
+    base = f"/api/v1/cases/{case}/imports"
+    if carrier == "directory":
+        response = client.post(base + "/directory/preview", files=[("files", (filename, payload))])
+    elif carrier == "zip":
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as target:
+            target.writestr(filename, payload)
+        response = client.post(base + "/preview", files={"file": ("pack.zip", stream.getvalue())})
+    else:
+        response = client.post(base + "/preview", files={"file": (filename, payload)})
+    assert response.status_code == 200, response.text
+    view = response.json()
+    committed(client, case, view)
+    return records(client, case, view)
+
+
+# (heading v2 alone reads, the flow column a v1 reading left empty)
+V2_COLUMNS = [("交易说明", "summary"), ("对方账户名", "payee_name"), ("联机余额", "balance"),
+              ("对方开户机构", "payee_bank"), ("账户名", "payer_name")]
+
+
+@pytest.mark.parametrize("carrier", ["alone", "zip", "directory"])
+@pytest.mark.parametrize("heading,column", V2_COLUMNS, ids=[heading for heading, _ in V2_COLUMNS])
+def test_a_v1_source_read_with_one_more_column_by_v2_is_a_duplicate(client, database, make_case, carrier, heading,
+                                                                   column):
+    # 中2: a v1 source registered ten payments without the column only v2 names; read again by v2 the
+    # money facts are equal and only text or balance differs: ten duplicates, still 10 flows, CNY 55.00.
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "币种", heading]
+    values = {"summary": "合成说明", "payee_name": "合成乙", "balance": "100.00", "payee_bank": "合成支行",
+              "payer_name": "合成甲"}[column]
+    payload = lines(head, *[[f"2026-01-05 10:{number:02d}:00", "SYN-SRC", f"SYN-{number:03d}", "出",
+                             f"{number}.00", "CNY", values] for number in range(1, 11)])
+    case = make_case(f"{carrier} {heading}")
+    _uploader(client, case, carrier, "v2.csv", payload)
+    database.x("update import_sources set readings_json=? where case_id=?",
+               [json.dumps({"table_structure": "table-structure-reading-v1"}), case])
+    database.x(f"update flows set {column}=null where case_id=?", [case])
+    again = _uploader(client, case, carrier, "v2.csv", payload)
+    stats = client.get(f"/api/v1/cases/{case}/stats").json()
+    assert (stats["flows"], stats["amount_totals"]) == (10, [{"currency": "CNY", "amount": "55.00"}])
+    assert [record["disposition"] for record in again] == ["duplicate"] * 10, {
+        (r["reason_code"], r["details"].get("reason")) for r in again}
