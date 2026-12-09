@@ -124,6 +124,8 @@ POLICY = "balance-chain-v1"
 BASIS = "balance_chain"
 SOURCE_ROW_KINDS = ("table_record", "archive_record")
 DATA_DISPOSITIONS = ("imported", "duplicate", "unresolved", "review", "non_monetary", "cancelled")
+# The dispositions whose linked flow carries the row's own money.
+COUNTED_DISPOSITIONS = frozenset(("imported", "duplicate"))
 PENDING_FIELD = "balance_chain_row"
 # The amount-sign reading's reversal class (S0, table_amount_sign, F69): a
 # record whose details name one of these roles or a pair partner breaks the
@@ -447,7 +449,10 @@ def _member(case_id, source_id, member_path):
                        else None if row["flow_id"] is not None else pending_entry(row["pending"])[0])
                 yield key, None, Entry(None, ())
                 continue
-            if row["flow_id"] is None:
+            if row["flow_id"] is None or row["disposition"] not in COUNTED_DISPOSITIONS:
+                # An observation with no money of its own (a waiting row kept
+                # as a source line without amount) is read as at import: by
+                # its stored facts, both ways (review of 2668a06, low).
                 key, entry = pending_entry(row["pending"], row["disposition"])
                 yield key, None, entry
                 continue

@@ -8,7 +8,7 @@ max(0, 60 - 50) = 10.00 to 60.00 — but the proved later balances contradict it
 """
 from test_feedback_import_api import complete
 
-OWN = "6222000011112222"
+OWN = "0000000011112222"
 ROWS = [("2026-06-01 09:00:00", "SYN-SRC1", "收", "60.00", "60.00"),
         ("2026-06-01 09:10:00", "SYN-SRC2", "收", "40.00", "100.00"),
         ("2026-06-01 09:20:00", "SYN-DST", "付", "70.00", "30.00")]

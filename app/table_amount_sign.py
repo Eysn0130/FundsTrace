@@ -57,6 +57,9 @@ VERSION = 3
 READING = "amount-sign-reading-v3"
 # The name a committed source and a session's readings dictionary give it.
 RECEIPT_KEY = "amount_sign"
+# The readings that run the strict cancellation pairing on every complete
+# 32-column table, a standalone one included (v2 on, F65/F69).
+STRICT_READINGS = frozenset(("amount-sign-reading-v2", "amount-sign-reading-v3"))
 
 
 def session_read(request):
@@ -483,12 +486,11 @@ def _chain_movements(facts, unlocated, breaks):
                 if fact is not None and movement:
                     proven[fact["path"], fact["row"]] = movement
             # A reversal reads its own movement from the row right before it,
-            # strictly earlier, when that row is written (a refused pair's
+            # strictly earlier, whose balance is readable (a refused pair's
             # original fell 100 -> 89, the reversal rose 89 -> 99: 10.00
             # received; review B3: a reversal the strict pairing refuses goes
-            # on to the chain) or is a reversal itself (a pair's reversal at
-            # 100, an extra 冲正 -2.00 at 102: received). It never reads from
-            # an undecided row it may reverse, never settles that row and
+            # on to the chain), unless that row may be its original (same
+            # amount, no direction of its own). It never settles that row and
             # never links past itself (S0's time-predecessor reading).
             for (earlier, _), (fact, _) in zip(stream, stream[1:]):
                 if (fact is None or earlier is None or not fact.get("reversal")
@@ -496,10 +498,9 @@ def _chain_movements(facts, unlocated, breaks):
                         or not fact.get("chain_balance") or earlier.get("balance") is None
                         or not earlier.get("chain_balance")):
                     continue
-                written = (earlier["status"] == DECIDED and earlier.get("direction") in {"in", "out"}
-                           and not earlier.get("held"))
-                if not (written or earlier.get("reversal")):
-                    continue
+                if (earlier["amount"] == fact["amount"] and not earlier.get("reversal")
+                        and earlier["status"] != DECIDED):
+                    continue  # A possible original: never read against.
                 if (fact["path"], fact["row"]) not in breaks and not earlier.get("reversal") \
                         and (earlier["path"], earlier["row"]) not in breaks:
                     continue  # An ordinary link: the chain itself read it.
@@ -518,7 +519,9 @@ def chain_breaks(facts, paired=()):
     """The reversal class the balance chain never settles and breaks at (F69),
     as this reading recognises it: a row of a pair, and a reversal with each
     row beside it with its amount and no direction of its own (a possibly
-    reversed row) or another row with its amount and transaction number. A
+    reversed row) or another row with its amount and transaction number,
+    which is then of the class too. "Beside" reads rows sharing one clock
+    alike in either written order (_beside). A
     decided plain row of a pair keeps its proven movement in the chain
     (_chain_movements); a reversal with no possible original is read like
     any row. The import's chain pass reads it for rows whose
@@ -528,14 +531,15 @@ def chain_breaks(facts, paired=()):
         for index, fact in enumerate(members):
             if not fact.get("reversal"):
                 continue
-            possible = [item for item in members[max(index - 1, 0):index] + members[index + 1:index + 2]
+            possible = [item for item in _beside(members, index)
                         if item["amount"] == fact["amount"] and not item.get("reversal") and item["status"] != DECIDED]
-            named = fact.get("number") and not placeholder_number(fact["number"]) and any(
-                item is not fact and item.get("number") == fact["number"] and item["amount"] == fact["amount"]
-                for item in members)
+            named = _same_number(members, fact)
             if possible or named or (fact["path"], fact["row"]) in breaks:
                 breaks.add((fact["path"], fact["row"]))
-                breaks.update((item["path"], item["row"]) for item in possible)
+                # Its possible originals: beside it, or anywhere in its ledger
+                # under its number and amount (a row between them changes
+                # nothing: review of 2668a06, high 1).
+                breaks.update((item["path"], item["row"]) for item in (*possible, *named))
             # A reversal with no original beside it and no pair reverses
             # nothing the chain could settle: its own balance difference reads
             # it (S0, review H1 乙: 100 -> 104 reads -4.00 冲正 as 4.00 in).
@@ -630,27 +634,74 @@ def _scopes(facts):
     return [sorted(members, key=_order) for members in scopes.values()]
 
 
-def _partners(first, second, majorities):
+def _tied(members, index):
+    """The positions of the rows sharing one clock with members[index], as a
+    range: their written order proves no posting order."""
+    start = end = index
+    while start > 0 and members[start - 1]["time"] == members[index]["time"]:
+        start -= 1
+    while end + 1 < len(members) and members[end + 1]["time"] == members[index]["time"]:
+        end += 1
+    return start, end
+
+
+def _before(members, index):
+    """The rows that may be the one just before members[index]: the row
+    before its clock, and every row sharing its clock, tried on both sides
+    (review of 2668a06, high 2: a table written in either order reads alike)."""
+    start, end = _tied(members, index)
+    return [*members[max(start - 1, 0):start], *(members[i] for i in range(start, end + 1) if i != index)]
+
+
+def _beside(members, index):
+    """The rows that may be just beside members[index]: just before or after
+    its clock, and every row sharing its clock."""
+    start, end = _tied(members, index)
+    return [*members[max(start - 1, 0):start], *(members[i] for i in range(start, end + 1) if i != index),
+            *members[end + 1:end + 2]]
+
+
+def _same_number(members, fact):
+    """The other non-reversal rows of the ledger under the reversal's own
+    issued number and amount (never a placeholder number)."""
+    if not fact.get("number") or placeholder_number(fact["number"]):
+        return []
+    return [item for item in members if item is not fact and not item.get("reversal")
+            and item.get("number") == fact["number"] and item["amount"] == fact["amount"]]
+
+
+def _partners(first, second, majorities, read=None):
     """Whether two rows can be one reversal pair: opposite read directions,
     one counterparty as the strict pairing reads it, and no refund."""
-    return (_read(first, majorities) != _read(second, majorities)
+    read = read or (lambda fact: _read(fact, majorities))
+    return (read(first) != read(second)
             and not (first.get("counter") and second.get("counter") and first["counter"] != second["counter"])
             and not first["refund"] and not second["refund"])
 
 
-def _reversal_pairs(facts, majorities, paired):
+def _reversal_pairs(facts, majorities, paired, proven=None):
     """F69: the original of each reversal row D6's shared number did not pair:
     the issued number its own text names (原交易流水号), else the row just
     before it in its ledger whose balance it returns (same amount, the
-    balance back where it was before that row)."""
+    balance back where it was before that row). Rows sharing a clock are
+    tried on both sides and pair only when one fits (_before). A reversal
+    the balance chain proves (``proven``) reads in that direction, not by its
+    sign (review of 2668a06, high 4: -10.00 冲正 that brings 90 back to 100
+    is received)."""
     found = {}
     taken = set(paired)
+    proven = proven or {}
+
+    def read(fact):
+        movement = proven.get((fact["path"], fact["row"])) if fact.get("reversal") else None
+        return ("in" if movement > 0 else "out") if movement else _read(fact, majorities)
 
     def pair(first, second):
         for one, other in ((first, second), (second, first)):
             found[one["path"], one["row"]] = other["row"]
             taken.add((one["path"], one["row"]))
     for members in _scopes(facts):
+        position = {id(item): place for place, item in enumerate(members)}
         for index, fact in enumerate(members):
             key = fact["path"], fact["row"]
             if not fact.get("reversal") or key in taken or not _pairable(fact):
@@ -659,22 +710,27 @@ def _reversal_pairs(facts, majorities, paired):
             if named:
                 candidates = [item for item in members if item is not fact and item["number"] == named
                               and item["amount"] == fact["amount"] and (item["path"], item["row"]) not in taken
-                              and _pairable(item) and _partners(fact, item, majorities)]
+                              and _pairable(item) and _partners(fact, item, majorities, read)]
                 if len(candidates) == 1:
                     pair(fact, candidates[0])
                 continue
-            if index == 0 or not fact.get("strong_reversal", True):
+            if not fact.get("strong_reversal", True) or fact["balance"] is None:
                 continue  # The balance alone pairs only a strong reversal word.
-            before = members[index - 1]
-            prior = (before.get("before_balance") if before.get("before_balance") is not None
-                     else members[index - 2]["balance"] if index > 1 else None)
-            if ((before["path"], before["row"]) in taken or before.get("reversal") or before["amount"] != fact["amount"]
-                    or None in (prior, before["balance"], fact["balance"]) or not _pairable(before)
-                    or not _partners(fact, before, majorities)):
-                continue
-            went = Decimal(before["balance"]) - Decimal(prior)
-            if went.copy_abs() == Decimal(fact["amount"]) and Decimal(fact["balance"]) == Decimal(prior):
-                pair(fact, before)
+            fits = []
+            for before in _before(members, index):
+                if ((before["path"], before["row"]) in taken or before.get("reversal")
+                        or before["amount"] != fact["amount"] or before["balance"] is None or not _pairable(before)
+                        or not _partners(fact, before, majorities, read)):
+                    continue
+                priors = ([before["before_balance"]] if before.get("before_balance") is not None
+                          else [item["balance"] for item in _before(members, position[id(before)])
+                                if item is not fact and item["balance"] is not None])
+                if any(Decimal(fact["balance"]) == Decimal(prior)
+                       and (Decimal(before["balance"]) - Decimal(prior)).copy_abs() == Decimal(fact["amount"])
+                       for prior in priors):
+                    fits.append(before)
+            if len(fits) == 1:
+                pair(fact, fits[0])
     return found
 
 
@@ -693,8 +749,9 @@ def _roles(facts, paired):
 
 def _unmatched_marks(facts, paired, outcomes, included):
     """F69: a reversal row left without its original is marked so, and each
-    row just beside it in its ledger with an equal amount and no direction
-    is marked as possibly reversed by it. included: the reversal rows to mark."""
+    row just beside it in its ledger (either side of a shared clock) or under
+    its own number, with an equal amount and no direction, is marked as
+    possibly reversed by it. included: the reversal rows to mark."""
     marks = {}
 
     def undirected(fact):
@@ -705,9 +762,13 @@ def _unmatched_marks(facts, paired, outcomes, included):
             key = fact["path"], fact["row"]
             if not fact.get("reversal") or key in paired or not included(fact):
                 continue
-            beside = [item for item in members[max(index - 1, 0):index] + members[index + 1:index + 2]
+            beside = [item for item in _beside(members, index)
                       if item["amount"] == fact["amount"] and not item.get("reversal")
                       and (item["path"], item["row"]) not in paired and undirected(item)]
+            # Its undirected rows under its own number and amount, wherever
+            # they stand in the ledger (review of 2668a06, high 1).
+            beside += [item for item in _same_number(members, fact)
+                       if item not in beside and (item["path"], item["row"]) not in paired and undirected(item)]
             why = "原交易未定，与冲正行相邻、金额相等"
             # Counted or waiting, an unmatched reversal is dotted and counted
             # in exports (review of be8b34c), with its neighbour when unique.
@@ -798,7 +859,10 @@ def decide(facts, unlocated):
     unwatched = [fact for fact in facts if not watched(fact)]
     paired = _pairs(unwatched, majorities) if PAIRS else {}
     if PAIRS:
-        paired.update(_reversal_pairs(unwatched, majorities, paired))
+        # The direction the chain proves for a reversal, before the balance
+        # pairs it (high 4): read with the D6 pairs and reversal class broken.
+        early = _chain_movements(facts, unlocated, chain_breaks(facts, paired))
+        paired.update(_reversal_pairs(unwatched, majorities, paired, early))
     # The partner each watched row would have by D6: a pair the strict
     # pairing then refuses is counted by its proven directions and marked.
     candidates = _pairs([fact for fact in facts if fact.get("strict")], majorities) if PAIRS else {}

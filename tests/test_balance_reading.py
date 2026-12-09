@@ -7,7 +7,7 @@ import pytest
 
 from test_feedback_import_api import complete
 
-OWN = "6222000011112222"
+OWN = "0000000011112222"
 
 
 def imported(client, cid, content):

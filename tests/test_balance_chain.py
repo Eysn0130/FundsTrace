@@ -14,7 +14,7 @@ import pytest
 from app import balance_chain
 from test_feedback_import_api import complete
 
-OWN = "6222000011112222"
+OWN = "0000000011112222"
 HEADER = "交易时间,本方账号,本方户名,对方账号,对方户名,收付标志,交易金额,{balance},币种\n"
 
 

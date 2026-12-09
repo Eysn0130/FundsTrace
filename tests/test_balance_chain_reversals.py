@@ -36,8 +36,8 @@ def pair(before, original=None, after=None):
     return rows
 
 
-def carried(client, make_case, rows, carrier):
-    cid = make_case(f"Synthetic reversal {carrier}")
+def carried(client, make_case, rows, carrier, label=""):
+    cid = make_case(f"Synthetic reversal {carrier}{label}")
     if isinstance(rows, bytes):
         payload = rows
         package = io.BytesIO()
@@ -190,3 +190,88 @@ def test_h1_a_reversal_flag_column_keeps_its_original_from_the_chain(client, mak
                "2026-01-01 10:04:00,SYN-LAST,SYN-OWN,SYN-COUNTER,出,2.00,98.00,CNY,否,转账\n").encode()
     _, totals = carried(client, make_case, content, carrier)
     assert totals == [{"currency": "CNY", "amount": "3.00"}]
+
+
+# Review of 2668a06 ------------------------------------------------------
+
+def _gap_rows(timed):
+    """High 1: SYN-P (no direction, 100 → 90), one row between, then its
+    reversal under the same number (87 → 97)."""
+    stamp = (lambda minute: f"2026-01-01 10:0{minute}:00") if timed else (lambda minute: "2026-01-01")
+    return [transaction(**{"交易时间": stamp(0), "交易金额": "7.00", "交易余额": "100.00", "交易流水号": "SYN-W"}),
+            transaction(**{"交易时间": stamp(1), "交易金额": "10.00", "收付标志": "", "交易余额": "90.00",
+                           "交易流水号": "SYN-P"}),
+            transaction(**{"交易时间": stamp(2), "交易金额": "3.00", "交易余额": "87.00", "交易流水号": "SYN-X"}),
+            transaction(**{"交易时间": stamp(3), "交易金额": "-10.00", "摘要说明": "冲正", "交易余额": "97.00",
+                           "交易流水号": "SYN-P"}),
+            transaction(**{"交易时间": stamp(4), "交易金额": "2.00", "交易余额": "95.00", "交易流水号": "SYN-L"})]
+
+
+@pytest.mark.parametrize("carrier", CARRIERS)
+@pytest.mark.parametrize("timed", [True, False], ids=["timed", "date-only"])
+def test_a_named_original_one_row_away_is_never_settled_by_the_chain(client, make_case, carrier, timed):
+    """The reversal names SYN-P by its number; a row between them changes
+    nothing: SYN-P stays pending. With times the reversal reads its own
+    87 → 97 from SYN-X (received 10.00): 7 + 3 + 10 + 2 = 22.00; with dates
+    only no row is strictly earlier, so it waits too: 7 + 3 + 2 = 12.00."""
+    records, totals = carried(client, make_case, _gap_rows(timed), carrier)
+    assert (3, "unresolved", "missing_direction") in records
+    assert totals == [{"currency": "CNY", "amount": "22.00" if timed else "12.00"}]
+
+
+def _tied_rows():
+    """High 2: four rows of one date (no posting order written); the
+    reversal brings 90 back to 100."""
+    return [transaction(**{"交易时间": "2026-01-01", "交易金额": "1.00", "交易余额": "100.00", "交易流水号": "SYN-W"}),
+            transaction(**{"交易时间": "2026-01-01", "交易金额": "10.00", "交易余额": "90.00", "交易流水号": "SYN-A"}),
+            transaction(**{"交易时间": "2026-01-01", "交易金额": "-10.00", "摘要说明": "冲正", "交易余额": "100.00",
+                           "交易流水号": "SYN-R"}),
+            transaction(**{"交易时间": "2026-01-01", "交易金额": "2.00", "交易余额": "98.00", "交易流水号": "SYN-L"})]
+
+
+@pytest.mark.parametrize("carrier", CARRIERS)
+def test_rows_sharing_a_clock_read_alike_in_either_written_order(client, make_case, carrier):
+    """Rows sharing a clock are tried on both sides: written ascending or
+    descending, the reversal pairs SYN-A alike: 1 + 2 = 3.00."""
+    seen = []
+    for label, rows in ((" ascending", _tied_rows()), (" descending", _tied_rows()[::-1])):
+        records, totals = carried(client, make_case, rows, carrier, label)
+        assert sorted(reason for _, _, reason in records).count("reversal_pair") == 2
+        seen.append(totals)
+    assert seen == [[{"currency": "CNY", "amount": "3.00"}]] * 2
+
+
+_PLAIN = "交易时间,交易流水号,本方账号,对方账号,收付标志,交易金额,余额,币种,摘要\n"
+
+
+@pytest.mark.parametrize("carrier", CARRIERS)
+@pytest.mark.parametrize("written", [",-10.00", "进,10.00", "出,-10.00"], ids=["no-flag", "flag-in", "flag-out"])
+def test_a_reversal_the_chain_proves_pairs_its_original_by_the_balance(client, make_case, carrier, written):
+    """High 4: different numbers; the reversal brings 90 back to 100. With no
+    flag its sign alone would read out like its original; the chain proves
+    it received, so the balance pairs the two: 1 + 2 = 3.00."""
+    content = (_PLAIN + "2026-01-01 10:00:00,SYN-W,SYN-OWN,SYN-COUNTER,出,1.00,100.00,CNY,转账\n"
+               "2026-01-01 10:01:00,SYN-A,SYN-OWN,SYN-COUNTER,出,10.00,90.00,CNY,转账\n"
+               f"2026-01-01 10:02:00,SYN-R,SYN-OWN,SYN-COUNTER,{written},100.00,CNY,冲正\n"
+               "2026-01-01 10:03:00,SYN-L,SYN-OWN,SYN-COUNTER,出,2.00,98.00,CNY,转账\n").encode()
+    records, totals = carried(client, make_case, content, carrier)
+    assert {(3, "non_transaction", "reversal_pair"), (4, "non_transaction", "reversal_pair")} <= records
+    assert totals == [{"currency": "CNY", "amount": "3.00"}]
+
+
+def test_a_standalone_32_column_table_with_a_refused_reversal_round_trips_a_package(client, make_case):
+    """High 3: a single CSV keeps the strict pairing's finding on a reversal
+    it refused (cancellation_*); its case package exports and imports."""
+    from app import case_packages
+    rows = [transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "摘要说明": "冲正",
+                           "交易流水号": "SYN-ALONE"})]
+    cid = make_case("Synthetic standalone refused reversal")
+    payload, _ = source(rows)
+    base = f"/api/v1/cases/{cid}/imports"
+    view = client.post(base + "/preview", files={"file": ("synthetic.csv", payload)}).json()
+    assert complete(client, cid, view)["stage"] == "done"
+    reasons = {row["reason_code"] for row in client.get(f"{base}/{view['import_id']}/records").json()["items"]}
+    assert any(reason.startswith("cancellation_") for reason in reasons), reasons
+    restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
+    assert client.get(f"/api/v1/cases/{restored}/stats").json()["amount_totals"] == \
+        client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"]
