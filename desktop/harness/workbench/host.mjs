@@ -94,7 +94,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     const digest=createHash('sha256').update(identity).digest('hex');
     const home=path.join(await realpath(temporaryRoot),'agent-case-'+digest);
     await mkdir(home,{mode:0o700,recursive:true});
-    const record=homes.get(home) ?? {caseKey,running:0};
+    // The settings Host's home is never purged with closed cases (it holds settings and credentials).
+    const record=homes.get(home) ?? {caseKey,running:0,keep:role==='settings'};
     homes.set(home,record); record.running++;
     let released=false;
     const release=()=>{ if(!released){released=true;record.running--;} };
@@ -121,8 +122,9 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }
     if (route) { env.FT_HARNESS_LOCAL_MODEL=route.model; env.FT_LOCAL_MODEL_KEY='loopback-no-auth'; }
     const [command,...before]=confined(node,{home,write:[work,temp,path.join(home,'dsh'),agents],modelPort:route?localModel.port:0,testWrite:fixture?[fixture.gateDir]:[],read:[node,path.dirname(path.dirname(node)),runtimeDir,adapterRoot,
-      // Harness validates a local plugin's dsh requirements from its nearest package.json (desktop/package.json).
-      path.join(adapterRoot,'..','package.json'),...(fixture?.read || [])]});
+      // Harness validates a local plugin's dsh requirements from its nearest package.json (desktop/package.json):
+      // only the settings Host loads such a plugin.
+      ...(role==='settings'?[path.join(adapterRoot,'..','package.json')]:[]),...(fixture?.read || [])]});
     const args=[...before,cliPath,'--profile','web'];
     const options={cwd:work,env,signal,timeout:30000,maxBuffer:1024*1024};
     const base=await run(command,[...args,'--dump-default-config'],options);
@@ -160,7 +162,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   };
   startHost.purge=async liveKeys=>{
     for (const [home,record] of homes) {
-      if (liveKeys.has(record.caseKey) || record.running) continue;
+      if (record.keep || liveKeys.has(record.caseKey) || record.running) continue;
       homes.delete(home);
       await rm(home,{recursive:true,force:true});
     }

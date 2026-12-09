@@ -1,10 +1,10 @@
 # Harness 开发版能力策略
 
-本目录适用于上游 `dsh-v0.2.3-alpha.4`、Node 24.22.3 和新建的合成 `web` profile。受管启动使用运行包自己的 YAML 解析器读 `--dump-default-config`，校验官方 225 行配置的 SHA-256，并从这份树生成补丁。Cordis 的 `config` 整字段替换，因此工具限制必须写回四份预设各自的 `config.plugins`，保留其余配置和 `!!js` 表达式。模块、行、预设或默认值发生漂移时，生成器拒绝继续。[固定源码](https://github.com/deepseek-ai/deepseek-harness/tree/da0d9842537f4ce472691d53ad9467eaa5a0b0a8) · [补丁语义](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/vendor/include/src/patch.ts)
+本目录适用于上游 `dsh-v0.2.3-alpha.4`、Node 24.22.3 和新建的合成 `web` profile。受管启动使用运行包自己的 YAML 解析器读 `--dump-default-config`，校验官方 225 行配置的 SHA-256，并从这份树生成补丁。Cordis 的 `config` 整字段替换，因此工具限制必须写回三份预设（标准、PTC、极简）各自的 `config.plugins`，保留其余配置和 `!!js` 表达式。模块、行、预设或默认值发生漂移时，生成器拒绝继续。[固定源码](https://github.com/deepseek-ai/deepseek-harness/tree/da0d9842537f4ce472691d53ad9467eaa5a0b0a8) · [补丁语义](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/vendor/include/src/patch.ts)
 
 | 能力 | 已限制的入口与读回 |
 | --- | --- |
-| 终端 | 只开放用户自己手动用的终端标签（Host 终端控制器与侧栏终端），运行在本案工作文件夹、与 Host 同一 macOS 沙箱内：无外网，家目录只读（不能埋启动脚本），只能用自己分配的伪终端，不能把操作交给沙箱外（LaunchServices、launchd、Apple 事件）。四种预设的 Bash、PowerShell 和持久终端仍关闭；Agent 终端工具包（实验终端 bundle、终端面板、终端工具）不进运行包。读回检查实际服务、Web 模块、预设激活状态，并确认没有 `terminal_*`、`user_terminal_*` 工具。Windows 上 Host 尚未接通（W2 隔离实测前不运行）。 |
+| 终端 | 只开放用户自己手动用的终端标签（Host 终端控制器与侧栏终端），运行在本案工作文件夹、与 Host 同一 macOS 沙箱内：无外网，家目录只读（不能埋启动脚本），只能用自己分配的伪终端，不能把操作交给沙箱外（LaunchServices、launchd、Apple 事件）。三种预设的 Bash、PowerShell 和持久终端仍关闭；Agent 终端工具包（实验终端 bundle、终端面板、终端工具）不进运行包。读回检查实际服务、Web 模块、预设激活状态，并确认没有 `terminal_*`、`user_terminal_*` 工具。Windows 上 Host 尚未接通（W2 隔离实测前不运行）。 |
 | 内置浏览器 | 关闭侧栏浏览器、外部应用打开入口（上游 open-in-app 不限类型，本案文件的「用其他应用打开」改走 Main 的白名单）和模型 Web 工具。另关闭全部搜索、抓取适配器，检查两个 Provider 名录均为空。 |
 | 插件市场 | 固定 Web bundle 名单排除可选终端及市场 bundle。关闭插件管理、推荐、Cordis 运行工具、MCP 管理与账号入口。检查 Host 无市场或安装服务、客户端无对应模块。 |
 | 账号及远程连接 | 关闭 DeepSeek 账号、账号推理、账号设置、通知及远程连接。受管入口以 Main 的本地认证插件替换官方 token，保留本地通信。 |
@@ -27,3 +27,11 @@
 三个隐私行为在固定 npm 发布物上以进程内请求准备做过开关对照。启用会话日志时，合成子会话产生 `dsh_session_log` 及两个归属头。仅设 `config.enabled: false` 会保留两个归属头。整行禁用后两者都消失。关闭日志后，`dsh_plugin_packages` 仍由独立插件产生，需另行关闭。原生 DeepSeek HTTP 适配器另外写入匿名用户 ID 以及有会话时的会话 ID。这些标识属于适配器本身，所以开发检查同时要求正式模型名录为空。进程级出站限制、临时数据目录及宿主导航策略仍需独立落实。[会话注册逻辑](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/session/session-log-deepseek/src/index.ts#L206-L224) · [插件清单贡献](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/llm/plugin-package-inventory-deepseek/src/index.ts) · [原生适配器头](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/llm/llm-deepseek/src/adapter.ts#L150-L163)
 
 本机 macOS arm64 使用固定 npm 运行包与 Node 24.22.3，对同一离线 profile 分别传入和省略 `--expose-internals`，均能启动并取得 HMR 服务。官方 Loader 可通过本地原生 addon 取得内部模块，HMR 检查的是 Loader 能力。实际裁剪安装、Windows 和其他 Node 版本需用各自的运行包复验。[Loader 回退](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/vendor/loader/src/internal.ts#L108-L119) · [HMR 启动条件](https://github.com/deepseek-ai/deepseek-harness/blob/da0d9842537f4ce472691d53ad9467eaa5a0b0a8/packages/boot/hmr/src/index.ts#L307-L313)
+
+## 设置角色与新增限制（12-09）
+
+- 创造模式（`preset-cordis`）整行禁用，读回断言只剩标准、PTC、极简三份预设。
+- 子智能体选模型：设置页（`ui-settings-subagent`）禁用，`subagent-model-selection-settings` 钉为 `{enabled:false, allowedModels:[]}`，子智能体跟随会话模型；读回断言没有可选路由。
+- Agent 工作台模式下，设置页连到一个设置角色的 Host：与案件 Host 同运行包、同沙箱、同策略，多插 `settings-host` 桥。新建设置 profile 时把“显示代码工作视图”写成关。
+- 已知限制：设置角色的用户层写入（如上面这一项）会让同一 home 下次启动的指纹不符；现在设置 home 每次运行新建，只在设置 Host 意外退出后影响本次运行。设置 home 持久化前，须为设置角色加“值域校验后剔除白名单字段再比指纹”。设置值目前还不会带到案件 Host（另一工单）。
+

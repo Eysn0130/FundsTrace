@@ -24,10 +24,10 @@ export async function seedDefaults(home, service) {
 }
 
 export function workbenchSettings({startHost, onChange}) {
-  let opening, active, retired = false;
+  let opening, active, retired = false, controller;
   async function launch() {
     if (retired) throw Error('Harness stopped');
-    const controller = new AbortController();
+    controller = new AbortController();
     const host = await startHost({caseId: 'settings', caseKey: 'fundstrace-settings', identity: 'fundstrace-settings',
       role: 'settings', signal: controller.signal});
     if (retired) { await host.stop(); throw Error('Harness stopped'); }
@@ -35,8 +35,10 @@ export function workbenchSettings({startHost, onChange}) {
     const stopWatching = service.subscribe(onChange);
     const record = {host, service};
     host.exited.then(() => { stopWatching(); service.close(); if (active === record) active = undefined; });
+    // Defaults are in place before the page sees this Host; a Host that could not seed them is not kept.
+    try { await seedDefaults(path.dirname(host.work), service); }
+    catch (error) { stopWatching(); service.close(); await host.stop(); throw error; }
     active = record;
-    await seedDefaults(path.dirname(host.work), service);
     return record;
   }
   async function get() {
@@ -57,6 +59,7 @@ export function workbenchSettings({startHost, onChange}) {
     },
     async dispose() {
       retired = true;
+      controller?.abort();
       await opening?.catch(() => {});
       const record = active;
       if (!record) return true;

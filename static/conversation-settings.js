@@ -321,8 +321,8 @@
           else{
             // The offline build mounts no session-log upload at all: say so instead of a switch that does nothing.
             heading(body,'数据共享');
-            const row=el('div',undefined,'ft-pref-row ft-pref-static'),text=el('div',undefined,'ft-pref-text');
-            text.append(el('span','发送会话日志'),el('small','离线版不发送会话日志。'));row.append(text);body.append(row);
+            const row=el('div',undefined,'ft-pref-row'),text=el('div',undefined,'ft-pref-text');
+            text.append(el('span','发送会话日志'),el('small','当前版本不发送会话日志。'));row.append(text);body.append(row);
           }
         }else if(id==='about'){
           if(state.version){const line=el('div',undefined,'ft-pref-row');line.append(el('span','DeepSeek Harness'),el('span',state.version));body.append(line)}

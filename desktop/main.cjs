@@ -515,7 +515,9 @@ else {
               profileDir:path.join(temporaryRoot || app.getPath('userData'), 'agent-harness'), onChange:notifyHarnessChange});
           }
           if(action==='history'){
-            if(!['search','read','workspaces','link','unlink','archived','restoreArchived','removeArchived'].includes(value?.op))throw Error('DSH_INVALID');
+            // With one Host per case, linking other workspaces to a case means nothing; the workbench serves the rest.
+            const ops=workbenchStartHost?['search','read','archived','restoreArchived','removeArchived']:['search','read','workspaces','link','unlink','archived','restoreArchived','removeArchived'];
+            if(!ops.includes(value?.op))throw Error('DSH_INVALID');
             const caseAccess=async()=>{
               const response=await fetch((backendOrigin||origin)+'/api/cases',{headers:{[HEADER]:token},redirect:'error'});
               if(!response.ok||!isCurrent())throw Error('DSH_UNAVAILABLE');
