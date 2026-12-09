@@ -654,12 +654,20 @@ def _tied(members, index):
 def _readings(members, index, ranks, placed):
     """[(row just before, balance before that row)] members[index] may be
     posted after. A shared clock says only that the order is unknown, not
-    that any tied row is adjacent (review of da73867, high A): the balance
-    chain's proven posting order (``ranks``) gives the one reading; without
-    it the written order is read forward (index - 1, index - 2) and, inside
-    the shared clock, backward (index + 1, index + 2)."""
+    that any tied row is adjacent (review of da73867, high A): when the row
+    lies in an oriented segment, the balance chain's proven posting order
+    (``ranks``) gives the one reading, or none for the segment's first
+    posting; only a row the chain could not place (no oriented segment, or a
+    break) is read in the written order forward (index - 1, index - 2) and,
+    inside the shared clock, backward (index + 1, index + 2)."""
     fact = members[index]
-    if (place := ranks.get((fact["path"], fact["row"]))) and (before := placed.get((place[0], place[1] - 1))):
+    if place := ranks.get((fact["path"], fact["row"])):
+        # Its segment is oriented: the proven predecessor alone, and none for
+        # the segment's first posting (a file's first row or one right after
+        # a break; review of 7d7da5a, high 1).
+        before = placed.get((place[0], place[1] - 1))
+        if before is None:
+            return []
         prior = placed.get((place[0], place[1] - 2))
         return [(before, prior["balance"] if prior else None)]
     found = []

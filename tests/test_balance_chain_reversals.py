@@ -341,3 +341,29 @@ def test_a_reversal_never_reads_its_movement_from_a_row_of_unknown_effect(client
     assert (4, "unresolved", "unknown_status") in records
     assert not any(row == 5 and disposition == "imported" for row, disposition, _ in records)
     assert totals == [{"currency": "CNY", "amount": "9.00"}]
+
+
+# Review of 7d7da5a ------------------------------------------------------
+
+_FIRST = [("SYN-R", "出", "-10.00", "150.00", "冲正"), ("SYN-N1", "出", "10.00", "140.00", "转账"),
+          ("SYN-N2", "进", "10.00", "150.00", "转账"), ("SYN-L", "出", "2.00", "148.00", "转账")]
+
+
+@pytest.mark.parametrize("carrier", CARRIERS)
+@pytest.mark.parametrize("opening", [False, True], ids=["first-row", "after-a-break"])
+@pytest.mark.parametrize("written", ["ascending", "descending", "timed"])
+def test_a_reversal_first_in_its_proven_segment_pairs_no_later_row(client, make_case, carrier, opening, written):
+    """High 1: the chain proves the reversal is the first posting of its
+    segment (the file's first row, or right after a break: SYN-W 7.00 → 100,
+    then 150). No row was posted before it, so it pairs none, least of all
+    SYN-N1 posted after it: 10 + 10 + 2 = 22.00, with SYN-W 29.00."""
+    rows = ([("SYN-W", "出", "7.00", "100.00", "转账")] if opening else []) + _FIRST
+    if written == "timed":
+        content = (_PLAIN + "".join(f"2026-01-01 10:0{minute}:00,{number},SYN-OWN,SYN-COUNTER,{flag},{amount},"
+                                    f"{balance},CNY,{summary}\n"
+                                    for minute, (number, flag, amount, balance, summary) in enumerate(rows))).encode()
+    else:
+        content = _dated(rows if written == "ascending" else rows[::-1])
+    records, totals = carried(client, make_case, content, carrier)
+    assert not any(reason == "reversal_pair" for _, _, reason in records), records
+    assert totals == [{"currency": "CNY", "amount": "29.00" if opening else "22.00"}]

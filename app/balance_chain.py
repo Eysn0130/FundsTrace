@@ -519,16 +519,22 @@ def _cached(case_id, revision, part, compute):
     from . import db
     if revision is None or getattr(db._transaction_state, "depth", 0):
         return compute()
-    key = (case_id, revision, part)
+    # The database is part of the key: case ids and revisions restart in
+    # another database (a new data directory, a restored one), so a fact of
+    # one never answers for another. The entry keeps its connection, so the
+    # connection's identity cannot be reused while the entry lives.
+    connection = db._con
+    database = (str(db.DB_PATH), id(connection))
+    key = (database, case_id, revision, part)
     with _CACHE_LOCK:
-        if key in _CACHE:
+        if key in _CACHE and _CACHE[key][0] is connection:
             _CACHE.move_to_end(key)
-            return _CACHE[key]
+            return _CACHE[key][1]
     value = compute()
     with _CACHE_LOCK:
-        for stale in [item for item in _CACHE if item[0] == case_id and item[1] != revision]:
+        for stale in [item for item in _CACHE if item[:2] == (database, case_id) and item[2] != revision]:
             del _CACHE[stale]
-        _CACHE[key] = value
+        _CACHE[key] = (connection, value)
         while len(_CACHE) > _CACHE_LIMIT:
             _CACHE.popitem(last=False)
     return value

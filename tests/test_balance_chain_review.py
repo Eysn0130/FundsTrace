@@ -293,7 +293,7 @@ def test_mid2_the_chain_cache_keeps_the_current_revision_only(client, make_case)
     ids = [int(row["id"]) for row in flows.values()]
 
     def revisions():
-        return {key[1] for key in balance_chain._CACHE if key[0] == cid}
+        return {key[2] for key in balance_chain._CACHE if key[0][0] == str(db.DB_PATH) and key[1] == cid}
 
     balance_chain.ledger_evidence(cid, ids)
     first = db.q_raw("select revision from analysis_state where case_id=?", [cid])[0]["revision"]
@@ -303,6 +303,41 @@ def test_mid2_the_chain_cache_keeps_the_current_revision_only(client, make_case)
     balance_chain.ledger_evidence(cid, ids)
     second = db.q_raw("select revision from analysis_state where case_id=?", [cid])[0]["revision"]
     assert second != first and revisions() == {second}
+
+
+def test_the_chain_cache_never_answers_for_another_database(client, make_case, tmp_path, monkeypatch):
+    """Review of 7d7da5a: a second database restarts case ids and flow ids,
+    and one restored from a copy of the first carries its analysis revision
+    too; the chain facts read in the first never answer for it. The first
+    ledger closes (post-book balances); the second's balances never move, so
+    none of its rows is a post-book balance."""
+    from app import db, event_resolution
+    revisions = []
+
+    def analysed(rows):
+        cid = make_case("Synthetic database identity")
+        _, flows = imported(client, cid, statement(rows))
+        ids = sorted(int(row["id"]) for row in flows.values())
+        if revisions:
+            # As a copy restored elsewhere: the first database's revision.
+            db.x("update analysis_state set revision=? where case_id=?", [revisions[0], cid])
+        revision = db.q_raw("select revision from analysis_state where case_id=?", [cid])[0]["revision"]
+        revisions.append(revision)
+        kinds = {item["balance_kind"] for item in event_resolution.ledger_metadata(cid, ids).values()}
+        return (cid, ids, revision), kinds
+
+    first, closed = analysed(LEDGER)
+    with db._lock:
+        db._con.close()
+        db._con = None
+        data_dir = tmp_path / "second-data"
+        data_dir.mkdir()
+        monkeypatch.setattr(db, "DATA_DIR", data_dir)
+        monkeypatch.setattr(db, "DB_PATH", data_dir / "fund.duckdb")
+        db.con()
+    second, still = analysed([(stamp, other, way, amount, "999.00") for stamp, other, way, amount, _ in LEDGER])
+    assert first == second  # the same case id, flow ids and revision
+    assert "post_book" in closed and "post_book" not in still
 
 
 def cancelled_pair(after_direction):
