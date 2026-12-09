@@ -16,7 +16,7 @@ import zipfile
 import pytest
 from openpyxl import Workbook
 
-from app import db, table_import
+from app import db, table_import, table_structure_reading
 
 HEAD = ["交易流水号", "交易时间", "付款账号", "收款账号", "交易金额", "交易余额"]
 
@@ -163,7 +163,7 @@ def test_each_committed_source_records_its_cell_reading_through_a_package(client
         return
     # The structure and amount-sign readings record themselves beside it in the same layer.
     expected = {"cell_reading": f"cell-reading-v{table_import.CELL_READING_VERSION}",
-                "table_structure": "table-structure-reading-v1", "amount_sign": "amount-sign-reading-v2"}
+                "table_structure": table_structure_reading.POLICY, "amount_sign": "amount-sign-reading-v2"}
     assert job["stage"] == "done" and job["result"]["readings"] == expected, job
     records = f"/api/v1/cases/{cid}/imports/{view['import_id']}/records"
     assert client.get(records).json()["readings"] == expected

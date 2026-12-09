@@ -353,7 +353,7 @@ def test_a_total_that_differs_from_the_rows_is_only_recorded(client, make_case):
     assert_two_flows(flows, stats)
     total = records(client, case, view)[2]
     assert (total["source_row"], total["disposition"]) == (4, "non_transaction")
-    assert basis(total)["total_check"] == [{"column": 7, "stated": "130.00", "computed": "120.00"}]
+    assert basis(total)["total_check"] == [{"column": 7, "stated": "130.00", "computed": "120.00", "currency": "CNY"}]
 
 
 def test_workbook_footer_lines_are_notes(client, make_case):
@@ -1281,8 +1281,10 @@ def test_x23_an_uncounted_total_row_says_why_on_its_record(client, make_case):
     assert (record["source_row"], record["disposition"], record["reason_code"]) == (
         4, "non_transaction", table_structure_reading.TOTAL_REASON)
     assert record["details"]["reason"] == "合计行，未计入：摘要写明「本页合计」，金额等于本页收付为「出」的各行之和（40.00）"
-    assert basis(record)["total_row"] == {"direction": "出", "word_column": 8,
-                                          "columns": [{"column": 5, "stated": "40.00", "rows_sum": "40.00"}]}
+    # sum_basis: the total agreed with the counted rows as booked (absolute amount, S0 direction).
+    assert basis(record)["total_row"] == {"direction": "出", "currency": "CNY", "word_column": 8,
+                                          "columns": [{"column": 5, "stated": "40.00", "rows_sum": "40.00"}],
+                                          "sum_basis": "booked"}
     assert "total_check" not in basis(record)
 
 
@@ -1445,7 +1447,7 @@ def test_r2_a_total_word_in_the_first_or_another_text_column_is_judged_alike(cli
 
 def test_r2_a_total_line_without_a_time_or_direction_is_checked_not_pending(client, make_case):
     """Item 7 (X24): a dateless, directionless total line is checked against the rows and recorded."""
-    for total, check in (("120.00", None), ("130.00", [{"column": 7, "stated": "130.00", "computed": "120.00"}])):
+    for total, check in (("120.00", None), ("130.00", [{"column": 7, "stated": "130.00", "computed": "120.00", "currency": "CNY"}])):
         case = make_case(total)
         view = preview(client, case, lines(HEAD, *ROWS, ["", "", "", "", "", "", total, "", "", "本页合计"]))
         summary = view["table_summary"]

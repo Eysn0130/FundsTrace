@@ -2380,6 +2380,9 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
         if affected := part.get(table_import.table_structure_reading.AFFECTED):
             reading = table_import.table_structure_reading.AFFECTED
             plan[reading] = sorted({*plan.get(reading, ()), *affected})
+        if questions := part.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT):
+            counted = table_import.table_structure_reading.TOTAL_QUESTION_COUNT
+            plan[counted] = plan.get(counted, 0) + questions
         if part.get("profile") in table_import.TRIAL_TABLE_PROFILES:
             family = prefix
             plan["profile"] = TRIAL_MEMBER_PROFILE
