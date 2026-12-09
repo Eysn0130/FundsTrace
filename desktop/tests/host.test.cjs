@@ -1202,7 +1202,8 @@ test('only successful appearance commits broadcast pure snapshots to owned windo
     assert.deepEqual(current.messages.at(-1).value,{...saved,theme:'light'});
   }
   const system={...saved,theme:'system'};
-  assert.equal(request('set','fund_appearance',JSON.stringify(system)),true);
+  assert.deepEqual(JSON.parse(request('change-appearance','fund_appearance',{theme:'system'})),system);
+  assert.deepEqual(JSON.parse(second.businessView.messages.at(-1).value.value),system);
   harness.nativeTheme.shouldUseDarkColors=true;harness.nativeTheme.emit('updated');
   assert.equal(win.overlay.color,'#333333');assert.equal(second.messages.at(-1).value.theme,'dark');
   assert.equal(JSON.parse(values.get('fund_appearance')).theme,'system');

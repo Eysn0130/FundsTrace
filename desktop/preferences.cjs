@@ -5,19 +5,21 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { pageAllowed } = require('./host-policy.cjs');
 const CHANNEL = 'funds-trace:preferences';
+const DEFAULT_APPEARANCE = Object.freeze({ version: 1, theme: 'dark', accent: 'blue', translucency: false });
 const labels = new Set(['money', 'time', 'summary', 'currency']);
 const pinnableKinds = new Set(['word', 'excel', 'ppt', 'pdf', 'image', 'code', 'web', 'notes', 'browser', 'terminal', 'files']);
 const keys = new Set(['fund_case', 'fund_edge_type', 'fund_show_ids', 'fund_show_photos', 'fund_edge_label', 'fund_edge_labels', 'fund_sidebar_width', 'fund_appearance', 'fund_minimap_expanded', 'fund_conversation_shortcuts', 'fund_case_file_pins']);
 
+function normalizeAppearance(parsed) {
+  if (!parsed || Array.isArray(parsed) || Object.keys(parsed).sort().join() !== 'accent,theme,translucency,version'
+      || parsed.version !== 1 || !['dark', 'light', 'system'].includes(parsed.theme)
+      || !['blue', 'teal', 'violet', 'rose', 'amber'].includes(parsed.accent) || typeof parsed.translucency !== 'boolean') return null;
+  return { version: 1, theme: parsed.theme, accent: parsed.accent, translucency: parsed.translucency };
+}
+
 function readAppearance(value) {
   if (typeof value !== 'string' || value.length > 256) return null;
-  try {
-    const parsed = JSON.parse(value);
-    if (!parsed || Array.isArray(parsed) || Object.keys(parsed).sort().join() !== 'accent,theme,translucency,version'
-        || parsed.version !== 1 || !['dark', 'light', 'system'].includes(parsed.theme)
-        || !['blue', 'teal', 'violet', 'rose', 'amber'].includes(parsed.accent) || typeof parsed.translucency !== 'boolean') return null;
-    return { version: 1, theme: parsed.theme, accent: parsed.accent, translucency: parsed.translucency };
-  } catch { return null; }
+  try { return normalizeAppearance(JSON.parse(value)); } catch { return null; }
 }
 
 function readWindowState(value) {
@@ -121,9 +123,19 @@ function preferenceRequest(store, event, origin, owned, operation, key, value) {
     return operation === 'compare-shortcuts' && Array.isArray(value) && value.length === 2
       && value[0] === store.getItem(key) && validConversationShortcuts(value[1]) && store.setItem(key, value[1]);
   }
+  if (operation === 'change-appearance' && key === 'fund_appearance') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const fields = Object.keys(value);
+    if (!fields.length || !fields.every(field => ['theme', 'accent', 'translucency'].includes(field))) return null;
+    const current = readAppearance(store.getItem(key)) || DEFAULT_APPEARANCE;
+    const merged = normalizeAppearance({ ...current, ...value });
+    if (!merged) return null;
+    const serialized = JSON.stringify(merged);
+    return store.setItem(key, serialized) ? serialized : null;
+  }
   if (operation === 'set') return validPreference(key, value) && store.setItem(key, value);
   if (operation === 'remove') return store.removeItem(key);
   return null;
 }
 
-module.exports = { CHANNEL, validPreference, preferenceStore, preferenceRequest, readWindowState, readAppearance };
+module.exports = { CHANNEL, DEFAULT_APPEARANCE, validPreference, preferenceStore, preferenceRequest, readWindowState, readAppearance };

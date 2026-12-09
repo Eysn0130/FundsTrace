@@ -27,6 +27,7 @@ ipcRenderer.on(appearanceChannel, (_event, change) => {
 const preferences = Object.freeze({
   compareAndSetShortcuts: (expected, value) => ipcRenderer.sendSync(
     channel, 'compare-shortcuts', 'fund_conversation_shortcuts', [expected, value]) === true,
+  changeAppearance: fields => ipcRenderer.sendSync(channel, 'change-appearance', 'fund_appearance', fields),
   getItem: key => ipcRenderer.sendSync(channel, 'get', String(key)),
   setItem: (key, value) => {
     if (ipcRenderer.sendSync(channel, 'set', String(key), String(value)) !== true) throw new Error('偏好设置保存失败');
