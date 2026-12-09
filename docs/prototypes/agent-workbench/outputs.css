@@ -37,6 +37,8 @@
 /* tab bar: one 44px row (成果 | open files | file actions | 返回画布) */
 @property --fade-start {syntax:"<length>";inherits:false;initial-value:0px}
 @property --fade-end {syntax:"<length>";inherits:false;initial-value:0px}
+/* A file opens in upstream's desktop document area (its own tab strip and path row); the 成果 list keeps this bar. */
+.outputs-page:has(> .op-file:not([hidden])) > .op-bar {display:none}
 .op-bar {height:44px;flex:0 0 44px;display:flex;align-items:center;gap:4px;padding:0 12px 0 8px;border-bottom:1px solid var(--border);background:var(--surface)}
 .op-home {height:32px;flex:none;padding:0 12px;border:1px solid transparent;border-radius:8px;background:transparent;color:var(--muted);cursor:pointer;transition:background 120ms var(--interaction-ease)}
 .op-home:hover {background:var(--surface-control);color:var(--text-primary)}

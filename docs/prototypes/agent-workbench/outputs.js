@@ -76,8 +76,6 @@
   const gone = el('div', 'op-gone'); gone.hidden = true;
   fileView.append(body, gone);
   const frame = el('iframe', 'op-frame'); frame.title = '文件内容'; body.append(frame);
-  // Tables use FundsTrace's own grid (theme colours, exact cell text); everything else is the Harness preview.
-  const grid = el('div', 'op-grid'); grid.hidden = true; body.append(grid);
 
   // Menus (shared .toolbar-menu behaviour)
   const moreMenu = el('div'); moreMenu.id = 'outputsMoreMenu'; moreMenu.hidden = true;
@@ -257,77 +255,11 @@
     const d = meta.diff[view.id], sessionId = view.mode === 'diff' ? d.sessionId : sessionFor(view.id);
     if (!sessionId) { body.hidden = true; gone.hidden = false; gone.replaceChildren(el('p', '', '先在右侧开始一个对话，才能查看文件。')); return; }
     const target = view.mode === 'diff' ? {address: reviewAddress(d), sessionId, params: {index: d.index}} : {address: fileAddress(sessionId, view.id), sessionId};
-    if (view.mode === 'content' && /\.(csv|tsv|xlsx)$/i.test(view.id)) { showTable(view.id, target); return; }
-    grid.hidden = true; frame.hidden = false;
+    // Every kind (tables, Word, PDF, Markdown, images, slides) uses the upstream desktop preview as is;
+    // upstream's own collapse button is 返回 and names where it goes.
+    target.back = view.from === 'canvas' ? '返回画布' : '返回成果列表';
+    frame.hidden = false;
     load(target);
-  }
-  let tableToken = 0;
-  async function showTable(id, fallback) {
-    const token = ++tableToken;
-    frame.hidden = true; frame.removeAttribute('src'); frameTarget = null;
-    grid.hidden = false; grid.replaceChildren(el('p', 'op-grid-note', '正在读取表格…'));
-    const response = await fetch('/__agent/outputs/table?id=' + encodeURIComponent(id), {cache: 'no-store'}).catch(() => null);
-    if (token !== tableToken || view?.id !== id || view.mode !== 'content') return;
-    if (response?.status === 415) { grid.hidden = true; frame.hidden = false; load(fallback); return; }
-    const table = response?.ok ? await response.json().catch(() => null) : null;
-    if (token !== tableToken || view?.id !== id) return;
-    if (!table) { grid.replaceChildren(el('p', 'op-grid-note', '表格读取失败'), retryButton(() => showTable(id, fallback))); return; }
-    drawTable(table, 0);
-  }
-  function retryButton(run) { const b = el('button', 'op-export', '重试'); b.type = 'button'; b.onclick = run; return b; }
-  function drawTable(table, index) {
-    const sheet = table.sheets[index], rows = sheet.rows;
-    const width = Math.max(1, ...rows.map(row => row.length));
-    const scroll = el('div', 'op-grid-scroll');
-    const t = el('table', 'op-table'); t.setAttribute('role', 'grid'); t.setAttribute('aria-label', sheet.name);
-    const cell = (tag, text, r, c) => { const td = el(tag, '', text); td.dataset.r = r; td.dataset.c = c; td.tabIndex = -1; if (tag === 'td') td.setAttribute('role', 'gridcell'); return td; };
-    if (rows.length) {
-      const head = el('thead'), tr = el('tr');
-      for (let c = 0; c < width; c++) tr.append(cell('th', rows[0][c] ?? '', 0, c));
-      head.append(tr); t.append(head);
-    }
-    const tbody = el('tbody');
-    for (let r = 1; r < rows.length; r++) {
-      const tr = el('tr');
-      for (let c = 0; c < width; c++) tr.append(cell('td', rows[r][c] ?? '', r, c));
-      tbody.append(tr);
-    }
-    t.append(tbody); scroll.append(t);
-    // Status bar: the selected cell's full text, then sheets and notes.
-    const status = el('div', 'op-grid-status'), value = el('output', 'op-grid-value'), meta = el('span', 'op-grid-meta');
-    const notes = [(rows.length ? rows.length - 1 : 0) + ' 行 · ' + width + ' 列'];
-    if (sheet.truncated) notes.push('只显示前 ' + rows.length + ' 行');
-    if (table.repaired && index === 0) notes.push('表头按全角逗号分列显示，原件未改');
-    meta.textContent = notes.join(' · ');
-    status.append(value, meta);
-    if (table.sheets.length > 1) {
-      const tabs = el('div', 'op-grid-sheets'); tabs.setAttribute('role', 'group'); tabs.setAttribute('aria-label', '工作表');
-      table.sheets.forEach((s, i) => { const b = el('button', '', s.name); b.type = 'button'; b.setAttribute('aria-pressed', String(i === index)); b.onclick = () => drawTable(table, i); tabs.append(b); });
-      status.append(tabs);
-    }
-    grid.replaceChildren(scroll, status);
-    let current = null;
-    const select = node => {
-      if (!node) return;
-      current?.removeAttribute('aria-selected'); current?.setAttribute('tabindex', '-1');
-      current = node; node.setAttribute('aria-selected', 'true'); node.tabIndex = 0;
-      value.textContent = node.textContent; value.title = node.textContent;
-      node.focus({preventScroll: true}); node.scrollIntoView({block: 'nearest', inline: 'nearest', container: 'nearest'});
-    };
-    const first = t.querySelector('td,th');
-    if (first) { first.tabIndex = 0; current = first; value.textContent = first.textContent; first.setAttribute('aria-selected', 'true'); }
-    t.addEventListener('click', event => select(event.target.closest('td,th')));
-    t.addEventListener('keydown', event => {
-      if (!current) return;
-      const r = Number(current.dataset.r), c = Number(current.dataset.c);
-      const move = {ArrowUp: [r - 1, c], ArrowDown: [r + 1, c], ArrowLeft: [r, c - 1], ArrowRight: [r, c + 1], Home: [r, 0], End: [r, width - 1]}[event.key];
-      if (!move) {
-        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') { event.preventDefault(); navigator.clipboard?.writeText(current.textContent); }
-        return;
-      }
-      const next = t.querySelector('[data-r="' + move[0] + '"][data-c="' + move[1] + '"]');
-      if (next) { event.preventDefault(); select(next); }
-    });
   }
   let frameTarget = null;
   async function load(target, force = false) {
@@ -339,7 +271,6 @@
     else frame.src = path + hash;
   }
   function reloadFrame() {
-    if (view && !grid.hidden) { show(); return; }
     if (view && frameTarget) { frame.removeAttribute('src'); load(frameTarget, true); }
   }
   segContent.onclick = () => { if (view && view.mode !== 'content') { view.mode = 'content'; show(); } };
@@ -356,7 +287,7 @@
   }
   function showList(keepOrigin = false) {
     closeMenus();
-    view = null; frameTarget = null; frame.removeAttribute('src'); tableToken++; grid.hidden = true; grid.replaceChildren();
+    view = null; frameTarget = null; frame.removeAttribute('src');
     fileView.hidden = true; list.hidden = false;
     if (!keepOrigin) origin = null;
     drawTabs(); paintActions(); drawList();

@@ -48,19 +48,11 @@ window.__ModuleLoader__.load({
           'html[data-ft-embed=preview] [data-sidebar-collapsed]{grid-template-columns:0 0 minmax(0,1fr)!important}',
           'html[data-ft-embed=preview] [data-sidebar-collapsed]>:not([data-rightbar-col]){visibility:hidden;overflow:hidden}',
           'html[data-ft-embed=preview] [data-rightbar-col]{width:auto!important;max-width:none!important;min-width:0!important}',
-          // The file view keeps tab switching and viewer tools; layout, terminal/browser/file-tree entries and internal paths stay hidden.
-          'html[data-ft-embed=preview] :is([data-dockkit-add-tab],[data-dockkit-split-button],[data-sidebar-right-mode],[data-sidebar-right-toggle],[data-files-navigator-toggle]){display:none!important}',
-          'html[data-ft-embed=preview] [data-path-label] [class*="_directory"]{display:none!important}',
-          // The FundsTrace file bar replaces the tab strip and the viewer's own path, reload and file-switch row.
-          'html[data-ft-embed=preview] [data-dockkit-strip]{display:none!important}',
-          // Reading column (760 wide, 32 aside; 16 under 600) and comparison rows in FundsTrace state surfaces.
-          'html[data-ft-embed=preview] [data-document-markdown]{max-width:760px;margin-inline:auto!important;padding-inline:32px!important;box-sizing:content-box}',
-          '@media (max-width:600px){html[data-ft-embed=preview] [data-document-markdown]{padding-inline:16px!important}}',
-          'html[data-ft-embed=preview] [data-diff-line=add]{background:var(--ft-success-surface)!important}',
-          // The upstream sheet draws a light canvas; in the dark appearance it is shown as its dark counterpart.
+          // The file view is upstream's desktop document area as is: tab strip with +, split, full screen and the
+          // collapse button (which returns to the canvas or 成果 list), path row and file navigator.
+          // Documents, sheets, comparisons and their path rows render as upstream draws them; only the theme is mapped.
+          // The upstream sheet paints a light canvas even in its dark theme; in the dark appearance it is dimmed (no white page).
           'html[data-ft-embed=preview][data-ft-dark] [data-excel-preview]{filter:invert(.88) hue-rotate(180deg)}',
-          'html[data-ft-embed=preview] [data-diff-line=del]{background:var(--ft-danger-surface)!important}',
-          'html[data-ft-embed=preview] [data-changes-review]>:has([data-review-file]),html[data-ft-embed=preview] [data-document-preview]>:has(>[data-textpreview-path]){display:none!important}',
           'html[data-ft-embed=preview] [data-rightbar-col] [style*="--dsh-sidebar-right-panel-width"]{--dsh-sidebar-right-panel-width:100%!important;width:100%!important;left:0!important;inset-inline-start:0!important}',
         ].join('\n');
         document.head.append(style);
@@ -223,20 +215,34 @@ window.__ModuleLoader__.load({
             await face(target.sessionId);
             await wait(100);
             const params = Number.isSafeInteger(target.params?.index) ? {index: target.params.index} : undefined;
-            // One view at a time: an earlier file or comparison tab is closed when another opens.
-            const before = ctx.sidebarRight.active();
+            // Upstream's tab strip keeps every opened file and comparison, as in the desktop app.
             ctx.sidebarRight.openResource(target.address, {revealIfOpened: true, ...(params ? {params} : {})});
-            const after = ctx.sidebarRight.active();
-            if (before && after && before.id !== after.id) ctx.sidebarRight.close(before.id);
             window.parent?.postMessage({type: 'fundstrace-preview:shown', address: target.address}, location.origin);
             await wait(100);
             if (!ctx.sidebarRight.isExpanded()) ctx.sidebarRight.toggleExpanded();
           };
-          // Path tooltips would expose the case's internal working directory.
-          const untitle = new MutationObserver(() => { for (const e of document.querySelectorAll('[data-path-label][title]')) e.removeAttribute('title'); });
-          untitle.observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ['title']});
-          ctx.effect(() => () => untitle.disconnect(), 'fundstrace: preview path');
           // Esc returns to where the file was opened from; the light or dark theme follows FundsTrace.
+          // Upstream's collapse button stays as is and works as 返回: it closes the file area back to the canvas or the
+          // 成果 list, and its tooltip and accessible name say where it goes.
+          const backLabel = () => { try { return JSON.parse(decodeURIComponent(location.hash.slice('#ft-preview='.length))).back || '返回'; } catch { return '返回'; } };
+          const back = event => {
+            const toggle = event.target.closest?.('[data-sidebar-right-toggle]');
+            if (!toggle) return;
+            event.preventDefault(); event.stopImmediatePropagation();
+            window.parent.postMessage({type: 'fundstrace-preview:escape'}, location.origin);
+          };
+          const name = () => {
+            const label = backLabel();
+            for (const toggle of document.querySelectorAll('[data-sidebar-right-toggle]')) if (toggle.getAttribute('aria-label') !== label) toggle.setAttribute('aria-label', label);
+            for (const tip of document.querySelectorAll('[role=tooltip]')) {
+              const walker = document.createTreeWalker(tip, NodeFilter.SHOW_TEXT);
+              for (let node = walker.nextNode(); node; node = walker.nextNode()) if (/^(收起侧边栏|收起右侧边栏)$/.test(node.data.trim())) node.data = label;
+            }
+          };
+          const naming = new MutationObserver(name);
+          naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label']});
+          window.addEventListener('click', back, true);
+          ctx.effect(() => () => { naming.disconnect(); window.removeEventListener('click', back, true); }, 'fundstrace: preview back');
           const escape = event => { if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('[role=dialog],[role=menu]')) window.parent.postMessage({type: 'fundstrace-preview:escape'}, location.origin); };
           window.addEventListener('keydown', escape);
           // Public theme tokens take the FundsTrace appearance variables (resolved in the parent page).
