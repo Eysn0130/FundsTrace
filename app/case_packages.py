@@ -1713,9 +1713,10 @@ def _table_journals(check, paths):
                 # other date/clock separator.
                 if flow_id is not None and (ledger_entry["kind"] == "context"
                         or not (import_validation.duplicate_digest_matches(
-                                    table_import.flow_digest(ledger_entry["row"]), dict(zip(flow_fields, facts)))
+                                    table_import.flow_digest(ledger_entry["row"]), dict(zip(flow_fields, facts)),
+                                    (ledger_entry["row"].get("trade_no") or "",),
+                                    respelled=source_profiles[source_id] in respelled_duplicate_profiles)
                                 if disposition == "duplicate"
-                                and source_profiles[source_id] in respelled_duplicate_profiles
                                 else table_import.flow_digest(ledger_entry["row"])
                                 == table_import.flow_digest(dict(zip(flow_fields, facts))))
                         or any(ledger_entry["row"][field] != dict(zip(flow_fields, facts)).get(field, "")
@@ -1989,9 +1990,13 @@ def _table_journals(check, paths):
                         # Only a duplicate link (an ordinary table, archive or
                         # folder member) may name its flow under the other
                         # date/clock separator.
-                        or not (import_validation.duplicate_digest_matches(digest, flow)
+                        # A duplicate may also name a flow whose transaction
+                        # number is another placeholder (F77, duplicate
+                        # reading v7): its field evidence states its own.
+                        or not (import_validation.duplicate_digest_matches(
+                                    digest, flow, import_validation.stated_trade_numbers(details),
+                                    respelled=source_profiles[source_id] in respelled_duplicate_profiles)
                                 if disposition == "duplicate"
-                                and source_profiles[source_id] in respelled_duplicate_profiles
                                 else digest == table_import.flow_digest(flow))):
                     _invalid("自动表格流水与来源规范事实不一致")
                 if adopted_reference is not None:

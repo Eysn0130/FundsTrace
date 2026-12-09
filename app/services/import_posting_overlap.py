@@ -399,7 +399,9 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                         literals = tuple(table._literal_tier_cell(v) for v in values)
                         invalid = unread or any(isinstance(v, table._XlsxError) or isinstance(v, table._WorkbookValue)
                                                 and (v.formula or v.invalid_type) for v in values)
-                        reference = (headings[ref], literals[ref]) if ref is not None and isinstance(literals[ref], str) and literals[ref] else None
+                        # A placeholder states no reference number (F77): as a blank cell.
+                        reference = ((headings[ref], literals[ref]) if ref is not None and isinstance(literals[ref], str)
+                                     and literals[ref] and not is_placeholder(literals[ref]) else None)
                         citation = (None, None)
                         if exclusivity and reference and not invalid:
                             voucher_columns = {i for i, name in enumerate(headings) if table._norm(name) in _VOUCHER_HEADINGS}
@@ -428,7 +430,10 @@ def _distinct(row, original, prior, other):
     if original is None or other is None:
         return False
     left, right = original[3], other[3]
+    # Two stated numbers only (F77): a placeholder on either side states none,
+    # so it never proves two rows apart.
     return bool(left and right and left[0] == right[0] and left[1] != right[1]
+                and not is_placeholder(left[1]) and not is_placeholder(right[1])
                 and left[1] == row.get("trade_no") and right[1] == prior.get("trade_no"))
 
 

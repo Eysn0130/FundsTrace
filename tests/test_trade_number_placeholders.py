@@ -82,3 +82,77 @@ def test_a_placeholder_number_reads_alike_after_a_package(client, make_case, fir
     for case_id in (original, restored):
         _upload(client, case_id, "SYN-second.csv", _file(second))
         assert _paid(client, case_id) == expected
+
+
+def _records(case_id):
+    """(disposition, reason) of every record, by upload and row."""
+    from app import db
+    return [(row["disposition"], row["reason_code"]) for row in db.q_raw("""select r.disposition, r.reason_code
+        from import_records r join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+        where r.case_id=? order by o.batch_id, r.member_path, r.record_no""", [case_id])]
+
+
+# B1 of the review of 2ef1f6a: a case where a placeholder row was recorded as a duplicate of a flow
+# whose number is blank or another placeholder restores from its own package (the duplicate's
+# digest names the flow once its own placeholder, read from its field evidence, takes the flow's),
+# and reads as before. Formerly the restore refused it: "自动表格流水与来源规范事实不一致".
+BOTH = [
+    (("", "无"), (1, "100.00", [])),
+    (("-", "N/A"), (1, "100.00", [])),
+    ((None, "-"), (1, "100.00", [])),
+    (("-", None), (1, "100.00", [])),
+    (("-", "", "SYN-000001"), (2, "200.00", [1])),
+    ((("-", "-"), ""), (2, "200.00", [])),
+]
+
+
+@pytest.mark.parametrize("carrier", ["table", "zip-each", "zip-one"])
+@pytest.mark.parametrize("numbers,expected", BOTH,
+                         ids=["blank-wu", "dash-na", "nocolumn-dash", "dash-nocolumn", "dash-blank-real", "two-dashes-blank"])
+def test_a_case_whose_placeholder_rows_were_joined_restores_from_its_own_package(
+        client, make_case, carrier, numbers, expected):
+    files = [(f"SYN-{index}.csv", _file(*number) if isinstance(number, tuple) else _file(number))
+             for index, number in enumerate(numbers)]
+    original = make_case(f"Synthetic joined placeholders {carrier} {numbers!r}")
+    _carry(client, original, carrier, files)
+    assert _paid(client, original) == expected
+    _, restored = export_import(client, original)
+    assert _paid(client, restored) == expected
+    assert _records(restored) == _records(original)
+
+
+# H2 of the review of 2ef1f6a: the old guard on alternate column readings compares the reference
+# cell and the transaction number as stated numbers only. "-" beside "—" states no number on
+# either side, as two blanks do: the later row is held for review, not recorded as a duplicate
+# unproved (formerly "-" and "—" read as two different numbers and the row became a duplicate).
+SUMMED = ["摘要", "备注"]
+
+
+def _summed(number):
+    return _table([[*HEAD, "交易流水号", *SUMMED], [*ROW, number, "货款", "x"]], "csv")
+
+
+def _summed_more(number):
+    return _table([[*HEAD, "交易流水号", *SUMMED, "柜员代码"], [*ROW, number, "货款", "x", "SYN-T1"],
+                   [*ROW, "SYN-000002", "货款", "x", "SYN-T1"]], "csv")
+
+
+@pytest.mark.parametrize("carrier", ["table", "zip-each"])
+@pytest.mark.parametrize("order", ["forward", "reverse"])
+@pytest.mark.parametrize("first,second", [("", ""), ("-", "-"), ("-", "—")], ids=["blank", "dash", "dash-emdash"])
+def test_placeholder_spellings_never_prove_two_rows_apart_under_the_old_guard(client, make_case, carrier, order,
+                                                                               first, second):
+    files = [("SYN-A.csv", _summed(first)), ("SYN-B.csv", _summed_more(second))]
+    if order == "reverse":
+        files.reverse()
+    case_id = make_case(f"Synthetic summed placeholders {carrier} {order} {first!r} {second!r}")
+    _carry(client, case_id, carrier, files)
+    held = ("unresolved", "conflicting_field")
+    if order == "forward":
+        assert _paid(client, case_id) == (1, "100.00", [])
+        assert _records(case_id) == [("imported", "transaction_valid"), held, held]
+    else:
+        assert _paid(client, case_id) == (2, "200.00", [1])
+        assert _records(case_id) == [("imported", "transaction_valid"), ("imported", "transaction_valid"), held]
+    _, restored = export_import(client, case_id)
+    assert _paid(client, restored) == _paid(client, case_id)

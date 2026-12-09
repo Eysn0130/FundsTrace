@@ -64,16 +64,44 @@ def time_text_variants(text):
                  if variant != text)
 
 
-def duplicate_digest_matches(digest, flow):
+def duplicate_digest_matches(digest, flow, stated=(), respelled=True):
     """Whether a duplicate record's fact digest names this flow.
 
     Exact, or equal once the flow's original time text takes another
-    separator: the duplicate row was the same reading written the other way.
+    separator (``respelled``): the duplicate row was the same reading written
+    the other way. Or, F77: the flow's transaction number is blank or a
+    placeholder and the record's was another placeholder (``stated``: the
+    record's own transaction number texts, e.g. from its field evidence; a
+    blank is always one), the facts otherwise equal.
     """
-    if digest == table_import.flow_digest(flow):
-        return True
-    return any(digest == table_import.flow_digest({**flow, "trade_time_original": variant})
-               for variant in time_text_variants(flow.get("trade_time_original")))
+    from .services.import_posting_overlap import is_placeholder
+    flows = [flow]
+    if is_placeholder(flow.get("trade_no")):
+        flows += [{**flow, "trade_no": text} for text in {"", *stated}
+                  if isinstance(text, str) and is_placeholder(text) and text != (flow.get("trade_no") or "")]
+    for candidate in flows:
+        if digest == table_import.flow_digest(candidate):
+            return True
+        if respelled and any(digest == table_import.flow_digest({**candidate, "trade_time_original": variant})
+                             for variant in time_text_variants(candidate.get("trade_time_original"))):
+            return True
+    return False
+
+
+def stated_trade_numbers(details):
+    """The transaction number texts a record's field evidence states (raw and trimmed), for F77 matching."""
+    import json
+    try:
+        evidence = json.loads(details.get("source_field_evidence") or "[]")
+    except (TypeError, ValueError):
+        return ()
+    if not isinstance(evidence, list):
+        return ()
+    texts = set()
+    for entry in evidence:
+        if isinstance(entry, dict) and entry.get("field") == "trade_no" and isinstance(entry.get("raw"), str):
+            texts.update((entry["raw"], entry["raw"].strip()))
+    return tuple(texts)
 
 
 def _facts(row):

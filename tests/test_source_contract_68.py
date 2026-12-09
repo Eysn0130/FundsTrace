@@ -300,6 +300,12 @@ def test_closed_source_status_rule_never_infers_success_without_ledger_facts(cli
     assert view["stats"]["ok"] == ok
     assert complete(client, cid, view)["stage"] == "done"
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == flows
+    if flows:
+        records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
+        [duplicate] = [record for record in records if record["disposition"] == "duplicate"]
+        # The note names the branch cell that differs and the rule that joined the rows.
+        assert "「交易网点名称」原值不同" in duplicate["details"]["reason"]
+        assert "按同一编号记为一笔" in duplicate["details"]["reason"]
 
 
 def test_old_ready_source_and_new_explicit_reimport_keep_receipt_and_supports(client, make_case, monkeypatch):
