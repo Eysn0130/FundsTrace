@@ -643,8 +643,11 @@ def test_a_question_on_a_row_downgraded_later_is_not_counted(client, make_case):
 PAGED = ["交易时间", "对方户名", "收付标志", "交易金额", "币种", "备用栏"]
 
 
-def paged(layout, pages=10, size=20):
-    """10 pages of 20 payments of 1.00 under one own account, the header reprinted on every page."""
+def paged(layout, pages=10, size=20, footer=()):
+    """10 pages of 20 payments of 1.00 under one own account, the header reprinted on every page.
+
+    Each line of ``footer`` closes every page as a one-cell line.
+    """
     lines_out = [OWN]
     for page in range(1, pages + 1):
         lines_out.append(PAGED)
@@ -665,6 +668,7 @@ def paged(layout, pages=10, size=20):
         if layout == "stamps":
             lines_out.append(["打印时间20250104102030"])
             lines_out.append(["客服电话：95599"])
+        lines_out.extend([line] for line in footer)
     return lines(*lines_out)
 
 
@@ -784,3 +788,93 @@ def test_a_v1_source_read_with_one_more_column_by_v2_is_a_duplicate(client, data
     assert (stats["flows"], stats["amount_totals"]) == (10, [{"currency": "CNY", "amount": "55.00"}])
     assert [record["disposition"] for record in again] == ["duplicate"] * 10, {
         (r["reason_code"], r["details"].get("reason")) for r in again}
+
+
+# Review of bda31c1 --------------------------------------------------------
+
+# A line between two equal headers that is another account's page, not a page mark: a page number has one
+# to four digits, and every written cell of a neutral line is wholly a page mark, a remark or a service line.
+# "number-cell": a workbook number cell storing 99998 and showing 000099998 (format 000000000); CSV writes
+# the digits the cell stores.
+ANOTHER_PAGE = {"nine-digits": ["000099998"], "name-and-number": ["合成乙", "000099998"],
+                "eight-digits": ["00009999"], "number-cell": ["99998"], "titled-page": ["合成乙 对账单 第 2 页"]}
+
+
+def reprint_book(middle, number_format=None):
+    book = Workbook()
+    for values in (OWN, REPRINT, ["2025-01-03 10:00:00", "SYN-CP1", "出", "14.37", "CNY"], middle,
+                   REPRINT, ["2025-01-04 10:00:00", "SYN-CP2", "出", "2.81", "USD"]):
+        book.active.append(values)
+    if number_format:
+        book.active.cell(row=4, column=1).number_format = number_format
+    stream = io.BytesIO()
+    book.save(stream)
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("middle", ANOTHER_PAGE.values(), ids=ANOTHER_PAGE.keys())
+def test_a_reprint_after_a_bare_number_or_a_titled_page_is_a_new_region(client, make_case, middle):
+    # Only R3 is the first account's: 1 flow CNY 14.37; the second page waits for its own account.
+    booked, unresolved, _reasons, totals = money(carried(client, make_case, "bare.csv", reprint_with(middle)))
+    assert (booked, totals) == (1, {"CNY": "14.37"}) and unresolved >= 1
+
+
+@pytest.mark.parametrize("middle", ANOTHER_PAGE.values(), ids=ANOTHER_PAGE.keys())
+def test_a_workbook_reprint_after_a_bare_number_or_a_titled_page_is_a_new_region(client, make_case, middle):
+    if middle == ["99998"]:
+        payload = reprint_book([99998], "000000000")
+    else:
+        payload = reprint_book(middle)
+    booked, unresolved, _reasons, totals = money(carried(client, make_case, "bare.xlsx", payload,
+                                                         carriers=WORKBOOK_CARRIERS))
+    assert (booked, totals) == (1, {"CNY": "14.37"}) and unresolved >= 1
+
+
+@pytest.mark.parametrize("carrier", ["csv", "xlsx"])
+def test_page_marks_remarks_and_service_lines_still_keep_the_statement(client, make_case, carrier):
+    # Control: each line between the pages is wholly a page mark (1 to 4 digits), a remark or a service
+    # line, cell by cell: one statement, 2 flows, CNY 14.37 and USD 2.81.
+    middle = [["第 1 页", "共 1200 页"], ["第1页，共2页"], ["- 1 -"], ["承前页"], ["备注：本页为合成样例"],
+              ["如有疑问请拨打客服热线 95599"]]
+    data = (["2025-01-03 10:00:00", "SYN-CP1", "出", "14.37", "CNY"], ["2025-01-04 10:00:00", "SYN-CP2", "出", "2.81", "USD"])
+    if carrier == "csv":
+        payload, carriers = lines(OWN, REPRINT, data[0], *middle, REPRINT, data[1]), None
+    else:
+        book = Workbook()
+        for values in (OWN, REPRINT, data[0], *middle, REPRINT, data[1]):
+            book.active.append(values)
+        stream = io.BytesIO()
+        book.save(stream)
+        payload, carriers = stream.getvalue(), WORKBOOK_CARRIERS
+    booked, _unresolved, _reasons, totals = money(carried(client, make_case, f"marks.{carrier}", payload,
+                                                          carriers=carriers))
+    assert (booked, totals) == (2, {"CNY": "14.37", "USD": "2.81"})
+
+
+@pytest.mark.parametrize("service", ["客服电话：0755-8888-9999", "服务热线 0755 8888 9999", "联系电话：0755-8888-9999",
+                                     "如有疑问请致电咨询电话0755-8888-9999"])
+def test_a_four_group_service_number_on_every_page_keeps_the_statement(client, make_case, service):
+    # 中: the number after a service label is a phone, not an account: 10 pages, 200 flows, CNY 200.00.
+    booked, _unresolved, _reasons, totals = money(carried(client, make_case, "service.csv",
+                                                          paged("plain", footer=[service])))
+    assert (booked, totals) == (200, {"CNY": "200.00"})
+
+
+def test_an_account_after_a_service_number_is_still_another_account(client, make_case):
+    # Control: only the number right after the label is the phone; the account written after it is
+    # another account's: 1 flow CNY 14.37.
+    booked, unresolved, _reasons, totals = money(carried(client, make_case, "service.csv",
+                                                         reprint_with(["客服电话 95599 0000999988887777"])))
+    assert (booked, totals) == (1, {"CNY": "14.37"}) and unresolved >= 1
+
+
+@pytest.mark.parametrize("word", ["累计", "总计"])
+def test_a_timed_running_total_counted_as_a_payment_never_enters_a_later_total(client, make_case, word):
+    # 低: 出 10; a timed 累计 (or 总计) 出 10 is a payment (X23 ruling); then 出 5 and 合计 出 15 equals the
+    # two detail rows, not the X23 row: 3 flows, CNY 25.00, one total line.
+    payload = lines(HEAD, row(0, "000123", "出", "10.00", "CNY", "SYN-01", "合成消费甲"),
+                    row(1, "", "出", "10.00", "CNY", "", word),
+                    row(2, "000124", "出", "5.00", "CNY", "SYN-02", "合成消费乙"),
+                    row(3, "", "出", "15.00", "CNY", "", "合计"))
+    booked, _unresolved, reasons, totals = money(carried(client, make_case, f"x23-{word}.csv", payload))
+    assert (booked, totals, reasons.get("total_line")) == (3, {"CNY": "25.00"}, 1), reasons

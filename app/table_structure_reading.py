@@ -452,3 +452,11 @@ TOTAL_ROW_TEXT = "合计行，未计入：{heading}写明「{word}」，金额�
 def total_cell(text):
     """Whether a cell (a summary) says nothing but 合计, 小计 or 本页合计 (合计：, 本页合计金额)."""
     return bool(_TOTAL_CELL.fullmatch(plain(text)))
+
+
+_RUNNING_TOTAL_CELL = re.compile(r"(?:总计|累计)(?:金额)?:?")
+
+
+def running_total_cell(text):
+    """Whether a cell says nothing but 总计 or 累计 (累计：, 总计金额): with a time, a payment (X23) never summed (F75)."""
+    return bool(_RUNNING_TOTAL_CELL.fullmatch(plain(text)))

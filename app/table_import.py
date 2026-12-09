@@ -2354,17 +2354,20 @@ def _page_sum(sums, currency, category, kind, part=0):
 _TOTAL_REASONS = frozenset((table_structure_reading.TOTAL_REASON, table_structure_reading.TOTAL_PENDING_REASON))
 
 
-def _total_word_cell(row, candidates):
-    """The text of a cell outside the time and money columns that says only 合计, 小计 or 本页合计, else None."""
+def _total_word_cell(row, candidates, says=table_structure_reading.total_cell):
+    """The text of a cell outside the time and money columns that says only 合计, 小计 or 本页合计, else None.
+
+    ``says`` tells another such word (table_structure_reading.running_total_cell: 总计, 累计).
+    """
     taken = {item["index"] for field in ("trade_time", "time_part", *_FOOTER_MONEY_FIELDS, "balance")
              for item in candidates.get(field, ())}
     return next((_text(cell) for index, cell in enumerate(row or ())
-                 if index not in taken and table_structure_reading.total_cell(_text(cell))), None)
+                 if index not in taken and says(_text(cell))), None)
 
 
-def _total_candidate(row, candidates):
+def _total_candidate(row, candidates, says=table_structure_reading.total_cell):
     """Whether a row states a total in a text column and names no counterparty or number."""
-    return (_total_word_cell(row, candidates) is not None
+    return (_total_word_cell(row, candidates, says) is not None
             and not any(_text(_value(row, item)) for field in ("counter_account", "counter_card", "counter_name", "trade_no")
                         for item in candidates.get(field, ())))
 
@@ -2672,11 +2675,27 @@ _LEDGER_LABEL = re.compile(r"账号|帐号|卡号|户名|账户|帐户|账簿|�
 # four-digit groups split by spaces or dashes (F75).
 _ACCOUNT_SHAPE = re.compile(r"(?<![\d.,])(?:\d{10,}|\d{4}(?:[ -]\d{4}){2,4})(?![\d.,])")
 _OTHER_HOLDER = re.compile("(另一|另外|其他|其它)(位|个|名)?(客户|账户|帐户|户)")
-# Lines that state nothing about an account: page marks, remarks, a service
-# line (F75 re-review): kept as neutral once no label or other account is on them.
-_NEUTRAL_LINE = re.compile(r"第\s*\d+\s*页|共\s*\d+\s*页|^[\s—\-－–_]*\d+[\s—\-－–_]*$|过次页|承前页|^\s*备注"
-                           r"|客服电话|服务电话|服务热线|咨询电话|客服热线")
-_PAGE_LINES = None
+# A service line names a phone (F75): the number right after its label is the
+# phone, never an account (0755-8888-9999, 0755 8888 9999, (0755)8888-9999).
+_SERVICE_LABEL = re.compile("客服电话|服务电话|服务热线|咨询电话|客服热线|联系电话")
+_SERVICE_NUMBER = re.compile(rf"({_SERVICE_LABEL.pattern})\s*:?\s*\+?[\d(][\d()\-–—]*(?: [\d(][\d()\-–—]{{1,3}}(?!\d))*")
+# Page marks (F75): a page number has one to four digits.
+_PAGE_MARK = re.compile(r"第\s*\d{1,4}\s*页|共\s*\d{1,4}\s*页|过次页|承前页")
+_PAGE_NUMBER = re.compile(r"[\s—\-–_]*\d{1,4}[\s—\-–_]*")
+
+
+def _neutral_cell(text):
+    """Whether a written cell states nothing about an account (F75): wholly a page mark, a remark or a service line.
+
+    A cell opening with 备注, or naming a service line, is neutral. Otherwise
+    a bare page number (- 3 -), or page marks (第 N 页, 共 N 页, 过次页, 承前页)
+    with only blanks and punctuation beside them; 合成乙 对账单 第 2 页 is not.
+    """
+    text = unicodedata.normalize("NFKC", text)
+    if text.lstrip().startswith("备注") or _SERVICE_LABEL.search(text) or _PAGE_NUMBER.fullmatch(text):
+        return True
+    rest = _PAGE_MARK.sub("", text)
+    return rest != text and all(char.isspace() or unicodedata.category(char).startswith("P") for char in rest)
 
 
 def _date_digits(digits):
@@ -2691,8 +2710,12 @@ def _date_digits(digits):
 
 
 def _account_shapes(texts):
-    """The digits of every account-shaped number written in a line's cells (a date-time run is none)."""
-    return {digits for text in texts for found in _ACCOUNT_SHAPE.findall(unicodedata.normalize("NFKC", text))
+    """The digits of every account-shaped number written in a line's cells.
+
+    A date-time run, or the number right after a service label, is none.
+    """
+    return {digits for text in texts
+            for found in _ACCOUNT_SHAPE.findall(_SERVICE_NUMBER.sub(r"\1", unicodedata.normalize("NFKC", text)))
             if not _date_digits(digits := re.sub(r"\D", "", found))}
 
 
@@ -2725,7 +2748,8 @@ def _reprint_continues(since, candidates, profile, headers, own_account):
     only for labels and another customer: its mapped cells (counterparty,
     summary, numbers) are its own content. Past those checks only positive
     evidence keeps the statement: a total, a footer note, a blank line, a
-    page mark, remark or service line, or such a pending transaction.
+    line whose every written cell is wholly a page mark, remark or service
+    line, or such a pending transaction.
     """
     statements = []
     quiet = {table_structure_reading.TOTAL_REASON, table_structure_reading.FOOTER_REASON,
@@ -2750,8 +2774,8 @@ def _reprint_continues(since, candidates, profile, headers, own_account):
             continue
         if _account_shapes(texts) - {own_digits}:
             return False, []
-        if record["reason_code"] not in quiet and not any(
-                _NEUTRAL_LINE.search(unicodedata.normalize("NFKC", text)) for text in texts if text):
+        written = [text for text in texts if text]
+        if record["reason_code"] not in quiet and not (written and all(map(_neutral_cell, written))):
             return False, []
     return True, statements
 
@@ -9151,8 +9175,10 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                 if page_sums.block and not closing:
                     page_sums.restart()
                 page_sums.block = page_sums.block or closing
-                if counted and table_structure_reading.TOTAL_QUESTION_FIELD in details:
-                    # A total candidate counted as a transaction (marked) never
+                if counted and (table_structure_reading.TOTAL_QUESTION_FIELD in details or _total_candidate(
+                        row, candidates, table_structure_reading.running_total_cell)):
+                    # A total candidate counted as a transaction (marked), or
+                    # a timed 累计 or 总计 counted as one (X23 ruling), never
                     # enters a later total's sums (F75).
                     summable = False
                 if summable:
