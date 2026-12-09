@@ -687,6 +687,7 @@ export function apply(ctx) {
       if(workbench)delete view.fields.language;
       // Provider changes would land outside the settings the policy accepts and reach no case Host yet.
       if(workbench)view.providersLocked=true;
+      if(workbench)view.appliesOnOpen=true;
       return view;
     }
     async function operate(message) {

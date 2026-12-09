@@ -306,6 +306,8 @@
           });
           fieldGroup(section,body,'终端',['terminalFontFamily','terminalFontSize']);
         }else if(id==='conversation'){
+          // Each case conversation reads these when it opens; one already open keeps what it started with.
+          if(state.appliesOnOpen)body.append(el('p','更改对之后打开的案件对话生效。','fta-description'));
           presetCards(section,body,seat);
           fieldGroup(section,body,'会话操作',['language','busyAction'],{language:'用于会话状态和工具标签。',busyAction:'在回复生成期间按下发送时执行。'});
           const modes=['transcriptView','collapseTiming'];
