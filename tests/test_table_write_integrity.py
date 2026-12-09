@@ -189,6 +189,7 @@ def test_archive_cannot_link_equal_visible_facts_to_a_different_source_owner(cli
     assert database.q_raw("select count(*) n from flows where case_id=?", [cid])[0]["n"] == 2
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # Source observations of negatives (cases before 2026-12-04).
 def test_undetermined_financial_meaning_is_retained_without_blocking_storage(client, database, make_case):
     cid = make_case("Synthetic source uncertainty is not write corruption")
     payload = ("交易时间,本方账号,对方账号,交易金额,收付标志,交易币种,交易是否成功\n"

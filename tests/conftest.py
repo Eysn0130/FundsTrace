@@ -15,6 +15,11 @@ os.environ.pop("FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE", None)
 
 from app import db, license as licensing  # noqa: E402
 from app.main import app  # noqa: E402
+# Define provider subclasses (official_review_gateway subclasses
+# desktop_model_trial._LoopbackProvider) before any test replaces the base
+# with a stub; a first import under such a patch fails, so a test's outcome
+# would depend on which test imported the module first.
+from app.services import ordinary_posting_review  # noqa: E402,F401
 from fastapi.testclient import TestClient  # noqa: E402
 
 
@@ -39,6 +44,15 @@ def _reset_first_screen():
 
 
 @pytest.fixture
+def former_amount_sign_reading(monkeypatch):
+    """Import tables as releases before 2026-12-04 did: a negative is a no-money
+    source observation. Old cases keep such observations (they are not
+    replayed), so the source-ledger regressions still exercise them."""
+    from app.services import imports
+    monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", False)
+
+
+@pytest.fixture
 def database(tmp_path, monkeypatch):
     """One database per test, with no checkpoint thread sharing a closed handle."""
     _reset_first_screen()
@@ -54,10 +68,19 @@ def database(tmp_path, monkeypatch):
         monkeypatch.setattr(licensing, "LICENSE_PATH", str(data_dir / "license.dat"))
         db.con()
     yield db
+    # Background tracing refreshes finish on this database, never on the next test's.
+    import threading
+    for thread in threading.enumerate():
+        if thread.name.startswith("trace-refresh") and thread is not threading.current_thread():
+            thread.join(timeout=120)
+            assert not thread.is_alive(), "a background tracing refresh outlived its test"
     with db._lock:
         if db._con is not None:
             db._con.close()
         db._con = None
+    from app.services import tracing
+    with tracing._refresh_guard:
+        tracing._unreported.clear()
     # Process memory of returned commits belongs to the database just closed.
     from app.services import imports
     with imports._unreported_lock:

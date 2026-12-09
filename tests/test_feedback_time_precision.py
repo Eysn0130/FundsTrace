@@ -10,6 +10,7 @@ import pytest
 from app import feedback_import, table_archive, table_import
 from test_feedback_import_api import archive as feedback_zip, preview as zip_preview
 from test_folder_evidence import account, archive, complete, preview, scoped, table, transaction
+from package_formats import layered
 
 
 @pytest.fixture(autouse=True)
@@ -24,7 +25,7 @@ def historical_clock_entrypoints(monkeypatch, legacy_feedback_reader):
 
 VALID = ["2026-01-01 10:00:00", "2026-01-01 10:00:00.1", "2026-01-01 10:00:00.123",
          "2026-01-01 10:00:00.123456", "2026-01-01 10:00:00.100000", "2026-01-01 10:00:00.123457"]
-INVALID = ["2026-01-01 10:00:00.1234567", "2026-01-01 10:00:00.", "2026-02-30 10:00:00.1",
+INVALID = ["2026-01-01 25:00:00.1234567", "2026-01-01 10:00:00.", "2026-02-30 10:00:00.1",
            "2026-01-01 10:00:60.1", "2026-01-01T10:00:00.1", "2026-01-01 10:00:00.1Z",
            "2026-01-01 10:00:00.１２３", "1899-12-31 23:59:59.9", "2101-01-01 00:00:00.1"]
 
@@ -166,10 +167,12 @@ def test_authorized_cross_version_reimport_supports_withdrawal_and_reopen(
         client, database, make_case, monkeypatch, route, old_profile, remove_old_first):
     cid = make_case("Synthetic time version upgrade")
     with monkeypatch.context() as old:
+        # New uploads read with the current reader version (the amount-sign
+        # reading, v9/v10); pinning it simulates an older upload.
         if route == "feedback":
             old.setattr(feedback_import, "PROFILE", old_profile)
         elif route == "evidence-zip":
-            old.setattr(feedback_import, "MICROSECOND_EVIDENCE_PROFILE", old_profile)
+            old.setattr(feedback_import, "SIGNED_EVIDENCE_PROFILE", old_profile)
         else:
             old.setattr(table_archive, "evidence_profile", lambda _: old_profile)
         prior, content = upload(client, cid, route, original_rows(VALID))
@@ -299,7 +302,7 @@ def test_real_biff28_public_profile_and_portable_precision(client, make_case, mo
     package = client.get(f"/api/cases/{cid}/export")
     with zipfile.ZipFile(io.BytesIO(package.content)) as packed:
         meta = json.loads(packed.read("meta.json"))
-        assert meta["format"] == 6 and meta["source_files"] == "not_included"
+        assert layered(meta) == 6 and "readings" in meta["layers"] and meta["source_files"] == "not_included"
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
     assert flows(client, restored.json()["case_id"])["funds"] == page["funds"]
@@ -314,7 +317,7 @@ def test_strict_fractional_range_boundaries(value):
 
 
 @pytest.mark.parametrize("route", ["feedback", "evidence-directory", "table-directory"])
-@pytest.mark.parametrize("invalid", ["2026-01-01 10:00:00.1000017", "2101-01-01 10:00:00.1", "2026-01-01T10:00:00.1"])
+@pytest.mark.parametrize("invalid", ["2026-01-01 10:61:00.1000017", "2101-01-01 10:00:00.1", "2026-01-01T10:00:00.1"])
 def test_invalid_cancellation_time_cannot_exclude_accepted_money(client, make_case, route, invalid):
     from test_feedback_cancellations import round_trip
     rows = round_trip()
@@ -324,7 +327,9 @@ def test_invalid_cancellation_time_cannot_exclude_accepted_money(client, make_ca
     job = complete(client, cid, view)
     assert job["stage"] == "done", job
     page = flows(client, cid)
-    assert page["total"] == (3 if route == "table-directory" and invalid != "2026-01-01 10:00:00.1000017" else 2)
+    assert page["total"] == (3 if route == "table-directory" and invalid != "2026-01-01 10:61:00.1000017" else 2)
+    # Review B3: a reversal the strict pairing could not place (its time) keeps
+    # that finding; the balance chain does not read it either.
     assert page["funds"]["observation_count"] == 2
     records = client.get(f"/api/v1/cases/{cid}/imports/{view['import_id']}/records").json()["items"]
     assert not any(r["disposition"] == "cancelled" for r in records)

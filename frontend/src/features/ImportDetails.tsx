@@ -23,6 +23,12 @@ const feedbackReasons: Record<string, string> = {
   pdf_row_evidence_conflict: '行证据不完整或互相矛盾',
   unsupported_attachment: '附件原件已保留，格式未适配，内部记录数量与资金内容尚未解释', non_business_attachment: '系统元数据文件，原件保留，不生成资金流水',
   intake_member_unreadable: '成员未导入，原件已保留',
+  system_metadata: '反馈包内的系统元数据文件，未作为来源资料导入', non_csv_member: '反馈包内的非 CSV 成员，未导入',
+  unknown_schema: '反馈包内 CSV 的表头不属于已登记的反馈表，未导入', invalid_archive: '反馈包内成员数据损坏（校验不符），未导入',
+  invalid_encoding: '反馈包内成员的编码无法识别，未导入', binary_member: '反馈包内成员含二进制内容，未导入',
+  invalid_csv: '反馈包内 CSV 结构无效，未导入', field_size: '反馈包内 CSV 单元格超出长度限制，未导入',
+  missing_header: '反馈包内 CSV 缺少表头，未导入', duplicate_header: '反馈包内 CSV 表头重复，未导入',
+  csv_width: '反馈包内 CSV 列数与表头不一致，未导入',
     transaction_valid: '按来源方向与金额识别为资金流水', auxiliary_table: '辅助资料，未作为资金流水', feedback_only: '来源反馈，未包含资金流水',
   negative_reversal_text: '负数与冲正描述缺少一致的来源依据', negative_revocation_text: '负数与撤销描述缺少一致的来源依据',
   negative_reversal_revocation_text: '负数与冲正及撤销描述缺少一致的来源依据', negative_unknown: '来源未明确负号含义',
@@ -58,6 +64,7 @@ const feedbackReasons: Record<string, string> = {
   row_width: '来源记录列数与表头不同', column_count_mismatch: '来源记录列数与表头不同',
   blank_record: '空白记录，未作为交易', preamble: '表头前说明，未作为交易',
   footer_note: '表尾说明行（打印时间、以下空白等），未作为交易',
+  total_line_pending: '像合计行但金额与本页各行之和对不上，本页另有未计入的行，本行待核',
   total_line: '合计行，未计入（金额与本页或同方向各行之和的核对见依据）',
   summary_row: '汇总行，未计入（与同一工作簿明细表当天同方向同币种各行之和相等）',
   row_group_part: '与同组首行合读为一笔交易的续行，不另计入',
@@ -77,7 +84,7 @@ const feedbackReasons: Record<string, string> = {
   cancellation_historical_conflict: '冲回证据与本案历史流水冲突，未自动排除',
 };
 export const feedbackReason = (reason: string) => feedbackReasons[reason] || '其他自动分类结果，详见完整处理报告';
-const feedbackRoles: Record<string, string> = { transaction: '交易明细', account: '账户信息', client: '客户资料', subaccount: '子账户', address: '地址', phone: '联系方式', task: '查询任务', freeze: '冻结信息' };
+const feedbackRoles: Record<string, string> = { attachment: '未导入成员', transaction: '交易明细', account: '账户信息', client: '客户资料', subaccount: '子账户', address: '地址', phone: '联系方式', task: '查询任务', freeze: '冻结信息' };
 export const unresolvedCount = (feedback: NonNullable<ImportPreview['feedback']>) => (feedback.unresolved ?? 0) + (feedback.review ?? 0);
 
 const mappingRoleNames: Record<string, string> = { source_slip_reference: '传票号', source_log_reference: '日志号', independent_voucher_type: '凭证种类' };
@@ -113,6 +120,7 @@ export function TableSummary({ summary, complete = false, uncertain = false }: {
     <p>来源记录 {summary.record_total} 条 · 可靠识别流水 {summary.accepted} 条 · 已配对冲正/撤销 {summary.cancelled ?? 0} 条（双方均不计有效资金） · 未计入资金流水 {summary.unresolved} 条 · 无资金变动 {summary.non_monetary} 条 · 非交易记录 {summary.non_transaction} 条 · 辅助资料 {summary.auxiliary} 条</p>
     {summary.accepted === 0 && (summary.documents_kept ?? 0) > 0 && <p role="status">已收下 {summary.documents_kept} 份资料，暂不能读取为流水。</p>}
     {(summary.member_failures ?? []).length > 0 && <ul className="ft-member-failures" aria-label="未导入的文件">{summary.member_failures!.map(failure => <li key={failure.member_path}>未导入：{/(^|\/)worksheets\/\d{4}$/.test(failure.member_path) ? failure.reason : `${failure.member_path}（${failure.reason}）`}{failure.detail && <span className="ft-member-failure-detail">读取提示：{failure.detail}</span>}</li>)}</ul>}
+    {(summary.question_counts?.total_line_question ?? 0) > 0 && <p role="note" className="ft-total-question">有 {summary.question_counts!.total_line_question} 行疑似合计但金额对不上，已按交易计入，请核对；逐行依据见来源追溯。</p>}
     {(summary.reason_counts.unsupported_attachment ?? 0) > 0 && <p role="note">有 {summary.reason_counts.unsupported_attachment} 份附件格式尚未适配，已保留原件。每份按一个来源条目登记，内部交易数量与金额未知，不能将此结果理解为整个目录已完整解析。</p>}
     <p>{complete ? '自动处理已完成，未计入资金流水的记录已' : uncertain ? '处理结果待核实。未计入资金流水的记录按规则' : '未计入资金流水的记录按规则'}保留来源和原因，无需逐条确认；这些记录不参与金额、交易笔数和关系统计。</p>
     {(summary.cancelled ?? 0) > 0 && <p>已配对记录保留来源和核验依据，双方退出有效资金统计；退款、退货或仅有负号的记录不据此排除。</p>}

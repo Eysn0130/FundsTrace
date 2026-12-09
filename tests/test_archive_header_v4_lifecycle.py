@@ -16,6 +16,7 @@ from test_table_currency_region_v17 import FIRST, HEADERS, OVERLAP, SECOND
 from test_table_multisheet_append import encoded
 from test_table_mapping_coverage import coverage
 from test_table_write_integrity import persisted
+from package_formats import layered
 
 
 OLD_PROFILE = "funds-trace-table-archive-v3"
@@ -560,6 +561,7 @@ def assert_clean_cancellation_package_restore(client, database, cid, monkeypatch
                     database._con = None
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # The CSV history was imported before 2026-12-04.
 def test_v4_history_conflicting_witness_revokes_its_pair_without_changing_old_facts(
         client, database, make_case, monkeypatch, tmp_path):
     from test_table_cancellations import source
@@ -592,6 +594,7 @@ def test_v4_history_conflicting_witness_revokes_its_pair_without_changing_old_fa
     assert_clean_cancellation_package_restore(client, database, cid, monkeypatch, tmp_path)
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # The CSV history was imported before 2026-12-04.
 def test_v4_history_conflicting_root_revokes_only_its_chain_and_keeps_independent_pair(
         client, database, make_case, monkeypatch, tmp_path):
     from test_table_cancellations import round_trip, source, transaction
@@ -642,6 +645,7 @@ def test_v4_history_conflicting_root_revokes_only_its_chain_and_keeps_independen
     (False, "balance", "100.01"),
     (True, "balance", "100.01"),
 ])
+@pytest.mark.usefixtures("former_amount_sign_reading")  # The CSV history was imported before 2026-12-04.
 def test_v4_proof_without_ledger_field_still_rejects_changed_historical_snapshot(
         client, database, make_case, zero_witness, field, value):
     from test_table_cancellations import round_trip, source
@@ -718,6 +722,7 @@ def test_v4_nonwitness_observer_history_conflict_keeps_valid_pair_and_old_observ
     assert_clean_cancellation_package_restore(client, database, cid, monkeypatch, tmp_path)
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # The CSV history was imported before 2026-12-04.
 def test_old_ready_cancellation_profile_closes_pair_when_v4_history_blocks_its_witness(
         client, database, make_case, monkeypatch, tmp_path):
     from test_table_cancellations import source
@@ -786,7 +791,7 @@ def test_package_rejects_archive_history_marker_without_its_required_conflict_di
     response = client.get(f"/api/cases/{cid}/export")
     assert response.status_code == 200
     members = _members(response.content)
-    assert json.loads(members["meta.json"])["format"] == 6
+    assert layered(meta := json.loads(members["meta.json"])) == 6 and "readings" in meta["layers"]
     # The unchanged journal is valid: only the added marker makes the copy invalid.
     restored = client.post("/api/cases/import", files={"file": ("valid-control.fundcase", response.content)})
     assert restored.status_code == 200, restored.text

@@ -265,6 +265,7 @@ def test_case_or_canvas_withdrawal_during_read_keeps_binding_and_other_scopes(cl
 
 
 @pytest.mark.parametrize("method", ["GET", "POST"])
+@pytest.mark.usefixtures("former_amount_sign_reading")
 def test_source_batch_withdrawal_between_nodes_and_ledger_metadata_keeps_old_graph(client, database, make_case, monkeypatch, method):
     from test_source_ledger import imported
     cid, view, _ = imported(client, make_case)

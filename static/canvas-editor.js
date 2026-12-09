@@ -539,11 +539,24 @@
         confirmed = true;
         window.requestMirrorJudgment?.('track', revealedIds);
         const notMain = (result.skipped_not_main || []).length;
-        const uncertain = (result.detail || []).filter(item => item.ordering?.reasons?.length).length;
-        const zero = (result.detail || []).filter(item => item.picked === 0 && item.is_main && !item.ordering?.reasons?.length).length;
+        // An undecided step (F31) is reported once, as such, whatever its ordering notes.
+        const pendingRows = (result.detail || []).filter(item => item.reason === 'pending'), pending = pendingRows.length;
+        // Where each dot is: the anchor's edge, or its own node's subtotal
+        // line when the anchor has no counterparty (Mid 4).
+        const onLines = pendingRows.filter(item => item.dot?.on === 'subtotal'), onEdges = pending - onLines.length;
+        const lineNames = [...new Set(onLines.map(item => `「${item.dot.label}」`))].join('、');
+        const dotPlace = onLines.length && onEdges ? `锚点连线（${onEdges} 项）和本方账户节点的${lineNames}小计行（${onLines.length} 项）`
+          : onLines.length ? `本方账户节点的${lineNames}小计行` : '锚点连线';
+        // The listed records' ordering notes concern only anchors the rule left without an answer;
+        // a proven or judged step read its own window (L4 of the re-review).
+        const uncertain = (result.detail || []).filter(item => item.ordering?.reasons?.length && item.reason !== 'pending'
+          && !['proven', 'judged'].includes(item.decision?.status)).length;
+        const zero = (result.detail || []).filter(item => item.picked === 0 && item.is_main && !item.ordering?.reasons?.length && item.reason !== 'pending').length;
         let message = `${dirLabel}追踪完成：已处理 ${result.anchors ?? ids.length} 条原始锚点记录`;
+        if (result.undrawable?.count) message += `；${result.undrawable.count} 条两端都没有可显示的账号，未追踪`;
         if (notMain) message += `；${notMain} 项锚点的${direction === 'source' ? '付款' : '收款'}方不是主账号，保留锚点但未延伸`;
         if (zero) message += `；${zero} 项锚点在本方账单中无${dirLabel}候选`;
+        if (pending) message += `；${pending} 项锚点的${dirLabel}未能唯一认定，未上图，已在${dotPlace}标出小黄点`;
         if (uncertain) message += `；${uncertain} 项锚点存在先后依据不足的记录，未按导入顺序选取`;
         message += window.FundsFacts?.tracking?.(result.detail) || '';
         toast(message);
@@ -602,7 +615,11 @@
       } });
       if (result && isCurrentCase(context)) {
         if (remove) closeDrawer();
-        toast(remove ? `已移除 ${ids.length} 条记录` : `已上图 ${ids.length} 条记录`);
+        // Records with no account at either end are counted, not drawn (L6).
+        const undrawable = remove ? 0 : Number(result.undrawable?.count || 0);
+        toast(remove ? `已移除 ${ids.length} 条记录` : undrawable
+          ? `已上图 ${ids.length - undrawable} 条记录；${undrawable} 条两端都没有可显示的账号，未上图（原始流水仍在明细中）`
+          : `已上图 ${ids.length} 条记录`, undrawable ? 'warn' : 'ok');
       }
     });
   }
