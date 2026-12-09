@@ -7,7 +7,8 @@ export function connectScheduleHost(host,redraw,onClose){
   const state={tasks:null,history:null,more:false,partial:false,error:'',historyError:false,manager:false};
   const disposeFrame=host.mountScheduleHost(window,seat,onClose);
   const frame=seat.querySelector('iframe');
-  const origin=new URL(frame.src).origin;
+  // Live mode assigns the case frame's address after the Harness binding opens; it shares this page's origin.
+  const origin=new URL(frame.getAttribute('src')||location.href).origin;
   function post(type){frame.contentWindow.postMessage({type:'fundstrace-schedule:'+type},origin)}
   function showManager(value){
     state.manager=value;seat.hidden=!value && state.tasks!==null;

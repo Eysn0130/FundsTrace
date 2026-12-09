@@ -14,6 +14,9 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'sessions', 'workspaces', 'uiWorkspace', 'theme', 'locale', 'modelDirectories', 'remote', 'remote.permissionPresets', 'sidebarRight'],
       apply(ctx) {
+        // The Agent panel's 插件 and 自动化 pages host the official managers in this frame.
+        const managed = {'#fundstrace-plugins': 'plugins', '#fundstrace-schedules': 'schedules'}[location.hash];
+        if (managed) return mountManagement(ctx, managed);
         const Empty = () => null;
         // Each replaced surface has a FundsTrace counterpart in the parent panel.
         for (const name of ['sidebar', 'conversation.header', 'conversation.composer.bar',
@@ -237,3 +240,111 @@ window.__ModuleLoader__.load({
     };
   },
 });
+// Ported from the paired-preview settings surface: the parent page draws the
+// FundsTrace-style overview; DSH owns plugin cards, task data, editors and RPC.
+function mountManagement(ctx, mode) {
+  const parentOrigin = location.origin;
+  // Only the FundsTrace panel (same gateway origin) may host the managers; a cross-origin parent throws here.
+  let parentHere = false;
+  try { parentHere = window.parent !== window && window.parent.location.origin === parentOrigin; } catch { parentHere = false; }
+  if (!parentHere) return;
+  ctx.locale.setLocale('zh');
+  const tell = type => window.parent.postMessage({type: 'fundstrace-settings:' + type}, parentOrigin);
+  const send = (type, payload = {}) => window.parent.postMessage({type: 'fundstrace-schedule:' + type, ...payload}, parentOrigin);
+  function theme(event) {
+    if (event.origin !== parentOrigin || event.source !== window.parent || event.data?.type !== 'fundstrace:surface-theme') return;
+    if (event.data.theme === 'dark' || event.data.theme === 'light') ctx.theme.setTheme(event.data.theme);
+  }
+  window.addEventListener('message', theme);
+  ctx.effect(() => () => window.removeEventListener('message', theme), 'fundstrace: manager theme');
+  const shell = document.createElement('style');
+  // Only the selected global panel shows; overlays and confirmations stay operable.
+  shell.textContent = [
+    'div:has(>[data-shell-overlay]){grid-template-columns:0 minmax(0,1fr) 0!important}',
+    'div:has(>[data-shell-overlay])>:not(:has(>[data-global-panel])):not([data-shell-overlay]){display:none!important}',
+    '[data-global-panel]{min-width:0}',
+    '[data-plugin-header-part=title],[data-plugin-header-part=intro]{display:none}',
+    // Offline case work: no terminal, account-only voice, external indexes or installs, code-review worktrees or connectors.
+    ':is([data-plugin-item=shell],[data-plugin-package="@deepseek-ai/dsh-experimental-voice-input-bundle"],[data-plugin-package="@deepseek-ai/dsh-read-aloud-bundle"],'
+      + '[data-plugin-package="@deepseek-ai/dsh-experimental-plugin-market-bundle"],[data-plugin-package="@deepseek-ai/dsh-experimental-forge-bundle"],'
+      + '[data-plugin-package="@deepseek-ai/dsh-client-ui-connectors"]){display:none!important}',
+    '[data-global-panel] :is(button[aria-label="添加插件"],button[aria-label="选择添加插件方式"]){display:none!important}',
+  ].join('\n');
+  document.head.append(shell);
+  ctx.effect(() => () => shell.remove(), 'fundstrace: manager shell');
+  if (mode === 'plugins') {
+    ctx.inject(['pluginNavigation'], child => {
+      child.pluginNavigation.openList();
+      tell('ready');
+      child.effect(() => () => tell('unavailable'));
+    });
+    return;
+  }
+  ctx.inject(['remote', 'remote.schedule', 'layout', 'remoteAccess'], child => {
+    child.remoteAccess.whenAccess('schedule/catalog', function* () {
+      let closed = false, version = 0, loading = false, wantHistory = false, historyVersion = 0;
+      let catalog = [], deliveries = new Map(), cursors = new Map(), partial = false, reading = false;
+      const publishHistory = (error = false) => { if (!closed) send('history', {records: [...deliveries.values()], more: cursors.size > 0, partial, error}); };
+      async function readHistory(reset) {
+        if (reset) {
+          historyVersion++; deliveries = new Map(); partial = false;
+          cursors = new Map(catalog.filter(t => t.lastDelivery).map(t => [t.id, undefined]));
+        }
+        if (reading || closed) return;
+        const token = historyVersion;
+        reading = true;
+        try {
+          for (const [id, before] of [...cursors]) {
+            const result = await child.remote.schedule.history({id, limit: 50, ...(before ? {before} : {})});
+            if (closed || token !== historyVersion) return;
+            if (!result.ok) throw Error('History unavailable');
+            const page = result.value;
+            if ('code' in page) { cursors.delete(id); partial = true; continue; }
+            const task = catalog.find(row => row.id === id);
+            for (const record of page.records) deliveries.set(id + '/' + record.messageId, {name: task.title, deliveredAt: record.deliveredAt});
+            partial ||= page.earlierRecordsUnavailable || page.earlierRecordsPruned;
+            if (page.nextBefore) cursors.set(id, page.nextBefore); else cursors.delete(id);
+          }
+          publishHistory();
+        } catch { if (token === historyVersion) publishHistory(true); }
+        finally { reading = false; if (!closed && token !== historyVersion) void readHistory(false); }
+      }
+      async function refresh() {
+        version++;
+        if (loading) return;
+        loading = true;
+        try {
+          for (;;) {
+            const token = version;
+            let result;
+            try { result = await child.remote.schedule.catalog(); } catch { result = null; }
+            if (closed) return;
+            if (token !== version) continue;
+            if (!result?.ok) { catalog = []; historyVersion++; cursors.clear(); deliveries.clear(); send('error'); return; }
+            catalog = result.value;
+            tell('ready');
+            send('catalog', {tasks: catalog.map(t => ({id: t.id, name: t.title, status: t.status, kind: t.kind, scheduledAt: t.scheduledAt}))});
+            if (wantHistory) void readHistory(true);
+            return;
+          }
+        } finally { loading = false; }
+      }
+      function command(event) {
+        if (event.source !== window.parent || event.origin !== parentOrigin) return;
+        switch (event.data?.type) {
+          case 'fundstrace-schedule:read': void refresh(); break;
+          case 'fundstrace-schedule:history': wantHistory = true; void readHistory(true); break;
+          case 'fundstrace-schedule:more': void readHistory(false); break;
+          case 'fundstrace-schedule:manage':
+            try { child.layout.selectPanel('schedules'); send('manager'); } catch { send('manage-error'); }
+            break;
+        }
+      }
+      window.addEventListener('message', command);
+      yield () => window.removeEventListener('message', command);
+      yield child.remote.$on('schedule/changed', refresh);
+      yield () => { closed = true; historyVersion++; send('denied'); tell('unavailable'); };
+      void refresh();
+    });
+  });
+}

@@ -6,6 +6,11 @@
   const live = document.currentScript.dataset.harness === 'live' && window.FundsAgentWorkbench;
   const base = new URL('.', document.currentScript.src).pathname;
   let harnessCase = null, harnessPath = null;
+  // One Harness binding per window: the case's conversation, file view and managers share it.
+  function harnessFor(caseId) {
+    if (harnessCase !== caseId) { harnessCase = caseId; harnessPath = window.FundsAgentWorkbench.open(caseId); harnessPath.catch(() => { if (harnessCase === caseId) { harnessCase = null; harnessPath = null; } }); }
+    return harnessPath;
+  }
   const settingsOrigin = document.currentScript.dataset.dshSettingsOrigin;
   const sectionNames={plugins:'插件管理',schedules:'自动化'};
   let conversationPreferences=Object.freeze({});
@@ -17,19 +22,23 @@
     featureFrame?.contentWindow?.agentFeatures?.refreshInventory?.();
   }
   const managementFrame=(container,mode,onClose,onPlugins)=>{
-    if (!settingsOrigin) throw new Error('未配置 DSH Web 宿主');
-    const allowed = new URL(settingsOrigin);
-    if (allowed.origin !== settingsOrigin || allowed.protocol !== 'http:' || allowed.hostname !== '127.0.0.1' || !allowed.port || allowed.origin === location.origin) throw new Error('无效的 DSH 管理地址');
+    // Live: the case's own Harness frame (same gateway origin). Paired preview: a separate loopback Web Host.
+    const frameOrigin = live ? location.origin : settingsOrigin;
+    if (!live) {
+      if (!settingsOrigin) throw new Error('未配置 DSH Web 宿主');
+      const allowed = new URL(settingsOrigin);
+      if (allowed.origin !== settingsOrigin || allowed.protocol !== 'http:' || allowed.hostname !== '127.0.0.1' || !allowed.port || allowed.origin === location.origin) throw new Error('无效的 DSH 管理地址');
+    }
     const owner = container.ownerDocument, frame = owner.createElement('iframe');
     frame.className='fta-agent-settings-frame'; frame.title=sectionNames[mode];
     frame.referrerPolicy='origin'; frame.inert=true;frame.style.visibility='hidden';
     frame.sandbox='allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox';
-    const url=settingsOrigin+'/#fundstrace-'+mode;
+    const opening=live?harnessFor(scope().caseId):Promise.resolve(settingsOrigin+'/');
     const status=owner.createElement('p');
     status.className='fta-description';status.setAttribute('role','status');
     status.hidden=true;
     let timeout=setTimeout(()=>{status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false},9000);
-    frame.src=url;
+    opening.then(path=>{if(frame.isConnected)frame.src=path+'#fundstrace-'+mode},()=>{status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false});
     function appearance(){
       const probe=owner.createElement('span');probe.hidden=true;container.append(probe);
       const colors={};
@@ -37,11 +46,11 @@
         probe.style.color='var(--'+key+')';colors[key]=owner.defaultView.getComputedStyle(probe).color;
       }
       probe.remove();
-      frame.contentWindow?.postMessage({type:'fundstrace:surface-theme',theme:document.documentElement.dataset.ftTheme,colors},settingsOrigin);
+      frame.contentWindow?.postMessage({type:'fundstrace:surface-theme',theme:document.documentElement.dataset.ftTheme,colors},frameOrigin);
     }
     const recipient=owner.defaultView;
     function receive(event){
-      if(event.origin!==settingsOrigin||event.source!==frame.contentWindow)return;
+      if(event.origin!==frameOrigin||event.source!==frame.contentWindow)return;
       switch(event.data?.type){
         case 'fundstrace-settings:ready':clearTimeout(timeout);status.hidden=true;frame.inert=false;frame.style.visibility='visible';appearance();break;
         case 'fundstrace-settings:unavailable':frame.inert=true;frame.style.visibility='hidden';status.textContent=sectionNames[mode]+'暂时不可用。';status.hidden=false;break;
@@ -362,9 +371,7 @@
     botPort: live ? 0 : botPort,
     get storesHistory(){return !live && Boolean(document.querySelector('meta[name=funds-session-history]'))},
     harness: live ? (sender => {
-      const caseId = frameFor(sender).dataset.caseId;
-      if (harnessCase !== caseId) { harnessCase = caseId; harnessPath = window.FundsAgentWorkbench.open(caseId); harnessPath.catch(() => { if (harnessCase === caseId) { harnessCase = null; harnessPath = null; } }); }
-      return harnessPath;
+      return harnessFor(frameFor(sender).dataset.caseId);
     }) : undefined,
     canvasOf(sender){return frameFor(sender).dataset.canvasId},
     // Files and diffs from the conversation open in the main area, over the canvas.
@@ -492,7 +499,7 @@
       if (!current || dock.hidden || current.hidden || current.dataset.key !== frameKey(scope())) return null;
       return current.contentWindow?.agentPreviewPanel?.navigation?.shortcuts || null;
     },
-    hasNativeManagement:Boolean(settingsOrigin),
+    hasNativeManagement:Boolean(settingsOrigin || live),
     get hasConversationSettings(){return !!window.FundsConversationSettings},
     get hasPluginInventory(){return !!window.FundsConversationSettings?.snapshot?.inventory},
     get conversationPreferences(){return conversationPreferences},
