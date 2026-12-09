@@ -2,7 +2,8 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { lstat, mkdir, open, realpath, rm, writeFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
@@ -28,6 +29,8 @@ function confined(node, paths) {
       // shell start-up files (.zshenv, .bashrc) in HOME for the user's terminal tab to run.
       +'(allow file-read* '+rule(paths.home)+')'
       +'(allow file-read* file-write* '+[...paths.write,...paths.testWrite].map(rule).join(' ')+' (literal "/dev/null"))'
+      // The writable folders themselves cannot be removed or swapped for links.
+      +(paths.write.length ? '(deny file-write-unlink '+paths.write.map(p=>'(literal '+JSON.stringify(p)+')').join(' ')+')' : '')
       // Upstream attachment storage fsyncs every ancestor of DSH_HOME on POSIX (a read-only directory handle each);
       // each ancestor's own entry names become listable; the contents of its other children stay unreadable.
       +'(allow file-read-data '+ancestors(paths.home).map(p=>'(literal '+JSON.stringify(p)+')').join(' ')+')'
@@ -96,7 +99,14 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     await Promise.all([work,temp,agents].map(p=>mkdir(p,{mode:0o700,recursive:true})));
     // Harness loads <DSH_HOME>/AGENTS.md as the user-global instruction; the workspace stays clean.
     await mkdir(path.join(home,'dsh'),{mode:0o700,recursive:true});
-    await writeFile(path.join(home,'dsh','AGENTS.md'),workspaceRules(work),{mode:0o600});
+    // The sandbox can write inside these folders (the user's terminal included): before trusting them again, each must
+    // still be a real folder at its own place, and Main never follows a link planted inside them.
+    for (const folder of [work,temp,path.join(home,'dsh'),agents]) {
+      const info=await lstat(folder);
+      if (info.isSymbolicLink() || !info.isDirectory() || await realpath(folder)!==folder) throw Error('Case working folder was replaced');
+    }
+    const rules=await open(path.join(home,'dsh','AGENTS.md'),constants.O_WRONLY|constants.O_CREAT|constants.O_TRUNC|constants.O_NOFOLLOW,0o600);
+    try { await rules.writeFile(workspaceRules(work)); } finally { await rules.close(); }
     const env={HOME:home,USERPROFILE:home,DSH_HOME:path.join(home,'dsh'),DSH_AGENTS_HOME:path.join(home,'agents'),
       TMPDIR:temp,PATH:path.dirname(node)+':/usr/bin:/bin',DSH_TELEMETRY_DISABLED:'1'};
     if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }

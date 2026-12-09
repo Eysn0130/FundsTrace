@@ -17,8 +17,15 @@ export function kindOf(name) {
 }
 const hidden = part => part.startsWith('.') || part.startsWith('~$') || /\.(tmp|temp|swp|part|crdownload)$/i.test(part) || part.endsWith('~');
 
+// The working folder itself must be a real folder: a link planted in its place never leads Main elsewhere.
+async function realFolder(work) {
+  const info = await lstat(work).catch(() => null);
+  return Boolean(info && !info.isSymbolicLink() && info.isDirectory());
+}
+
 export async function listOutputs(work) {
   const files = [];
+  if (!await realFolder(work)) return files;
   async function walk(dir, rel, depth) {
     if (depth > DEPTH || files.length >= LIMIT) return;
     const entries = await readdir(dir, {withFileTypes: true}).catch(() => []);
@@ -38,6 +45,7 @@ export async function listOutputs(work) {
 
 /** Resolve a listed identifier back to a regular file inside the working folder, refusing links and traversal. */
 export async function resolveOutput(work, id) {
+  if (!await realFolder(work)) return null;
   if (typeof id !== 'string' || !id || id.length > 1024 || id.includes('\\') || id.includes('\0')) return null;
   const parts = id.split('/');
   if (parts.some(part => !part || part === '.' || part === '..' || hidden(part))) return null;
@@ -73,14 +81,15 @@ export async function renameOutput(work, id, name) {
   }
   try { await link(file, target); }
   catch (error) {
-    if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV'].includes(error?.code)) return null;
+    if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EXDEV', 'EISDIR'].includes(error?.code)) return null;
     // Volumes without hard links (FAT, exFAT, some network shares): claim the name exclusively, then move onto it.
     try { await (await open(target, 'wx')).close(); } catch { return null; }
     try { await rename(file, target); } catch { await unlink(target).catch(() => {}); return null; }
     return next;
   }
   // If the old name cannot be removed (a file held open on Windows), undo the new name instead of leaving two.
-  try { await unlink(file); } catch { await unlink(target).catch(() => {}); return null; }
+  try { await unlink(file); }
+  catch (error) { if (error?.code !== 'ENOENT') { await unlink(target).catch(() => {}); return null; } }
   return next;
 }
 

@@ -311,12 +311,13 @@ window.__ModuleLoader__.load({
             const sessionId = String(event.data.sessionId || ''), relative = String(event.data.path || '');
             if (!sessionId || !relative) return;
             const exact = 'dsh-resource://file/session/' + sessionId + '/' + relative;
-            // The Host's absolute form is the Session's own working directory plus the relative path (exact, not a suffix).
-            const workRoot = String(ctx.workspaces?.get?.(ctx.sessions?.get?.(sessionId)?.workspaceId)?.path || '').replace(/^\/+|\/+$/g, '');
+            // The Host's absolute form is …/session/<id>/ followed by the absolute path (its leading slash kept): the case's
+            // working folder plus the relative path, compared exactly.
+            const workRoot = String((ctx.workspaces.list.getSnapshot().items || []).find(item => /[\\/]workspace$/.test(item.path))?.path || '');
             for (const record of ctx.sidebarRight.tabsIn?.(sessionId) || []) {
               let decoded = ''; try { decoded = decodeURIComponent(String(record.contentId || '')); } catch { continue; }
               // The tab may hold the workspace-relative address it was opened with or the Host's absolute one.
-              if (decoded === exact || (workRoot && decoded === 'dsh-resource://file/session/' + sessionId + '/' + workRoot + '/' + relative)) ctx.sidebarRight.close(record.id);
+              if (decoded === exact || (workRoot.startsWith('/') && decoded === 'dsh-resource://file/session/' + sessionId + '/' + workRoot + '/' + relative)) ctx.sidebarRight.close(record.id);
             }
           };
           window.addEventListener('message', closeFile);
@@ -745,7 +746,7 @@ function mountManagement(ctx, mode) {
     'div:has(>[data-shell-overlay])>:not(:has(>[data-global-panel])):not([data-shell-overlay]){display:none!important}',
     '[data-global-panel]{min-width:0}',
     '[data-plugin-header-part=title],[data-plugin-header-part=intro]{display:none}',
-    // The Agent terminal tools are not in this runtime (only the user's own terminal tab is); their card stays hidden.
+    // Upstream's Shell tool setting has no effect here (the Agent shell tools are disabled); it stays hidden.
     // Other upstream plugins stay listed, off by default.
     '[data-plugin-item=shell]{display:none!important}',
   ].join('\n');

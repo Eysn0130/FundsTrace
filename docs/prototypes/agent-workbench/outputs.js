@@ -116,7 +116,7 @@
   body.append(frame); page.append(body, gone);
 
   const nav = window.FundsAppNavigation;
-  nav.registerPage('outputs', {element: page, shown(active) { if (!active) closeMenu(); else sync(); paintDot(); }});
+  nav.registerPage('outputs', {element: page, shown(active) { if (!active) { closeMenu(); if (foldedForFull) fullScreen(false); } else sync(); paintDot(); }});
 
   // ---- rail entries ------------------------------------------------------
   const rail = document.getElementById('appRail');

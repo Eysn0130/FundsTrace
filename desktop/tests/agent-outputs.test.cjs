@@ -54,3 +54,20 @@ test('agent outputs list only the case workspace files, relative and without hid
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('a working folder replaced by a link is never listed or acted on', async () => {
+  const { listOutputs, resolveOutput, renameOutput } = await load();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-outputs-link-'));
+  try {
+    const outside = path.join(root, 'outside');
+    fs.mkdirSync(outside); fs.writeFileSync(path.join(outside, '外部.md'), 'secret');
+    const work = path.join(root, 'workspace');
+    fs.symlinkSync(outside, work);
+    assert.deepEqual(await listOutputs(work), []);
+    assert.equal(await resolveOutput(work, '外部.md'), null);
+    assert.equal(await renameOutput(work, '外部.md', '改名.md'), null);
+    assert.equal(fs.readFileSync(path.join(outside, '外部.md'), 'utf8'), 'secret');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
