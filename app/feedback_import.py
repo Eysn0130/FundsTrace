@@ -20,7 +20,7 @@ import zipfile
 import zlib
 
 from app.feedback_cancellations import CancellationIndex, Observation, PAIR_FIELDS, POLICY, cancellation_text
-from . import money, source_transaction_status, table_time_formats
+from . import money, source_transaction_status, table_amount_sign, table_status, table_time_formats
 
 
 # Rule changes must not give unchanged physical occurrences new identities.
@@ -45,8 +45,19 @@ ISOLATION_PROFILES = frozenset({ISOLATION_PROFILE})
 MEMBER_ISOLATION_POLICY = "archive-member-isolation-v1"
 SPELLING_PROFILES = frozenset({SPELLING_PROFILE, *ISOLATION_PROFILES})
 MICROSECOND_PROFILES = frozenset({MICROSECOND_PROFILE, MICROSECOND_EVIDENCE_PROFILE, *SPELLING_PROFILES})
-EVIDENCE_PROFILES = frozenset({EVIDENCE_PROFILE, MICROSECOND_EVIDENCE_PROFILE})
-PROFILE = ISOLATION_PROFILE
+# v10 plus the amount-sign reading (D4, 2026-12-04): a negative with 出 or no
+# flag is a booked outflow of its absolute value; against 进/入 it is a sign
+# conflict; one blank status rule. v12 is the same reading over the
+# directory-evidence package (v8).
+SIGNED_PROFILE = "funds-trace-bank-feedback-v11"
+SIGNED_EVIDENCE_PROFILE = "funds-trace-bank-feedback-v12"
+SIGNED_PROFILES = frozenset({SIGNED_PROFILE, SIGNED_EVIDENCE_PROFILE})
+ISOLATION_PROFILES = ISOLATION_PROFILES | {SIGNED_PROFILE}
+SPELLING_PROFILES = SPELLING_PROFILES | {SIGNED_PROFILE}
+MICROSECOND_PROFILES = MICROSECOND_PROFILES | SIGNED_PROFILES
+EVIDENCE_PROFILES = frozenset({EVIDENCE_PROFILE, MICROSECOND_EVIDENCE_PROFILE, SIGNED_EVIDENCE_PROFILE})
+# New uploads read with the amount-sign reading; earlier versions replay as saved.
+PROFILE = SIGNED_PROFILE
 CURRENCY_PROFILES = frozenset({CURRENCY_PROFILE, EVIDENCE_PROFILE, *MICROSECOND_PROFILES})
 TEXT_PROFILES = frozenset({TEXT_PROFILE, *CURRENCY_PROFILES})
 CANCELLATION_PROFILES = frozenset({CANCELLATION_PROFILE, *TEXT_PROFILES})
@@ -117,6 +128,7 @@ REASON_CODES = frozenset({
     "reversal_text_requires_review",
     "own_identity_conflict",
     "matched_cancellation",
+    "sign_direction_conflict",
 })
 DETAILS_FIELDS = frozenset({
     "role", "source_direction", "source_direction_sha256", "source_direction_length",
@@ -124,7 +136,7 @@ DETAILS_FIELDS = frozenset({
     "signed_amount", "signed_amount_sha256", "signed_amount_length", "event_type",
     "source_account_column", "source_columns", "account_card_relation", "review_reasons",
     "own_identity_record", "own_identity_sha256",
-    "financial_effect", "validation_issues", "canonical_amount",
+    "financial_effect", "validation_issues", "canonical_amount", "resolved_direction",
     source_transaction_status.DETAIL_FIELD,
     *CURRENCY_DETAILS_FIELDS,
     *PAIR_FIELDS,
@@ -489,7 +501,7 @@ def _remember(details, key, value):
         details[key + "_length"] = str(len(value))
 
 
-def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
+def _transaction(source, profile=PROFILE, *, transaction_status_policy=None, status_filled=True):
     account, card = source["交易账号"], source["交易卡号"]
     own_account = account or card
     account_column = "交易账号" if account else "交易卡号" if card else ""
@@ -516,6 +528,14 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
         if source_transaction_status.explicitly_failed(reported_status):
             details["financial_effect"] = "not_a_flow"
             return None, "non_transaction", "failed_transaction", details, None
+    # v9/v10 read 交易是否成功 as tables do (D1/F4), the trial's literal policy
+    # included: a failure did not happen; 1/01 and success words count; other
+    # codes are unclear; a blank cell follows the one blank rule.
+    status_reading = profile in SIGNED_PROFILES
+    if status_reading and reported_status and table_status.status(
+            [(source_transaction_status.COLUMN, reported_status, "code")]) == "not_happened":
+        details["financial_effect"] = "not_a_flow"
+        return None, "non_transaction", "failed_transaction", details, None
 
     currency = source["交易币种"]
     normalized_currency = (currency_details(currency, cny_spellings=profile in SPELLING_PROFILES)
@@ -530,13 +550,28 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
                        spellings=profile in SPELLING_PROFILES)
     direction = {"进": "in", "入": "in", "出": "out"}.get(source["收付标志"])
     reasons = []
-    if amount is not None and amount < 0:
+    # L5: a negative that carries reversal or refund wording is held, as in
+    # the table reading (strict pairing, chain, then 2+1).
+    held = reversal or revocation or table_amount_sign.reversal(text) or table_amount_sign.refund(text)
+    signed_reading = profile in SIGNED_PROFILES and amount is not None and amount < 0 and not held
+    if signed_reading:
+        # A negative with 出, or with no flag, is written consistently: a
+        # booked outflow of its absolute value. 进/入 contradicts the sign.
+        if direction == "in":
+            reasons.append("sign_direction_conflict")
+        elif direction is None and source["收付标志"]:
+            pass
+        else:
+            direction = "out"
+            details["resolved_direction"] = "out"
+    elif amount is not None and amount < 0:
         reasons.append("negative_reversal_revocation_text" if reversal and revocation else
                        "negative_reversal_text" if reversal else "negative_revocation_text" if revocation
                        else "negative_unknown")
         if not reversal and not revocation:
             details["event_type"] = "unknown_negative"
-    if not all((own_account, source["交易时间"], source["交易金额"], source["收付标志"])):
+    if not all((own_account, source["交易时间"], source["交易金额"],
+                source["收付标志"] or details.get("resolved_direction"))):
         reasons.append("missing_core")
     if amount_reason:
         reasons.append(amount_reason)
@@ -550,7 +585,15 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
         reasons.append("invalid_currency")
     # These codes are reported source codes, not proof of settlement.  No
     # interpretation is assigned to an unknown or absent reported code.
-    if transaction_status_policy is None and reported_status not in {"01", "1"}:
+    if status_reading:
+        # A column blank throughout the member is not provided; a blank cell
+        # in a column with values counts only on a complete row.
+        complete = bool(own_account and source["交易时间"] and source["交易金额"] and source["交易余额"]
+                        and source["交易流水号"] and (source["收付标志"] or details.get("resolved_direction")))
+        if (reported_status or status_filled) and table_status.status(
+                [(source_transaction_status.COLUMN, reported_status, "code")], complete=complete) != "counted":
+            reasons.append("unknown_status")
+    elif transaction_status_policy is None and reported_status not in {"01", "1"}:
         reasons.append("unknown_status")
     if balance_reason:
         reasons.append(balance_reason)
@@ -559,7 +602,7 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
         reasons.append("reversal_text_requires_review")
     if profile != IDENTITY_PROFILE:
         if amount_reason is None:
-            details["canonical_amount"] = format(amount, ".2f")
+            details["canonical_amount"] = format(amount.copy_abs() if details.get("resolved_direction") else amount, ".2f")
         # Zero is an exact reported monetary value, independent of missing
         # direction or date. Preserve those quality issues; invent no flow or
         # successful settlement, and never round a nonzero amount into zero.
@@ -589,7 +632,7 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None):
     row = {"trade_no": source["交易流水号"], "trade_time": trade_time,
            **{"payer_" + key: value for key, value in payer.items()},
            **{"payee_" + key: value for key, value in payee.items()},
-           "amount": amount, "balance": balance, "currency": currency,
+           "amount": amount.copy_abs(), "balance": balance, "currency": currency,
            "summary": summary, "channel": source["交易类型"],
            "self_account": own_account, "self_name": ""}
     return row, "accepted", "transaction_valid", details, (account_column, own_account, direction)
@@ -647,8 +690,8 @@ def refresh_stats(plan):
     for row in rows:
         currency, amount = row["currency"], row["amount"]
         currency_totals[currency] = _add_money(currency_totals.get(currency, Decimal(0)), amount)
-        source_direction = by_number[row["_source_row"]]["details"]["source_direction"]
-        direction = {"进": "in", "入": "in", "出": "out"}[source_direction]
+        details = by_number[row["_source_row"]]["details"]
+        direction = details.get("resolved_direction") or {"进": "in", "入": "in", "出": "out"}[details["source_direction"]]
         totals = direction_totals.setdefault(currency, {"in": Decimal(0), "out": Decimal(0)})
         totals[direction] = _add_money(totals[direction], amount)
     stats = {"total": len(records) - attachments - counts["auxiliary"], "ok": len(rows),
@@ -762,6 +805,14 @@ def parse(source, *, profile=PROFILE, transaction_status_policy=None) -> dict:
                     not_imported.append((positions[info.filename], info.filename, "invalid_archive"))
                     continue
                 digest = hashlib.sha256(payload).hexdigest()
+                status_filled = True
+                if profile in SIGNED_PROFILES and role == "transaction":
+                    # One blank rule: a 交易是否成功 column blank throughout the
+                    # member is not provided (a second, cell-only pass).
+                    scan = _table(text, encoding, profile=profile)
+                    next(scan)
+                    status_filled = any(raw.get(source_transaction_status.COLUMN) for raw in scan)
+                    del scan
                 member = {"member_path": info.filename, "role": role, "sha256": digest,
                           "size_bytes": len(payload), "encoding": encoding, "row_count": 0}
                 members.append(member)
@@ -774,7 +825,8 @@ def parse(source, *, profile=PROFILE, transaction_status_policy=None) -> dict:
                     if role == "transaction":
                         transaction_total += 1
                         row, disposition, reason, details, context = _transaction(
-                            raw, profile, transaction_status_policy=transaction_status_policy)
+                            raw, profile, transaction_status_policy=transaction_status_policy,
+                            status_filled=status_filled)
                     else:
                         disposition, reason, details = "auxiliary", "auxiliary_table", {"role": role}
                         if role == "account":

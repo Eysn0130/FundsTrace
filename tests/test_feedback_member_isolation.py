@@ -58,7 +58,8 @@ def test_system_metadata_is_skipped_and_the_package_imports(client):
     cid = _case(client, "Synthetic feedback with system metadata")
     view = preview(client, cid, _with(archive(ROWS), METADATA))
     feedback = view["feedback"]
-    assert feedback["profile"] == feedback_import.PROFILE == "funds-trace-bank-feedback-v10"
+    # v11 reads v10's member isolation with the amount-sign reading.
+    assert feedback["profile"] == feedback_import.PROFILE == "funds-trace-bank-feedback-v11"
     assert [member["member_path"] for member in feedback["members"] if member["role"] != "attachment"] == [
         "synthetic/transactions.csv", "synthetic/accounts.csv"]
     assert feedback["not_imported"] == [{"member_path": path, "reason": "system_metadata"} for path in METADATA]

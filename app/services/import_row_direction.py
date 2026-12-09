@@ -3,7 +3,7 @@ import json
 import re
 from types import SimpleNamespace
 
-from app import db, source_transaction_status, table_import, table_direction_recheck, table_sign_declarations
+from app import db, source_transaction_status, table_amount_sign, table_import, table_direction_recheck, table_sign_declarations
 from app.table_mapping import identity_field
 from . import assistance, import_direction_role_decision, import_posting_role_trial, import_ready_evidence, imports
 from .cases import ServiceError
@@ -57,6 +57,7 @@ def _prepared_direction(original, session, request, member, header, row, profile
             original, suffix=session["suffix"], profile=profile,
             voucher_reference=request.get("reference_policy") is not None,
             transaction_status_policy=request.get(imports._TRANSACTION_STATUS_POLICY),
+            _amount_sign=table_amount_sign.session_read(request),
         )
     except table_import.TableImportError:
         return None
@@ -69,6 +70,12 @@ def _prepared_direction(original, session, request, member, header, row, profile
               plan["mapping"], plan["rows"], plan["stats"])
     with db._lock:
         imports._bind_table_plan(session["case_id"], parsed, source=session)
+    question = next((r for r in plan["records"] if r["member_path"] == member and r["source_row"] == row
+                     and r["disposition"] == "unresolved"
+                     and table_amount_sign.valid_question(r["details"].get(table_amount_sign.QUESTION))), None)
+    if question is not None:
+        # D4 steps 4-5: the row the rules left undecided, registered for 2+1.
+        return {"question": json.loads(question["details"][table_amount_sign.QUESTION])}
     record = next((r for r in plan["records"] if r["member_path"] == member and r["source_row"] == row
                    and r["disposition"] == "accepted"), None)
     if record is None:
@@ -288,7 +295,8 @@ def run(case_id, import_id, body):
             and any(item.get("member_path") == member and item.get("member_sha256") == session["sha256"]
                     and item.get("header_row") == header and item.get("last_row") == last
                     and item.get("status") != "withdrawn" for item in request.get(imports._INTAKE_ITEMS, ()))):
-        witnesses = _direction_witnesses(headers, cells, row, profile, prepared)
+        witnesses = _direction_witnesses(headers, cells, row, profile,
+                                         None if prepared is not None and "question" in prepared else prepared)
 
     def records_for(header_columns, value_columns, additional=()):
         positions = dict.fromkeys([
@@ -301,6 +309,15 @@ def run(case_id, import_id, body):
              "structured": {}, "locator": {"member_path": member, "source_row": number, "column": column}}
             for number, column in positions
         ]
+
+    if prepared is not None and "question" in prepared:
+        # The decision channel's question: its cells and candidate
+        # directions. 2+1 may only confirm a rule's answer today, so the row
+        # stays undecided until a wider admission policy decides it.
+        question = prepared["question"]
+        facts["direction_question"] = question
+        columns = sorted({cell["column"] for cell in question["cells"] if cell["column"] <= len(headers)})
+        return answer("source_direction_question", records=records_for(columns, columns))
 
     def decide(direction, basis, direction_column, amount_column, headers_used, values_used, *, cited=(), additional=()):
         columns = witnesses["columns"] if witnesses else ()

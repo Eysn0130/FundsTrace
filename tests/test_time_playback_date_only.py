@@ -209,6 +209,7 @@ def source_postings(client, make_case, timed=0):
     return cid
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # Source observations of negatives (cases before 2026-12-04).
 def test_a_date_only_source_posting_is_named_by_the_frame_that_leaves_it_out(client, make_case):
     cid = source_postings(client, make_case)
     for point, (shown, left_out) in [("2037-02-03 09:00:00", (0, 1)), ("2037-02-03 23:59:59.999999", (1, 0))]:
@@ -227,6 +228,7 @@ def test_a_date_only_source_posting_is_named_by_the_frame_that_leaves_it_out(cli
     assert "窗口内累计至 2037-02-03 09:00:00</" in whole and "来源记账 1 条" not in whole
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # Source observations of negatives (cases before 2026-12-04).
 def test_a_frame_reads_only_the_source_postings_its_point_leaves_open(client, make_case, monkeypatch):
     from app import source_ledger
     cid = source_postings(client, make_case, timed=6)

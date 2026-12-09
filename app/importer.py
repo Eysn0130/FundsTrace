@@ -793,11 +793,14 @@ def _ledger_key(books, r, default_currency=""):
 # reading (amount, currency, time spellings, formula results and joined
 # summaries) of table_import.CELL_READING_KEY; versions 1-6 were interim
 # builds and are never committed. "posting_identity": the duplicate reading
-# of a table source (review of 8fd8bad, L3). All are written through
+# of a table source (review of 8fd8bad, L3). "amount_sign": the amount-sign
+# reading (table_amount_sign, S0). All are written through
 # table_import.source_readings.
 SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
-                   "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5"})}
+                   "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5"}),
+                   # v2 (F69) adds the reversal marks; v1 sources keep their record.
+                   "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2"})}
 
 
 def reading_profiles(name):

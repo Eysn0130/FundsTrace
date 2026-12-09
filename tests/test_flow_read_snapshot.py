@@ -486,6 +486,7 @@ def test_utc_comparability_check_and_page_share_the_old_commit(client, database,
     assert client.get('/api/flows', params=params).status_code == 422
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")
 def test_actual_import_writer_keeps_unknown_signed_currency_and_source_rows_coherent(
         client, database, make_case, monkeypatch):
     from app.services import imports
