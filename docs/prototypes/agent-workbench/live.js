@@ -22,8 +22,9 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
   const claim = id => { const map = owners(); map[id] = canvas; localStorage.setItem(mapKey, JSON.stringify(map)); };
 
   function rowFor(session) {
-    const live = state?.current === session.id ? state.state : null;
-    const listed = state?.sessions.find(item => item.id === session.id);
+    const id = session.harnessId;
+    const live = id && state?.current === id ? state.state : null;
+    const listed = id ? state?.sessions.find(item => item.id === id) : null;
     const running = Boolean(live ? live.running : listed?.running);
     const error = live?.error || null;
     return {epoch, turn: session.turns || 0, running, available: Boolean(embed) && !running,

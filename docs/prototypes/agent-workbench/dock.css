@@ -99,3 +99,10 @@
 }
 
 #agentPreviewDock > #agentDesignPage{position:absolute;inset:0;z-index:1;background:var(--surface)}
+
+/* Agent file preview over the canvas (live desktop workbench). */
+#agentFilePreview{position:absolute;inset:0;z-index:30;display:flex;flex-direction:column;background:var(--surface-raised,#151517)}
+#agentFilePreview[hidden]{display:none}
+#agentFilePreview>header{display:flex;align-items:center;gap:12px;justify-content:space-between;padding:8px 12px;border-bottom:1px solid var(--border,#2a2a2e);color:var(--text-primary,#e8e8ea)}
+#agentFilePreview>header strong{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#agentFilePreview>iframe{flex:1;border:0;width:100%;min-height:0}

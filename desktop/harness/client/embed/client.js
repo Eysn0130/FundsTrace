@@ -12,7 +12,7 @@ window.__ModuleLoader__.load({
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const failure = result => Error(result?.error?.message || result?.error?.code || '操作未受理');
     return {
-      inject: ['slots', 'sessions', 'workspaces', 'uiWorkspace', 'theme', 'locale', 'modelDirectories', 'remote'],
+      inject: ['slots', 'sessions', 'workspaces', 'uiWorkspace', 'theme', 'locale', 'modelDirectories', 'remote', 'remote.permissionPresets', 'sidebarRight'],
       apply(ctx) {
         const Empty = () => null;
         // Each replaced surface has a FundsTrace counterpart in the parent panel.
@@ -20,13 +20,23 @@ window.__ModuleLoader__.load({
           'conversation.hero.brand.mark', 'conversation.hero.workspace', 'conversation.hero.agentPreset']) {
           ctx.slots.inject(name, () => ctx.slots.register({name, priority: -100}, Empty));
         }
-        document.documentElement.dataset.ftEmbed = '';
+        const previewing = location.hash.startsWith('#ft-preview=');
+        document.documentElement.dataset.ftEmbed = previewing ? 'preview' : '';
         // The FundsTrace panel draws its own empty state, header and composer over this view.
         const style = document.createElement('style');
         style.textContent = [
           'html[data-ft-embed] [data-content-phase=hero] [data-composer-seat],html[data-ft-embed] [data-home-whale]{display:none!important}',
           'html[data-ft-embed] [data-conversation-scroll]{padding-top:var(--agent-chrome-inset,0px)}',
           'html[data-ft-embed] [data-content-phase]:not([data-content-phase=hero]) [data-composer-seat]{padding-bottom:var(--agent-composer-inset,0px)}',
+        ].join('\n');
+        if (previewing) style.textContent += [
+          '',
+          // The left main area shows only the native file preview and diff column.
+          'html[data-ft-embed=preview] [data-conversation-content]{display:none!important}',
+          'html[data-ft-embed=preview] [data-sidebar-collapsed]{grid-template-columns:0 0 minmax(0,1fr)!important}',
+          'html[data-ft-embed=preview] [data-sidebar-collapsed]>:not([data-rightbar-col]){visibility:hidden;overflow:hidden}',
+          'html[data-ft-embed=preview] [data-rightbar-col]{width:auto!important;max-width:none!important;min-width:0!important}',
+          'html[data-ft-embed=preview] [data-rightbar-col] [style*="--dsh-sidebar-right-panel-width"]{--dsh-sidebar-right-panel-width:100%!important;width:100%!important;left:0!important;inset-inline-start:0!important}',
         ].join('\n');
         document.head.append(style);
         ctx.effect(() => () => style.remove(), 'fundstrace: embed style');
@@ -100,6 +110,51 @@ window.__ModuleLoader__.load({
             await wait(50);
           }
           throw Error('工作区尚未就绪');
+        }
+
+        // A file or diff card opens in FundsTrace's main area instead of this narrow column.
+        function forwardResource() {
+          const record = ctx.sidebarRight.active();
+          if (!record || !String(record.contentId).startsWith('dsh-resource://')) return;
+          const dock = window.parent?.parent?.agentPreviewDock;
+          if (!dock?.preview) return;
+          const owner = /\/session\/(session-[^/]+)\//.exec(record.contentId)?.[1] ?? current;
+          if (!owner) return;
+          dock.preview(window, {address: record.contentId, title: record.title, sessionId: owner});
+          ctx.sidebarRight.close(record.id);
+          if (ctx.sidebarRight.isExpanded()) ctx.sidebarRight.toggleExpanded();
+        }
+        if (!previewing) {
+          // The narrow column shows the sidebar either docked or as a full-panel overlay.
+          let pending = false;
+          const watch = new MutationObserver(() => {
+            if (pending) return;
+            pending = true;
+            queueMicrotask(() => { pending = false; if (ctx.sidebarRight.active()) forwardResource(); });
+          });
+          watch.observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ['data-rightbar-collapsed', 'data-sidebar-right-panel']});
+          ctx.effect(() => () => watch.disconnect(), 'fundstrace: resource forwarding');
+        } else {
+          const show = async () => {
+            let target;
+            try { target = JSON.parse(decodeURIComponent(location.hash.slice('#ft-preview='.length))); } catch { return; }
+            if (!target?.sessionId || !String(target.address).startsWith('dsh-resource://')) return;
+            // Startup restoration may replace an early navigation; open once the Session is listed.
+            for (let i = 0; i < 100 && !ctx.sessions.list.getSnapshot().ids.includes(target.sessionId); i++) await wait(100);
+            for (let i = 0; i < 20 && !binding(target.sessionId); i++) {
+              ctx.uiWorkspace.openSession(target.sessionId);
+              current = target.sessionId;
+              await wait(500);
+            }
+            await face(target.sessionId);
+            await wait(100);
+            ctx.sidebarRight.openResource(target.address, {revealIfOpened: true});
+            await wait(100);
+            if (!ctx.sidebarRight.isExpanded()) ctx.sidebarRight.toggleExpanded();
+          };
+          window.addEventListener('hashchange', show);
+          ctx.effect(() => () => window.removeEventListener('hashchange', show), 'fundstrace: preview target');
+          void show();
         }
 
         window.FundsHarnessEmbed = Object.freeze({

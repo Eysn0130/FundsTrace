@@ -83,7 +83,10 @@ const avatar = mountWardrobe($('#agentBot'));
 const liveMode = embedded && liveAvailable();
 const bots = liveMode ? connectLive(avatar, () => {
  navigation?.refresh();
- if (active) { $('#short').textContent=active.short; resize(); syncBeam(); }
+ if (active) {
+  $('#short').textContent=active.short; resize(); syncBeam();
+  if(active.harnessId&&!active.composer&&!active.composerAsked){active.composerAsked=true;void loadAccess(active)}
+ }
 }, {sessions, createSession}) : connectBotSessions(avatar, embedded ? parent.agentPreviewDock.botPort : 0, background => {
  if(background){navigation?.refresh();return}
  if (active) { resize(); syncBeam(); }
@@ -351,6 +354,7 @@ const liveModels = liveMode ? {
 } : null;
 const modelChooser=installModelChooser($('#modelMenu'),()=>active,liveModels||(embedded?parent.agentPreviewDock:null),renderComposerChoices);
 async function loadAccess(s){
+ if(s.harnessId&&!s.composer)void liveModels.changeHistory(window,s.id,{op:'composer'}).then(next=>{s.composer=next;if(s===active)renderComposerChoices()},()=>{});
  try{
   const {options,current}=await bots.permissions(s);
   conversationPreferences={...conversationPreferences,permissionOptions:options.map(o=>({value:o.value,name:o.name}))};
