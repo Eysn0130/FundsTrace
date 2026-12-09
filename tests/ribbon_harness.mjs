@@ -523,3 +523,13 @@ test('the horizontal rail follows the visible command row and releases the wheel
   assert.equal(rail.hidden, true);
   assert.equal(h.doc.activeElement, h.node('ribbonTab-common'));
 });
+
+test('overflow rail floats over the command gutter without adding toolbar height', () => {
+  const css = readFileSync(new URL('../static/style.css', import.meta.url), 'utf8');
+  const rule = css.match(/#ribbonScroll \{([^}]*)\}/)[1];
+  assert.match(rule, /position: absolute;/);
+  assert.match(rule, /border: 0;/);
+  assert.match(rule, /background: transparent;/);
+  assert.doesNotMatch(css, /--ribbon-rail-height/);
+  assert.match(css, /#ribbonScroll::-webkit-slider-runnable-track \{[^}]*background: transparent;/);
+});
