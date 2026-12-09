@@ -11,6 +11,7 @@
     const triggers = Array.from(doc.querySelectorAll('[data-ribbon-popover]'));
     const storage = doc.getElementById('ribbonStorage');
     const compact = doc.getElementById('ribbonCompact');
+    const scrollRail = doc.getElementById('ribbonScroll');
     const topbar = doc.getElementById('topbar');
     const panelContainer = doc.getElementById('ribbonPanels');
     const tabbar = doc.getElementById('ribbonTabs')?.parentElement;
@@ -19,6 +20,7 @@
     const commandOverrides = new Map();
     const mixedOptions = new WeakMap(), mixedTitles = new WeakMap();
     let toolbarWidth = null;
+    let commandRow;
     const popoverHomes = new Map();
     for (const trigger of triggers) {
       const panel = doc.getElementById(trigger.dataset.ribbonPopover);
@@ -28,6 +30,57 @@
         panel.setAttribute('data-toolbar-panel', 'form');
       }
     }
+
+    function syncScrollPosition() {
+      if (scrollRail.hidden) return;
+      const left = commandRow.scrollLeft;
+      scrollRail.value = String(left);
+      scrollRail.setAttribute('aria-valuetext', Math.round(left / Number(scrollRail.max) * 100) + '%');
+    }
+
+    function syncScrollRail() {
+      if (!commandRow) return;
+      const width = commandRow.clientWidth;
+      const fullWidth = commandRow.scrollWidth;
+      const max = fullWidth - width;
+      const overflow = width > 0 && max > 0;
+      if (!overflow && width > 0 && doc.activeElement === scrollRail) {
+        const next = status.collapsed ? tabbar.querySelector('.ribbon-collapse-button') :
+          tabs.find(tab => tab.dataset.ribbonTab === status.tab);
+        next.focus({ preventScroll: true });
+      }
+      scrollRail.hidden = !overflow;
+      if (scrollRail.hidden) return;
+      scrollRail.max = String(max);
+      scrollRail.setAttribute('aria-controls', commandRow.id);
+      scrollRail.style.setProperty('--ribbon-thumb-width', (100 * width / fullWidth) + '%');
+      syncScrollPosition();
+    }
+
+    function wheelCommands(event) {
+      if (!commandRow || scrollRail.hidden || event.defaultPrevented || !event.cancelable ||
+          !event.deltaY || event.deltaX || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
+          root.FundsToolbarMenu?.getState()?.open) return;
+      if (event.target !== scrollRail && event.target.closest('input,select,textarea,[contenteditable=true],[role=dialog],[role=menu]')) return;
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? commandRow.clientWidth : 1;
+      const before = commandRow.scrollLeft;
+      commandRow.scrollLeft = before + event.deltaY * unit;
+      if (commandRow.scrollLeft !== before) event.preventDefault();
+    }
+    for (const row of [...panels, compact]) {
+      row.addEventListener('scroll', syncScrollPosition, { passive: true });
+      row.addEventListener('wheel', wheelCommands, { passive: false });
+    }
+    scrollRail.addEventListener('wheel', wheelCommands, { passive: false });
+    scrollRail.addEventListener('input', () => { commandRow.scrollLeft = Number(scrollRail.value); });
+    scrollRail.addEventListener('keydown', event => {
+      const page = Math.round(commandRow.clientWidth * .85);
+      const delta = { ArrowLeft: -40, ArrowRight: 40, PageUp: -page, PageDown: page }[event.key];
+      if (delta === undefined) return;
+      event.preventDefault();
+      commandRow.scrollLeft += delta;
+      syncScrollPosition();
+    });
 
     function updateToolbarFit(notify = true) {
       // The navigation rail occupies viewport space outside the toolbar's slot.
@@ -49,6 +102,7 @@
         bar.style.setProperty('--toolbar-fit-scale', '1');
       }
       toolbar.setAttribute('data-ribbon-layout', width < 720 ? 'stacked' : width < 1200 ? 'narrow' : 'wide');
+      syncScrollRail();
       if (changed && notify) announce('start');
     }
 
@@ -115,6 +169,8 @@
       }
       // Adaptive panels become inline only in the expanded ribbon.
       closePopovers();
+      commandRow = status.collapsed ? compact : doc.getElementById(`ribbonPanel-${status.tab}`);
+      syncScrollRail();
       const active = doc.activeElement;
       if (active && toolbar.contains(active) && active.closest?.('[hidden]')) {
         (fold || tabs.find(tab => tab.dataset.ribbonTab === status.tab))?.focus();
@@ -268,6 +324,9 @@
       // The mount guard above also prevents duplicate observers on re-entry.
       const fitObserver = new root.ResizeObserver(() => { closePopovers(); updateToolbarFit(); });
       fitObserver.observe(toolbarHost);
+      // Group widths can change independently of the slot (fonts and inline controls).
+      const contentObserver = new root.ResizeObserver(syncScrollRail);
+      for (const node of [...panels, compact, ...doc.querySelectorAll('.ribbon-group'), ...bundles]) contentObserver.observe(node);
     }
     root.addEventListener('fundstrace:workspace-resize', event => setCollapsed(event.detail.toolbarCollapsed));
     const api = { activateTab, setCollapsed, closePopovers, setStatus, setValues, setCommandEnabled, getState: () => ({ ...status }) };
