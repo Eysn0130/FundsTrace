@@ -2699,14 +2699,17 @@ _LEDGER_LABEL = re.compile(r"账号|帐号|卡号|户名|账户|帐户|账簿|�
 # four-digit groups split by spaces or dashes (F75).
 _ACCOUNT_SHAPE = re.compile(r"(?<![\d.,])(?:\d{10,}|\d{4}(?:[ -]\d{4}){2,4})(?![\d.,])")
 _OTHER_HOLDER = re.compile("(另一|另外|其他|其它)(位|个|名)?(客户|账户|帐户|户)")
-# A service line (F75): fixed lead words (no digits, no names), a service
-# label and the phone right after it (0755-8888-9999, 0755 8888 9999,
-# (0755)8888-9999, 400-888-9999, 95599). A number of more than 12 digits
-# after a label is no phone: it is read as any other number.
+# A service line (F75): fixed lead words (no names; digits only in 24小时
+# and 7×24小时 as whole words), a service label and the phone right after it
+# (0755-8888-9999, 0755 8888 9999, (0755)8888-9999, 400-888-9999, 95599),
+# perhaps after a +86 or 0086 country code. A number of more than 12 digits
+# after a label (the country code not counted) is no phone: it is read as any
+# other number.
 _SERVICE_LINE = re.compile(
     r"(?:(?:如有疑问|如有问题|如有异议|如需咨询|如需帮助|请拨打|请致电|请联系|敬请致电|欢迎致电|欢迎拨打|可拨打|可致电"
-    r"|详询|拨打|致电|全国统一)[\s,、;:.。!]*)*"
+    r"|详询|拨打|致电|全国统一|7\s*[×*xX]\s*24\s*小时|24\s*小时)[\s,、;:.。!]*)*"
     r"(?:客服电话|服务电话|服务热线|咨询电话|客服热线|联系电话)\s*:?\s*"
+    r"(?P<code>(?:\+|00)86[\s\-–—]*)?"
     r"(?P<phone>\+?[\d(][\d()\-–—]*(?: [\d(][\d()\-–—]{1,3}(?!\d))*)")
 # Page marks (F75): a page number has one to four digits.
 _PAGE_MARK = re.compile(r"第\s*\d{1,4}\s*页|共\s*\d{1,4}\s*页|过次页|承前页")
@@ -2718,7 +2721,8 @@ def _without_service_lines(text, keep_words=False):
     def replaced(found):
         if len(re.sub(r"\D", "", found["phone"])) > 12:
             return found[0]
-        return found[0][:found.start("phone") - found.start()] if keep_words else ""
+        number = found.start("code") if found["code"] is not None else found.start("phone")
+        return found[0][:number - found.start()] if keep_words else ""
     return _SERVICE_LINE.sub(replaced, unicodedata.normalize("NFKC", text))
 
 

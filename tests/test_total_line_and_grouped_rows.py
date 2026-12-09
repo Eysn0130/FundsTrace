@@ -943,3 +943,23 @@ def test_a_total_names_whether_it_compared_the_counted_running_total(client, mak
     assert note["counted_running_rows"] == compared
     assert note["columns"] == [{"column": 5, "stated": stated, "rows_sum": stated}]
     assert total["details"]["reason"].endswith(said), total["details"]["reason"]
+
+
+# Follow-up to e554cb4: 24小时 and 7×24小时 as whole lead words, a +86 or 0086 country code not counted.
+
+@pytest.mark.parametrize("service", ["24小时客服热线 95599", "7×24小时服务热线：400-888-9999", "7*24小时客服电话 95599",
+                                     "7x24小时客服热线95599", "客服电话：+86 0755 8888 9999",
+                                     "服务热线 0086-400-888-9999"])
+def test_a_round_the_clock_line_or_a_country_code_keeps_the_statement(client, make_case, service):
+    # Control: one statement, 2 flows.
+    booked, _unresolved, _reasons, totals = money(carried(client, make_case, "service.csv", reprint_with([service])))
+    assert (booked, totals) == (2, {"CNY": "14.37", "USD": "2.81"})
+
+
+@pytest.mark.parametrize("service", ["24小时客服热线 0000999988887777", "12小时客服热线 95599",
+                                     "客服电话：+86 0000 9999 8888 7777"])
+def test_a_long_number_or_another_digit_lead_is_still_a_new_region(client, make_case, service):
+    # More than 12 digits after the label (the country code not counted), or a lead with other digits:
+    # 1 flow CNY 14.37; the second page waits for its own account.
+    booked, unresolved, _reasons, totals = money(carried(client, make_case, "service.csv", reprint_with([service])))
+    assert (booked, totals) == (1, {"CNY": "14.37"}) and unresolved >= 1
