@@ -349,7 +349,7 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 @media (prefers-reduced-motion: reduce) { .data-tools-dialog[open], .data-tools-progress .ui-icon { animation: none !important; } }
 
 /* ---------- Four-tab ribbon and single-row compact tools ---------- */
-.workspace-toolbar { --ribbon-context-height: 44px; --ribbon-panel-height: 92px; position: relative; flex: 0 0 auto; min-width: 0; height: calc(var(--ribbon-context-height) + var(--ribbon-row-height, var(--ribbon-panel-height)) + var(--ribbon-rail-height, 0px) + 1px); background: var(--surface); border-bottom: 1px solid var(--border); z-index: 21; transition: height var(--workspace-ease); }
+.workspace-toolbar { --ribbon-context-height: 44px; --ribbon-panel-height: 92px; position: relative; flex: 0 0 auto; min-width: 0; height: calc(var(--ribbon-context-height) + var(--ribbon-row-height, var(--ribbon-panel-height)) + 1px); background: var(--surface); border-bottom: 1px solid var(--border); z-index: 21; transition: height var(--workspace-ease); }
 /* Fit the slot without scaling text, controls or hit areas. */
 #topbar, .workspace-toolbar { width: var(--toolbar-fit-width, 100%); }
 #graphToolbar { height: 100%; min-width: 0; }
@@ -490,32 +490,39 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 .workspace-collapse:hover { background: var(--surface-control-hover); border-color: var(--border-strong); }
 #btnToolbarToggle { width: 48px; height: 20px; bottom: -10px; left: 50%; transform: translateX(-50%); }
 .workspace-toolbar:hover #btnToolbarToggle, .workspace-collapse:focus-visible { opacity: 1; }
-/* The commands keep their full height. Only overflow adds the thumb's hit area. */
-#editorToolbar:has(#ribbonScroll:not([hidden])) { --ribbon-rail-height: 16px; }
+/* Overflow shows a floating thumb over the command row's bottom gutter: no track, border or layout height. */
+#editorToolbar { --ribbon-rail-inset: 3px; }
+#editorToolbar.is-collapsed { --ribbon-rail-inset: 1px; }
 #editorToolbar:has(#ribbonScroll:not([hidden])) :is(.ribbon-panel, #ribbonCompact) { scrollbar-width: none; }
-#editorToolbar:has(#ribbonScroll:not([hidden])) #btnToolbarToggle { top: 100%; bottom: auto; }
+#editorToolbar:has(#ribbonScroll:not([hidden])) :is(.ribbon-panel, #ribbonCompact)::-webkit-scrollbar { display: none; }
+#editorToolbar:has(#ribbonScroll:not([hidden])) #btnToolbarToggle { top: calc(100% + 2px); bottom: auto; }
 #ribbonScroll {
-  appearance: none; display: block; width: calc(100% - 16px); height: var(--ribbon-rail-height);
-  min-height: 0; margin: 0 8px; padding: 0; border: 0; background: transparent; box-shadow: none;
-  --thumb-fill: var(--text-subtle);
+  appearance: none; position: absolute; z-index: 2; left: 10px; right: 10px; bottom: var(--ribbon-rail-inset);
+  width: auto; height: 6px; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 3px; outline: 0;
+  background: transparent; box-shadow: none; opacity: .55; transition: opacity .16s ease;
+  --thumb-fill: color-mix(in srgb, var(--text-subtle) 70%, transparent);
 }
 #ribbonScroll[hidden] { display: none; }
-#ribbonScroll:is(:hover, :active) { --thumb-fill: var(--text-primary); }
-#ribbonScroll::-webkit-slider-runnable-track { height: 5px; background: transparent; border: 0; }
+#editorToolbar:hover #ribbonScroll, #ribbonScroll:focus-visible, #ribbonScroll:active { opacity: 1; }
+#ribbonScroll:is(:hover, :active) { --thumb-fill: var(--text-muted, var(--text-subtle)); }
+#ribbonScroll::-webkit-slider-runnable-track { height: 6px; background: transparent; border: 0; box-shadow: none; }
 #ribbonScroll::-webkit-slider-thumb {
-  appearance: none; width: max(28px, var(--ribbon-thumb-width)); height: 5px;
-  border: 0; border-radius: 5px; background: var(--thumb-fill); cursor: grab;
+  appearance: none; width: max(32px, var(--ribbon-thumb-width)); height: 4px; margin-top: 1px;
+  border: 0; border-radius: 2px; background: var(--thumb-fill); box-shadow: none; cursor: grab;
+  transition: height .12s ease, margin-top .12s ease;
 }
-#ribbonScroll::-moz-range-track { height: 5px; background: transparent; border: 0; }
+#ribbonScroll:is(:hover, :active)::-webkit-slider-thumb { height: 6px; margin-top: 0; border-radius: 3px; }
+#ribbonScroll:active::-webkit-slider-thumb { cursor: grabbing; }
+#ribbonScroll::-moz-range-track { height: 6px; background: transparent; border: 0; }
 #ribbonScroll::-moz-range-thumb {
-  width: max(28px, var(--ribbon-thumb-width)); height: 5px;
-  border: 0; border-radius: 5px; background: var(--thumb-fill); cursor: grab;
+  width: max(32px, var(--ribbon-thumb-width)); height: 4px;
+  border: 0; border-radius: 2px; background: var(--thumb-fill); cursor: grab;
 }
-#ribbonScroll:focus-visible { outline: 0; }
-#ribbonScroll:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-#ribbonScroll:focus-visible::-moz-range-thumb { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+#ribbonScroll:focus-visible::-webkit-slider-thumb { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+#ribbonScroll:focus-visible::-moz-range-thumb { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) { #ribbonScroll, #ribbonScroll::-webkit-slider-thumb { transition: none; } }
 @media (forced-colors: active) {
-  #ribbonScroll { --thumb-fill: ButtonText; --focus-ring: Highlight; forced-color-adjust: none; }
+  #ribbonScroll { --thumb-fill: ButtonText; --focus-ring: Highlight; forced-color-adjust: none; opacity: 1; }
 }
 
 /* Header remains one line with every action visible at the shared logical width. */
