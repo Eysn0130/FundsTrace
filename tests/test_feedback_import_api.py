@@ -134,10 +134,15 @@ def test_zip_missing_counterparty_preserves_facts_without_graph_connections(clie
     profile = client.get("/api/accounts/SYN-A/profile", params={"case_id": cid}).json()
     assert profile["cnt"] == 4 and profile["funds"]["count"] == {"lower": 0, "upper": 4}
     assert profile["funds"]["observation_count"] == 4 and all(r["acct"] for r in profile["top_counterparties"])
-    # Known parties remain visible; incomplete observations add no anonymous edge.
+    # Known parties remain visible; a record with no counterparty adds no node or edge. One known by
+    # name only is a grey leaf under its own account (F37, docs/graph-interaction.md), never an account.
     graph = client.get("/api/graph", params={"case_id": cid}).json()
-    assert {n["account"] for n in graph["nodes"]} == {"SYN-A", "SYN-B"}
-    assert {(e["source"], e["target"]) for e in graph["edges"]} == {("SYN-A", "SYN-B")}
+    leaves = {n["account"]: n for n in graph["nodes"] if n.get("name_leaf")}
+    assert {n["account"] for n in graph["nodes"] if not n.get("name_leaf")} == {"SYN-A", "SYN-B"}
+    assert [(n["name"], n["name_leaf"]["own_account"]) for n in leaves.values()] == [("Synthetic name without account", "SYN-A")]
+    assert {(e["source"], e["target"]) for e in graph["edges"] if not {e["source"], e["target"]} & set(leaves)} == {("SYN-A", "SYN-B")}
+    assert {frozenset((e["source"], e["target"])) for e in graph["edges"] if {e["source"], e["target"]} & set(leaves)} \
+        == {frozenset(("SYN-A", leaf)) for leaf in leaves}
     assert database.q_raw("select * from flows where case_id=? order by id", [cid]) == facts
 
 
@@ -297,7 +302,9 @@ def test_identity_binding_recounts_mixed_currency_and_existing_unresolved_rows(c
     assert changed_view["feedback"]["unresolved"] == 2
     assert changed_view["feedback"]["currency_totals"] == {"USD": "20.50"}
     assert changed_view["stats"]["currency_direction_totals"] == {"USD": {"in": "0.00", "out": "20.50"}}
-    assert {row["reason"] for row in changed_view["stats"]["bad_examples"]} == {"negative_unknown", "own_identity_conflict"}
+    # The amount-sign reading books the EUR -1.00 with 出 as an outflow, so
+    # the changed owner name conflicts with it too.
+    assert {row["reason"] for row in changed_view["stats"]["bad_examples"]} == {"own_identity_conflict"}
     repreview = client.post(f"/api/v1/cases/{cid}/imports/{changed_view['import_id']}/preview",
                            json={"mode": "B", "mapping": changed_view["mapping"]})
     assert repreview.status_code == 200 and repreview.json()["feedback"] == changed_view["feedback"]
@@ -305,7 +312,7 @@ def test_identity_binding_recounts_mixed_currency_and_existing_unresolved_rows(c
     assert (changed["result"]["ok"], changed["result"]["rows_dup"]) == (0, 1)
     assert changed["result"]["feedback"]["currency_totals"] == {"USD": "20.50"}
     assert database.q("select currency,sum(amount) amount from flows where case_id=? group by currency order by currency", [cid]) == [
-        {"currency": "CNY", "amount": "10.25"}, {"currency": "USD", "amount": "20.50"}]
+        {"currency": "CNY", "amount": "10.25"}, {"currency": "EUR", "amount": "1.00"}, {"currency": "USD", "amount": "20.50"}]
 
 
 @pytest.mark.parametrize("prior_disposition", ["imported", "future_active_posting"])
@@ -415,10 +422,12 @@ def test_v1_upgrade_keeps_existing_facts_and_receipts_and_pins_preview_rules(cli
     assert database.q_raw("select * from flows where case_id=? order by id", [cid])[0] == before[0]
     assert database.q_raw("select * from import_records where source_id=? order by record_no", [v1["import_id"]]) == old_records
     assert client.get(f"/api/v1/cases/{cid}/imports/{v1['import_id']}").json()["result"] == first["result"]
-    assert complete(client, cid, preview(client, cid, content))["result"]["ok"] == 0
+    # The current reader (v9) books the -1.00 with 出 that earlier versions held.
+    assert complete(client, cid, preview(client, cid, content))["result"]["ok"] == 1
     history = client.get(f"/api/v1/cases/{cid}/imports").json()
     assert all("_feedback_profile" not in (item["request"] or {}) for item in history["items"])
-    assert client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"]["unresolved_records"] == 1
+    # That row is now read by the newest version, so no record stays unresolved.
+    assert client.get(f"/api/v1/cases/{cid}/stats").json()["import_coverage"]["unresolved_records"] == 0
 
 
 def test_zero_only_and_feedback_only_are_durable_automatic_results(client, database, make_case):

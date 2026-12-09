@@ -1,0 +1,106 @@
+"""What a counterparty cell states when it names no account.
+
+The one placeholder vocabulary (F14): a filled cell says "no counterparty was
+given" when, once whitespace, separators, brackets and every other character
+that is no letter or digit are removed, nothing is left, only zeros are left
+(``--``, ``/``, ``0000000000``, ``000-000-000``, ``0.00``), or one of
+``WORDS`` is left (``无``, ``暂无``, ``N/A`` ...). Such a cell is no account, no
+identity, no graph node and no tracing hop; the original cell stays readable
+(``raw_*_account``, ``*_display_account``). Identity (``evidence_resolution``),
+the effective projection (``db``) and so the graph, tracing and the two-ledger
+same-transfer rule all read this module.
+
+A record whose counterparty is absent ends at its own account; one that names
+only a counterparty's name ends at a name leaf under its own account (F37).
+Neither is an account: a leaf key is a display key for one own account and one
+name, never an identifier written to the facts.
+"""
+import hashlib
+
+# Words for an absent counterparty, compared on the letters and digits left,
+# ignoring ASCII case: the ruled list, and none/nan/無 identity already read so.
+WORDS = ("无", "暂无", "空", "无无", "不详", "未知", "na", "null", "無", "none", "nan")
+_SPACE = " \t\r\n\f\v\u00a0\u3000"
+_ZEROS = "0０"
+_SQL_SPACE = r" \t\r\n\f\v\x{a0}\x{3000}"
+
+
+def _core(value):
+    return "".join(character for character in value if character.isalnum())
+
+
+# A name column may hold a real name NA, Na or N.A.: there only N/A itself is
+# the placeholder (L2). Account columns read the whole list.
+NAME_WORDS = tuple(word for word in WORDS if word != "na")
+
+
+def is_placeholder(value, *, name=False):
+    """True when a cell is filled but names no counterparty (``name``: a name column)."""
+    if not isinstance(value, str) or not value.strip(_SPACE):
+        return False
+    core = _core(value)
+    if name and core.casefold() == "na":
+        return "".join(character for character in value if character not in _SPACE).casefold() == "n/a"
+    return all(character in _ZEROS for character in core) or core.casefold() in WORDS
+
+
+def sql_is_placeholder(expression, *, name=False):
+    """The SQL twin of ``is_placeholder`` for a VARCHAR expression."""
+    words = "|".join(NAME_WORDS if name else WORDS)
+    value = f"coalesce({expression},'')"
+    slash = rf" or regexp_full_match({value},'[{_SQL_SPACE}]*(?i:n)[{_SQL_SPACE}]*/[{_SQL_SPACE}]*(?i:a)[{_SQL_SPACE}]*')" if name else ""
+    return (rf"(regexp_matches({value},'[^{_SQL_SPACE}]')"
+            rf" and (regexp_full_match(regexp_replace({value},'[^\pL\pN]','','g'),'(?i:[{_ZEROS}]*|{words})'){slash}))")
+
+
+def given(value, *, name=False):
+    """A counterparty value that names something: not blank, not a placeholder."""
+    return isinstance(value, str) and bool(value.strip(_SPACE)) and not is_placeholder(value, name=name)
+
+
+def sql_given(expression, *, name=False):
+    return f"(coalesce(trim({expression}),'')<>'' and not {sql_is_placeholder(expression, name=name)})"
+
+
+# A record of the effective projection (alias ``f``) the canvas can draw: an
+# endpoint it names (a placeholder names none), or a source posting of a named
+# own account. Placeholders at both ends leave nothing to draw (B1).
+SQL_DRAWABLE = """(coalesce(f.payer_account,'')<>'' or coalesce(f.payee_account,'')<>''
+    or exists(select 1 from source_ledger_index l where l.case_id=f.case_id and l.flow_id=f.id
+              and coalesce(f.self_account,'')<>''))"""
+
+
+# ---------------- terminals of an own account (F37) ----------------
+
+LEAF_PREFIX = "ftn_"
+
+
+def leaf_name(name):
+    """A leaf's name: the cell without the spaces SQL ``trim`` removes."""
+    return name.strip(" ")
+
+
+def leaf_key(own_account, name):
+    """The graph key of a counterparty known by name only, under one own account."""
+    return LEAF_PREFIX + hashlib.sha256(f"{own_account}\x1f{leaf_name(name)}".encode()).hexdigest()[:32]
+
+
+def sql_leaf_key(own_expression, name_expression):
+    return f"('{LEAF_PREFIX}'||substr(sha256({own_expression}||chr(31)||trim({name_expression})),1,32))"
+
+
+# A record with no counterparty is grouped by what its own summary says. The
+# group only labels an exact subtotal on the own node; money stays per record.
+TERMINAL_KINDS = (
+    ("cash", ("取现", "取款", "存现", "现金", "ATM", "atm")),
+    ("fee", ("手续费", "服务费", "年费", "工本费", "管理费", "短信费", "费用", "扣费")),
+    ("interest", ("利息", "结息")),
+)
+
+
+def sql_terminal_kind(summary_expression, channel_expression):
+    text = f"(coalesce({summary_expression},'')||' '||coalesce({channel_expression},''))"
+    cases = " ".join(
+        "when " + " or ".join(f"contains({text},'{word}')" for word in words) + f" then '{kind}'"
+        for kind, words in TERMINAL_KINDS)
+    return f"case {cases} else 'other' end"

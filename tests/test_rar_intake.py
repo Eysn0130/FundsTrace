@@ -17,6 +17,7 @@ from test_source_ledger_main_flags import graph, mark, track
 FIXTURES = Path(__file__).parent / "fixtures" / "native-bank"
 
 
+@pytest.mark.usefixtures("former_amount_sign_reading")  # The fixture's expected source observation of its negative (before 2026-12-04).
 @pytest.mark.parametrize("name", ["native-small.csv", "native-small.zip", "native-small.xls", "native-small.xlsx", "native-rar3.rar", "native-rar5.rar"])
 def test_real_native_formats_preserve_source_fields_observations_and_own_node(client, make_case, monkeypatch, name):
     if name.endswith(".rar") and sys.platform not in {"darwin", "win32"}:

@@ -467,7 +467,7 @@ def _has_opposite_candidate(rows):
         evidence, source = row["evidence"], row["evidence"]["row"]
         if (not evidence["source_currency"] or not source["payer_account"] or not source["payee_account"]
                 or source["payer_account"] == source["payee_account"]
-                or money_decimal(evidence["signed_amount"]) <= 0):
+                or money_decimal(evidence["signed_amount"]).copy_abs() <= 0):
             continue
         base = (row["source_id"], row["member_path"], evidence["header_scope"],
                 source["payer_account"], source["payee_account"], evidence["source_currency"], source["amount"])
@@ -698,7 +698,8 @@ def _prove(pair, books, unlocated, effective, current_rows, *, require_projected
             or (ra["payer_account"], ra["payee_account"]) != (rb["payer_account"], rb["payee_account"])
             or {ra["self_account"], rb["self_account"]} != {ra["payer_account"], ra["payee_account"]}
             or not ea["source_currency"] or ea["source_currency"] != eb["source_currency"]
-            or ra["amount"] != rb["amount"] or min(money_decimal(ea["signed_amount"]), money_decimal(eb["signed_amount"])) <= 0
+            or ra["amount"] != rb["amount"]
+            or min(money_decimal(ea["signed_amount"]).copy_abs(), money_decimal(eb["signed_amount"]).copy_abs()) <= 0
             or bool(ra["trade_time_utc"]) != bool(rb["trade_time_utc"])
             or (ra["trade_time_utc"] or ra["trade_time"]) != (rb["trade_time_utc"] or rb["trade_time"])):
         return None, fail
@@ -714,7 +715,9 @@ def _prove(pair, books, unlocated, effective, current_rows, *, require_projected
         evidence = row["evidence"]
         change = source_ledger._balance_change(row, books[source_ledger._scope(row)],
             unlocated=(row["source_id"], row["member_path"]) in unlocated)
-        signed = money_decimal(evidence["signed_amount"])
+        # A booked row read by its sign keeps its negative original: the
+        # balance moves by its magnitude in its direction.
+        signed = money_decimal(evidence["signed_amount"]).copy_abs()
         expected = signed.copy_negate() if evidence["direction"] == "out" else signed
         if (change["status"] != "observed" or change["basis"] != "unique_preceding_source_time"
                 or money_decimal(change["difference"]) != expected):
@@ -723,7 +726,7 @@ def _prove(pair, books, unlocated, effective, current_rows, *, require_projected
         if not _matches_source(witness["evidence"]["row"], current_rows.get(str(witness["flow_id"]))):
             return None, "bank_pair_current_balance_witness_changed"
         sides.append({"source_row": row["source_row"], "own_account": evidence["row"]["self_account"],
-            "source_direction": evidence["source_direction"], "amount": evidence["signed_amount"],
+            "source_direction": evidence["source_direction"], "amount": format(signed, ".2f"),
             "before": change["before"], "after": change["after"], "difference": change["difference"],
             "previous_source_row": change["previous_source_row"]})
     return {"source_id": a["source_id"], "member_path": a["member_path"], "member_sha256": a["member_sha256"],

@@ -17,7 +17,7 @@ import zlib
 import duckdb
 from fastapi import HTTPException
 
-from . import db, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers
+from . import db, feedback_import, importer, evidence_resolution, import_attachments, event_resolution, table_direction_recheck, table_tiered_headers, table_status
 
 CASE_PKG_COLS = {
     "flows": "id, batch_id, trade_no, trade_time, payer_name, payer_account, payer_bank, "
@@ -70,11 +70,33 @@ SAME_SIDE_PKG_COLS = {
     "same_side_decisions": "decision_id, seq, verdict, actor, policy, created_at_utc, supersedes, scope",
     "same_side_decision_members": "decision_id, side, source_sha256, source_size, member_path, member_sha256, source_row, flow_id",
 }
+# Tracing state (F31, F32), the "trace_state" layer: verification evidence
+# read from an original row while it was available, the dots of undecided
+# steps and the user's judgments on them, each bound to its records'
+# original-row identities, and the records the user removed from a canvas.
+TRACE_PKG_COLS = {
+    "trace_verifications": "flow_id, anchor_id, verifier, source_sha256, member_path, member_sha256, source_row, receipt_json",
+    "trace_pending": "canvas_id, anchor_id, direction, reason, candidate_ids, identities",
+    "untracked_flows": "canvas_id, flow_id",
+    "trace_judgments": "anchor_id, direction, chosen_id, anchor_identity, chosen_identity, judged_at, state",
+    "trace_requests": "canvas_id, anchor_id, direction, drawn_ids, origin, withdrawn",
+    # Which tracing rule decided this state, whether a re-decision waits, and
+    # the imports whose drawing between main accounts is owed (High 1 of the
+    # re-review). A package without them restores as waiting.
+    "trace_status": "policy, stale",
+    "trace_unfinished": "batch_id, accounts",
+}
+TRACE_OPTIONAL = {"trace_status", "trace_unfinished"}
+# The tracing state is the "trace_state" layer, introduced by format 11,
+# after the readings layer.
+TRACE_FORMAT = 11
+PACKAGE_LAYERS = {**PACKAGE_LAYERS, "trace_state": TRACE_FORMAT}
+LATEST_FORMAT = max(PACKAGE_LAYERS.values())
 _ALL_PKG_COLS = {**CASE_PKG_COLS, **PROVENANCE_PKG_COLS, **JOURNAL_PKG_COLS, **EVIDENCE_PKG_COLS, **OPERATION_PKG_COLS,
-                 **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS}
+                 **MIRROR_PKG_COLS, **SAME_SIDE_PKG_COLS, **TRACE_PKG_COLS}
 _PHOTO_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.(?:jpg|jpeg|png|webp|bmp)", re.I)
 _TYPES = {
-    "id": "bigint", "flow_id": "bigint", "batch_id": "bigint", "canvas_id": "bigint",
+    "id": "bigint", "flow_id": "bigint", "anchor_id": "bigint", "batch_id": "bigint", "canvas_id": "bigint",
     "trade_time_utc": "timestamp", "trade_time": "timestamp", "tracked_at": "timestamp", "imported_at": "timestamp",
     "updated_at": "timestamp", "marked_at": "timestamp", "amount": "decimal(18,2)",
     "balance": "decimal(18,2)", "rows_total": "bigint", "rows_imported": "bigint",
@@ -83,6 +105,7 @@ _TYPES = {
     "active": "boolean", "source_row": "bigint", "size_bytes": "bigint", "record_no": "bigint", "row_count": "bigint",
     "seq": "bigint", "score_same": "bigint", "created_at_utc": "timestamp",
     "header_row": "bigint", "header_width": "bigint", "column_index": "bigint", "source_size": "bigint",
+    "chosen_id": "bigint", "judged_at": "timestamp", "stale": "boolean",
 }
 _BIGINT_MIN, _BIGINT_MAX = -(2**63), 2**63 - 1
 
@@ -148,6 +171,17 @@ def export_package(case_id):
             has_cells = any(con.execute(f"select 1 from {table} where case_id=? limit 1", [case_id]).fetchone()
                             for table in ("source_number_cells", "same_side_groups"))
             base_format = 7 if has_zoned else 6 if has_operations else 5 if has_resolution else 4 if has_table_records else 3 if has_cancellation_rules else 2
+            # Tracing state (the trace_state layer): receipts read from
+            # originals the package does not carry, dots, judgments, removals.
+            from .services import trace_review, tracing
+            traced = {"trace_verifications": trace_review.packaged_verifications(case_id),
+                      "trace_pending": tracing.packaged_pending(case_id),
+                      "untracked_flows": tracing.packaged_removals(case_id),
+                      "trace_judgments": tracing.packaged_judgments(case_id),
+                      "trace_requests": tracing.packaged_requests(case_id)}
+            status, unfinished = tracing.packaged_status(case_id), tracing.packaged_unfinished(case_id)
+            verifications = any(traced.values()) or bool(unfinished) or any(row["stale"] for row in status)
+            traced.update(trace_status=status, trace_unfinished=unfinished)
             has_readings = bool(con.execute("select 1 from import_sources where case_id=? and readings_json is not null limit 1",
                                             [case_id]).fetchone())
             metadata={
@@ -157,9 +191,11 @@ def export_package(case_id):
             }
             if decisions or same_side or has_cells:
                 metadata["base_format"] = base_format
-            if has_readings:
-                metadata.update(format=READINGS_FORMAT, base_format=base_format, layers=[
-                    *(("mirror",) if decisions else ()), *(("same_side",) if same_side or has_cells else ()), "readings"])
+            # Each layer the case has is declared; the number is the highest layer's.
+            layers = [*(("mirror",) if decisions else ()), *(("same_side",) if same_side or has_cells else ()),
+                      *(("readings",) if has_readings else ()), *(("trace_state",) if verifications else ())]
+            if has_readings or verifications:
+                metadata.update(format=max(PACKAGE_LAYERS[layer] for layer in layers), base_format=base_format, layers=layers)
             from .services import materials
             material_metadata=materials.package_metadata(case_id)
             if material_metadata is not None:
@@ -200,8 +236,14 @@ def export_package(case_id):
                 if table.startswith("source_") and table in SAME_SIDE_PKG_COLS and not has_cells \
                         or table.startswith("same_side_") and not same_side:
                     continue
+                if table in TRACE_PKG_COLS and not verifications:
+                    continue
                 path = Path(tmp) / f"{table}.parquet"
-                if table == "mirror_decisions":
+                if table in TRACE_PKG_COLS:
+                    columns = [column.strip() for column in TRACE_PKG_COLS[table].split(",")]
+                    con.sql("select " + ", ".join(f"unnest(?::{_TYPES.get(column, 'varchar')}[]) \"{column}\"" for column in columns),
+                            params=[[item[column] for item in traced[table]] for column in columns]).write_parquet(str(path))
+                elif table == "mirror_decisions":
                     con.sql("""select decision_id, seq, verdict, actor, score_same, basis_json, policy, created_at_utc,
                             case when supersedes in (select unnest(?::varchar[])) then supersedes end supersedes
                         from mirror_decisions where case_id=? and decision_id in (select unnest(?::varchar[]))""",
@@ -258,7 +300,7 @@ def _invalid(message):
     raise HTTPException(400, f"案件包无效：{message}")
 
 
-def _package_layers(meta, names, mirror_members, same_side_members):
+def _package_layers(meta, names, mirror_members, same_side_members, trace_members=frozenset()):
     """The layers a package declares, each checked on its own; None for a package declaring none.
 
     A package from format 10 lists its layers (at least one); a format
@@ -295,6 +337,9 @@ def _package_layers(meta, names, mirror_members, same_side_members):
         _invalid("同侧待核层的数据须随声明提供，认定表须成对提供")
     if "readings" in layers and "import_sources.parquet" not in names:
         _invalid("读法层须带来源追溯表")
+    core = {f"{table}.parquet" for table in TRACE_PKG_COLS if table not in TRACE_OPTIONAL}
+    if not (core <= set(trace_members) if "trace_state" in layers else not trace_members):
+        _invalid("追踪状态层的各表须随声明全部提供，未声明时不得提供")
     return frozenset(layers)
 
 
@@ -415,21 +460,25 @@ def _feedback_journals(check, paths):
     records = check.execute("select r.source_id,r.record_no,r.member_path,r.source_row,r.record_key,r.disposition,r.reason_code,r.details_json from import_records r join import_sources s on s.source_id=r.source_id where s.row_kind='archive_record' order by r.source_id,r.record_no").fetchall()
     by_source, member_rows, seen_paths = {}, {}, {}
     for source_id, path, role, sha256, size, encoding, count in members:
+        # v10 registers a member it did not import as an attachment with one
+        # record; it is outside the data budgets the reader applies.
+        attachment = role == feedback_import.ATTACHMENT_ROLE and archives.get(source_id) in feedback_import.ISOLATION_PROFILES
         if (source_id not in archives or not isinstance(path, str) or not path
                 or len(path) > 65535 or "\\" in path or ":" in path
                 or any(ord(char) < 32 or ord(char) == 127 for char in path)
                 or any(part in ("", ".", "..") for part in path.split("/"))
-                or Path(path).suffix.lower() != ".csv"
-                or role not in feedback_import.ROLES
+                or not attachment and Path(path).suffix.lower() != ".csv"
+                or not attachment and role not in feedback_import.ROLES
                 or not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256)
-                or size is None or not 0 <= size <= (feedback_import.EVIDENCE_MAX_MEMBER_BYTES if archives[source_id] in feedback_import.EVIDENCE_PROFILES else feedback_import.MAX_MEMBER_BYTES)
+                or size is None or size < 0 or not attachment and size > (feedback_import.EVIDENCE_MAX_MEMBER_BYTES if archives[source_id] in feedback_import.EVIDENCE_PROFILES else feedback_import.MAX_MEMBER_BYTES)
                 or count is None or not 0 <= count <= feedback_import.max_records(archives[source_id])
-                or encoding not in ("utf-8-sig", "gb18030")):
+                or attachment and count != 1
+                or encoding not in (("binary",) if attachment else ("utf-8-sig", "gb18030"))):
             _invalid("反馈包成员元数据无效")
         if path in seen_paths.setdefault(source_id, set()):
             _invalid("反馈包成员路径重复")
         seen_paths[source_id].add(path)
-        by_source.setdefault(source_id, []).append((path, size, count))
+        by_source.setdefault(source_id, []).append((path, 0 if attachment else size, 0 if attachment else count))
         member_rows[(source_id, path)] = (role, sha256, count)
     if set(by_source) != set(archives):
         _invalid("反馈包来源与成员不一致")
@@ -455,6 +504,18 @@ def _feedback_journals(check, paths):
         if member is None:
             _invalid("反馈包记录引用了不存在的成员")
         role, member_hash, row_count = member
+        if role == feedback_import.ATTACHMENT_ROLE:
+            # A member v10 did not import: one record naming its reason.
+            details = json.loads(details_json) if isinstance(details_json, str) and len(details_json) <= 1024 else None
+            if (number is None or number != sequences.get(source_id, 0) + 1 or source_row != 1
+                    or reason not in feedback_import.NOT_IMPORTED_REASONS
+                    or disposition != ("auxiliary" if reason == "system_metadata" else "unresolved")
+                    or details != feedback_import.attachment_details(reason)
+                    or key != feedback_import.record_key(path, member_hash, 1)):
+                _invalid("反馈包未导入成员记录无效")
+            positions.setdefault((source_id, path), set()).add(source_row)
+            sequences[source_id] = number
+            continue
         legacy = archives[source_id] == feedback_import.IDENTITY_PROFILE
         currency_rule = archives[source_id] in feedback_import.CURRENCY_PROFILES
         cancellation_rule = archives[source_id] in feedback_import.CANCELLATION_PROFILES
@@ -492,17 +553,24 @@ def _feedback_journals(check, paths):
         if not isinstance(details, dict) or not set(details).issubset(detail_fields):
             _invalid("反馈包记录语义元数据无效")
         literal_status_policy = source_transaction_status.DETAIL_FIELD in details
+        # v9/v10 read 交易是否成功 as tables do (D1/F4), the literal policy included.
+        status_reading = archives[source_id] in feedback_import.SIGNED_PROFILES
+        status = details.get("reported_status")
+
+        def failed(value):
+            return (table_status.status([(source_transaction_status.COLUMN, value, "code")]) == "not_happened"
+                    if status_reading else source_transaction_status.explicitly_failed(value))
         if literal_status_policy:
-            status = details.get("reported_status")
             status_digest = {"reported_status_sha256", "reported_status_length"} & details.keys()
             if (details[source_transaction_status.DETAIL_FIELD] != source_transaction_status.POLICY
                     or archives[source_id] not in feedback_import.MICROSECOND_PROFILES
-                    or role != "transaction" or reason in {"feedback_only", "unknown_status"}
+                    or role != "transaction" or reason in ({"feedback_only"} if status_reading else {"feedback_only", "unknown_status"})
                     or (status is None and status_digest != {"reported_status_sha256", "reported_status_length"})
-                    or (status is not None and (status_digest or
-                        source_transaction_status.explicitly_failed(status) != (reason == "failed_transaction")))):
+                    or (status is not None and (status_digest or failed(status) != (reason == "failed_transaction")))):
                 _invalid("反馈包原报状态与处置不一致")
-        if reason == "failed_transaction" and (not literal_status_policy or disposition != "non_transaction"):
+        if reason == "failed_transaction" and (not (literal_status_policy or status_reading)
+                                               or disposition != "non_transaction"
+                                               or status_reading and status is not None and not failed(status)):
             _invalid("反馈包失败交易不能产生财务流水")
         if disposition != "cancelled" and set(details) & cancellation_fields:
             _invalid("非配对排除记录不能声明冲正关联")
@@ -542,7 +610,8 @@ def _feedback_journals(check, paths):
             needs_currency = (role == "transaction" and disposition != "non_transaction"
                               and "invalid_currency" not in details.get("validation_issues", "").split(","))
             if needs_currency:
-                expected_currency = feedback_import.currency_details(details.get("source_currency"))
+                expected_currency = feedback_import.currency_details(
+                    details.get("source_currency"), cny_spellings=archives[source_id] in feedback_import.SPELLING_PROFILES)
                 if expected_currency is None or any(details.get(field) != value for field, value in expected_currency.items()):
                     _invalid("反馈包币种规范化依据无效")
                 record_currencies[source_id, number] = (details["source_currency"], details["canonical_currency"])
@@ -557,8 +626,14 @@ def _feedback_journals(check, paths):
             if "canonical_amount" in details and (canonical_amount is None or role != "transaction"
                     or not re.fullmatch(r"-?(?:0|[1-9][0-9]*)\.[0-9]{2}", details["canonical_amount"])):
                 _invalid("反馈包规范金额无效")
-            if (reason != "failed_transaction" and "signed_amount" in details
-                    and _feedback_amount(details, "signed_amount") != canonical_amount):
+            signed_original = (_feedback_amount(details, "signed_amount")
+                               if reason != "failed_transaction" and "signed_amount" in details else None)
+            if details.get("resolved_direction") is not None and (
+                    archives[source_id] not in feedback_import.SIGNED_PROFILES or details["resolved_direction"] != "out"
+                    or signed_original is None or signed_original >= 0):
+                _invalid("反馈包按负号认定的方向无效")
+            if (signed_original is not None and signed_original != canonical_amount
+                    and not (details.get("resolved_direction") == "out" and signed_original.copy_abs() == canonical_amount)):
                 _invalid("反馈包规范金额与原始金额不一致")
             effect = ("source_reported" if disposition in ("imported", "duplicate", "removed") else
                       "analysis_excluded" if disposition == "cancelled" else
@@ -581,7 +656,9 @@ def _feedback_journals(check, paths):
                 _invalid("未解决记录须保留未确定的财务影响与原因")
             if disposition in ("imported", "duplicate", "removed") and (
                     canonical_amount is None or canonical_amount <= 0
-                    or not literal_status_policy and details.get("reported_status") not in ("01", "1")
+                    or not literal_status_policy and not status_reading and details.get("reported_status") not in ("01", "1")
+                    or status_reading and details.get("reported_status") and table_status.status(
+                        [(source_transaction_status.COLUMN, details["reported_status"], "code")]) != "counted"
                     or "validation_issues" in details):
                 _invalid("反馈包交易须保留正金额和明确的来源状态")
             if disposition in ("non_transaction", "auxiliary") and "canonical_amount" in details:
@@ -602,17 +679,19 @@ def _feedback_journals(check, paths):
                 cancellations[source_id, number] = (path, details, canonical_amount)
         identity_hash = ""
         cancelled_original = disposition == "cancelled" and details["cancellation_role"] == "original"
+        # A negative booked by its sign (feedback v9/v10) may have no flag.
+        side = "出" if details.get("resolved_direction") == "out" else details.get("source_direction")
         if disposition in ("imported", "duplicate", "removed") or cancelled_original:
             identity_hash = details.get("own_identity_sha256")
             if (not isinstance(identity_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", identity_hash)
-                    or details.get("source_direction") not in ("出", "进", "入")):
+                    or side not in ("出", "进", "入")):
                 _invalid("反馈包记录缺少有效的本方身份摘要")
             if disposition not in ("removed", "cancelled"):
                 linked = linked_flows.get((source_id, number))
                 if linked is None:
                     _invalid("反馈包身份摘要缺少流水来源")
                 _, name, account, payer, payee, amount, currency = linked
-                own_name, own_account, own_bank = payer if details["source_direction"] == "出" else payee
+                own_name, own_account, own_bank = payer if side == "出" else payee
                 if own_name != name or own_account != account:
                     _invalid("反馈包流水本方名称或账号与规范身份不一致")
                 if not legacy and (amount is None or amount <= 0 or amount != canonical_amount):
@@ -632,7 +711,7 @@ def _feedback_journals(check, paths):
             _invalid("反馈包记录键与成员或本方身份不一致")
         if disposition in ("imported", "duplicate"):
             accepted[(source_id, number)] = disposition
-            known_facts.setdefault(key, []).append((linked_flows[source_id, number], details["source_direction"]))
+            known_facts.setdefault(key, []).append((linked_flows[source_id, number], side))
     for (source_id, path), (_, _, count) in member_rows.items():
         if len(positions.get((source_id, path), ())) != count:
             _invalid("反馈包成员记录数不闭合")
@@ -654,9 +733,13 @@ def _feedback_journals(check, paths):
                 or paired[1].get("source_account_column") != details.get("source_account_column")):
             _invalid("冲正排除配对须双向完整、同来源且等额异号")
         if archives[source_id] in feedback_import.CURRENCY_PROFILES:
-            scope_currency = record_currencies[source_id, number]
-            if (record_currencies.get((source_id, paired_no)) != scope_currency
-                    or record_currencies.get((source_id, witness_no)) != scope_currency):
+            # v9/v10 pair by the canonical currency: CNY spellings and a blank
+            # cell are one scope. Earlier versions also keep the written token.
+            spelling = archives[source_id] in feedback_import.SPELLING_PROFILES
+            scope_of = (lambda value: value and value[1]) if spelling else (lambda value: value)
+            scope_currency = scope_of(record_currencies[source_id, number])
+            if (scope_of(record_currencies.get((source_id, paired_no))) != scope_currency
+                    or scope_of(record_currencies.get((source_id, witness_no))) != scope_currency):
                 _invalid("冲正排除配对及见证记录须保留相同原始及规范币种")
         if details["cancellation_role"] == "original":
             # A package may retain older facts hidden by a v3/v4/v5 assessment.
@@ -959,6 +1042,14 @@ def _table_journals(check, paths):
     from .services import trial_delayed_pair
     from . import pdf_text_observations
     source_profiles = {source_id: profile for source_id, profile, _time, _digest in tables}
+    # The cell reading version each table source records (readings layer):
+    # only cell-reading-v7 writes joined summary bindings (review of 9874ead).
+    cell_readings = {}
+    if SOURCE_READINGS_COL in {row[0] for row in check.execute("describe import_sources").fetchall()}:
+        for source_id, value in check.execute(f"""select source_id,{SOURCE_READINGS_COL} from import_sources
+                where row_kind='table_record' and {SOURCE_READINGS_COL} is not null""").fetchall():
+            if reading := json.loads(value).get(table_import.CELL_READING_RECEIPT_KEY):
+                cell_readings[source_id] = int(reading.rsplit("v", 1)[1])
     if table_import.PREVIOUS_CSV_SOURCE_COLUMN_PROFILE in source_profiles.values():
         _invalid("旧来源用途尚未核定物理表区，请从同一原件重新预览")
     source_times = {source_id: time for source_id, _profile, time, _digest in tables}
@@ -1412,9 +1503,12 @@ def _table_journals(check, paths):
                 detail_fields |= table_import.FIELD_EVIDENCE_DETAILS
             if isinstance(details, dict) and source_column_use.TEXT_DETAIL in details:
                 try:
-                    source_column_use.read_text_detail(details[source_column_use.TEXT_DETAIL], source_row)
+                    _head, text_fields = source_column_use.read_text_detail(details[source_column_use.TEXT_DETAIL], source_row)
                 except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
                     _invalid("说明原列用途与登记位置不符")
+                if (source_column_use.joined(text_fields)
+                        and cell_readings.get(source_id, 0) < source_column_use.JOINED_CELL_READING):
+                    _invalid("拼接的说明原列依据须由单元格读法 v7 或更高写入")
                 if source_profiles[source_id] not in table_import.SUPPORTED_PROFILES:
                     _invalid("说明原列用途超出已登记表格")
                 detail_fields |= {source_column_use.TEXT_DETAIL}
@@ -1453,6 +1547,12 @@ def _table_journals(check, paths):
             contract_rule = source_profiles[source_id] in table_import.CONTRACT_PROFILES
             if contract_rule:
                 detail_fields |= table_contracts.DETAILS_FIELDS
+            if (source_profiles[source_id] in table_import.SOURCE_LEDGER_PROFILES
+                    or source_profiles[source_id] in table_import.CSV_DIRECT_ORIGINAL_PROFILES):
+                detail_fields |= table_import.table_amount_sign.DETAILS_FIELDS
+                if (isinstance(details, dict) and table_import.table_amount_sign.QUESTION in details
+                        and not table_import.table_amount_sign.valid_question(details[table_import.table_amount_sign.QUESTION])):
+                    _invalid("收付方向待决问题无效")
             if source_profiles[source_id] in table_archive.REFERENCE_PROFILES | table_import.SOURCE_ROLE_PROFILES:
                 detail_fields |= table_import.REFERENCE_DETAILS_FIELDS
             if source_id in reference_sources:
@@ -1483,7 +1583,7 @@ def _table_journals(check, paths):
                         8192 if source_id in measure_feedback_sources and field in ("reason","reported_measure_feedback") else
                         client_feedback.MAX_EVIDENCE_BYTES if scoped_client_report and field == client_feedback.FIELD else
                         source_column_use.TEXT_DETAIL_LIMIT if field == source_column_use.TEXT_DETAIL else
-                        8192 if field == evidence_resolution.DETAIL_FIELD else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
+                        8192 if field in {evidence_resolution.DETAIL_FIELD, table_import.table_amount_sign.QUESTION} else 2048 if field in {bank_posting_pairs.FIELD, event_resolution.DETAIL_FIELD, table_import.table_sign_declarations.DETAIL_FIELD, "source_field_evidence", "source_time_evidence", source_column_use.DETAIL, retained_directions.DETAIL} else 1024)
                            for field, value in details.items())):
                 _invalid("自动表格语义元数据无效")
             adopted_reference = details.get(table_import.VERIFIED_REFERENCE_DETAIL)
@@ -1707,6 +1807,8 @@ def _table_journals(check, paths):
                     or disposition == "non_monetary" and reason != "zero_amount"
                     or disposition == "non_transaction" and reason not in (
                         "blank_record", "repeated_header", "feedback_only", "failed_transaction", table_tiered_headers.PARENT_REASON,
+                        table_import.table_amount_sign.PAIRED, table_import.table_status.LIMIT_CHANGE,
+                        table_import.table_status.INSTRUCTION,
                         table_import.table_structure_reading.FOOTER_REASON,
                         table_import.table_structure_reading.TOTAL_REASON,
                         table_import.table_structure_reading.SUMMARY_ROW_REASON,
@@ -1980,12 +2082,23 @@ def _table_cancellation_flow(details, flow, policy):
                        if "cancellation_account_column" in details else policy.ACCOUNT_COLUMNS)
     actual_scopes = {policy.scope_digest(column, account_hash, flow["currency"])
                      for column in account_columns}
+    # A negative the amount-sign reading booked (its signed cell retained) is
+    # observed as written; the flow carries the direction that reading gave.
+    signed_read = details["cancellation_movement"] == "negative" and "source_signed_amount" in details
     if (details["cancellation_time"] != actual_time
-            or details["cancellation_movement"] != "positive"
+            or details["cancellation_movement"] != "positive" and not signed_read
             or details["cancellation_scope_sha256"] not in actual_scopes
             or details["cancellation_reference_sha256"] != primary_reference):
         _invalid("自动表格成员观察与保留流水事实不一致")
     if "cancellation_amount" not in details:
+        return
+    if signed_read:
+        if (details.get("flow_sha256") != table_import.flow_digest(flow)
+                or _feedback_amount(details, "cancellation_amount").copy_abs() != flow["amount"]
+                or _feedback_amount(details, "cancellation_balance") != flow["balance"]
+                or details["cancellation_currency"] != flow["currency"]
+                or details["cancellation_own_account_sha256"] != account_hash):
+            _invalid("自动表格成对效果排除与保留流水事实不一致")
         return
     direction = details["cancellation_direction"]
     side = "payer" if direction == "out" else "payee"
@@ -2037,7 +2150,8 @@ def _validate_package(content, directory):
                 _invalid("不支持的格式版本")
             mirror_members = {f"{table}.parquet" for table in MIRROR_PKG_COLS} & set(names)
             same_side_members = {f"{table}.parquet" for table in SAME_SIDE_PKG_COLS} & set(names)
-            layers = _package_layers(meta, names, mirror_members, same_side_members)
+            trace_members = {f"{table}.parquet" for table in TRACE_PKG_COLS} & set(names)
+            layers = _package_layers(meta, names, mirror_members, same_side_members, trace_members)
             readings_format = layers is not None and "readings" in layers
             if layers is not None:
                 meta["format"] = meta.pop("base_format")
@@ -2050,11 +2164,11 @@ def _validate_package(content, directory):
                     _invalid("同笔认定表必须成对提供")
                 decided = {f"{table}.parquet" for table in ("same_side_decisions", "same_side_decision_members")} & set(names)
                 if meta["format"] == 8 and same_side_members or meta["format"] == 9 and (
-                        not same_side_members or len(decided) == 1):
-                    _invalid("同侧待核数据只属于格式 9，认定表须成对提供")
+                        not same_side_members or len(decided) == 1) or trace_members:
+                    _invalid("同侧待核数据只属于格式 9，认定表须成对提供；追踪状态须声明为层")
                 meta["format"] = meta["base_format"]
-            elif mirror_members or same_side_members or "base_format" in meta:
-                _invalid("同笔认定表只属于格式 8，同侧待核数据只属于格式 9")
+            elif mirror_members or same_side_members or trace_members or "base_format" in meta:
+                _invalid("同笔认定表只属于格式 8，同侧待核数据只属于格式 9，追踪状态须声明为层")
             source_members = {f"{table}.parquet" for table in PROVENANCE_PKG_COLS} & set(names)
             if source_members and (meta["format"] not in (2, 3, 4, 5, 6, 7) or len(source_members) != 2):
                 _invalid("来源追溯表必须在格式 2、3、4 中成对提供")
@@ -2102,7 +2216,7 @@ def _validate_package(content, directory):
                     for field in integral_fields:
                         if check.execute(f"select 1 from read_parquet(?) where {field} is null or not regexp_full_match(cast({field} as varchar),'[0-9]+') limit 1", [str(path)]).fetchone():
                             _invalid(f"{table} 整数字段无效")
-                casts = ",".join(f"cast({c} as {_TYPES.get(c, 'varchar')}) as {c}" for c in cols)
+                casts = ",".join(f"cast(\"{c}\" as {_TYPES.get(c, 'varchar')}) as \"{c}\"" for c in cols)
                 check.execute(f"create table {table} as select {casts} from read_parquet(?)", [str(path)])
                 if table == "import_sources" and SOURCE_READINGS_COL in cols:
                     from .importer import valid_readings
@@ -2135,7 +2249,12 @@ def _validate_package(content, directory):
                        else "source_id,member_path,source_row,column_index" if table == "source_number_cells"
                        else "source_id,member_path" if table == "source_number_members"
                        else "decision_id,side,source_sha256,source_size,member_path,member_sha256,source_row"
-                       if table == "same_side_decision_members" else "account")
+                       if table == "same_side_decision_members" else "flow_id" if table == "trace_verifications"
+                       else "canvas_id,anchor_id,direction" if table == "trace_pending"
+                       else "canvas_id,flow_id" if table == "untracked_flows"
+                       else "anchor_id,direction,chosen_id" if table == "trace_judgments"
+                       else "canvas_id,anchor_id,direction" if table == "trace_requests"
+                       else "policy" if table == "trace_status" else "batch_id" if table == "trace_unfinished" else "account")
                 if check.execute(f"select 1 from {table} group by {key} having count(*) > 1 limit 1").fetchone():
                     _invalid(f"{table} 标识重复")
                 required = key.split(",")
@@ -2143,6 +2262,41 @@ def _validate_package(content, directory):
                     _invalid(f"{table} 标识为空")
                 if "id" in required and check.execute(f"select 1 from {table} where id <= 0 limit 1").fetchone():
                     _invalid(f"{table} 标识无效")
+            # Tracing state (the trace_state layer): every column present and well formed,
+            # every record and canvas a record and canvas of the package. A
+            # receipt or dot that names other original rows is judged on restore.
+            canvases_known = "(select id from canvases)" if "canvases" in paths else "(select 0 where false)"
+            trace_checks = {
+                "trace_verifications": f"""select 1 from trace_verifications where flow_id is null or anchor_id is null
+                    or verifier is null or source_sha256 is null or member_path is null or member_sha256 is null
+                    or source_row is null or source_row < 1 or receipt_json is null or not json_valid(receipt_json)
+                    or json_type(receipt_json) <> 'OBJECT' or flow_id not in (select id from flows)
+                    or anchor_id <> 0 and anchor_id not in (select id from flows) limit 1""",
+                "trace_pending": f"""select 1 from trace_pending where reason is null or direction not in ('source','target')
+                    or candidate_ids is null or not json_valid(candidate_ids) or json_type(candidate_ids) <> 'ARRAY'
+                    or identities is null or not json_valid(identities) or json_type(identities) <> 'OBJECT'
+                    or anchor_id not in (select id from flows) or canvas_id <> 0 and canvas_id not in {canvases_known} limit 1""",
+                "untracked_flows": f"""select 1 from untracked_flows where flow_id not in (select id from flows)
+                    or canvas_id <> 0 and canvas_id not in {canvases_known} limit 1""",
+                "trace_judgments": """select 1 from trace_judgments where direction not in ('source','target')
+                    or state not in ('active','dormant') or judged_at is null
+                    or anchor_identity is null or not json_valid(anchor_identity) or json_type(anchor_identity) <> 'ARRAY'
+                    or chosen_identity is null or not json_valid(chosen_identity) or json_type(chosen_identity) <> 'ARRAY'
+                    or anchor_id not in (select id from flows) limit 1""",
+                "trace_status": """select 1 from trace_status where policy is null or stale is null
+                    or (select count(*) from trace_status) > 1 limit 1""",
+                "trace_unfinished": f"""select 1 from trace_unfinished where batch_id is null or accounts is null
+                    or not json_valid(accounts) or json_type(accounts) <> 'ARRAY'
+                    or batch_id <> 0 and batch_id not in {"(select id from batches)" if "batches" in paths else "(select 0 where false)"}
+                    limit 1""",
+                "trace_requests": f"""select 1 from trace_requests where direction not in ('source','target')
+                    or origin not in ('user','auto')
+                    or drawn_ids is null or not json_valid(drawn_ids) or json_type(drawn_ids) <> 'ARRAY'
+                    or anchor_id not in (select id from flows) or canvas_id <> 0 and canvas_id not in {canvases_known} limit 1""",
+            }
+            for table, query in trace_checks.items():
+                if table in paths and check.execute(query).fetchone():
+                    _invalid(f"{table} 内容无效")
             if "mirror_decisions" in paths:
                 with_sources = "import_sources" in paths
                 checks = [
@@ -2543,6 +2697,24 @@ def import_package(content):
                     event_resolution.rebuild(new_cid)
                     from . import analysis_snapshot
                     analysis_snapshot.invalidate(new_cid)
+                    # Tracing state (the trace_state layer): receipts and dots are admitted
+                    # only for records the restored case holds with the same
+                    # original rows; a dot that does not match is decided again.
+                    # A restore never puts a record on a canvas.
+                    from .services import trace_review, tracing
+                    if "untracked_flows" in paths:
+                        tracing.restore_removals(con, new_cid, paths["untracked_flows"], mappings["flows"], mappings["canvases"])
+                    if "trace_verifications" in paths:
+                        trace_review.restore_verifications(con, new_cid, paths["trace_verifications"], mappings["flows"])
+                    if "trace_judgments" in paths:
+                        tracing.restore_judgments(con, new_cid, paths["trace_judgments"], mappings["flows"])
+                    if "trace_requests" in paths:
+                        tracing.restore_requests(con, new_cid, paths["trace_requests"], mappings["flows"], mappings["canvases"])
+                    if "trace_pending" in paths:
+                        tracing.restore_pending(con, new_cid, paths["trace_pending"], mappings["flows"], mappings["canvases"])
+                    # The restored dots and steps are the package's; the restore is no re-decision. A source
+                    # that waited for one, owed a drawing or another rule version waits likewise.
+                    tracing.restore_status(con, new_cid, paths, mappings["batches"])
                     for mapping in mappings.values():
                         con.execute(f"drop table {mapping}")
                     destination = photo_root / f"c{new_cid}"
@@ -2579,7 +2751,7 @@ def delete_package_case(case_id):
                     shutil.rmtree(photo_dir)
                 deleted = con.execute("select count(*) from flows where case_id=?", [case_id]).fetchone()[0]
                 con.execute("insert into import_file_gc(import_id,suffix,sha256,delete_after) select import_id,suffix,sha256,current_timestamp at time zone 'UTC' from import_sessions where case_id=? and source_state='retained' on conflict(import_id) do nothing", [case_id])
-                for table in ("source_ledger_index", "flow_source_cards", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
+                for table in ("trace_pending", "trace_verifications", "untracked_flows", "trace_judgments", "trace_requests", "trace_status", "trace_unfinished", "source_ledger_index", "flow_source_cards", "analysis_state", "event_projection_cache_state", "event_observation_cache", "event_state", "resolved_events", "event_members", "mirror_pairs", "mirror_state", "mirror_groups", "mirror_group_members", "mirror_decisions", "mirror_decision_members", "source_number_cells", "source_number_members", "same_side_state", "same_side_groups", "same_side_group_members", "same_side_group_pairs", "same_side_folds", "same_side_decisions", "same_side_decision_members", "evidence_sources", "import_source_operations", "import_materials", "import_material_groups", "resolution_state", "resolution_revisions", "resolution_entities", "resolved_endpoints", "resolution_subject_aliases", "import_records", "import_members", "flow_sources", "import_sources", "import_sessions"):
                     con.execute(f"delete from {table} where case_id=?", [case_id])
                 for table in CASE_PKG_TABLES:
                     con.execute(f"delete from {table} where case_id=?", [case_id])

@@ -2,7 +2,7 @@
 from datetime import datetime, time, timedelta
 from itertools import groupby
 
-from . import db, event_resolution, principal_ledger, transaction_time
+from . import db, event_resolution, principal_ledger, time_precision, transaction_time
 import re
 
 MAX_NEIGHBORS = 4096
@@ -213,9 +213,12 @@ def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
         return {"rows": [], "status": "unknown", "reasons": ["anchor_time_unknown"]}
     before = direction == "source"
     endpoint, comparison, order = ("payee_account", "<=", "desc") if before else ("payer_account", ">=", "asc")
-    source = f"""from effective_flows f where case_id=? and self_account=? and {endpoint}=?
-          and currency=? and coalesce(payer_account,'')<>'' and coalesce(payee_account,'')<>''
-          and payer_account<>payee_account"""
+    # A record with no counterparty (cash, fees, interest) or a name only is a
+    # terminal of the own account, never skipped (F37); the own side must be named.
+    # A two-ended table (payer and payee on every row, no own side) is read by
+    # endpoint: payer = account is its outflow, payee = account its inflow (F28).
+    source = f"""from effective_flows f where case_id=? and (self_account=? or coalesce(self_account,'')='')
+          and {endpoint}=? and currency=? and payer_account is distinct from payee_account"""
     params = [case_id, account, account, currency]
     # On the anchor's day a record with no proved time of day, or any record for such an anchor,
     # is a tie placed only by posting order. That day is read whole; the ranks cover the other days.
@@ -281,6 +284,384 @@ def neighbors(case_id, account, anchor, direction, count, *, own_entry=...):
                 reasons.add("neighbor_boundary_order_unknown")
             break
     return {"rows": [_display(row) for row in selected], "status": "partial" if reasons else "ok", "reasons": sorted(reasons)}
+
+
+EXACT_SUM_LIMIT = 5
+PROOF_WINDOW = 200
+
+
+def proven(case_id, account, anchor, direction):
+    """The anchor's destinations (sources) the rule proves (F31, P4), whatever N the user shows.
+
+    The rule reads a fixed window of the account's own ledger in the anchor's
+    currency: from the anchor up to the next record of its kind (the next
+    inflow, for a destination; the previous outflow, for a source), at most
+    PROOF_WINDOW records, nearest first. Proved:
+
+    * ``exact_amount``: exactly one record of the window has exactly the
+      anchor's amount;
+    * ``exact_sum`` (整进散出: 连续、紧随、合计恰等于入账): none has, and the
+      records right after the anchor (before it, for a source), at most
+      EXACT_SUM_LIMIT of them, add up to exactly its amount; no record of
+      another currency lies among them; and no other unbroken run of the
+      window adds up to exactly that amount.
+
+    Both need uniqueness the other way too: no other record of the anchor's
+    kind that could equally have funded (spent) the step has the same amount
+    (``reverse_ambiguous``). When records of one time whose order the
+    sources do not state could make or break a run in some order (a run
+    through part of them), or the clocks do not place a window boundary, the
+    step is ``order_unknown``: import IDs never settle a tie. A run that takes
+    all of such records holds in every order. Several equal amounts
+    (``several_exact_amounts``), a record of the anchor's kind arriving before
+    any candidate (``window_empty``), a window past its bound
+    (``window_limit``) or anything else (``no_exact_amount``) leave the step
+    undecided. No candidate at all is nothing to decide. ``candidates`` are
+    the records the rule considered.
+    """
+    from .money import money_decimal
+
+    def pending(rule, candidates=()):
+        return {"status": "pending", "rule": rule, "rows": [], "candidates": list(candidates)}
+    before = direction == "source"
+    currency = anchor.get("currency") or ""
+    if currency.strip().casefold() in principal_ledger.UNKNOWN_CURRENCIES or transaction_time.clock(anchor) is None:
+        return pending("order_unknown")
+    anchor = {**anchor, "trade_time": transaction_time.text(transaction_time.clock(anchor))}
+    at = transaction_time.clock(anchor)
+    same, other = ("out", "in") if before else ("in", "out")
+    # A record that states only its date may fall anywhere in that day (H1).
+    day = datetime.combine(at.date(), time.min)
+    day_end = day + timedelta(days=1, microseconds=-1)
+    same_day = _ledger_records(case_id, account, anchor, same, ">=", day, until=day_end)
+    boundary = _ledger_records(case_id, account, anchor, same, "<=" if before else ">=", at,
+                               order="desc" if before else "asc", limit=1)
+    dated = _dated(case_id, [anchor, *boundary, *same_day])
+    anchor_dated = int(anchor["id"]) in dated
+    # A record of the anchor's kind that may come on either side of it leaves the window unplaced.
+    if any(anchor_dated or int(row["id"]) in dated for row in same_day):
+        return pending("order_unknown")
+    edge = edge_dated = None
+    if boundary:
+        edge = transaction_time.clock(boundary[0])
+        edge_dated = int(boundary[0]["id"]) in dated
+        # The next record of the anchor's kind closes the window; one at the anchor's own time is unplaced.
+        if edge == at:
+            return pending("order_unknown")
+    # The window (Mid 1 ruling A): the records of the other kind from the anchor
+    # to that boundary, the boundary's own time group whole (its whole day when it
+    # states only a date). Nothing past it bears on the decision.
+    far = None if edge is None else (datetime.combine(edge.date(), time.min) + (
+        timedelta() if before else timedelta(days=1, microseconds=-1)) if edge_dated else edge)
+    if before:
+        today = _ledger_records(case_id, account, anchor, other, ">=", day, until=day_end, order="desc", full=True,
+                                limit=MAX_NEIGHBORS + 1)
+        earlier = _ledger_records(case_id, account, anchor, other, "<", day, until=far, order="desc", full=True,
+                                  limit=PROOF_WINDOW + 1)
+    else:
+        today = _ledger_records(case_id, account, anchor, other, ">=", day, until=min(day_end, far) if far else day_end,
+                                full=True, limit=MAX_NEIGHBORS + 1)
+        earlier = _ledger_records(case_id, account, anchor, other, ">", day_end, until=far, full=True,
+                                  limit=PROOF_WINDOW + 1)
+    if len(today) > MAX_NEIGHBORS:
+        return pending("window_limit")
+    if before and far is not None:
+        today = [row for row in today if transaction_time.clock(row) >= far]
+    dated |= _dated(case_id, [*today, *earlier])
+    # Records of the anchor's day whose order against it no clock proves are
+    # placed by the posting order; with none, each may fall inside or outside
+    # the window, and every placement is weighed (Mid 1 of the re-review).
+    own = own_anchor(case_id, account, anchor) if today else None
+    metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in today] + ([own["id"]] if own else []))
+    placed, unplaced = [], []
+    for row in today:
+        clock = transaction_time.clock(row)
+        if clock == at or anchor_dated or int(row["id"]) in dated:
+            pair = principal_ledger.source_order([{"id": str(own["id"])}, {"id": str(row["id"])}], metadata) if own else None
+            if pair is None:
+                unplaced.append(row)
+            elif (pair[0]["id"] == str(row["id"])) == before:
+                placed.append(row)
+        elif (clock < at) if before else (clock > at):
+            placed.append(row)
+    if 2 ** len(unplaced) > _PLACEMENT_BUDGET:
+        return {**pending("order_unknown", [*today, *earlier]), "note": "tie_budget_exceeded"}
+    # Nothing of the other kind past the anchor at all: nothing to decide (Mid 2 of the re-review).
+    beyond = bool(earlier or placed or unplaced) or bool(_ledger_records(
+        case_id, account, anchor, other, "<" if before else ">", at, order="desc" if before else "asc", limit=1))
+
+    def judge(rows):
+        """The decision on one placement of the window."""
+        # A window mixing zoned and bare times has no common clock.
+        if len({row.get("trade_time_utc") is None for row in [anchor, *rows]}) > 1:
+            return pending("order_unknown", rows)
+        window = []
+        for row in rows:
+            clock = transaction_time.clock(row)
+            if edge is not None and (clock == edge or (edge_dated or int(row["id"]) in dated) and clock.date() == edge.date()):
+                return pending("order_unknown", rows)
+            window.append(row)
+        if len(window) > PROOF_WINDOW:
+            return pending("window_limit", window)
+        if not window:
+            return pending("window_empty") if boundary and beyond else {"status": "none", "rule": None, "rows": [], "candidates": []}
+        amount = money_decimal(anchor["amount"])
+        amounts = [money_decimal(row["amount"]) for row in window]
+        exact = [row for row, value in zip(window, amounts) if value == amount]
+        if len(exact) > 1:
+            return pending("several_exact_amounts", window)
+        if exact:
+            chosen, rule = exact, "exact_amount"
+        else:
+            verdict = _sum_verdict(case_id, window, amounts, amount, dated)
+            if verdict is None:
+                # Too many unordered records to weigh every order (L4).
+                return {**pending("order_unknown", window), "note": "tie_budget_exceeded"}
+            if verdict == "order_unknown":
+                return pending("order_unknown", window)
+            if verdict == "none":
+                return pending("no_exact_amount", window)
+            chosen, rule = [window[index] for index in verdict], "exact_sum"
+            # A date-only record of the run may stand anywhere in its day.
+            reach = [transaction_time.clock(row) + (timedelta() if before or int(row["id"]) not in dated
+                                                     else timedelta(days=1, microseconds=-1)) for row in chosen]
+            last = min(reach) if before else max(reach)
+            low, high = (last, at) if before else (at, last)
+            if _ledger_records(case_id, account, anchor, "any", ">=", low, until=high, other_currency=True):
+                return pending("no_exact_amount", window)
+        if _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_dated):
+            return pending("reverse_ambiguous", window)
+        return {"status": "proven", "rule": rule, "rows": chosen, "candidates": window}
+
+    from itertools import combinations
+    order = {int(row["id"]): position for position, row in enumerate(today)}
+    decisions = []
+    for size in range(len(unplaced) + 1):
+        for inside in combinations(unplaced, size):
+            day_rows = sorted([*placed, *inside], key=lambda row: order[int(row["id"])])
+            decision = judge([*day_rows, *earlier])
+            decisions.append(decision)
+            if len({(item["status"], item["rule"], tuple(int(row["id"]) for row in item["rows"])) for item in decisions}) > 1:
+                return pending("order_unknown", [*today, *earlier])
+    return decisions[0]
+
+
+def _unordered_groups(case_id, window):
+    """Positions of each same-time group of the window whose sources state no order (B2)."""
+    metadata = event_resolution.ledger_metadata(case_id, [row["id"] for row in window])
+    groups = []
+    for _, group in groupby(enumerate(window), key=lambda item: transaction_time.clock(item[1])):
+        group = list(group)
+        if len(group) > 1 and principal_ledger.source_order(
+                [{**row, "id": str(row["id"])} for _, row in group], metadata) is None:
+            groups.append([index for index, _ in group])
+    return groups
+
+
+# The orders of date-only records, and the work weighing every order of the
+# unordered blocks, a step may take (L4).
+_PLACEMENT_BUDGET = 512
+_TIE_BUDGET = 100_000
+
+
+def _placements(window, dated):
+    """Every order of the window its unknown parts allow (Mid 1).
+
+    Records with a time keep their order; a record that states only its date
+    may stand anywhere among the records of its day, and several such records
+    of a day in any order. None past _PLACEMENT_BUDGET."""
+    floating = [index for index, row in enumerate(window) if int(row["id"]) in dated]
+    order = [index for index in range(len(window)) if index not in set(floating)]
+    if not floating:
+        return [order]
+    days = [transaction_time.clock(row).date() for row in window]
+    rising = len(window) < 2 or days[0] <= days[-1]
+    found = []
+
+    def place(sequence, rest):
+        if len(found) > _PLACEMENT_BUDGET:
+            return
+        if not rest:
+            found.append(sequence)
+            return
+        index, rest = rest[0], rest[1:]
+        for position in range(len(sequence) + 1):
+            before = days[sequence[position - 1]] if position else None
+            after = days[sequence[position]] if position < len(sequence) else None
+            fits = ((before is None or (before <= days[index] if rising else before >= days[index]))
+                    and (after is None or (days[index] <= after if rising else days[index] >= after)))
+            if fits:
+                place(sequence[:position] + [index] + sequence[position:], rest)
+    place(order, floating)
+    return found if len(found) <= _PLACEMENT_BUDGET else None
+
+
+def _sum_verdict(case_id, window, amounts, amount, dated):
+    """The run that makes the anchor's amount (整进散出), the same in every order the window allows.
+
+    Returns the run's positions, ``"none"`` when no single run from the
+    anchor makes it, ``"order_unknown"`` when the answer depends on an order
+    nobody stated (B2, Mid 1), or None past a budget (L4)."""
+    timed = [index for index, row in enumerate(window) if int(row["id"]) not in dated]
+    groups = _unordered_groups(case_id, [window[index] for index in timed])
+    group_of = {timed[position]: number for number, group in enumerate(groups) for position in group}
+    timed_set = set(timed)
+    orders = _placements(window, dated)
+    if orders is None:
+        return None
+    verdicts = set()
+    for order in orders:
+        # Consecutive members of one unordered group form a block; a date-only
+        # record placed among them joins it, its order there being unknown too.
+        blocks, open_group = [], None
+        for position, index in enumerate(order):
+            if index in group_of:
+                if open_group == group_of[index]:
+                    blocks[-1].append(index)
+                else:
+                    blocks.append([index])
+                open_group = group_of[index]
+            elif open_group is not None and next((group_of.get(item) for item in order[position + 1:]
+                                                  if item in timed_set), None) == open_group:
+                blocks[-1].append(index)
+            else:
+                blocks.append([index])
+                open_group = None
+        runs, split = _exact_runs(blocks, amounts, amount)
+        if split is None:
+            return None
+        if split:
+            return "order_unknown"
+        verdicts.add(tuple(sorted(runs[0][1])) if len(runs) == 1 and runs[0][0] == 0 else "none")
+        if len(verdicts) > 1:
+            return "order_unknown"
+    return verdicts.pop()
+
+
+def _exact_runs(blocks, amounts, amount):
+    """Unbroken runs of 2 to EXACT_SUM_LIMIT records adding up to ``amount``, whatever the unknown orders.
+
+    A run meets a block of unknown order in any of its members (a suffix of
+    the first block it meets, a prefix of the last, in some order of each).
+    Returns ``(runs, split)``: the runs of whole blocks as ``(first block,
+    positions)``, the same in every order of the blocks, and whether some
+    order of a block makes a run through part of it, so that the answer
+    depends on an order nobody stated (B2). When weighing every order would
+    exceed _TIE_BUDGET, ``split`` is None: undecided, and said so (L4)."""
+    from itertools import combinations
+    from math import comb
+    counts = [sum(comb(len(block), size) for size in range(1, min(len(block), EXACT_SUM_LIMIT) + 1)) for block in blocks]
+    if sum(count * (1 + sum(counts[index + 1:index + EXACT_SUM_LIMIT + 1])) for index, count in enumerate(counts)) > _TIE_BUDGET:
+        return [], None
+    sums = [{(size, sum(amounts[index] for index in chosen))
+             for size in range(1, min(len(block), EXACT_SUM_LIMIT) + 1) for chosen in combinations(block, size)}
+            for block in blocks]
+    runs, split = [], False
+    for first in range(len(blocks)):
+        for size, total in sums[first]:
+            if size >= 2 and total == amount:
+                if size == len(blocks[first]):
+                    runs.append((first, tuple(blocks[first])))
+                else:
+                    split = True
+        middle_size, middle_total = 0, 0
+        for last in range(first + 1, len(blocks)):
+            for head_size, head in sums[first]:
+                for tail_size, tail in sums[last]:
+                    if (head_size + middle_size + tail_size <= EXACT_SUM_LIMIT
+                            and head + middle_total + tail == amount):
+                        if head_size == len(blocks[first]) and tail_size == len(blocks[last]):
+                            runs.append((first, tuple(index for block in blocks[first:last + 1] for index in block)))
+                        else:
+                            split = True
+            middle_size += len(blocks[last])
+            middle_total += sum(amounts[index] for index in blocks[last])
+            if middle_size >= EXACT_SUM_LIMIT - 1:
+                break
+    return sorted(set(runs)), split
+
+
+def _dated(case_id, rows):
+    """IDs of the records that state no time of day (a bare midnight its source does not prove)."""
+    stamps = {int(row["id"]): transaction_time.text(transaction_time.clock(row)) for row in rows
+              if row.get("trade_time_utc") is None and transaction_time.clock(row) is not None}
+    return {int(key) for key in time_precision.day_only(case_id, stamps)} if stamps else set()
+
+
+def _possibly_before(x, x_dated, y, y_dated):
+    """Whether a record at ``x`` may come before (or with) one at ``y``: a date-only one may be anywhere in its day."""
+    return x <= y or (x_dated or y_dated) and x.date() == y.date()
+
+
+def _reverse_competitors(case_id, account, anchor, before, at, amount, anchor_dated=False):
+    """Other records of the anchor's kind that could equally have funded (spent) its step with its amount.
+
+    A destination's competitors are the inflows since the last outflow
+    certainly before the anchor; a source's, the outflows until the next
+    inflow certainly after it. A record whose order against a bound is not
+    proved (the same time, or a date-only record on its day) counts (H1)."""
+    from .money import money_decimal
+    other = "in" if before else "out"
+    same = "out" if before else "in"
+    day = datetime.combine(at.date(), time.min)
+    edge = _ledger_records(case_id, account, anchor, other, ">" if before else "<", at,
+                           order="asc" if before else "desc", limit=1)
+    dated = _dated(case_id, edge)
+    if edge and (anchor_dated or int(edge[0]["id"]) in dated) and transaction_time.clock(edge[0]).date() == at.date():
+        # Not certainly beyond the anchor: the bound is the nearest one on another day.
+        edge = _ledger_records(case_id, account, anchor, other, ">=" if before else "<",
+                               day + timedelta(days=1) if before else day, order="asc" if before else "desc", limit=1)
+        dated = _dated(case_id, edge)
+    bound = transaction_time.clock(edge[0]) if edge else None
+    bound_dated = bool(edge) and int(edge[0]["id"]) in dated
+    far = datetime.combine(bound.date(), time.min) + (timedelta(days=1, microseconds=-1) if before else timedelta()) if edge else None
+    near = day if before else day + timedelta(days=1, microseconds=-1)
+    low, high = (near, far) if before else (far, near)
+    rows = _ledger_records(case_id, account, anchor, same, ">=", low, until=high)
+    rows = [row for row in rows if money_decimal(row["amount"]) == amount]
+    dated |= _dated(case_id, rows)
+
+    def competes(row):
+        clock, row_dated = transaction_time.clock(row), int(row["id"]) in dated
+        if before:
+            return (_possibly_before(at, anchor_dated, clock, row_dated)
+                    and (bound is None or _possibly_before(clock, row_dated, bound, bound_dated)))
+        return (_possibly_before(clock, row_dated, at, anchor_dated)
+                and (bound is None or _possibly_before(bound, bound_dated, clock, row_dated)))
+    return [row for row in rows if competes(row)]
+
+
+_NOT_THE_ANCHOR = """f.id<>? and f.id not in (select m.flow_id from fact_fold_members m join fact_fold_members a
+        on a.case_id=m.case_id and a.kept_id=m.kept_id where a.case_id=? and a.flow_id=?)
+    and f.id not in (select m.flow_id from event_members m join event_members a on a.case_id=m.case_id
+        and a.event_id=m.event_id where a.case_id=? and a.flow_id=? and a.status='confirmed' and m.status='confirmed')"""
+
+
+def _ledger_records(case_id, account, anchor, kind, comparison, at, *, until=None, order="asc", limit=None,
+                    other_currency=False, full=False):
+    """The account's own-ledger records of one kind on one side of ``at`` (up to ``until``), not the anchor's own.
+
+    ``kind`` is ``in`` (the account receives), ``out`` (it pays) or ``any``;
+    the anchor's currency, or with ``other_currency`` every other one."""
+    endpoint = {"in": "payee_account=?", "out": "payer_account=?", "any": "(payer_account=? or payee_account=?)"}[kind]
+    params = [case_id, account, *([account] * (2 if kind == "any" else 1)), anchor.get("currency") or ""]
+    clauses = []
+    if at is not None:
+        clauses.append(f"trade_time {comparison} cast(? as timestamp)")
+        params.append(transaction_time.text(at))
+    if until is not None:
+        clauses.append(f"trade_time {'<=' if comparison.startswith('>') else '>='} cast(? as timestamp)")
+        params.append(transaction_time.text(until))
+    rows = _query(f"""select {'f.*' if full else 'f.id,f.amount,f.currency,f.trade_time_utc'},cast(trade_time as varchar) _clock
+        from effective_flows f where case_id=? and (self_account=? or coalesce(self_account,'')='') and {endpoint}
+          and {"currency is distinct from ?" if other_currency else "currency=?"}
+          and payer_account is distinct from payee_account and trade_time is not null
+          {''.join(' and ' + clause for clause in clauses)} and {_NOT_THE_ANCHOR}
+        order by trade_time {order},id {order} {f'limit {int(limit)}' if limit else ''}""",
+        [*params, anchor["id"], case_id, anchor["id"], case_id, anchor["id"]])
+    for row in rows:
+        row["trade_time"] = row.pop("_clock")
+    return rows
 
 
 def _query(sql, params=None):

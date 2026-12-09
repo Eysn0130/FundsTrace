@@ -791,7 +791,9 @@ const fieldOriginal = {
 };
 
 function fieldReceipt(body, evidence_status) {
-  return { ...body, flow_id: '11', classification: 'rule_control', business_status: 'pending', evidence_status };
+  // An original that supports the cited column verifies the record (F32).
+  return { ...body, flow_id: '11', classification: 'rule_control',
+    business_status: evidence_status === 'supported' ? 'verified' : 'pending', evidence_status };
 }
 
 async function selectField(h, column = '3') {
@@ -816,18 +818,33 @@ test('original citation support and refusal stay in the review; only a manual ch
   await selectField(h, '8'); await h.element('ctxVerifyField').click();
   assert.match(h.element('ctxFieldStatus').textContent, /拒绝所引原列.*业务判断待核/);
   await h.change('ctxFieldColumn', '3'); await h.element('ctxVerifyField').click();
-  assert.match(h.element('ctxFieldStatus').textContent, /核证时的修订支持原第 2 行第 3 列.*业务判断待核/);
+  assert.match(h.element('ctxFieldStatus').textContent, /原第 2 行第 3 列的对手账号与本笔一致，已核/);
   assert.deepEqual(h.element('ctxDetailContent').querySelectorAll('dt').map(node => node.textContent), ['对方账号', '备注']);
   assert.equal(h.element('ctxDetailContent').querySelector('a').getAttribute('href'), '/synthetic-original');
   await h.element('ctxDetailBack').click();
   const card = sourceCard(h);
   assert.match(card.querySelector('.sg-score').textContent, /88/);
   assert.equal(cardJudgment(card), '');
-  assert.match(card.querySelector('.sg-field-receipt').textContent, /核证时的修订.*业务判断待核/);
+  assert.match(card.querySelector('.sg-field-receipt').textContent, /对手账号与本笔一致，已核/);
   assert.equal(h.element('ctxTrack').disabled, true);
   assert.equal(h.box(11).checked, false);
   assert.equal(h.trackCalls.length, 0);
   await h.check(11, true); await h.submit(); assert.deepEqual(h.trackCalls, [['11']]);
+});
+
+test('a check written back to the record shows its result and leaves the original for viewing', async () => {
+  const h = harness(); await opened(h);
+  const written = { proposition: 'counterparty_identifier_column', classification: 'rule_control', analysis_revision: 'b'.repeat(32),
+    business_status: 'verified', evidence_status: 'supported', reason: 'registered_counterparty_column', flow_id: '11',
+    candidate: 'account', citation: { ...fieldScope, column: 3 }, verified_by: 'automatic' };
+  h.network(async (_path, options) => {
+    assert.equal(options.body, undefined, 'a verified record sends no check');
+    return { originals: [fieldOriginal], verification: written };
+  });
+  await h.element('ctxTbody').querySelector('.ctx-record[data-id="11"]').click();
+  assert.equal(h.element('ctxVerifyField'), null);
+  assert.match(h.element('ctxFieldStatus').textContent, /原第 2 行第 3 列的对手账号与本笔一致，已核/);
+  assert.deepEqual(h.element('ctxDetailContent').querySelectorAll('dt').map(node => node.textContent), ['对方账号', '备注']);
 });
 
 test('late original citation response cannot paint in an A-B-A case binding', async () => {

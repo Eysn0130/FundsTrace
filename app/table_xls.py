@@ -292,7 +292,15 @@ def _rows(sheet, book, metadata):
                         value = int(value)
                 else:
                     invalid = True
-            row.append(_WorkbookValue(value, fmt, formula, date_only, invalid))
+            # A formula's stored text, number or date result is offered to the
+            # transaction fields (F24). The cell stays a formula, so a header,
+            # an identity record or a closed feedback adapter still does not
+            # trust it; BIFF8 keeps no formula text this reader can show ("=").
+            # Errors, booleans and empty results stay unread.
+            stored = (formula and not invalid and value != ""
+                      and cell.ctype in (xlrd.XL_CELL_TEXT, xlrd.XL_CELL_NUMBER, xlrd.XL_CELL_DATE))
+            row.append(_WorkbookValue(value, fmt, formula, date_only, invalid, stored=_WorkbookValue(
+                value, fmt, False, date_only, False, formula_text="=") if stored else None))
         while row and (row[-1] is None or row[-1] == ""):
             row.pop()
         if row:
