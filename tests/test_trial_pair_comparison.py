@@ -675,7 +675,10 @@ def test_closed_feedback_original_correspondence_excludes_competition_and_preser
     # names neither, F48); the second names another counterparty or the same direction (no two-ledger pair);
     # or both are date-only on the only day of each ledger (the same-day rule never folds on a coverage
     # boundary). The second row 2 seconds later still folds (within 120 seconds, the only candidate).
-    folded = variant in {"verified", "third_reference", "third_reference_unresolved", "card_present_as_account",
+    # card_present_as_account folds too, but the nearby row (B's card written as the account, 18.73 from
+    # card_a one second later) is a record of the same ends and money inside 120 seconds: it competes, so the
+    # comparison keeps its own question (review of 42f79ac, mirror_pairs.rule_conclusions).
+    folded = variant in {"verified", "third_reference", "third_reference_unresolved",
                          "different_time", "reordered_header"}
     assert response["status"] == ("same_by_rule" if folded else "pending")
     if variant != "verified":
@@ -1365,8 +1368,10 @@ def test_native32_reference_rival_is_not_dismissed_by_a_status_literal(client, m
         assert bool(result.get("observation_correspondence")) == (state == "failed")
         # Unless the rival failed (no posting), B's rival at 11:00:55 writes A's 11:00:09 serial SYN-ALTERNATIVE,
         # the only record of B's ledger that does: the serial names it while time names B's 11:00:09 receipt, so
-        # the rule does not fold rows 4 and 7 and they wait (ruling of 2026-12-04). Without the rival they fold.
-        assert (result["status"], result["event_attribution"]) == ("same_by_rule" if state == "failed" else "pending", "unknown")
+        # the rule does not fold rows 4 and 7 and they wait (ruling of 2026-12-04). Without the rival they fold,
+        # but A's 11:00:35 payment and B's 11:00:35 receipt of the same money lie inside the same 120 seconds:
+        # they compete, so the comparison keeps its own question (review of 42f79ac).
+        assert (result["status"], result["event_attribution"]) == ("pending", "unknown")
     assert comparison((2, 10))["observation_correspondence"]["source_reference_kind"] == "ledger_log"
     mixed = comparison((2, 4))
     assert (mixed["reason"] == "other_ledger_correspondence") == (state == "failed")
@@ -1501,8 +1506,11 @@ def test_selected_cross_source_card_pair_counts_once_by_the_two_ledger_rule(
         native = client.post(base + "/review-model-trial", json={"kind": "pair", "anchor_id": anchor,
             "canvas_id": "0", "review_token": review["token"]}).raise_for_status().json()
         # The 120-second rule folds the anchor with its peer in every non-reversal variant (worked below): the
-        # native answer is that rule, not the source-level pending lead (ruling of 2026-12-04).
-        assert native["reason"] == "two_ledger_rule_same"
+        # native answer is that rule, not the source-level pending lead (ruling of 2026-12-04), except where
+        # B's account-written receipt of the same money 10 seconds later competes inside the window (review of
+        # 42f79ac): the source-level question stands, as on main. The late card (131 s) is outside it.
+        assert native["reason"] == ("source_card_text_pending" if competition == "account_in_mixed_column"
+                                    else "two_ledger_rule_same")
         assert native["first_calls"] == native["recheck_calls"] == 0
         assert native["receipt"]["status"] == "pending"
 
@@ -1620,10 +1628,10 @@ def test_registered_csv32_cross_source_cards_recall_only_reciprocal_observation_
         # relation. A's payment at 11:00:09 and B's receipt at 11:00:15 (6 s) fold by the 120-second rule; with
         # ten receipts at 11:00:15-11:00:24 the nearest (6 s) is the unique best; at the clock boundary the
         # receipt 120 s later is the only one within 120 s (121 s is beyond). The native answer is that rule,
-        # except for A's payment among ten receipts of the same money: they compete, the rule's choice of the
-        # nearest is no evidence, and the review keeps its own question as on main (better a dot than a wrong
-        # fold). B's receipt sees only A's payment: the rule answers.
-        competing = variant.endswith("competition") and focus == flow
+        # except among ten receipts of the same money: they compete inside 120 seconds, the rule's choice of
+        # the nearest is no evidence, and the review of that pair keeps its own question from both ends, as on
+        # main (review of 42f79ac: one answer per pair).
+        competing = variant.endswith("competition")
         assert (model["state"], model["reason"], model["first_calls"], model["recheck_calls"]) == (
                 ("pending", "source_card_text_pending", 0, 0) if competing else ("rule", "two_ledger_rule_same", 0, 0))
         assert model["receipt"]["status"] == "pending" and not model["receipt"].get("event_id")
