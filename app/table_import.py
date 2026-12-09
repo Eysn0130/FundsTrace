@@ -2333,26 +2333,42 @@ def _row_currency(row, candidates, sums):
     return next(iter(currencies)) if len(currencies) == 1 else None
 
 
-def _add_to_sums(sums, row, candidates, currency, number, counted, running=False):
+def _add_to_sums(sums, row, candidates, currency, number, counted, running=False, booked=None):
     """Add a data row's readable amounts to the page and region sums of its currency and direction.
 
     A counted row enters the counted and the listed sums; a row read but not
     counted (failed, invalid, pending) only the listed ones, and is named. A
     counted timed 累计 or 总计 (``running``, X23) is also kept apart, so a later
     total can be compared without it (F75).
+
+    A counted row sums its money as booked (``booked``: the parsed amount and
+    the direction the amount-sign reading, S0, gave it): -14.37 written 出 is
+    a payment of 14.37. A row not counted sums its cells as written.
     """
-    for field in _FOOTER_MONEY_FIELDS:
-        for item in candidates.get(field, ()):
-            if (value := _money(_value(row, item), item)[0]) is not None:
-                entry = _sum_entry(sums, (currency, _sum_category(row, candidates, field)))
-                entry["listed"] = [entry["listed"][0] + value, entry["listed"][1] + value]
-                entry["rows"] += 1
-                if counted:
-                    entry["counted"] = [entry["counted"][0] + value, entry["counted"][1] + value]
-                    if running:
-                        entry["running"] = [entry["running"][0] + value, entry["running"][1] + value]
-                elif number not in entry["uncounted"]:
-                    entry["uncounted"].append(number)
+    if counted and booked is not None:
+        cells = [(booked[0], booked[1])]
+    else:
+        cells = [(value, _sum_category(row, candidates, field)) for field in _FOOTER_MONEY_FIELDS
+                 for item in candidates.get(field, ()) if (value := _money(_value(row, item), item)[0]) is not None]
+    for value, category in cells:
+        entry = _sum_entry(sums, (currency, category))
+        entry["listed"] = [entry["listed"][0] + value, entry["listed"][1] + value]
+        entry["rows"] += 1
+        if counted:
+            entry["counted"] = [entry["counted"][0] + value, entry["counted"][1] + value]
+            if running:
+                entry["running"] = [entry["running"][0] + value, entry["running"][1] + value]
+        elif number not in entry["uncounted"]:
+            entry["uncounted"].append(number)
+
+
+def _booked_money(result):
+    """(amount, "in" or "out") a counted row was booked with, by its own account's side; None when untold."""
+    own = result.get("self_account")
+    side = ("in" if own and own == result.get("payee_account") and own != result.get("payer_account")
+            else "out" if own and own == result.get("payer_account") and own != result.get("payee_account") else None)
+    amount = result.get("amount")
+    return None if side is None or amount is None else (abs(Decimal(str(amount))), side)
 
 
 def _page_sum(sums, currency, category, kind, part=0):
@@ -9748,7 +9764,8 @@ def _parse(source, *, suffix, mode=None, mapping=None, reference_policy=None, vo
                                  (result.get("currency") or "CNY") if counted and result is not None
                                  else _written_currency(row, candidates) or "CNY", index, counted,
                                  running=counted and _total_candidate(row, candidates,
-                                                                      table_structure_reading.running_total_cell))
+                                                                      table_structure_reading.running_total_cell),
+                                 booked=_booked_money(result) if counted and result is not None else None)
                 if not counted and ((not closing and record["disposition"] in ("unresolved", "non_monetary"))
                                     or summable) and index not in page_sums.details:
                     page_sums.details.append(index)

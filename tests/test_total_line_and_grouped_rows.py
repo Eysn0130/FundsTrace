@@ -136,12 +136,39 @@ def test_h1_a_total_beside_an_uncounted_row_is_never_counted(client, make_case, 
     payload = lines(STATUS, first, row(1, "SYN-DST", "出", "2.81", "CNY", "SYN-02", "合成消费乙") + ["成功"],
                     row(2, "", "出", "17.18", "CNY", "", "本页合计") + ["成功"])
     booked, _unresolved, reasons, totals = money(carried(client, make_case, f"h1-{bad}.csv", payload))
-    assert (booked, totals) == (1, {"CNY": "2.81"}), reasons
+    if bad == "negative_amount":
+        # Since S0 (#170) a negative sign agreeing with 出 is a payment: -14.37 is counted as 14.37,
+        # so both rows are money and 17.18 equals their counted sum.
+        assert (booked, totals) == (2, {"CNY": "17.18"}), reasons
+    else:
+        assert (booked, totals) == (1, {"CNY": "2.81"}), reasons
     # 17.18 equals every listed row (14.37 + 2.81) only where the first row's amount is read as listed.
-    # A negative or unknown-currency amount is listed under no CNY 出 sum: the total is held.
-    expected = "total_line_pending" if bad in {"negative_amount", "invalid_currency"} else "total_line"
+    # An unknown-currency amount is listed under no CNY 出 sum: the total is held.
+    expected = "total_line_pending" if bad == "invalid_currency" else "total_line"
     assert reasons.get(expected) == 1 and not reasons.get(
         {"total_line": "total_line_pending", "total_line_pending": "total_line"}[expected]), reasons
+
+
+
+def test_s0_a_negative_payment_sums_as_its_absolute_amount(client, make_case):
+    # -14.37 and -2.81 written 出 are payments of 14.37 and 2.81 (S0, #170): 本页合计 17.18 is their sum.
+    payload = lines(HEAD, row(0, "000123", "出", "-14.37", "CNY", "SYN-01", "合成消费甲"),
+                    row(1, "SYN-DST", "出", "-2.81", "CNY", "SYN-02", "合成消费乙"),
+                    row(2, "", "出", "17.18", "CNY", "", "本页合计"))
+    booked, _unresolved, reasons, totals = money(carried(client, make_case, "s0-negative-out.csv", payload))
+    assert (booked, totals) == (2, {"CNY": "17.18"}), reasons
+    assert reasons.get("total_line") == 1 and not reasons.get("total_line_pending"), reasons
+
+
+def test_s0_a_held_negative_income_never_enters_the_counted_sum(client, make_case):
+    # -14.37 written 入 conflicts with its sign: S0 holds it, so only 2.81 is counted and a 本页合计
+    # 17.18 (14.37 + 2.81) is no counted subtotal.
+    payload = lines(HEAD, row(0, "000123", "入", "-14.37", "CNY", "SYN-01", "合成收入甲"),
+                    row(1, "SYN-DST", "出", "2.81", "CNY", "SYN-02", "合成消费乙"),
+                    row(2, "", "出", "17.18", "CNY", "", "本页合计"))
+    booked, _unresolved, reasons, totals = money(carried(client, make_case, "s0-negative-in.csv", payload))
+    assert (booked, totals) == (1, {"CNY": "2.81"}), reasons
+    assert not reasons.get("total_line"), reasons
 
 
 GROUP = ["客户账号", "交易时间", "收付标志", "对方户名", "对方账号", "交易金额", "交易流水号", "交易币种"]
