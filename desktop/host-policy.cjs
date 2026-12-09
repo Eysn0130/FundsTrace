@@ -42,13 +42,20 @@ function requestAllowed(url, origin, webContentsId, owned) {
 // ---- Built-in browser: who may reach what ------------------------------------
 // The browser tab is an iframe in the same window and session as the app, so requests are told apart by the
 // origin that started them and the frame they load, never by the window alone.
-const { BlockList, isIP } = require('node:net');
-const nonPublic = new BlockList();
-for (const [address, prefix] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
-  ['172.16.0.0', 12], ['192.168.0.0', 16], ['192.0.0.0', 24], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]]) nonPublic.addSubnet(address, prefix, 'ipv4');
-for (const [address, prefix] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) nonPublic.addSubnet(address, prefix, 'ipv6');
+// Loaded on first use: other readers of this module (the installed preference reader) may not load node:net.
+let net, nonPublic;
+function addressRules() {
+  if (nonPublic) return;
+  net = require('node:net');
+  nonPublic = new net.BlockList();
+  for (const [address, prefix] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+    ['172.16.0.0', 12], ['192.168.0.0', 16], ['192.0.0.0', 24], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]]) nonPublic.addSubnet(address, prefix, 'ipv4');
+  for (const [address, prefix] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) nonPublic.addSubnet(address, prefix, 'ipv6');
+}
+const isIP = value => { addressRules(); return net.isIP(value); };
 /** True for an address on the public internet (loopback, private, link-local, mapped and special ranges are not). */
 function publicAddress(address) {
+  addressRules();
   const kind = isIP(address);
   if (!kind) return false;
   if (kind === 6) {

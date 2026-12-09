@@ -478,6 +478,7 @@ function mainHarness({ mkdir = async () => {}, synthetic = false, updater, stopB
     localSession.webRequest = {
       onBeforeRequest: handler => { localSession.request = handler; state[prefix ? `${prefix}Request` : 'request'] = handler; },
       onBeforeSendHeaders: handler => { localSession.headers = handler; state[prefix ? `${prefix}Headers` : 'headers'] = handler; },
+      onCompleted: () => {}, onErrorOccurred: () => {},
     };
     return localSession;
   };

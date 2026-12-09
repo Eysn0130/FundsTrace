@@ -1,13 +1,13 @@
 'use strict';
 
-const { app, Menu, dialog, session, screen, ipcMain, nativeTheme, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, session, screen, ipcMain, nativeTheme, shell } = require('electron');
 const path = require('node:path');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 const fs = require('node:fs/promises');
 const { mkdtempSync, mkdirSync } = require('node:fs');
 const { randomUUID } = require('node:crypto');
-const { launchConfig, HEADER, pageAllowed, popupKind, requestAllowed, downloadAllowed, windowBounds } = require('./host-policy.cjs');
+const { launchConfig, HEADER, pageAllowed, popupKind, requestAllowed, downloadAllowed, windowBounds, classifyRequest, publicWebUrl, publicAddress, foreignFrame } = require('./host-policy.cjs');
 const { startBackend } = require('./backend.cjs');
 const { CHANNEL, preferenceStore, preferenceRequest, readWindowState } = require('./preferences.cjs');
 const updates = require('./updates.cjs');
@@ -116,15 +116,52 @@ else {
       const localSession = session.fromPartition(`funds-trace-${randomUUID()}`, { cache: false });
       localSession.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
       localSession.setPermissionCheckHandler(() => false);
-      localSession.webRequest.onBeforeRequest((details, callback) => {
-        const socket = owned.has(details.webContentsId) && agentGateway?.allowsSocket(details.webContentsId, details.url);
-        callback({ cancel: !socket && !requestAllowed(details.url, origin, details.webContentsId, owned) });
+      // Built-in browser network switch (off by default; disposable profiles always start off). Requests are judged
+      // by the origin that started them (host-policy classifyRequest), not by the window: the browser tab is an
+      // iframe in the same window and session as the app.
+      const web = { on: false, confirmed: new Set(), asking: new Map(), tainted: new Set() };
+      const fromApp = details => !details.initiatorOrigin || details.initiatorOrigin === origin;
+      const decide = details => classifyRequest({ url: details.url, origin, initiatorOrigin: details.initiatorOrigin,
+        resourceType: details.resourceType, network: web.on, confirmed: host => web.confirmed.has(host), tainted: web.tainted.has(details.id) });
+      // First visit to a host: Main shows the full address and asks; names resolving to local or private addresses are refused.
+      async function confirmHost(details) {
+        const url = new URL(details.url), host = url.host;
+        if (web.confirmed.has(host)) return true;
+        if (!web.asking.has(host)) web.asking.set(host, (async () => {
+          try {
+            const resolved = await localSession.resolveHost(url.hostname).catch(() => null);
+            if (!resolved?.endpoints?.length || resolved.endpoints.some(endpoint => !publicAddress(endpoint.address))) return false;
+            const owner = [...windows].find(win => shells.get(win)?.contents?.id === details.webContentsId);
+            const choice = await dialog.showMessageBox(owner, { type: 'question', buttons: ['打开', '取消'], defaultId: 1, cancelId: 1,
+              title: '打开网页', message: '要在内置浏览器中打开这个网站吗？' + (url.protocol === 'http:' ? '（未加密的 http 连接）' : ''),
+              detail: '网站：' + host + '\n完整网址：' + url.href });
+            if (choice.response === 0 && web.on) web.confirmed.add(host);
+            return web.confirmed.has(host);
+          } finally { web.asking.delete(host); }
+        })());
+        return web.asking.get(host);
+      }
+      localSession.webRequest.onBeforeRequest(async (details, callback) => {
+        if (!owned.has(details.webContentsId)) return callback({ cancel: true });
+        if (agentGateway?.allowsSocket(details.webContentsId, details.url) && fromApp(details)) return callback({ cancel: false });
+        let outside = false;
+        try { outside = new URL(details.url).origin !== origin; } catch { return callback({ cancel: true }); }
+        if (outside) web.tainted.add(details.id);
+        let verdict = decide(details);
+        if (!verdict.allow && web.on && fromApp(details) && details.resourceType === 'subFrame' && publicWebUrl(details.url)) {
+          if (await confirmHost(details).catch(() => false)) verdict = decide(details);
+        }
+        callback({ cancel: !verdict.allow });
       });
+      const forget = details => web.tainted.delete(details.id);
+      localSession.webRequest.onCompleted(forget);
+      localSession.webRequest.onErrorOccurred(forget);
       localSession.webRequest.onBeforeSendHeaders((details, callback) => {
         const headers = { ...details.requestHeaders };
         for (const key of Object.keys(headers)) if ([HEADER.toLowerCase(), 'x-ft-owned-view', 'x-ft-harness'].includes(key.toLowerCase())) delete headers[key];
-        const admitted = requestAllowed(details.url, origin, details.webContentsId, owned);
-        if (agentGateway && owned.has(details.webContentsId) && (admitted || agentGateway.allowsSocket(details.webContentsId, details.url))) {
+        // FundsTrace's own headers only on the app's own requests (never on requests a web page started).
+        const admitted = owned.has(details.webContentsId) && decide(details).headers;
+        if (agentGateway && owned.has(details.webContentsId) && (admitted || (agentGateway.allowsSocket(details.webContentsId, details.url) && fromApp(details)))) {
           Object.assign(headers, agentGateway.headersFor(details.webContentsId));
         } else if (admitted) headers[HEADER] = token;
         callback({ requestHeaders: headers });
@@ -282,13 +319,18 @@ else {
         });
         contents.on('will-attach-webview', event => event.preventDefault());
         contents.on('will-navigate', (event, url) => {
+          // A web page in the browser tab never moves the app window, not even to an app page or a download.
+          let initiator = null;
+          try { initiator = event.initiator?.url; } catch {}
+          if (initiator && foreignFrame(initiator, origin)) { event.preventDefault(); return; }
           if (pageAllowed(url, origin)) return;
           event.preventDefault();
           // Older retained pages also use attachment links. Preserve only
           // their explicit export routes without navigating to an API document.
           if (popupKind(url, origin) === 'download') contents.downloadURL(url);
         });
-        contents.on('will-redirect', (event, url) => { if (!pageAllowed(url, origin)) event.preventDefault(); });
+        // Only the app window's own document is held to app pages; the browser tab's redirects are judged per request.
+        contents.on('will-redirect', (event, url) => { if (event.isMainFrame !== false && !pageAllowed(url, origin)) event.preventDefault(); });
         // Windows has no hidden native menu strip: keep accelerators in the
         // business renderer while the caption remains at an independent 100%.
         let altMenuPending = false;
@@ -329,6 +371,11 @@ else {
           });
         }
         contents.setWindowOpenHandler(({ url }) => {
+          // The opener cannot be told apart: while any web page is loaded, every popup is refused. The app's own
+          // links (全案分析, 版本与许可, exports) open through the page-open request below instead.
+          let foreign = false;
+          try { foreign = (contents.mainFrame?.framesInSubtree || []).some(frame => foreignFrame(frame.url, origin)); } catch { foreign = true; }
+          if (foreign) return { action: 'deny' };
           const kind = popupKind(url, origin);
           if (kind === 'download') { contents.downloadURL(url); return { action: 'deny' }; }
           if (kind !== 'page') return { action: 'deny' };
@@ -502,6 +549,46 @@ else {
           if (!quitting && !contents.isDestroyed() && pageAllowed(contents.getURL(), origin)) contents.send(harnessChannel);
         }
       }
+      // Network switch for the built-in browser: turning it on needs a native confirmation (frames sharing the app's
+      // origin can reach the preload object, so a page alone cannot switch it on); off is immediate.
+      const webChannel = 'funds-trace:web-access';
+      function broadcastWeb() {
+        for (const host of shells.values()) if (!host.contents.isDestroyed() && pageAllowed(host.contents.getURL(), origin)) host.contents.send(webChannel, web.on);
+      }
+      ipcMain.handle(webChannel, async (event, operation) => {
+        if (quitting || !updates.allowed(event, origin, owned)) throw Error('不可用');
+        if (operation === 'state') return web.on;
+        if (operation === 'off') {
+          web.on = false; web.confirmed.clear(); broadcastWeb();
+          // Pages still loaded after the panel removed them lose their binding.
+          setTimeout(() => {
+            for (const host of shells.values()) {
+              let foreign = false;
+              try { foreign = host.contents.mainFrame.framesInSubtree.some(frame => foreignFrame(frame.url, origin)); } catch {}
+              if (foreign) agentGateway?.close(host.contents.id);
+            }
+          }, 1000);
+          return false;
+        }
+        if (operation !== 'on') throw Error('不可用');
+        if (web.on) return true;
+        const owner = BrowserWindow.fromWebContents(event.sender);
+        const choice = await dialog.showMessageBox(owner, { type: 'warning', buttons: ['允许联网', '取消'], defaultId: 1, cancelId: 1,
+          title: '允许打开网页', message: '允许内置浏览器联网？',
+          detail: '开启后，内置浏览器可以打开你确认过的网站；每个网站第一次打开前会显示完整网址。对话、模型和案件数据仍不联网。关闭后立即恢复离线。' });
+        if (choice.response === 0 && !quitting) { web.on = true; web.confirmed.clear(); broadcastWeb(); }
+        return web.on;
+      });
+      // The app's own links that open a window (全案分析, 版本与许可, exports) ask Main directly, so they keep working
+      // while a web page is loaded (popups are refused then).
+      ipcMain.handle('funds-trace:open-page', (event, url) => {
+        if (quitting || !updates.allowed(event, origin, owned) || typeof url !== 'string' || url.length > 2048) return false;
+        const contents = event.sender, kind = popupKind(url, origin);
+        if (kind === 'download') { contents.downloadURL(url); return true; }
+        if (kind !== 'page') return false;
+        void navigate(createWindow(), url);
+        return true;
+      });
       ipcMain.handle(harnessChannel, async (event, action, value) => {
         const isCurrent = () => !quitting && updates.allowed(event, origin, owned);
         if (!isCurrent() || !['read', 'change', 'history'].includes(action)) throw Error('设置不可用');
