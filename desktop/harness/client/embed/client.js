@@ -472,6 +472,7 @@ function composerSkin(ctx) {
   document.head.append(style);
   mirrorAppearance();
   const stopTiles = tileProgress();
+  const stopWording = plainWording();
   // The panel restyles itself after it forwards an appearance change; follow its root so the capsule never lags.
   let themeWatch = null;
   try {
@@ -520,7 +521,7 @@ function composerSkin(ctx) {
   });
   watch.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'data-state', 'open', 'aria-label']});
   window.addEventListener('resize', report);
-  ctx.effect(() => () => { stopTiles(); cancelAnimationFrame(queued); style.remove(); sizes.disconnect(); watch.disconnect(); themeWatch?.disconnect(); window.removeEventListener('resize', report); }, 'fundstrace: composer skin');
+  ctx.effect(() => () => { stopTiles(); stopWording(); cancelAnimationFrame(queued); style.remove(); sizes.disconnect(); watch.disconnect(); themeWatch?.disconnect(); window.removeEventListener('resize', report); }, 'fundstrace: composer skin');
 }
 
 // Attachments read as the confirmed 56px tiles (21ea540): kind glyph and name, a progress ring with its
@@ -592,6 +593,24 @@ function attachmentTiles() {
   return rules;
 }
 // When upstream reports how much of a file has gone up, the ring and percentage show that share.
+// Shorter wording for upstream texts in the panel; the upstream catalogs stay untouched and other languages are left alone.
+const WORDING = new Map([
+  ['通过共享任务板协调多个智能体的分工与进度，复杂任务表现更佳，token 开销也相应更高。', '多个智能体分工协作，复杂任务更稳，用量也更高。'],
+]);
+function plainWording() {
+  const swap = root => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const text = WORDING.get(node.data.trim());
+      if (text) node.data = text;
+    }
+  };
+  const watch = new MutationObserver(records => { for (const record of records) for (const node of record.addedNodes) swap(node); });
+  swap(document.body);
+  watch.observe(document.body, {childList: true, subtree: true});
+  return () => watch.disconnect();
+}
+
 function tileProgress() {
   const sync = () => {
     for (const bar of document.querySelectorAll('[data-slot="conversation.input.attachments"] [class*="_card"] [class*="_progressBar"][style]')) {
