@@ -264,17 +264,25 @@ function mountManagement(ctx, mode) {
     'div:has(>[data-shell-overlay])>:not(:has(>[data-global-panel])):not([data-shell-overlay]){display:none!important}',
     '[data-global-panel]{min-width:0}',
     '[data-plugin-header-part=title],[data-plugin-header-part=intro]{display:none}',
-    // Offline case work: no terminal, account-only voice, external indexes or installs, code-review worktrees or connectors.
-    ':is([data-plugin-item=shell],[data-plugin-package="@deepseek-ai/dsh-experimental-voice-input-bundle"],[data-plugin-package="@deepseek-ai/dsh-read-aloud-bundle"],'
-      + '[data-plugin-package="@deepseek-ai/dsh-experimental-plugin-market-bundle"],[data-plugin-package="@deepseek-ai/dsh-experimental-forge-bundle"],'
-      + '[data-plugin-package="@deepseek-ai/dsh-client-ui-connectors"]){display:none!important}',
-    '[data-global-panel] :is(button[aria-label="添加插件"],button[aria-label="选择添加插件方式"]){display:none!important}',
+    // The terminal has no entry in FundsTrace (maintainer decision); other upstream plugins stay listed, off by default.
+    '[data-plugin-item=shell]{display:none!important}',
   ].join('\n');
   document.head.append(shell);
   ctx.effect(() => () => shell.remove(), 'fundstrace: manager shell');
   if (mode === 'plugins') {
     ctx.inject(['pluginNavigation'], child => {
       child.pluginNavigation.openList();
+      // Third-party plugins are not shipped with FundsTrace: adding or installing one needs an explicit confirmation.
+      const guard = event => {
+        const control = event.target.closest?.('button,[role=menuitem]');
+        if (!control) return;
+        const label = (control.getAttribute('aria-label') || control.textContent || '').trim();
+        if (!/^添加插件/.test(label) && !control.closest('[role=menu]')?.textContent.includes('安装')) return;
+        if (window.confirm('第三方插件不随循迹发布，可能联网或读取本机文件。确定要继续添加或安装吗？')) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      };
+      document.addEventListener('click', guard, true);
       tell('ready');
       child.effect(() => () => tell('unavailable'));
     });
