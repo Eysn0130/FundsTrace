@@ -305,6 +305,16 @@ def test_xls_cached_critical_formulas_are_unresolved_for_every_cache_and_range_k
     ])
     data = formula_workbook(raw, cache_kind=cache_kind, cached=cached, range_kind=range_kind)
     view, job, records = committed_xls(client, cid, data)
+    if cache_kind in {"number", "string"}:
+        # A stored number or text result is read like the value it shows
+        # (maintainer list F24); the cell stays a formula elsewhere.
+        assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (3, 0)
+        assert [record["reason_code"] for record in records] == ["transaction_valid"] * 3
+        assert money_facts(facts(database, cid)) == [
+            (datetime(2026, 4, 3), "SYN-A", "SYN-B", Decimal("3.00"), "CNY"),
+            (datetime(2026, 4, 4), "SYN-A", "SYN-C", Decimal("3.00"), "CNY"),
+            (datetime(2026, 4, 5), "SYN-P", "SYN-Q", Decimal("2.03"), "USD")]
+        return
     assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (1, 2)
     assert [record["reason_code"] for record in records] == ["formula_value", "formula_value", "transaction_valid"]
     assert all(record["flow_id"] is None and record["details"]["financial_effect"] == "undetermined"
@@ -351,12 +361,15 @@ def test_xls_sparse_shared_reference_preserves_literal_fields_and_noncorner_form
     # first actual formula (row 1, col 3) is not the ref's top-left (row 1, col 0).
     data = formula_workbook(raw, cached=3.0, range_kind="shared", shared_range=(1, 3, 0, 4))
     view, job, records = committed_xls(client, cid, data)
-    assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (1, 2)
+    # The two formula amounts are read by their stored result 3.0 (F24); the
+    # literal fields inside the shared range keep their own values.
+    assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (3, 0)
     assert [record["source_row"] for record in records] == [2, 3, 4]
-    assert [record["reason_code"] for record in records] == ["formula_value", "transaction_valid", "formula_value"]
-    assert records[0]["flow_id"] is None and records[2]["flow_id"] is None
+    assert [record["reason_code"] for record in records] == ["transaction_valid"] * 3
     assert money_facts(facts(database, cid)) == [
-        (datetime(2026, 4, 12), "SYN-A", "SYN-C", Decimal("1.23"), "CNY")]
+        (datetime(2026, 4, 11), "SYN-A", "SYN-B", Decimal("3.00"), "CNY"),
+        (datetime(2026, 4, 12), "SYN-A", "SYN-C", Decimal("1.23"), "CNY"),
+        (datetime(2026, 4, 13), "SYN-A", "SYN-D", Decimal("3.00"), "CNY")]
 
 
 @pytest.mark.parametrize("header", ["date", "amount"])

@@ -57,7 +57,8 @@ def test_a_table_selected_into_a_dedicated_family_is_reread_as_decoded(client, d
     send(client, case, "alone", [("a.csv", first)])
     [source] = database.q("select readings_json from import_sources where case_id=?", [case])
     # Its rows were not read by the structure reading: it records only how it was decoded.
-    assert json.loads(source["readings_json"]) == {"table_decoding": "funds-trace-table-v69"}
+    recorded = json.loads(source["readings_json"])
+    assert recorded["table_decoding"] == "funds-trace-table-v69" and "table_structure" not in recorded
     again = send(client, case, second, [("b.csv", plain)])
     assert money(client, case) == (2, [{"currency": "CNY", "amount": "120.00"}])
     assert {(record["disposition"], record["reason_code"]) for record in again} == {("duplicate", "transaction_valid")}
