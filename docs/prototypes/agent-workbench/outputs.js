@@ -83,6 +83,14 @@
     return span;
   }
 
+  function when(ms) {
+    const d = new Date(ms), now = new Date(), pad = n => String(n).padStart(2, '0'), hm = pad(d.getHours()) + ':' + pad(d.getMinutes());
+    const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    if (ms >= day) return hm;
+    if (ms >= day - 864e5) return '昨天 ' + hm;
+    return d.getFullYear() === now.getFullYear() ? (d.getMonth() + 1) + ' 月 ' + d.getDate() + ' 日' : d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  }
+
   // ---- page: upstream's document area --------------------------------------
   const host = document.getElementById('appPageHost');
   const page = el('section'); page.id = 'outputsPage'; page.className = 'outputs-page'; page.setAttribute('aria-label', '本案文件');
@@ -101,10 +109,11 @@
   const railButton = el('button', 'op-rail'); railButton.type = 'button'; railButton.dataset.navPage = 'outputs';
   railButton.setAttribute('aria-label', '本案文件'); railButton.title = '本案文件'; railButton.setAttribute('aria-haspopup', 'tree');
   railButton.setAttribute('aria-expanded', 'false');
-  const pinned = el('div', 'cf-pins');
+  let pinButtons = [];
   function paintRailIcon() {
     // Outline when idle, the open folder while the file area is shown (the rail's outline/solid pair).
-    const glyph = symbolIcon('dsw-icon-folder-close-regular', 'app-rail-glyph'), open = symbolIcon('dsw-icon-folder-open-regular').firstChild;
+    // Stacked documents (upstream's copy glyph), so the entry does not repeat 案件's folder; heavier while shown.
+    const glyph = symbolIcon('dsw-icon-copy-outline-regular', 'app-rail-glyph'), open = symbolIcon('dsw-icon-copy-outline-medium').firstChild;
     if (open) { open.classList.add('app-rail-solid'); glyph.append(open); }
     railButton.replaceChildren(glyph, el('span', 'op-dot'));
     railButton.lastChild.hidden = true;
@@ -113,24 +122,53 @@
   const placeRail = () => {
     const search = rail.querySelector('button[aria-label="全局搜索"]');
     const anchor = search ? search.nextSibling : rail.querySelector('.rail-spacer');
-    rail.insertBefore(railSep, anchor); rail.insertBefore(railButton, anchor); rail.insertBefore(pinned, anchor);
+    rail.insertBefore(railSep, anchor); rail.insertBefore(railButton, anchor);
+    for (const b of pinButtons) rail.insertBefore(b, anchor);
   };
   placeRail();
   // The global search entry mounts from a module that may load after this one.
   new MutationObserver(() => { const s = rail.querySelector('button[aria-label="全局搜索"]'); if (s && s.nextSibling !== railSep) placeRail(); })
     .observe(rail, {childList: true});
   function kindIcon(key) { const k = KINDS[key]; return k.icon ? glyph(k.icon) : symbolIcon(k.symbol); }
+  // Pinned kinds are rail buttons of their own, right after 本案文件, in pin order; drag one to reorder.
   function drawPins() {
-    pinned.replaceChildren(...pins().map(key => {
+    for (const b of pinButtons) b.remove();
+    pinButtons = pins().map(key => {
       const k = KINDS[key];
       const b = el('button', 'op-rail cf-pin'); b.type = 'button'; b.dataset.kind = key;
       b.setAttribute('aria-label', k.name); b.title = k.name;
       if (!k.page) { b.setAttribute('aria-haspopup', 'menu'); b.setAttribute('aria-expanded', 'false'); }
-      const g = kindIcon(key); g.classList.add('app-rail-glyph'); b.append(g);
-      b.onclick = () => k.page ? openPage(k.page, b) : toggleList(b, key);
+      const g = kindIcon(key); g.className = 'app-rail-glyph'; b.append(g);
+      b.onclick = () => { if (swallow) { swallow = false; return; } k.page ? openPage(k.page, b) : toggleList(b, key); };
+      b.addEventListener('pointerdown', event => startDrag(event, b));
       return b;
-    }));
+    });
+    let after = railButton;
+    for (const b of pinButtons) { after.after(b); after = b; }
   }
+  let drag = null, swallow = false;
+  function startDrag(event, button) {
+    if (event.button !== 0) return;
+    drag = {button, y: event.clientY, live: false, pointer: event.pointerId};
+  }
+  document.addEventListener('pointermove', event => {
+    if (!drag || event.pointerId !== drag.pointer) return;
+    if (!drag.live) { if (Math.abs(event.clientY - drag.y) < 4) return; drag.live = true; drag.button.setPointerCapture(drag.pointer); drag.button.classList.add('cf-dragging'); }
+    const over = pinButtons.find(b => b !== drag.button && event.clientY > b.getBoundingClientRect().top && event.clientY < b.getBoundingClientRect().bottom);
+    if (!over) return;
+    const list = pins(), from = list.indexOf(drag.button.dataset.kind), to = list.indexOf(over.dataset.kind);
+    list.splice(to, 0, list.splice(from, 1)[0]);
+    localStorage.setItem(pinKey, JSON.stringify(list));
+    if (to > from) over.after(drag.button); else over.before(drag.button);
+    pinButtons = list.map(key => pinButtons.find(b => b.dataset.kind === key));
+  });
+  const endDrag = event => {
+    if (!drag || event.pointerId !== drag.pointer) return;
+    if (drag.live) { swallow = true; drag.button.classList.remove('cf-dragging'); if (drag.button.hasPointerCapture(drag.pointer)) drag.button.releasePointerCapture(drag.pointer); }
+    drag = null;
+  };
+  document.addEventListener('pointerup', endDrag);
+  document.addEventListener('pointercancel', endDrag);
 
   // ---- 本案文件 menu: groups → kinds; hovering a kind shows its files beside it ----
   const menu = el('div', 'cf-menu'); menu.id = 'caseFilesMenu'; menu.popover = 'auto';
@@ -249,6 +287,7 @@
     const items = members.slice(0, LISTED).map(f => {
       const r = row(nameOf(f.id), {role: 'menuitem', icon: glyph(f.type), unread: !!meta.unread[f.id], onOpen: () => openFile(f.id, {focus: menuFor || anchor})});
       r.title = f.id; r.dataset.id = f.id; r.setAttribute('aria-haspopup', 'menu');
+      r.insertBefore(el('span', 'cf-when', when(f.mtime)), r.querySelector('.cf-unread') || null);
       const more = el('button', 'cf-more'); more.type = 'button'; more.tabIndex = -1;
       more.setAttribute('aria-label', nameOf(f.id) + ' 更多操作'); more.title = '更多操作';
       more.addEventListener('click', event => { event.stopPropagation(); const b = more.getBoundingClientRect(); openActions(r, f, b.left, b.bottom + 4); });
