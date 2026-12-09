@@ -54,7 +54,17 @@
     try { if (store) store.setItem(prefKey, JSON.stringify(list)); else localStorage.setItem(pinKey, JSON.stringify(list)); unsaved = null; }
     catch { unsaved = list; window.FundsFeedback?.notify?.({scope: caseContext(), title: '置顶未能保存，只在本次使用中有效', severity: 'warning'}); }
   };
-  const pins = () => { const p = readPins(); return Array.isArray(p) ? p.filter(k => KINDS[k] && k !== 'browser') : []; };
+  // Built-in browser: offered only in the desktop app and only once the offline policy enables the upstream tab
+  // (flipped together with desktop/harness/policy). The network switch belongs to Main.
+  const BROWSER_POLICY = false;
+  const webAccess = window.FundsDesktopWebAccess;
+  const browserOffered = () => BROWSER_POLICY && Boolean(webAccess);
+  let webOn = false;
+  if (webAccess) {
+    void webAccess.state().then(on => { webOn = on === true; }, () => {});
+    webAccess.subscribe(on => { webOn = on; if (!on && view?.tab === 'browser') leave(); });
+  }
+  const pins = () => { const p = readPins(); return Array.isArray(p) ? p.filter(k => KINDS[k] && (k !== 'browser' || browserOffered())) : []; };
   const nameOf = id => id.split('/').pop();
   const fileById = id => files.find(f => f.id === id);
   const running = () => sessions.some(s => s.running);
@@ -287,10 +297,9 @@
     }
     if (groups.notes?.length) items.push(kindRow('notes', 1));
     const sep = el('div', 'cf-sep'); sep.setAttribute('role', 'none'); items.push(sep);
-    const networkOff = !window.FundsAgentNetwork?.allowed?.();
-    // The upstream browser tab runs only in its desktop profile; its row returns once it is available here.
-    for (const key of ['terminal', 'files']) {
-      const r = row(KINDS[key].name, {level: 1, icon: kindIcon(key), lock: key === 'browser' && networkOff, pin: pinToggle(key), onOpen: () => openPage(KINDS[key].page, menuFor)});
+    // The browser row appears once the offline policy offers the upstream browser tab (desktop only).
+    for (const key of browserOffered() ? ['terminal', 'browser', 'files'] : ['terminal', 'files']) {
+      const r = row(KINDS[key].name, {level: 1, icon: kindIcon(key), lock: key === 'browser' && !webOn, pin: pinToggle(key), onOpen: () => openPage(KINDS[key].page, menuFor)});
       r.addEventListener('pointerenter', closeList);
       items.push(r);
     }
@@ -435,8 +444,11 @@
     listFor?.removeAttribute('data-listing'); listFor = listKind = null;
   });
   function focusRow(label) { [...tree.querySelectorAll('[role=treeitem]')].find(r => r.querySelector('.cf-label')?.textContent === label)?.focus(); }
-  function askNetwork() {
-    window.FundsFeedback?.notify?.({scope: caseContext(), title: '开启联网并打开', message: '浏览器需要联网。请先在设置里开启「允许打开网页」。', severity: 'info'});
+  // Main asks the user in a native dialog before the browser may go online; off is immediate.
+  async function askNetwork(focus) {
+    let on = false;
+    try { on = await webAccess.enable(); } catch {}
+    if (on) { webOn = true; openPage('browser', focus); }
   }
   tree.addEventListener('keydown', event => {
     const rows = [...tree.querySelectorAll('[role=treeitem]')], i = rows.indexOf(document.activeElement);
@@ -482,7 +494,7 @@
     show();
   }
   function openPage(tab, focus = null) {
-    if (tab === 'browser' && !window.FundsAgentNetwork?.allowed?.()) { closeMenu(); askNetwork(); return; }
+    if (tab === 'browser' && !webOn) { closeMenu(); if (webAccess) void askNetwork(focus); return; }
     view = {tab, from: 'canvas'};
     enter(focus);
     show();

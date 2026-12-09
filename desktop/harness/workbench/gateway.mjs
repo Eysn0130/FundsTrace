@@ -35,7 +35,7 @@ function forward(incoming, port, pathname, credentials, upgrade = false) {
   return http.request({ hostname:'127.0.0.1', port, path:pathname, method:incoming.method, headers, agent:false });
 }
 
-export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system }) {
+export async function createGateway({ backendOrigin, bootstrap, startHost, shell: system, webAccess = () => false }) {
   const backend = new URL(backendOrigin);
   if (backend.hostname !== '127.0.0.1' || backend.protocol !== 'http:') throw Error('Expected a local sidecar');
   const owners = new Map(), keys = new Map();
@@ -117,6 +117,9 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     if (target.startsWith(prefix+'outputs/')) { await outputsRoute(req,res,view,target).catch(()=>{ if(!res.headersSent) res.writeHead(500); res.end(); }); return; }
     const binding = bound(view,target);
     if (!binding && target.startsWith(prefix)) { res.writeHead(410).end(); return; }
+    // Bound documents are loaded only by the app itself (a second guard behind Main's request rules).
+    const site = req.headers['sec-fetch-site'];
+    if (binding && site && site !== 'same-origin' && site !== 'none') { res.writeHead(403).end(); return; }
     const next = binding
       ? forward(req,binding.host.port,'/'+target.slice(binding.path.length),{'x-ft-harness':binding.host.peer})
       : forward(req,backend.port,target,{[desktopHeader]:bootstrap});
@@ -128,6 +131,11 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
       if (binding) {
         headers['cache-control']='no-store';
         headers['referrer-policy']='no-referrer';
+        // Harness documents may frame outside pages (the built-in browser) only while the network switch is on;
+        // images stay the app's own (a remote image in a reply never loads), and no plugins or outside form posts.
+        if (String(headers['content-type']||'').startsWith('text/html')) {
+          headers['content-security-policy']="frame-src 'self' blob:"+(webAccess()?' https: http:':'')+"; img-src 'self' data: blob:; object-src 'none'; form-action 'self'";
+        }
         if (response.statusCode >= 300 && response.statusCode < 400 && headers.location) {
           // The embedded client uses Main-owned peer admission without redirect login.
           response.destroy();res.writeHead(502).end();return;

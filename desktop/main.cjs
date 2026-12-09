@@ -436,7 +436,7 @@ else {
             entries:[{id:'fundstrace-synthetic',name:path.join(__dirname,'harness/tests/synthetic-model.mjs')}],
             overlay:'- id: agent-default-model\n  config:\n    provider: fundstrace-synthetic\n    model: stream-check\n',
           } : undefined});
-        agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell});
+        agentGateway = await createGateway({backendOrigin:origin, bootstrap:token, startHost, shell, webAccess:() => web.on});
         // Main's own requests keep going to the data service; the windows load through the gateway.
         backendOrigin = origin;
         workbenchStartHost = startHost;
@@ -581,6 +581,17 @@ else {
       });
       // The app's own links that open a window (全案分析, 版本与许可, exports) ask Main directly, so they keep working
       // while a web page is loaded (popups are refused then).
+      // 在系统浏览器中打开: only with the network on, only public http(s), after Main shows the full address.
+      ipcMain.handle('funds-trace:open-external', async (event, url) => {
+        if (quitting || !updates.allowed(event, origin, owned) || !web.on || typeof url !== 'string' || !publicWebUrl(url)) return false;
+        const target = new URL(url);
+        const choice = await dialog.showMessageBox(BrowserWindow.fromWebContents(event.sender), { type: 'question', buttons: ['打开', '取消'],
+          defaultId: 1, cancelId: 1, title: '在系统浏览器中打开', message: '要在系统浏览器中打开这个网址吗？',
+          detail: '完整网址：' + target.href });
+        if (choice.response !== 0 || !web.on) return false;
+        await shell.openExternal(target.href);
+        return true;
+      });
       ipcMain.handle('funds-trace:open-page', (event, url) => {
         if (quitting || !updates.allowed(event, origin, owned) || typeof url !== 'string' || url.length > 2048) return false;
         const contents = event.sender, kind = popupKind(url, origin);

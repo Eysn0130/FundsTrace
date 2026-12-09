@@ -305,6 +305,55 @@ window.__ModuleLoader__.load({
             window.parent.postMessage({type: 'fundstrace-preview:escape'}, location.origin);
           };
           window.addEventListener('keydown', backKey, true);
+          // Built-in browser: the per-tab sandbox switch is not offered (a page without the sandbox could move or
+          // reload the app); 在系统浏览器中打开 goes through Main (network on, full address shown); while the network is
+          // off a page shows only its full address with 复制 and a way to turn the network on.
+          const desktopPages = window.top?.FundsDesktopPages, webAccess = window.top?.FundsDesktopWebAccess;
+          const browserFrames = () => [...document.querySelectorAll('iframe[sandbox*="allow-popups-to-escape-sandbox"], iframe:not([sandbox])')]
+            .filter(frame => /^https?:/i.test(frame.getAttribute('src') || ''));
+          let online = false;
+          const browserGuard = event => {
+            const button = event.target.closest?.('button');
+            if (!button) return;
+            const label = button.getAttribute('aria-label') || '';
+            if (/沙箱限制|sandbox restrictions/i.test(label)) { event.preventDefault(); event.stopImmediatePropagation(); return; }
+            if (/系统浏览器|system browser/i.test(label)) {
+              event.preventDefault(); event.stopImmediatePropagation();
+              const frame = button.closest('[data-sidebar-right-panel]')?.querySelector('iframe[src^="http"]');
+              if (frame && online) void desktopPages?.openExternal(frame.getAttribute('src'));
+            }
+          };
+          window.addEventListener('click', browserGuard, true);
+          const offlineView = frame => {
+            let view = frame.parentElement?.querySelector(':scope > .ft-offline');
+            if (online) { view?.remove(); frame.style.visibility = ''; return; }
+            const address = frame.getAttribute('src');
+            frame.style.visibility = 'hidden';
+            if (!view) {
+              view = document.createElement('div'); view.className = 'ft-offline';
+              view.style.cssText = 'position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;padding:24px;text-align:center;color:var(--dsw-alias-label-secondary,#888);font:13px/1.6 system-ui';
+              frame.parentElement.style.position ||= 'relative';
+              frame.parentElement.append(view);
+            }
+            view.replaceChildren();
+            const note = document.createElement('p'); note.textContent = '联网已关闭，网页不会加载。'; note.style.margin = '0';
+            const url = document.createElement('code'); url.textContent = address; url.style.cssText = 'max-width:100%;word-break:break-all;user-select:all;color:var(--dsw-alias-label-primary,inherit)';
+            const row = document.createElement('div'); row.style.cssText = 'display:flex;gap:8px';
+            const copy = document.createElement('button'); copy.type = 'button'; copy.textContent = '复制网址';
+            copy.onclick = () => navigator.clipboard?.writeText(address).then(() => { copy.textContent = '已复制'; }, () => {});
+            const enable = document.createElement('button'); enable.type = 'button'; enable.textContent = '开启联网并打开';
+            enable.onclick = () => void webAccess?.enable();
+            row.append(copy, enable); view.append(note, url, row);
+          };
+          const paintOffline = () => { for (const frame of browserFrames()) offlineView(frame); };
+          const offlineWatch = new MutationObserver(paintOffline);
+          offlineWatch.observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ['src']});
+          const stopWeb = webAccess?.subscribe?.(on => { online = on; paintOffline(); }) || (() => {});
+          void webAccess?.state?.().then(on => { online = on === true; paintOffline(); }, () => {});
+          ctx.effect(() => () => { window.removeEventListener('click', browserGuard, true); offlineWatch.disconnect(); stopWeb(); }, 'fundstrace: browser guard');
+          const sandboxStyle = document.createElement('style');
+          sandboxStyle.textContent = 'html[data-ft-embed=preview] button[aria-label*="沙箱限制"]{display:none!important}';
+          document.head.append(sandboxStyle);
           // A file moved to the trash from 本案文件 closes its open tab here.
           const closeFile = event => {
             if (event.origin !== location.origin || event.source !== window.parent || event.data?.type !== 'fundstrace-preview:close') return;

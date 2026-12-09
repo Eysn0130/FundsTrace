@@ -92,7 +92,10 @@ contextBridge.exposeInMainWorld('FundsDesktopWebAccess', Object.freeze({
   },
 }));
 // App pages and exports that open their own window.
-contextBridge.exposeInMainWorld('FundsDesktopPages', Object.freeze({ open: url => ipcRenderer.invoke('funds-trace:open-page', String(url)) }));
+contextBridge.exposeInMainWorld('FundsDesktopPages', Object.freeze({
+  open: url => ipcRenderer.invoke('funds-trace:open-page', String(url)),
+  openExternal: url => ipcRenderer.invoke('funds-trace:open-external', String(url)),
+}));
 const harnessChannel = 'funds-trace:harness-settings';
 contextBridge.exposeInMainWorld('FundsDesktopHarnessSettings', Object.freeze({
   read: () => ipcRenderer.invoke(harnessChannel, 'read'),
