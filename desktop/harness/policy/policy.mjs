@@ -8,13 +8,14 @@ import { isDeepStrictEqual } from 'node:util';
 const version = '0.2.3-alpha.4';
 // SHA-256 of the parsed, ordered web entry tree in the official npm release.
 const defaultFingerprint = 'd0c364d68484e0703ee49180bfcc59395acf561f0855ed2320249a5fc2e9a48e';
-const policyFingerprint = '74f7633b06f7552234dcf90ecd3c4647a95adcb1ed03901a21f0bd9c750396fc';
+const policyFingerprint = 'ce87fcba4d9fee3e32728e11ce22d8d58c9873690446b4edb962a8438c7f1213';
 export const syntheticProvider = 'fundstrace-synthetic';
 export const localProvider = 'fundstrace-local';
 const presets = ['preset-standard', 'preset-ptc', 'preset-minimal', 'preset-cordis'];
 
 const disabledRows = [
-  'terminal-controller', 'ui-sidebar-terminal', 'ui-sidebar-browser', 'tool-bash', 'tool-pwsh',
+  // The user's own terminal (terminal-controller, ui-sidebar-terminal) is mounted; Agent shells stay off below.
+  'ui-sidebar-browser', 'tool-bash', 'tool-pwsh',
   'tool-plugin-manager', 'plugin-recommendations',
   'client-ui-plugin-recommendations', 'creation-recommendations', 'client-ui-creation-recommendations',
   'cordis-host-runner', 'cordis-client-runner', 'ui-cordis',
@@ -24,7 +25,8 @@ const disabledRows = [
   'ui-settings-session-log', 'plugin-package-inventory-deepseek', 'session-title-llm',
   'llm-deepseek', 'web-search-deepseek', 'web-deepseek-api', 'web-fetch-http', 'tool-web',
   'ui-settings-web-search', 'message-feedback', 'command-feedback', 'ui-message-feedback',
-  'open-in-app', 'ui-open-in-app', 'ui-sidebar', 'authentication-token', 'office-kit', 'skill-office',
+  // open-in-app hands case files to local applications only; it is mounted with its client.
+  'ui-sidebar', 'authentication-token', 'office-kit', 'skill-office',
   'workspace-dependencies'
 ];
 const restrictedPresetRows = new Set([

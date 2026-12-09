@@ -39,18 +39,23 @@
   let caseId = null, files = [], loaded = false, view = null, returnFocus = null;
   let sessions = [], runStart = 0, pollTimer = 0, refreshing = null, generation = 0;
   const metaKey = () => 'fundstrace.agent.outputs.' + (dock()?.caseKey?.(caseId) || caseId);
-  const pinKey = 'fundstrace.agent.files.pins';
+  const pinKey = 'fundstrace.agent.files.pins', prefKey = 'fund_case_file_pins';
   let meta = {};
   const loadMeta = () => {
     try { meta = JSON.parse(localStorage.getItem(metaKey())) || {}; } catch { meta = {}; }
     for (const key of ['unread', 'seen', 'src', 'diff', 'open']) meta[key] ||= {};
   };
   const saveMeta = () => localStorage.setItem(metaKey(), JSON.stringify(meta));
-  const pins = () => { try { const p = JSON.parse(localStorage.getItem(pinKey)); return Array.isArray(p) ? p.filter(k => KINDS[k]) : []; } catch { return []; } };
+  // Pins are a global preference kept by the desktop's preference store (the web profile partition is not persistent).
+  const store = window.FundsPreferences || null;
+  const readPins = () => { try { return JSON.parse((store ? store.getItem(prefKey) : localStorage.getItem(pinKey)) || '[]'); } catch { return []; } };
+  const writePins = list => { try { if (store) store.setItem(prefKey, JSON.stringify(list)); else localStorage.setItem(pinKey, JSON.stringify(list)); } catch { /* Kept for this window only. */ } };
+  const pins = () => { const p = readPins(); return Array.isArray(p) ? p.filter(k => KINDS[k] && k !== 'browser') : []; };
   const nameOf = id => id.split('/').pop();
   const fileById = id => files.find(f => f.id === id);
   const running = () => sessions.some(s => s.running);
-  const caseContext = () => window.FundsFeedback?.currentContext?.() || {caseId: new URLSearchParams(location.search).get('case_id')};
+  // The page's own case context (app.js), the same one its dialogs and notices check against.
+  const caseContext = () => (typeof window.caseContext === 'function' ? window.caseContext() : {caseId: new URLSearchParams(location.search).get('case_id')});
 
   // Upstream's classifier and glyphs live in the embedded Harness client; any live conversation frame provides them.
   function harness() {
@@ -63,7 +68,13 @@
   }
   function categorize(list) {
     const types = harness();
-    const found = types ? types.classify(list.map(f => f.name)) : list.map(() => 'other');
+    // Until the conversation frame offers upstream's classifier, fall back to the listing's coarse kind.
+    const coarse = f => {
+      const ext = f.name.split('.').pop().toLowerCase();
+      return f.kind === 'spreadsheet' ? 'excel' : f.kind === 'image' ? 'image'
+        : ({pdf: 'pdf', docx: 'word', doc: 'word', pptx: 'ppt', ppt: 'ppt', md: 'markdown', html: 'html', htm: 'html'})[ext] || 'other';
+    };
+    const found = types ? types.classify(list.map(f => f.name)) : list.map(coarse);
     return list.map((f, i) => ({...f, type: found[i], kind: kindOf(found[i], f.id)}));
   }
   const glyph = kind => { const g = harness()?.glyph(kind); const span = el('span', 'cf-glyph'); span.setAttribute('aria-hidden', 'true'); if (g) span.innerHTML = g; return span; };
@@ -158,7 +169,7 @@
     if (!over) return;
     const list = pins(), from = list.indexOf(drag.button.dataset.kind), to = list.indexOf(over.dataset.kind);
     list.splice(to, 0, list.splice(from, 1)[0]);
-    localStorage.setItem(pinKey, JSON.stringify(list));
+    writePins(list);
     if (to > from) over.after(drag.button); else over.before(drag.button);
     pinButtons = list.map(key => pinButtons.find(b => b.dataset.kind === key));
   });
@@ -242,12 +253,14 @@
       if (full) return;
       const next = pins().filter(k => k !== key);
       if (!on) next.push(key);
-      localStorage.setItem(pinKey, JSON.stringify(next));
+      writePins(next);
       drawPins(); draw();
     };
     return b;
   }
   function draw() {
+    const focused = tree.contains(document.activeElement) ? document.activeElement.querySelector?.('.cf-label')?.textContent : null;
+    const listing = listFor && tree.contains(listFor) ? listFor.dataset.kind : null;
     const open = expanded(), groups = byKind(), items = [];
     if (!files.length && loaded) items.push(el('p', 'cf-empty', '循迹写出的文件会出现在这里'));
     const kindRow = (key, level) => {
@@ -271,17 +284,21 @@
     if (groups.notes?.length) items.push(kindRow('notes', 1));
     const sep = el('div', 'cf-sep'); sep.setAttribute('role', 'none'); items.push(sep);
     const networkOff = !window.FundsAgentNetwork?.allowed?.();
-    for (const key of ['browser', 'terminal', 'files']) {
+    // The upstream browser tab runs only in its desktop profile; its row returns once it is available here.
+    for (const key of ['terminal', 'files']) {
       const r = row(KINDS[key].name, {level: 1, icon: kindIcon(key), lock: key === 'browser' && networkOff, pin: pinToggle(key), onOpen: () => openPage(KINDS[key].page, menuFor)});
       r.addEventListener('pointerenter', closeList);
       items.push(r);
     }
     tree.replaceChildren(...items);
     const first = tree.querySelector('[role=treeitem]'); if (first) first.tabIndex = 0;
+    // A refresh redraws the rows: keep the focused row and the row whose files are shown.
+    if (listing) { const again = tree.querySelector('[data-kind="' + listing + '"]'); if (again) { listFor = again; again.setAttribute('data-listing', ''); } else closeList(); }
+    if (focused) { const row = [...tree.querySelectorAll('[role=treeitem]')].find(r => r.querySelector('.cf-label')?.textContent === focused); if (row) { first && (first.tabIndex = -1); row.tabIndex = 0; row.focus(); } }
   }
   // The second layer: this kind's files, newest first; the last row opens upstream's file tab for the rest.
-  function showList(anchor, key, focus = true) {
-    if (listFor === anchor && list.matches(':popover-open')) { if (focus) list.querySelector('[role=menuitem]')?.focus(); return; }
+  function showList(anchor, key, focus = true, force = false) {
+    if (!force && listFor === anchor && list.matches(':popover-open')) { if (focus) list.querySelector('[role=menuitem]')?.focus(); return; }
     closeList();
     const members = byKind()[key] || [];
     const items = members.slice(0, LISTED).map(f => {
@@ -324,16 +341,17 @@
   function closeActions() { if (actions.matches(':popover-open')) actions.hidePopover(); }
   function openActions(item, f, x, y) {
     closeActions(); actionsFor = item;
-    const busy = writing(f);
+    const busy = writing(fileById(f.id) || f);
+    let gate = null;
     const act = (label, run, disabled = false, hint = '') => {
       const b = el('button', 'cf-row', label); b.type = 'button'; b.setAttribute('role', 'menuitem'); b.tabIndex = -1;
       if (disabled) { b.setAttribute('aria-disabled', 'true'); b.title = hint; }
-      b.onclick = () => { if (disabled) return; closeActions(); run(); };
+      b.onclick = () => { if (disabled || (gate && writing(fileById(gate.id) || gate))) return; closeActions(); run(); };
       return b;
     };
     const hint = '循迹正在写这个文件，写完后再操作';
     actions.replaceChildren(
-      act('重命名', () => rename(item, f), busy, hint),
+      (gate = f, act('重命名', () => rename(item, f), busy, hint)),
       act('在文件夹中显示', () => fileAction('reveal', {id: f.id})),
       act('用其他应用打开', async () => { const r = await fileAction('open', {id: f.id}); if (!r?.done) window.FundsFeedback?.notify?.({scope: caseContext(), title: r?.reason === 'type' ? '这类文件不交给其他应用打开' : '未能打开这个文件', severity: 'warning'}); }),
       act('移到回收站', () => trash(f), busy, hint),
@@ -365,7 +383,7 @@
       const result = await fileAction('rename', {id: f.id, name});
       if (!result?.id) { window.FundsFeedback?.notify?.({scope: caseContext(), title: '未能重命名：名称无效或已被占用', severity: 'warning'}); input.replaceWith(label); item.focus(); return; }
       for (const key of ['unread', 'seen', 'src', 'diff']) if (meta[key][f.id] !== undefined) { meta[key][result.id] = meta[key][f.id]; delete meta[key][f.id]; }
-      saveMeta(); await refresh(); if (listKind) showList(listFor, listKind);
+      saveMeta(); await refresh(true); relist();
     };
     input.addEventListener('keydown', event => {
       event.stopPropagation();
@@ -383,10 +401,17 @@
     for (const key of ['unread', 'seen', 'src', 'diff']) delete meta[key][f.id];
     saveMeta();
     // An open upstream tab for this file closes with it.
-    frame.contentWindow?.postMessage({type: 'fundstrace-preview:close', path: f.id}, location.origin);
-    await refresh(); if (listKind) showList(listFor, listKind, false);
+    const sessionId = sessionFor(f.id);
+    if (sessionId) frame.contentWindow?.postMessage({type: 'fundstrace-preview:close', path: f.id, sessionId}, location.origin);
+    await refresh(true); relist();
   }
 
+  // Redraw the open file list after a change, anchored to its (possibly redrawn) row or rail button.
+  function relist() {
+    if (!listKind) return;
+    const key = listKind, anchor = tree.querySelector('[data-kind="' + key + '"]') || pinButtons.find(b => b.dataset.kind === key) || listFor;
+    if (anchor?.isConnected) showList(anchor, key, true, true); else closeList();
+  }
   // A pinned kind on the rail opens its list on its own.
   function toggleList(button, key) {
     if (listFor === button) { closeList(); button.setAttribute('aria-expanded', 'false'); return; }
@@ -394,7 +419,11 @@
     showList(button, key);
     button.setAttribute('aria-expanded', 'true');
   }
-  list.addEventListener('toggle', event => { if (event.newState === 'closed') document.querySelectorAll('.cf-pin[aria-expanded=true]').forEach(b => b.setAttribute('aria-expanded', 'false')); });
+  list.addEventListener('toggle', event => {
+    if (event.newState !== 'closed') return;
+    document.querySelectorAll('.cf-pin[aria-expanded=true]').forEach(b => b.setAttribute('aria-expanded', 'false'));
+    listFor?.removeAttribute('data-listing'); listFor = listKind = null;
+  });
   function focusRow(label) { [...tree.querySelectorAll('[role=treeitem]')].find(r => r.querySelector('.cf-label')?.textContent === label)?.focus(); }
   function askNetwork() {
     window.FundsFeedback?.notify?.({scope: caseContext(), title: '开启联网并打开', message: '浏览器需要联网。请先在设置里开启「允许打开网页」。', severity: 'info'});
@@ -459,12 +488,13 @@
     target.back = '返回画布';
     load(target);
   }
-  let frameTarget = null;
+  let frameTarget = null, loads = 0;
   async function load(target, force = false) {
     const path = await dock().harnessPath?.();
     if (!path || !view) return;
     frameTarget = target;
-    const hash = '#ft-preview=' + encodeURIComponent(JSON.stringify(target));
+    // A fresh number each time, so choosing the same file again still reaches the frame (the tab strip may have moved on).
+    const hash = '#ft-preview=' + encodeURIComponent(JSON.stringify({...target, n: ++loads}));
     if (!force && frame.getAttribute('src')?.startsWith(path)) frame.contentWindow.location.hash = hash;
     else frame.src = path + hash;
   }
@@ -479,10 +509,14 @@
   window.addEventListener('message', event => {
     if (event.origin !== location.origin || event.source !== frame.contentWindow) return;
     if (event.data?.type === 'fundstrace-preview:escape') leave();
+    else if (event.data?.type === 'fundstrace-preview:unavailable') window.FundsFeedback?.notify?.({scope: caseContext(), title: (KINDS[event.data.tab]?.name || '这个工具') + '暂不可用', severity: 'warning'});
   });
 
   // ---- data --------------------------------------------------------------
-  async function refresh() {
+  let dirty = false;
+  // A change made while a request is in flight asks for one more listing afterwards (the earlier one predates it).
+  async function refresh(changed = false) {
+    if (changed && refreshing) { dirty = true; await refreshing; return refreshing; }
     const want = caseId, stamp = generation;
     if (!want) return;
     if (refreshing) return refreshing;
@@ -505,7 +539,7 @@
         paintDot();
         if (menu.matches(':popover-open')) draw();
       } catch { if (want === caseId) loaded = true; }
-      finally { refreshing = null; }
+      finally { refreshing = null; if (dirty) { dirty = false; refresh(); } }
     })();
     return refreshing;
   }
@@ -540,7 +574,7 @@
       meta.diff[file.path] = {sessionId: report.sessionId, seq: report.seq, turn: report.turn, index: file.index};
     }
     saveMeta();
-    refresh();
+    refresh(true);
   }
   function activity(list) {
     sync();

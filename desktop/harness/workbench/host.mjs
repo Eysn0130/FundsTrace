@@ -28,6 +28,8 @@ function confined(node, paths) {
       // Upstream attachment storage fsyncs every ancestor of DSH_HOME on POSIX (a read-only directory handle each);
       // each ancestor's own entry names become listable; the contents of its other children stay unreadable.
       +'(allow file-read-data '+ancestors(paths.home).map(p=>'(literal '+JSON.stringify(p)+')').join(' ')+')'
+      // The user's own terminal tab needs a pseudo-terminal; its shell stays inside this same confinement.
+      +'(allow pseudo-tty)(allow file-read* file-write* file-ioctl (literal "/dev/ptmx") (regex #"^/dev/ttys[0-9]+$"))'
       +'(allow network-bind network-inbound (local ip "localhost:*"))'
       // Only the local review model's loopback port; no other outbound connection.
       +(paths.modelPort ? '(allow network-outbound (remote ip "localhost:'+paths.modelPort+'"))' : '');

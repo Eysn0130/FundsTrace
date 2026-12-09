@@ -89,6 +89,14 @@ def permitted_binary(name, rel, platform, arch):
         return rel == ("bin/glibc/system.node" if platform == "linux" else "bin/system.node")
     if name == "@vscode/ripgrep-" + tag:
         return rel == ("bin/rg.exe" if platform == "win32" else "bin/rg")
+    # node-pty (MIT) runs the user's own terminal tab: only this target's prebuilt addon and its helpers.
+    if name == "node-pty":
+        allowed = {
+            "darwin": {"pty.node", "spawn-helper"},
+            "linux": {"pty.node"},
+            "win32": {"conpty.node", "conpty_console_list.node", "conpty/conpty.dll", "conpty/OpenConsole.exe"},
+        }[platform]
+        return rel in {f"prebuilds/{tag}/{file}" for file in allowed}
     return False
 
 

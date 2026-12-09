@@ -33,7 +33,7 @@ test('agent outputs list only the case workspace files, relative and without hid
       assert.equal(await renameOutput(work, id, 'x.txt'), null, id);
     }
     // Renames stay in the same folder, refuse paths, hidden names and taken names.
-    for (const name of ['../逃逸.md', 'a/b.md', '.隐藏', '', 'a\\b.md']) assert.equal(await renameOutput(work, '报告/清单.csv', name), null, name);
+    for (const name of ['../逃逸.md', 'a/b.md', '.隐藏', '', 'a\\b.md', '换\n行.csv', '\u202Evsc.exe']) assert.equal(await renameOutput(work, '报告/清单.csv', name), null, name);
     fs.writeFileSync(path.join(work, '报告', '占用.csv'), 'x');
     assert.equal(await renameOutput(work, '报告/清单.csv', '占用.csv'), null);
     assert.equal(await renameOutput(work, '报告/清单.csv', '往来.csv'), '报告/往来.csv');
@@ -41,11 +41,11 @@ test('agent outputs list only the case workspace files, relative and without hid
     // Trash goes through the host's trash function with the resolved file.
     const trashed = [];
     assert.equal(await trashOutput(work, '小结.md', file => { trashed.push(file); }), true);
-    assert.deepEqual(trashed, [path.join(work, '小结.md')]);
+    assert.deepEqual(trashed, [path.join(fs.realpathSync(work), '小结.md')]);
     assert.equal(fs.readFileSync(outside, 'utf8'), 'secret');
     // Only documents, sheets, slides, images and plain text go to the system's default application.
-    for (const name of ['a.docx', 'b.XLSX', 'c.pdf', 'd.png', 'e.md']) assert.equal(systemOpenable(name), true, name);
-    for (const name of ['a.exe', 'b.sh', 'c.command', 'd.html', 'e.svg', 'f.app', 'g.bat', 'h.ps1', 'i.lnk', 'j.js', 'k.py', 'l.docm', 'm']) assert.equal(systemOpenable(name), false, name);
+    for (const name of ['a.docx', 'b.XLSX', 'c.pdf', 'd.png', 'e.md', 'f.pptx']) assert.equal(systemOpenable(name), true, name);
+    for (const name of ['a.exe', 'b.sh', 'c.command', 'd.html', 'e.svg', 'f.app', 'g.bat', 'h.ps1', 'i.lnk', 'j.js', 'k.py', 'l.docm', 'm', 'n.doc', 'o.xls', 'p.rtf', 'q.csv', 'r.tsv']) assert.equal(systemOpenable(name), false, name);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

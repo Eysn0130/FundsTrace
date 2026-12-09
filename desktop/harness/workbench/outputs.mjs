@@ -1,7 +1,7 @@
-// The 成果 page reads only the files Agent turns leave in the case's private
-// working folder. Identifiers are workspace-relative paths; absolute paths stay
-// in Main. Hidden, temporary and linked entries are never listed or served.
-import { lstat, open, readdir, rename } from 'node:fs/promises';
+// 本案文件 lists only the files in the case's private working folder and acts on
+// them for Main. Identifiers are workspace-relative paths; absolute paths stay
+// in Main. Hidden, temporary and linked entries are never listed or acted on.
+import { link, lstat, readdir, realpath, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
 const LIMIT = 2000, DEPTH = 6;
@@ -48,25 +48,38 @@ export async function resolveOutput(work, id) {
     if (!info || info.isSymbolicLink()) return null;
   }
   const info = await lstat(current);
-  return info.isFile() ? current : null;
+  if (!info.isFile()) return null;
+  // Re-check the resolved location so a folder swapped for a link meanwhile cannot lead outside the working folder.
+  const [root, real] = await Promise.all([realpath(work), realpath(current).catch(() => '')]);
+  return real.startsWith(root + path.sep) ? real : null;
 }
 
-/** Rename a listed file in place (same folder); the new name must be a plain, visible file name that is not taken. */
+/** Rename a listed file in place (same folder); the new name must be a plain, visible file name that is not taken.
+ *  The new name is created as a hard link first, so an existing file is never replaced. */
 export async function renameOutput(work, id, name) {
   const file = await resolveOutput(work, id);
   if (!file || typeof name !== 'string') return null;
   name = name.trim();
-  if (!name || name.length > 255 || /[\\/:*?"<>|\0]/.test(name) || hidden(name) || name === '.' || name === '..') return null;
+  if (!name || name.length > 255 || /[\\/:*?"<>|]|[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/.test(name) || hidden(name) || name === '.' || name === '..') return null;
   const target = path.join(path.dirname(file), name);
   if (target === file) return id;
-  if (await lstat(target).catch(() => null)) return null;
-  await rename(file, target);
-  return id.split('/').slice(0, -1).concat(name).join('/');
+  const next = id.split('/').slice(0, -1).concat(name).join('/');
+  // Case-only renames on case-insensitive volumes refer to the same file: rename directly.
+  const [a, b] = await Promise.all([lstat(file), lstat(target).catch(() => null)]);
+  if (b) {
+    if (b.ino !== a.ino || b.dev !== a.dev || name.toLowerCase() !== path.basename(file).toLowerCase()) return null;
+    await rename(file, target);
+    return next;
+  }
+  try { await link(file, target); } catch { return null; }
+  await unlink(file);
+  return next;
 }
 
 // Files the system may open in their default application: documents, sheets, slides, images and plain text.
 // Programs, scripts, shortcuts and web pages (which could run code or go online) are never handed to the system.
-const openable = new Set(['doc','docx','xls','xlsx','ppt','pptx','pdf','rtf','odt','ods','odp','csv','tsv','txt','md','markdown','json','png','jpg','jpeg','gif','webp','bmp']);
+// Macro-capable legacy formats, RTF and CSV/TSV (formulas, remote fields) stay out.
+const openable = new Set(['docx','xlsx','pptx','pdf','txt','md','markdown','json','png','jpg','jpeg','gif','webp','bmp']);
 export const systemOpenable = name => openable.has(path.extname(name).slice(1).toLowerCase());
 
 /** Move a listed file to the system trash through the host's trash function (recoverable there). */

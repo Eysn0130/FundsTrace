@@ -74,12 +74,13 @@ test('storage rejects arbitrary payloads and recovers from invalid state without
   assert.equal(store.getItem('token'), null);
   assert.equal(store.getItem('fund_edge_type'), null);
   assert.equal(store.getItem('fund_show_ids'), null);
-  for (const [key, value] of [['token', 'synthetic'], ['../file', 'x'], ['__proto__', '{}'], ['fund_case', '0'], ['fund_case', '-1'], ['fund_edge_type', 'loop'], ['fund_edge_labels', '["money","unknown"]'], ['fund_edge_labels', '["money","money"]'], ['fund_edge_labels', '[]'], ['fund_show_ids', 'true'], ['fund_minimap_expanded', 'true'], ['fund_minimap_expanded', '2'], ['fund_minimap_theme', 'graphite']]) {
+  for (const [key, value] of [['token', 'synthetic'], ['../file', 'x'], ['__proto__', '{}'], ['fund_case', '0'], ['fund_case', '-1'], ['fund_edge_type', 'loop'], ['fund_edge_labels', '["money","unknown"]'], ['fund_edge_labels', '["money","money"]'], ['fund_edge_labels', '[]'], ['fund_show_ids', 'true'], ['fund_minimap_expanded', 'true'], ['fund_minimap_expanded', '2'], ['fund_case_file_pins', '["excel","excel"]'], ['fund_case_file_pins', '["word","excel","ppt","pdf","image"]'], ['fund_case_file_pins', '["shell"]'], ['fund_case_file_pins', '{}'], ['fund_minimap_theme', 'graphite']]) {
     assert.equal(validPreference(key, value), false);
     assert.equal(store.setItem(key, value), false);
   }
   assert.equal(store.removeItem('token'), false);
   assert.equal(store.setItem('fund_case', '2'), true);
+  assert.equal(store.setItem('fund_case_file_pins', '["excel","terminal"]'), true);
   const saved = JSON.parse(fs.readFileSync(file));
   assert.equal(saved.fund_case, '2');
   assert.equal(Object.hasOwn(saved, 'token'), false);

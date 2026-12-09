@@ -20,8 +20,11 @@ window.__ModuleLoader__.load({
         const Empty = () => null;
         // The panel's 本案文件 menu sorts and draws files the way upstream does: its own file-type classification
         // and the same file-type glyphs its tabs and file tree show (rendered once per kind, then reused).
-        const primitives = require('@deepseek-ai/dsh-client-ui-primitives/client');
-        const {createElement} = require('react'), {flushSync} = require('react-dom'), {createRoot} = require('react-dom/client');
+        let primitives = null, createElement, flushSync, createRoot;
+        try {
+          primitives = require('@deepseek-ai/dsh-client-ui-primitives/client');
+          ({createElement} = require('react')); ({flushSync} = require('react-dom')); ({createRoot} = require('react-dom/client'));
+        } catch (error) { console.warn('[fundstrace] file types unavailable', error); }
         const glyphs = new Map();
         const glyphOf = kind => {
           if (!glyphs.has(kind)) {
@@ -40,7 +43,7 @@ window.__ModuleLoader__.load({
           }
           return glyphs.get(kind);
         };
-        window.FundsFileTypes = Object.freeze({
+        if (primitives) window.FundsFileTypes = Object.freeze({
           classify: names => names.map(name => primitives.classifyFileType(String(name))),
           glyph: kind => glyphOf(String(kind)),
           icon: id => { const symbol = document.getElementById(String(id)); return symbol?.tagName.toLowerCase() === 'symbol' ? symbol.outerHTML : ''; },
@@ -245,7 +248,12 @@ window.__ModuleLoader__.load({
             const params = Number.isSafeInteger(target.params?.index) ? {index: target.params.index} : undefined;
             // Upstream's tab strip keeps every opened file and comparison, as in the desktop app.
             // 本案文件's 全部文件, 终端 and 浏览器 open upstream's own pages; files open as resources.
-            if (page) ctx.sidebarRight.openTab(page);
+            if (page) {
+              // One terminal per visit from 本案文件: an open one is focused rather than another started.
+              const open = page === 'terminal' && (ctx.sidebarRight.tabsIn?.(target.sessionId) || []).find(record => record.kind === 'terminal');
+              try { if (open) ctx.sidebarRight.focus(open.id); else ctx.sidebarRight.openTab(page); }
+              catch (error) { window.parent?.postMessage({type: 'fundstrace-preview:unavailable', tab: page}, location.origin); return; }
+            }
             else ctx.sidebarRight.openResource(target.address, {revealIfOpened: true, ...(params ? {params} : {})});
             window.parent?.postMessage({type: 'fundstrace-preview:shown', address: target.address}, location.origin);
             await wait(100);
@@ -280,18 +288,27 @@ window.__ModuleLoader__.load({
           const naming = new MutationObserver(name);
           naming.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['aria-label']});
           window.addEventListener('click', back, true);
+          // Upstream's collapse shortcut (Ctrl/Cmd with Shift or Alt + B) goes back too, instead of emptying the area.
+          const backKey = event => {
+            if (event.code !== 'KeyB' || !(event.metaKey || event.ctrlKey) || !(event.altKey || event.shiftKey)) return;
+            event.preventDefault(); event.stopImmediatePropagation();
+            window.parent.postMessage({type: 'fundstrace-preview:escape'}, location.origin);
+          };
+          window.addEventListener('keydown', backKey, true);
           // A file moved to the trash from 本案文件 closes its open tab here.
           const closeFile = event => {
             if (event.origin !== location.origin || event.source !== window.parent || event.data?.type !== 'fundstrace-preview:close') return;
-            const wanted = '/' + String(event.data.path || '');
-            for (const record of ctx.sidebarRight.tabsIn?.(current) || []) {
-              const address = String(record.address ?? record.resource?.address ?? '');
-              let decoded = ''; try { decoded = decodeURIComponent(address); } catch { continue; }
-              if (address.startsWith('dsh-resource://file/') && decoded.endsWith(wanted)) ctx.sidebarRight.close(record.id);
+            const sessionId = String(event.data.sessionId || ''), relative = String(event.data.path || '');
+            if (!sessionId || !relative) return;
+            const exact = 'dsh-resource://file/session/' + sessionId + '/' + relative;
+            for (const record of ctx.sidebarRight.tabsIn?.(sessionId) || []) {
+              let decoded = ''; try { decoded = decodeURIComponent(String(record.contentId || '')); } catch { continue; }
+              // The tab may hold the workspace-relative address it was opened with or the Host's absolute one.
+              if (decoded === exact || (decoded.startsWith('dsh-resource://file/session/' + sessionId + '/') && decoded.endsWith('/workspace/' + relative))) ctx.sidebarRight.close(record.id);
             }
           };
           window.addEventListener('message', closeFile);
-          ctx.effect(() => () => { naming.disconnect(); window.removeEventListener('click', back, true); window.removeEventListener('message', closeFile); }, 'fundstrace: preview back');
+          ctx.effect(() => () => { naming.disconnect(); window.removeEventListener('click', back, true); window.removeEventListener('keydown', backKey, true); window.removeEventListener('message', closeFile); }, 'fundstrace: preview back');
           const escape = event => { if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('[role=dialog],[role=menu]')) window.parent.postMessage({type: 'fundstrace-preview:escape'}, location.origin); };
           window.addEventListener('keydown', escape);
           // Public theme tokens take the FundsTrace appearance variables (resolved in the parent page).

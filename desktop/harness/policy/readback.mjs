@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { syntheticProvider, localProvider } from './policy.mjs';
 
 const forbiddenServices = [
-  'terminalController', 'pluginMarket', 'deepseekAccount', 'cliAccounts', 'mcpAccounts',
+  'pluginMarket', 'deepseekAccount', 'cliAccounts', 'mcpAccounts',
   'mcpManager', 'remoteConnection', 'productTelemetry', 'productAnalytics', 'sessionTelemetry',
   'officeKit', 'sessionLogDeepSeek', 'sessionFeedback', 'messageFeedback', 'dynamicCordisRunner'
 ];
 const forbiddenClients = [
-  'ui-sidebar-terminal', 'ui-sidebar-browser', 'ui-plugin-market', 'ui-plugin-recommendations',
+  'ui-sidebar-browser', 'ui-plugin-market', 'ui-plugin-recommendations',
   'ui-settings-account', 'ui-account-notifications', 'ui-connector-account', 'ui-settings-session-log',
   'product-analytics', 'ui-sidebar', 'ui-cordis', 'remote-connection', 'ui-message-feedback', 'ui-settings-web-search'
 ].map(name => '@deepseek-ai/dsh-client-' + name);
@@ -46,7 +46,8 @@ export async function readHarnessPolicy(ctx, {syntheticModel, localModel} = {}) 
   const providers = llm.listProviders().map(row => row.id);
   const expected = syntheticModel !== undefined ? [syntheticProvider] : localModel ? [localProvider] : [];
   assert.deepEqual(providers, expected, 'Unexpected active model provider');
-  for (const service of ['pluginManager', 'schedule']) assert.ok(ctx.get(service), 'Missing Host service ' + service);
+  // The user's own terminal tab is mounted; the Agent shell tools above stay disabled in every preset.
+  for (const service of ['pluginManager', 'schedule', 'terminalController']) assert.ok(ctx.get(service), 'Missing Host service ' + service);
   if (syntheticModel !== undefined) {
     // Only the audited, memory-only adapter is admitted to discovery.
     const models = await llm.listModels(syntheticProvider);

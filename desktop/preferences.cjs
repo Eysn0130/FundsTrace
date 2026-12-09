@@ -6,7 +6,8 @@ const { randomUUID } = require('node:crypto');
 const { pageAllowed } = require('./host-policy.cjs');
 const CHANNEL = 'funds-trace:preferences';
 const labels = new Set(['money', 'time', 'summary', 'currency']);
-const keys = new Set(['fund_case', 'fund_edge_type', 'fund_show_ids', 'fund_show_photos', 'fund_edge_label', 'fund_edge_labels', 'fund_sidebar_width', 'fund_appearance', 'fund_minimap_expanded', 'fund_conversation_shortcuts']);
+const pinnableKinds = new Set(['word', 'excel', 'ppt', 'pdf', 'image', 'code', 'web', 'notes', 'browser', 'terminal', 'files']);
+const keys = new Set(['fund_case', 'fund_edge_type', 'fund_show_ids', 'fund_show_photos', 'fund_edge_label', 'fund_edge_labels', 'fund_sidebar_width', 'fund_appearance', 'fund_minimap_expanded', 'fund_conversation_shortcuts', 'fund_case_file_pins']);
 
 function readAppearance(value) {
   if (typeof value !== 'string' || value.length > 256) return null;
@@ -65,6 +66,10 @@ function validPreference(key, value) {
     case 'fund_window_state': return readWindowState(value) !== null;
     // Main owns the background model download switch; renderer IPC cannot read or write it.
     case 'fund_model_auto': return value === '0' || value === '1';
+    // 本案文件 kinds pinned to the rail: at most four distinct known kinds, in pin order.
+    case 'fund_case_file_pins':
+      try { const items = JSON.parse(value); return Array.isArray(items) && items.length <= 4 && new Set(items).size === items.length && items.every(item => pinnableKinds.has(item)); }
+      catch { return false; }
     case 'fund_edge_label': return labels.has(value) || value === 'all';
     case 'fund_edge_labels':
       try { const items = JSON.parse(value); return Array.isArray(items) && items.length >= 1 && items.length <= 4 && items.every(item => labels.has(item)) && new Set(items).size === items.length; }
