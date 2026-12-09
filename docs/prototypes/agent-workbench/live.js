@@ -15,18 +15,30 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
   host.append(frame);
   let embed = null, workspaceId = null, active = null, visible = true, state = null, epoch = 0, creating = 0;
   // The upstream composer inside the frame is the input; the panel keeps only the case/canvas row on top of it.
-  let composerTop = null, composerMenu = false;
+  let composerTop = null, composerMenu = false, composerHoles = [];
+  // Cut the parts of the case/canvas row that an upstream menu covers, so the row stays put and the menu shows whole.
+  const cutRow = () => {
+    const row = document.querySelector('footer .scope');
+    if (!row) return;
+    const at = frame.getBoundingClientRect(), box = row.getBoundingClientRect();
+    const cuts = composerHoles.map(([l, t, r, b]) => [l + at.left - box.left, t + at.top - box.top, r + at.left - box.left, b + at.top - box.top])
+      .filter(([l, t, r, b]) => r > 0 && b > 0 && l < box.width && t < box.height);
+    row.style.clipPath = cuts.length ? `path(evenodd, "M0 0H${box.width}V${box.height}H0Z${cuts.map(([l, t, r, b]) => `M${l} ${t}H${r}V${b}H${l}Z`).join('')}")` : '';
+  };
   const syncComposer = () => {
     const on = composerTop != null && frame.style.visibility !== 'hidden';
     if (!on) window.FundsAgentUsage?.(null);
     document.documentElement.toggleAttribute('data-upstream-composer', on);
     document.documentElement.toggleAttribute('data-upstream-menu', on && composerMenu);
     if (on) document.querySelector('footer')?.style.setProperty('--upstream-top', composerTop + 'px');
+    if (!on) composerHoles = [];
+    cutRow();
   };
   window.FundsLiveReference = path => Boolean(embed?.reference(path));
-  window.FundsComposerTop = (sender, top, menu = false, usage = null) => {
+  window.FundsComposerTop = (sender, top, menu = false, usage = null, holes = []) => {
     if (sender !== frame.contentWindow) return;
-    composerTop = top; composerMenu = menu; syncComposer(); window.FundsAgentUsage?.(usage);
+    composerTop = top; composerMenu = menu; composerHoles = Array.isArray(holes) ? holes.filter(hole => Array.isArray(hole) && hole.length === 4 && hole.every(Number.isFinite)) : [];
+    syncComposer(); window.FundsAgentUsage?.(usage);
   };
   const known = new Map();
   let seen = new Set();

@@ -452,7 +452,9 @@ function composerSkin(ctx) {
       + '--dsw-elevation-prominent:0 0 0 .5px var(--ft-border-strong),0 3px 8px 0 #0000000a,0 0 20px 0 #0000000d}',
     'html[data-ft-embed=""] [data-composer-overlay] [role=option][aria-selected=true]{--dsw-alias-label-primary:var(--ft-text-primary);--dsw-alias-menu-icon:var(--ft-accent-link);--dsw-alias-label-tertiary:var(--ft-text-subtle);color:var(--ft-text-primary)}',
     // Access mode and model menus: the design's compact menu (4px inset, 12px corners, 32px rows, checked row in the selection colour).
-    'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *){padding:4px!important;border:1px solid var(--ft-border-strong)!important;border-radius:12px!important;background:var(--ft-surface-control)!important;box-shadow:var(--ft-menu-shadow)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}',
+    // A submenu is a surface wrapping a role=menu list: skin the surface once and leave the list bare (no double border).
+    'html[data-ft-embed=""] [class*="_surface"][class*="_menu"] > [role=menu]{padding:0!important;border:0!important;border-radius:0!important;background:transparent!important;box-shadow:none!important}',
+    'html[data-ft-embed=""] :is([role=menu]:not([class*="_surface"] > *),[class*="_surface"][class*="_menu"]):not([data-composer-overlay] *){padding:4px!important;border:1px solid var(--ft-border-strong)!important;border-radius:12px!important;background:var(--ft-surface-control)!important;box-shadow:var(--ft-menu-shadow)!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}',
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) :is([role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]){min-height:32px!important;padding:4px 8px!important;border-radius:7px!important;font-size:var(--ft-font-size-body)!important;gap:8px}',
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) :is([role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]):is(:hover,:focus-visible,[aria-checked=true],[class*="_selected"]){background:var(--ft-selection-surface)!important;color:var(--ft-text-primary)!important}',
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) svg{width:15px;height:15px}',
@@ -487,17 +489,24 @@ function composerSkin(ctx) {
     // The row always rests on the capsule (image 1); queued messages stack above the row, see the seat CSS.
     const top = card && !blocked ? Math.round(innerHeight - card.getBoundingClientRect().top) : blocked ? 0 : null;
     // An open menu or popover over the capsule takes the case/canvas row's place while it is open.
-    const menu = blocked || [...document.querySelectorAll('[role=listbox],[role=menu],[role=dialog]')].some(node => node.getClientRects().length);
+    // An open menu or popover only hides the part of the case/canvas row it covers: report its rectangles.
+    const menu = blocked;
+    const holes = blocked ? [] : [...document.querySelectorAll('[role=listbox],[role=menu],[role=dialog],[class*="_surface"][class*="_menu"]')]
+      .map(node => node.getBoundingClientRect()).filter(box => box.width && box.height)
+      .map(box => [Math.floor(box.left), Math.floor(box.top), Math.ceil(box.right), Math.ceil(box.bottom)])
+      // A list inside its menu surface is one hole, not a hole within a hole (even-odd would fill it back in).
+      .filter((box, index, all) => !all.some((other, at) => at !== index && other[0] <= box[0] && other[1] <= box[1] && other[2] >= box[2] && other[3] >= box[3]
+        && (other.join() !== box.join() || at < index)));
     // Upstream's usage row stays hidden; the panel shows its context ring and turn count beside the case/canvas row.
     const dock = seat?.querySelector('[data-composer-dock]');
     const ring = dock?.querySelector('[aria-label^="上下文已用"]');
     const stats = dock ? [...dock.querySelectorAll('[data-composer-stat] button[aria-label]')].map(node => node.getAttribute('aria-label')) : [];
     const usage = ring || stats.length ? {context: ring?.getAttribute('aria-label') || '', percent: Number(/(\d+(?:\.\d+)?)\s*%/.exec(ring?.getAttribute('aria-label') || '')?.[1] ?? NaN),
       turns: Number(stats.map(text => /(\d+)\s*轮/.exec(text)?.[1]).find(Boolean) ?? NaN), stats} : null;
-    const key = top + '|' + menu + '|' + JSON.stringify(usage);
+    const key = top + '|' + menu + '|' + JSON.stringify(holes) + '|' + JSON.stringify(usage);
     if (key === reported) return;
     reported = key;
-    try { window.parent.FundsComposerTop?.(window, top, menu, usage); } catch { /* Panel not ready. */ }
+    try { window.parent.FundsComposerTop?.(window, top, menu, usage, holes); } catch { /* Panel not ready. */ }
   };
   let queued = 0;
   const soon = () => { if (!queued) queued = requestAnimationFrame(() => { queued = 0; report(); }); };
