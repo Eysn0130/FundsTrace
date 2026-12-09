@@ -441,7 +441,8 @@ else {
         backendOrigin = origin;
         workbenchStartHost = startHost;
         const { workbenchSettings } = await import('./harness/workbench/settings.mjs');
-        harnessSettings = workbenchSettingsService = workbenchSettings({startHost, onChange:() => notifyHarnessChangeSoon?.()});
+        harnessSettings = workbenchSettingsService = workbenchSettings({startHost, onChange:() => notifyHarnessChangeSoon?.(),
+          snapshotFile:path.join(app.getPath('userData'), 'agent-workbench-settings', 'case-settings-v1.json')});
         origin = agentGateway.origin;
         ipcMain.handle('fundstrace:agent-open', (event, caseId) => {
           if (!updates.allowed(event, origin, owned) || quitting || typeof caseId !== 'string') throw Error('案件不可用');

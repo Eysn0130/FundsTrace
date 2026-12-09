@@ -82,3 +82,25 @@ test('user setting rows never overlap rows the offline policy pins', async () =>
   for (const id of ['preset-standard', 'preset-ptc', 'preset-minimal', 'web-runtime', 'subagent-model-selection-settings', 'agent-default-model']) pinned.add(id);
   for (const id of Object.keys(USER_SETTINGS)) assert.equal(pinned.has(id), false, id);
 });
+
+test('case Hosts start from a checked copy of the carried settings; anything else falls back to the settings Host', async t => {
+  const { readSnapshot, writeSnapshot } = await load();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-settings-copy-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'case-settings-v1.json');
+  assert.equal(await readSnapshot(file), null, 'no copy yet');
+  const settings = { 'ui-chat': { transcriptView: 'compact' }, permission: { defaultPreset: 'read-only' } };
+  await writeSnapshot(file, settings);
+  assert.deepEqual(await readSnapshot(file), settings);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  const bad = [
+    'not json',
+    JSON.stringify({ version: 2, settings }),
+    JSON.stringify({ version: 1, settings: { 'ui-chat': { transcriptView: 'huge' } } }),
+    JSON.stringify({ version: 1, settings: { 'ui-theme': { fontSize: 14 } } }), // runtime-owned, never carried
+    JSON.stringify({ version: 1, settings: { 'agent-default-model': { provider: 'elsewhere' } } }),
+    JSON.stringify({ version: 1, settings: { permission: { defaultPreset: 'danger-full-access' } } }),
+  ];
+  for (const text of bad) { fs.writeFileSync(file, text); assert.equal(await readSnapshot(file), null, text); }
+  await assert.rejects(writeSnapshot(file, { 'ui-chat': { transcriptView: 'huge' } }));
+});

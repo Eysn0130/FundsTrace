@@ -1,9 +1,11 @@
 // The Agent workbench's settings Host: the same Harness runtime, sandbox and offline policy as the case Hosts, with
 // the settings bridge plugin added. It replaces the separate settings runtime while the workbench is in use, so the
 // settings page shows and edits the Harness that conversations actually run on.
-import {open, unlink} from 'node:fs/promises';
+import {randomUUID} from 'node:crypto';
+import {open, readFile, rename, unlink, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {startHarnessSettings} from '../settings-service.mjs';
+import {checkedUserSettings} from '../policy/policy.mjs';
 
 // A new settings profile starts with FundsTrace's defaults written into its user layer (still editable there):
 // the code work view is off. A marker beside the profile (outside the sandbox's writable folders) records it once.
@@ -45,8 +47,52 @@ export function caseSettingsFrom(view) {
   return out;
 }
 
-export function workbenchSettings({startHost, onChange}) {
-  let opening, active, retired = false, controller;
+// Case Hosts start from a Main-owned copy of the carried values (written beside the settings profile, outside every
+// sandbox's writable folders), so opening a case does not wait for the settings Host. The copy is rewritten whenever
+// the settings Host starts or reports a change; a missing or invalid copy falls back to the settings Host itself.
+export async function readSnapshot(file) {
+  if (!file) return null;
+  try {
+    const parsed = JSON.parse(await readFile(file, 'utf8'));
+    if (parsed?.version !== 1) return null;
+    const settings = checkedUserSettings(parsed.settings);
+    // Only carried rows and keys, and never full access (see caseSettingsFrom).
+    for (const [row, values] of Object.entries(settings)) for (const key of Object.keys(values)) {
+      if (!Object.values(CARRIED).some(([r, k]) => r === row && k === key)) return null;
+    }
+    if (settings.permission?.defaultPreset === 'danger-full-access') return null;
+    return settings;
+  } catch { return null; }
+}
+export async function writeSnapshot(file, settings) {
+  if (!file) return;
+  const temp = file + '.' + randomUUID() + '.tmp';
+  await writeFile(temp, JSON.stringify({version: 1, settings: checkedUserSettings(settings)}), {mode: 0o600});
+  await rename(temp, file).catch(async error => { await unlink(temp).catch(() => {}); throw error; });
+}
+
+// The settings Host runs on demand: started by the settings page (or a case without a copy) and stopped after it has
+// been idle for idleMs.
+export function workbenchSettings({startHost, onChange, snapshotFile, idleMs = 120000}) {
+  let opening, active, retired = false, controller, idle, busy = 0;
+  // Copies are written one at a time, newest read last; a copy that cannot be brought up to date is removed, so the
+  // next case asks the settings Host instead of using stale values.
+  let writing = Promise.resolve();
+  const refresh = record => (writing = writing.then(async () => {
+    try { await writeSnapshot(snapshotFile, caseSettingsFrom(await record.service.read())); }
+    catch (error) { console.error('[agent-workbench] settings copy not updated:', error?.message); await unlink(snapshotFile).catch(() => {}); }
+  }));
+  const arm = () => {
+    clearTimeout(idle);
+    idle = setTimeout(() => {
+      const record = active;
+      if (!record || busy || retired) return;
+      active = undefined;
+      record.service.close();
+      void record.host.stop();
+    }, idleMs);
+    idle.unref?.();
+  };
   async function launch() {
     if (retired) throw Error('Harness stopped');
     controller = new AbortController();
@@ -54,13 +100,14 @@ export function workbenchSettings({startHost, onChange}) {
       role: 'settings', signal: controller.signal});
     if (retired) { await host.stop(); throw Error('Harness stopped'); }
     const service = startHarnessSettings({child: host.child});
-    const stopWatching = service.subscribe(onChange);
     const record = {host, service};
+    const stopWatching = service.subscribe(() => { void refresh(record).finally(() => onChange?.()); });
     host.exited.then(() => { stopWatching(); service.close(); if (active === record) active = undefined; });
     // Defaults are in place before the page sees this Host; a Host that could not seed them is not kept.
     try { await seedDefaults(path.dirname(host.work), service); }
     catch (error) { stopWatching(); service.close(); await host.stop(); throw error; }
     active = record;
+    await refresh(record);
     return record;
   }
   async function get() {
@@ -69,20 +116,34 @@ export function workbenchSettings({startHost, onChange}) {
     if (!opening) opening = launch().finally(() => { opening = undefined; });
     return opening;
   }
+  async function using(work) {
+    busy++;
+    try { return await work(await get()); } finally { busy--; arm(); }
+  }
   return {
-    // Current values for a case Host about to start (starting the settings Host if needed).
-    async caseSettings() { const {service} = await get(); return caseSettingsFrom(await service.read()); },
+    // Current values for a case Host about to start: the saved copy, or the settings Host when there is none.
+    async caseSettings() {
+      if (retired) throw Error('Harness stopped');
+      const saved = await readSnapshot(snapshotFile);
+      if (saved) return saved;
+      return using(async ({service}) => {
+        await writing;
+        return caseSettingsFrom(await service.read());
+      });
+    },
     async request(action, value, isCurrent) {
       if (!isCurrent()) throw Error('Settings client is no longer available');
-      const {service} = await get();
-      if (retired || !isCurrent()) throw Error('Settings client is no longer available');
-      if (action === 'read') return service.read();
-      if (action === 'change') return service.change(value);
-      if (action === 'history') return service.history(value);
-      throw Error('Unknown settings operation');
+      return using(async ({service}) => {
+        if (retired || !isCurrent()) throw Error('Settings client is no longer available');
+        if (action === 'read') return service.read();
+        if (action === 'change') return service.change(value);
+        if (action === 'history') return service.history(value);
+        throw Error('Unknown settings operation');
+      });
     },
     async dispose() {
       retired = true;
+      clearTimeout(idle);
       controller?.abort();
       await opening?.catch(() => {});
       const record = active;
