@@ -154,11 +154,14 @@ export async function createGateway({ backendOrigin, bootstrap, startHost }) {
         if (!/^[1-9][0-9]*$/.test(caseId)) throw Error('Invalid case');
         const response=await fetch(backendOrigin+'/api/cases',{headers:{[desktopHeader]:bootstrap},redirect:'error',signal:abort.signal});
         if (!response.ok) throw Error('Case unavailable');
-        const selected=(await response.json()).find(c=>String(c.id)===caseId);
+        const cases=await response.json();
+        const selected=cases.find(c=>String(c.id)===caseId);
         if (!selected || !selected.created_at) throw Error('Case unavailable');
         await Promise.all(priorStops);
         abort.signal.throwIfAborted();
-        return startHost({caseId,identity:id+'-'+caseId+'-'+selected.created_at,signal:abort.signal});
+        const caseKey=caseId+'-'+selected.created_at;
+        await startHost.purge?.(new Set(cases.map(c=>String(c.id)+'-'+c.created_at)));
+        return startHost({caseId,caseKey,identity:id+'-'+caseKey,signal:abort.signal});
       })();
       view.binding=binding;
       try { binding.host=await binding.opening; abort.signal.throwIfAborted(); return binding.path; }

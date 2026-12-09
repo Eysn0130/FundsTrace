@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { once } from 'node:events';
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
@@ -63,11 +63,17 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     }});
     overlay='- id: agent-default-model\n  config:\n    provider: '+localProvider+'\n    model: '+localModel.model+'\n';
   }
-  return async ({caseId,identity,signal})=>{
+  // Homes of deleted cases (or replaced case incarnations) are removed once nothing runs in them.
+  const homes=new Map();
+  const startHost=async ({caseId,caseKey=caseId,identity,signal})=>{
     // Reopen history only for this window and the same case incarnation.
     const digest=createHash('sha256').update(identity).digest('hex');
     const home=path.join(await realpath(temporaryRoot),'agent-case-'+digest);
     await mkdir(home,{mode:0o700,recursive:true});
+    const record=homes.get(home) ?? {caseKey,running:0};
+    homes.set(home,record); record.running++;
+    let released=false;
+    const release=()=>{ if(!released){released=true;record.running--;} };
     const work=path.join(home,'workspace'),temp=path.join(home,'tmp');
     await Promise.all([work,temp].map(p=>mkdir(p,{mode:0o700,recursive:true})));
     // Harness loads <DSH_HOME>/AGENTS.md as the user-global instruction; the workspace stays clean.
@@ -104,9 +110,17 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       const ready=once(child,'message',{signal:deadline});
       const first=await Promise.race([ready,exited.then(()=>[])]);
       if(first[0]?.type!=='fundstrace-policy-ready') throw Error('Harness offline policy unavailable');
-      return {port,peer,stop,readback:first[0].readback};
-    } catch(error) {await stop();throw error;}
+      return {port,peer,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
+    } catch(error) {try{await stop();}finally{release();}throw error;}
   };
+  startHost.purge=async liveKeys=>{
+    for (const [home,record] of homes) {
+      if (liveKeys.has(record.caseKey) || record.running) continue;
+      homes.delete(home);
+      await rm(home,{recursive:true,force:true});
+    }
+  };
+  return startHost;
 }
 
 /** File rules for the embedded Agent: small local models otherwise invent roots such as /workspace. */
