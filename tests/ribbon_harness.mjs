@@ -484,3 +484,52 @@ test('the workspace-view menu remains reachable through ribbon collapse and grap
   }
   assert.equal(h.events.length, 0, 'opening workspace views does not emit a graph editing command');
 });
+
+test('the horizontal rail follows the visible command row and releases the wheel at its edges', () => {
+  const h = harness(), row = h.node('ribbonPanel-common'), compact = h.node('ribbonCompact');
+  const rail = h.node('ribbonScroll');
+  for (const [viewport, width, fullWidth] of [[row, 600, 1000], [compact, 600, 680]]) {
+    viewport.clientWidth = width;
+    viewport.scrollWidth = fullWidth;
+    let x = 0;
+    Object.defineProperty(viewport, 'scrollLeft', {
+      get: () => x,
+      set: value => { x = Math.max(0, Math.min(viewport.scrollWidth - viewport.clientWidth, value)); },
+    });
+  }
+  h.api.activateTab('common');
+  assert.equal(rail.hidden, false);
+  assert.equal(rail.max, '400');
+  assert.equal(rail.getAttribute('aria-controls'), row.id);
+  const wheel = options => row.fire('wheel', { cancelable: true, deltaY: 3, deltaMode: 1, ...options });
+  assert.ok(wheel().prevented);
+  row.fire('scroll');
+  assert.equal(rail.value, '48');
+  for (const modifier of ['ctrlKey', 'metaKey', 'shiftKey', 'altKey']) {
+    assert.ok(!wheel({ [modifier]: true }).prevented);
+  }
+  assert.ok(!wheel({ deltaX: 5 }).prevented);
+  rail.value = rail.max; rail.fire('input');
+  assert.equal(row.scrollLeft, 400);
+  assert.ok(!wheel().prevented, 'already at the right edge');
+  h.api.setCollapsed(true);
+  assert.equal(rail.getAttribute('aria-controls'), compact.id);
+  assert.equal(rail.max, '80');
+  rail.fire('keydown', { key: 'ArrowRight' });
+  assert.equal(compact.scrollLeft, 40);
+  h.api.setCollapsed(false);
+  assert.equal(rail.value, '400', 'the native scroller owns its position');
+  rail.focus(); row.clientWidth = 1000; h.notifySlotResize();
+  assert.equal(rail.hidden, true);
+  assert.equal(h.doc.activeElement, h.node('ribbonTab-common'));
+});
+
+test('overflow rail floats over the command gutter without adding toolbar height', () => {
+  const css = readFileSync(new URL('../static/style.css', import.meta.url), 'utf8');
+  const rule = css.match(/#ribbonScroll \{([^}]*)\}/)[1];
+  assert.match(rule, /position: absolute;/);
+  assert.match(rule, /border: 0;/);
+  assert.match(rule, /background: transparent;/);
+  assert.doesNotMatch(css, /--ribbon-rail-height/);
+  assert.match(css, /#ribbonScroll::-webkit-slider-runnable-track \{[^}]*background: transparent;/);
+});

@@ -798,7 +798,12 @@ SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "
                    # v2 (F69) adds the reversal marks; v1 sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2"}),
                    # long_number_reading.POLICY (F12).
-                   "xlsx_long_numbers": frozenset({"xlsx-long-number-reading-v1"})}
+                   "xlsx_long_numbers": frozenset({"xlsx-long-number-reading-v1"}),
+                   # The ordinary profile a table was decoded under before it was
+                   # selected into a family that keeps its own reading (F74).
+                   "table_decoding": frozenset({"funds-trace-table-v69", "funds-trace-table-v70",
+                                                "funds-trace-table-v110", "funds-trace-table-v148",
+                                                "funds-trace-table-v158", "funds-trace-table-v159"})}
 
 
 def valid_readings(readings):

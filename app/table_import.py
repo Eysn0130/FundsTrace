@@ -8282,7 +8282,13 @@ def parse(source, *, _structure_reading=False, _source_name="", _long_numbers=Tr
           long_number_reading.recording() as long_numbers):
         plan = _parse_entry(source, **options)
     if isinstance(plan, dict):
-        plan[table_structure_reading.PLAN_FLAG] = enabled
+        # A table selected into a profile that keeps its own reading (a
+        # dedicated family, F74) was decoded by this reading but its rows were
+        # not read by it: it records how it was decoded, not this reading.
+        rows_read = enabled and plan.get("profile", profile) in READING_PROFILES
+        plan[table_structure_reading.PLAN_FLAG] = rows_read
+        if enabled and not rows_read and plan.get("profile") not in CSV_DIRECT_ORIGINAL_PROFILES:
+            plan[table_structure_reading.DECODED_AS] = profile
         plan[CELL_PLAN_FLAG] = cell_reading_on()
         plan[long_number_reading.PLAN_FLAG] = bool(_long_numbers)
         if long_numbers[0]:
