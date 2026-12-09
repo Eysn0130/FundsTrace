@@ -439,7 +439,7 @@ def _clock(fact):
     return datetime.fromisoformat(fact["time"])
 
 
-def _chain_movements(facts, unlocated, breaks):
+def _chain_movements(facts, unlocated, breaks, ranks=None):
     """{(path, row): signed movement} the shared balance chain proves (F16).
 
     One stream per region, own account, card and currency, in physical row
@@ -450,7 +450,9 @@ def _chain_movements(facts, unlocated, breaks):
     (``breaks``; a decided plain row of a pair is offered only its proven
     movement) and a balance outside the ordinary vocabulary
     (``chain_balance`` false) break the chain in place; a region holding an
-    unplaced data row (``unlocated``) is not read.
+    unplaced data row (``unlocated``) is not read. ``ranks``, when given,
+    receives each placed row's proven posting place: {(path, row):
+    (segment, rank)}.
     """
     from . import balance_chain
     regions = defaultdict(list)
@@ -480,11 +482,14 @@ def _chain_movements(facts, unlocated, breaks):
                 entry = balance_chain.Entry(Decimal(fact["balance"]), options,
                                             balance_chain.clock(stamp, bool(fact.get("utc"))))
             rows.append((key, fact, entry))
-        for stream in balance_chain.streams(rows).values():
+        for number, stream in enumerate(balance_chain.streams(rows).values()):
             chain = balance_chain.analyse(entry for _, entry in stream)
-            for (fact, _), movement in zip(stream, chain.movement):
+            for index, ((fact, _), movement) in enumerate(zip(stream, chain.movement)):
                 if fact is not None and movement:
                     proven[fact["path"], fact["row"]] = movement
+                if fact is not None and ranks is not None and chain.segment[index] is not None:
+                    ranks[fact["path"], fact["row"]] = ((fact["path"], fact["header"], number, chain.segment[index]),
+                                                        chain.rank[index])
             # A reversal reads its own movement from the row right before it,
             # strictly earlier, whose balance is readable (a refused pair's
             # original fell 100 -> 89, the reversal rose 89 -> 99: 10.00
@@ -501,6 +506,8 @@ def _chain_movements(facts, unlocated, breaks):
                 if (earlier["amount"] == fact["amount"] and not earlier.get("reversal")
                         and earlier["status"] != DECIDED):
                     continue  # A possible original: never read against.
+                if earlier["status"] == "other" or earlier.get("status_unknown"):
+                    continue  # Frozen, authorised only or not read: no balance to read from.
                 if (fact["path"], fact["row"]) not in breaks and not earlier.get("reversal") \
                         and (earlier["path"], earlier["row"]) not in breaks:
                     continue  # An ordinary link: the chain itself read it.
@@ -520,8 +527,7 @@ def chain_breaks(facts, paired=()):
     as this reading recognises it: a row of a pair, and a reversal with each
     row beside it with its amount and no direction of its own (a possibly
     reversed row) or another row with its amount and transaction number,
-    which is then of the class too. "Beside" reads rows sharing one clock
-    alike in either written order (_beside). A
+    which is then of the class too. A
     decided plain row of a pair keeps its proven movement in the chain
     (_chain_movements); a reversal with no possible original is read like
     any row. The import's chain pass reads it for rows whose
@@ -645,20 +651,30 @@ def _tied(members, index):
     return start, end
 
 
-def _before(members, index):
-    """The rows that may be the one just before members[index]: the row
-    before its clock, and every row sharing its clock, tried on both sides
-    (review of 2668a06, high 2: a table written in either order reads alike)."""
+def _readings(members, index, ranks, placed):
+    """[(row just before, balance before that row)] members[index] may be
+    posted after. A shared clock says only that the order is unknown, not
+    that any tied row is adjacent (review of da73867, high A): the balance
+    chain's proven posting order (``ranks``) gives the one reading; without
+    it the written order is read forward (index - 1, index - 2) and, inside
+    the shared clock, backward (index + 1, index + 2)."""
+    fact = members[index]
+    if (place := ranks.get((fact["path"], fact["row"]))) and (before := placed.get((place[0], place[1] - 1))):
+        prior = placed.get((place[0], place[1] - 2))
+        return [(before, prior["balance"] if prior else None)]
+    found = []
+    if index >= 1:
+        found.append((members[index - 1], members[index - 2]["balance"] if index >= 2 else None))
     start, end = _tied(members, index)
-    return [*members[max(start - 1, 0):start], *(members[i] for i in range(start, end + 1) if i != index)]
+    if index + 1 <= end:
+        found.append((members[index + 1], members[index + 2]["balance"] if index + 2 <= end else None))
+    return found
 
 
 def _beside(members, index):
-    """The rows that may be just beside members[index]: just before or after
-    its clock, and every row sharing its clock."""
-    start, end = _tied(members, index)
-    return [*members[max(start - 1, 0):start], *(members[i] for i in range(start, end + 1) if i != index),
-            *members[end + 1:end + 2]]
+    """The rows just beside members[index] in its ledger, before and after:
+    read alike in either written order."""
+    return [*members[max(index - 1, 0):index], *members[index + 1:index + 2]]
 
 
 def _same_number(members, fact):
@@ -679,18 +695,21 @@ def _partners(first, second, majorities, read=None):
             and not first["refund"] and not second["refund"])
 
 
-def _reversal_pairs(facts, majorities, paired, proven=None):
+def _reversal_pairs(facts, majorities, paired, proven=None, ranks=None):
     """F69: the original of each reversal row D6's shared number did not pair:
     the issued number its own text names (原交易流水号), else the row just
     before it in its ledger whose balance it returns (same amount, the
     balance back where it was before that row). Rows sharing a clock are
-    tried on both sides and pair only when one fits (_before). A reversal
+    read by the chain's proven posting order, else forward and backward in
+    the written order, and pair only when one row fits (_readings). A reversal
     the balance chain proves (``proven``) reads in that direction, not by its
     sign (review of 2668a06, high 4: -10.00 冲正 that brings 90 back to 100
     is received)."""
     found = {}
     taken = set(paired)
-    proven = proven or {}
+    proven, ranks = proven or {}, ranks or {}
+    by_key = {(fact["path"], fact["row"]): fact for fact in facts}
+    placed = {place: by_key[key] for key, place in ranks.items() if key in by_key}
 
     def read(fact):
         movement = proven.get((fact["path"], fact["row"])) if fact.get("reversal") else None
@@ -701,7 +720,6 @@ def _reversal_pairs(facts, majorities, paired, proven=None):
             found[one["path"], one["row"]] = other["row"]
             taken.add((one["path"], one["row"]))
     for members in _scopes(facts):
-        position = {id(item): place for place, item in enumerate(members)}
         for index, fact in enumerate(members):
             key = fact["path"], fact["row"]
             if not fact.get("reversal") or key in taken or not _pairable(fact):
@@ -717,17 +735,16 @@ def _reversal_pairs(facts, majorities, paired, proven=None):
             if not fact.get("strong_reversal", True) or fact["balance"] is None:
                 continue  # The balance alone pairs only a strong reversal word.
             fits = []
-            for before in _before(members, index):
+            for before, prior in _readings(members, index, ranks, placed):
+                if before.get("before_balance") is not None:
+                    prior = before["before_balance"]
                 if ((before["path"], before["row"]) in taken or before.get("reversal")
-                        or before["amount"] != fact["amount"] or before["balance"] is None or not _pairable(before)
-                        or not _partners(fact, before, majorities, read)):
+                        or before["amount"] != fact["amount"] or None in (prior, before["balance"])
+                        or not _pairable(before) or not _partners(fact, before, majorities, read)):
                     continue
-                priors = ([before["before_balance"]] if before.get("before_balance") is not None
-                          else [item["balance"] for item in _before(members, position[id(before)])
-                                if item is not fact and item["balance"] is not None])
-                if any(Decimal(fact["balance"]) == Decimal(prior)
-                       and (Decimal(before["balance"]) - Decimal(prior)).copy_abs() == Decimal(fact["amount"])
-                       for prior in priors):
+                if (Decimal(fact["balance"]) == Decimal(prior)
+                        and (Decimal(before["balance"]) - Decimal(prior)).copy_abs() == Decimal(fact["amount"])
+                        and before not in fits):
                     fits.append(before)
             if len(fits) == 1:
                 pair(fact, fits[0])
@@ -749,8 +766,7 @@ def _roles(facts, paired):
 
 def _unmatched_marks(facts, paired, outcomes, included):
     """F69: a reversal row left without its original is marked so, and each
-    row just beside it in its ledger (either side of a shared clock) or under
-    its own number, with an equal amount and no direction, is marked as
+    row just beside it in its ledger or under its own number, with an equal amount and no direction, is marked as
     possibly reversed by it. included: the reversal rows to mark."""
     marks = {}
 
@@ -849,7 +865,9 @@ def decide(facts, unlocated):
     majorities = _column_majorities(facts)
     # A registered strict-pairing format pairs the rows it reads (held or
     # coded rows) itself; D6 never pairs those again, so a pair it refuses is
-    # not formed here (weaker evidence never overturns a stronger refusal).
+    # not formed here; a refusal made before any original was read (an
+    # unsigned negative, or no original found) is no refusal of a pair, and
+    # the balance pairing may still pair it (resolve_strict, "rescue").
     # Every other row of such a table pairs by D6 as anywhere (review H1, 乙).
     # F69: a held row the strict grammar does not claim as a cancellation
     # (冲销, 抹账, 退汇, a reversal naming its original) is not read by it:
@@ -861,8 +879,9 @@ def decide(facts, unlocated):
     if PAIRS:
         # The direction the chain proves for a reversal, before the balance
         # pairs it (high 4): read with the D6 pairs and reversal class broken.
-        early = _chain_movements(facts, unlocated, chain_breaks(facts, paired))
-        paired.update(_reversal_pairs(unwatched, majorities, paired, early))
+        ranks = {}
+        early = _chain_movements(facts, unlocated, chain_breaks(facts, paired), ranks)
+        paired.update(_reversal_pairs(unwatched, majorities, paired, early, ranks))
     # The partner each watched row would have by D6: a pair the strict
     # pairing then refuses is counted by its proven directions and marked.
     candidates = _pairs([fact for fact in facts if fact.get("strict")], majorities) if PAIRS else {}
@@ -998,7 +1017,7 @@ def decide(facts, unlocated):
     # The original each strict-read reversal would have by the steps after
     # the shared number, if the strict pairing finds none (review F69, 乙).
     by_fact = {(fact["path"], fact["row"]): fact for fact in facts}
-    rescue = ({key: partner for key, partner in _reversal_pairs(facts, majorities, paired).items()
+    rescue = ({key: partner for key, partner in _reversal_pairs(facts, majorities, paired, early, ranks).items()
                if watched(by_fact[key]) or watched(by_fact[key[0], partner])} if PAIRS else {})
     overrides, fallback = changed(final), changed(fallback)
     if (not overrides and not status_final and not fallback and not candidates and not marks and not held_marks

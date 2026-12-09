@@ -423,6 +423,8 @@ def _facts_hold(record, key):
 _KEPT_FAILURES = frozenset(("cancellation_unlocated_record", "cancellation_missing_scope"))
 # No original found: no evidence against a pair (review F69, 乙).
 _NO_ORIGINAL = frozenset(("cancellation_missing_reference", "cancellation_reference_not_unique"))
+# The other validation issues of a row refused before its original was read.
+_UNSIGNED_ISSUES = frozenset(("negative_amount", "missing_direction"))
 
 
 def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, csv_format=None):
@@ -466,10 +468,23 @@ def resolve_strict(part, payload, reparse, *, record, allow_feedback28=False, cs
     # Review (F69, 乙): a pairing that found no original (no number, or one
     # not shared by exactly two rows) proves nothing against a pair; the
     # one reversal recognition's other steps may pair the row then.
+    # A row the pairing refused only as an unsigned negative (no direction
+    # written: cancellation_validation_failed beside negative_amount and
+    # missing_direction alone) was refused before any original was read:
+    # no evidence against a pair either (review of da73867, high B).
+    def unread(row):
+        found = by_row.get(row)
+        issues = [issue for issue in (found["details"].get("validation_issues", "") if found else "").split(",")
+                  if issue]
+        reasons = [issue for issue in issues if issue.startswith("cancellation_")]
+        if not reasons or reasons[0] in _NO_ORIGINAL:
+            return True
+        return (reasons[0] == "cancellation_validation_failed"
+                and set(issues) - set(reasons) <= _UNSIGNED_ISSUES)
     rescued = {}
     for key, partner in fallback.get("rescue", {}).items():
         reasons = {failure(key[1]), failure(partner)} - {None}
-        if (key[1] not in paired and partner not in paired and reasons and reasons <= _NO_ORIGINAL
+        if (key[1] not in paired and partner not in paired and reasons and unread(key[1]) and unread(partner)
                 and key[1] not in rescued and partner not in rescued):
             rescued[key[1]], rescued[partner] = partner, key[1]
     rescue_roles = {}

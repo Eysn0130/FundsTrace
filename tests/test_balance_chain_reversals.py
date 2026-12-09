@@ -275,3 +275,69 @@ def test_a_standalone_32_column_table_with_a_refused_reversal_round_trips_a_pack
     restored = case_packages.import_package(case_packages.export_package(cid)[0])["case_id"]
     assert client.get(f"/api/v1/cases/{restored}/stats").json()["amount_totals"] == \
         client.get(f"/api/v1/cases/{cid}/stats").json()["amount_totals"]
+
+
+# Review of da73867 ------------------------------------------------------
+
+def _dated(rows, head=_PLAIN):
+    """A plain table of one date (no posting order written), one own account."""
+    return (head + "".join(f"2026-01-01,{number},SYN-OWN,SYN-COUNTER,{flag},{amount},{balance},CNY,{summary}\n"
+                           for number, flag, amount, balance, summary in rows)).encode()
+
+
+_FAR = [("SYN-A0", "进", "5.00", "115.00", "转账"), ("SYN-M", "出", "20.00", "95.00", "转账"),
+        ("SYN-X", "进", "10.00", "105.00", "转账"), ("SYN-N", "进", "20.00", "125.00", "转账"),
+        ("SYN-R", "进", "-10.00", "115.00", "冲正"), ("SYN-L", "出", "2.00", "113.00", "转账")]
+_TWO_PAIRS = [("SYN-W", "出", "1.00", "100.00", "转账"), ("SYN-A", "出", "10.00", "90.00", "转账"),
+              ("SYN-R1", "", "-10.00", "100.00", "冲正"), ("SYN-B", "出", "10.00", "90.00", "转账"),
+              ("SYN-R2", "", "-10.00", "100.00", "冲正"), ("SYN-L", "出", "2.00", "98.00", "转账")]
+_DECOYS = [("SYN-W", "出", "1.00", "100.00", "转账"), ("SYN-X", "出", "10.00", "90.00", "转账"),
+           ("SYN-Y", "进", "10.00", "100.00", "转账"), ("SYN-A", "出", "10.00", "90.00", "转账"),
+           ("SYN-R", "", "-10.00", "100.00", "冲正"), ("SYN-L", "出", "2.00", "98.00", "转账")]
+
+
+@pytest.mark.parametrize("carrier", CARRIERS)
+@pytest.mark.parametrize("rows,total,pairs", [(_FAR, "67.00", 0), (_TWO_PAIRS, "3.00", 4), (_DECOYS, "23.00", 2)],
+                         ids=["far-row", "two-pairs", "decoys"])
+def test_a_shared_date_is_no_adjacency_and_reads_alike_in_either_order(client, make_case, carrier, rows, total, pairs):
+    """High A and medium 1: one date proves no posting order, and makes no
+    two rows adjacent. SYN-X is three rows before the reversal and never its
+    original: 5 + 20 + 10 + 20 + 10 + 2 = 67.00, as with times. Two equal
+    pairs each pair their own row before: 1 + 2 = 3.00. Equal decoys stay
+    counted: 1 + 10 + 10 + 2 = 23.00. Written ascending or descending alike."""
+    for label, written in ((" ascending", rows), (" descending", rows[::-1])):
+        records, totals = carried(client, make_case, _dated(written), carrier, label)
+        assert sum(reason == "reversal_pair" for _, _, reason in records) == pairs, (label, records)
+        assert totals == [{"currency": "CNY", "amount": total}], label
+
+
+@pytest.mark.parametrize("carrier", CARRIERS)
+def test_a_32_column_reversal_without_a_flag_pairs_by_the_balance(client, make_case, carrier):
+    """High B: the strict pairing refuses the unsigned negative before reading
+    any original (cancellation_validation_failed beside negative_amount and
+    missing_direction); that is no evidence against a pair, so the balance
+    pairs SYN-R with SYN-A (90 back to 100): 1 + 2 = 3.00."""
+    rows = [transaction(),
+            transaction(**{"交易时间": "2026-01-01 10:01:00", "交易金额": "10.00", "交易余额": "90.00",
+                           "交易流水号": "SYN-A"}),
+            transaction(**{"交易时间": "2026-01-01 10:02:00", "交易金额": "-10.00", "收付标志": "", "摘要说明": "冲正",
+                           "交易余额": "100.00", "交易流水号": "SYN-R"}),
+            transaction(**{"交易时间": "2026-01-01 10:03:00", "交易金额": "2.00", "交易余额": "98.00",
+                           "交易流水号": "SYN-L"})]
+    records, totals = carried(client, make_case, rows, carrier)
+    assert {(3, "non_transaction", "reversal_pair"), (4, "non_transaction", "reversal_pair")} <= records
+    assert totals == [{"currency": "CNY", "amount": "3.00"}]
+
+
+@pytest.mark.parametrize("carrier", CARRIERS)
+@pytest.mark.parametrize("summary", ["冻结", "预授权"])
+def test_a_reversal_never_reads_its_movement_from_a_row_of_unknown_effect(client, make_case, carrier, summary):
+    """Medium 2: the row right before the reversal is a hold whose effect on
+    the money is unknown (unknown_status); its balance is no reference, so
+    the reversal of SYN-P waits as SYN-P does: 7 + 2 = 9.00."""
+    rows = _gap_rows(True)
+    rows[2]["摘要说明"] = summary
+    records, totals = carried(client, make_case, rows, carrier)
+    assert (4, "unresolved", "unknown_status") in records
+    assert not any(row == 5 and disposition == "imported" for row, disposition, _ in records)
+    assert totals == [{"currency": "CNY", "amount": "9.00"}]
