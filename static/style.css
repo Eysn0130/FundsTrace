@@ -480,8 +480,9 @@ input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent);
 #ribbonCompact .ribbon-divider { height: 23px; }
 #ribbonCompact .ribbon-expand-button { display: none; }
 /* Classic (always shown) scrollbars: macOS overlay scrollbars hide until scrolled, so a clipped ribbon gave no hint it scrolls. */
-.ribbon-panel::-webkit-scrollbar, #ribbonCompact::-webkit-scrollbar { height: 8px; }
-.ribbon-panel::-webkit-scrollbar-thumb, #ribbonCompact::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 6px; }
+.ribbon-panel::-webkit-scrollbar, #ribbonCompact::-webkit-scrollbar { height: 6px; background: transparent; }
+.ribbon-panel::-webkit-scrollbar-thumb, #ribbonCompact::-webkit-scrollbar-thumb { background: color-mix(in srgb, var(--border-strong) 70%, transparent) padding-box; border: 1.5px solid transparent; border-radius: 6px; }
+.ribbon-panel::-webkit-scrollbar-thumb:hover, #ribbonCompact::-webkit-scrollbar-thumb:hover { background-color: var(--muted); border-width: 1px; }
 
 .ribbon-divider { flex: 0 0 1px; width: 1px; height: 39px; background: var(--surface-raised); margin: 0 2px; }
 .ribbon-expand-button { margin-left: auto; align-self: stretch; min-width: 120px; border: 0; border-left: 1px solid var(--border-strong); border-radius: 0; background: var(--surface-control); color: var(--text-primary); font-size: 12px; padding: 4px 10px; }
