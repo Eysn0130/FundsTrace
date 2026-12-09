@@ -431,6 +431,9 @@ function composerSkin(ctx) {
     `${C} [class*="_trailing"]{grid-area:trail;display:flex!important;align-items:center;gap:6px;min-width:0}`,
     `${C} [aria-label^="选择模型"] svg{width:13px!important;height:13px!important}`,
     `${C} [aria-label^="访问模式"] [class*="_chevron"]{display:none!important}`,
+    // The model trigger ends in the confirmed design's small down chevron, which does not flip while the menu is open.
+    `${C} [data-slot="conversation.input.model"] [class*="_trigger"] [class*="_chevron"]{display:none!important}`,
+    `${C} [data-slot="conversation.input.model"] [class*="_trigger"]::after{content:"";flex:none;width:13px;height:13px;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7.8 9.6 4.2 4.5 4.2-4.5'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m7.8 9.6 4.2 4.5 4.2-4.5'/%3E%3C/svg%3E") center/contain no-repeat}`,
     `${C} button[class*="_primary"]{width:28px!important;height:28px!important;border-radius:50%!important;background:var(--ft-action-fill)!important;color:var(--ft-action-on)!important;box-shadow:inset 0 1px #ffffff26}`,
     `${C} button[class*="_primary"]:hover:enabled{background:var(--ft-action-hover)!important}`,
     `${C} button[class*="_primary"]:disabled{background:color-mix(in srgb,var(--ft-action-fill) 32%,var(--ft-composer-face))!important;color:var(--ft-muted)!important;box-shadow:none;opacity:1!important}`,
@@ -458,6 +461,9 @@ function composerSkin(ctx) {
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) :is([role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]){min-height:32px!important;padding:4px 8px!important;border-radius:7px!important;font-size:var(--ft-font-size-body)!important;gap:8px}',
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) :is([role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]):is(:hover,:focus-visible,[aria-checked=true],[class*="_selected"]){background:var(--ft-selection-surface)!important;color:var(--ft-text-primary)!important}',
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) svg{width:15px;height:15px}',
+    // Values and arrows in menu rows are secondary, as in the confirmed model menu.
+    'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) [class*="_cellValue"]{color:var(--ft-text-subtle)!important;font-size:var(--ft-font-size-meta)!important}',
+    'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) svg[class*="_cellChevron"]{width:12px;height:12px;color:var(--ft-text-subtle)}',
     `${C} [class*="_modes"] button{min-height:28px;padding:0 5px!important;border-radius:7px!important;background:transparent!important;color:var(--ft-muted)!important;font-size:var(--ft-font-size-meta)!important}`,
     `${C} [class*="_modes"] button:is(:hover,:focus-visible,[aria-expanded=true]){color:var(--ft-text-primary)!important;background:var(--ft-selection-surface)!important}`,
     ...attachmentTiles(),
@@ -559,6 +565,8 @@ function attachmentTiles() {
     `${card} [class*="_icon"]{width:24px!important;height:24px!important;background:var(--ft-tile-glyph) center/24px 24px no-repeat}`,
     `${card} [class*="_icon"] > *{display:none!important}`,
     `${card} :is([class*="_body"],[class*="_retry"]){display:block!important;padding:0!important;min-width:0}`,
+    // The name sits on the tile's bottom padding like the design (upstream's body keeps a taller line box).
+    `${card} [class*="_body"]{display:block!important;flex:none!important;height:12px!important;min-height:0!important;line-height:12px!important;padding:0!important;margin:0!important;gap:0!important}`,
     `${card} [class*="_name"]{display:block;font-size:9px!important;line-height:12px!important;font-weight:400!important;color:var(--ft-muted)!important;padding:0!important}`,
     `${card} [class*="_meta"]{display:none!important}`,
     `${card} [class*="_metaFailed"]{display:block!important;font-size:9px!important;line-height:12px!important;color:var(--ft-state-danger)!important}`,
@@ -583,7 +591,11 @@ function attachmentTiles() {
     `${image} [class*="_thumbnail"]{width:56px!important;height:56px!important;border:0!important;border-radius:12px!important;box-shadow:inset 0 0 0 1px var(--ft-border)}`,
     `${image} [class*="_remove"]{color:#fff!important;background:#222a3580!important}`,
     `${image} [class*="_progressTrack"]{left:6px!important;right:6px!important;bottom:4px!important}`,
-    `${image} [class*="_thumbnailFailed"]{box-shadow:inset 0 0 0 1px var(--ft-state-danger)}`,
+    // A failed image looks like a failed file tile: plain tile, red text inside, remove button showing; clicking it still retries.
+    `${image} [class*="_thumbnailFailed"]{position:relative;background:transparent!important;box-shadow:inset 0 0 0 1px var(--ft-border);cursor:pointer}`,
+    `${image} [class*="_thumbnailFailed"] :is(img,[class*="_failureGlyph"]){display:none!important}`,
+    `${image} [class*="_thumbnailFailed"]::before{content:"读取失败\\A点击重试";white-space:pre;position:absolute;left:6px;bottom:4px;text-align:start;font-size:9px;line-height:12px;color:var(--ft-state-danger)}`,
+    `${image}:has([class*="_thumbnailFailed"]) [class*="_remove"]{color:var(--ft-state-danger)!important;background:color-mix(in srgb,var(--ft-text-primary) 12%,transparent)!important}`,
     '@media (prefers-reduced-motion:reduce){html[data-ft-embed=""] [data-slot="conversation.input.attachments"] [class*="_card"]{animation:none!important;--ft-tile:99}}',
     `@media (forced-colors:active){${card}{border:1px solid CanvasText!important}}`,
   ];
