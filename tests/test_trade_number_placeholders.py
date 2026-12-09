@@ -106,7 +106,8 @@ BOTH = [
 ]
 
 
-@pytest.mark.parametrize("carrier", ["table", "zip-each", "zip-one"])
+# The directory entry too: a path that stopped writing source_field_evidence would fail here.
+@pytest.mark.parametrize("carrier", ["table", "zip-each", "zip-one", "directory"])
 @pytest.mark.parametrize("numbers,expected", BOTH,
                          ids=["blank-wu", "dash-na", "nocolumn-dash", "dash-nocolumn", "dash-blank-real", "two-dashes-blank"])
 def test_a_case_whose_placeholder_rows_were_joined_restores_from_its_own_package(
