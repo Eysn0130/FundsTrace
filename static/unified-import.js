@@ -56,6 +56,7 @@
         : value.items.find(row => row.case_id === String(context.caseId) && (['parsing', 'importing'].includes(row.stage) || row.stage === 'error' && row.error_code === 'import_interrupted'));
       // An import the last stop interrupted is redone once at start. Its line follows its own
       // completion, whatever the dialog does meanwhile; only a case change ends the wait.
+      if (!importId) void noticeReread(context);
       if (!importId) for (const row of value.items) {
         if (row.case_id === String(context.caseId) && row.resumed_after_restart
           && ['parsing', 'importing', 'done'].includes(row.stage) && !resumeNoticed(context, row.import_id)) void noticeResumed(context, row);
@@ -66,6 +67,35 @@
       }
       else if (importId) toast('未找到当前案件的导入记录，请从导入记录中核对。', 'err');
     } catch (failure) { if (token === intent && current(context)) toast(String(failure.message).slice(0, 180), 'err'); }
+  }
+  // After an upgrade the service re-reads the case's retained originals (P5). Its summary
+  // is said once per revision; details and the revert are in the case's import records.
+  const rereadKey = context => 'fundsTrace.rereadNotices.' + String(context.caseId);
+  const rereadWatched = new Set();
+  async function noticeReread(context) {
+    const path = '/api/v1/cases/' + encodeURIComponent(context.caseId) + '/reread';
+    // One watcher per case binding: the records are read again on every dialog.
+    const watch = String(context.caseId) + ':' + String(context.generation);
+    if (rereadWatched.has(watch)) return;
+    rereadWatched.add(watch);
+    let status;
+    try {
+      // Marked pending before the first screen, then running: followed until it ends, however
+      // long a large case takes, backing off to one read a minute (review L7). A case change ends it.
+      for (let delay = 2000; ; delay = Math.min(delay * 2, 60000)) {
+        const response = await fetch(path);
+        if (!response.ok || !current(context)) return;
+        status = await response.json();
+        if (status.case_id !== String(context.caseId) || !['pending', 'running'].includes(status.state)) break;
+        await new Promise(resolve => setTimeout(resolve, delay));
+        if (!current(context)) return;
+      }
+    } finally { rereadWatched.delete(watch); }
+    if (!status || status.case_id !== String(context.caseId) || status.state !== 'current' || !status.message || !status.summary) return;
+    const mark = String(status.generation) + ':' + String(status.summary.completed_at_utc);
+    try { if (localStorage.getItem(rereadKey(context)) === mark) return; } catch { /* said again when storage is unavailable */ }
+    toast(String(status.message).slice(0, 200) + ' 可在“案件与导入 → 导入记录”中查看明细或退回。');
+    try { localStorage.setItem(rereadKey(context), mark); } catch { /* said again when storage is unavailable */ }
   }
   const RESUMED_LINE = '该导入曾因程序关闭中断，重启后已用保存的原文件自动完成，未重复入账';
   const resumedKey = context => 'fundsTrace.resumedImportNotices.' + String(context.caseId);

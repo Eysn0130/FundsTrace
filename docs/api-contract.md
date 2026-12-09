@@ -20,6 +20,10 @@ React 工作台使用 `/api/v1`，G6 工作区继续使用兼容 `/api`。`app/a
 | `POST /cases/{case_id}/imports/{import_id}/preview` | `RepreviewRequest`，`mode/mapping` | `ImportPreview` |
 | `POST /cases/{case_id}/imports/{import_id}/commit` | `CommitRequest` | `CommitStarted`，`started` |
 | `GET /cases/{case_id}/imports/{import_id}` | 无 | `ImportJob`，进度、结果或安全错误提示 |
+| `GET /cases/{case_id}/reread` | 无 | `RereadStatus`：升级后重读（P5）的状态、进度、按原行与币种的变化摘要、需要重新预览的原件、能否退回 |
+| `POST /cases/{case_id}/reread/revert` | 无 | `RereadStatus`；恢复上一修订，案件重读后又被写入或程序已再次更新时 409 `reread_revert_blocked` |
+| `POST /cases/{case_id}/reread/apply` | 可选 `RereadApplyRequest`（`force_large`） | `RereadStatus`；按当前版本重新重读，只能从退回、排队、失败、需要核对、大案件等待、等待导入状态发起，含用户退回过的代次；后台忙时 `queued=true`，后台这一轮会接着读它；有导入进行中时 409；超过案件包成员上限的大案件不带 `force_large=true` 时 409 `reread_deferred` |
+| `POST /cases/{case_id}/reread/sources/{source_id}/preview` | 无 | `ImportPreview`；重读留下待核对的原件按“没有旧登记的全新上传”预览，得到用户自己的普通导入会话（出现在导入记录、按主账号勾选、走历史复核、中断后按 F45 重做）；确认提交时在同一写入事务里撤回旧登记，画布引用和认定按原行迁到新登记 |
 
 表中路径均追加在 `/api/v1` 后。契约完整字段见 [OpenAPI](../contracts/openapi-v1.json) 和由同一 schema 生成的 [TypeScript](../contracts/api-v1.d.ts)。
 

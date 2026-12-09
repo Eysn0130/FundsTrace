@@ -954,8 +954,93 @@ class ImportSession(ContractModel):
     recoverable: bool
     resumed_after_restart: bool = False
     resumed_notice: str | None = None
+    upgrade_reread: bool = False
+    upgrade_reverted: bool = False
     request: ImportSavedRequest | None
     result: ImportResult | None
+
+
+class RereadFact(ContractModel):
+    amount: str
+    currency: str | None
+    payer_account: str | None
+    payee_account: str | None
+    trade_time: str | None
+    balance: str | None
+
+
+class RereadRow(ContractModel):
+    """One original row the re-read changed, named by its original (file, member, digest prefix, row)."""
+    filename: str
+    member_path: str
+    original: str
+    source_row: int
+    change: Literal["added", "removed", "changed", "display", "other"]
+    before: RereadFact | None
+    after: RereadFact | None
+
+
+class RereadCurrency(ContractModel):
+    currency: str
+    added: int
+    removed: int
+    changed: int
+    added_amount: str
+    removed_amount: str
+
+
+class RereadSkippedSource(ContractModel):
+    source_id: str
+    filename: str
+    reason: str
+    rows: int | None = None
+
+
+class RereadSummary(ContractModel):
+    """``added``, ``removed``, ``changed`` and ``total`` count distinct flows, as the currency
+    lines do; ``display`` and ``other`` count original rows; ``sources`` counts originals."""
+    added: int
+    removed: int
+    changed: int
+    display: int = 0
+    other: int
+    sources: int = 0
+    total: int
+    verdicts_to_confirm: int
+    by_currency: list[RereadCurrency]
+    rows: list[RereadRow]
+    skipped_sources: list[RereadSkippedSource]
+    generation: int
+    completed_at_utc: str
+    restored: bool = False
+
+
+class RereadApplyRequest(ContractModel):
+    """``force_large``: re-read a case too large for one package member now; its package
+    cannot be exported until case packages split large tables."""
+    force_large: bool = False
+
+
+class RereadProgress(ContractModel):
+    done: int
+    total: int
+
+
+class RereadStatus(ContractModel):
+    """Re-reading retained originals after an interpretation upgrade (P5)."""
+    case_id: Identifier
+    generation: int
+    state: Literal["none", "pending", "running", "current", "reverted", "failed", "waiting", "review", "deferred"]
+    progress: RereadProgress | None
+    summary: RereadSummary | None
+    message: str | None
+    revert_available: bool
+    revert_blocked: str | None
+    needs_review: list[RereadSkippedSource]
+    queued: bool | None = None
+    large: bool = False
+    rereadable: int | None = None
+    restoring: bool = False
 
 
 class ImportSessionList(ContractModel):

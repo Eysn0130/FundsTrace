@@ -11,14 +11,14 @@ from urllib.parse import quote
 from fastapi.routing import APIRoute
 from starlette.exceptions import HTTPException
 
-from app.services import assistance, cases, imports, import_ready_evidence, import_report
+from app.services import assistance, cases, imports, import_ready_evidence, import_report, upgrade_reread
 from app import diagnostics, evidence_resolution, table_import
 from .models import SubaccountColumnAction, ReportedResidenceAction, OpeningReplyAction
 from .models import (ApiError, Case, CaseCreate, CaseList, CaseStats, CommitRequest,
                      CommitStarted, FlowPage, ImportJob, ImportPreview, RepreviewRequest,
                      ImportSessionList, CleanupRequest, CleanupResult, FlowSourceList, ImportRecordPage, ImportReviewPage, ResolutionRegistry)
 from .models import ImportReport, ImportReportIntegrity, ImportReportRecords, ImportReportAccountOptions, ImportSourceMetadata, WithdrawnImport
-from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage
+from .models import MirrorDecisionRequest, MirrorDecisionResult, MirrorPairPage, RereadApplyRequest, RereadStatus
 from .models import SameSideDecisionRequest, SameSideDecisionResult, SameSidePairPage
 from .models import ImportRowCompareRequest, ImportRowComparison, ImportSignedAmountReview
 from .models import (ImportRecordedClock, ImportRecordedClockRequest, ImportReadyEvidence, ImportReadyProposal, ImportReadyProposalRequest, ImportReadyReadRequest,
@@ -316,6 +316,29 @@ def report(case_id: CaseId, source_id: ImportId):
 @router.post("/cases/{case_id}/imports/cleanup", response_model=CleanupResult, operation_id="v1_cleanup_uploads")
 def cleanup(case_id: CaseId, body: CleanupRequest):
     return imports.cleanup_uploads(case_id=case_id, dry_run=body.dry_run)
+
+
+@router.get("/cases/{case_id}/reread", response_model=RereadStatus, operation_id="v1_reread_status")
+def reread_status(case_id: CaseId):
+    return upgrade_reread.status(int(case_id))
+
+
+@router.post("/cases/{case_id}/reread/revert", response_model=RereadStatus, operation_id="v1_reread_revert")
+def reread_revert(case_id: CaseId):
+    return upgrade_reread.revert(int(case_id))
+
+
+@router.post("/cases/{case_id}/reread/apply", response_model=RereadStatus, operation_id="v1_reread_apply")
+def reread_apply(case_id: CaseId, body: RereadApplyRequest | None = None):
+    return upgrade_reread.apply(int(case_id), force_large=bool(body and body.force_large))
+
+
+@router.post("/cases/{case_id}/reread/sources/{source_id}/preview", response_model=ImportPreview,
+             operation_id="v1_reread_review_preview")
+async def reread_review_preview(case_id: CaseId, source_id: ImportId):
+    """Preview an original the re-read left for review; confirming it replaces its old registration."""
+    with imports._naming_redo_preview():
+        return await imports._execute_preview(upgrade_reread.review_preview_sync, int(case_id), source_id)
 
 
 @router.get("/cases/{case_id}/resolution", response_model=ResolutionRegistry, operation_id="v1_resolution")

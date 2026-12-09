@@ -1591,11 +1591,13 @@ def _former_note(plan, pos, row, kind):
         details["reason"] = (details.get("reason", "") + " " + note).strip()
 
 
-def held_rows(case, plan, rows, session, snapshot, *, commit=False):
+def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=()):
     """Rows of this upload to hold, and how the others meet registered flows.
 
     ``commit``: the binding that writes; only it reads every row's number
     cells for the case (a preview compares registered rows by theirs).
+    ``excluded``: registered sources this upload is about to replace (an
+    upgrade re-read, app/services/upgrade_reread.py); their rows are not met.
     """
     plan.pop("_card_posting_keys",None)
     plan.pop("_card_existing_postings",None)
@@ -1608,6 +1610,11 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     plan.pop("_former_fold_rows",None)
     plan.pop(FRESH_HOLD,None)
     if not rows or not session or session["suffix"] not in SUFFIXES:
+        if commit and session and session["suffix"] in SUFFIXES:
+            # No comparable row to read: the commit read every member it has
+            # (none), so the source records the duplicate reading as one with
+            # rows does (table_import.source_readings, upgrade_reread).
+            plan[NUMBER_MEMBERS] = []
         return set()
     archived = session["suffix"] == _ZIP
     # Occurrence and trial sources keep their own registered identities. The
@@ -1674,7 +1681,8 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         join import_records r on r.case_id=f.case_id and r.source_id=f.source_id and r.record_no=f.source_row
         join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path and m.role='table'
         where v.case_id=? and r.disposition in ('imported','duplicate')
-        """, [*args, case])
+        """ + (" and f.source_id not in (select unnest(?::varchar[]))" if excluded else ""),
+        [*args, case, *([sorted(excluded)] if excluded else [])])
     history = defaultdict(list)
     previous = {}
     # Registered record keys of table sources, and the sources registered as
