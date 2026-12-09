@@ -38,8 +38,7 @@ window.__ModuleLoader__.load({
           'html[data-ft-embed] [data-content-phase=hero] [data-composer-seat] :is([class*="_hero"],[class*="_composerHero"],[class*="_root"]){height:auto!important;padding-bottom:0!important}',
           'html[data-ft-embed] [data-content-phase=hero] [data-composer-seat] [class*="_heroWorkspaceRow"]{display:none!important}',
           'html[data-ft-embed] [data-conversation-scroll]{padding-top:var(--agent-chrome-inset,0px)}',
-          // Messages scrolled under the panel header (avatar and buttons) fade out instead of showing through it.
-          'html[data-ft-embed=""] [data-conversation-scroll]{-webkit-mask-image:linear-gradient(to bottom,transparent 0,transparent calc(var(--agent-chrome-inset,0px) - 2px),#000 calc(var(--agent-chrome-inset,0px) + 14px));mask-image:linear-gradient(to bottom,transparent 0,transparent calc(var(--agent-chrome-inset,0px) - 2px),#000 calc(var(--agent-chrome-inset,0px) + 14px))}',
+          // Messages scrolled under the panel header show through its translucent veil (the confirmed #164 look); no mask here.
           'html[data-ft-embed] [data-content-phase]:not([data-content-phase=hero]) [data-composer-seat]{padding-bottom:var(--agent-composer-inset,0px)}',
         ].join('\n');
         if (previewing) style.textContent += [
@@ -398,7 +397,7 @@ function composerSkin(ctx) {
     // Image 1: the capsule sits 11px from both panel edges; the right side gives back the scroller's stable gutter.
     'html[data-ft-embed=""] [data-content-phase]:not([data-content-phase=hero]) [data-slot="conversation.composer.bar"] > [class*="_root"]{padding-inline:11px max(0px,calc(11px - (100vw - 100%)))!important;padding-bottom:0!important}',
     `${C}{display:grid!important;grid-template-columns:44px minmax(0,1fr) auto;grid-template-areas:"attach draft trail";align-items:center;gap:0;`
-      + 'min-height:44px;padding:0 8px 0 0!important;border-radius:35px!important;border:1px solid var(--ft-composer-edge)!important;'
+      + 'min-height:44px;padding:0 8px 0 0!important;border-radius:35px!important;corner-shape:round!important;border:1px solid var(--ft-composer-edge)!important;'
       + 'background:var(--ft-composer-face)!important;box-shadow:0 3px 10px -5px var(--ft-shadow-color)!important;transition:border-radius .18s}',
     `${C} > :is([class*="_row"],[class*="_accessory"]),${C} [class*="_tools"]:not([hidden]){display:contents!important}`,
     `${C} [class*="_tools"][hidden]{display:none!important}`,
@@ -546,7 +545,7 @@ function attachmentTiles() {
     `${A} [class*="_arrow"]{display:none!important}`,
     `${A} [class*="_item"]{height:56px!important}`,
     `${card}{--ft-tile-color:#989ca4;--ft-tile-glyph:${tileGlyph('document', '#989ca4')};position:relative;isolation:isolate;display:flex!important;flex-direction:column;justify-content:space-between;align-items:stretch!important;`
-      + 'gap:0!important;width:56px!important;height:56px!important;padding:5px 6px 4px!important;border:0!important;border-radius:12px!important;background:transparent!important;box-shadow:inset 0 0 0 1px var(--ft-border);overflow:hidden}',
+      + 'gap:0!important;width:56px!important;height:56px!important;padding:5px 6px 4px!important;border:0!important;border-radius:12px!important;corner-shape:round!important;background:transparent!important;box-shadow:inset 0 0 0 1px var(--ft-border);overflow:hidden}',
     `${card} [class*="_icon"]{width:24px!important;height:24px!important;background:var(--ft-tile-glyph) center/24px 24px no-repeat}`,
     `${card} [class*="_icon"] > *{display:none!important}`,
     `${card} :is([class*="_body"],[class*="_retry"]){display:block!important;padding:0!important;min-width:0}`,

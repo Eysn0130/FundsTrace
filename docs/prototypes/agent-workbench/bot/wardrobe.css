@@ -18,7 +18,7 @@ dialog::backdrop{background:#0a0d1299}.panel{padding:20px 24px 23px}.toolbar{dis
 #hero .art{touch-action:manipulation;cursor:pointer}.heroedit{padding-bottom:6px}#hero h2{pointer-events:none}.option .art{pointer-events:none}.heroedit .art{width:110px}@media(max-width:470px){.movecards .art{width:41px}.heroedit .art{width:83px}}
 
 /* Fit the selected artwork into the existing floating header at native size. */
-.topbtn{height:100%;padding:0 10px;align-content:center}
+.topbtn{height:100%;padding:0 10px;align-content:center;color:var(--text-primary,var(--txt))}
 .topbtn .art{width:clamp(32px,calc(var(--bot-height) - 19px),62px)}
 .topbtn > span:last-child{font-size:12.5px;line-height:17px}
 .topbtn .pencil{right:0;top:1px}
