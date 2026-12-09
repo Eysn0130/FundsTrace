@@ -147,7 +147,6 @@ function harness({ width = 1000, height = 700, withForm = false, withRibbon = fa
     const tabs = add(tabbar, 'div', 'ribbonTabs');
     const panels = add(toolbar, 'div', 'ribbonPanels');
     const compact = add(toolbar, 'div', 'ribbonCompact'); compact.hidden = true;
-    add(toolbar, 'input', 'ribbonScroll', { type: 'range' }).hidden = true;
     compact.style.overflowX = 'auto'; compact.style.overflowY = 'hidden';
     const storage = add(toolbar, 'div', 'ribbonStorage'); storage.hidden = true;
     for (const name of ['common', 'trace', 'style', 'view']) {

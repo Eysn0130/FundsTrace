@@ -19,7 +19,6 @@ ipcRenderer.on(appearanceChannel, (_event, change) => {
   for (const callback of appearanceListeners) { try { callback(lastAppearance); } catch { /* One subscriber cannot interrupt delivery. */ } }
 });
 const preferences = Object.freeze({
-  changeAppearance: changes => ipcRenderer.sendSync(channel,'change-appearance','fund_appearance',changes),
   compareAndSetShortcuts: (expected, value) => ipcRenderer.sendSync(
     channel, 'compare-shortcuts', 'fund_conversation_shortcuts', [expected, value]) === true,
   getItem: key => ipcRenderer.sendSync(channel, 'get', String(key)),

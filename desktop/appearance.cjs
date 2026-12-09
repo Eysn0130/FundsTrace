@@ -2,7 +2,8 @@
 
 const CHANNEL = 'funds-trace:appearance';
 const ARGUMENT = '--funds-appearance=';
-const { readAppearance, DEFAULT_APPEARANCE: DEFAULT } = require('./preferences.cjs');
+const DEFAULT = Object.freeze({ version: 1, theme: 'dark', accent: 'blue', translucency: false });
+const { readAppearance } = require('./preferences.cjs');
 
 function resolveAppearance(value, systemDark = true) {
   const preference = readAppearance(JSON.stringify(value)) || DEFAULT;

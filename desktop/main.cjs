@@ -368,7 +368,7 @@ else {
       ipcMain.on(CHANNEL, (event, operation, key, value) => {
         const result = preferenceRequest(preferences, event, origin, owned, operation, key, value);
         event.returnValue = result;
-        if (key === 'fund_appearance' && (result === true || operation === 'change-appearance' && typeof result === 'string')) applyAppearance();
+        if (result === true && key === 'fund_appearance' && ['set', 'remove'].includes(operation)) applyAppearance();
       });
       const updatesEnabled = app.isPackaged && process.platform === 'win32' && !synthetic;
       updateService = updates.updateController({

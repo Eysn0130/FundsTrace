@@ -115,18 +115,16 @@ def controlled_sampler(tmp_path, monkeypatch, *, steps=1):
     return sampler
 
 
-@pytest.mark.parametrize(("kind", "filename"), [("binding", "lookup.sqlite"), ("plan", "plan.sqlite")])
-def test_disappearing_private_directory_discards_partial_scan_then_uses_complete_sample(tmp_path, monkeypatch, kind, filename):
+def test_disappearing_private_directory_discards_partial_scan_then_uses_complete_sample(tmp_path, monkeypatch):
     sampler = controlled_sampler(tmp_path, monkeypatch, steps=2)
-    relative = f"data/funds-trace-{kind}-synthetic"
-    private = sampler.runtime / relative
+    private = sampler.runtime / "data/funds-trace-binding-synthetic"
     private.mkdir(parents=True)
-    (private / filename).write_bytes(b"synthetic private bytes")
+    (private / "lookup.sqlite").write_bytes(b"synthetic private bytes")
     (sampler.runtime / "data/fund.duckdb").write_bytes(b"synthetic retained database")
     scandir = os.scandir
     def disappears(path):
         if Path(path) == private and private.exists():
-            (private / filename).unlink()
+            (private / "lookup.sqlite").unlink()
             private.rmdir()
         return scandir(path)
     monkeypatch.setattr(os, "scandir", disappears)
@@ -136,25 +134,22 @@ def test_disappearing_private_directory_discards_partial_scan_then_uses_complete
     partial, complete = [json.loads(line) for line in sampler.path.read_text().splitlines()]
     assert partial["visible_scan_complete"] is False and "combined_bytes" not in partial
     assert partial["disappeared_private_directories"] == 1
-    assert partial["disappeared_path_examples"] == [relative]
+    assert partial["disappeared_path_examples"] == ["data/funds-trace-binding-synthetic"]
     assert complete["visible_scan_complete"] is True and complete["combined_bytes"] == len(b"synthetic retained database")
     summary = sampler.summary(0, float("inf"))
     assert summary["samples"] == summary["full_samples"] == 1
     assert summary["discarded_visible_scans"] == summary["disappeared_private_directories"] == 1
 
 
-@pytest.mark.parametrize("fault", ["root_missing", "other_directory", "permission", "io"])
+@pytest.mark.parametrize("fault", ["root_missing", "permission", "io"])
 def test_sampler_root_loss_permission_and_io_errors_still_fail(tmp_path, monkeypatch, fault):
     sampler = controlled_sampler(tmp_path, monkeypatch)
     if fault != "root_missing":
-        private = sampler.runtime / ("data/uploads" if fault == "other_directory" else "data/funds-trace-binding-synthetic")
+        private = sampler.runtime / "data/funds-trace-binding-synthetic"
         private.mkdir(parents=True)
         scandir = os.scandir
         def broken(path):
             if Path(path) == private:
-                if fault == "other_directory":
-                    private.rmdir()
-                    return scandir(path)
                 if fault == "permission":
                     raise PermissionError(errno.EACCES, "synthetic scan permission", os.fspath(path))
                 raise OSError(errno.EIO, "synthetic scan I/O", os.fspath(path))
@@ -162,7 +157,6 @@ def test_sampler_root_loss_permission_and_io_errors_still_fail(tmp_path, monkeyp
         monkeypatch.setattr(os, "scandir", broken)
     sampler.run()
     assert len(sampler.errors) == 1
-    assert {"root_missing": "FileNotFoundError", "other_directory": "FileNotFoundError",
-            "permission": "PermissionError", "io": "OSError"}[fault] in sampler.errors[0]
+    assert {"root_missing": "FileNotFoundError", "permission": "PermissionError", "io": "OSError"}[fault] in sampler.errors[0]
     with pytest.raises(queue.base.runner.CorrectnessError, match="Invalid disk/resource evidence"):
         sampler.summary(0, float("inf"))

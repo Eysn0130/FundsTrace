@@ -5,7 +5,6 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { pageAllowed } = require('./host-policy.cjs');
 const CHANNEL = 'funds-trace:preferences';
-const DEFAULT_APPEARANCE = Object.freeze({version:1,theme:'dark',accent:'blue',translucency:false});
 const labels = new Set(['money', 'time', 'summary', 'currency']);
 const keys = new Set(['fund_case', 'fund_edge_type', 'fund_show_ids', 'fund_show_photos', 'fund_edge_label', 'fund_edge_labels', 'fund_sidebar_width', 'fund_appearance', 'fund_minimap_expanded', 'fund_conversation_shortcuts']);
 
@@ -113,15 +112,6 @@ function preferenceRequest(store, event, origin, owned, operation, key, value) {
   if (!sender || sender.isDestroyed() || !owned.has(sender.id) || !frame || frame !== sender.mainFrame || !pageAllowed(frame.url, origin)) return null;
   if (typeof key !== 'string' || !keys.has(key)) return null;
   if (operation === 'get') return store.getItem(key);
-  if(operation === 'change-appearance' && key === 'fund_appearance'){
-    if(!value || typeof value !== 'object' || Array.isArray(value))return null;
-    const fields=Object.keys(value);
-    if(!fields.length || !fields.every(k=>k==='translucency' ? typeof value[k]==='boolean' :
-      (k==='theme'||k==='accent') && typeof value[k]==='string' && value[k].length<=16))return null;
-    const current=readAppearance(store.getItem(key)) || DEFAULT_APPEARANCE;
-    const merged=JSON.stringify({...current,...value});
-    return readAppearance(merged) && store.setItem(key,merged) ? merged : null;
-  }
   if (key === 'fund_conversation_shortcuts') {
     return operation === 'compare-shortcuts' && Array.isArray(value) && value.length === 2
       && value[0] === store.getItem(key) && validConversationShortcuts(value[1]) && store.setItem(key, value[1]);
@@ -131,4 +121,4 @@ function preferenceRequest(store, event, origin, owned, operation, key, value) {
   return null;
 }
 
-module.exports = { CHANNEL, DEFAULT_APPEARANCE, validPreference, preferenceStore, preferenceRequest, readWindowState, readAppearance };
+module.exports = { CHANNEL, validPreference, preferenceStore, preferenceRequest, readWindowState, readAppearance };
