@@ -52,6 +52,16 @@ VERSION = 2
 # The reading's name and version as a committed source records it
 # (importer.SOURCE_READINGS keeps every version a source may carry).
 READING = "amount-sign-reading-v2"
+# The name a committed source and a session's readings dictionary give it.
+RECEIPT_KEY = "amount_sign"
+
+
+def session_read(request):
+    """Whether a prepared session was read by the current amount-sign reading
+    (its readings dictionary, or the key sessions carried before it); a
+    re-read of the session uses that reading, never a reader's default (L8)."""
+    from .services.imports import _session_reading
+    return isinstance(request, dict) and _session_reading(request, RECEIPT_KEY) == VERSION
 SIGN_BASIS = "source_amount_sign"
 RUNNING_BASIS = "source_running_balance"
 WITNESS_BASIS = "same_entry_book_balances"

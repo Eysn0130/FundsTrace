@@ -57,7 +57,7 @@ def _prepared_direction(original, session, request, member, header, row, profile
             original, suffix=session["suffix"], profile=profile,
             voucher_reference=request.get("reference_policy") is not None,
             transaction_status_policy=request.get(imports._TRANSACTION_STATUS_POLICY),
-            _amount_sign=request.get(table_amount_sign.SESSION_KEY) == table_amount_sign.VERSION,
+            _amount_sign=table_amount_sign.session_read(request),
         )
     except table_import.TableImportError:
         return None

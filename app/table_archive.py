@@ -2293,6 +2293,7 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
         plan = _parse_with_notes(source, profile, upload_notes=upload_notes, **options)
     if isinstance(plan, dict):
         plan[table_import.table_structure_reading.PLAN_FLAG] = enabled
+        plan[table_import.CELL_PLAN_FLAG] = table_import.cell_reading_on()
     return plan
 
 

@@ -122,6 +122,7 @@ def _prepared_before_the_reading(database, view):
     stored = json.loads(database.q_raw("select request_json from import_sessions where import_id=?",
                                        [view["import_id"]])[0]["request_json"])
     stored.pop(table_amount_sign.SESSION_KEY, None)
+    (stored.get("_readings") or {}).pop(table_amount_sign.RECEIPT_KEY, None)
     database.x("update import_sessions set request_json=? where import_id=?",
                [json.dumps(stored, ensure_ascii=False), view["import_id"]])
 
@@ -234,20 +235,25 @@ def test_strict_feedback_route_freezes_old_reader_and_can_archive_new_status(cli
     case = make_case("Synthetic strict feedback status")
     old_view = preview(client, case, payload, "synthetic.zip")
     assert old_view["feedback"]["profile"] == feedback_import.PROFILE
-    # v9 (2026-12-04) reads statuses as tables do (D1/F4) and the trial's
-    # literal policy reads the same way: the failure did not happen, 77 is
-    # unclear, 01 and a blank cell on a complete row count.
-    ruled = {"failed_transaction": 1, "transaction_valid": 2, "unknown_status": 1, "invalid_currency": 1}
+    assert feedback_import.PROFILE in feedback_import.SPELLING_PROFILES
+    # v11 reads currencies as v9 does (a blank currency is CNY, list F9) and
+    # statuses as tables do (D1/F4): the failure did not happen, 77 is
+    # unclear; 01 and the blank cells of complete rows (SYN-F2, and SYN-F5
+    # now that its blank currency is CNY) count.
+    ruled = {"failed_transaction": 1, "transaction_valid": 3, "unknown_status": 1}
     assert old_view["feedback"]["reason_counts"] == ruled
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     old_result = complete(client, case, old_view)
-    assert old_result["stage"] == "done" and old_result["result"]["ok"] == 2
+    assert old_result["stage"] == "done" and old_result["result"]["ok"] == 3
     old_restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
-    assert len(client.get(f"/api/v1/cases/{old_restored}/flows", params={"granularity": "observations"}).json()["items"]) == 2
+    assert len(client.get(f"/api/v1/cases/{old_restored}/flows", params={"granularity": "observations"}).json()["items"]) == 3
 
     fresh_case = make_case("Synthetic policy-bound strict feedback status")
     view = preview(client, fresh_case, payload, "synthetic.zip")
-    assert view["feedback"]["reason_counts"] == ruled
+    # Bound to the trial's literal status policy, the strict route keeps SYN-F5's
+    # blank currency unread and reads statuses as tables do.
+    assert view["feedback"]["reason_counts"] == {
+        "failed_transaction": 1, "transaction_valid": 2, "unknown_status": 1, "invalid_currency": 1}
     assert view["feedback"]["currency_totals"] == {"CNY": "4.04"}
     import_preview_cache.discard(view["import_id"])
     job = complete(client, fresh_case, view)

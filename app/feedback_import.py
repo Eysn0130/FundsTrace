@@ -14,12 +14,13 @@ import io
 import json
 import re
 import stat
+import struct
 import threading
 import zipfile
 import zlib
 
 from app.feedback_cancellations import CancellationIndex, Observation, PAIR_FIELDS, POLICY, cancellation_text
-from . import source_transaction_status, table_amount_sign, table_status
+from . import money, source_transaction_status, table_amount_sign, table_status, table_time_formats
 
 
 # Rule changes must not give unchanged physical occurrences new identities.
@@ -32,12 +33,28 @@ CURRENCY_PROFILE = "funds-trace-bank-feedback-v5"
 EVIDENCE_PROFILE = "funds-trace-bank-feedback-v6"
 MICROSECOND_PROFILE = "funds-trace-bank-feedback-v7"
 MICROSECOND_EVIDENCE_PROFILE = "funds-trace-bank-feedback-v8"
-# The amount-sign reading (D4, 2026-12-04): a negative with 出 or no flag is a
-# booked outflow of its absolute value; against 进/入 it is a sign conflict.
-SIGNED_PROFILE = "funds-trace-bank-feedback-v9"
-SIGNED_EVIDENCE_PROFILE = "funds-trace-bank-feedback-v10"
+# v7 plus the ordinary CNY spellings and a blank currency read as CNY, keeping
+# the written value, and the ordinary time spellings of the table reader
+# (maintainer rulings 2026-12-02 and lists F9/F10, 2026-12-04).
+SPELLING_PROFILE = "funds-trace-bank-feedback-v9"
+# v9 plus the intake's member isolation (archive-member-isolation-v1): system
+# metadata (__MACOSX/, ._*, .DS_Store, Thumbs.db) is skipped, a member that
+# cannot be read is listed as not imported and the rest of the package imports.
+ISOLATION_PROFILE = "funds-trace-bank-feedback-v10"
+ISOLATION_PROFILES = frozenset({ISOLATION_PROFILE})
+MEMBER_ISOLATION_POLICY = "archive-member-isolation-v1"
+SPELLING_PROFILES = frozenset({SPELLING_PROFILE, *ISOLATION_PROFILES})
+MICROSECOND_PROFILES = frozenset({MICROSECOND_PROFILE, MICROSECOND_EVIDENCE_PROFILE, *SPELLING_PROFILES})
+# v10 plus the amount-sign reading (D4, 2026-12-04): a negative with 出 or no
+# flag is a booked outflow of its absolute value; against 进/入 it is a sign
+# conflict; one blank status rule. v12 is the same reading over the
+# directory-evidence package (v8).
+SIGNED_PROFILE = "funds-trace-bank-feedback-v11"
+SIGNED_EVIDENCE_PROFILE = "funds-trace-bank-feedback-v12"
 SIGNED_PROFILES = frozenset({SIGNED_PROFILE, SIGNED_EVIDENCE_PROFILE})
-MICROSECOND_PROFILES = frozenset({MICROSECOND_PROFILE, MICROSECOND_EVIDENCE_PROFILE, *SIGNED_PROFILES})
+ISOLATION_PROFILES = ISOLATION_PROFILES | {SIGNED_PROFILE}
+SPELLING_PROFILES = SPELLING_PROFILES | {SIGNED_PROFILE}
+MICROSECOND_PROFILES = MICROSECOND_PROFILES | SIGNED_PROFILES
 EVIDENCE_PROFILES = frozenset({EVIDENCE_PROFILE, MICROSECOND_EVIDENCE_PROFILE, SIGNED_EVIDENCE_PROFILE})
 # New uploads read with the amount-sign reading; earlier versions replay as saved.
 PROFILE = SIGNED_PROFILE
@@ -147,9 +164,16 @@ def max_records(profile):
     return EVIDENCE_MAX_RECORDS if profile in EVIDENCE_PROFILES else TEXT_MAX_RECORDS if profile in TEXT_PROFILES else MAX_RECORDS
 
 
-def currency_details(raw):
-    """The v5 closed currency contract, never a general ISO or symbol guess."""
+def currency_details(raw, *, cny_spellings=False):
+    """The v5 closed currency contract, never a general ISO or symbol guess.
+
+    With ``cny_spellings`` (v9) a CNY spelling (人民币, 156, 本币, CNH, rmb,
+    ＣＮＹ ...) and a blank cell are CNY too; the written value is kept.
+    """
     canonical = "CNY" if raw == "RMB" else raw if raw in SUPPORTED_CURRENCIES | {"AUD"} else None
+    if canonical is None and cny_spellings and (not raw or money.cny_spelling(raw)):
+        return {"source_currency": raw, "canonical_currency": "CNY",
+                "currency_basis": "blank_currency_cny" if not raw else "cny_spelling"}
     if canonical is None:
         return None
     return {"source_currency": raw, "canonical_currency": canonical,
@@ -168,7 +192,75 @@ def record_key(member_path: str, member_sha256: str, source_row: int, identity_d
     return hashlib.sha256(framed.encode("utf-8")).hexdigest()
 
 
-def _validate_members(archive, profile=PROFILE):
+def system_metadata(path):
+    """Finder/Explorer bookkeeping files carry no statement content."""
+    parts = path.rstrip("/").split("/")
+    return "__MACOSX" in parts[:-1] or parts[-1].startswith("._") or parts[-1].casefold() in {".ds_store", "thumbs.db"}
+
+
+# A member's own unreadable content (v10 isolates it); package budgets and
+# unsafe, encrypted or dishonest entries still refuse the whole package.
+_MEMBER_READ_ERRORS = frozenset(("non_csv_member", "invalid_encoding", "binary_member", "invalid_csv", "field_size",
+                                 "missing_header", "duplicate_header", "unknown_schema", "csv_width"))
+# v10 registers every member it does not import as an "attachment" member with
+# one record: system metadata as auxiliary, any other as unresolved with its
+# reason ("invalid_archive": its data failed the CRC or decompression).
+ATTACHMENT_ROLE = "attachment"
+NOT_IMPORTED_REASONS = frozenset({"system_metadata", "invalid_archive", *_MEMBER_READ_ERRORS})
+
+
+class _DamagedMember(zipfile.BadZipFile):
+    """A member whose headers opened but whose data failed its CRC or decompression."""
+
+
+def _refusal(not_imported):
+    """The code refusing a v10 package that has no member left to import."""
+    codes = [code for _, _, code in sorted(not_imported) if code != "system_metadata"]
+    return codes[0] if codes else "non_csv_member"
+
+
+def is_attachment(record):
+    """A record registering a member v10 did not import; never a transaction record."""
+    return record["details"].get("role") == ATTACHMENT_ROLE
+
+
+def attachment_details(reason):
+    metadata = reason == "system_metadata"
+    return {"role": ATTACHMENT_ROLE, "financial_effect": "not_a_flow" if metadata else "undetermined",
+            **({} if metadata else {"validation_issues": reason})}
+
+
+def _stored_digest(archive, info):
+    """SHA-256 of a member's bytes as the package stores them.
+
+    A member that is not imported is identified without being read through,
+    so one whose data fails its CRC still has a stable digest. Its local
+    header must name the same file as the central directory: a disagreement
+    is a structural error refusing the whole package.
+    """
+    stream = archive.fp
+    stream.seek(info.header_offset)
+    header = stream.read(30)
+    if len(header) != 30 or header[:4] != b"PK\x03\x04":
+        raise zipfile.BadZipFile("bad local header")
+    name_length, extra_length = struct.unpack("<2H", header[26:30])
+    name = stream.read(name_length)
+    if name != info.orig_filename.encode("utf-8" if info.flag_bits & 0x800 else "cp437"):
+        raise zipfile.BadZipFile("local header names another member")
+    stream.seek(extra_length, 1)
+    digest, remaining = hashlib.sha256(), info.compress_size
+    while remaining:
+        chunk = stream.read(min(remaining, 1024 * 1024))
+        if not chunk:
+            raise zipfile.BadZipFile("truncated member")
+        digest.update(chunk)
+        remaining -= len(chunk)
+    return digest.hexdigest()
+
+
+def _validate_members(archive, profile=PROFILE, *, not_imported=None):
+    """The data members to read; with ``not_imported`` (v10) system metadata is
+    skipped and a member that is not CSV is listed there instead of refusing."""
     member_limit = EVIDENCE_MAX_MEMBERS if profile in EVIDENCE_PROFILES else MAX_MEMBERS
     member_bytes = EVIDENCE_MAX_MEMBER_BYTES if profile in EVIDENCE_PROFILES else MAX_MEMBER_BYTES
     expanded_limit = EVIDENCE_MAX_EXPANDED_BYTES if profile in EVIDENCE_PROFILES else MAX_EXPANDED_BYTES
@@ -202,8 +294,14 @@ def _validate_members(archive, profile=PROFILE):
             # a data member. Reading it also applies ZIP/header integrity checks.
             _read_member(archive, info, 0)
             continue
+        if not_imported is not None and system_metadata(name):
+            not_imported.append((len(seen), name, "system_metadata"))
+            continue
         if not name.lower().endswith(".csv"):
-            raise FeedbackImportError("non_csv_member")
+            if not_imported is None:
+                raise FeedbackImportError("non_csv_member")
+            not_imported.append((len(seen), name, "non_csv_member"))
+            continue
         if info.file_size > member_bytes or info.file_size < 0:
             raise FeedbackImportError("member_size")
         expanded += info.file_size
@@ -211,7 +309,7 @@ def _validate_members(archive, profile=PROFILE):
             raise FeedbackImportError("expanded_size")
         data_infos.append(info)
     if not data_infos:
-        raise FeedbackImportError("non_csv_member")
+        raise FeedbackImportError(_refusal(not_imported) if not_imported else "non_csv_member")
     return data_infos
 
 
@@ -219,11 +317,17 @@ def _read_member(archive, info, expanded, profile=PROFILE):
     member_bytes = EVIDENCE_MAX_MEMBER_BYTES if profile in EVIDENCE_PROFILES else MAX_MEMBER_BYTES
     expanded_limit = EVIDENCE_MAX_EXPANDED_BYTES if profile in EVIDENCE_PROFILES else MAX_EXPANDED_BYTES
     chunks, size = [], 0
+    # Opening checks the local header against the central directory; an
+    # error there refuses the package. Only a failure reading the data marks
+    # this member as damaged (_DamagedMember).
     with archive.open(info, "r") as member:
         while True:
             # Reading through EOF checks ZIP CRC; the extra byte detects a
             # dishonest size or a resource-bound overrun before further work.
-            chunk = member.read(min(1024 * 1024, member_bytes - size + 1))
+            try:
+                chunk = member.read(min(1024 * 1024, member_bytes - size + 1))
+            except (zipfile.BadZipFile, zlib.error) as error:
+                raise _DamagedMember(str(error)) from None
             if not chunk:
                 break
             size += len(chunk)
@@ -362,7 +466,16 @@ def _money(value, field):
         return None, f"invalid_{field}"
 
 
-def _time(value, *, fractional=False):
+def _time(value, *, fractional=False, spellings=False):
+    """The closed time form; with ``spellings`` (v9) also its ordinary spellings (20240105 09:05:03,
+    2024年01月05日 09时05分03秒, 09.05.03, a 7-9 digit fraction kept to microseconds)."""
+    parsed = _closed_time(value, fractional=fractional)
+    if parsed is None and spellings and (plain := table_time_formats.plain_time(value)) is not None:
+        parsed = _closed_time(plain, fractional=fractional)
+    return parsed
+
+
+def _closed_time(value, *, fractional=False):
     pattern = _FRACTIONAL_TIME if fractional else _TIME
     if not pattern.fullmatch(value) or not 1900 <= int(value[:4]) <= 2100:
         return None
@@ -425,14 +538,16 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None, sta
         return None, "non_transaction", "failed_transaction", details, None
 
     currency = source["交易币种"]
-    normalized_currency = currency_details(currency) if profile in CURRENCY_PROFILES else None
+    normalized_currency = (currency_details(currency, cny_spellings=profile in SPELLING_PROFILES)
+                           if profile in CURRENCY_PROFILES else None)
     if normalized_currency is not None:
         details.update(normalized_currency)
         currency = normalized_currency["canonical_currency"]
     amount, amount_reason = _money(source["交易金额"], "amount")
     balance, balance_reason = (_money(source["交易余额"], "balance")
                                if source["交易余额"] else (None, None))
-    trade_time = _time(source["交易时间"], fractional=profile in MICROSECOND_PROFILES)
+    trade_time = _time(source["交易时间"], fractional=profile in MICROSECOND_PROFILES,
+                       spellings=profile in SPELLING_PROFILES)
     direction = {"进": "in", "入": "in", "出": "out"}.get(source["收付标志"])
     reasons = []
     # L5: a negative that carries reversal or refund wording is held, as in
@@ -525,10 +640,16 @@ def _transaction(source, profile=PROFILE, *, transaction_status_policy=None, sta
 
 def _cancellation_observation(source, record, profile=PROFILE):
     column = "交易账号" if source["交易账号"] else "交易卡号"
-    # Keep the physical source token as the cancellation scope, even when v5
-    # maps RMB to CNY for totals. Normalization never creates a cross-token pair.
-    scope = ((record["member_path"], column, source[column], source["交易币种"])
-             if source[column] and source["交易币种"] else None)
+    # Up to v8 the physical source token is the cancellation scope, even when
+    # v5 maps RMB to CNY for totals, so normalization never creates a
+    # cross-token pair. From v9 every CNY spelling and a blank cell are CNY
+    # for the import, so for its reversal pairing too (review of the F9
+    # change, medium 3); another currency keeps its own token.
+    currency = source["交易币种"]
+    if profile in SPELLING_PROFILES and (normalized := currency_details(currency, cny_spellings=True)):
+        currency = normalized["canonical_currency"]
+    scope = ((record["member_path"], column, source[column], currency)
+             if source[column] and currency else None)
     amount, amount_issue = _money(source["交易金额"], "amount")
     balance, balance_issue = _money(source["交易余额"], "balance")
     issues = record["details"].get("validation_issues", "").split(",")
@@ -540,7 +661,8 @@ def _cancellation_observation(source, record, profile=PROFILE):
                 and issues[0] in {"negative_reversal_text", "negative_revocation_text",
                                   "negative_reversal_revocation_text"}
                 and cancellation_text(source))
-    return Observation(record["record_no"], scope, source["交易流水号"], _time(source["交易时间"], fractional=profile in MICROSECOND_PROFILES),
+    return Observation(record["record_no"], scope, source["交易流水号"], _time(source["交易时间"], fractional=profile in MICROSECOND_PROFILES,
+                       spellings=profile in SPELLING_PROFILES),
                        amount if amount_issue is None else None,
                        balance if balance_issue is None and record["reason_code"] != "failed_transaction" else None,
                        {"进": "in", "入": "in", "出": "out"}.get(source["收付标志"]),
@@ -555,11 +677,16 @@ def refresh_stats(plan):
                            "non_transaction", "auxiliary", "cancelled"), 0)
     reasons, currency_totals, direction_totals = {}, {}, {}
     by_number = {}
+    attachments = 0
     for record in records:
-        counts[record["disposition"]] += 1
         reason = record["reason_code"]
         reasons[reason] = reasons.get(reason, 0) + 1
         by_number[record["record_no"]] = record
+        if is_attachment(record):
+            # Counted apart from the transaction totals (review of fa3ce0e, low 1).
+            attachments += 1
+            continue
+        counts[record["disposition"]] += 1
     for row in rows:
         currency, amount = row["currency"], row["amount"]
         currency_totals[currency] = _add_money(currency_totals.get(currency, Decimal(0)), amount)
@@ -567,14 +694,15 @@ def refresh_stats(plan):
         direction = details.get("resolved_direction") or {"进": "in", "入": "in", "出": "out"}[details["source_direction"]]
         totals = direction_totals.setdefault(currency, {"in": Decimal(0), "out": Decimal(0)})
         totals[direction] = _add_money(totals[direction], amount)
-    stats = {"total": len(records) - counts["auxiliary"], "ok": len(rows),
+    stats = {"total": len(records) - attachments - counts["auxiliary"], "ok": len(rows),
              "skipped": sum(counts[key] for key in ("review", "unresolved", "non_monetary",
                                                      "non_transaction", "cancelled")),
              "bad_examples": [{"source_row": record["record_no"], "reason": record["reason_code"],
                                "member_path": record["member_path"], "member_row": record["source_row"]}
-                              for record in records if record["disposition"] in ("review", "unresolved")][:3],
+                              for record in records if record["disposition"] in ("review", "unresolved")
+                              and not is_attachment(record)][:3],
              **{key: counts[key] for key in ("review", "non_transaction", "auxiliary", "non_monetary", "unresolved")},
-             "record_total": len(records), "members": len(plan["members"]), "reason_counts": reasons,
+             "record_total": len(records) - attachments, "members": len(plan["members"]), "reason_counts": reasons,
              "currency_totals": {key: format(value, ".2f") for key, value in currency_totals.items()},
              "currency_direction_totals": {
                  key: {direction: format(value, ".2f") for direction, value in totals.items()}
@@ -641,6 +769,8 @@ def parse(source, *, profile=PROFILE, transaction_status_policy=None) -> dict:
         source = _flatten_family(source)
     record_limit = max_records(profile)
     rows, records, members, contexts, accounts = [], [], [], [], {}
+    isolate = profile in ISOLATION_PROFILES
+    not_imported = [] if isolate else None
     cancellation_index = CancellationIndex() if profile in CANCELLATION_PROFILES else None
     expanded, transaction_total = 0, 0
     counts = {"accepted": 0, "review": 0, "non_transaction": 0, "auxiliary": 0,
@@ -650,14 +780,31 @@ def parse(source, *, profile=PROFILE, transaction_status_policy=None) -> dict:
         source.seek(0)
         with zipfile.ZipFile(source, "r") as archive:
             infos = (_validate_members(archive, profile) if profile in EVIDENCE_PROFILES
-                     else _validate_members(archive))
+                     else _validate_members(archive, not_imported=not_imported))
+            positions = {info.filename: position for position, info in enumerate(archive.infolist(), 1)}
             for info in infos:
-                payload, expanded = (_read_member(archive, info, expanded, profile) if profile in EVIDENCE_PROFILES
-                                     else _read_member(archive, info, expanded))
+                try:
+                    payload, expanded = (_read_member(archive, info, expanded, profile) if profile in EVIDENCE_PROFILES
+                                         else _read_member(archive, info, expanded))
+                    text, encoding = _decode(payload, profile=profile)
+                    table = _table(text, encoding, profile=profile)
+                    role, header = next(table)
+                    if isolate:
+                        # Read the whole member before any of its records counts.
+                        for _ in _table(text, encoding, profile=profile):
+                            pass
+                except FeedbackImportError as error:
+                    if not isolate or error.code not in _MEMBER_READ_ERRORS:
+                        raise
+                    not_imported.append((positions[info.filename], info.filename, error.code))
+                    continue
+                except _DamagedMember:
+                    if not isolate:
+                        raise
+                    # Damaged compressed data (a CRC mismatch) of this member alone.
+                    not_imported.append((positions[info.filename], info.filename, "invalid_archive"))
+                    continue
                 digest = hashlib.sha256(payload).hexdigest()
-                text, encoding = _decode(payload, profile=profile)
-                table = _table(text, encoding, profile=profile)
-                role, header = next(table)
                 status_filled = True
                 if profile in SIGNED_PROFILES and role == "transaction":
                     # One blank rule: a 交易是否成功 column blank throughout the
@@ -717,6 +864,21 @@ def parse(source, *, profile=PROFILE, transaction_status_policy=None) -> dict:
                         by_direction[context[2]] = _add_money(by_direction[context[2]], row["amount"])
                 # Do not retain previous members' raw payloads or cell rows.
                 del payload, text, table
+            if isolate:
+                if not members:
+                    raise FeedbackImportError(_refusal(not_imported))
+                for _, path, reason in sorted(not_imported):
+                    if len(records) + 1 > record_limit:
+                        raise FeedbackImportError("record_count")
+                    info = archive.getinfo(path)
+                    digest = _stored_digest(archive, info)
+                    members.append({"member_path": path, "role": ATTACHMENT_ROLE, "sha256": digest,
+                                    "size_bytes": info.file_size, "encoding": "binary", "row_count": 1})
+                    records.append({"record_no": len(records) + 1, "member_path": path, "source_row": 1,
+                                    "record_key": record_key(path, digest, 1),
+                                    "disposition": "auxiliary" if reason == "system_metadata" else "unresolved",
+                                    "reason_code": reason, "details": attachment_details(reason)})
+                    reason_counts[reason] = reason_counts.get(reason, 0) + 1
     except FeedbackImportError:
         raise
     except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, OSError,
@@ -743,19 +905,22 @@ def parse(source, *, profile=PROFILE, transaction_status_policy=None) -> dict:
         row["_record_key"] = record["record_key"]
     bad_examples = [{"source_row": record["record_no"], "reason": record["reason_code"],
                      "member_path": record["member_path"], "member_row": record["source_row"]}
-                    for record in records if record["disposition"] in ("review", "unresolved")][:3]
+                    for record in records if record["disposition"] in ("review", "unresolved")
+                    and not is_attachment(record)][:3]
     stats = {"total": transaction_total, "ok": len(rows),
              "skipped": counts["review"] + counts["unresolved"] + counts["non_monetary"] + counts["non_transaction"],
              "bad_examples": bad_examples, "review": counts["review"],
              "non_transaction": counts["non_transaction"], "auxiliary": counts["auxiliary"],
              "non_monetary": counts["non_monetary"], "unresolved": counts["unresolved"],
-             "record_total": len(records), "members": len(members),
+             "record_total": len(records) - len(not_imported or ()), "members": len(members),
              "reason_counts": reason_counts,
              "currency_totals": {key: format(value, ".2f") for key, value in currency_totals.items()},
              "currency_direction_totals": {
                  key: {direction: format(value, ".2f") for direction, value in totals.items()}
                  for key, totals in direction_totals.items()}}
     plan = {"profile": profile, "rows": rows, "records": records, "members": members, "stats": stats}
+    if isolate:
+        plan["not_imported"] = [{"member_path": path, "reason": reason} for _, path, reason in sorted(not_imported)]
     if profile in EVIDENCE_PROFILES:
         plan["_member_families"] = getattr(source, "_feedback_families", {})
     if cancellation_index is not None:

@@ -22,7 +22,7 @@ def list_load(database, cid):
                 "funds-trace-table-archive-v7", "funds-trace-table-archive-v8",
                 "funds-trace-table-archive-v9", "funds-trace-table-archive-v10",
                 "funds-trace-table-archive-v11", "funds-trace-bank-feedback-v6",
-                "funds-trace-bank-feedback-v8", "funds-trace-bank-feedback-v10",
+                "funds-trace-bank-feedback-v8", "funds-trace-bank-feedback-v12",
                 *[f"funds-trace-table-v{v}" for v in (41, 44, 47, 50, 53, 56, 59, 62, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 87, 94, 95, 96, 97, 98, 99, 100, 101, 102, 104, 105, 106, 107, 108)],
                 # Registered by the signed snapshot (v109–v161) and the uniform-37
                 # workbook family (v186–v188); each is listed explicitly here.

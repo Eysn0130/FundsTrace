@@ -180,8 +180,8 @@ def test_a_ready_previewed_before_the_reading_asks_for_a_new_preview(client, dat
     view = response.json()
     stored = json.loads(database.q_raw("select request_json from import_sessions where import_id=?",
                                        [view["import_id"]])[0]["request_json"])
-    assert stored[table_amount_sign.SESSION_KEY] == table_amount_sign.VERSION
-    stored.pop(table_amount_sign.SESSION_KEY)
+    assert stored["_readings"][table_amount_sign.RECEIPT_KEY] == table_amount_sign.VERSION
+    stored["_readings"].pop(table_amount_sign.RECEIPT_KEY)
     database.x("update import_sessions set request_json=? where import_id=?",
                [json.dumps(stored, ensure_ascii=False), view["import_id"]])
     base = f"/api/v1/cases/{case_id}/imports/{view['import_id']}"
@@ -253,7 +253,7 @@ def test_booked_signed_rows_questions_and_pairs_survive_a_case_package(client, m
 
 
 def test_f1_the_legacy_feedback_package_reader_books_a_consistent_negative(client, make_case, legacy_feedback_reader):
-    """F1 item 4: the legacy feedback package reader (funds-trace-bank-feedback-v9)
+    """F1 item 4: the legacy feedback package reader (funds-trace-bank-feedback-v11)
     books 出 with -100.00, and a negative without a flag, as outflows; 进
     against a negative is a sign conflict and adds no money."""
     from test_feedback_import_api import archive, complete, preview, transaction

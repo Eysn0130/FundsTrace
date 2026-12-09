@@ -219,6 +219,8 @@ def test_amount_unit_without_total_amount_never_guesses_split_scope():
     ("12:34", "12:34:00", dt.time(12, 34)),
     ("123456", "12:34:56", dt.time(12, 34, 56)),
     ("12:34:56.123456", "12:34:56.123456", dt.time(12, 34, 56, 123456)),
+    # Excel's 12345 for 01:23:45 beside a date column (maintainer list F10).
+    ("12345", "", dt.time(1, 23, 45)),
 ])
 def test_clock_candidates_compare_parsed_values_with_date(clock, other, expected):
     plan = parse(["date", "交易时刻", "time of day", "payer_account", "payee_account", "amount"],
@@ -228,7 +230,7 @@ def test_clock_candidates_compare_parsed_values_with_date(clock, other, expected
 
 
 @pytest.mark.parametrize("date,clock,other", [
-    ("2026-01-01", "12345", ""),
+    ("2026-01-01", "12345", "12:34:56"),
     ("2026-01-01", "246000", ""),
     ("2026-01-01", "12:60:00", ""),
     ("2026-01-01", "12:34:56", "broken"),

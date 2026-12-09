@@ -1531,7 +1531,7 @@ def intake_source_field_notes(session, items):
     # The amount-sign reading (2026-12-04) reads more writings (F6) and lets
     # split 收入/支出 columns decide whatever code the flag column holds (D4).
     from .. import table_amount_sign
-    reading = json.loads(session["request_json"] or "{}").get(table_amount_sign.SESSION_KEY) == table_amount_sign.VERSION
+    reading = table_amount_sign.session_read(json.loads(session["request_json"] or "{}"))
     split_columns = reading and bool(candidates.get("expense_amt")) and bool(candidates.get("income_amt"))
 
     def read(value):

@@ -301,7 +301,7 @@ def test_m4_p12_split_columns_with_same_entry_balances_ask_for_a_new_preview(cli
     view = client.post(f"/api/v1/cases/{case_id}/imports/preview", files={"file": ("p12.csv", blob)}).json()
     stored = json.loads(database.q_raw("select request_json from import_sessions where import_id=?",
                                        [view["import_id"]])[0]["request_json"])
-    stored.pop(table_amount_sign.SESSION_KEY)
+    _forget_readings(stored, (table_amount_sign.RECEIPT_KEY,))
     database.x("update import_sessions set request_json=? where import_id=?",
                [json.dumps(stored, ensure_ascii=False), view["import_id"]])
     job = _commit(client, case_id, view)
@@ -463,7 +463,7 @@ def test_low1_gc_a_booked_currency_change_asks_for_a_new_preview(client, databas
     view = client.post(f"/api/v1/cases/{case_id}/imports/preview", files={"file": ("gc.csv", blob)}).json()
     stored = json.loads(database.q_raw("select request_json from import_sessions where import_id=?",
                                        [view["import_id"]])[0]["request_json"])
-    stored.pop(table_amount_sign.SESSION_KEY)
+    _forget_readings(stored, (table_amount_sign.RECEIPT_KEY,))
     database.x("update import_sessions set request_json=? where import_id=?",
                [json.dumps(stored, ensure_ascii=False), view["import_id"]])
     job = _commit(client, case_id, view)
@@ -657,6 +657,17 @@ def test_mid2_a_short_real_number_is_evidence_for_d6(client, make_case, number):
     assert _money_flows(client, case_id) == []
 
 
+def _forget_readings(stored, names):
+    """A session saved before the named readings: neither its readings
+    dictionary nor a former session key carries them."""
+    from app import table_amount_sign, table_structure_reading
+    legacy = {table_structure_reading.RECEIPT_KEY: table_structure_reading.SESSION_KEY,
+              table_amount_sign.RECEIPT_KEY: table_amount_sign.SESSION_KEY}
+    for name in names:
+        (stored.get("_readings") or {}).pop(name, None)
+        stored.pop(legacy[name], None)
+
+
 def _predating_ready(client, database, case_id, filename, blob, keys):
     """A ready preview whose saved session predates the named readings."""
     response = client.post(f"/api/v1/cases/{case_id}/imports/preview", files={"file": (filename, blob)})
@@ -664,8 +675,7 @@ def _predating_ready(client, database, case_id, filename, blob, keys):
     view = response.json()
     stored = json.loads(database.q_raw("select request_json from import_sessions where import_id=?",
                                        [view["import_id"]])[0]["request_json"])
-    for key in keys:
-        stored.pop(key)
+    _forget_readings(stored, keys)
     database.x("update import_sessions set request_json=? where import_id=?",
                [json.dumps(stored, ensure_ascii=False), view["import_id"]])
     return view
@@ -673,7 +683,7 @@ def _predating_ready(client, database, case_id, filename, blob, keys):
 
 def _reading_keys():
     from app import table_amount_sign, table_structure_reading
-    return table_structure_reading.SESSION_KEY, table_amount_sign.SESSION_KEY
+    return table_structure_reading.RECEIPT_KEY, table_amount_sign.RECEIPT_KEY
 
 
 def test_low_a_ready_predating_both_readings_records_the_readings_that_read_it(client, database, make_case):
@@ -707,7 +717,7 @@ def test_gate_both_readings_changed_ask_once_naming_both(client, database, make_
     case_id = make_case("Both readings")
     job = _commit(client, case_id, _predating_ready(client, database, case_id, "both.csv", blob, _reading_keys()))
     assert (job["stage"], job["error_code"]) == ("error", "reading_repreview"), job
-    assert "表头、表尾和本方账号的读法" in job["message"] and "金额正负号的收付读法" in job["message"], job
+    assert "表格结构读法" in job["message"] and "金额正负号的收付读法" in job["message"], job
     assert _money_flows(client, case_id) == []
 
 
@@ -930,7 +940,7 @@ def test_review_m2_marks_alone_ask_a_ready_predating_the_reading_for_a_new_previ
     case_id = make_case("M2 marks")
     headers = ["交易时间", "本方账号", "对方账号", "交易金额", "收付标志", "交易币种", "交易流水号", "摘要"]
     blob = _csv(headers, [["2030-06-01 09:00:00", A, B, "10.00", "进", "CNY", "SYN-M2", "冲正"]])
-    view = _predating_ready(client, database, case_id, "marks.csv", blob, (table_amount_sign.SESSION_KEY,))
+    view = _predating_ready(client, database, case_id, "marks.csv", blob, (table_amount_sign.RECEIPT_KEY,))
     job = _commit(client, case_id, view)
     assert (job["stage"], job["error_code"]) == ("error", table_amount_sign.REPREVIEW), job
 

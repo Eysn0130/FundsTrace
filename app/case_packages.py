@@ -415,21 +415,25 @@ def _feedback_journals(check, paths):
     records = check.execute("select r.source_id,r.record_no,r.member_path,r.source_row,r.record_key,r.disposition,r.reason_code,r.details_json from import_records r join import_sources s on s.source_id=r.source_id where s.row_kind='archive_record' order by r.source_id,r.record_no").fetchall()
     by_source, member_rows, seen_paths = {}, {}, {}
     for source_id, path, role, sha256, size, encoding, count in members:
+        # v10 registers a member it did not import as an attachment with one
+        # record; it is outside the data budgets the reader applies.
+        attachment = role == feedback_import.ATTACHMENT_ROLE and archives.get(source_id) in feedback_import.ISOLATION_PROFILES
         if (source_id not in archives or not isinstance(path, str) or not path
                 or len(path) > 65535 or "\\" in path or ":" in path
                 or any(ord(char) < 32 or ord(char) == 127 for char in path)
                 or any(part in ("", ".", "..") for part in path.split("/"))
-                or Path(path).suffix.lower() != ".csv"
-                or role not in feedback_import.ROLES
+                or not attachment and Path(path).suffix.lower() != ".csv"
+                or not attachment and role not in feedback_import.ROLES
                 or not isinstance(sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256)
-                or size is None or not 0 <= size <= (feedback_import.EVIDENCE_MAX_MEMBER_BYTES if archives[source_id] in feedback_import.EVIDENCE_PROFILES else feedback_import.MAX_MEMBER_BYTES)
+                or size is None or size < 0 or not attachment and size > (feedback_import.EVIDENCE_MAX_MEMBER_BYTES if archives[source_id] in feedback_import.EVIDENCE_PROFILES else feedback_import.MAX_MEMBER_BYTES)
                 or count is None or not 0 <= count <= feedback_import.max_records(archives[source_id])
-                or encoding not in ("utf-8-sig", "gb18030")):
+                or attachment and count != 1
+                or encoding not in (("binary",) if attachment else ("utf-8-sig", "gb18030"))):
             _invalid("反馈包成员元数据无效")
         if path in seen_paths.setdefault(source_id, set()):
             _invalid("反馈包成员路径重复")
         seen_paths[source_id].add(path)
-        by_source.setdefault(source_id, []).append((path, size, count))
+        by_source.setdefault(source_id, []).append((path, 0 if attachment else size, 0 if attachment else count))
         member_rows[(source_id, path)] = (role, sha256, count)
     if set(by_source) != set(archives):
         _invalid("反馈包来源与成员不一致")
@@ -455,6 +459,18 @@ def _feedback_journals(check, paths):
         if member is None:
             _invalid("反馈包记录引用了不存在的成员")
         role, member_hash, row_count = member
+        if role == feedback_import.ATTACHMENT_ROLE:
+            # A member v10 did not import: one record naming its reason.
+            details = json.loads(details_json) if isinstance(details_json, str) and len(details_json) <= 1024 else None
+            if (number is None or number != sequences.get(source_id, 0) + 1 or source_row != 1
+                    or reason not in feedback_import.NOT_IMPORTED_REASONS
+                    or disposition != ("auxiliary" if reason == "system_metadata" else "unresolved")
+                    or details != feedback_import.attachment_details(reason)
+                    or key != feedback_import.record_key(path, member_hash, 1)):
+                _invalid("反馈包未导入成员记录无效")
+            positions.setdefault((source_id, path), set()).add(source_row)
+            sequences[source_id] = number
+            continue
         legacy = archives[source_id] == feedback_import.IDENTITY_PROFILE
         currency_rule = archives[source_id] in feedback_import.CURRENCY_PROFILES
         cancellation_rule = archives[source_id] in feedback_import.CANCELLATION_PROFILES
@@ -549,7 +565,8 @@ def _feedback_journals(check, paths):
             needs_currency = (role == "transaction" and disposition != "non_transaction"
                               and "invalid_currency" not in details.get("validation_issues", "").split(","))
             if needs_currency:
-                expected_currency = feedback_import.currency_details(details.get("source_currency"))
+                expected_currency = feedback_import.currency_details(
+                    details.get("source_currency"), cny_spellings=archives[source_id] in feedback_import.SPELLING_PROFILES)
                 if expected_currency is None or any(details.get(field) != value for field, value in expected_currency.items()):
                     _invalid("反馈包币种规范化依据无效")
                 record_currencies[source_id, number] = (details["source_currency"], details["canonical_currency"])
@@ -671,9 +688,13 @@ def _feedback_journals(check, paths):
                 or paired[1].get("source_account_column") != details.get("source_account_column")):
             _invalid("冲正排除配对须双向完整、同来源且等额异号")
         if archives[source_id] in feedback_import.CURRENCY_PROFILES:
-            scope_currency = record_currencies[source_id, number]
-            if (record_currencies.get((source_id, paired_no)) != scope_currency
-                    or record_currencies.get((source_id, witness_no)) != scope_currency):
+            # v9/v10 pair by the canonical currency: CNY spellings and a blank
+            # cell are one scope. Earlier versions also keep the written token.
+            spelling = archives[source_id] in feedback_import.SPELLING_PROFILES
+            scope_of = (lambda value: value and value[1]) if spelling else (lambda value: value)
+            scope_currency = scope_of(record_currencies[source_id, number])
+            if (scope_of(record_currencies.get((source_id, paired_no))) != scope_currency
+                    or scope_of(record_currencies.get((source_id, witness_no))) != scope_currency):
                 _invalid("冲正排除配对及见证记录须保留相同原始及规范币种")
         if details["cancellation_role"] == "original":
             # A package may retain older facts hidden by a v3/v4/v5 assessment.
@@ -976,6 +997,14 @@ def _table_journals(check, paths):
     from .services import trial_delayed_pair
     from . import pdf_text_observations
     source_profiles = {source_id: profile for source_id, profile, _time, _digest in tables}
+    # The cell reading version each table source records (readings layer):
+    # only cell-reading-v7 writes joined summary bindings (review of 9874ead).
+    cell_readings = {}
+    if SOURCE_READINGS_COL in {row[0] for row in check.execute("describe import_sources").fetchall()}:
+        for source_id, value in check.execute(f"""select source_id,{SOURCE_READINGS_COL} from import_sources
+                where row_kind='table_record' and {SOURCE_READINGS_COL} is not null""").fetchall():
+            if reading := json.loads(value).get(table_import.CELL_READING_RECEIPT_KEY):
+                cell_readings[source_id] = int(reading.rsplit("v", 1)[1])
     if table_import.PREVIOUS_CSV_SOURCE_COLUMN_PROFILE in source_profiles.values():
         _invalid("旧来源用途尚未核定物理表区，请从同一原件重新预览")
     source_times = {source_id: time for source_id, _profile, time, _digest in tables}
@@ -1429,9 +1458,12 @@ def _table_journals(check, paths):
                 detail_fields |= table_import.FIELD_EVIDENCE_DETAILS
             if isinstance(details, dict) and source_column_use.TEXT_DETAIL in details:
                 try:
-                    source_column_use.read_text_detail(details[source_column_use.TEXT_DETAIL], source_row)
+                    _head, text_fields = source_column_use.read_text_detail(details[source_column_use.TEXT_DETAIL], source_row)
                 except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
                     _invalid("说明原列用途与登记位置不符")
+                if (source_column_use.joined(text_fields)
+                        and cell_readings.get(source_id, 0) < source_column_use.JOINED_CELL_READING):
+                    _invalid("拼接的说明原列依据须由单元格读法 v7 或更高写入")
                 if source_profiles[source_id] not in table_import.SUPPORTED_PROFILES:
                     _invalid("说明原列用途超出已登记表格")
                 detail_fields |= {source_column_use.TEXT_DETAIL}

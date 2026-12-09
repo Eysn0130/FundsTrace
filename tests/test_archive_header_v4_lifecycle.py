@@ -791,8 +791,7 @@ def test_package_rejects_archive_history_marker_without_its_required_conflict_di
     response = client.get(f"/api/cases/{cid}/export")
     assert response.status_code == 200
     members = _members(response.content)
-    # A source the readings read records them: format 10 over base 6 (package_formats).
-    assert layered(json.loads(members["meta.json"])) == 6
+    assert layered(meta := json.loads(members["meta.json"])) == 6 and "readings" in meta["layers"]
     # The unchanged journal is valid: only the added marker makes the copy invalid.
     restored = client.post("/api/cases/import", files={"file": ("valid-control.fundcase", response.content)})
     assert restored.status_code == 200, restored.text

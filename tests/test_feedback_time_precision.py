@@ -25,7 +25,7 @@ def historical_clock_entrypoints(monkeypatch, legacy_feedback_reader):
 
 VALID = ["2026-01-01 10:00:00", "2026-01-01 10:00:00.1", "2026-01-01 10:00:00.123",
          "2026-01-01 10:00:00.123456", "2026-01-01 10:00:00.100000", "2026-01-01 10:00:00.123457"]
-INVALID = ["2026-01-01 10:00:00.1234567", "2026-01-01 10:00:00.", "2026-02-30 10:00:00.1",
+INVALID = ["2026-01-01 25:00:00.1234567", "2026-01-01 10:00:00.", "2026-02-30 10:00:00.1",
            "2026-01-01 10:00:60.1", "2026-01-01T10:00:00.1", "2026-01-01 10:00:00.1Z",
            "2026-01-01 10:00:00.１２３", "1899-12-31 23:59:59.9", "2101-01-01 00:00:00.1"]
 
@@ -302,7 +302,7 @@ def test_real_biff28_public_profile_and_portable_precision(client, make_case, mo
     package = client.get(f"/api/cases/{cid}/export")
     with zipfile.ZipFile(io.BytesIO(package.content)) as packed:
         meta = json.loads(packed.read("meta.json"))
-        assert layered(meta) == 6 and meta["source_files"] == "not_included"
+        assert layered(meta) == 6 and "readings" in meta["layers"] and meta["source_files"] == "not_included"
     restored = client.post("/api/cases/import", files={"file": ("synthetic.fundcase", package.content)})
     assert restored.status_code == 200, restored.text
     assert flows(client, restored.json()["case_id"])["funds"] == page["funds"]
@@ -317,7 +317,7 @@ def test_strict_fractional_range_boundaries(value):
 
 
 @pytest.mark.parametrize("route", ["feedback", "evidence-directory", "table-directory"])
-@pytest.mark.parametrize("invalid", ["2026-01-01 10:00:00.1000017", "2101-01-01 10:00:00.1", "2026-01-01T10:00:00.1"])
+@pytest.mark.parametrize("invalid", ["2026-01-01 10:61:00.1000017", "2101-01-01 10:00:00.1", "2026-01-01T10:00:00.1"])
 def test_invalid_cancellation_time_cannot_exclude_accepted_money(client, make_case, route, invalid):
     from test_feedback_cancellations import round_trip
     rows = round_trip()
@@ -327,7 +327,7 @@ def test_invalid_cancellation_time_cannot_exclude_accepted_money(client, make_ca
     job = complete(client, cid, view)
     assert job["stage"] == "done", job
     page = flows(client, cid)
-    assert page["total"] == (3 if route == "table-directory" and invalid != "2026-01-01 10:00:00.1000017" else 2)
+    assert page["total"] == (3 if route == "table-directory" and invalid != "2026-01-01 10:61:00.1000017" else 2)
     # Review B3: a reversal the strict pairing could not place (its time) keeps
     # that finding; the balance chain does not read it either.
     assert page["funds"]["observation_count"] == 2
