@@ -461,9 +461,9 @@ function composerSkin(ctx) {
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) :is([role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]){min-height:32px!important;padding:4px 8px!important;border-radius:7px!important;font-size:var(--ft-font-size-body)!important;gap:8px}',
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) :is([role=menuitem],[role=menuitemradio],[role=menuitemcheckbox]):is(:hover,:focus-visible,[aria-checked=true],[class*="_selected"]){background:var(--ft-selection-surface)!important;color:var(--ft-text-primary)!important}',
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) svg{width:15px;height:15px}',
-    // Switches in composer menus follow the design's team switch: accent track and white knob when on.
-    'html[data-ft-embed=""] [class*="_settingsMenu"] [role=switch][aria-checked=true]{background:var(--ft-accent)!important}',
-    'html[data-ft-embed=""] [class*="_settingsMenu"] [role=switch][aria-checked=true] [class*="_thumb"]{background:#fff!important}',
+    // Switches in composer menus follow the design's team switch (21ea540): action-fill track, text-primary knob when on.
+    'html[data-ft-embed=""] [class*="_settingsMenu"] [role=switch][aria-checked=true]{background:var(--ft-action-fill)!important}',
+    'html[data-ft-embed=""] [class*="_settingsMenu"] [role=switch][aria-checked=true] [class*="_thumb"]{background:var(--ft-text-primary)!important}',
     // Values and arrows in menu rows are secondary, as in the confirmed model menu.
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) [class*="_cellValue"]{color:var(--ft-text-subtle)!important;font-size:var(--ft-font-size-meta)!important}',
     'html[data-ft-embed=""] [role=menu]:not([data-composer-overlay] *) svg[class*="_cellChevron"]{width:12px;height:12px;color:var(--ft-text-subtle)}',
@@ -597,7 +597,7 @@ function attachmentTiles() {
     // A failed image looks like a failed file tile: plain tile, red text inside, remove button showing; clicking it still retries.
     `${image} [class*="_thumbnailFailed"]{position:relative;background:transparent!important;box-shadow:inset 0 0 0 1px var(--ft-border);cursor:pointer}`,
     `${image} [class*="_thumbnailFailed"] :is(img,[class*="_failureGlyph"]){display:none!important}`,
-    `${image} [class*="_thumbnailFailed"]::before{content:"读取失败\\A点击重试";white-space:pre;position:absolute;left:6px;bottom:4px;text-align:start;font-size:9px;line-height:12px;color:var(--ft-state-danger)}`,
+    `${image} [class*="_thumbnailFailed"]::before{content:"读取失败";position:absolute;left:6px;bottom:4px;text-align:start;font-size:9px;line-height:12px;color:var(--ft-state-danger)}`,
     `${image}:has([class*="_thumbnailFailed"]) [class*="_remove"]{color:var(--ft-state-danger)!important;background:color-mix(in srgb,var(--ft-text-primary) 12%,transparent)!important}`,
     '@media (prefers-reduced-motion:reduce){html[data-ft-embed=""] [data-slot="conversation.input.attachments"] [class*="_card"]{animation:none!important;--ft-tile:99}}',
     `@media (forced-colors:active){${card}{border:1px solid CanvasText!important}}`,
