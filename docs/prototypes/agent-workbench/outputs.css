@@ -7,6 +7,7 @@
 .cf-pins {display:contents}
 .op-rail .app-rail-glyph {display:grid;place-items:center}
 .op-rail .app-rail-glyph svg {width:20px;height:20px}
+#appRail .cf-pin .app-rail-glyph > svg {opacity:1;width:18px;height:18px}
 
 .outputs-page {position:absolute;inset:0;display:flex;flex-direction:column;background:var(--surface);color:var(--text-primary);font-size:13px;line-height:20px}
 .outputs-page[hidden], .outputs-page [hidden] {display:none!important}

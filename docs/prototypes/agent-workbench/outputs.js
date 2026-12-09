@@ -17,7 +17,7 @@
   const KINDS = {
     word: {name: 'Word', icon: 'word'}, excel: {name: 'Excel', icon: 'excel'}, ppt: {name: 'PowerPoint', icon: 'ppt'},
     pdf: {name: 'PDF', icon: 'pdf'}, image: {name: '图片', icon: 'image'},
-    code: {name: '代码与文本', icon: 'code'}, web: {name: '网页', icon: 'html'},
+    code: {name: '代码', icon: 'code'}, web: {name: '网页', icon: 'html'},
     notes: {name: '笔记', icon: 'markdown'},
     browser: {name: '浏览器', page: 'browser', symbol: 'dsw-icon-globe-outline-regular'},
     terminal: {name: '终端', page: 'terminal', symbol: 'dsw-icon-code-outline-regular'},
@@ -103,7 +103,10 @@
   railButton.setAttribute('aria-expanded', 'false');
   const pinned = el('div', 'cf-pins');
   function paintRailIcon() {
-    railButton.replaceChildren(symbolIcon('dsw-icon-folder-close-regular', 'app-rail-glyph'), el('span', 'op-dot'));
+    // Outline when idle, the open folder while the file area is shown (the rail's outline/solid pair).
+    const glyph = symbolIcon('dsw-icon-folder-close-regular', 'app-rail-glyph'), open = symbolIcon('dsw-icon-folder-open-regular').firstChild;
+    if (open) { open.classList.add('app-rail-solid'); glyph.append(open); }
+    railButton.replaceChildren(glyph, el('span', 'op-dot'));
     railButton.lastChild.hidden = true;
   }
   paintRailIcon();

@@ -263,7 +263,15 @@ window.__ModuleLoader__.load({
           };
           const name = () => {
             const label = backLabel();
-            for (const toggle of document.querySelectorAll('[data-sidebar-right-toggle]')) if (toggle.getAttribute('aria-label') !== label) toggle.setAttribute('aria-label', label);
+            for (const toggle of document.querySelectorAll('[data-sidebar-right-toggle]')) {
+              if (toggle.getAttribute('aria-label') !== label) toggle.setAttribute('aria-label', label);
+              // The only icon not taken from upstream (design v4 §10): the Agent sidebar's own fold glyph, same size and colour.
+              const glyph = toggle.querySelector('svg');
+              if (glyph && !glyph.hasAttribute('data-ft-fold')) {
+                const size = glyph.getAttribute('width') || '16';
+                glyph.outerHTML = '<svg data-ft-fold="" aria-hidden="true" width="' + size + '" height="' + size + '" class="' + (glyph.getAttribute('class') || '') + '"><use href="/__agent/ui/navigation/art/icons.svg#i-fold"></use></svg>';
+              }
+            }
             for (const tip of document.querySelectorAll('[role=tooltip]')) {
               const walker = document.createTreeWalker(tip, NodeFilter.SHOW_TEXT);
               for (let node = walker.nextNode(); node; node = walker.nextNode()) if (/^(收起侧边栏|收起右侧边栏)$/.test(node.data.trim())) node.data = label;
