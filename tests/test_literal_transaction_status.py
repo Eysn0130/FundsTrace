@@ -204,8 +204,11 @@ def test_strict_feedback_route_freezes_old_reader_and_can_archive_new_status(cli
     ], account=False)
     case = make_case("Synthetic strict feedback status")
     old_view = preview(client, case, payload, "synthetic.zip")
-    assert old_view["feedback"]["profile"] == feedback_import.MICROSECOND_PROFILE
-    assert old_view["feedback"]["reason_counts"] == {"transaction_valid": 1, "unknown_status": 3, "invalid_currency": 1}
+    # The current strict reader is v10, which reads currencies as v9 does: a blank currency is CNY
+    # (maintainer list F9), so SYN-F5 waits for its status only.
+    assert old_view["feedback"]["profile"] == feedback_import.PROFILE
+    assert feedback_import.PROFILE in feedback_import.SPELLING_PROFILES
+    assert old_view["feedback"]["reason_counts"] == {"transaction_valid": 1, "unknown_status": 4}
     monkeypatch.setattr(client.app.state, "desktop_model_trial", (None,), raising=False)
     old_result = complete(client, case, old_view)
     assert old_result["stage"] == "done" and old_result["result"]["ok"] == 1

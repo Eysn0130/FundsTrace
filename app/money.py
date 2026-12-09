@@ -1,8 +1,18 @@
 """Exact monetary boundaries. Approximate statistics must stay separate."""
 from decimal import Decimal, InvalidOperation, localcontext
 import re
+import unicodedata
 
 CENT = Decimal("0.01")
+# CNY written as its ISO numeric code 156, as 本币 (the local currency of the
+# statement), as the offshore CNH, or as CNY/RMB/人民币 in another case or width
+# (maintainer list F9, 2026-12-04). Readers keep the written value.
+CNY_SPELLINGS = frozenset(("CNY", "RMB", "CNH", "156", "本币", "人民币", "人民币元", "人民幣", "人民幣元"))
+
+
+def cny_spelling(value):
+    """Whether a currency value names CNY in one of its ordinary spellings, in any case or width."""
+    return unicodedata.normalize("NFKC", value).strip().upper() in CNY_SPELLINGS
 
 
 def money_decimal(value):

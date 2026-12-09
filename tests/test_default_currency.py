@@ -91,7 +91,8 @@ NEUTRAL_PREAMBLES = ["币种：全部", "查询条件：币种：全部 起始�
                      "货币基金申购", "货币兑换服务"]
 # A table without any currency column reads its notes strictly (the closed
 # list): these neutral preambles still hold it.
-STRICTLY_HELD = {"币种：人民币 第1页", "币种：CNH", "币种：$", "美元账户交易明细", "币种说明：见附表",
+# CNH (offshore CNY) is a CNY spelling (maintainer list F9, 2026-12-04).
+STRICTLY_HELD = {"币种：人民币 第1页", "币种：$", "美元账户交易明细", "币种说明：见附表",
                  "货币资金：1,000.00"}
 # The CNY cells a preamble can contradict: (currency heading, cell, recorded basis).
 CNY_CELLS = {"bound CNY": ("币种", "人民币", None), "bound blank": ("币种", "", BLANK_BASIS),
@@ -140,7 +141,7 @@ def test_a_currency_note_compound_still_holds_a_table_by_the_foreign_account_it_
 
 @pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
 @pytest.mark.parametrize("value,currency", [("¥", "CNY"), ("￥", "CNY"), ("KZT", None), ("XXX", None), ("USDT", None),
-                                            ("CNH", None)])
+                                            ("CNH", "CNY")])
 def test_a_bound_currency_cell_reads_the_yuan_sign_as_cny_and_nothing_unlisted(
         client, make_case, suffix, value, currency):
     # The bound cell keeps its raw text (no NFKC), so the half- and full-width
@@ -781,7 +782,7 @@ def test_every_listed_foreign_name_and_sign_states_a_foreign_currency(name):
 @pytest.mark.parametrize("value", ["¥", "￥", "CNY¥", "ＣＮＹ￥", "人民币", "全部", "CNH", "$", "US", "C", "A", "S",
                                    "UxSx Dollar", "Dollar", "in Europe", "in Dongguan", "in France", "福林贸易公司"])
 def test_cny_signs_and_unlisted_words_state_no_foreign_currency(value):
-    """The yuan sign is CNY; a bare $, CNH, a letter or a dotted name with other letters is no currency."""
+    """The yuan sign and CNH are CNY; a bare $, a letter or a dotted name with other letters is no currency."""
     from app import table_import
     assert table_import._preamble_foreign_currency([[f"币种：{value}"]]) == (None, None)
 
@@ -795,8 +796,9 @@ def test_escaped_names_and_compound_words_never_hold_a_table_without_a_currency_
     assert table_import._preamble_withholds_cny([[cell]]) is None
 
 
-PERMITTED = ["", "--", "-", "全部", "所有", "ALL", "不限", "人民币", "人民币元", "CNY", "RMB", "元", "¥", "￥", "156", "01"]
-WITHHELD = ["14", "日圆", "港幣", "USDT", "KZT", "$", "多币种", "本外币", "美元", "人民币/美元", "840", "CNH"]
+PERMITTED = ["", "--", "-", "全部", "所有", "ALL", "不限", "人民币", "人民币元", "CNY", "RMB", "元", "¥", "￥", "156", "01",
+             "CNH", "本币"]
+WITHHELD = ["14", "日圆", "港幣", "USDT", "KZT", "$", "多币种", "本外币", "美元", "人民币/美元", "840"]
 
 
 @pytest.mark.parametrize("value", [*PERMITTED, *WITHHELD])
@@ -855,7 +857,7 @@ def test_a_preview_saved_under_interpretation_4_asks_for_a_new_preview(client, d
 @pytest.mark.parametrize("cover,booked", [
     ("币种,缅元", False), ("币种,泰达币", False), ("币种,USDC", False), ("币种,Dollar", False), ("币种,巴基斯坦卢比", False),
     ("户名,账号,币种\n张三,SYN-A,缅元", False), ("币种,户名\n缅元,张三", False), ("币种：现汇", False),
-    ("币种,现汇", False), ("币种：本币", False),
+    ("币种,现汇", False), ("币种：本币", True),
     ("币种,\n开户行,某支行", True), ("币种", True), ("币种,福林贸易公司", True)])
 def test_a_written_label_value_is_read_beside_or_below_its_label(client, make_case, cover, booked):
     """Without a currency column, whatever is written as a label's value must be on the closed list.
