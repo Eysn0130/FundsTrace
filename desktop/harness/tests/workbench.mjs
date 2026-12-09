@@ -27,16 +27,11 @@ try {
   const choices=await page.locator('#caseSelect').evaluate(select=>Array.from(select.options,option=>option.value).filter(id=>/^[1-9]\d*$/.test(id)));
   const original=await page.locator('#caseSelect').inputValue(), other=choices.find(id=>id!==original);
   assert.ok(other,'the seed must contain a second case');
-  // Exercise the same action as the native View > 案件助手 command.
-  async function open() {
-    await until(()=>app.evaluate(({Menu, BrowserWindow})=>{
-      const menu=Menu.getApplicationMenu().items.find(item=>item.label==='显示');
-      const action=menu?.submenu.items.find(item=>item.label==='案件助手');
-      if (!action) return false;
-      action.click(action,BrowserWindow.getAllWindows()[0]); return true;
-    }), 'Missing native workbench action');
-    await page.locator('#ft-agent-workbench iframe').waitFor({timeout:45000});
-    const frame=await until(()=>page.frames().find(f=>f.url().includes('/__agent/')&&f.url().endsWith('/')),'Official frame never navigated');
+  // The Agent panel docks beside the canvas; its live conversation is the official Harness frame inside it.
+  const chatFrame = () => page.frames().find(f => /\/__agent\/[0-9a-f-]{36}\/$/.test(f.url()) && f.parentFrame()?.url().includes('/__agent/ui/'));
+  async function open(previous) {
+    await page.waitForFunction(() => !document.getElementById('agentPreviewDock')?.hidden || (window.FundsAgentPanel?.toggle(), false), null, {timeout:45000}).catch(() => {});
+    const frame=await until(()=>{ const f=chatFrame(); return f && f.url()!==previous ? f : null; },'Official frame never navigated');
     assert.equal(new URL(frame.url()).origin,new URL(page.url()).origin);
     return frame;
   }
@@ -51,12 +46,11 @@ try {
     socket.onopen=()=>{window.oldAgentSocket=socket;resolve();};socket.onerror=reject;
   }),oldPath);
   await page.locator('#caseSelect').selectOption(other);
-  await page.waitForFunction(()=>!document.querySelector('#ft-agent-workbench'));
-  await page.waitForFunction(()=>window.oldAgentSocket.readyState===WebSocket.CLOSED);
+  await page.waitForFunction(()=>window.oldAgentSocket.readyState===WebSocket.CLOSED,null,{timeout:45000});
   const staleStatus=()=>page.evaluate(path=>fetch(path,{cache:'no-store'}).then(r=>r.status),oldPath);
   assert.equal(await staleStatus(),410);
-  const second=await open();
-  await second.locator('[data-ft-composer]').waitFor();
+  const second=await open(first.url());
+  await second.locator('[data-conversation-variant=main] [data-composer-input]').first().waitFor({timeout:45000});
   assert.notEqual(new URL(second.url()).pathname,oldPath);
   const isolated=await second.evaluate(async sessionId=>{
     const method='session/page';
@@ -69,9 +63,11 @@ try {
   assert.ok(isolated.ok===false || isolated.records===0);
   assert.ok(!await second.locator('body').innerText().then(text=>text.includes(proof.input)));
   await page.locator('#caseSelect').selectOption(original);
-  await page.waitForFunction(()=>!document.querySelector('#ft-agent-workbench'));
+  // Back on the first case its conversation opens again (a fresh case Host carrying the same settings).
+  const third=await open(second.url());
+  await third.locator('[data-conversation-variant=main] [data-composer-input]').first().waitFor({timeout:45000});
   assert.equal(await staleStatus(),410);
-  console.log(JSON.stringify({caseRebind:'A-B-A',staleHttp:410,oldSocket:'closed',priorSessionUnreadable:true,unownedHttp:403,flow:proof}));
+  console.log(JSON.stringify({caseRebind:'A-B-A',reopened:true,staleHttp:410,oldSocket:'closed',priorSessionUnreadable:true,unownedHttp:403,flow:proof}));
 } finally {
   await app?.close();
   await rm(gateDir,{recursive:true,force:true});

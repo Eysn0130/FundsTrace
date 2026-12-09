@@ -56,8 +56,8 @@ export async function verifyHarnessFlow(frame, gateDir) {
   const opening = 'opening-' + input;
   const final = 'complete-' + input;
   const callId = 'todo-' + input;
-  const form = frame.locator('form[data-ft-composer]');
-  const textarea = form.locator('textarea[aria-label="消息"]');
+  // The official composer is used as is (the panel keeps only the case/canvas row above it).
+  const composer = frame.locator('[data-conversation-variant=main] [data-composer-input]').first();
   const transcript = frame.locator('[data-conversation-region="chat"]').first();
   const notice = frame.getByRole('button', {name: /^(Continue|继续)$/u});
   await until(async () => {
@@ -65,38 +65,22 @@ export async function verifyHarnessFlow(frame, gateDir) {
       await notice.click();
       await notice.waitFor({state: 'hidden'});
     }
-    return (await textarea.isVisible()) && (await textarea.isEnabled());
-  }, 'The selected workspace did not enable the FundsTrace composer');
+    return composer.isVisible();
+  }, 'The selected workspace did not show the composer');
 
 
-  const mounted = await frame.evaluate(() => {
-    const owner = name => document.querySelector('[data-slot="' + name + '"]')?.dataset.plugin;
-    return {
-      stockSidebar: globalThis.__DSH_BOOT__.entries.some(row => row.id === '@deepseek-ai/dsh-client-ui-sidebar'),
-      composer: owner('conversation.composer.bar'), sidebar: owner('sidebar'), brand: owner('sidebar.brand.mark'),
-      accent: getComputedStyle(document.body).getPropertyValue('--dsw-alias-brand-primary').trim(),
-      urlHasPayload: Boolean(location.search || location.hash),
-    };
-  });
+  const mounted = await frame.evaluate(() => ({
+    stockSidebar: globalThis.__DSH_BOOT__.entries.some(row => row.id === '@deepseek-ai/dsh-client-ui-sidebar'),
+    sidebar: document.querySelector('[data-slot="sidebar"]')?.dataset.plugin,
+    urlHasPayload: Boolean(location.search || location.hash),
+  }));
   assert.equal(mounted.stockSidebar, false);
-  assert.equal(mounted.composer, '@fundstrace/composer');
-  assert.equal(mounted.sidebar, '@fundstrace/sidebar');
-  assert.equal(mounted.brand, '@fundstrace/brand');
-  assert.ok(['#285fcc', '#8ab6ff'].includes(mounted.accent));
+  assert.equal(mounted.sidebar, '@fundstrace/embed');
   assert.equal(mounted.urlHasPayload, false);
-  const mark = frame.locator('[data-ft-sidebar] [data-ft-brand]').first();
-  if (!await mark.isVisible()) {
-    await form.getByRole('button',{name:'会话列表'}).click();
-    await mark.waitFor({state:'visible'});
-    await frame.getByRole('button',{name:'收起会话列表'}).click();
-    await mark.waitFor({state:'hidden'});
-  } else {
-    assert.ok(await mark.isVisible());
-  }
-  await textarea.click();
-  await textarea.pressSequentially(input, {delay: 15});
-  assert.equal(await textarea.inputValue(), input);
-  await form.locator('button[type="submit"]').click();
+  await composer.click();
+  await composer.pressSequentially(input, {delay: 15});
+  assert.equal((await composer.innerText()).trim(), input);
+  await composer.press('Enter');
 
   const seen = async marker => (await transcript.innerText()).includes(marker);
   const openFile = join(gateDir, input + '.stream-open');
@@ -119,6 +103,6 @@ export async function verifyHarnessFlow(frame, gateDir) {
   assert.ok(sessionId);
   const journal = await until(() => readJournal(frame, sessionId, input), 'The Session journal lacked a completed turn');
   assert.ok(journal.todoSeq < journal.assistantSeq && journal.assistantSeq < journal.completedSeq);
-  assert.equal(await textarea.inputValue(), '');
+  assert.equal((await composer.innerText()).trim(), '');
   return {mounted, sessionId, input, intermediate: opening, tool: 'todo_write', callId, toolState: 'ok', final, journal};
 }
