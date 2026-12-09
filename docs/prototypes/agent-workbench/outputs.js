@@ -56,13 +56,17 @@
   };
   // Built-in browser: offered only in the desktop app and only once the offline policy enables the upstream tab
   // (flipped together with desktop/harness/policy). The network switch belongs to Main.
-  const BROWSER_POLICY = false;
+  const BROWSER_POLICY = true;
   const webAccess = window.FundsDesktopWebAccess;
   const browserOffered = () => BROWSER_POLICY && Boolean(webAccess);
-  let webOn = false;
+  let webOn = false, staleFrame = false;
   if (webAccess) {
     void webAccess.state().then(on => { webOn = on === true; }, () => {});
-    webAccess.subscribe(on => { webOn = on; if (!on && view?.tab === 'browser') leave(); });
+    // The Harness document's CSP follows the switch when it is served: a change needs a fresh document.
+    webAccess.subscribe(on => {
+      webOn = on; staleFrame = true;
+      if (!on && view?.tab === 'browser') leave(); else reloadFrame();
+    });
   }
   const pins = () => { const p = readPins(); return Array.isArray(p) ? p.filter(k => KINDS[k] && (k !== 'browser' || browserOffered())) : []; };
   const nameOf = id => id.split('/').pop();
@@ -517,6 +521,7 @@
     frameTarget = target;
     // A fresh number each time, so choosing the same file again still reaches the frame (the tab strip may have moved on).
     const hash = '#ft-preview=' + encodeURIComponent(JSON.stringify({...target, n: ++loads}));
+    if (staleFrame) { force = true; staleFrame = false; frame.removeAttribute('src'); }
     if (!force && frame.getAttribute('src')?.startsWith(path)) frame.contentWindow.location.hash = hash;
     else frame.src = path + hash;
   }

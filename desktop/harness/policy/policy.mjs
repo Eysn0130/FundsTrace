@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 const version = '0.2.3-alpha.4';
 // SHA-256 of the parsed, ordered web entry tree in the official npm release.
 const defaultFingerprint = 'd0c364d68484e0703ee49180bfcc59395acf561f0855ed2320249a5fc2e9a48e';
-const policyFingerprint = '6152b2cef7dbe04d331c6f79dc637717a3a9d2002fc685beec5ea9f1e28792c5';
+const policyFingerprint = '5480de66c2bdefee4ca610131e0fe775e92a8c933e27ecaa9563e4e75453f29a';
 export const syntheticProvider = 'fundstrace-synthetic';
 export const localProvider = 'fundstrace-local';
 // Creation mode (preset-cordis, plugin authoring and tool composition) is not offered; it is disabled below.
@@ -16,7 +16,7 @@ const presets = ['preset-standard', 'preset-ptc', 'preset-minimal'];
 
 const disabledRows = [
   // The user's own terminal (terminal-controller, ui-sidebar-terminal) is mounted; Agent shells stay off below.
-  'ui-sidebar-browser', 'tool-bash', 'tool-pwsh',
+  'tool-bash', 'tool-pwsh',
   'tool-plugin-manager', 'plugin-recommendations',
   'client-ui-plugin-recommendations', 'creation-recommendations', 'client-ui-creation-recommendations',
   'cordis-host-runner', 'cordis-client-runner', 'ui-cordis',
@@ -33,6 +33,7 @@ const disabledRows = [
   // Creation mode and the subagent model picker page (subagents follow the Session's model).
   'preset-cordis', 'ui-settings-subagent'
 ];
+const enabledRows = ['ui-sidebar-browser'];
 const restrictedPresetRows = new Set([
   'tool-bash', 'tool-pwsh', 'persistent-shell', 'pty', 'terminal-bash', 'persistent-bash', 'terminal-pwsh',
   'persistent-pwsh', 'tool-plugin-manager', 'tool-plugin-market', 'tool-cordis', 'tool-web', 'tool-schedule', 'tool-document'
@@ -64,6 +65,14 @@ export async function createHarnessPolicy({runtimeDir, dump}) {
     if (!row) throw Error('Missing Harness capability ' + id);
     return {id, name: row.name, disabled: true};
   });
+  // The user's built-in browser tab (client-only; no Host side). Its network is Main's: off by default, each site
+  // confirmed natively, no FundsTrace headers, never the app or local addresses (desktop/host-policy.cjs).
+  // Pinned on explicitly so an upstream default change cannot silently alter the composition.
+  for (const id of enabledRows) {
+    const row = byId.get(id);
+    if (!row) throw Error('Missing Harness capability ' + id);
+    patches.push({id, name: row.name, disabled: false});
+  }
   for (const id of presets) {
     const {name, config} = byId.get(id);
     disablePresetTools(config.plugins);

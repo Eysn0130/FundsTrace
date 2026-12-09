@@ -7,7 +7,7 @@ const forbiddenServices = [
   'officeKit', 'sessionLogDeepSeek', 'sessionFeedback', 'messageFeedback', 'dynamicCordisRunner'
 ];
 const forbiddenClients = [
-  'ui-sidebar-browser', 'ui-plugin-market', 'ui-plugin-recommendations',
+  'ui-plugin-market', 'ui-plugin-recommendations',
   'ui-settings-account', 'ui-account-notifications', 'ui-connector-account', 'ui-settings-session-log',
   'product-analytics', 'ui-sidebar', 'ui-cordis', 'remote-connection', 'ui-message-feedback', 'ui-settings-web-search'
 ].map(name => '@deepseek-ai/dsh-client-' + name);
