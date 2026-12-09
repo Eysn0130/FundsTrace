@@ -3176,9 +3176,11 @@ def _run(import_id):
                 _write_feedback_journal(session["case_id"], import_id, table_plan)
                 from .import_posting_overlap import record_number_cells
                 record_number_cells(session["case_id"], import_id, table_plan)
+                # Positional, as every caller and wrapper of the read-back
+                # takes it; the money-only rows (F75) only when there are any.
                 import_validation.verify_table_write(
                     session["case_id"], import_id, table_plan["profile"], manifest,
-                    money_only=reading_money)
+                    *((reading_money,) if reading_money else ()))
                 if is_pdf_text:
                     actual = db.q_raw("""select f.self_account from flows f join flow_sources s
                         on f.case_id=s.case_id and f.id=s.flow_id where s.case_id=? and s.source_id=?
