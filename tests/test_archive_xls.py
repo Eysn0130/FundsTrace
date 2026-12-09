@@ -193,7 +193,8 @@ def test_xls_critical_formula_and_invalid_cells_never_enter_flows(client, databa
     invalid = transaction("SYN-B", **{"交易金额": bad})
     data = payload([valid, invalid])
     if reason == "formula_value":
-        data = formula_workbook(data, cache_kind="number", cached=100.0)
+        # A stored number would be read (maintainer list F24); an error result is not.
+        data = formula_workbook(data, cache_kind="error", cached=7)
     view, job, records = commit_directory(client, cid, data)
     assert (job["result"]["ok"], view["table_summary"]["unresolved"]) == (1, 1)
     assert [(r["disposition"], r["reason_code"]) for r in records] == [("imported", "transaction_valid"), ("unresolved", reason)]
@@ -249,6 +250,8 @@ def test_xls_closed_feedback_adapter_keeps_xls_typed_rejection(client, database,
         row["交易金额"] = xlwt.Formula("1+2")
     data = payload([{column: row.get(column, "") for column in feedback_import.COLUMNS}])
     if formula:
+        # A registered feedback layout never trusts a formula, even with a valid
+        # stored number (review of the F24 change, medium 4).
         data = formula_workbook(data, cache_kind="number", cached=10.25)
     _, job, records = commit_directory(client, cid, data)
     assert job["result"]["ok"] == (0 if formula else 1)

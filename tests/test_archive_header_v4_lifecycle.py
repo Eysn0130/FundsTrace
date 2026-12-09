@@ -16,6 +16,7 @@ from test_table_currency_region_v17 import FIRST, HEADERS, OVERLAP, SECOND
 from test_table_multisheet_append import encoded
 from test_table_mapping_coverage import coverage
 from test_table_write_integrity import persisted
+from package_formats import layered
 
 
 OLD_PROFILE = "funds-trace-table-archive-v3"
@@ -786,7 +787,7 @@ def test_package_rejects_archive_history_marker_without_its_required_conflict_di
     response = client.get(f"/api/cases/{cid}/export")
     assert response.status_code == 200
     members = _members(response.content)
-    assert json.loads(members["meta.json"])["format"] == 6
+    assert layered(meta := json.loads(members["meta.json"])) == 6 and "readings" in meta["layers"]
     # The unchanged journal is valid: only the added marker makes the copy invalid.
     restored = client.post("/api/cases/import", files={"file": ("valid-control.fundcase", response.content)})
     assert restored.status_code == 200, restored.text

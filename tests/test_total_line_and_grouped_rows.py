@@ -239,8 +239,8 @@ def test_a_ready_session_of_the_first_reading_version_needs_a_new_preview(client
     view = preview(client, case, lines(HEAD, *SPENT, row(2, "", "出", "14.37", "CNY", "", "本页合计")))
     stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
                                    [view["import_id"]])[0]["request_json"])
-    assert stored[table_structure_reading.SESSION_KEY] == table_structure_reading.VERSION == 2
-    stored[table_structure_reading.SESSION_KEY] = 1
+    assert stored["_readings"][table_structure_reading.RECEIPT_KEY] == table_structure_reading.VERSION == 2
+    stored["_readings"][table_structure_reading.RECEIPT_KEY] = 1
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
     job = complete(client, case, view)
     assert (job["stage"], job["error_code"]) == ("error", table_structure_reading.REPREVIEW), job

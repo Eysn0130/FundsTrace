@@ -789,7 +789,12 @@ def _ledger_key(books, r, default_currency=""):
 
 # Session-level readings a committed source records with its provenance:
 # {name: the versions it may state}. A reading not named here is never stored.
-SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "table-structure-reading-v2"})}
+# "table_structure": table_structure_reading.POLICY (v1, or v2 since F75). "cell_reading": the cell
+# reading (amount, currency, time spellings, formula results and joined
+# summaries) of table_import.CELL_READING_KEY; versions 1-6 were interim
+# builds and are never committed.
+SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1", "table-structure-reading-v2"}),
+                   "cell_reading": frozenset({"cell-reading-v7"})}
 
 
 def valid_readings(readings):

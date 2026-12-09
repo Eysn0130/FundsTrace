@@ -266,6 +266,11 @@ def test_ambiguous_or_unrepresentable_values_have_versioned_dispositions(changes
         assert result["rows"][0]["payer_account"] == "000-ACCOUNT"
         assert result["records"][0]["details"]["financial_effect"] == "source_reported"
         return
+    if profile == feedback.PROFILE and changes.get("交易币种") in ("", "cny"):
+        # From v9 a blank currency and a CNY spelling are CNY (maintainer list F9).
+        assert result["stats"]["ok"] == 1 and result["rows"][0]["currency"] == "CNY"
+        assert result["records"][0]["details"]["source_currency"] == changes["交易币种"]
+        return
     disposition = ("review" if profile == feedback.IDENTITY_PROFILE else
                    "non_monetary" if reason == "zero_amount" else "unresolved")
     assert result["rows"] == []
@@ -299,8 +304,9 @@ def test_exact_zero_never_invents_direction_or_requires_missing_transaction_fiel
     assert record["reason_code"] == "zero_amount"
     assert Decimal(record["details"]["canonical_amount"]) == 0
     assert record["details"]["financial_effect"] == "no_movement"
+    # The blank currency is CNY from v9 (maintainer list F9); the other gaps stay recorded.
     assert set(record["details"]["validation_issues"].split(",")) == {
-        "missing_core", "zero_amount", "invalid_direction", "invalid_time", "invalid_currency",
+        "missing_core", "zero_amount", "invalid_direction", "invalid_time",
         "unknown_status", "invalid_balance"}
 
 
@@ -506,8 +512,8 @@ def test_actual_decompression_reads_are_also_bounded(monkeypatch):
     source = archive([("tx.csv", table("transaction", [transaction()]))])
     original = feedback._validate_members
 
-    def lower_limit_after_metadata_check(archive):
-        infos = original(archive)
+    def lower_limit_after_metadata_check(archive, **options):
+        infos = original(archive, **options)
         monkeypatch.setattr(feedback, "MAX_MEMBER_BYTES", 4)
         return infos
 
