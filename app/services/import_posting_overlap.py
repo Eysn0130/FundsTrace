@@ -1177,8 +1177,20 @@ def _same_literal(left, right):
     return left == right
 
 
-def _named_literals(original):
+# The texts of a row's unnamed cells, beside its named literals (``by_numbers``).
+_UNNAMED_CELLS = ("unnamed cells",)
+
+
+def _named_literals(original, by_numbers=False):
     headings, literals = original[2]
+    if by_numbers:
+        # As B1 reads the row (H-a, H-b): a later column of a repeated name and
+        # a column without a name are unnamed cells, compared by their text.
+        named, ambiguous = _heading_plan(headings, frozenset())
+        found = {name: literals[index] if index < len(literals) else "" for index, name in named}
+        found[_UNNAMED_CELLS] = _unnamed_texts(
+            (index, _cell_literal(literals[index]) if index < len(literals) else "") for index in ambiguous)
+        return found
     named = {}
     for heading, literal in zip(headings, literals):
         name = table._norm(heading)
@@ -1204,7 +1216,7 @@ def _stored(field, value):
     return importer._tkey(value) if hasattr(value, "isoformat") else str(value)
 
 
-def support_decision(item, original, competitors, old, group, witnesses):
+def support_decision(item, original, competitors, old, group, witnesses, *, by_numbers=False):
     """Decide whether this row independently supports one existing flow.
 
     The later carrier must prove the record from its own cells: one readable
@@ -1215,6 +1227,12 @@ def support_decision(item, original, competitors, old, group, witnesses):
     Returns ``(flow_id, None)``, ``(flow_id, "column_repeat")`` when the row
     passes but its identifier repeats in its own column (released only with
     the whole group), or ``(None, reason)``.
+
+    ``by_numbers``: a row B1 would join to that flow (it reads as the flow
+    number for number). Its cells are read as B1 reads them: unnamed cells
+    and later columns of a repeated name state the same text on both rows
+    (H-a, H-b), and a time written with ``T`` on one row and a space on the
+    other is one spelling (item 6). Every other proof is the same.
     """
     if len(group) != 1 or witnesses:
         return None, "same_key_competition"
@@ -1228,22 +1246,35 @@ def support_decision(item, original, competitors, old, group, witnesses):
     fids = {entry[0] for entry in competitors}
     if len(fids) != 1:
         return None, "several_existing_observations"
-    incoming = _named_literals(original)
+    incoming = _named_literals(original, by_numbers)
     if isinstance(incoming, str) or not incoming:
         return None, incoming or "no_named_columns"
     fields = (*table.STORED_FLOW_FIELDS, "self_account", "self_name")
+
+    def spelling(field, row):
+        value = row.get(field)
+        return importer.comparable_time_original(value) if by_numbers and field == "trade_time_original" else value
+
+    def respelled(left, right, prior):
+        # The time cells of both rows, one time written with T or a space (item 6).
+        return (by_numbers and isinstance(left, str) and isinstance(right, str)
+                and (left, right) == (item.get("trade_time_original"), prior.get("trade_time_original"))
+                and importer.comparable_time_original(left) == importer.comparable_time_original(right))
+
     for fid, prior, src, member, _, number, _ in competitors:
-        if any(_stored(field, item.get(field)) != _stored(field, prior.get(field)) for field in fields):
+        if any(_stored(field, spelling(field, item)) != _stored(field, spelling(field, prior)) for field in fields):
             return None, "stored_field_differs"
         other = old.get(src, {}).get((member, number))
         if not other or other[2] is None:
             return None, "registered_original_unreadable"
-        registered = _named_literals(other)
+        registered = _named_literals(other, by_numbers)
         if isinstance(registered, str) or not registered:
             return None, registered or "no_named_columns"
         if not (incoming.keys() <= registered.keys() or registered.keys() <= incoming.keys()):
             return None, "column_sets_differ"
-        if any(not _same_literal(incoming[name], registered[name]) for name in incoming.keys() & registered.keys()):
+        if any(not _same_literal(incoming[name], registered[name])
+               and not respelled(incoming[name], registered[name], prior)
+               for name in incoming.keys() & registered.keys()):
             return None, "shared_literal_differs"
     # A literal repeated in its own column is decided for the whole group.
     return fids.pop(), None if status == "exclusive" else "column_repeat"
@@ -2568,7 +2599,16 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                 if evidence and _declared(scope) and scopes.get((src, old_member, old_number), scope) != scope:
                     continue
                 other = old.get(src,{}).get((old_member,old_number))
-                if ((pos in separate or folding and pos in reading and previous[src][2] not in _BY_ORIGINALS)
+                # A flow B1 joins by its numbers is joined only after the proofs
+                # below: where either carrier reads its text otherwise, the row
+                # must prove its support cell for cell (``support_decision``),
+                # else it stays pending as it did before B1 (ruling 2026-12-09,
+                # b). A registered row whose original can no longer be read is
+                # met by its stored cells, as after a package (M5).
+                by_numbers = (folding and pos in reading and previous[src][2] not in _BY_ORIGINALS
+                              and fid in reading[pos][1])
+                if ((pos in separate or folding and pos in reading and previous[src][2] not in _BY_ORIGINALS
+                     and (not by_numbers or other is None))
                         and own == (importer._posting_key(prior), prior.get("self_account") or "",
                                     prior.get("self_name") or "")):
                     # Decided above, flow by flow (B1, D3): by its numbers, by
@@ -2623,7 +2663,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
                     met_apart = True
                     continue
                 held.add(item["_source_row"])
-                contested[item["_source_row"]]=(item,original,key,number)
+                contested[item["_source_row"]]=(item,original,key,number,by_numbers)
                 if special_pair:
                     unproved_here.add(item["_source_row"])
                 elif other is None and registered_numbers((fid, prior, src, old_member, sha, old_number, alternate)) is None:
@@ -2742,8 +2782,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
             note = plan.get("_source_reference_notes", {}).get(pos)
             if note and note not in details.get("reason", ""):
                 details["reason"] = (details.get("reason", "") + " " + note).strip()
-        for pos,(item,original,key,number) in contested.items():
-            fid,reason=support_decision(item,original,history.get(key,()),old,incoming[key],read_only[key])
+        for pos,(item,original,key,number,by_numbers) in contested.items():
+            fid,reason=support_decision(item,original,history.get(key,()),old,incoming[key],read_only[key],
+                                        by_numbers=by_numbers)
             if fid is not None:
                 # Unique or repeated, an identifier is released only when its
                 # rows correspond one to one across both originals.

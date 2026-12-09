@@ -1631,7 +1631,9 @@ async def _admit_preview(waiting, admitted):
     request's own spool. A request whose client disconnects, or whose task is
     cancelled, leaves the queue without running. admitted[0] turns true in the
     same step that takes the slot; the caller releases it in its own finally,
-    also when this function fails afterwards.
+    also when this function fails afterwards. Previews only wait behind one
+    another or a redo: while an upgrade re-read holds the slot, one is refused
+    at once (``_redo_preview``).
     """
     ticket = object()
     with _preview_queue_lock:
@@ -1648,6 +1650,8 @@ async def _admit_preview(waiting, admitted):
     try:
         while True:
             with _preview_queue_lock:
+                if (refusal := _redo_busy[0]) is not None:
+                    raise ServiceError(409, "preview_busy", refusal)
                 if _preview_queue[0] is ticket and _preview_lock.acquire(blocking=False):
                     admitted[0] = True
                     _preview_queue.pop(0)
@@ -3863,7 +3867,8 @@ def progress(case_id, import_id):
             with _preview_progress_lock:
                 entry = _preview_progress.get(import_id)
                 rows = entry["rows"].total if entry is not None and entry["case_id"] == cid else None
-                waiting = entry is not None and not entry["admitted"][0] and _redo_previewing.is_set()
+                waiting = (entry is not None and not entry["admitted"][0] and _redo_previewing.is_set()
+                           and _redo_busy[0] is None)
             if error.code != "import_not_found" or rows is None:
                 raise
             # Queued behind a startup redo of an interrupted import, the preview says so.
@@ -4731,12 +4736,19 @@ _REDO_BUSY = "正在自动完成上次中断的导入，请稍后再预览"
 _redo_previewing = threading.Event()
 
 
-_redo_busy = [_REDO_BUSY]
+# While an upgrade re-read holds the preview slot: the message a preview is refused with.
+_redo_busy = [None]
 
 
 @contextlib.contextmanager
-def _redo_preview(busy=_REDO_BUSY):
-    """The single preview slot, held by a redo (or an upgrade re-read: ``busy`` says which)."""
+def _redo_preview(busy=None):
+    """The single preview slot, held by a redo of an interrupted import (F45) or an upgrade re-read.
+
+    A preview waits its turn behind a redo (F43, ``REDO_WAIT_MESSAGE``). An
+    upgrade re-read passes ``busy``: while it holds the slot, a preview
+    arriving or waiting is refused at once with that message (409
+    preview_busy), never queued behind it (P5).
+    """
     with _preview_lock:
         _redo_busy[0] = busy
         _redo_previewing.set()
@@ -4744,6 +4756,7 @@ def _redo_preview(busy=_REDO_BUSY):
             yield
         finally:
             _redo_previewing.clear()
+            _redo_busy[0] = None
 
 
 @contextlib.contextmanager
@@ -4753,7 +4766,7 @@ def _naming_redo_preview():
         yield
     except ServiceError as error:
         if error.code == "preview_busy" and _redo_previewing.is_set():
-            raise ServiceError(409, "preview_busy", _redo_busy[0]) from None
+            raise ServiceError(409, "preview_busy", _redo_busy[0] or _REDO_BUSY) from None
         raise
 
 

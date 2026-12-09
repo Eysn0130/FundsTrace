@@ -1093,9 +1093,11 @@ def test_a_new_reading_of_number_cells_alone_is_a_revision_equal_to_a_fresh_uplo
     before = database.q_raw(cells, [cid])
     assert before, "the ordinals are stored with the rows"
     real = import_posting_overlap.number_cells
-    # The new reading stores ordinals zero-padded; nothing else is read differently.
-    monkeypatch.setattr(import_posting_overlap, "number_cells", lambda found: [
-        (column, name, text.zfill(4) if kind == "ordinal" else text, kind) for column, name, text, kind in real(found)])
+    # The new reading stores ordinals zero-padded; nothing else is read differently
+    # (the cells no heading names, which S1 passes beside them, included).
+    monkeypatch.setattr(import_posting_overlap, "number_cells", lambda found, *unnamed: [
+        (column, name, text.zfill(4) if kind == "ordinal" else text, kind)
+        for column, name, text, kind in real(found, *unnamed)])
     monkeypatch.setattr(upgrade_reread, "REREAD_GENERATION", NEXT)
     fresh = make_case("Synthetic case read by the new version")
     load(client, fresh, NUMBERED + NUMBERED_ROWS)
