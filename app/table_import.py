@@ -2299,13 +2299,16 @@ class _PageSums(dict):
         """A new page of the same statement (a reprinted header it continues): running totals go on."""
         following = _PageSums()
         for key, entry in self.items():
-            following[key] = {"counted": [Decimal(0), entry["counted"][1]], "listed": [Decimal(0), entry["listed"][1]],
-                              "running": [Decimal(0), entry["running"][1]], "rows": 0, "uncounted": []}
+            following[key] = {**{kind: [Decimal(0), entry[kind][1]] for kind in _SUM_KINDS},
+                              "signed": {kind: [Decimal(0), entry["signed"][kind][1]] for kind in _SUM_KINDS},
+                              "rows": 0, "uncounted": []}
         return following
 
     def restart(self):
         for entry in self.values():
-            entry["counted"][0] = entry["listed"][0] = entry["running"][0] = Decimal(0)
+            for sums in (entry, entry["signed"]):
+                for kind in _SUM_KINDS:
+                    sums[kind][0] = Decimal(0)
             entry["rows"], entry["uncounted"] = 0, []
         self.details, self.block = [], False
 
@@ -2314,10 +2317,23 @@ class _PageSums(dict):
 # region] of the rows whose money is counted, "listed": [page, region] of every
 # readable amount, "running": [page, region] of the counted timed 累计 and 总计
 # rows (X23), "rows": the page's rows, "uncounted": the page's rows read but
-# not counted}. Only the keys a total checks are restarted.
+# not counted, "signed": the same three sums with each counted row's cells as
+# written, sign and direction cell or split column}. The top-level sums take a
+# counted row as booked (absolute amount, S0 direction). Only the keys a total
+# checks are restarted.
+_SUM_KINDS = ("counted", "listed", "running")
+_SUM_BASES = ("booked", "signed")
+
+
 def _sum_entry(sums, key):
-    return sums.setdefault(key, {"counted": [Decimal(0), Decimal(0)], "listed": [Decimal(0), Decimal(0)],
-                                 "running": [Decimal(0), Decimal(0)], "rows": 0, "uncounted": []})
+    return sums.setdefault(key, {**{kind: [Decimal(0), Decimal(0)] for kind in _SUM_KINDS},
+                                 "signed": {kind: [Decimal(0), Decimal(0)] for kind in _SUM_KINDS},
+                                 "rows": 0, "uncounted": []})
+
+
+def _sum_basis(entry, basis):
+    """The counted, listed and running sums of one basis of an entry: "booked" (the entry itself) or "signed"."""
+    return entry if basis == "booked" else entry["signed"]
 
 
 def _page_currencies(sums):
@@ -2341,25 +2357,35 @@ def _add_to_sums(sums, row, candidates, currency, number, counted, running=False
     counted timed 累计 or 总计 (``running``, X23) is also kept apart, so a later
     total can be compared without it (F75).
 
-    A counted row sums its money as booked (``booked``: the parsed amount and
-    the direction the amount-sign reading, S0, gave it): -14.37 written 出 is
-    a payment of 14.37. A row not counted sums its cells as written.
+    Two sums are kept, and a total agreeing with either matches. The booked
+    one takes a counted row as booked (``booked``: the parsed amount and the
+    direction the amount-sign reading, S0, gave it): -14.37 written 出 is a
+    payment of 14.37; a counted row whose side is untold (its own account on
+    both sides) takes each cell's absolute amount under its written direction.
+    The signed one takes every row's cells as written, sign included, for a
+    statement whose totals add signed amounts (出 -10、出 -5、合计 -15). A row
+    not counted enters both listed sums as written.
     """
-    if counted and booked is not None:
-        cells = [(booked[0], booked[1])]
+    written = [(value, _sum_category(row, candidates, field)) for field in _FOOTER_MONEY_FIELDS
+               for item in candidates.get(field, ()) if (value := _money(_value(row, item), item)[0]) is not None]
+    if not counted:
+        cells = written
+    elif booked is not None:
+        cells = [booked]
     else:
-        cells = [(value, _sum_category(row, candidates, field)) for field in _FOOTER_MONEY_FIELDS
-                 for item in candidates.get(field, ()) if (value := _money(_value(row, item), item)[0]) is not None]
-    for value, category in cells:
-        entry = _sum_entry(sums, (currency, category))
-        entry["listed"] = [entry["listed"][0] + value, entry["listed"][1] + value]
-        entry["rows"] += 1
-        if counted:
-            entry["counted"] = [entry["counted"][0] + value, entry["counted"][1] + value]
-            if running:
-                entry["running"] = [entry["running"][0] + value, entry["running"][1] + value]
-        elif number not in entry["uncounted"]:
-            entry["uncounted"].append(number)
+        cells = [(abs(value), category) for value, category in written]
+    for basis, basis_cells in (("booked", cells), ("signed", written)):
+        for value, category in basis_cells:
+            entry = _sum_entry(sums, (currency, category))
+            target = _sum_basis(entry, basis)
+            kinds = ("listed", "counted", "running") if counted and running else (
+                ("listed", "counted") if counted else ("listed",))
+            for kind in kinds:
+                target[kind] = [target[kind][0] + value, target[kind][1] + value]
+            if basis == "booked":
+                entry["rows"] += 1
+                if not counted and number not in entry["uncounted"]:
+                    entry["uncounted"].append(number)
 
 
 def _booked_money(result):
@@ -2371,9 +2397,9 @@ def _booked_money(result):
     return None if side is None or amount is None else (abs(Decimal(str(amount))), side)
 
 
-def _page_sum(sums, currency, category, kind, part=0):
+def _page_sum(sums, currency, category, kind, part=0, basis="booked"):
     """A page (part 0) or region (part 1) sum of one currency, of one direction or, for None, of all."""
-    return sum((entry[kind][part] for key, entry in sums.items()
+    return sum((_sum_basis(entry, basis)[kind][part] for key, entry in sums.items()
                 if key[0] == currency and (category is None or key[1] == category)), Decimal(0))
 
 
@@ -2414,13 +2440,21 @@ def _total_row_amounts(row, candidates, sums):
             key = (currency, category)
             known = currency is not None and category
             entry = sums.get(key) if known else None
-            found.append({"column": item["index"], "value": value, "key": key,
-                          "counted": (entry["counted"][0] if entry else Decimal(0)) if known else None,
-                          "region": (entry["counted"][1] if entry else Decimal(0)) if known else None,
-                          "listed": (entry["listed"][0] if entry else Decimal(0)) if known else None,
-                          "running": (tuple(entry["running"]) if entry else (Decimal(0), Decimal(0))) if known else None,
-                          "uncounted": list(entry["uncounted"]) if entry else []})
+
+            def view(basis):
+                part = _sum_basis(entry, basis) if entry else None
+                return {"counted": (part["counted"][0] if part else Decimal(0)) if known else None,
+                        "region": (part["counted"][1] if part else Decimal(0)) if known else None,
+                        "listed": (part["listed"][0] if part else Decimal(0)) if known else None,
+                        "running": (tuple(part["running"]) if part else (Decimal(0), Decimal(0))) if known else None}
+            found.append({"column": item["index"], "value": value, "key": key, **view("booked"),
+                          "signed": view("signed"), "uncounted": list(entry["uncounted"]) if entry else []})
     return found
+
+
+def _on_basis(item, basis):
+    """A total amount's item with the sums of one basis: "booked" (as given) or "signed"."""
+    return item if basis == "booked" else {**item, **item["signed"]}
 
 
 def _compared(item, kind, without):
@@ -2429,20 +2463,24 @@ def _compared(item, kind, without):
 
 
 def _total_match(stated):
-    """How a total row's amounts meet its page: (kind, without), or None.
+    """How a total row's amounts meet its page: (kind, without, basis), or None.
 
     kind is "counted", "listed" (with rows not counted) or "region" (a running
     total: every counted row of its currency and direction in the statement so
     far). ``without`` is True when the sums match only once the timed 累计 and
     总计 rows counted as transactions (X23) are left out: either way the
-    total is not counted (F75).
+    total is not counted (F75). basis is "booked" when the sums take counted
+    rows as booked (absolute amount, S0 direction), "signed" when they take
+    the cells as written, sign included; either agreeing is a match.
     """
     if not stated:
         return None
     for without in (False, True):
         for kind in ("counted", "listed", "region"):
-            if all(item[kind] is not None and item["value"] == _compared(item, kind, without) for item in stated):
-                return kind, without
+            for basis in _SUM_BASES:
+                if all((view := _on_basis(item, basis))[kind] is not None
+                       and item["value"] == _compared(view, kind, without) for item in stated):
+                    return kind, without, basis
     return None
 
 
@@ -2486,7 +2524,8 @@ def _total_row_note(row, candidates, sums, headers):
     heading = _text(headers[index]) if index < len(headers) else ""
     stated = _total_row_amounts(row, candidates, sums)
     match = _total_match(stated)
-    kind, without = match or ("counted", False)
+    kind, without, basis = match or ("counted", False, "booked")
+    stated = [_on_basis(item, basis) for item in stated]
     if not side:
         side = "、".join(dict.fromkeys({"in": "收入", "out": "支出"}.get(item["key"][1], "") for item in stated)) or "未写"
     columns = [{"column": item["column"] + 1, "stated": format(item["value"], ".2f"),
@@ -2495,6 +2534,9 @@ def _total_row_note(row, candidates, sums, headers):
     uncounted = sorted({number for item in stated for number in item["uncounted"]}
                        | (set(getattr(sums, "details", ())) if match is None else set()))
     note = {"direction": side, "currency": stated[0]["key"][0], "word_column": index + 1, "columns": columns}
+    if match:
+        # Which sums agreed: counted rows as booked, or cells as written with their signs.
+        note["sum_basis"] = basis
     if match and kind == "listed":
         note["uncounted_rows"] = uncounted
     amounts = "、".join(item["stated"] for item in columns)
@@ -2550,7 +2592,9 @@ def _footer_total_check(row, candidates, sums):
     the whole region, each with or without the counted timed 累计 and 总计
     rows (X23); any agreeing is a match. A total of no tellable
     currency on a page of several gives no match: each currency's page sum is
-    recorded. The page restarts when its block of totals ends (F75).
+    recorded. Counted rows are summed both as booked and as written with
+    their signs; either agreeing is a match. The page restarts when its block
+    of totals ends (F75).
     """
     differences, checked = [], set()
     currency = _row_currency(row, candidates, sums)
@@ -2567,10 +2611,15 @@ def _footer_total_check(row, candidates, sums):
                                         for written in sorted(_page_currencies(sums), key=str)}})
                 continue
             checked.update(key for key in sums if key[0] == currency and (category is None or key[1] == category))
-            page, region = (_page_sum(sums, currency, category, "counted"),
-                            _page_sum(sums, currency, category, "counted", 1))
-            running = (_page_sum(sums, currency, category, "running"), _page_sum(sums, currency, category, "running", 1))
-            if stated not in (page, region, page - running[0], region - running[1]):
+            agreeing = set()
+            for basis in _SUM_BASES:
+                page, region = (_page_sum(sums, currency, category, "counted", 0, basis),
+                                _page_sum(sums, currency, category, "counted", 1, basis))
+                running = (_page_sum(sums, currency, category, "running", 0, basis),
+                           _page_sum(sums, currency, category, "running", 1, basis))
+                agreeing.update((page, region, page - running[0], region - running[1]))
+            page = _page_sum(sums, currency, category, "counted")
+            if stated not in agreeing:
                 differences.append({"column": item["index"] + 1, "stated": format(stated, ".2f"),
                                     "computed": format(page, ".2f"), "currency": currency})
     return differences

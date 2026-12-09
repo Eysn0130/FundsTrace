@@ -171,6 +171,83 @@ def test_s0_a_held_negative_income_never_enters_the_counted_sum(client, make_cas
     assert not reasons.get("total_line"), reasons
 
 
+
+SPLIT = ["交易时间", "本方账号", "对方账号", "存入金额", "支出金额", "币种", "交易流水号", "摘要"]
+
+
+def split_row(minute, counter, income, number, summary):
+    return [f"2026-01-05 10:0{minute}:00", "SYN-SRC", counter, income, "", "CNY", number, summary]
+
+
+# Statements whose timed 合计 adds the amounts as written, sign included (S0 books each counted row
+# by its absolute amount): the total agrees with the signed sums and is not counted (7e6b479 review).
+# Expected (flows, CNY booked): each counted row's absolute amount, the total line never.
+SIGNED_TOTALS = {
+    # 出 -10.00 and 出 -5.00 are payments of 10 and 5; 合计 出 -15.00 is their signed sum: 2 flows, 15.00.
+    "both_negative": (HEAD, [row(0, "000123", "出", "-10.00", "CNY", "SYN-01", "合成消费甲"),
+                             row(1, "SYN-DST", "出", "-5.00", "CNY", "SYN-02", "合成消费乙"),
+                             row(2, "", "出", "-15.00", "CNY", "", "合计")]),
+    # 出 -10 and 出 5 (payments of 10 and 5); 合计 出 -5 is the signed sum.
+    "mixed": (HEAD, [row(0, "000123", "出", "-10", "CNY", "SYN-01", "合成消费甲"),
+                     row(1, "SYN-DST", "出", "5", "CNY", "SYN-02", "合成消费乙"),
+                     row(2, "", "出", "-5", "CNY", "", "合计")]),
+    # 出 10 and 出 -3 (payments of 10 and 3); 合计 出 7 is the net amount.
+    "net": (HEAD, [row(0, "000123", "出", "10", "CNY", "SYN-01", "合成消费甲"),
+                   row(1, "SYN-DST", "出", "-3", "CNY", "SYN-02", "合成消费乙"),
+                   row(2, "", "出", "7", "CNY", "", "合计")]),
+    # One number 出 10 then 出 -10, then 出 5 (3 flows, 25.00 booked); 合计 出 5 is the signed sum.
+    "same_number": (HEAD, [row(0, "000123", "出", "10", "CNY", "SYN-01", "合成消费甲"),
+                           row(1, "000123", "出", "-10", "CNY", "SYN-01", "合成消费甲"),
+                           row(2, "SYN-DST", "出", "5", "CNY", "SYN-02", "合成消费乙"),
+                           row(3, "", "出", "5", "CNY", "", "合计")]),
+    # Split columns: 存入 500, 存入 -100 (booked as 100 by S0), 存入 20; 合计 存入 420 is the signed sum.
+    "split": (SPLIT, [split_row(0, "000123", "500", "SYN-01", "合成收入甲"),
+                      split_row(1, "SYN-DST", "-100", "SYN-02", "合成收入乙"),
+                      split_row(2, "SYN-OTH", "20", "SYN-03", "合成收入丙"),
+                      split_row(3, "", "420", "", "合计")]),
+    # Control: 出 -10.00 and 出 -5.00, 合计 出 15.00 written as the absolute sum agrees as booked.
+    "absolute": (HEAD, [row(0, "000123", "出", "-10.00", "CNY", "SYN-01", "合成消费甲"),
+                        row(1, "SYN-DST", "出", "-5.00", "CNY", "SYN-02", "合成消费乙"),
+                        row(2, "", "出", "15.00", "CNY", "", "合计")]),
+}
+SIGNED_EXPECTED = {"both_negative": (2, "15.00", "signed"), "mixed": (2, "15.00", "signed"),
+                   "net": (2, "13.00", "signed"), "same_number": (3, "25.00", "signed"),
+                   "split": (3, "620.00", "signed"), "absolute": (2, "15.00", "booked")}
+
+
+def signed_workbook(rows):
+    book = Workbook()
+    for values in rows:
+        book.active.append(values)
+    stream = io.BytesIO()
+    book.save(stream)
+    return stream.getvalue()
+
+
+@pytest.mark.parametrize("shape", list(SIGNED_TOTALS))
+def test_s0_a_total_written_with_signs_still_closes_its_rows(client, make_case, shape):
+    head, body = SIGNED_TOTALS[shape]
+    count, amount, basis = SIGNED_EXPECTED[shape]
+    booked, _unresolved, reasons, totals = money(carried(client, make_case, f"signed-{shape}.csv", lines(head, *body)))
+    assert (booked, totals, reasons.get("total_line")) == (count, {"CNY": amount}, 1), reasons
+    case = make_case(f"signed-{shape}-basis")
+    view = preview(client, case, lines(head, *body))
+    committed(client, case, view)
+    total = records(client, case, view)[-1]
+    assert total["reason_code"] == "total_line"
+    assert json.loads(total["details"]["table_structure_basis"])["total_row"]["sum_basis"] == basis
+    assert table_structure_reading.TOTAL_QUESTION_FIELD not in total["details"]
+
+
+@pytest.mark.parametrize("shape", ["both_negative", "split"])
+def test_s0_a_signed_total_closes_its_rows_in_a_workbook(client, make_case, shape):
+    head, body = SIGNED_TOTALS[shape]
+    count, amount, _basis = SIGNED_EXPECTED[shape]
+    booked, _unresolved, reasons, totals = money(carried(client, make_case, f"signed-{shape}.xlsx",
+                                                         signed_workbook([head, *body]), carriers=WORKBOOK_CARRIERS))
+    assert (booked, totals, reasons.get("total_line")) == (count, {"CNY": amount}, 1), reasons
+
+
 GROUP = ["客户账号", "交易时间", "收付标志", "对方户名", "对方账号", "交易金额", "交易流水号", "交易币种"]
 GROUP_ROWS = [["SYN-SELF", "2025-01-03 10:12:13", "出", "合成甲户", "SYN-CP", None, "SYN-G1", None],
               [None, None, None, None, None, "3.19", None, None],
