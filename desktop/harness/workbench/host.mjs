@@ -131,7 +131,11 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       ...(role==='settings'?[path.join(adapterRoot,'..','package.json')]:[]),...(fixture?.read || [])]});
     const args=[...before,cliPath,'--profile','web'];
     const options={cwd:work,env,signal,timeout:30000,maxBuffer:1024*1024};
+    // Phase timings (ms) for start-up measurements: default dump, settings read, merged dump + policy check, Host ready.
+    const timings={}, mark=(name,since)=>{timings[name]=Math.round(performance.now()-since);return performance.now();};
+    let phase=performance.now();
     const base=await run(command,[...args,'--dump-default-config'],options);
+    phase=mark('defaultDump',phase);
     const patch=path.join(home,'workbench.yml');
     const yaml=await createHarnessPolicy({runtimeDir,dump:base.stdout});
     // A case Host carries exactly the settings page's values (whole rows, read-only home root); the settings Host
@@ -139,12 +143,16 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     // Fail closed: when settings are expected but cannot be read, the case does not start with upstream defaults.
     const caseSettings=role==='case' ? (userSettings ? await userSettings() : {}) : undefined;
     if(role==='case' && (!caseSettings || typeof caseSettings!=='object')) throw Error('Settings unavailable');
+    phase=mark('settings',phase);
     const settingsYaml=caseSettings ? await userSettingsPatch({runtimeDir,dump:base.stdout,settings:caseSettings}) : '';
     const insert=entries.map(e=>'    - id: '+e.id+'\n      name: '+JSON.stringify(e.name)+(e.config?'\n      config: '+JSON.stringify(e.config):'')).join('\n');
     await writeFile(patch,yaml.trimEnd()+'\n'+overlay+(settingsYaml?settingsYaml.trimEnd()+'\n':'')+'\n- insert:\n'+insert+'\n',{mode:0o600});
     args.push('--patch',patch);
+    phase=performance.now();
     const merged=await run(command,[...args,'--dump-config'],options);
+    phase=mark('mergedDump',phase);
     await verifyHarnessPolicy({runtimeDir,dump:merged.stdout,extraEntries:entries,syntheticModel:fixture?.model,route,userSettings:caseSettings});
+    phase=mark('policyCheck',phase);
     const port=await availablePort(), peer=randomBytes(32).toString('hex');
     signal.throwIfAborted();
     const child=spawn(command,[...args,'--host','127.0.0.1','--port',String(port),'--no-open'],
@@ -166,7 +174,9 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       });
       const first=await Promise.race([ready,exited.then(()=>[])]);
       if(first[0]?.type!=='fundstrace-policy-ready') throw Error('Harness offline policy unavailable');
-      return {port,peer,work,child:role==='settings'?child:undefined,exited,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
+      mark('hostReady',phase);
+      console.log('[agent-workbench] '+role+' Host started', JSON.stringify(timings));
+      return {timings,port,peer,work,child:role==='settings'?child:undefined,exited,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
     } catch(error) {try{await stop();}finally{release();}throw error;}
     } catch(error) { release(); throw error; }
   };
