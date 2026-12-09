@@ -122,10 +122,12 @@ test('sandbox preload exposes only the narrow preferences API', () => {
         ipcRenderer: { on() {}, sendSync(...args) { calls.push(args); return args[1] === 'get' ? '2' : true; } } };
     },
   });
-  assert.deepEqual(Object.keys(exposed), ['getItem', 'setItem', 'removeItem', 'subscribe']);
+  assert.deepEqual(Object.keys(exposed), ['changeAppearance', 'getItem', 'setItem', 'removeItem', 'subscribe']);
   assert.equal(Object.isFrozen(exposed), true);
   assert.equal(exposed.getItem('fund_case'), '2'); exposed.setItem('fund_case', 3); exposed.removeItem('fund_edge_label');
-  assert.deepEqual(calls, [[CHANNEL, 'get', 'fund_case'], [CHANNEL, 'set', 'fund_case', '3'], [CHANNEL, 'remove', 'fund_edge_label']]);
+  exposed.changeAppearance({ theme: 'light' });
+  assert.deepEqual(calls, [[CHANNEL, 'get', 'fund_case'], [CHANNEL, 'set', 'fund_case', '3'], [CHANNEL, 'remove', 'fund_edge_label'],
+    [CHANNEL, 'change-appearance', 'fund_appearance', { theme: 'light' }]]);
 });
 
 test('source-copy preload forwards only IDs, action and opaque tickets, never renderer paths', async () => {
@@ -154,4 +156,20 @@ test('business appearance subscriptions buffer committed values without exposing
   const remove=api.subscribe(value=>values.push(JSON.parse(JSON.stringify(value))));
   assert.deepEqual(values,[{key:'fund_appearance',value:raw}]);
   remove();notify({}, {key:'fund_appearance',value:raw});assert.equal(values.length,1);
+});
+
+test('appearance field changes merge for owned windows and reject invalid patches before storing', t => {
+  const directory = temporary(t), store = preferenceStore(directory);
+  const origin = 'http://127.0.0.1:38717', owned = new Set([42, 43]);
+  function edit(id, fields) {
+    const frame = { url: origin + '/' }, sender = { id, isDestroyed: () => false, mainFrame: frame };
+    return preferenceRequest(store, { sender, senderFrame: frame }, origin, owned, 'change-appearance', 'fund_appearance', fields);
+  }
+  assert.equal(JSON.parse(edit(42, { theme: 'light' })).theme, 'light');
+  const expected = { version: 1, theme: 'light', accent: 'teal', translucency: false };
+  assert.deepEqual(JSON.parse(edit(43, { accent: 'teal' })), expected);
+  assert.equal(edit(41, { theme: 'system' }), null);
+  for (const invalid of [{}, [], { version: 1 }, { accent: 'blue', arbitrary: 1 }, { theme: 'auto' },
+    { translucency: 'yes' }, { theme: 1n }]) assert.equal(edit(42, invalid), null);
+  assert.deepEqual(JSON.parse(preferenceStore(directory).getItem('fund_appearance')), expected);
 });

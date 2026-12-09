@@ -28,42 +28,50 @@ describe('application appearance preferences', () => {
     const returned = api.get(); returned.theme = 'light'; expect(api.get().theme).toBe('dark');
   });
 
-  it('previews only this document and its iframe, then restores on Escape without persisting or broadcasting', () => {
-    const stored = setting({ theme: 'light', accent: 'teal', translucency: true }); window.localStorage.setItem('fund_appearance', JSON.stringify(stored));
-    const frame = document.createElement('iframe'); document.body.append(frame); const post = vi.spyOn(frame.contentWindow, 'postMessage').mockImplementation(() => {});
+  it('applies appearance choices immediately to storage and owned iframes and keeps them after Escape', () => {
+    const stored = setting({ theme: 'light', accent: 'teal', translucency: true });
+    window.localStorage.setItem('fund_appearance', JSON.stringify(stored));
+    const frame = document.createElement('iframe'); document.body.append(frame);
+    const post = vi.spyOn(frame.contentWindow, 'postMessage').mockImplementation(() => {});
     const api = load(); api.openSettings();
     fireEvent.click(screen.getByLabelText('深色')); fireEvent.click(screen.getByLabelText('玫红'));
-    expect(document.documentElement.dataset.ftTheme).toBe('dark'); expect(document.documentElement.dataset.ftAccent).toBe('rose'); expect(api.get()).toEqual(stored);
-    expect(channels[0].postMessage).not.toHaveBeenCalled();
-    expect(post).toHaveBeenLastCalledWith({ channel: 'fundstrace:appearance', version: 1, type: 'state', preference: { ...stored, theme: 'dark', accent: 'rose' }, preview: true }, window.location.origin);
+    const wanted = { ...stored, theme: 'dark', accent: 'rose' };
+    expect(api.get()).toEqual(wanted);
+    expect(JSON.parse(window.localStorage.getItem('fund_appearance'))).toEqual(wanted);
+    expect(post).toHaveBeenLastCalledWith({ channel: 'fundstrace:appearance', version: 1, type: 'state', preference: wanted, preview: false }, window.location.origin);
     fireEvent(screen.getByRole('dialog', { name: '设置' }), new Event('cancel', { cancelable: true }));
-    expect(document.documentElement.dataset.ftTheme).toBe('light'); expect(document.documentElement.dataset.ftAccent).toBe('teal');
-    expect(JSON.parse(window.localStorage.getItem('fund_appearance'))).toEqual(stored); expect(screen.queryByRole('dialog')).toBeNull();
-  });
-
-  it('saves one exact appearance key and only then notifies other documents', () => {
-    const api = load(); api.openSettings(); fireEvent.click(screen.getByLabelText('浅色')); fireEvent.click(screen.getByLabelText('琥珀')); fireEvent.click(screen.getByRole('switch', { name: '半透明材质' }));
-    fireEvent.click(screen.getByRole('button', { name: '保存' }));
-    const wanted = setting({ theme: 'light', accent: 'amber', translucency: true });
-    expect(JSON.parse(window.localStorage.getItem('fund_appearance'))).toEqual(wanted); expect(api.get()).toEqual(wanted);
-    expect(channels[0].postMessage).toHaveBeenCalledExactlyOnceWith({ channel: 'fundstrace:appearance', version: 1, type: 'saved', preference: wanted });
     expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.documentElement.dataset.ftTheme).toBe('dark'); expect(document.documentElement.dataset.ftAccent).toBe('rose');
   });
 
-  it('restores defaults as a preview until explicitly saved', () => {
-    const stored = setting({ theme: 'light', accent: 'violet', translucency: true }); window.localStorage.setItem('fund_appearance', JSON.stringify(stored));
-    const api = load(); api.openSettings(); fireEvent.click(screen.getByRole('button', { name: '恢复默认' }));
-    expect(document.documentElement.dataset.ftTheme).toBe('dark'); expect(api.get()).toEqual(stored);
-    fireEvent.click(screen.getByRole('button', { name: '取消' })); expect(document.documentElement.dataset.ftTheme).toBe('light'); expect(api.get()).toEqual(stored);
+  it('broadcasts each committed change while the settings remain open', () => {
+    const api = load(); api.openSettings();
+    const received = [];
+    channels[0].postMessage.mockImplementation(message => {
+      expect(JSON.parse(window.localStorage.getItem('fund_appearance'))).toEqual(message.preference);
+      received.push(message.preference);
+    });
+    fireEvent.click(screen.getByLabelText('浅色')); fireEvent.click(screen.getByLabelText('琥珀')); fireEvent.click(screen.getByRole('switch', { name: '半透明材质' }));
+    expect(received).toEqual([setting({ theme: 'light' }), setting({ theme: 'light', accent: 'amber' }), setting({ theme: 'light', accent: 'amber', translucency: true })]);
+    expect(api.get()).toEqual(received[2]); expect(screen.queryByRole('button', { name: '保存' })).toBeNull(); expect(screen.getByRole('dialog')).toBeTruthy();
   });
 
-  it('keeps a failed save as an editable preview and permits cancellation', () => {
-    const setItem = vi.fn(() => { throw new Error('synthetic persistence failure'); });
+  it('restores default appearance immediately and hides the reset action when already at defaults', () => {
+    window.localStorage.setItem('fund_appearance', JSON.stringify(setting({ theme: 'light', accent: 'violet', translucency: true })));
+    const api = load(); api.openSettings(); fireEvent.click(screen.getByRole('button', { name: '恢复默认外观' }));
+    expect(api.get()).toEqual(defaults); expect(JSON.parse(window.localStorage.getItem('fund_appearance'))).toEqual(defaults);
+    expect(screen.queryByRole('button', { name: '恢复默认外观' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '关闭设置' })); expect(document.documentElement.dataset.ftTheme).toBe('dark');
+  });
+
+  it('rolls a failed change back to the last committed appearance and permits retry', () => {
+    const setItem = vi.fn().mockImplementationOnce(() => { throw new Error('synthetic persistence failure'); }).mockReturnValue(true);
     window.FundsPreferences = { getItem: () => null, setItem, subscribe: () => () => {} };
-    const api = load(); api.openSettings(); fireEvent.click(screen.getByLabelText('浅色')); fireEvent.click(screen.getByRole('button', { name: '保存' }));
-    expect(screen.getByText(/外观设置未能保存/)).toBeTruthy(); expect(screen.getByRole('dialog')).toBeTruthy(); expect(api.get()).toEqual(defaults);
-    expect(document.documentElement.dataset.ftTheme).toBe('light'); expect(channels[0].postMessage).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: '取消' })); expect(document.documentElement.dataset.ftTheme).toBe('dark');
+    const api = load(); api.openSettings(); fireEvent.click(screen.getByLabelText('浅色'));
+    expect(screen.getByText(/外观更改失败/)).toBeTruthy(); expect(api.get()).toEqual(defaults);
+    expect(document.documentElement.dataset.ftTheme).toBe('dark'); expect(channels[0].postMessage).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByLabelText('浅色')); expect(api.get().theme).toBe('light');
+    expect(channels[0].postMessage).toHaveBeenCalledOnce();
   });
 
   it('does not report a failed save when persistence succeeds but an optional broadcast peer is unavailable', () => {
@@ -73,18 +81,53 @@ describe('application appearance preferences', () => {
   });
 
   it('uses Main preference aliases and receives only validated appearance notifications', () => {
-    let listener; const setItem = vi.fn(); window.FundsDesktopPreferences = { getItem: () => JSON.stringify(defaults), setItem, subscribe: callback => { listener = callback; return () => {}; } };
+    let listener, stored = JSON.stringify(defaults); const setItem = vi.fn((_key, value) => { stored = value; }); window.FundsDesktopPreferences = { getItem: () => stored, setItem, subscribe: callback => { listener = callback; return () => {}; } };
     const api = load(); api.save(setting({ accent: 'teal' })); expect(setItem).toHaveBeenCalledExactlyOnceWith('fund_appearance', JSON.stringify(setting({ accent: 'teal' })));
     listener({ key: 'fund_case', value: '2' }); expect(api.get().accent).toBe('teal');
-    listener({ key: 'fund_appearance', value: JSON.stringify(setting({ theme: 'light', accent: 'rose' })) }); expect(document.documentElement.dataset.ftTheme).toBe('light');
-    listener({ key: 'fund_appearance', value: JSON.stringify({ ...defaults, token: 'rejected' }) }); expect(api.get().accent).toBe('rose');
+    stored = JSON.stringify(setting({ theme: 'light', accent: 'rose' }));
+    listener({ key: 'fund_appearance', value: JSON.stringify(defaults) }); expect(document.documentElement.dataset.ftTheme).toBe('light');
+    stored = JSON.stringify({ ...defaults, token: 'rejected' });
+    listener({ key: 'fund_appearance', value: stored }); expect(api.get().accent).toBe('rose');
   });
 
   it('keeps the current preview when a peer saves, then cancels to the latest committed preference', () => {
     const api = load(); api.preview(setting({ accent: 'rose' }));
+    window.localStorage.setItem('fund_appearance', JSON.stringify(setting({ theme: 'light', accent: 'teal' })));
     channels[0].onmessage({ data: { channel: 'fundstrace:appearance', version: 1, type: 'saved', preference: setting({ theme: 'light', accent: 'teal' }) } });
     expect(document.documentElement.dataset.ftAccent).toBe('rose'); expect(api.get().accent).toBe('teal');
     api.cancelPreview(); expect(document.documentElement.dataset.ftTheme).toBe('light'); expect(document.documentElement.dataset.ftAccent).toBe('teal');
+  });
+
+  it('sends only the selected field through Main and renders the merged preference', () => {
+    const merged = setting({ theme: 'light', accent: 'amber' });
+    const changeAppearance = vi.fn(() => JSON.stringify(merged));
+    window.FundsDesktopPreferences = { getItem: () => null, changeAppearance };
+    const api = load(); api.openSettings();
+    fireEvent.click(screen.getByLabelText('琥珀'));
+    expect(changeAppearance).toHaveBeenCalledExactlyOnceWith({ accent: 'amber' });
+    expect(api.get()).toEqual(merged);
+    expect(screen.getByLabelText('浅色').checked).toBe(true);
+  });
+
+  it('merges queued browser changes with the latest store and ignores stale notifications', async () => {
+    const writes = [];
+    vi.stubGlobal('navigator', Object.create(window.navigator, { locks: { value: {
+      request: (_name, action) => new Promise(resolve => writes.push(() => resolve(action()))),
+    } } }));
+    const api = load(); api.openSettings();
+    fireEvent.click(screen.getByLabelText('浅色'));
+    fireEvent.click(screen.getByLabelText('玫红'));
+    expect(document.documentElement.dataset.ftTheme).toBe('light');
+    expect(document.documentElement.dataset.ftAccent).toBe('rose');
+    expect(api.get()).toEqual(defaults);
+    // The other tab's successful write arrives ahead of our two lock callbacks.
+    window.localStorage.setItem('fund_appearance', JSON.stringify(setting({ translucency: true })));
+    fireEvent.click(screen.getByRole('button', { name: '关闭设置' }));
+    writes[0](); writes[1]();
+    const final = setting({ theme: 'light', accent: 'rose', translucency: true });
+    expect(JSON.parse(window.localStorage.getItem('fund_appearance'))).toEqual(final);
+    channels[0].onmessage({ data: { channel: 'fundstrace:appearance', version: 1, type: 'saved', preference: defaults } });
+    expect(api.get()).toEqual(final);
   });
 
   it('resolves system changes without overwriting the saved system preference', () => {
@@ -112,11 +155,11 @@ describe('application appearance preferences', () => {
     window.dispatchEvent(new MessageEvent('message', { origin: window.location.origin, source: frame.contentWindow, data })); expect(post).toHaveBeenCalledOnce();
   });
 
-  it('uses real workspace navigation and cancels unsaved appearance before leaving settings', () => {
+  it('uses real workspace navigation and keeps the new appearance after leaving settings', () => {
     const navigation = document.createElement('button'); navigation.dataset.navPage = 'cases'; const clicked = vi.fn(); navigation.onclick = clicked; document.body.append(navigation);
     const api = load(); api.openSettings(); fireEvent.click(screen.getByLabelText('浅色')); fireEvent.click(screen.getByRole('tab', { name: '工作区' }));
     const panel = screen.getByRole('tabpanel', { name: '工作区' }); fireEvent.click(within(panel).getAllByRole('button', { name: '打开' })[0]);
-    expect(clicked).toHaveBeenCalledOnce(); expect(document.documentElement.dataset.ftTheme).toBe('dark'); expect(screen.queryByRole('dialog')).toBeNull();
+    expect(clicked).toHaveBeenCalledOnce(); expect(document.documentElement.dataset.ftTheme).toBe('light'); expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('supports keyboard movement between setting tabs with labelled panels', () => {
@@ -176,8 +219,14 @@ describe('application appearance preferences', () => {
     expect(state).toHaveBeenCalledOnce(); expect(check).not.toHaveBeenCalled();
   });
 
-  it('cleans up subscriptions and the broadcast channel on pagehide', () => {
-    const unsubscribe = vi.fn(); window.FundsPreferences = { getItem: () => null, setItem: vi.fn(), subscribe: () => unsubscribe }; load();
+  it('refreshes after a back-forward cache restore and cleans up on the final pagehide', () => {
+    let stored = null;
+    const unsubscribe = vi.fn(); window.FundsPreferences = { getItem: () => stored, setItem: vi.fn(), subscribe: () => unsubscribe }; const api = load();
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+    expect(unsubscribe).not.toHaveBeenCalled(); expect(channels[0].close).not.toHaveBeenCalled();
+    stored = JSON.stringify(setting({ accent: 'amber' }));
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    expect(api.get().accent).toBe('amber');
     window.dispatchEvent(new Event('pagehide')); expect(unsubscribe).toHaveBeenCalledOnce(); expect(channels[0].close).toHaveBeenCalledOnce();
   });
 });

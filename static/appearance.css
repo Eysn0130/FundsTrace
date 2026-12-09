@@ -105,7 +105,7 @@ html[data-ft-theme] body { background-color:var(--surface-base); color:var(--tex
 .fta-nav button[aria-selected=true] { color:var(--text-primary); background:var(--selection-surface); box-shadow:inset 2px 0 var(--accent); }
 .fta-nav button:hover:not([aria-selected=true]):not(:disabled) { background:var(--surface-hover); }
 .fta-nav > p { margin:auto 12px 0; padding-top:30px; font-size:var(--font-size-meta); line-height:var(--line-height-meta); color:var(--text-subtle); }
-.fta-main { display:flex; flex-direction:column; min-width:0; padding:18px 28px 0; }
+.fta-main { display:flex; flex-direction:column; min-width:0; padding:18px 28px; }
 .fta-heading { display:flex; align-items:center; justify-content:space-between; color:var(--muted); font-size:var(--font-size-meta); margin-bottom:17px; }
 .fta-heading button { width:var(--control-height-compact); height:var(--control-height-compact); padding:var(--space-4); border:0; border-radius:var(--control-radius); background:none; }
 .fta-heading img { width:18px; height:18px; filter:var(--icon-filter); }
@@ -146,14 +146,9 @@ html[data-ft-theme] body { background-color:var(--surface-base); color:var(--tex
 .fta-material input:checked { background:var(--action-fill); border-color:var(--action-fill); }
 .fta-material input:checked::before { background:var(--action-on); translate:15px 0; }
 .fta-note { font-size:var(--font-size-meta); color:var(--text-subtle); line-height:var(--line-height-meta); margin:15px 0 0; }
-.fta-status { min-height:20px; color:var(--muted); font-size:var(--font-size-meta); line-height:var(--line-height-meta); margin:18px 0 0; }
-.fta-status[data-error=true] { color:var(--state-danger); }
-.fta-footer { display:flex; gap:var(--space-8); padding:var(--space-16) 0; margin-top:auto; border-top:1px solid var(--border); }
-.fta-footer > span { flex:1; }
+.fta-status { min-height:20px; color:var(--state-danger); font-size:var(--font-size-meta); line-height:var(--line-height-meta); margin:18px 0 0; }
 .fta-main button:not(.fta-heading button) { min-height:var(--control-height-default); border:1px solid var(--border-strong); border-radius:var(--control-radius); padding:var(--space-4) var(--space-12); color:var(--text-primary); background:var(--surface-control); font-size:var(--font-size-body); line-height:var(--line-height-body); }
 .fta-main button:not(.fta-heading button):hover:not(:disabled) { background:var(--surface-control-hover); }
-.fta-settings .fta-main button.fta-primary { min-height:var(--control-height-comfortable); background:var(--action-fill); border-color:var(--action-fill); color:var(--action-on); }
-.fta-settings .fta-main button.fta-primary:hover:not(:disabled) { background:var(--action-hover); }
 .fta-settings .fta-main button[data-settings-reset] { border-color:transparent; background:transparent; color:var(--muted); padding-inline:0; }
 .fta-workspace-action { display:flex; justify-content:space-between; align-items:center; gap:18px; padding:18px 0; border-bottom:1px solid var(--border); }
 .fta-workspace-action strong { font-size:var(--font-size-body); font-weight:500; }
@@ -167,7 +162,7 @@ html[data-ft-theme] body { background-color:var(--surface-base); color:var(--tex
 .fta-settings button:not(:disabled) { transition:background-color var(--motion-fast) var(--interaction-ease),border-color var(--motion-fast) var(--interaction-ease),color var(--motion-fast) var(--interaction-ease); }
 .fta-settings[open] { animation:fta-settings-enter var(--motion-dialog) var(--interaction-ease); }
 @keyframes fta-settings-enter { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:translateY(0); } }
-@media(max-width:640px) { .fta-shell { grid-template-columns:1fr; min-height:0; }.fta-nav { border-right:0; border-bottom:1px solid var(--border); padding:17px; }.fta-nav h2 { margin:0 0 12px; }.fta-nav [role=tablist] { display:flex; }.fta-nav > p { display:none; }.fta-main { padding:17px 20px 0; }.fta-theme-sample { height:68px; } }
+@media(max-width:640px) { .fta-shell { grid-template-columns:1fr; min-height:0; }.fta-nav { border-right:0; border-bottom:1px solid var(--border); padding:17px; }.fta-nav h2 { margin:0 0 12px; }.fta-nav [role=tablist] { display:flex; }.fta-nav > p { display:none; }.fta-main { padding:17px 20px; }.fta-theme-sample { height:68px; } }
 @media(prefers-reduced-motion:reduce) { .fta-settings[open] { animation:none; }.fta-settings button:not(:disabled),.fta-material input::before { transition:none; } }
 
 /* The existing updater remains one control; only its presentation follows the theme. */
