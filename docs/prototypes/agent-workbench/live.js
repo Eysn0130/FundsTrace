@@ -33,6 +33,8 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
   }
   function apply(next) {
     state = next;
+    dock().activity?.(window, next.sessions.filter(item => item.workspaceId === workspaceId)
+      .map(item => ({id: item.id, title: item.title || item.displayTitle || '', running: Boolean(item.running), updatedAt: item.updatedAt || 0})));
     const map = owners();
     const mine = next.sessions.filter(item => item.workspaceId === workspaceId && (map[item.id] ?? '0') === canvas && !(item.blank && !item.title && !known.has(item.id) && ![...sessions.values()].some(s => s.harnessId === item.id)));
     for (const item of mine) {

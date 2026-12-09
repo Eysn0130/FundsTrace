@@ -110,7 +110,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       const ready=once(child,'message',{signal:deadline});
       const first=await Promise.race([ready,exited.then(()=>[])]);
       if(first[0]?.type!=='fundstrace-policy-ready') throw Error('Harness offline policy unavailable');
-      return {port,peer,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
+      return {port,peer,work,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
     } catch(error) {try{await stop();}finally{release();}throw error;}
   };
   startHost.purge=async liveKeys=>{

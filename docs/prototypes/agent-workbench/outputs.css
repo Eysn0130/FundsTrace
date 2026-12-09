@@ -1,0 +1,79 @@
+/* 成果 page: FundsTrace workbench metrics (controls 6, menus 8; 13/20 body, 12/18 aside); colours only from appearance.css. */
+#appRail > .op-rail {position:relative}
+.op-rail .op-dot {position:absolute;top:6px;right:6px;width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 2px var(--surface-rail)}
+.op-rail .op-dot[hidden] {display:none}
+.op-rail-sep {width:20px;height:1px;flex:0 0 1px;margin:4px 0;background:var(--border-strong)}
+@media (forced-colors: active) { .op-rail .op-dot {background:Highlight;box-shadow:none} }
+
+.outputs-page {position:absolute;inset:0;display:flex;flex-direction:column;background:var(--surface);color:var(--text-primary);font-size:13px;line-height:20px}
+.outputs-page[hidden], .outputs-page [hidden] {display:none!important}
+.outputs-page :is(button) {font:inherit;color:inherit}
+.outputs-page .ui-icon {width:16px;height:16px;filter:var(--icon-filter)}
+.outputs-page :is(button):focus-visible {outline:2px solid var(--focus-ring);outline-offset:2px}
+.op-list, .op-file {display:flex;flex-direction:column;flex:1;min-height:0}
+.op-kind {width:20px;height:20px;flex:none;color:var(--accent)}
+
+/* list */
+.op-head {height:44px;flex:0 0 44px;display:flex;align-items:center;gap:8px;padding:0 12px 0 20px;border-bottom:1px solid var(--border)}
+.op-title {margin:0;font-size:18px;line-height:26px;font-weight:600}
+.op-filters {display:flex;gap:4px;margin-left:auto}
+.op-filters button {height:28px;padding:0 10px;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;transition:background 120ms var(--interaction-ease)}
+.op-filters button:hover {background:var(--surface-control)}
+.op-filters button[aria-pressed="true"] {background:var(--selection-surface);color:var(--text-primary);font-weight:600}
+.op-rows {flex:1;min-height:0;overflow:auto;padding:4px 12px 12px}
+.op-group {display:flex;align-items:center;gap:6px;padding:14px 8px 4px;font-size:12px;line-height:18px;color:var(--muted);font-weight:500}
+.op-group .ui-icon {width:13px;height:13px}
+.op-row {position:relative;display:flex;align-items:center;border-radius:7px;transition:background 120ms var(--interaction-ease)}
+.op-row:is(:hover,:focus-within) {background:var(--selection-surface)}
+.op-open {flex:1;min-width:0;height:36px;display:flex;align-items:center;gap:10px;padding:0 8px;border:0;border-radius:7px;background:transparent;text-align:left;cursor:pointer}
+.op-row-name {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.op-unread {width:6px;height:6px;flex:none;border-radius:50%;background:var(--accent)}
+.op-from {margin-left:auto;padding-left:16px;font-size:12px;line-height:18px;color:var(--muted);white-space:nowrap}
+.op-row-more {width:26px;height:26px;flex:none;margin-right:6px;display:grid;place-items:center;border:0;border-radius:6px;background:transparent;cursor:pointer;visibility:hidden}
+.op-row:is(:hover,:focus-within) .op-row-more, .op-row-more[aria-expanded="true"] {visibility:visible}
+.op-row-more:hover {background:var(--surface-control)}
+.op-empty {margin:auto;padding:64px 0;text-align:center;color:var(--muted)}
+
+/* file view */
+.op-bar {height:44px;flex:0 0 44px;display:flex;align-items:center;gap:8px;padding:0 12px;border-bottom:1px solid var(--border);background:var(--surface)}
+.op-back {height:28px;display:inline-flex;align-items:center;gap:4px;padding:0 8px 0 4px;border:0;border-radius:6px;background:transparent;color:var(--muted);cursor:pointer;transition:background 120ms var(--interaction-ease)}
+.op-back:hover {background:var(--surface-control);color:var(--text-primary)}
+.op-vr {width:1px;height:16px;background:var(--border-strong)}
+.op-name {height:28px;max-width:420px;min-width:0;display:inline-flex;align-items:center;gap:8px;padding:0 8px 0 6px;border:0;border-radius:6px;background:transparent;font-weight:600;cursor:pointer}
+.op-name:hover, .op-name[aria-expanded="true"] {background:var(--surface-control)}
+.op-name-kind {display:contents}
+.op-name-text {white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.op-name .ui-icon {width:12px;height:12px}
+.op-writing {display:inline-flex;align-items:center;gap:6px;font-size:12px;line-height:18px;color:var(--muted)}
+.op-breath {width:6px;height:6px;border-radius:50%;background:var(--accent);animation:op-breath 1.6s var(--interaction-ease) infinite}
+@keyframes op-breath {0%,100%{opacity:.35;transform:scale(.85)}50%{opacity:1;transform:scale(1)}}
+.op-grow {flex:1}
+.op-seg {height:28px;display:inline-flex;padding:2px;border-radius:6px;background:var(--surface-control)}
+.op-seg button {height:24px;padding:0 10px;border:0;border-radius:5px;background:transparent;color:var(--muted);cursor:pointer}
+.op-seg button[aria-pressed="true"] {background:var(--selection-surface);color:var(--text-primary);font-weight:600}
+.op-export {height:28px;padding:0 12px;border:1px solid var(--border-strong);border-radius:6px;background:var(--surface-control);cursor:pointer;transition:background 120ms var(--interaction-ease)}
+.op-export:hover {background:var(--surface-control-hover)}
+.op-more {width:28px;height:28px;display:grid;place-items:center;border:0;border-radius:6px;background:transparent;cursor:pointer}
+.op-more:hover, .op-more[aria-expanded="true"] {background:var(--surface-control)}
+.op-body {flex:1;min-height:0;display:flex}
+.op-frame {flex:1;width:100%;border:0;background:var(--surface)}
+.op-gone {flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--muted)}
+.op-gone .op-kind {width:40px;height:40px;color:var(--text-subtle)}
+.op-gone p {margin:0}
+
+/* menus share .toolbar-menu; group titles and the danger row are local */
+#outputsFileMenu, #outputsMoreMenu, #outputsRowMenu {--menu-width:240px}
+#outputsFileMenu {--menu-width:300px;max-height:60vh}
+.op-menu-group {padding:8px 12px 3px;font-size:12px;line-height:18px;color:var(--muted);font-weight:500}
+.toolbar-menu-item .op-kind {width:18px;height:18px}
+.toolbar-menu-item > span {flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.toolbar-menu-item.danger {color:var(--state-danger)}
+.toolbar-menu-item.danger .ui-icon {filter:var(--icon-danger-filter)}
+
+@media (prefers-reduced-motion: reduce) {
+  .outputs-page *, .op-rail * {transition:none!important;animation:none!important}
+}
+@media (forced-colors: active) {
+  .op-filters button[aria-pressed="true"], .op-seg button[aria-pressed="true"] {outline:1px solid Highlight}
+  .op-row:is(:hover,:focus-within) {outline:1px solid Highlight}
+}

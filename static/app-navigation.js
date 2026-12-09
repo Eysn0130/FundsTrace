@@ -138,8 +138,10 @@
     if (changed) { post({type:'cases-changed'}); if(analysisLoaded) analysisFrame.contentWindow?.postMessage({channel,version,type:'cases-changed'},location.origin); }
   }
   let homeRefresh;
+  // Optional host pages (the desktop Agent workbench's 成果) register their own element and hooks.
+  const extraPages = new Map();
   function show(next,{tableQuery='refresh'}={}) {
-    if (!['home','cases','accounts','analysis'].includes(next)) return false;
+    if (!['home','cases','accounts','analysis'].includes(next) && !extraPages.has(next)) return false;
     if (next !== page && page === 'home') window.FundsWorkspaceSession.capture();
     const returning = page !== 'home' && next === 'home';
     if (next === 'cases' || next === 'accounts') surface=next;
@@ -148,6 +150,7 @@
     graphPage.classList.toggle('page-inactive',page !== 'home'); graphPage.inert = page !== 'home';
     frame.hidden = page !== 'cases' && page !== 'accounts';
     analysisFrame.hidden = page !== 'analysis';
+    for (const [name, extra] of extraPages) { extra.element.hidden = page !== name; extra.shown?.(page === name); }
     frame.title=surface === 'accounts' ? '账户与身份' : '案件与导入';
     for (const item of document.querySelectorAll('[data-nav-page]')) {
       if (item.dataset.navPage === page) item.setAttribute('aria-current','page'); else item.removeAttribute('aria-current');
@@ -362,7 +365,12 @@
     if(analysisLoaded) analysisFrame.contentWindow?.postMessage({channel,version,type:'data-changed',caseId:String(state.caseId),generation:state.caseGeneration},location.origin);
     if (page === 'home') await refreshAll();
   }
-  window.FundsAppNavigation=Object.freeze({show,sync,dataChanged,
+  function registerPage(name, {element, shown}) {
+    if (['home','cases','accounts','analysis'].includes(name) || extraPages.has(name) || !(element instanceof HTMLElement)) throw Error('Invalid page');
+    element.hidden = page !== name; extraPages.set(name, {element, shown});
+    return () => { if (page === name) show('home'); extraPages.delete(name); };
+  }
+  window.FundsAppNavigation=Object.freeze({show,sync,dataChanged,registerPage,get page(){return page},
     async showHomeAndWait(){show('home');await homeRefresh;return page==='home'},importBlocker:context=>accountReason(context || caseContext()),
     receiveImportFeedback:(context,event)=>String(context.caseId)===String(state.caseId)&&context.generation===state.caseGeneration
       ? feedbackObserver?.receive(event,'canvas-import') ?? false : false,

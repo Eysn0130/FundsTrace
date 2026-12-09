@@ -6,5 +6,10 @@ if (window.FundsAgentWorkbench && !document.getElementById('agentPreviewDock')) 
   link.rel = 'stylesheet'; link.href = base + 'dock.css';
   const script = document.createElement('script');
   script.src = base + 'dock.js'; script.async = false; script.dataset.harness = 'live';
-  document.head.append(link, script);
+  // 成果: the left main area's page for files the case's Agent turns wrote.
+  const outputsStyle = document.createElement('link');
+  outputsStyle.rel = 'stylesheet'; outputsStyle.href = base + 'outputs.css';
+  const outputs = document.createElement('script');
+  outputs.src = base + 'outputs.js'; outputs.async = false;
+  document.head.append(link, outputsStyle, script, outputs);
 }

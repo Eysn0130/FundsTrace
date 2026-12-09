@@ -340,7 +340,6 @@
       if (live && harnessCase !== null && harnessCase !== caseId) {
         for (const [k, f] of frames) if (f.dataset.caseId !== caseId) { f.remove(); frames.delete(k); if (current === f) current = null; }
         harnessCase = null; harnessPath = null;
-        document.getElementById('agentFilePreview')?.remove();
         window.FundsAgentWorkbench.revoke();
       }
       if (current) {
@@ -374,36 +373,32 @@
       return harnessFor(frameFor(sender).dataset.caseId);
     }) : undefined,
     canvasOf(sender){return frameFor(sender).dataset.canvasId},
-    // Files and diffs from the conversation open in the main area, over the canvas.
-    async preview(sender, target) {
+    // Files and diffs from the conversation open in the left main area's 成果 page.
+    preview(sender, target) {
       if (!live || !current || sender.frameElement?.ownerDocument?.defaultView !== current.contentWindow) return;
-      const path = await harnessPath;
-      if (!path || !current) return;
-      // The file view replaces the whole graph page: canvas commands mean nothing for a document.
-      const wrap = document.getElementById('graphPage');
-      let overlay = document.getElementById('agentFilePreview');
-      if (!overlay) {
-        overlay = document.createElement('section');
-        overlay.id = 'agentFilePreview';
-        overlay.setAttribute('aria-label', '文件预览');
-        const bar = document.createElement('header');
-        const title = document.createElement('strong');
-        const back = document.createElement('button');
-        back.type = 'button'; back.className = 'btn small'; back.textContent = '返回画布';
-        back.onclick = () => { overlay.hidden = true; document.getElementById('graphContainer')?.focus(); };
-        bar.append(title, back);
-        const frame = document.createElement('iframe');
-        frame.title = '文件预览 · DeepSeek Harness';
-        overlay.append(bar, frame);
-        wrap.append(overlay);
-      }
-      overlay.querySelector('strong').textContent = target.title || '文件预览';
-      const frame = overlay.querySelector('iframe');
-      const url = path + '#ft-preview=' + encodeURIComponent(JSON.stringify({address:String(target.address), sessionId:String(target.sessionId)}));
-      if (frame.getAttribute('src')?.startsWith(path)) frame.contentWindow.location.hash = url.slice(path.length);
-      else frame.src = url;
-      overlay.dataset.caseId = harnessCase;
-      overlay.hidden = false;
+      window.FundsAgentOutputs?.openTarget(target, current);
+    },
+    produced(sender, report) {
+      // Sent by the Harness conversation nested inside a panel frame.
+      const owner = [...frames.values()].find(f => f.contentWindow === sender.parent);
+      if (!live || !owner || owner.dataset.caseId !== harnessCase) return;
+      window.FundsAgentOutputs?.produced(report);
+    },
+    activity(sender, sessions) {
+      const owner = [...frames.values()].find(f => f.contentWindow === sender);
+      if (!live || !owner || owner.dataset.caseId !== harnessCase) return;
+      window.FundsAgentOutputs?.activity(sessions);
+    },
+    harnessPath: () => live && scope().caseId ? harnessFor(scope().caseId) : null,
+    caseKey: id => id + '.' + caseStamp(id),
+    // 在对话中引用: the workspace-relative name goes into the open conversation's draft.
+    quote(id) {
+      const draft = current?.contentWindow?.document.querySelector('#draft');
+      if (!draft || dock.hidden) return false;
+      const text = '`' + id + '` ';
+      draft.focus(); draft.setRangeText(text, draft.selectionStart, draft.selectionEnd, 'end');
+      draft.dispatchEvent(new Event('input', {bubbles: true}));
+      return true;
     },
     caseOf(sender){const id=frameFor(sender).dataset.caseId;return id+'.'+caseStamp(id)},
     appearanceFor(embed){

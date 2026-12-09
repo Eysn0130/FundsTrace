@@ -3,6 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { listOutputs, readOutput, deleteOutput } from './outputs.mjs';
 
 const desktopHeader = 'x-fundstrace-desktop';
 const ownerHeader = 'x-ft-owned-view';
@@ -68,6 +69,29 @@ export async function createGateway({ backendOrigin, bootstrap, startHost }) {
     const binding = view?.binding;
     return binding?.host && path.startsWith(binding.path) ? binding : undefined;
   }
+  // 成果: the bound case's working folder only; nothing outside it is named or served.
+  async function outputsRoute(req,res,view,target) {
+    const host = view.binding?.host;
+    if (!host?.work) { res.writeHead(410).end(); return; }
+    const url = new URL(target,'http://local'), action = url.pathname.slice((prefix+'outputs/').length);
+    const json = (status,value) => res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(value));
+    if (action === 'list' && req.method === 'GET') { json(200,await listOutputs(host.work)); return; }
+    if (action === 'file' && req.method === 'GET') {
+      const file = await readOutput(host.work,url.searchParams.get('id'));
+      if (!file) { res.writeHead(404).end(); return; }
+      res.writeHead(200,{'content-type':'application/octet-stream','cache-control':'no-store','x-content-type-options':'nosniff',
+        'content-disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(file.name)}).end(file.bytes);
+      return;
+    }
+    if (action === 'delete' && req.method === 'POST') {
+      let body = '';
+      for await (const chunk of req) { body += chunk; if (body.length > 4096) { res.writeHead(413).end(); return; } }
+      let id; try { id = JSON.parse(body).id; } catch { res.writeHead(400).end(); return; }
+      json(200,{deleted:await deleteOutput(host.work,id)});
+      return;
+    }
+    res.writeHead(404).end();
+  }
   function track(binding, socket) {
     binding.connections.add(socket);
     socket.once('close',()=>binding.connections.delete(socket));
@@ -90,6 +114,7 @@ export async function createGateway({ backendOrigin, bootstrap, startHost }) {
       res.writeHead(200,{'content-type':asset.type,'cache-control':'no-store','x-content-type-options':'nosniff'}).end(asset.bytes);
       return;
     }
+    if (target.startsWith(prefix+'outputs/')) { await outputsRoute(req,res,view,target).catch(()=>{ if(!res.headersSent) res.writeHead(500); res.end(); }); return; }
     const binding = bound(view,target);
     if (!binding && target.startsWith(prefix)) { res.writeHead(410).end(); return; }
     const next = binding
