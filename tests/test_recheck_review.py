@@ -439,10 +439,23 @@ def _said_pending_has_a_dot(client, case_id):
                                                 "*": (2, "200.00", [])}),
 ], ids=["da-db", "db-da", "da-dz"])
 def test_exports_under_a_repeated_heading_read_alike_in_every_carrier(client, make_case, carrier, files, expected):
+    from app import db
     case_id = make_case(f"Synthetic repeated heading {carrier} {files[0][0]} {files[1][0]}")
     _carry(client, case_id, carrier, list(files))
     assert _paid(client, case_id) == expected.get(carrier, expected["*"])
     assert _said_pending_has_a_dot(client, case_id)
+    if files[1][1] is not DZ:
+        # M1 of the review of 97af85f, a known limitation (F62): the same text read twice is one
+        # payment in every carrier, but how the second row is recorded follows the carrier. The
+        # number join (by_numbers) answers only when the later row comes in an ordinary table, or in
+        # the same container as the first; between two archives the guard on alternate column
+        # readings holds it for review. The amount is the same either way.
+        records = db.q_raw("""select r.disposition, r.reason_code from import_records r
+            join import_source_operations o on o.case_id=r.case_id and o.source_id=r.source_id
+            where r.case_id=? order by o.batch_id, r.record_no""", [case_id])
+        assert [(row["disposition"], row["reason_code"]) for row in records] == [
+            ("imported", "transaction_valid"),
+            ("unresolved", "conflicting_field") if carrier == "zip-each" else ("duplicate", "transaction_valid")]
 
 
 def test_a_repeated_heading_export_after_a_package_reads_as_in_the_case(client, make_case):

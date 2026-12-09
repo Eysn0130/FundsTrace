@@ -40,13 +40,17 @@ from .cases import ServiceError
 #   3  amount-sign reading amount-sign-reading-v2 (S0, #170: signed amounts,
 #      direction words and reversal marks of own ledgers), merged after F44,
 #      recorded by the table and archive profiles that read own ledgers.
-REREAD_GENERATION = 3
+#   4  duplicate reading posting-identity-v7 (F77, H1 of the review of
+#      97af85f): a placeholder in the mapped transaction number column (- — /
+#      \ N/A No. 无 空 null) states no number, in the duplicate decision, the
+#      overlap guard and the same-side analysis alike.
+REREAD_GENERATION = 4
 # The readings each generation pins (tests/test_upgrade_reread.py): a change of
 # reading without a new generation fails that test. It pins importer.SOURCE_READINGS
 # (the readings a source records with itself) and the reading versions the program
 # carries besides. It pins versions, not code: a change of parsing behaviour must
 # bump the reading version it belongs to (docs/import-lifecycle.md).
-READINGS_PINNED = {3: "9a7102b6608e9f982546e4d48a667628"}
+READINGS_PINNED = {4: "9b9e93017392199bcc9b515d41d6b503"}
 
 
 def readings_digest():

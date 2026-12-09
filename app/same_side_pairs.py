@@ -54,7 +54,7 @@ from . import db, importer, table_import
 from .services import import_posting_overlap
 from .services.import_posting_overlap import vector_relation
 
-POLICY = "same-side-pending-v8"
+POLICY = "same-side-pending-v9"
 # Number cells read from the originals of rows imported before the cells
 # were stored (``ensure``); bumped when the reading of the cells changes.
 NUMBERS_VERSION = "3"
@@ -67,7 +67,11 @@ VERDICTS = ("same", "separate", "open")
 # another row's own number while the other facts match only in part.
 # v8 (coordinator ruling 2026-12-04, item 1): sources read through their
 # originals and trial tables take part; "unproved": the same numbers on rows
-# of two files that such a source's originals do not prove one row.
+# of two files that such a source's originals do not prove one row. v9 (F77,
+# H1 of the review of 97af85f): the mapped transaction number is read beside
+# the number cells, a placeholder as a blank: flows apart only by it group, a
+# blank or placeholder beside a stated number is "possible", two stated
+# numbers that differ are "distinct".
 RELATIONS = {"possible": "编号写法可能相同", "related": "关联编号对应、事实部分相符",
              "unproved": "编号相同、原件比对未能证明是同一行"}
 # F47 ruling item 4: two observations a related number links are one payment
@@ -92,7 +96,9 @@ def _candidates(case_id):
         order by f.id""", [case_id, case_id, case_id])
     groups = defaultdict(list)
     for row in rows:
-        groups[(importer._posting_key(row, default_currency="CNY"), row["self_account"] or "", row["self_name"] or "")].append(row["id"])
+        # The transaction number aside: it is read with the number cells (``_rows``).
+        groups[(importer._posting_key(row, default_currency="CNY")[1:], row["self_account"] or "",
+                row["self_name"] or "")].append(row["id"])
     found = [ids for ids in groups.values() if len(ids) > 1]
     # A source read through its originals, or a trial table, meets another
     # file's rows by time, amount, currency and both ends, its own reading of
@@ -131,6 +137,7 @@ def _rows(case_id, flow_ids):
     found = defaultdict(list)
     for row in db.q_raw(f"""
             select fs.flow_id,fs.source_id,r.member_path,r.source_row,m.sha256 member_sha256,m.size_bytes member_size,
+                   fl.trade_no flow_trade_no,
                    s.sha256 source_sha256,s.size_bytes source_size,s.filename,s.sheet,s.parser_version,
                    json_exists(r.details_json,'$.{table_import.VERIFIED_REFERENCE_OCCURRENCE}') verified,
                    json_extract_string(r.details_json,'$.occurrence_scope') as scope
@@ -139,6 +146,7 @@ def _rows(case_id, flow_ids):
             join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
             join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
             join import_sources s on s.case_id=fs.case_id and s.source_id=fs.source_id
+            join flows fl on fl.case_id=fs.case_id and fl.id=fs.flow_id
             where fs.case_id=? and fs.flow_id in (select unnest(?::bigint[])) and r.disposition in ('imported','duplicate')
             order by fs.flow_id,fs.source_id,r.member_path,r.source_row""", [case_id, sorted(flow_ids)]):
         row["identity"] = (row["source_sha256"], int(row["source_size"]), row["member_path"], row["member_sha256"],
@@ -199,6 +207,11 @@ def _rows(case_id, flow_ids):
             row["issued"] = None if row["cells"] is None else import_posting_overlap.issued_readings({
                 name: import_posting_overlap._number_reading(literal)
                 for name, (kind, literal, _) in row["cells"].items() if kind == "issued"})
+            # The flow's mapped transaction number (F77): one value of the
+            # vector, a placeholder or blank stating none. Read for the pair
+            # relation only (``_row_relation``, ``_bucket``).
+            trade = import_posting_overlap.stated_trade_no({"trade_no": row.pop("flow_trade_no")})
+            row["trade"] = import_posting_overlap._number_reading(trade) if trade else ()
             row["ordinals"] = None if row["cells"] is None else {
                 name: import_posting_overlap._number_reading(literal)
                 for name, (kind, literal, _) in row["cells"].items() if kind == "ordinal"}
@@ -319,6 +332,20 @@ def _links(case_id):
     return full, pairs - full, rows
 
 
+# The key the mapped transaction number takes in a row's number vector (F77):
+# an own number, as an unmapped 交易流水号 cell of another file would be.
+TRADE_KEY = "交易流水号"
+
+
+def _vector(row):
+    """A row's issued numbers with its mapped transaction number, None when its cells are unknown."""
+    if row["issued"] is None:
+        return None
+    if not row.get("trade") or TRADE_KEY in row["issued"]:
+        return row["issued"]
+    return {**row["issued"], TRADE_KEY: row["trade"]}
+
+
 def _row_relation(left, right):
     """``"distinct"``, ``"possible"``, or ``None`` when nothing links the two rows.
 
@@ -338,6 +365,11 @@ def _row_relation(left, right):
     """
     if left["issued"] is None and right["issued"] is None:
         return None
+    left_numbers, right_numbers = _vector(left), _vector(right)
+    if left.get("trade") and right.get("trade") and left["trade"] != right["trade"]:
+        # Two stated transaction numbers that differ (F77): the stored facts
+        # decide, whatever cells are unknown, as before they were grouped.
+        return "distinct"
     if left["issued"] is None or right["issued"] is None:
         # Cells that cannot be read are unknown, never the same: beside a row
         # whose cells are read they may be one number (ruling 2026-12-04,
@@ -345,11 +377,11 @@ def _row_relation(left, right):
         # nothing (a format-6 restore, a known limit).
         relation = "possible"
     else:
-        relation = vector_relation(left["issued"], right["issued"])
+        relation = vector_relation(left_numbers, right_numbers)
         if relation == "distinct":
             return "distinct"
         if (relation == "same" and left["unnamed"] != right["unnamed"]
-                and not import_posting_overlap.own_readings(left["issued"])):
+                and not import_posting_overlap.own_readings(left_numbers)):
             # Cells no heading names state different text (review of 3beacb1,
             # H-b): in one file two payments by rule (H3), across files rows
             # that may hold one number. A number of their own decides (M-b).
@@ -388,7 +420,7 @@ def _bucket(row):
     """Rows of one bucket relate alike to every other row: everything ``_row_relation`` reads."""
     if row["issued"] is None:
         return ("unread", row["identity"])
-    return ("cells", row["region"], tuple(sorted(row["issued"].items())), row["kind"],
+    return ("cells", row["region"], tuple(sorted(_vector(row).items())), row["kind"],
             row["verified"], row["scope"], row["member_sha256"] if row["kind"] == "special" or row["unnamed"] else None,
             row["unnamed"])
 
@@ -500,7 +532,7 @@ def _groups(case_id):
                 signature[flow_id] = tuple(sorted({_bucket(row) for row in rows[flow_id]}, key=repr))
                 by_signature[signature[flow_id]].append(flow_id)
         keys = list(by_signature)
-        entries = [(index, row["issued"]) for index, key in enumerate(keys) for row in rows[by_signature[key][0]]
+        entries = [(index, _vector(row)) for index, key in enumerate(keys) for row in rows[by_signature[key][0]]
                    if row["issued"] is not None and row["kind"]]
         # A signature with an unread row may meet any signature with a read
         # one (``_row_relation``): its numbers are unknown.

@@ -286,16 +286,20 @@ def test_complete_source_postings_keep_roles_originals_and_two_supports(client, 
 
 
 # One blank status rule (2026-12-04): a 交易是否成功 column blank throughout is
-# not provided, so rows without balances count as usual; the duplicated P1
-# rows then differ only by branch and stay held as conflicting fields.
-@pytest.mark.parametrize("changes,unknown,ok", [({"交易是否成功": "失败"}, False, 0), ({}, True, 0),
-                                                ({"交易余额": ""}, False, 2)])
-def test_closed_source_status_rule_never_infers_success_without_ledger_facts(client, make_case, changes, unknown, ok):
+# not provided, so rows without balances count as usual. The duplicated P1
+# rows differ only by branch: under S1 (review of 8fd8bad, M1, ruling D3) one
+# own transaction number with other cells differing is one payment, so all
+# four rows are accepted and the later P1 row is its duplicate (3 payments;
+# formerly both P1 rows were held as conflicting fields, 2).
+@pytest.mark.parametrize("changes,unknown,ok,flows", [({"交易是否成功": "失败"}, False, 0, 0), ({}, True, 0, 0),
+                                                      ({"交易余额": ""}, False, 4, 3)])
+def test_closed_source_status_rule_never_infers_success_without_ledger_facts(client, make_case, changes, unknown, ok,
+                                                                             flows):
     cid = make_case("SYN rejected source status")
     view = preview(client, cid, payload(changes=changes, unknown=unknown))
     assert view["stats"]["ok"] == ok
     assert complete(client, cid, view)["stage"] == "done"
-    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == ok
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == flows
 
 
 def test_old_ready_source_and_new_explicit_reimport_keep_receipt_and_supports(client, make_case, monkeypatch):

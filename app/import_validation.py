@@ -97,10 +97,16 @@ def _facts(row):
         extra = [utc.isoformat(timespec="microseconds"), row["trade_time_original"], row["trade_time_offset"]]
     elif row.get("trade_time_original") or row.get("trade_time_offset"):
         raise IntegrityError("partial explicit time metadata")
-    return (_hash([*extra, timestamp.isoformat(timespec="microseconds"),
-                   *[_text(row[field]) for field in _TEXT_FIELDS],
-                   _money(row["amount"]), _money(row.get("balance"), nullable=True)]),
-            _hash([_text(row.get("self_account")), _text(row.get("self_name"))]))
+    texts = [_text(row[field]) for field in _TEXT_FIELDS]
+    facts = _hash([*extra, timestamp.isoformat(timespec="microseconds"), *texts,
+                   _money(row["amount"]), _money(row.get("balance"), nullable=True)])
+    from .services.import_posting_overlap import is_placeholder
+    # The duplicate decision's reading (F77): a placeholder transaction number
+    # is a blank one. Compared only where a duplicate links a stored flow.
+    stated = facts if not texts[0] or not is_placeholder(texts[0]) else _hash(
+        [*extra, timestamp.isoformat(timespec="microseconds"), "", *texts[1:],
+         _money(row["amount"]), _money(row.get("balance"), nullable=True)])
+    return facts, _hash([_text(row.get("self_account")), _text(row.get("self_name"))]), stated
 
 
 def _check_archive_csv_identity(record, members, position, standalone_csv_keys):
@@ -243,6 +249,10 @@ def verify_table_write(case_id, source_id, profile, manifest):
                 raise IntegrityError("unexpected source link")
             stored = dict(zip(_STORED_FIELDS, values))
             actual = _facts(stored)
+            if actual[0] != expected[0] and disposition == "duplicate" and actual[2] == expected[2]:
+                # A duplicate linking a flow whose transaction number is
+                # blank or another placeholder (F77): one fact otherwise.
+                actual = (expected[0], *actual[1:])
             if actual[0] != expected[0] and disposition == "duplicate":
                 # A duplicate of an ordinary table, archive or folder member
                 # may link the same reading under the other date/clock
@@ -253,8 +263,8 @@ def verify_table_write(case_id, source_id, profile, manifest):
                         candidate = _facts({**stored, "trade_time_original": variant})
                     except IntegrityError:
                         continue
-                    if candidate[0] == expected[0]:
-                        actual = candidate
+                    if candidate[0] == expected[0] or candidate[2] == expected[2]:
+                        actual = (expected[0], *candidate[1:])
                         break
             if (actual[0] != expected[0]
                     or (disposition == "imported" or profile in table_archive.SUPPORTED_PROFILES)

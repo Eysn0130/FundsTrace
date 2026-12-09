@@ -749,9 +749,18 @@ def _posting_key(r, default_currency=""):
     agree. The stored original text and ``flow_digest`` keep ``_row_key``.
     """
     key = _row_key(r, default_currency)
+    if key[0] and _trade_placeholder(key[0]):
+        # A placeholder transaction number states no number, as a blank one
+        # (F77; import_posting_overlap.is_placeholder): one kind of row.
+        key = ("", *key[1:])
     if r.get("trade_time_utc") is None:
         return key
     return (*key[:-2], comparable_time_original(key[-2]), key[-1])
+
+
+def _trade_placeholder(text):
+    from .services.import_posting_overlap import is_placeholder
+    return is_placeholder(text)
 
 
 # Marks a standalone row that an issued number in an unmapped source cell
@@ -798,7 +807,9 @@ def _ledger_key(books, r, default_currency=""):
 # table_import.source_readings.
 SOURCE_READINGS = {"table_structure": frozenset({"table-structure-reading-v1"}),
                    "cell_reading": frozenset({"cell-reading-v7"}),
-                   "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5"}),
+                   # v7 (F77): a placeholder transaction number states no number.
+                   "posting_identity": frozenset({"posting-identity-v6+unmapped-source-reference-v5",
+                                                  "posting-identity-v7+unmapped-source-reference-v5"}),
                    # v2 (F69) adds the reversal marks; v1 sources keep their record.
                    "amount_sign": frozenset({"amount-sign-reading-v1", "amount-sign-reading-v2"})}
 
@@ -1168,7 +1179,9 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                 # Stored columns are VARCHAR. Coercing a truthy scalar
                 # would invent matches absent from _row_key equality.
                 if all(isinstance(value, str) for value in key):
-                    requested.add(key)
+                    # A placeholder number states none (F77): it meets stored
+                    # blank and placeholder numbers, which _posting_key decides.
+                    requested.add(("", *key[1:]) if key[0] and _trade_placeholder(key[0]) else key)
             parameters = [[key[index] for key in requested] for index in range(3)] + [case_id]
             del requested
             trial_guard = ""
@@ -1190,7 +1203,7 @@ def commit_rows(filename, mode, rows, stats=None, progress_cb=None, case_id=1, p
                 select unnest(?::varchar[]) wanted_trade_no,
                        unnest(?::varchar[]) wanted_payer_account,
                        unnest(?::varchar[]) wanted_payee_account
-                ) wanted on coalesce(flows.trade_no,'')=wanted.wanted_trade_no
+                ) wanted on (coalesce(flows.trade_no,'')=wanted.wanted_trade_no or wanted.wanted_trade_no='')
                   and coalesce(flows.payer_account,'')=wanted.wanted_payer_account
                   and coalesce(flows.payee_account,'')=wanted.wanted_payee_account
                 where case_id = ? {trial_guard}

@@ -986,12 +986,12 @@ class ImportSession(ContractModel):
 
 
 class RereadFact(ContractModel):
-    amount: str
+    amount: Amount
     currency: str | None
     payer_account: str | None
     payee_account: str | None
     trade_time: str | None
-    balance: str | None
+    balance: Amount | None
 
 
 class RereadRow(ContractModel):
@@ -1010,8 +1010,8 @@ class RereadCurrency(ContractModel):
     added: int
     removed: int
     changed: int
-    added_amount: str
-    removed_amount: str
+    added_amount: Amount
+    removed_amount: Amount
 
 
 class RereadSkippedSource(ContractModel):

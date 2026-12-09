@@ -1,0 +1,84 @@
+"""A placeholder in the mapped transaction number column states no number (F77, H1 of the review of 97af85f).
+
+The 交易流水号 column maps to the flow's transaction number. A cell there
+holding only a placeholder (-, —, /, \\, N/A, No., 无, 空, null) reads as a
+blank one, in the import, the startup backfill and the analysis alike:
+
+* in one file two such rows are two payments, as two blank ones are (D3: no
+  own number proves them one);
+* across files a blank or placeholder row and a row without the column, or
+  with another placeholder, are one kind of row: the later is a duplicate;
+* beside a row stating a real number they are two payments and a dot (the
+  analysis links blank and real numbers as "possible", as unmapped cells).
+
+The same in a table, archives, a directory, both orders and after a package.
+Every row is synthetic.
+"""
+import pytest
+
+from test_identity_dedup_p0 import _table
+from test_mirror_pending_groups import export_import
+from test_recheck_carriers import _paid
+from test_recheck_review import _carry
+from test_same_side_pending import _upload
+
+HEAD = ["交易时间", "付款方账号", "收款方账号", "交易金额", "交易币种"]
+ROW = ["2026-03-01 10:00:00", "SYN-PAY-A", "SYN-PAY-B", "100.00", "CNY"]
+
+
+def _file(*numbers):
+    """One CSV of the payment, a row per number; None: no 交易流水号 column at all."""
+    if numbers == (None,):
+        return _table([HEAD, ROW], "csv")
+    return _table([[*HEAD, "交易流水号"], *([*ROW, number] for number in numbers)], "csv")
+
+
+CARRIERS = ["table", "zip-each", "zip-one", "directory"]
+
+
+@pytest.mark.parametrize("carrier", ["table", "zip-one", "directory"])
+@pytest.mark.parametrize("number", ["-", "N/A", "无", ""])
+def test_two_placeholder_rows_of_one_file_are_two_payments_as_two_blank_rows(client, make_case, carrier, number):
+    case_id = make_case(f"Synthetic placeholder rows {carrier} {number!r}")
+    _carry(client, case_id, carrier, [("SYN-one.csv", _file(number, number))])
+    assert _paid(client, case_id) == (2, "200.00", [])
+
+
+# (first, second, expected): a blank or a placeholder beside a placeholder or
+# no column is one kind of row; beside a real number two payments and a dot.
+PAIRS = [
+    ("", "无", (1, "100.00", [])),
+    ("-", "N/A", (1, "100.00", [])),
+    (None, "-", (1, "100.00", [])),
+    ("—", "null", (1, "100.00", [])),
+    ("", "SYN-000001", (2, "200.00", [1])),
+    ("-", "SYN-000001", (2, "200.00", [1])),
+    ("SYN-000001", "SYN-000002", (2, "200.00", [])),
+    ("SYN-000001", "SYN-000001", (1, "100.00", [])),
+]
+IDS = ["blank-wu", "dash-na", "nocolumn-dash", "emdash-null", "blank-real", "dash-real", "real-other", "real-same"]
+
+
+@pytest.mark.parametrize("carrier", CARRIERS)
+@pytest.mark.parametrize("order", ["forward", "reverse"])
+@pytest.mark.parametrize("first,second,expected", PAIRS,
+                         ids=IDS)
+def test_a_placeholder_number_meets_other_files_as_a_blank_one(client, make_case, carrier, order, first, second,
+                                                               expected):
+    files = [("SYN-first.csv", _file(first)), ("SYN-second.csv", _file(second))]
+    if order == "reverse":
+        files.reverse()
+    case_id = make_case(f"Synthetic placeholder pair {carrier} {order} {first!r} {second!r}")
+    _carry(client, case_id, carrier, files)
+    assert _paid(client, case_id) == expected
+
+
+@pytest.mark.parametrize("first,second,expected", PAIRS,
+                         ids=IDS)
+def test_a_placeholder_number_reads_alike_after_a_package(client, make_case, first, second, expected):
+    original = make_case(f"Synthetic placeholder package {first!r} {second!r}")
+    _upload(client, original, "SYN-first.csv", _file(first))
+    _, restored = export_import(client, original)
+    for case_id in (original, restored):
+        _upload(client, case_id, "SYN-second.csv", _file(second))
+        assert _paid(client, case_id) == expected

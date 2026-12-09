@@ -1731,3 +1731,65 @@ def test_the_amount_sign_reading_reads_a_former_source_again_once(client, databa
         on o.case_id=s.case_id and o.source_id=s.source_id and o.active where s.case_id=?""", [cid])
     assert json.loads(after["readings_json"]) == current
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+
+
+# M2 of the review of 97af85f: the reread under the amount-sign reading the
+# program now uses (not the former one the tests above stand beside). The
+# -20.00 支 row is then the 20.00 payment it states: three payments, 150.00.
+@pytest.fixture
+def signed_case(client, database, make_case, monkeypatch):
+    monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", True)
+    cid = make_case("Synthetic case read by the amount-sign reading")
+    load(client, cid, HEADER + ROWS)
+    assert counted(client, cid) == (3, "150.00")
+    return cid
+
+
+def test_under_the_amount_sign_reading_a_label_alone_is_relabelled_in_place(client, database, signed_case):
+    cid = signed_case
+    [source] = database.q_raw("select source_id,parser_version,readings_json from import_sources where case_id=?", [cid])
+    current = upgrade_reread.current_readings(source["parser_version"])
+    assert json.loads(source["readings_json"]) == current and current["amount_sign"] == "amount-sign-reading-v2"
+    [session] = database.q_raw("select request_json from import_sessions where import_id=?", [source["source_id"]])
+    request = json.loads(session["request_json"])
+    request.pop(imports.GENERATION_KEY)
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), source["source_id"]])
+    database.x("update import_sources set readings_json=null where source_id=?", [source["source_id"]])
+    before = facts(database, cid)
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    current_status = status(client, cid)
+    assert (current_status["state"], current_status["summary"], current_status["revert_available"]) == ("none", None, False)
+    assert facts(database, cid) == before and counted(client, cid) == (3, "150.00")
+    [after] = database.q_raw("select readings_json from import_sources where source_id=?", [source["source_id"]])
+    assert json.loads(after["readings_json"]) == current
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+
+
+def test_under_the_amount_sign_reading_a_reread_is_reverted_exactly(client, database, signed_case, monkeypatch):
+    cid = signed_case
+    before = facts(database, cid)
+    upgrade_amounts(monkeypatch, {("amount", Decimal("30.00")): Decimal("31.00")})
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert counted(client, cid) == (3, "151.00")
+    current = status(client, cid)
+    assert current["state"] == "current" and current["revert_available"] is True
+    reverted = client.post(f"/api/v1/cases/{cid}/reread/revert")
+    assert reverted.status_code == 200, reverted.text
+    assert reverted.json()["state"] == "reverted"
+    assert facts(database, cid) == before and counted(client, cid) == (3, "150.00")
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+
+
+def test_under_the_amount_sign_reading_a_source_mapped_by_hand_waits_for_review(
+        client, database, make_case, monkeypatch):
+    monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", True)
+    cid = make_case("Synthetic signed case mapped by hand")
+    load(client, cid, HEADER + ROWS, mapping=lambda mapping: {k: v for k, v in mapping.items() if k != "currency"})
+    before = facts(database, cid)
+    upgrade_amounts(monkeypatch, {("amount", Decimal("30.00")): Decimal("31.00")})
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert facts(database, cid) == before
+    current = status(client, cid)
+    assert current["state"] == "none"
+    [waiting] = current["needs_review"]
+    assert (waiting["filename"], waiting["reason"]) == ("statement.csv", "reread_needs_review")

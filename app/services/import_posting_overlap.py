@@ -460,8 +460,12 @@ SOURCE_REFERENCE_POLICY = "unmapped-source-reference-v5"
 # other cells differ (M1); a merchant order number is a parent number (M2);
 # a stored own transaction number decides beside unreadable cells (M5); a
 # row a special source cannot prove a copy is pending, not held (item 1).
+# Version 7 (F77 ruling, 2026-12-09, H1 of the review of 97af85f): a
+# placeholder in the mapped transaction number column (-, —, /, N/A, No., 无,
+# 空, null ...) states no number, as a blank cell does (``is_placeholder``):
+# no own number in one file, one kind of row across files.
 POSTING_IDENTITY_KEY = "_posting_identity_interpretation"
-POSTING_IDENTITY_VERSION = 6
+POSTING_IDENTITY_VERSION = 7
 # The reading a committed table source records (importer.SOURCE_READINGS,
 # "posting_identity"): the duplicate reading and the unmapped-cell rule.
 POSTING_IDENTITY_READING = f"posting-identity-v{POSTING_IDENTITY_VERSION}+{SOURCE_REFERENCE_POLICY}"
@@ -795,6 +799,12 @@ def own_readings(numbers):
     return {key: reading for key, reading in numbers.items() if key_role(key) == OWN}
 
 
+def stated_trade_no(row):
+    """A row's mapped transaction number, "" when blank or a placeholder (F77: a placeholder states no number)."""
+    trade = row.get("trade_no") or ""
+    return "" if is_placeholder(trade) else trade
+
+
 def trade_role(trade_no, numbers, heading=None):
     """The role of a mapped transaction number, None when there is none (F47).
 
@@ -802,7 +812,7 @@ def trade_role(trade_no, numbers, heading=None):
     the role its own heading names (a specific heading mapped as the
     transaction number); else the record's own.
     """
-    if not trade_no:
+    if not trade_no or is_placeholder(trade_no):
         return None
     reading = _number_reading(trade_no)
     roles = {key_role(key) for key, value in numbers.items()
@@ -940,7 +950,7 @@ def _balance_proves_one_posting(plan, rows, first, second):
 def _trade_heading(item, original, mapped):
     """The heading of the mapped column of a readable row stating its transaction number, None when not one."""
     trade = item.get("trade_no")
-    if not trade or not original or original[2] is None:
+    if not trade or is_placeholder(trade) or not original or original[2] is None:
         return None
     headings, literals = original[2]
     reading = _number_reading(trade)
@@ -1430,7 +1440,7 @@ def _one_posting(item, peer, original, other, same_region, evidence, container, 
         return False
     if original and other and original[2] is not None and original[2] == other[2]:
         return True
-    if (not item.get("trade_no") or not original or len(original) < 10 or original[9] is None
+    if (not stated_trade_no(item) or not original or len(original) < 10 or original[9] is None
             or not reprint()):
         return False
     region, column, literal = original[9]
@@ -1878,7 +1888,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False, excluded=())
     def foldable(item, fid):
         # A standalone table folds a row without a number into a flow that
         # holds a verified voucher only when the row is verified the same way.
-        return bool(item.get("trade_no") or fid not in vouchered
+        return bool(stated_trade_no(item) or fid not in vouchered
                     or table.VERIFIED_REFERENCE_OCCURRENCE in plan["records"][item["_source_row"] - 1]["details"])
 
     for key in collisions:
