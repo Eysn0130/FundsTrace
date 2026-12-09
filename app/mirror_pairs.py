@@ -74,79 +74,69 @@ DAY = timedelta(days=1)
 _CURRENCIES_SQL = "(" + ",".join("'" + value + "'" for value in sorted(_ISO_CURRENCIES)) + ")"
 
 
-# A reversal names the transaction it reverses after one of these labels.
-_REVERSED_NUMBER = re.compile(r"(?:冲正|撤销)?原(?:交易)?(?:流水号|交易号|流水|单号)\s*[:：]?\s*([0-9A-Za-z][0-9A-Za-z_.-]*)")
-
-
-def _reversal_marks(case_id):
-    """``{record: (role, proven)}`` from S0's import marks (table_amount_sign.reversal_marks on each
-    record's details), or None while that reader is not in this build."""
-    try:
-        from .table_amount_sign import reversal_marks
-    except ImportError:
-        return None
-    found = {}
-    for row in db.q_raw("""select fs.flow_id,r.details_json from flow_sources fs
-            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
-            where fs.case_id=? and r.disposition<>'removed' and contains(r.details_json,'reversal')""", [case_id]):
-        role, _, proven = reversal_marks(json.loads(row["details_json"] or "{}"))
-        if role:
-            found[int(row["flow_id"])] = (role, bool(proven))
-    return found
-
-
 def _reversals(case_id):
-    """``(reversals, with_original)`` (see _summary_reversals). With S0's marks present they decide
-    (ruling of 2026-12-04): any role keeps a record out of the rules; a proven reversal pair is no
-    two-ledger candidate at all; a possible one, or a reversal whose original is undecided, waits."""
-    marks = _reversal_marks(case_id)
-    if marks is None:
-        return _summary_reversals(case_id)
-    return set(marks), {flow_id for flow_id, (role, proven) in marks.items()
-                        if proven and role in ("reversal", "reversed")}
+    """``(reversals, paired)`` of the records S0 marked (F69; table_amount_sign.reversal_marks is the one
+    recognition, this module has none of its own).
+
+    ``paired``: the records of a proven reversal pair, both of them: each record a proven mark names and
+    the partner its pair row names in the same source table. A proven pair leaves the two-ledger
+    candidates together, never one record of it (review of daa92cb). S0 books neither record of a pair it
+    proved, so this holds for any carrier or former record that kept them as flows.
+
+    ``reversals``: every other marked record (a reversal whose original is undecided, a possibly reversed
+    record). It counts as its ledger reads it, never folds with the other ledger by a rule, still
+    competes there (_reversal_competition) and waits for judgment with a dot when the other ledger holds
+    a candidate for it. A record S0 did not mark is an ordinary record whatever its text says."""
+    from .table_amount_sign import reversal_marks
+    marked, partners = {}, []
+    for row in db.q_raw("""select fs.flow_id,r.source_id,r.member_path,r.details_json from flow_sources fs
+            join import_records r on r.case_id=fs.case_id and r.source_id=fs.source_id and r.record_no=fs.source_row
+            where fs.case_id=? and r.disposition<>'removed'
+              and (contains(r.details_json,'reversal') or contains(r.details_json,'cancellation_role'))""", [case_id]):
+        role, partner, proven = reversal_marks(json.loads(row["details_json"] or "{}"))
+        if not role:
+            continue
+        flow_id = int(row["flow_id"])
+        marked[flow_id] = marked.get(flow_id, False) or proven
+        if proven and partner is not None:
+            partners.append((row["source_id"], row["member_path"], partner))
+    paired = {flow_id for flow_id, proven in marked.items() if proven}
+    if partners:
+        sources, paths, rows = (list(column) for column in zip(*partners))
+        paired.update(int(row["flow_id"]) for row in db.q_raw("""
+            with wanted as (select unnest(?::varchar[]) source_id,unnest(?::varchar[]) member_path,
+                                   unnest(?::bigint[]) source_row)
+            select fs.flow_id from wanted w
+            join import_records r on r.case_id=? and r.source_id=w.source_id and r.member_path=w.member_path
+                and r.source_row=w.source_row and r.disposition<>'removed'
+            join flow_sources fs on fs.case_id=r.case_id and fs.source_id=r.source_id and fs.source_row=r.record_no""",
+            [sources, paths, rows, case_id]))
+    return set(marked) - paired, paired
 
 
-def _summary_reversals(case_id):
-    """``(reversals, with_original)``: records the source states as a reversal or revocation (its type or
-    summary written in the closed grammar of feedback_cancellations, or a summary naming the original
-    transaction it reverses), and those whose original the same ledger holds: a record of the number it
-    names, the same amount and currency, on the other side of the same own account.
+def _reversal_competition(found, rows, reversals):
+    """Folds a rule chose while a marked reversal of the other ledger competes in that rule's own window.
 
-    A reversal undoes a transaction of its own account; the two-ledger rules never fold it with the other
-    ledger's record by time (ruling of 2026-12-04 on S2b). One whose original is found is that original's
-    reversal and no candidate at all; one whose original is not found waits for judgment with a dot.
-
-    This is the one recognition the rules read. When S0's marks land (table_amount_sign.reversal_marks on
-    each record's details: role "reversal" / "reversed" / "possibly_reversed" and its pair row), this
-    function reads them instead and the summary extraction here goes: any role keeps a record out of the
-    rules; a "reversal" whose original is undecided and whose other-ledger record is unique waits."""
-    from .feedback_cancellations import cancellation_text
-    rows = db.q_raw("""select id,self_account,payer_account,payee_account,amount,currency,trade_no,
-            coalesce(summary,'') summary,coalesce(channel,'') channel
-        from effective_flows where case_id=? and regexp_matches(coalesce(summary,'')||'|'||coalesce(channel,''),'冲正|撤销')""",
-        [case_id])
-    reversals, references = set(), {}
-    for row in rows:
-        named = _REVERSED_NUMBER.search(unicodedata.normalize("NFKC", row["summary"]))
-        if (named or cancellation_text({"摘要说明": "", "备注": "", "交易类型": row["channel"]})
-                or cancellation_text({"摘要说明": row["summary"], "备注": "", "交易类型": ""})):
-            reversals.add(row["id"])
-            if named:
-                references[row["id"]] = named.group(1)
-    with_original = set()
-    if references:
-        wanted = sorted(set(references.values()))
-        originals = db.q_raw("""select id,self_account,payer_account,payee_account,amount,currency,trade_no
-            from effective_flows where case_id=? and trade_no in (select unnest(?::varchar[]))""", [case_id, wanted])
-        by_id = {row["id"]: row for row in rows}
-        for flow_id, number in references.items():
-            mine = by_id[flow_id]
-            paying = mine["self_account"] == mine["payer_account"]
-            if any(other["trade_no"] == number and other["id"] != flow_id and other["self_account"] == mine["self_account"]
-                   and other["amount"] == mine["amount"] and other["currency"] == mine["currency"]
-                   and (other["self_account"] == other["payer_account"]) != paying for other in originals):
-                with_original.add(flow_id)
-    return reversals, with_original
+    A reversal never folds by rule but still competes (review of daa92cb): when it is a candidate of a
+    folded record (same ends, amount and currency, on the opposite ledger, inside the rule's window), the
+    fold is not made; its records wait with the reversal for judgment, with a dot (_pending)."""
+    if not reversals:
+        return set()
+    by_key = defaultdict(list)
+    for flow_id in reversals:
+        if (row := rows.get(flow_id)) is not None:
+            by_key[_rule_key(row)].append(row)
+    contested = set()
+    for kept, folded, rule in found:
+        two = [rows.get(kept), rows.get(folded)]
+        if None in two:
+            continue
+        for row, other in (two, two[::-1]):
+            if any(reversal["self_account"] == other["self_account"] and reversal["id"] != other["id"]
+                   and _Serials._within(rule, row, reversal) for reversal in by_key.get(_rule_key(row), ())):
+                contested.add((kept, folded, rule))
+                break
+    return contested
 
 
 _PLACEHOLDER_SERIALS = frozenset({"无", "空", "NA", "N/A", "NULL", "NONE", "-", "/", "--"})
@@ -211,9 +201,9 @@ class _Serials:
 
 
 def _candidates(case_id):
-    """Only keys with records from at least two different own ledgers; never a reversal (_reversals)."""
-    reversals, _ = _reversals(case_id)
-    return [row for row in _rule_candidates(case_id) if row["id"] not in reversals]
+    """Only keys with records from at least two different own ledgers; never a marked record (_reversals)."""
+    reversals, paired = _reversals(case_id)
+    return [row for row in _rule_candidates(case_id) if row["id"] not in reversals and row["id"] not in paired]
 
 
 def _rule_candidates(case_id):
@@ -1358,12 +1348,12 @@ def _pending_candidates(case_id, used):
             and k.key_payee=coalesce(b.link_payee,b.payee_account) and k.amount=b.amount and k.currency=b.currency)
           or b.id in (select partial_id from opposite) or b.id in (select id from opposite)
         order by b.trade_time,b.id""", [case_id, case_id, case_id, case_id, case_id])
-    # A reversal whose original its own ledger holds is that original's, no candidate; any other reversal
-    # waits for judgment and never folds by rule (_reversals).
-    reversals, with_original = _reversals(case_id)
+    # Both records of a proven reversal pair are no candidates; any other marked record waits for
+    # judgment and never folds by rule (_reversals).
+    reversals, paired = _reversals(case_id)
     for row in rows:
         row["reversal"] = row["id"] in reversals
-    return [row for row in rows if row["id"] not in used and row["id"] not in with_original]
+    return [row for row in rows if row["id"] not in used and row["id"] not in paired]
 
 
 class _Union:
@@ -2569,6 +2559,10 @@ def rebuild(case_id):
             payee = next((row for row in two if row is not payer), None)
             return payer is not None and payee is not None and serials.against(payer, payee, rule) is not None
         found = [fold for fold in found if not against(*fold)]
+    # A pair a marked reversal competes for waits with it (_reversal_competition).
+    reversals, _ = _reversals(case_id)
+    contested = _reversal_competition(found, by_id, reversals)
+    found = [fold for fold in found if fold not in contested]
     used = {flow_id for kept, folded, _ in found for flow_id in (kept, folded)}
     three, groups = _pending(case_id, used | held, set(), frozenset(apart), classes, serials)
     _note_serials(case_id, groups, serials)
