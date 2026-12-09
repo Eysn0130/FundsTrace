@@ -95,6 +95,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     homes.set(home,record); record.running++;
     let released=false;
     const release=()=>{ if(!released){released=true;record.running--;} };
+    // Any refusal before the Host is running releases the case home too (so a later purge can still remove it).
+    try {
     const work=path.join(home,'workspace'),temp=path.join(home,'tmp'),agents=path.join(home,'agents');
     await Promise.all([work,temp,agents].map(p=>mkdir(p,{mode:0o700,recursive:true})));
     // Harness loads <DSH_HOME>/AGENTS.md as the user-global instruction; the workspace stays clean.
@@ -105,8 +107,12 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       const info=await lstat(folder);
       if (info.isSymbolicLink() || !info.isDirectory() || await realpath(folder)!==folder) throw Error('Case working folder was replaced');
     }
-    const rules=await open(path.join(home,'dsh','AGENTS.md'),constants.O_WRONLY|constants.O_CREAT|constants.O_TRUNC|constants.O_NOFOLLOW,0o600);
-    try { await rules.writeFile(workspaceRules(work)); } finally { await rules.close(); }
+    // Non-blocking: a pipe planted under this name cannot stall the start; only a regular file is written.
+    const rules=await open(path.join(home,'dsh','AGENTS.md'),constants.O_WRONLY|constants.O_CREAT|constants.O_NOFOLLOW|constants.O_NONBLOCK,0o600);
+    try {
+      if (!(await rules.stat()).isFile()) throw Error('Case working folder was replaced');
+      await rules.truncate(0); await rules.writeFile(workspaceRules(work));
+    } finally { await rules.close(); }
     const env={HOME:home,USERPROFILE:home,DSH_HOME:path.join(home,'dsh'),DSH_AGENTS_HOME:path.join(home,'agents'),
       TMPDIR:temp,PATH:path.dirname(node)+':/usr/bin:/bin',DSH_TELEMETRY_DISABLED:'1'};
     if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }
@@ -140,6 +146,7 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       if(first[0]?.type!=='fundstrace-policy-ready') throw Error('Harness offline policy unavailable');
       return {port,peer,work,stop:async()=>{try{await stop();}finally{release();}},readback:first[0].readback};
     } catch(error) {try{await stop();}finally{release();}throw error;}
+    } catch(error) { release(); throw error; }
   };
   startHost.purge=async liveKeys=>{
     for (const [home,record] of homes) {
