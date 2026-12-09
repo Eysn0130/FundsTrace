@@ -39,6 +39,59 @@ function popupKind(url, origin) {
 function requestAllowed(url, origin, webContentsId, owned) {
   return owned.has(webContentsId) && sameOrigin(url, origin);
 }
+// ---- Built-in browser: who may reach what ------------------------------------
+// The browser tab is an iframe in the same window and session as the app, so requests are told apart by the
+// origin that started them and the frame they load, never by the window alone.
+const { BlockList, isIP } = require('node:net');
+const nonPublic = new BlockList();
+for (const [address, prefix] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.168.0.0', 16], ['192.0.0.0', 24], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4]]) nonPublic.addSubnet(address, prefix, 'ipv4');
+for (const [address, prefix] of [['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8]]) nonPublic.addSubnet(address, prefix, 'ipv6');
+/** True for an address on the public internet (loopback, private, link-local, mapped and special ranges are not). */
+function publicAddress(address) {
+  const kind = isIP(address);
+  if (!kind) return false;
+  if (kind === 6) {
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(address);
+    if (mapped) return publicAddress(mapped[1]);
+    return !nonPublic.check(address, 'ipv6');
+  }
+  return !nonPublic.check(address, 'ipv4');
+}
+/** A public web address the browser may open: http(s), no credentials, a dotted public host (names resolve later). */
+function publicWebUrl(url) {
+  let parsed;
+  try { parsed = new URL(url); } catch { return false; }
+  if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || url.length > 2048) return false;
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (isIP(host)) return publicAddress(host);
+  if (!host.includes('.') || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return false;
+  return true;
+}
+/**
+ * Classify one request. Returns {allow, headers}: headers says whether FundsTrace's own request headers may be added.
+ * - app: the app's own origin, started by the app (or by nothing, e.g. a top-level load) -> allowed with headers.
+ * - browser: a sub-frame navigation started by the app to a confirmed public page, with the network switch on.
+ * - page: a request a public page itself makes to the public internet, with the network switch on.
+ * Everything else is refused (pages never reach the app, loopback or private addresses).
+ */
+function classifyRequest({ url, origin, initiatorOrigin, resourceType, network = false, confirmed = () => false, tainted = false }) {
+  const fromApp = initiatorOrigin === undefined || initiatorOrigin === '' || initiatorOrigin === origin;
+  if (sameOrigin(url, origin)) return { allow: fromApp && !tainted, headers: fromApp && !tainted };
+  if (!network || !publicWebUrl(url)) return { allow: false, headers: false };
+  if (fromApp) {
+    const ok = resourceType === 'subFrame' && confirmed(new URL(url).host);
+    return { allow: ok, headers: false };
+  }
+  const page = initiatorOrigin && initiatorOrigin !== 'null' && publicWebUrl(initiatorOrigin + '/');
+  return { allow: Boolean(page), headers: false };
+}
+/** A frame whose document is not the app's (a web page): used to refuse popups and navigations it starts. */
+function foreignFrame(url, origin) {
+  if (!url || url === 'about:blank' || url === 'about:srcdoc') return false;
+  return !(sameOrigin(url, origin) || url.startsWith(`blob:${origin}/`));
+}
+
 function downloadAllowed(url, origin) {
   return sameOrigin(url, origin) || url.startsWith(`blob:${origin}/`);
 }
@@ -93,4 +146,4 @@ function launchConfig({ packaged, platform = process.platform, arch = process.ar
     ...(referenceScope === undefined ? {} : { referenceReviewScopeFile: referenceScope }) };
 }
 
-module.exports = { HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, launchConfig };
+module.exports = { publicAddress, publicWebUrl, classifyRequest, foreignFrame, HEADER, windowBounds, sameOrigin, pageAllowed, popupKind, requestAllowed, downloadAllowed, launchConfig };
