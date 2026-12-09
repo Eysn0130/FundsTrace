@@ -36,6 +36,9 @@ window.__ModuleLoader__.load({
           'html[data-ft-embed=preview] [data-sidebar-collapsed]{grid-template-columns:0 0 minmax(0,1fr)!important}',
           'html[data-ft-embed=preview] [data-sidebar-collapsed]>:not([data-rightbar-col]){visibility:hidden;overflow:hidden}',
           'html[data-ft-embed=preview] [data-rightbar-col]{width:auto!important;max-width:none!important;min-width:0!important}',
+          // The file view keeps tab switching and viewer tools; layout, terminal/browser/file-tree entries and internal paths stay hidden.
+          'html[data-ft-embed=preview] :is([data-dockkit-add-tab],[data-dockkit-split-button],[data-sidebar-right-mode],[data-sidebar-right-toggle],[data-files-navigator-toggle]){display:none!important}',
+          'html[data-ft-embed=preview] [data-path-label] [class*="_directory"]{display:none!important}',
           'html[data-ft-embed=preview] [data-rightbar-col] [style*="--dsh-sidebar-right-panel-width"]{--dsh-sidebar-right-panel-width:100%!important;width:100%!important;left:0!important;inset-inline-start:0!important}',
         ].join('\n');
         document.head.append(style);
@@ -152,6 +155,10 @@ window.__ModuleLoader__.load({
             await wait(100);
             if (!ctx.sidebarRight.isExpanded()) ctx.sidebarRight.toggleExpanded();
           };
+          // Path tooltips would expose the case's internal working directory.
+          const untitle = new MutationObserver(() => { for (const e of document.querySelectorAll('[data-path-label][title]')) e.removeAttribute('title'); });
+          untitle.observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ['title']});
+          ctx.effect(() => () => untitle.disconnect(), 'fundstrace: preview path');
           window.addEventListener('hashchange', show);
           ctx.effect(() => () => window.removeEventListener('hashchange', show), 'fundstrace: preview target');
           void show();

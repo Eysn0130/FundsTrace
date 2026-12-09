@@ -372,7 +372,8 @@
       if (!live || !current || sender.frameElement?.ownerDocument?.defaultView !== current.contentWindow) return;
       const path = await harnessPath;
       if (!path || !current) return;
-      const wrap = document.getElementById('canvasWrap');
+      // The file view replaces the whole graph page: canvas commands mean nothing for a document.
+      const wrap = document.getElementById('graphPage');
       let overlay = document.getElementById('agentFilePreview');
       if (!overlay) {
         overlay = document.createElement('section');

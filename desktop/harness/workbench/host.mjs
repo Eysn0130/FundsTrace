@@ -70,6 +70,9 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     await mkdir(home,{mode:0o700,recursive:true});
     const work=path.join(home,'workspace'),temp=path.join(home,'tmp');
     await Promise.all([work,temp].map(p=>mkdir(p,{mode:0o700,recursive:true})));
+    // Harness loads <DSH_HOME>/AGENTS.md as the user-global instruction; the workspace stays clean.
+    await mkdir(path.join(home,'dsh'),{mode:0o700,recursive:true});
+    await writeFile(path.join(home,'dsh','AGENTS.md'),workspaceRules(work),{mode:0o600});
     const env={HOME:home,USERPROFILE:home,DSH_HOME:path.join(home,'dsh'),DSH_AGENTS_HOME:path.join(home,'agents'),
       TMPDIR:temp,PATH:path.dirname(node)+':/usr/bin:/bin',DSH_TELEMETRY_DISABLED:'1'};
     if (fixture) { env.FT_HARNESS_TEST_MODEL=fixture.model; env.FT_HARNESS_TEST_GATE=fixture.gateDir; }
@@ -104,4 +107,13 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
       return {port,peer,stop,readback:first[0].readback};
     } catch(error) {await stop();throw error;}
   };
+}
+
+/** File rules for the embedded Agent: small local models otherwise invent roots such as /workspace. */
+export function workspaceRules(work){
+  return ['# 循迹 FundsTrace 工作目录规则','',
+    '- 本会话的工作目录是：`'+work+'`。只有这个目录可以写入。',
+    '- 读写文件时一律使用相对于工作目录的路径，例如 `notes.md`、`报告/分析.md`；不要以 `/` 开头，也不要使用 `/workspace`、`~` 等自拟的根目录。',
+    '- 若写入因“file access denied”被拒，先检查路径：把它改成工作目录下的相对路径再试一次；不要尝试工作目录以外的位置，也不要申请放宽权限。',
+    '- 用中文回复用户。',''].join('\n');
 }
