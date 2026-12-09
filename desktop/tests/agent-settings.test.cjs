@@ -72,7 +72,7 @@ test('the settings page values map to case Host rows, leaving empty font familie
     'ui-chat': { transcriptView: 'verbose' }, 'ui-settings': { enabled: false },
     permission: { defaultPreset: 'workspace-write' }, 'agent-preset-registry': { selectedDefault: 'standard' } });
   // Full access is not carried to case conversations until the maintainer decides.
-  assert.deepEqual(caseSettingsFrom({ fields: { permission: { value: 'danger-full-access' } } }), {});
+  assert.deepEqual(caseSettingsFrom({ fields: { permission: { value: 'danger-full-access' } } }), { permission: { defaultPreset: 'workspace-write' } });
 });
 
 test('user setting rows never overlap rows the offline policy pins', async () => {

@@ -38,9 +38,9 @@ export function caseSettingsFrom(view) {
     const value = view?.fields?.[field]?.value;
     // Empty font families mean "system default": leave the row's own default in place.
     if (value === undefined || value === '') continue;
-    // Full access is not applied to case conversations until the maintainer decides whether to keep it.
-    if (field === 'permission' && value === 'danger-full-access') continue;
-    (out[row] ||= {})[key] = value;
+    // Full access is not applied to case conversations until the maintainer decides whether to keep it: the row is
+    // still pinned, at working-folder access.
+    (out[row] ||= {})[key] = field === 'permission' && value === 'danger-full-access' ? 'workspace-write' : value;
   }
   return out;
 }
