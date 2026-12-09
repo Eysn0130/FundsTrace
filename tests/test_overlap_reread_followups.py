@@ -115,3 +115,103 @@ def test_a_standalone_original_that_no_longer_decodes_names_the_hold(client, dat
     held = [record for record in again if record["disposition"] == "unresolved"]
     assert held and {record["reason_code"] for record in held} == {import_posting_overlap.UNREADABLE_REASON}
     assert money(client, case) == (3, [{"currency": "CNY", "amount": "60.06"}])
+
+
+# Review of bf38c8a ---------------------------------------------------------
+
+@pytest.mark.parametrize("first,second", [("alone", "alone"), ("zip", "alone"), ("alone", "zip")])
+def test_a_joined_back_line_meeting_another_spelling_of_its_text_stays_pending(client, make_case, first, second):
+    # 高: R4's summary was split by a bare comma (货款,首付) and joined back on import; a clean copy writes
+    # 货款，首付. The copy is not a new payment: five duplicates, R4 pending; still 6 flows, 210.00.
+    rows = ledger_rows()
+    bad, good = list(rows), list(rows)
+    bad[2] = ",".join(rows[2][:7]) + ",货款,首付"
+    good[2] = ",".join(rows[2][:7]) + ",货款，首付"
+    case = make_case(first + second)
+    send(client, case, first, [("l.csv", raw_lines(LEDGER, *bad))])
+    again = send(client, case, second, [("m.csv", raw_lines(LEDGER, *good))])
+    assert money(client, case) == (6, [{"currency": "CNY", "amount": "210.00"}])
+    assert [record["disposition"] for record in again] == ["duplicate"] * 2 + ["unresolved"] + ["duplicate"] * 3, [
+        record["reason_code"] for record in again]
+
+
+CHANNEL_LEDGER = ["交易时间", "交易渠道", *LEDGER[1:]]
+
+
+@pytest.mark.parametrize("first,second", [("alone", "alone"), ("zip", "alone"), ("directory", "alone"), ("alone", "zip"),
+                                          ("zip", "zip")])
+def test_a_joined_back_line_of_a_table_with_two_text_columns_is_reread_as_recorded(client, make_case, first, second):
+    # 中3: 交易渠道 and 摘要 are both text columns; the import joined R4's split summary back into 摘要
+    # (column 9), the only placement whose row is valid. A clean copy, through any carrier, is six duplicates.
+    rows = [[row[0], "网银", *row[1:]] for row in ledger_rows()]
+    lines = [*rows]
+    lines[2] = ",".join(rows[2][:8]) + ",货款,首付"
+    clean = [*rows]
+    clean[2] = ",".join(rows[2][:8]) + ',"货款,首付"'
+    case = make_case(first + second)
+    send(client, case, first, [("c.csv", raw_lines(CHANNEL_LEDGER, *lines))])
+    again = send(client, case, second, [("d.csv", raw_lines(CHANNEL_LEDGER, *clean))])
+    assert money(client, case) == (6, [{"currency": "CNY", "amount": "210.00"}])
+    assert {record["disposition"] for record in again} == {"duplicate"}, [r["reason_code"] for r in again]
+
+
+@pytest.mark.parametrize("layout", ["footer", "trailing"])
+def test_a_dedicated_family_copy_after_a_package_is_held_as_number_unknown(client, database, make_case, layout):
+    # 中2: the 31-column table alone (footer or trailing commas) is now read whole for its number cells at
+    # import (its member is marked complete; every number column of this family is a mapped field, so no
+    # cell is left over). The complete mark travels in a package only beside cells, so after a round trip
+    # (no original) nothing tells whether a clean copy's rows are the same: they are held
+    # overlap_number_unknown, never conflicting_field, and no flow is added (2 flows, 120.00).
+    from app import case_packages
+    plain = feedback_table(COLS31, False)
+    first = feedback_table(COLS31, True) if layout == "footer" else trailing(plain)
+    case = make_case(layout)
+    send(client, case, "alone", [("a.csv", first)])
+    assert database.q("select count(*) n from source_number_members where case_id=?", [case])[0]["n"] == 1
+    restored = case_packages.import_package(case_packages.export_package(case)[0])["case_id"]
+    again = send(client, restored, "alone", [("b.csv", plain)])
+    assert money(client, restored) == (2, [{"currency": "CNY", "amount": "120.00"}])
+    assert {(record["disposition"], record["reason_code"]) for record in again} == {("unresolved", "overlap_number_unknown")}
+    # Without the round trip the original is there: the copy's rows are duplicates.
+    case = make_case(f"{layout} kept")
+    send(client, case, "alone", [("a.csv", first)])
+    again = send(client, case, "alone", [("b.csv", plain)])
+    assert {(record["disposition"], record["reason_code"]) for record in again} == {("duplicate", "transaction_valid")}
+
+
+@pytest.mark.parametrize("recorded", ["session", "structure", "decoding"])
+def test_the_posting_review_decodes_a_misaligned_original_as_its_import_did(monkeypatch, recorded):
+    # 低2: both decode sites of the ordinary posting review go through _session_sheet; a session whose
+    # original has a misaligned middle line decodes (6 rows) under its preview's session reading, the
+    # structure reading its source recorded, or only the decoding it recorded (table_decoding).
+    from app import table_structure_reading
+    from app.services import import_posting_overlap, ordinary_posting_review
+    rows = ledger_rows()
+    rows[2] = ",".join(rows[2][:7]) + ",货款,首付"
+    raw = raw_lines(LEDGER, *rows)
+    readings = {"session": None,
+                "structure": {table_structure_reading.RECEIPT_KEY: table_structure_reading.POLICY},
+                "decoding": {table_structure_reading.DECODING_KEY: "funds-trace-table-v69"}}[recorded]
+    session = {"import_id": None, "request_json": json.dumps({table_structure_reading.SESSION_KEY: table_structure_reading.VERSION}),
+               "mode": "auto", "mapping_json": "{}", "suffix": ".csv", "filename": "l.csv"}
+    if readings is not None:
+        monkeypatch.setattr(import_posting_overlap, "_registered_readings", lambda _session: readings)
+    monkeypatch.setattr(ordinary_posting_review.imports, "_table_profile", lambda _session: "funds-trace-table-v69")
+    sheet = ordinary_posting_review._session_sheet(session, raw)
+    assert len(sheet["rows"]) == 7 and sheet["misaligned_rows"]
+    source = open(ordinary_posting_review.__file__, encoding="utf-8").read()
+    assert source.count("_session_sheet(") == 3 and "table._csv(" not in source
+
+
+def test_a_program_not_knowing_table_decoding_refuses_its_package_plainly(client, database, make_case, monkeypatch):
+    # 中1: like xlsx_long_numbers and structure reading v2, a new reading key keeps the package format;
+    # a program without it refuses the package with 来源读法版本无效, never reading it some other way.
+    from app import case_packages, importer
+    case = make_case()
+    send(client, case, "alone", [("a.csv", feedback_table(COLS31, True))])
+    package = case_packages.export_package(case)[0]
+    older = {name: versions for name, versions in importer.SOURCE_READINGS.items() if name != "table_decoding"}
+    monkeypatch.setattr(importer, "SOURCE_READINGS", older)
+    with pytest.raises(Exception) as refused:
+        case_packages.import_package(package)
+    assert "来源读法版本无效" in str(refused.value)
