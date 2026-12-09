@@ -251,3 +251,36 @@ describe('bank feedback ZIP import dialog', () => {
     expect(within(other).queryByText(/自动完成/)).toBeNull();
   });
 });
+
+describe('bank feedback members not imported', () => {
+  it('names each member not imported by its own reason and role', async () => {
+    const notImported: FeedbackSummary = { ...feedback,
+      reason_counts: { ...feedback.reason_counts, non_csv_member: 1, system_metadata: 1 },
+      members: [...feedback.members,
+        { member_path: 'synthetic/README', role: 'attachment', sha256: 'c'.repeat(64), size_bytes: 12, encoding: 'binary', row_count: 1 },
+        { member_path: 'synthetic/.DS_Store', role: 'attachment', sha256: 'd'.repeat(64), size_bytes: 8, encoding: 'binary', row_count: 1 }],
+      not_imported: [{ member_path: 'synthetic/README', reason: 'non_csv_member' }, { member_path: 'synthetic/.DS_Store', reason: 'system_metadata' }] };
+    const value = { ...preview, feedback: notImported, automatic: true } as ImportPreview;
+    const client = clientFor(value);
+    client.job = vi.fn(async (): Promise<ImportJob> => ({ case_id: '1', import_id: 'SYN-IMPORT', stage: 'done', done: 2, total: 3, message: '完成', error: null,
+      result: result(notImported, 2), member_results: [
+        { member_path: 'synthetic/交易.txt', dispositions: { imported: 2, unresolved: 1, non_monetary: 1, non_transaction: 1 } },
+        { member_path: 'synthetic/冻结.txt', dispositions: { auxiliary: 1 } },
+        { member_path: 'synthetic/README', dispositions: { unresolved: 1 } },
+        { member_path: 'synthetic/.DS_Store', dispositions: { auxiliary: 1 } }] }));
+    show(client);
+    fireEvent.change(screen.getByLabelText('选择流水文件'), { target: { files: [new File(['synthetic'], 'synthetic.zip')] } });
+    await screen.findByRole('status', { name: '导入完成' });
+    await viewResults();
+    const summary = screen.getByText('包内来源文件与校验信息').closest('details')!;
+    expect(within(summary).getAllByText('未导入成员')).toHaveLength(2);
+    expect(screen.getByText('反馈包内的非 CSV 成员，未导入：1 条')).toBeTruthy();
+    expect(screen.getByText('反馈包内的系统元数据文件，未作为来源资料导入：1 条')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '返回数据预览' }));
+    fireEvent.keyDown(within(screen.getByRole('tree')).getByRole('treeitem', { name: /README/ }), { key: 'Enter' });
+    const inspector = screen.getByRole('region', { name: '文件识别与预览，可上下滚动' });
+    expect(within(inspector).getByText('反馈包内的非 CSV 成员，未导入')).toBeTruthy();
+    fireEvent.keyDown(within(screen.getByRole('tree')).getByRole('treeitem', { name: /\.DS_Store/ }), { key: 'Enter' });
+    expect(within(inspector).getByText('反馈包内的系统元数据文件，未作为来源资料导入')).toBeTruthy();
+  });
+});

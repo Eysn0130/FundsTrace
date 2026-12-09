@@ -15,11 +15,12 @@ of more than 15 digits in an account or card field held its row as
 
 The reading is versioned on the prepared session (``SESSION_KEY``); parser
 profiles are unchanged. A ready session prepared before it whose rows it now
-reads otherwise is asked for a new preview (``REPREVIEW``; session_readings
-names every reading when several changed its rows together), and
-every committed workbook source of a session prepared under it records it
-under ``RECEIPT_KEY`` (importer.SOURCE_READINGS), whether or not it met a long
-number, as the structure reading records itself.
+reads otherwise is asked for a new preview (``REPREVIEW``; the import gate,
+services.imports._READING_GATES, names every reading when several changed its
+rows together), and every committed workbook source read by it records it
+under ``RECEIPT_KEY`` (importer.SOURCE_READINGS, through
+table_import.source_readings), whether or not it met a long number, as the
+structure reading records itself.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -37,6 +38,13 @@ def applies(plan):
     """Whether the reading applies to a source: it holds a workbook (a sheet read from xlsx or xls)."""
     return any(member.get("encoding") in WORKBOOK_ENCODINGS for member in (plan or {}).get("members", ()))
 AFFECTED = "_xlsx_long_number_affected"
+# Set on a parsed plan: whether the parse read by this reading (its receipt).
+PLAN_FLAG = "_xlsx_long_number_read"
+
+
+def readings_of(plan):
+    """The receipt of a parsed plan read by this reading: a workbook source, read with it on."""
+    return {RECEIPT_KEY: POLICY} if plan.get(PLAN_FLAG) and applies(plan) else {}
 
 _USED = ContextVar("xlsx_long_number_reading", default=None)
 _ENABLED = ContextVar("xlsx_long_number_reading_enabled", default=True)

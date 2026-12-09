@@ -34,7 +34,7 @@ from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field, model_validator
 
 from . import db, diagnostics, importer, sample_data, table_import
-from . import canvas_investigation, evidence_resolution
+from . import canvas_investigation, counterparty, evidence_resolution
 from .case_packages import CASE_PKG_TABLES, CASE_PKG_COLS, delete_package_case, export_package, import_package, require_case, photo_name
 from . import license as lic
 from .services import imports as import_service
@@ -55,6 +55,18 @@ async def application_lifespan(application):
         # The startup failure otherwise reaches only stderr, which the desktop discards.
         diagnostics.record("startup_failed", error=error)
         raise
+    # Tracing decided by another rule, or whose re-decision failed, is decided again
+    # in the background; the first screen does not wait, and opening a case does
+    # it first for that case (its canvas shows 追踪结果待更新 meanwhile).
+    import threading
+    from .services import tracing
+
+    def refresh():
+        try:
+            tracing.refresh_all()
+        except Exception as error:
+            diagnostics.record("trace_refresh_failed", error=error)
+    threading.Thread(target=refresh, name="trace-refresh", daemon=True).start()
     yield
 
 
@@ -234,14 +246,25 @@ def _require_flows(case_id, flow_ids, *, effective=False):
     return ids
 
 
+_DRAWABLE = counterparty.SQL_DRAWABLE
+
+
 def _require_graphable(case_id, ids):
-    if ids:
-        marks = ",".join("?" for _ in ids)
-        if db.q(f"select id from flows where case_id=? and id in ({marks}) "
-                "and coalesce(payer_account,'')='' and coalesce(payee_account,'')='' "
-                "and not exists(select 1 from source_ledger_index l where l.case_id=flows.case_id and l.flow_id=flows.id "
-                "and coalesce(flows.self_account,'')<>'') limit 1", [case_id, *ids]):
-            raise HTTPException(422, "所选流水没有可显示的账号，原始事实仍保留在明细中")
+    if _undrawable(case_id, ids):
+        raise HTTPException(422, "所选流水没有可显示的账号，原始事实仍保留在明细中")
+
+
+def _undrawable(case_id, ids):
+    """The records with no account to draw (placeholders at both ends)."""
+    if not ids:
+        return set()
+    return {row["id"] for row in db.q(f"""select f.id from effective_visible_flows f where f.case_id=?
+        and f.id in (select unnest(?::bigint[])) and not {_DRAWABLE}""", [case_id, sorted({int(i) for i in ids})])}
+
+
+def _undrawable_note(count):
+    """How many asked-for records were not drawn, and why (L6)."""
+    return {"undrawable": {"count": count, "reason": "no_displayable_account"}} if count else {}
 
 
 @app.post("/api/cases")
@@ -663,11 +686,94 @@ def graph_view(body: canvas_investigation.TimeInvestigationIn):
         return _graph(body.case_id, body.canvas_id, body)
 
 
+def _name_leaf_source(source):
+    """The graph's rows with a name-only counterparty keyed by its leaf (own account + name)."""
+    from . import counterparty
+
+    def side(blank, own, name):
+        return (f"case when coalesce(f.{blank},'')='' and coalesce(f.{own},'')<>'' and {counterparty.sql_given('f.' + name, name=True)}"
+                f" then {counterparty.sql_leaf_key('f.' + own, 'f.' + name)} else f.{blank} end as {blank}")
+    return (f"select f.* replace({side('payer_account', 'payee_account', 'payer_name')},"
+            f"{side('payee_account', 'payer_account', 'payee_name')}) from ({source}) f")
+
+
+def _decorate_name_leaves(nodes, source, params):
+    """Mark the leaf nodes: no account number, the own account they hang from."""
+    from . import counterparty
+    leaves = {}
+    for row in db.q(f"""select distinct coalesce(nullif(f.payer_account,''),f.payee_account) as own_account,
+            trim(case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end) as leaf_name
+            from ({source}) f where (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
+              and {counterparty.sql_given("case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end", name=True)}""",
+                    params):
+        leaves[counterparty.leaf_key(row["own_account"], row["leaf_name"])] = row
+    for node in nodes:
+        if (leaf := leaves.get(node["account"])) is not None:
+            node.update(name=leaf["leaf_name"], display_account="", account_number="", is_same_name=0,
+                        name_leaf={"own_account": leaf["own_account"]})
+
+
+# Subtotal lines on an own node, in display order (F37).
+_TERMINAL_LABELS = {("cash", "out"): "取现", ("cash", "in"): "存现", ("fee", "out"): "费用", ("fee", "in"): "费用退回",
+                    ("interest", "in"): "利息", ("interest", "out"): "利息支出",
+                    ("other", "out"): "其他支出", ("other", "in"): "其他收入"}
+
+
+def _terminal_records(source):
+    """Records with no counterparty at all, with their own account and subtotal line."""
+    from . import counterparty
+    absent = "case when coalesce(f.payer_account,'')='' then f.payer_name else f.payee_name end"
+    return f"""select f.*,coalesce(nullif(f.payer_account,''),f.payee_account) _terminal_own,
+            case when coalesce(f.payer_account,'')<>'' then 'out' else 'in' end _terminal_direction,
+            {counterparty.sql_terminal_kind('f.summary', 'f.channel')} _terminal_kind
+        from ({source}) f where (coalesce(f.payer_account,'')='')<>(coalesce(f.payee_account,'')='')
+          and not {counterparty.sql_given(absent, name=True)}"""
+
+
+def _terminal_dots(source, params, anchor_ids):
+    """Where an undecided anchor with no counterparty carries its dot: it has
+    no edge, so the dot sits on its own node's subtotal line (Mid 4)."""
+    if not anchor_ids:
+        return {}
+    rows = db.q(f"""select id,_terminal_own,_terminal_direction,_terminal_kind from ({_terminal_records(source)}) t
+        where id in (select unnest(?::bigint[]))""", [*params, sorted({int(item) for item in anchor_ids})])
+    return {str(row["id"]): {"account": row["_terminal_own"],
+                             "label": _TERMINAL_LABELS[(row["_terminal_kind"], row["_terminal_direction"])]}
+            for row in rows}
+
+
+def _decorate_terminals(nodes, source, params, dots=None):
+    """Records with no counterparty at all: exact subtotals on their own node, no node of their own."""
+    from . import funds_projection
+    terminals = _terminal_records(source)
+    keys = ("_terminal_own", "_terminal_direction", "_terminal_kind")
+    groups = defaultdict(list)
+    for row in db.q_raw(funds_projection.source_summary_query(terminals, keys, canonical=True), params):
+        groups[tuple(row[key] for key in keys)].append(row)
+    lines = defaultdict(list)
+    for (own, direction, kind), rows in groups.items():
+        label = _TERMINAL_LABELS[(kind, direction)]
+        lines[own].append({"kind": kind, "direction": direction, "label": label,
+                           **funds_projection.decode_source_summary(rows)})
+        if anchors := sorted((anchor for anchor, dot in (dots or {}).items()
+                              if (dot["account"], dot["label"]) == (own, label)), key=int):
+            lines[own][-1]["trace_anchors"] = anchors
+    order = list(_TERMINAL_LABELS)
+    for node in nodes:
+        if node["account"] in lines:
+            node["terminal_subtotals"] = sorted(lines[node["account"]],
+                                                key=lambda item: order.index((item["kind"], item["direction"])))
+
+
 def _graph(case_id: int, canvas_id: int, view=None):
     from . import funds_projection, event_resolution, analysis_snapshot
-    source = """select f.* from effective_flows f join tracked_flows t
+    canvas_source = """select f.* from effective_flows f join tracked_flows t
         on t.case_id=f.case_id and t.flow_id=f.id
         where f.case_id=? and t.canvas_id=?"""
+    # A counterparty known by name only ends at a grey leaf under its own
+    # account (F37): the leaf key stands for the empty side in the drawing and
+    # in a view's relation filter, never in the facts.
+    source = f"select f.* from ({_name_leaf_source(canvas_source)}) f where true"
     params = [case_id, canvas_id]
     if view is not None:
         if view.scope == "visible":
@@ -790,12 +896,22 @@ def _graph(case_id: int, canvas_id: int, view=None):
     for node in nodes:
         node.update(_funds_directional(rollups.get((2, None, node["account"]), empty), rollups.get((1, node["account"], None), empty)))
         node.update(funds_projection.source_directional_fields(sources.get((2, None, node["account"]), source_empty), sources.get((1, node["account"], None), source_empty)))
+    # Traced steps the rule could not decide: a dot on the anchor's edge, or on
+    # its own subtotal line when it has no counterparty (F31, Mid 4).
+    from .services import tracing
+    trace_pending = tracing.pending_on_canvas(case_id, canvas_id)
+    dots = _terminal_dots(source, params, [item["anchor_id"] for item in trace_pending])
+    for item in trace_pending:
+        if item["anchor_id"] in dots:
+            item["subtotal"] = dots[item["anchor_id"]]
+    _decorate_terminals(nodes, source, params, dots)
     tracked = [r["flow_id"] for r in db.q(
         "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])]
     mains = [r["account"] for r in db.q("select account from effective_main_accounts where case_id=?", [case_id])]
     focus = [{"account": r["account"], "scale": r.get("scale") or 1.6}
              for r in db.q("select account,scale from focus_nodes where case_id=?", [case_id])]
     evidence_resolution.decorate_accounts(case_id, nodes, source_sql=source, params=params)
+    _decorate_name_leaves(nodes, canvas_source, [case_id, canvas_id])
     cards = sorted({card for node in nodes for card in (node.get("cards") or []) if card})
     shared = {}
     if cards:
@@ -852,11 +968,23 @@ def _graph(case_id: int, canvas_id: int, view=None):
                 edges[0]["source_observation_notice"] = note
                 result["source_observation_notice"] = note
     source_ledger.attach_graph(case_id, canvas_id, result, view)
+    source_ledger.attach_reversal_suspects(case_id, result)
     # Pending same-pair groups with both sides on this canvas (ticket P0-2).
     result["mirror_pending"] = mirror_pairs.pending_on_canvas(case_id, canvas_id)
     # Same-side rows no rule proves one payment or two (app/same_side_pairs.py).
     from . import same_side_pairs
     result["same_side_pending"] = same_side_pairs.pending_on_canvas(case_id, canvas_id)
+    result["trace_pending"] = trace_pending
+    # Traced steps waiting for a re-decision (another rule, or one that failed): the canvas says so.
+    result["trace_stale"] = tracing.needs_refresh(case_id)
+    # Tracked records with nothing to draw are counted, never silently lost (B1).
+    undrawn = db.q(f"""select f.currency,count(*) n,sum(f.amount) amount from effective_visible_flows f
+        join tracked_flows t on t.case_id=f.case_id and t.flow_id=f.id
+        where f.case_id=? and t.canvas_id=? and not {_DRAWABLE} group by f.currency order by f.currency""",
+                   [case_id, canvas_id])
+    result["undrawn"] = {"count": sum(row["n"] for row in undrawn),
+                         "amount_totals": [{"currency": row["currency"], "amount": money_string(row["amount"])}
+                                           for row in undrawn]}
     return result
 
 
@@ -1016,8 +1144,11 @@ def canvas_delete(canvas_id: int, case_id: int = 1):
             raise HTTPException(400, "默认画布不可删除")
         _require_canvas(case_id, canvas_id)
         db.x("delete from canvases where id = ? and case_id = ?", [canvas_id, case_id])
-        # 画布删除时连同该画布的追踪记录一起清理
+        # 画布删除时连同该画布的追踪记录（含未判定的追踪步骤）一起清理
         db.x("delete from tracked_flows where case_id = ? and canvas_id = ?", [case_id, canvas_id])
+        db.x("delete from trace_pending where case_id = ? and canvas_id = ?", [case_id, canvas_id])
+        db.x("delete from untracked_flows where case_id = ? and canvas_id = ?", [case_id, canvas_id])
+        db.x("delete from trace_requests where case_id = ? and canvas_id = ?", [case_id, canvas_id])
         return {"ok": True}
 
 @app.post("/api/focus-nodes/set")
@@ -1045,16 +1176,22 @@ def track(body: TrackIn):
                 raise HTTPException(403,"仅限所选原行")
             books.bind_live(body.case_id, body.canvas_id, body.flow_ids[0])
         ids = _require_flows(body.case_id, body.flow_ids, effective=True)
-        _require_graphable(body.case_id, ids)
+        # What can be drawn is drawn; records with no account at either end are counted, not drawn (L6).
+        undrawable = _undrawable(body.case_id, ids)
+        ids = [flow_id for flow_id in ids if flow_id not in undrawable]
         if ids:
             marks = ",".join("?" for _ in ids)
             before = db.q("select count(*) n from tracked_flows where case_id=? and canvas_id=?", [body.case_id, body.canvas_id])[0]["n"]
             db.x(f"insert or ignore into tracked_flows(case_id,flow_id,canvas_id) "
                  f"select ?,id,? from effective_visible_flows where case_id=? and id in ({marks})",
                  [body.case_id, body.canvas_id, body.case_id, *ids])
+            from .services import tracing
+            tracing.restored(body.case_id, body.canvas_id, ids)
+            tracing.affirmed(body.case_id, body.canvas_id, ids)
+            tracing.reconsider(body.case_id, body.canvas_id, ids)
             after = db.q("select count(*) n from tracked_flows where case_id=? and canvas_id=?", [body.case_id, body.canvas_id])[0]["n"]
-            return {"ok": True, "added": after - before}
-        return {"ok": True, "added": 0}
+            return {"ok": True, "added": after - before, **_undrawable_note(len(undrawable))}
+        return {"ok": True, "added": 0, **_undrawable_note(len(undrawable))}
 
 
 @app.delete("/api/track")
@@ -1066,6 +1203,9 @@ def untrack(body: TrackIn):
             marks = ",".join("?" for _ in ids)
             db.x(f"delete from tracked_flows where case_id=? and canvas_id=? and flow_id in ({marks})",
                  [body.case_id, body.canvas_id, *ids])
+            # A removal by the user: automatic tracing never puts these back.
+            from .services import tracing
+            tracing.removed(body.case_id, body.canvas_id, ids)
         return {"ok": True}
 
 
@@ -1086,10 +1226,13 @@ def restore_track_state(body: TrackStateIn):
             raise HTTPException(409, "画布追踪已变更，请刷新后重试")
         desired = set(_require_flows(body.case_id, body.desired_ids))
         removed, added = sorted(current - desired), sorted(desired - current)
+        review = None
         if body.review_token is not None:
-            trace_review.verify_selection(body.review_token, body.case_id, body.canvas_id, removed, added)
+            review = trace_review.verify_selection(body.review_token, body.case_id, body.canvas_id, removed, added)
         _require_flows(body.case_id, added, effective=True)
-        _require_graphable(body.case_id, added)
+        undrawable = _undrawable(body.case_id, added)
+        added = [flow_id for flow_id in added if flow_id not in undrawable]
+        desired -= undrawable
         if removed:
             marks = ",".join("?" for _ in removed)
             db.x(f"delete from tracked_flows where case_id=? and canvas_id=? and flow_id in ({marks})",
@@ -1099,7 +1242,16 @@ def restore_track_state(body: TrackStateIn):
             db.x(f"insert into tracked_flows(case_id,flow_id,canvas_id) "
                  f"select ?,id,? from effective_visible_flows where case_id=? and id in ({marks})",
                  [body.case_id, body.canvas_id, body.case_id, *added])
-        return {"ok": True, "tracked_ids": sorted(desired)}
+        from .services import tracing
+        tracing.removed(body.case_id, body.canvas_id, removed)
+        tracing.restored(body.case_id, body.canvas_id, added)
+        tracing.affirmed(body.case_id, body.canvas_id, added)
+        # Records chosen in the review opened at an anchor are the user's
+        # judgment on its step; other records only have steps decided again.
+        if review is not None:
+            tracing.judged(body.case_id, body.canvas_id, review.anchor_id, added)
+        tracing.reconsider(body.case_id, body.canvas_id, added)
+        return {"ok": True, "tracked_ids": sorted(desired), **_undrawable_note(len(undrawable))}
 
 
 @app.delete("/api/graph")
@@ -1107,7 +1259,12 @@ def clear_graph(case_id: int, canvas_id: int = 0):
     """清空图谱：只清当前画布的追踪（不影响其他画布）"""
     with _case_transaction(case_id):
         _require_canvas(case_id, canvas_id)
+        from .services import tracing
+        tracing.removed(case_id, canvas_id, [row["flow_id"] for row in db.q(
+            "select flow_id from tracked_flows where case_id=? and canvas_id=?", [case_id, canvas_id])])
         db.x("delete from tracked_flows where case_id = ? and canvas_id = ?", [case_id, canvas_id])
+        db.x("delete from trace_pending where case_id = ? and canvas_id = ?", [case_id, canvas_id])
+        db.x("delete from trace_requests where case_id = ? and canvas_id = ?", [case_id, canvas_id])
         return {"ok": True}
 
 class BulkTrackIn(BaseModel):
@@ -1149,7 +1306,9 @@ def track_bulk(body: BulkTrackIn):
             row["trade_time"] = row.get("trade_time_original") or precise
         if not anchors:
             raise HTTPException(404, "未找到所选流水")
-        _require_graphable(body.case_id, [row["id"] for row in anchors])
+        # Anchors with no account at either end are not traced, only counted (L6).
+        undrawable = _undrawable(body.case_id, [row["id"] for row in anchors])
+        anchors = [row for row in anchors if row["id"] not in undrawable]
         mains = {r["account"] for r in db.q("select account from effective_main_accounts where case_id = ?",
                                             [body.case_id])}
 
@@ -1164,6 +1323,18 @@ def track_bulk(body: BulkTrackIn):
         pick_ids = set()
         detail = []
         skipped_main = []
+        # Each main account's step is decided first; the proven ones are then
+        # checked against their originals in one pass before any is drawn (F31, F32).
+        from . import ledger_navigation
+        from .services import tracing
+        steps = {}
+        for f in anchors if destination is None else ():
+            acct = f["payer_account"] if body.direction == "source" else f["payee_account"]
+            if acct in mains:
+                navigation = ledger_navigation.neighbors(body.case_id, acct, f, body.direction, x)
+                steps[f["id"]] = (navigation, tracing.decide(body.case_id, acct, f, body.direction))
+        steps = {key: (navigation, decision) for (key, (navigation, _)), decision
+                 in zip(steps.items(), tracing.adopt(body.case_id, [decision for _, decision in steps.values()], list(steps)))}
         for f in anchors:
             if body.direction == "source":
                 # 资金来源：付款方（必须是主账号）在锚点【之前】收到的钱
@@ -1176,6 +1347,7 @@ def track_bulk(body: BulkTrackIn):
             picked = 0
             rows = []
             navigation = {"status": "not_main", "reasons": []}
+            decision = None
             if destination:
                 acct = destination["receiver_account"]
                 target = int(destination["debit"]["id"])
@@ -1184,9 +1356,12 @@ def track_bulk(body: BulkTrackIn):
                 picked = 1
                 navigation = {"status": "recorded_next_spend", "reasons": []}
             elif acct in mains:
-                from . import ledger_navigation
-                navigation = ledger_navigation.neighbors(body.case_id, acct, f, body.direction, x)
-                rows = navigation["rows"]
+                # Only a destination the rule proves is drawn (F31, P4); an
+                # undecided step draws nothing and marks its anchor for review.
+                navigation, decision = steps[f["id"]]
+                tracing.record(body.case_id, body.canvas_id, f["id"], body.direction, decision, navigation["rows"])
+                tracing.requested(body.case_id, body.canvas_id, f["id"], body.direction, decision)
+                rows = decision["rows"]
                 for r in rows:
                     pick_ids.add(r["id"])
                 picked = len(rows)
@@ -1202,22 +1377,59 @@ def track_bulk(body: BulkTrackIn):
                 "is_main": acct in mains,
                 "ordering": {key: navigation[key] for key in ("status", "reasons")},
             })
+            if decision is not None:
+                # The nearest candidates the ledger orders, and the rule's answer on them.
+                detail[-1]["candidate_ids"] = [str(row["id"]) for row in navigation["rows"]]
+                detail[-1]["decision"] = {key: decision[key] for key in ("status", "rule", "note") if decision.get(key)}
+                detail[-1]["decision"].setdefault("rule", None)
+            if not picked:
+                # Why nothing extends this anchor (F28): not a main account, an
+                # undecided step (F31), the ledger cannot say (ordering.reasons)
+                # or no record on that side.
+                detail[-1]["reason"] = ("not_main" if navigation["status"] == "not_main" else
+                                        "pending" if decision is not None and decision["status"] == "pending" else
+                                        "undetermined" if navigation["reasons"] else "no_candidates")
+                if detail[-1]["reason"] == "pending":
+                    # Where the dot is: the anchor's edge, or its own subtotal
+                    # line when it has no counterparty (Mid 4).
+                    on = _terminal_dots("select * from effective_flows where case_id=?", [body.case_id], [f["id"]])
+                    detail[-1]["dot"] = {"on": "subtotal", **on[str(f["id"])]} if on else {"on": "edge"}
             if acct in mains and destination is None:
+                # The conditional principal reads the candidates the ledger
+                # orders, drawn or not; drawing does not change the shares.
                 from . import principal_evidence
-                detail[-1]["principal"] = principal_evidence.tracking_result(body.case_id, acct, f, rows, body.direction)
+                detail[-1]["principal"] = principal_evidence.tracking_result(
+                    body.case_id, acct, f, navigation["rows"], body.direction)
             pick_ids.add(f["id"])   # 锚点本身（本笔交易）也上图
 
         if pick_ids:
+            from .services import tracing
+            tracing.restored(body.case_id, body.canvas_id, pick_ids)
             ids2 = ",".join(str(i) for i in pick_ids)
             db.x(f"insert or ignore into tracked_flows(case_id, flow_id, canvas_id) "
-                 f"select ?, id, ? from effective_flows where case_id = ? and id in ({ids2})",
+                 f"select ?, f.id, ? from effective_flows f where f.case_id = ? and f.id in ({ids2}) and {_DRAWABLE}",
                  [body.case_id, body.canvas_id, body.case_id])
+            tracing.reconsider(body.case_id, body.canvas_id, pick_ids, skip=[row["id"] for row in anchors])
         tracked_ids = [row["flow_id"] for row in db.q(
             "select flow_id from tracked_flows where case_id=? and canvas_id=? order by flow_id",
             [body.case_id, body.canvas_id])]
         return {"ok": True, "tracked": len(pick_ids), "anchors": len(anchors),
                 "detail": detail, "skipped_not_main": skipped_main, "tracked_ids": tracked_ids,
-                **({"recorded_destination": destination} if destination else {})}
+                **({"recorded_destination": destination} if destination else {}), **_undrawable_note(len(undrawable))}
+
+@app.post("/api/track/refresh")
+def track_refresh(body: CaseIdIn):
+    """Decide the case's traced steps and dots again when they wait for it (another rule, or a failed re-decision)."""
+    from .services import tracing
+    with _case_transaction(body.case_id):
+        waiting = tracing.needs_refresh(body.case_id)
+    # Chunk by chunk, each in its own transaction (Mid 1 of the review of 2a9c0a7).
+    # A refresh under way (in the background) is waited for at most 20 seconds; the page asks again later.
+    current = tracing.refresh(body.case_id, wait=tracing.REFRESH_WAIT) if waiting else True
+    # Automatically drawn steps this or a background refresh took off the canvas, said once (Mid 1).
+    withdrawn = tracing.take_withdrawn(body.case_id)
+    return {"ok": True, "trace_stale": not current, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
+
 
 @app.get("/api/context/{flow_id}")
 def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", case_id: int = 1,
@@ -1233,6 +1445,9 @@ def context(flow_id: int, x: int = Query(5, ge=1, le=50), side: str = "payee", c
             return value
         card = trace_review.read(case_id, canvas_id, flow_id, x, value, _context,
                                  product=getattr(app.state, "desktop_model_trial", None) is not None)
+        # The current answer of the steps traced from this anchor, with the basis of one that has nothing to decide.
+        from .services import tracing
+        card["review"]["trace_steps"] = tracing.traced_steps(case_id, canvas_id, flow_id)
     scope = getattr(app.state, "desktop_official_trace_scope", None)
     if scope is not None and (trial := scope.run(case_id, canvas_id, flow_id, card)) is not None:
         card["review"]["local_next_outflow_trial"] = trial
@@ -1276,8 +1491,15 @@ def context_summary(body: ContextSummaryIn,
 @app.get("/api/context/{anchor_id}/record/{flow_id}")
 def context_record(anchor_id: int, flow_id: int, case_id: int, canvas_id: int = 0,
                    review_token: str = Header(alias="X-FundsTrace-Review", pattern=r"^[0-9a-f]{32}$")):
-    return trace_review.original(case_id, canvas_id, anchor_id, flow_id, review_token,
-                                 product=getattr(app.state, "desktop_model_trial", None) is not None)
+    result = trace_review.original(case_id, canvas_id, anchor_id, flow_id, review_token,
+                                   product=getattr(app.state, "desktop_model_trial", None) is not None)
+    from . import source_ledger
+    with db.read_lock():
+        note = source_ledger.direction_question_note(case_id, flow_id)
+    if note:
+        # The yellow dot of an undecided direction opens this explanation.
+        result["message"] = note + (" " + result["message"] if result.get("message") else "")
+    return result
 
 
 class ContextCitationIn(BaseModel):
@@ -2228,7 +2450,12 @@ def _html_node_label(row):
     account = row.get("account")
     number = row.get("display_account") or row.get("account_number") or (
         "—" if str(account or "").startswith("fte_") else account or "")
-    return f"{mark}{name}\n{number}"
+    label = f"{mark}{name}" if row.get("name_leaf") else f"{mark}{name}\n{number}"
+    for line in row.get("terminal_subtotals") or []:
+        totals = line.get("amount_totals") or []
+        money = "\n".join(_html_money(item.get("amount"), item.get("currency", "CNY")) for item in totals) or "—"
+        label += f"\n{line.get('label', '')} {line.get('cnt', '—')}笔·{money}"
+    return label
 
 
 def _html_node_size(row):
@@ -2247,7 +2474,8 @@ def _html_relation_text(source, target, nodes):
         node = nodes.get(str(account), {})
         data = node.get("data") if isinstance(node.get("data"), dict) else {}
         number = (node.get("display_account") or node.get("account_number") or data.get("display_account")
-                  or data.get("account_number") or ("" if str(account).startswith("fte_") else str(account)))
+                  or data.get("account_number") or ("" if str(account).startswith("fte_")
+                                                    or node.get("name_leaf") or data.get("name_leaf") else str(account)))
         return " ".join(str(part) for part in (node.get("name"), number) if part) or "—"
     resolved = any(str(account).startswith("fte_") for account in (source, target))
     return f"{end(source)} → {end(target)}，{'证据解析的账户' if resolved else '原始账号'}"
@@ -2364,18 +2592,22 @@ def _export_basis(case_id, expected, canvas_id=None, flow_ids=None, *, note=True
         raise HTTPException(422, "带分析修订或画布成员摘要的导出必须指定案件")
     if case_id is None:
         return ""
-    from . import analysis_snapshot, mirror_pairs, same_side_pairs
+    from . import analysis_snapshot, mirror_pairs, same_side_pairs, source_ledger
     with db._lock:
         if expected is not None:
             analysis_snapshot.revision(case_id, expected)
         _check_canvas_membership(case_id, canvas_id, membership)
         if not note:
             return ""
-        # Two-ledger groups, then same-side groups (D8): both still counted as recorded.
+        # Two-ledger groups, then same-side groups (D8): both still counted as
+        # recorded; then rows whose direction is undecided (not counted).
         return "；".join(text for text in (
             mirror_pairs.least_count_note(mirror_pairs.undecided_count(case_id, canvas_id, flow_ids)),
             same_side_pairs.note(same_side_pairs.undecided_count(case_id, canvas_id, flow_ids),
-                                 same_side_pairs.outside_count(case_id, canvas_id, flow_ids))) if text)
+                                 same_side_pairs.outside_count(case_id, canvas_id, flow_ids)),
+            source_ledger.direction_question_export_note(
+                source_ledger.direction_question_count(case_id, canvas_id, flow_ids),
+                source_ledger.question_counts(case_id))) if text)
 
 
 def _graph_png_bytes(image: str) -> bytes:

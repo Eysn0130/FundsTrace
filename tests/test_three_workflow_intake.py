@@ -173,11 +173,15 @@ def test_party_account_source_notes_require_unique_roles_in_the_current_table(bo
     assert not notes
 
 
-@pytest.mark.parametrize("opposite,stated,expected", [("", "12.34", True), ("0.20", "12.34", False),
-                                                     ("", "13.49", False), ("-0.10", "12.34", False),
-                                                     ("--", "12.34", False)])
+@pytest.mark.parametrize("opposite,stated,accepted", [("", "12.34", 2), ("0.20", "12.34", 1),
+                                                     ("", "13.49", 2), ("-0.10", "12.34", 1),
+                                                     ("--", "12.34", 2)])
 def test_split_amounts_explain_the_original_rows_without_decoding_the_direction_code(
-        client, make_case, monkeypatch, opposite, stated, expected):
+        client, make_case, monkeypatch, opposite, stated, accepted):
+    """D4 step 1 (2026-12-04): split 借方/贷方 columns decide the direction
+    whatever code the flag column holds; the code is not decoded. Before the
+    ruling the unexplained code held both rows and the intake explained the
+    split amounts instead. A row with amounts in both columns stays held."""
     from test_automatic_table_import import preview
 
     case = make_case("Synthetic directional code and split amounts")
@@ -190,18 +194,14 @@ def test_split_amounts_explain_the_original_rows_without_decoding_the_direction_
     ])
     raw = stream.getvalue().encode()
     view = preview(client, case, raw)
-    assert view["table_summary"]["accepted"] == 0
+    assert view["table_summary"]["accepted"] == accepted
     source = view["import_id"]
-    initial = material(client, case, source)
-    claims = initial.get("source_field_notes", [])
-    assert any(note["rows"] == [2] and "本账入账" in note["text"] and "原值 12.34" in note["text"]
-               and "原格为空" in note["text"] for note in claims) is expected
-    if expected:
-        assert any(note["rows"] == [3] and "本账出账" in note["text"] and "原格记为零" in note["text"] for note in claims)
-        assert any(note["columns"] == [3] and note["rows"] == [2, 3] and "来源码表" in note["text"] for note in claims)
-        assert all("收付仍待核" not in note["text"] for note in claims)
+    claims = material(client, case, source).get("source_field_notes", [])
+    assert all("收付仍待核" not in note["text"] for note in claims)
     done = complete(client, case, view)
-    assert done["result"]["ok"] == 0
+    assert done["result"]["ok"] == accepted
+    flows = client.get(f"/api/v1/cases/{case}/flows", params={"granularity": "observations"}).json()["items"]
+    assert sorted(row["amount"] for row in flows) == (["12.34", "2.09"] if accepted == 2 else ["2.09"])
     assert material(client, case, source).get("source_field_notes", []) == claims
     response = client.delete(f"/api/v1/cases/{case}/sources/{source}/operation",
                              params={"expected_batch_id": done["result"]["batch_id"]})

@@ -1462,7 +1462,10 @@ def test_selected_cross_source_card_pair_counts_once_by_the_two_ledger_rule(
         content = payload(rows, sorted(table_import.BANK_FEEDBACK_32_COLUMNS))
         view = preview(client, case, content, "synthetic.csv")
         done = complete(client, case, view)["result"]
-        assert done["ok"] == len(rows) - (rows is b and contains_failed)
+        # F69: a reversal naming its original (冲正原交易流水号：SYN-B0) pairs
+        # with that 20.00 出 by the one reversal recognition; neither counts.
+        named = rows is b and competition == "reversal_with_original"
+        assert done["ok"] == len(rows) - (rows is b and contains_failed) - 2 * named
         job = base + f"/imports/{view['import_id']}"
         journal = client.get(job + "/records", params={"member_path": "table.csv"}).raise_for_status().json()
         if rows is b and contains_failed:
@@ -1472,12 +1475,22 @@ def test_selected_cross_source_card_pair_counts_once_by_the_two_ledger_rule(
 
     _, first = register(a)
     source_b, second = register(b)
+    named = competition == "reversal_with_original"
+    if named:
+        records = client.get(base + f"/imports/{source_b['source_id']}/records",
+                             params={"member_path": "table.csv"}).raise_for_status().json()["items"]
+        assert [(item["source_row"], item["reason_code"], item["flow_id"]) for item in records[:2]] == [
+            (2, "reversal_pair", None), (3, "reversal_pair", None)]
+        assert [item["details"]["reversal_role"] for item in records[:2]] == ["reversed", "reversal"]
     anchor, peer, near = first[1], second[1], second[-2 if competition == "late_card" else -1]
     ctx = client.get(f"/api/context/{anchor}", params={"case_id": case, "review": "true"}).raise_for_status().json()
     review = ctx["review"]
     pair = review["pair"]
     if not reversal:
         assert (pair["candidate_ids"], pair["candidate_total"], pair["candidate_total_exact"]) == ([peer], 1, True)
+    if named:
+        # A1 stands alone: B's 20.00 in is half of B's own reversal pair.
+        assert not pair.get("candidate_ids"), pair
     assert ("ledger_correspondence" in pair) == (not competitive and not reversal)
     if not competitive and not reversal:
         assert [item["source_row"] for item in pair["ledger_correspondence"]["origins"]] == [3, 3]
@@ -1500,9 +1513,9 @@ def test_selected_cross_source_card_pair_counts_once_by_the_two_ledger_rule(
 
     track(anchor)
     assert graph()["transaction_count"] == 1
-    track(peer, near)
+    track(*(flow for flow in (peer, near) if flow))
     both = graph()
-    assert both["funds"]["observation_count"] == 3 and both["funds"]["confirmed_event_count"] == 0
+    assert both["funds"]["observation_count"] == 3 - named and both["funds"]["confirmed_event_count"] == 0
     # F34 (S2b): each ledger states its own card beside its own account, so a card the other ledger writes
     # as its counterparty is read as that account, and the two ledgers' records of one transfer meet on one
     # relation. Worked from the rows: A's payment of 20.00 at 08:00:09 and B's receipt at 08:00:15 are 6
@@ -1510,11 +1523,12 @@ def test_selected_cross_source_card_pair_counts_once_by_the_two_ledger_rule(
     # (131 s, beyond 120 s), the account-written one at 08:00:19 (10 s, a larger squared gap), the failed one
     # (no posting). So the two-ledger rule folds the pair: three records, two counted, and the canvas ledger
     # folds nothing more. In the reversal variants B's 08:00:15 receipt is typed 转账冲正, and a reversal
-    # never folds with the other ledger by rule (ruling of 2026-12-04): naming its original SYN-B0, a
-    # payment of 20.00 on B's own account, it is that original's reversal and no candidate, so A's payment
-    # stands alone without a dot; naming none, it waits with A's payment with a dot. Three counted either way.
+    # never folds with the other ledger by rule (ruling of 2026-12-04). Naming its original SYN-B0, S0 pairs
+    # it with that 20.00 出 (F69 reversal_pair): both leave the count and the candidates together, so A's
+    # payment stands alone without a dot and two records are tracked. Naming none, it is a reversal S0 could
+    # not prove, and it waits with A's payment with a dot (ruling of 2026-12-05): three counted.
     if reversal:
-        expected = (3, 0, 0 if competition == "reversal_with_original" else 1)
+        expected = (2, 0, 0) if named else (3, 0, 1)
     else:
         expected = (2, 1, 0)
     assert (both["transaction_count"], both["funds"].get("folded_observation_count", 0), len(both["mirror_pending"])) == expected

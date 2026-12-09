@@ -270,7 +270,7 @@ def test_a_ready_session_from_before_the_long_number_reading_needs_a_new_preview
     view = preview(client, cid, blob, name)
     stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
                                    [view["import_id"]])[0]["request_json"])
-    assert stored.pop(long_number_reading.SESSION_KEY) == long_number_reading.VERSION
+    assert stored["_readings"].pop(long_number_reading.RECEIPT_KEY) == long_number_reading.VERSION
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
     job = complete(client, cid, view)
     assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", long_number_reading.REPREVIEW, True), job
@@ -285,20 +285,21 @@ def test_a_ready_session_from_before_the_long_number_reading_needs_a_new_preview
     assert restored.status_code == 200, restored.text
 
 
-def _former(database, view, *keys):
-    """The ready session as a build before these readings saved it."""
+def _former(database, view, *names):
+    """The ready session as a build before these readings (importer.SOURCE_READINGS names) saved it."""
     import json
     stored = json.loads(database.q("select request_json from import_sessions where import_id=?",
                                    [view["import_id"]])[0]["request_json"])
-    for key in keys:
-        stored.pop(key)
+    for name in names:
+        stored["_readings"].pop(name)
     database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(stored), view["import_id"]])
 
 
 def test_a_workbook_without_long_numbers_records_the_reading_and_a_former_one_commits(client, database, make_case):
     """Review of 6561ebd (low 1): as the structure reading does, every workbook source of a session prepared
     under the reading records it, whether or not a long number was met; a former session the reading leaves
-    alike commits, recording nothing."""
+    alike commits. Since T2 (review of 6a27b30, medium 5) a source records the readings its commit's parse
+    actually read it by, so that commit records the reading too: it read the rows alike."""
     from app import long_number_reading
     from test_automatic_table_import import preview
     from test_feedback_import_api import complete
@@ -308,9 +309,9 @@ def test_a_workbook_without_long_numbers_records_the_reading_and_a_former_one_co
     assert job["stage"] == "done" and job["result"]["readings"][long_number_reading.RECEIPT_KEY] == long_number_reading.POLICY, job
     cid = make_case("Synthetic former session short numbers")
     view = preview(client, cid, blob, name)
-    _former(database, view, long_number_reading.SESSION_KEY)
+    _former(database, view, long_number_reading.RECEIPT_KEY)
     job = complete(client, cid, view)
-    assert job["stage"] == "done" and long_number_reading.RECEIPT_KEY not in (job["result"].get("readings") or {}), job
+    assert job["stage"] == "done" and job["result"]["readings"][long_number_reading.RECEIPT_KEY] == long_number_reading.POLICY, job
 
 
 def test_a_csv_records_no_long_number_reading(client, make_case):
@@ -333,7 +334,7 @@ def test_a_directory_carries_the_long_number_reading(client, database, make_case
     members = [("books/" + name, blob)]
     cid = make_case("Synthetic directory long number")
     view = preview(client, cid, members, scope_bank=None)
-    _former(database, view, long_number_reading.SESSION_KEY)
+    _former(database, view, long_number_reading.RECEIPT_KEY)
     job = complete(client, cid, view)
     assert (job["stage"], job["error_code"]) == ("error", long_number_reading.REPREVIEW), job
     view = preview(client, cid, members, scope_bank=None)
@@ -351,11 +352,10 @@ def test_two_readings_that_changed_a_former_session_are_named_together(client, d
                            ("打印时间：2026-01-31 10:00:00",))
     cid = make_case("Synthetic two readings")
     view = preview(client, cid, blob, name)
-    _former(database, view, long_number_reading.SESSION_KEY, table_structure_reading.SESSION_KEY)
+    _former(database, view, long_number_reading.RECEIPT_KEY, table_structure_reading.RECEIPT_KEY)
     job = complete(client, cid, view)
-    from app import session_readings
-    assert (job["stage"], job["error_code"]) == ("error", session_readings.REPREVIEW), job
-    assert "表头、表尾" in job["error"] and "超过 15 位" in job["error"], job
+    assert (job["stage"], job["error_code"]) == ("error", "reading_repreview"), job
+    assert "表格结构读法" in job["error"] and long_number_reading.LABEL in job["error"], job
 
 
 # Ruling of 2026-12-04 on reversals: a reversal never folds with the other ledger by rule ----------
@@ -374,9 +374,10 @@ def _reversal_books(with_original):
 
 
 @pytest.mark.parametrize("with_original,expected", [
-    # The reversal's original is B's own SYN-B0: it is that original's reversal, no candidate. A's payment has
-    # no other record of B within 120 seconds or 3 days: one payment of its own, no dot. 3 records, 3 counted.
-    (True, (3, [("CNY", "60.00")], 0)),
+    # The reversal's original is B's own SYN-B0: S0 proves the pair (F69 reversal_pair) and books neither
+    # record, so neither is a candidate. A's payment has no other record of B within 120 seconds or 3 days:
+    # one payment of its own, no dot. 1 record counted, 20.00 (before S0: both of B's records counted, 60.00).
+    (True, (1, [("CNY", "20.00")], 0)),
     # No original named: the reversal and A's payment, 6 seconds apart, wait with a dot instead of folding.
     (False, (3, [("CNY", "60.00")], 1)),
 ])
@@ -483,76 +484,6 @@ def test_placeholder_serials_are_no_evidence(client, make_case):
     cid = _case(client, make_case, a, b, title="Synthetic placeholder serials")
     count, _, _, dots = _state(client, cid)
     assert (count, dots) == (2, 0)
-
-
-# The reading gate compares every reading, then all of them together ---------------------------------
-
-def test_the_reading_gate_compares_each_reading_and_all_together(monkeypatch):
-    """Review of the reading gate (2026-12-04): each reading off on its own, then all off together (the
-    preview the session saw), every comparison made before the answer is chosen."""
-    from app import session_readings
-    from app.services import imports
-    from app.services.cases import ServiceError
-    first, second = session_readings.REGISTRY[:2]
-    outcomes = {(): "now", (first.name,): "now", (second.name,): "now", (first.name, second.name): "former"}
-    seen = []
-    monkeypatch.setattr(imports, "_reading_outcome", lambda parsed: parsed)
-    monkeypatch.setattr(imports, "_close_staging", lambda parsed: None)
-
-    def former(off):
-        key = tuple(sorted(reading.name for reading in off))
-        seen.append(key)
-        return outcomes[key]
-
-    # Neither alone changes the rows, both together do: one answer naming all of them.
-    with pytest.raises(ServiceError) as refused:
-        imports._refuse_changed_readings("now", [first, second], former, lambda: None)
-    assert refused.value.code == session_readings.REPREVIEW and len(seen) == 3
-    # One alone changes them: its own answer, after every single comparison was made.
-    outcomes[(second.name,)] = "other"
-    seen.clear()
-    with pytest.raises(ServiceError) as refused:
-        imports._refuse_changed_readings("now", [first, second], former, lambda: None)
-    assert refused.value.code == second.repreview and seen == [(first.name,), (second.name,)]
-    # Both alone: one answer naming all.
-    outcomes[(first.name,)] = "other"
-    with pytest.raises(ServiceError) as refused:
-        imports._refuse_changed_readings("now", [first, second], former, lambda: None)
-    assert refused.value.code == session_readings.REPREVIEW
-    # None changes them: the session commits.
-    outcomes.update({(first.name,): "now", (second.name,): "now", (first.name, second.name): "now"})
-    imports._refuse_changed_readings("now", [first, second], former, lambda: None)
-    assert set(session_readings.MESSAGE.split("（")[1].split("）")[0].split("；")) == {
-        reading.label for reading in session_readings.REGISTRY}
-
-
-def test_the_rules_read_s0_reversal_marks_when_present(client, make_case, monkeypatch):
-    """The interface S0 provides (table_amount_sign.reversal_marks): a proven reversal is no candidate (A's
-    payment stands alone, no dot); a possibly reversed record waits with a dot. Faked here until S0 lands."""
-    import json
-    import sys
-    import types
-    a = ("a.csv", (REV_HEAD + "2041-03-02 08:00:09,SYN-A-0001,甲,SYN-B-0002,乙,借,20.00,100.00,SYN-A1,转账,\n").encode())
-    b = ("b.csv", (REV_HEAD + "2041-03-02 08:00:15,SYN-B-0002,乙,SYN-A-0001,甲,贷,20.00,100.00,SYN-B1,转账,\n").encode())
-    for role, proven, expected in (("reversal", True, (2, [("CNY", "40.00")], 0)),
-                                   ("possibly_reversed", False, (2, [("CNY", "40.00")], 1))):
-        fake = types.ModuleType("app.table_amount_sign")
-        fake.reversal_marks = lambda details, role=role, proven=proven: (
-            (role, None, proven) if details.get("reversal_role") else (None, None, False))
-        monkeypatch.setitem(sys.modules, "app.table_amount_sign", fake)
-        cid = make_case(f"Synthetic marks {role}")
-        register(client, cid, a)
-        register(client, cid, b)
-        from app import db, mirror_pairs
-        flow = db.q_raw("select id from flows where case_id=? and self_account='SYN-B-0002'", [cid])[0]["id"]
-        db.x("""update import_records set details_json=json_merge_patch(details_json, ?) where case_id=? and
-                (source_id,record_no) in (select source_id,source_row from flow_sources where case_id=? and flow_id=?)""",
-             [json.dumps({"reversal_role": role}), cid, cid, flow])
-        with db.transaction():
-            mirror_pairs.rebuild(cid)
-        track_all(client, cid)
-        count, totals, _, dots = _state(client, cid)
-        assert (count, totals, dots) == expected, role
 
 
 def test_a_serial_outside_the_rules_window_is_no_evidence(client, make_case):

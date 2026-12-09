@@ -23,6 +23,12 @@ const feedbackReasons: Record<string, string> = {
   pdf_row_evidence_conflict: '行证据不完整或互相矛盾',
   unsupported_attachment: '附件原件已保留，格式未适配，内部记录数量与资金内容尚未解释', non_business_attachment: '系统元数据文件，原件保留，不生成资金流水',
   intake_member_unreadable: '成员未导入，原件已保留',
+  system_metadata: '反馈包内的系统元数据文件，未作为来源资料导入', non_csv_member: '反馈包内的非 CSV 成员，未导入',
+  unknown_schema: '反馈包内 CSV 的表头不属于已登记的反馈表，未导入', invalid_archive: '反馈包内成员数据损坏（校验不符），未导入',
+  invalid_encoding: '反馈包内成员的编码无法识别，未导入', binary_member: '反馈包内成员含二进制内容，未导入',
+  invalid_csv: '反馈包内 CSV 结构无效，未导入', field_size: '反馈包内 CSV 单元格超出长度限制，未导入',
+  missing_header: '反馈包内 CSV 缺少表头，未导入', duplicate_header: '反馈包内 CSV 表头重复，未导入',
+  csv_width: '反馈包内 CSV 列数与表头不一致，未导入',
     transaction_valid: '按来源方向与金额识别为资金流水', auxiliary_table: '辅助资料，未作为资金流水', feedback_only: '来源反馈，未包含资金流水',
   negative_reversal_text: '负数与冲正描述缺少一致的来源依据', negative_revocation_text: '负数与撤销描述缺少一致的来源依据',
   negative_reversal_revocation_text: '负数与冲正及撤销描述缺少一致的来源依据', negative_unknown: '来源未明确负号含义',
@@ -53,6 +59,8 @@ const feedbackReasons: Record<string, string> = {
   negative_amount: '来源未明确负号含义', missing_direction: '缺少可确定的收支方向',
   conflicting_direction: '收付方向依据相互矛盾', conflicting_income_expense: '收入与支出同时非零',
   missing_identity: '缺少必要的本方或双边身份', conflicting_field: '同一字段的多个候选列不一致',
+  overlap_number_unknown: '已登记的同一行缺少编号证据，无法判断是否同一笔，本行待核',
+  registered_original_unreadable: '已登记原件按其读法回读失败，无法与本行比对，本行待核',
   row_width: '来源记录列数与表头不同', column_count_mismatch: '来源记录列数与表头不同',
   blank_record: '空白记录，未作为交易', preamble: '表头前说明，未作为交易',
   footer_note: '表尾说明行（打印时间、以下空白等），未作为交易',
@@ -75,7 +83,7 @@ const feedbackReasons: Record<string, string> = {
   cancellation_historical_conflict: '冲回证据与本案历史流水冲突，未自动排除',
 };
 export const feedbackReason = (reason: string) => feedbackReasons[reason] || '其他自动分类结果，详见完整处理报告';
-const feedbackRoles: Record<string, string> = { transaction: '交易明细', account: '账户信息', client: '客户资料', subaccount: '子账户', address: '地址', phone: '联系方式', task: '查询任务', freeze: '冻结信息' };
+const feedbackRoles: Record<string, string> = { attachment: '未导入成员', transaction: '交易明细', account: '账户信息', client: '客户资料', subaccount: '子账户', address: '地址', phone: '联系方式', task: '查询任务', freeze: '冻结信息' };
 export const unresolvedCount = (feedback: NonNullable<ImportPreview['feedback']>) => (feedback.unresolved ?? 0) + (feedback.review ?? 0);
 
 const mappingRoleNames: Record<string, string> = { source_slip_reference: '传票号', source_log_reference: '日志号', independent_voucher_type: '凭证种类' };
