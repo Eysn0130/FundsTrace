@@ -61,12 +61,13 @@ def readings_digest():
                 "versions": [table_time_formats.SOURCE_TIME_POLICY, SOURCE_CURRENCY_INTERPRETATION_VERSION,
                              POSTING_IDENTITY_VERSION, table_contracts.VERSION, table_sign_declarations.VERSION],
                 "source_readings": {name: sorted(versions) for name, versions in importer.SOURCE_READINGS.items()},
-                "current": {profile: current_readings(profile) for profile in sorted({
-                    *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES}) if current_readings(profile)}}
+                "current": {profile: current_readings(profile, amount_sign=True) for profile in sorted({
+                    *table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES})
+                    if current_readings(profile, amount_sign=True)}}
     return hashlib.sha256(json.dumps(readings, sort_keys=True).encode()).hexdigest()[:32]
 
 
-def current_readings(parser_version):
+def current_readings(parser_version, *, amount_sign=None):
     """The readings (importer.SOURCE_READINGS) this program records for a source of this parser profile.
 
     A source whose recorded readings (``import_sources.readings_json``) differ
@@ -78,7 +79,9 @@ def current_readings(parser_version):
     duplicate reading for the profiles importer.reading_profiles names, whose
     commit always captures number members (held_rows, NUMBER_MEMBERS in the
     plan; a commit with no comparable row captures none, vacuously); the
-    amount-sign reading for the profiles that read own ledgers.
+    amount-sign reading for the profiles that read own ledgers, while new
+    sessions read by it (``imports.AMOUNT_SIGN_READING``; ``amount_sign``
+    overrides, as the readings digest does).
     """
     from app import importer, table_amount_sign, table_archive, table_import, table_structure_reading
     from .import_posting_overlap import POSTING_IDENTITY_READING
@@ -88,7 +91,10 @@ def current_readings(parser_version):
     if parser_version in importer.reading_profiles("posting_identity"):
         readings[table_import.CELL_READING_RECEIPT_KEY] = table_import.cell_reading_policy(table_import.CELL_READING_VERSION)
         readings["posting_identity"] = POSTING_IDENTITY_READING
-    if parser_version in table_import.SOURCE_LEDGER_PROFILES | table_import.CSV_DIRECT_ORIGINAL_PROFILES:
+    if amount_sign is None:
+        from . import imports
+        amount_sign = imports.AMOUNT_SIGN_READING
+    if amount_sign and parser_version in table_import.SOURCE_LEDGER_PROFILES | table_import.CSV_DIRECT_ORIGINAL_PROFILES:
         # The amount-sign reading reads these profiles (table_import's
         # sign_reading); an archive records it when it read such a member.
         readings[table_amount_sign.RECEIPT_KEY] = table_amount_sign.READING

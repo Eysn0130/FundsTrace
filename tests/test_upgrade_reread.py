@@ -6,6 +6,11 @@ row the current reading leaves unresolved. Rows are compared by original-row
 identity (original digest, member, physical row). The previous revision stays
 inspectable and one click restores it exactly, unless the case was written
 since. Synthetic statements only.
+
+The amount-sign reading (S0, #170) now reads that very row as a payment, so
+these tests read as releases before it did (``former_amount_sign_reading``):
+the synthetic upgrade still stands for a change of reading. Generation 3,
+which brings the amount-sign reading itself, has its own test at the end.
 """
 from decimal import Decimal
 import json
@@ -44,6 +49,11 @@ def load(client, cid, text, name="statement.csv", mapping=None):
     job = poll(client, cid, ready["import_id"])
     assert job["stage"] == "done", job
     return ready["import_id"]
+
+
+@pytest.fixture(autouse=True)
+def _former_amount_sign(former_amount_sign_reading):
+    """The reading these tests' synthetic upgrade stands beside (see the module note)."""
 
 
 # The generation a synthetic upgrade brings, and the one after it.
@@ -299,7 +309,7 @@ def test_every_recorded_reading_is_one_a_profile_records_now():
     from app import importer, table_archive, table_import
     recorded = {}
     for profile in {*table_import.SUPPORTED_PROFILES, *table_archive.SUPPORTED_PROFILES}:
-        for name, version in upgrade_reread.current_readings(profile).items():
+        for name, version in upgrade_reread.current_readings(profile, amount_sign=True).items():
             recorded.setdefault(name, set()).add(version)
     assert recorded.keys() == importer.SOURCE_READINGS.keys()
     assert all(versions <= importer.SOURCE_READINGS[name] for name, versions in recorded.items())
@@ -1695,5 +1705,29 @@ def test_a_former_source_without_the_duplicate_reading_is_read_again_once(client
     assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
     assert facts(database, cid) == before and counted(client, cid) == (2, "130.00")
     [after] = database.q_raw("select readings_json from import_sources where source_id=?", [source["source_id"]])
+    assert json.loads(after["readings_json"]) == current
+    assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
+
+
+def test_the_amount_sign_reading_reads_a_former_source_again_once(client, database, old_case, monkeypatch):
+    """S0 with F44 (generation 3): a source committed under the former amount-sign reading (a negative
+    with its stated direction a no-money observation, no amount_sign recorded) is read again by the
+    amount-sign reading: the -20.00 支 row becomes the 20.00 payment it states, the source records the
+    reading, and it is not read again."""
+    cid = old_case
+    [source] = database.q_raw("select source_id,parser_version,readings_json from import_sources where case_id=?", [cid])
+    assert "amount_sign" not in json.loads(source["readings_json"])
+    [session] = database.q_raw("select request_json from import_sessions where import_id=?", [source["source_id"]])
+    request = {**json.loads(session["request_json"]), imports.GENERATION_KEY: 2}
+    database.x("update import_sessions set request_json=? where import_id=?", [json.dumps(request), source["source_id"]])
+    database.x("update case_rereads set generation=2 where case_id=?", [cid])
+    monkeypatch.setattr(imports, "AMOUNT_SIGN_READING", True)
+    current = upgrade_reread.current_readings(source["parser_version"])
+    assert current["amount_sign"] == "amount-sign-reading-v2"
+    assert upgrade_reread.run_pending() == {"reread": 1, "skipped": 0}
+    assert counted(client, cid) == (3, "150.00")
+    # Read differently, the original is registered anew (the revision); the active registration records it.
+    [after] = database.q_raw("""select s.readings_json from import_sources s join import_source_operations o
+        on o.case_id=s.case_id and o.source_id=s.source_id and o.active where s.case_id=?""", [cid])
     assert json.loads(after["readings_json"]) == current
     assert upgrade_reread.run_pending() == {"reread": 0, "skipped": 0}
