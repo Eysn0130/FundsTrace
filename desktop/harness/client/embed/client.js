@@ -538,7 +538,7 @@ function attachmentTiles() {
   const rules = [
     '@property --ft-tile{syntax:"<integer>";inherits:true;initial-value:0}',
     '@keyframes ft-tile-read{from{--ft-tile:0}to{--ft-tile:99}}',
-    `${A} > [class*="_rail"]{padding:12px 1px 4px!important;margin:0!important}`,
+    `${A} > [class*="_rail"]{padding:6px 1px 4px!important;margin:0 0 0 -6px!important}`,
     `${A} [role=group][class*="_rail"]{padding:0!important}`,
     // Tiles wrap onto further rows (8px apart) instead of scrolling sideways, as in the confirmed reference.
     `${A} [role=group][class*="_rail"]{gap:8px!important;flex-wrap:wrap!important;overflow:visible!important}`,
