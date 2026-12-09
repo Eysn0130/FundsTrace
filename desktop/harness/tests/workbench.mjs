@@ -67,7 +67,16 @@ try {
   const third=await open(second.url());
   await third.locator('[data-conversation-variant=main] [data-composer-input]').first().waitFor({timeout:45000});
   assert.equal(await staleStatus(),410);
-  console.log(JSON.stringify({caseRebind:'A-B-A',reopened:true,staleHttp:410,oldSocket:'closed',priorSessionUnreadable:true,unownedHttp:403,flow:proof}));
+  // Font choices on the settings page reach the open conversation and follow a later change back.
+  const setFont=value=>page.evaluate(async value=>{const s=window.FundsDesktopHarnessSettings;const v=await s.read();
+    await s.change({type:'set',id:'fontSize',value,revision:v.fields.fontSize.revision});},value);
+  const fontPx=()=>third.evaluate(()=>getComputedStyle(document.body).getPropertyValue('--dsh-content-font-size').trim());
+  const fontBefore=await fontPx();
+  await setFont(17);
+  await until(async()=>await fontPx()==='17px','The conversation did not take the font size');
+  await setFont(Number.parseInt(fontBefore,10)||14);
+  await until(async()=>await fontPx()===fontBefore,'The conversation did not follow the font size back');
+  console.log(JSON.stringify({fontSizeFollowsSettings:true,caseRebind:'A-B-A',reopened:true,staleHttp:410,oldSocket:'closed',priorSessionUnreadable:true,unownedHttp:403,flow:proof}));
 } finally {
   await app?.close();
   await rm(gateDir,{recursive:true,force:true});

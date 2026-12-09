@@ -480,8 +480,15 @@ window.__ModuleLoader__.load({
             if (!matched) throw Error('宿主未提供访问模式指令');
             return true;
           },
-          appearance({theme, tokens}) {
+          appearance({theme, tokens, fonts}) {
             if (theme === 'dark' || theme === 'light') ctx.theme.setTheme(theme);
+            // The user's font choices from the settings page (the settings Host owns them; ui-theme is runtime-owned
+            // here). A missing value restores the upstream default.
+            if (fonts) for (const role of ['text', 'code', 'terminal']) {
+              const font = fonts[role] || {}, size = Number.isInteger(font.size) ? font.size : FONT_DEFAULTS[role];
+              try { ctx.theme.setFontSize(role, size); } catch { /* Outside the upstream range: keep the current size. */ }
+              try { ctx.theme.setFontFamily(role, typeof font.family === 'string' ? font.family : ''); } catch { /* Keep. */ }
+            }
             mirrorAppearance();
             if (tokens) {
               restoreTokens();
@@ -496,6 +503,8 @@ window.__ModuleLoader__.load({
 });
 // Ported from the paired-preview settings surface: the parent page draws the
 // FundsTrace-style overview; DSH owns plugin cards, task data, editors and RPC.
+// Upstream ui-theme defaults (FONT_SIZE_SPECS), used when the settings page has no override.
+const FONT_DEFAULTS = {text: 14, code: 11, terminal: 13};
 // The panel's appearance variables, resolved in the panel page, for the restyled upstream composer.
 const MIRRORED = ['accent', 'accent-link', 'action-fill', 'action-hover', 'action-on', 'muted', 'text-primary',
   'selection-surface', 'focus-ring', 'shadow-color', 'font-size-body', 'line-height-body', 'font-size-meta',

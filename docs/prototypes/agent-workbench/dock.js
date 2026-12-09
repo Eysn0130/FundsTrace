@@ -5,7 +5,7 @@
   // Live mode: the desktop gateway serves this panel and one isolated Harness per case.
   const live = document.currentScript.dataset.harness === 'live' && window.FundsAgentWorkbench;
   const base = new URL('.', document.currentScript.src).pathname;
-  let harnessCase = null, harnessPath = null;
+  let harnessCase = null, harnessPath = null, stopFonts = () => {};
   // One Harness binding per window: the case's conversation, file view and managers share it.
   function harnessFor(caseId) {
     if (harnessCase !== caseId) { harnessCase = caseId; harnessPath = window.FundsAgentWorkbench.open(caseId); harnessPath.catch(() => { if (harnessCase === caseId) { harnessCase = null; harnessPath = null; } }); }
@@ -407,6 +407,16 @@
     appearanceFor(embed){
       const theme=()=>embed.appearance({theme:document.documentElement.dataset.ftTheme==='dark'?'dark':'light'});
       theme();window.addEventListener('funds-appearance-change',theme);
+      // Font sizes and families from the settings page reach the open conversation (and follow later changes).
+      const settings=window.FundsDesktopHarnessSettings;
+      if(!settings)return;
+      const fonts=async()=>{
+        let view;try{view=await settings.read();}catch{return;}
+        const f=view?.fields||{},v=k=>f[k]?.value;
+        try{embed.appearance({fonts:{text:{size:v('fontSize'),family:v('textFontFamily')},code:{size:v('codeFontSize'),family:v('codeFontFamily')},
+          terminal:{size:v('terminalFontSize'),family:v('terminalFontFamily')}}});}catch{/* The conversation closed. */}
+      };
+      stopFonts();void fonts();stopFonts=settings.subscribe(fonts);
     },
     confirmChat(sender,options){
       if(!searchAvailable(sender))return false;
