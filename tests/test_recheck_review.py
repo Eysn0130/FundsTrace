@@ -430,7 +430,10 @@ def _said_pending_has_a_dot(client, case_id):
 @pytest.mark.parametrize("files,expected", [
     ((("SYN-DA.csv", DA), ("SYN-DB.csv", DB)), {"*": (1, "100.00", [])}),
     ((("SYN-DB.csv", DB), ("SYN-DA.csv", DA)), {"*": (1, "100.00", [])}),
-    ((("SYN-DA.csv", DA), ("SYN-DZ.csv", DZ)), {"table": (2, "200.00", [1]), "*": (2, "200.00", [])}),
+    # Across two archive uploads the guard holds the later row (hotfix #162: an extra column read into
+    # the summary must never book the same rows twice); within one upload the alignment decides.
+    ((("SYN-DA.csv", DA), ("SYN-DZ.csv", DZ)), {"table": (2, "200.00", [1]), "zip-each": (1, "100.00", []),
+                                                "*": (2, "200.00", [])}),
 ], ids=["da-db", "db-da", "da-dz"])
 def test_exports_under_a_repeated_heading_read_alike_in_every_carrier(client, make_case, carrier, files, expected):
     case_id = make_case(f"Synthetic repeated heading {carrier} {files[0][0]} {files[1][0]}")
