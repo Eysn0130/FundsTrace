@@ -531,6 +531,24 @@ $('#newInHistory').onclick=newSession;$('#history').onclick=toggleHistory;$('#se
 document.addEventListener('pointerdown',e=>{if(!e.target.closest('.popover,#history'))closePop()});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('#historyPop').hidden){closePop();$('#history').focus()}});
 const scopePicker=mountScopePicker($('.scope'),embedded?parent.agentPreviewDock:null);
+// The context ring from upstream's hidden usage row: the arc is context used, the number inside is the Session's turn count.
+{
+  const button=$('#scopeUsage'),detail=$('#usageDetail'),fill=button.querySelector('.usage-fill'),count=button.querySelector('text'),pct=button.querySelector('.usage-pct');
+  window.FundsAgentUsage=usage=>{
+    const shown=Boolean(usage&&(Number.isFinite(usage.percent)||Number.isFinite(usage.turns)));
+    button.hidden=!shown;
+    if(!shown){if(detail.matches(':popover-open'))detail.hidePopover();return;}
+    const percent=Number.isFinite(usage.percent)?Math.max(0,Math.min(100,usage.percent)):0,turns=Number.isFinite(usage.turns)?usage.turns:0;
+    fill.setAttribute('stroke-dasharray',percent+' 100');
+    count.textContent=turns>99?'99+':String(turns);
+    pct.textContent=Number.isFinite(usage.percent)?Math.round(usage.percent)+'%':'';
+    button.dataset.level=percent>=90?'full':percent>=75?'high':'';
+    const label=[usage.context,...usage.stats].filter(Boolean);
+    button.setAttribute('aria-label',(turns?'第 '+turns+' 轮，':'')+(usage.context||'会话用量'));
+    button.title=label.join('\n');
+    detail.replaceChildren(...label.map(text=>{const row=document.createElement('p');row.textContent=text;return row;}));
+  };
+}
 
 if (embedded) {
   window.agentPreviewPanel = {

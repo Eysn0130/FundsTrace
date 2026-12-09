@@ -457,27 +457,39 @@ function composerSkin(ctx) {
     // A question or approval card takes the capsule's place (upstream composer block): the panel's row steps aside too.
     const blocked = Boolean(card) && !card.getClientRects().length;
     // The row rests on the topmost thing in the seat: queued messages, a question or approval card, else the capsule.
-    const edge = card && !blocked ? Math.min(...[card, ...seat.querySelectorAll('[data-queue-dock],[data-question-key],[data-approval-key]')]
-      .map(node => node.getBoundingClientRect()).filter(box => box.height > 0).map(box => box.top), card.getBoundingClientRect().top) : 0;
+    const cardTop = card && !blocked ? card.getBoundingClientRect().top : 0;
+    const edge = card && !blocked ? Math.min(...[...seat.querySelectorAll('[data-queue-dock],[data-question-key],[data-approval-key]')]
+      .map(node => node.getBoundingClientRect()).filter(box => box.height > 0).map(box => box.top), cardTop) : 0;
+    // The row tucks behind the capsule's empty top padding; queued messages carry text right at their top,
+    // so above them the row is lifted clear as a whole pill instead of covering them.
+    const lifted = Boolean(card && !blocked && edge < cardTop - .5);
     const top = card && !blocked ? Math.round(innerHeight - edge) : blocked ? 0 : null;
     // An open menu or popover over the capsule takes the case/canvas row's place while it is open.
     const menu = blocked || [...document.querySelectorAll('[role=listbox],[role=menu],[role=dialog]')].some(node => node.getClientRects().length);
-    const key = top + '|' + menu;
+    // Upstream's usage row stays hidden; the panel shows its context ring and turn count beside the case/canvas row.
+    const dock = seat?.querySelector('[data-composer-dock]');
+    const ring = dock?.querySelector('[aria-label^="上下文已用"]');
+    const stats = dock ? [...dock.querySelectorAll('[data-composer-stat] button[aria-label]')].map(node => node.getAttribute('aria-label')) : [];
+    const usage = ring || stats.length ? {context: ring?.getAttribute('aria-label') || '', percent: Number(/(\d+(?:\.\d+)?)\s*%/.exec(ring?.getAttribute('aria-label') || '')?.[1] ?? NaN),
+      turns: Number(stats.map(text => /(\d+)\s*轮/.exec(text)?.[1]).find(Boolean) ?? NaN), stats} : null;
+    const key = top + '|' + menu + '|' + lifted + '|' + JSON.stringify(usage);
     if (key === reported) return;
     reported = key;
-    try { window.parent.FundsComposerTop?.(window, top, menu); } catch { /* Panel not ready. */ }
+    try { window.parent.FundsComposerTop?.(window, top, menu, usage, lifted); } catch { /* Panel not ready. */ }
   };
+  let queued = 0;
+  const soon = () => { if (!queued) queued = requestAnimationFrame(() => { queued = 0; report(); }); };
   const sizes = new ResizeObserver(report);
   const watch = new MutationObserver(() => {
     const card = document.querySelector('[data-conversation-variant=main] [data-composer-seat] [data-composer-card]');
     for (const node of [card, document.querySelector('[data-conversation-variant=main] [data-composer-seat]')]) {
       if (node && !node.dataset.ftWatched) { node.dataset.ftWatched = ''; sizes.observe(node); }
     }
-    report();
+    soon();
   });
-  watch.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['hidden', 'data-state', 'open']});
+  watch.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'data-state', 'open', 'aria-label']});
   window.addEventListener('resize', report);
-  ctx.effect(() => () => { style.remove(); sizes.disconnect(); watch.disconnect(); themeWatch?.disconnect(); window.removeEventListener('resize', report); }, 'fundstrace: composer skin');
+  ctx.effect(() => () => { cancelAnimationFrame(queued); style.remove(); sizes.disconnect(); watch.disconnect(); themeWatch?.disconnect(); window.removeEventListener('resize', report); }, 'fundstrace: composer skin');
 }
 
 function mountManagement(ctx, mode) {

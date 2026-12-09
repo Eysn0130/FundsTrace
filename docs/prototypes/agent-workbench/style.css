@@ -249,3 +249,22 @@ html[data-upstream-composer] footer .composer{display:none}
 html[data-upstream-composer] footer .scope{margin-bottom:0;padding-bottom:3px}
 html[data-upstream-composer] footer :is(#commandState,#sessionMode){display:none}
 html[data-upstream-menu] footer .scope{visibility:hidden}
+
+/* Context ring at the right end of the case/canvas row: arc = context used, number = turns. */
+.scope-usage{margin-left:auto;display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 4px;border-radius:5px;color:var(--muted);anchor-name:--usage}
+.scope-usage[hidden]{display:none}
+.scope-usage:is(:hover,:focus-visible,[aria-expanded=true]){color:var(--text-primary);background:var(--selection-surface)}
+.scope-usage svg{width:18px;height:18px;flex:none}
+.scope-usage circle{fill:none;stroke-width:1.6}
+.usage-track{stroke:var(--border-strong)}
+.usage-fill{stroke:currentColor;stroke-linecap:round;transition:stroke-dasharray .3s var(--interaction-ease,ease)}
+.scope-usage[data-level=high] .usage-fill{stroke:var(--state-warning)}
+.scope-usage[data-level=full] .usage-fill{stroke:var(--state-danger)}
+.scope-usage text{fill:currentColor;font-size:8.5px;font-weight:600;text-anchor:middle;dominant-baseline:middle;font-variant-numeric:tabular-nums}
+.usage-pct{font-variant-numeric:tabular-nums}
+#usageDetail{position:fixed;position-anchor:--usage;inset:auto;right:anchor(right);bottom:calc(anchor(top) + 6px);position-try-fallbacks:flip-block;margin:0;padding:8px 12px;min-width:180px;border:1px solid var(--border-strong);border-radius:10px;background:var(--surface-raised);color:var(--text-primary);box-shadow:0 12px 32px #0006;font-size:var(--font-size-meta);line-height:1.7}
+#usageDetail p{margin:0;white-space:nowrap}
+@media (prefers-reduced-motion:reduce){.usage-fill{transition:none}}
+@media (forced-colors:active){.usage-fill{stroke:Highlight}.usage-track{stroke:GrayText}}
+/* Queued messages sit between the row and the capsule: the row stands clear above them as a whole pill. */
+html[data-upstream-lifted] .scope{margin-bottom:6px;padding-bottom:2px;border-radius:10px}

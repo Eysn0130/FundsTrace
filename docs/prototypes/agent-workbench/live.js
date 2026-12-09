@@ -15,15 +15,20 @@ export function connectLive(avatar, invalidate, {sessions, createSession, onSess
   host.append(frame);
   let embed = null, workspaceId = null, active = null, visible = true, state = null, epoch = 0, creating = 0;
   // The upstream composer inside the frame is the input; the panel keeps only the case/canvas row on top of it.
-  let composerTop = null, composerMenu = false;
+  let composerTop = null, composerMenu = false, composerLifted = false;
   const syncComposer = () => {
     const on = composerTop != null && frame.style.visibility !== 'hidden';
+    if (!on) window.FundsAgentUsage?.(null);
     document.documentElement.toggleAttribute('data-upstream-composer', on);
     document.documentElement.toggleAttribute('data-upstream-menu', on && composerMenu);
+    document.documentElement.toggleAttribute('data-upstream-lifted', on && composerLifted);
     if (on) document.querySelector('footer')?.style.setProperty('--upstream-top', composerTop + 'px');
   };
   window.FundsLiveReference = path => Boolean(embed?.reference(path));
-  window.FundsComposerTop = (sender, top, menu = false) => { if (sender !== frame.contentWindow) return; composerTop = top; composerMenu = menu; syncComposer(); };
+  window.FundsComposerTop = (sender, top, menu = false, usage = null, lifted = false) => {
+    if (sender !== frame.contentWindow) return;
+    composerTop = top; composerMenu = menu; composerLifted = lifted; syncComposer(); window.FundsAgentUsage?.(usage);
+  };
   const known = new Map();
   let seen = new Set();
   // Another canvas's panel may claim a Session; re-read ownership when it does.
