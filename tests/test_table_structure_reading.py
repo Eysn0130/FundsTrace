@@ -1281,8 +1281,10 @@ def test_x23_an_uncounted_total_row_says_why_on_its_record(client, make_case):
     assert (record["source_row"], record["disposition"], record["reason_code"]) == (
         4, "non_transaction", table_structure_reading.TOTAL_REASON)
     assert record["details"]["reason"] == "合计行，未计入：摘要写明「本页合计」，金额等于本页收付为「出」的各行之和（40.00）"
+    # sum_basis: the total agreed with the counted rows as booked (absolute amount, S0 direction).
     assert basis(record)["total_row"] == {"direction": "出", "currency": "CNY", "word_column": 8,
-                                          "columns": [{"column": 5, "stated": "40.00", "rows_sum": "40.00"}]}
+                                          "columns": [{"column": 5, "stated": "40.00", "rows_sum": "40.00"}],
+                                          "sum_basis": "booked"}
     assert "total_check" not in basis(record)
 
 
