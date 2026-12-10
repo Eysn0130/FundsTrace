@@ -5,18 +5,21 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { pageAllowed } = require('./host-policy.cjs');
 const CHANNEL = 'funds-trace:preferences';
+const DEFAULT_APPEARANCE = Object.freeze({ version: 1, theme: 'dark', accent: 'blue', translucency: false });
 const labels = new Set(['money', 'time', 'summary', 'currency']);
-const keys = new Set(['fund_case', 'fund_edge_type', 'fund_show_ids', 'fund_show_photos', 'fund_edge_label', 'fund_edge_labels', 'fund_sidebar_width', 'fund_appearance', 'fund_minimap_expanded']);
+const pinnableKinds = new Set(['word', 'excel', 'ppt', 'pdf', 'image', 'code', 'web', 'notes', 'browser', 'terminal', 'files']);
+const keys = new Set(['fund_case', 'fund_edge_type', 'fund_show_ids', 'fund_show_photos', 'fund_edge_label', 'fund_edge_labels', 'fund_sidebar_width', 'fund_appearance', 'fund_minimap_expanded', 'fund_conversation_shortcuts', 'fund_case_file_pins']);
+
+function normalizeAppearance(parsed) {
+  if (!parsed || Array.isArray(parsed) || Object.keys(parsed).sort().join() !== 'accent,theme,translucency,version'
+      || parsed.version !== 1 || !['dark', 'light', 'system'].includes(parsed.theme)
+      || !['blue', 'teal', 'violet', 'rose', 'amber'].includes(parsed.accent) || typeof parsed.translucency !== 'boolean') return null;
+  return { version: 1, theme: parsed.theme, accent: parsed.accent, translucency: parsed.translucency };
+}
 
 function readAppearance(value) {
   if (typeof value !== 'string' || value.length > 256) return null;
-  try {
-    const parsed = JSON.parse(value);
-    if (!parsed || Array.isArray(parsed) || Object.keys(parsed).sort().join() !== 'accent,theme,translucency,version'
-        || parsed.version !== 1 || !['dark', 'light', 'system'].includes(parsed.theme)
-        || !['blue', 'teal', 'violet', 'rose', 'amber'].includes(parsed.accent) || typeof parsed.translucency !== 'boolean') return null;
-    return { version: 1, theme: parsed.theme, accent: parsed.accent, translucency: parsed.translucency };
-  } catch { return null; }
+  try { return normalizeAppearance(JSON.parse(value)); } catch { return null; }
 }
 
 function readWindowState(value) {
@@ -32,7 +35,28 @@ function readWindowState(value) {
   } catch { return null; }
 }
 
+// Window actions are a closed set; this preference cannot add commands or accelerators to Main.
+function validConversationShortcuts(raw) {
+  if (typeof raw !== 'string' || raw.length > 6144) return false;
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const keyCode = /^(?:Key[A-Z]|Digit[0-9]|F(?:[1-9]|1[0-9]|2[0-4])|Slash|Comma|Period|Backslash|Backquote|Minus|Equal|BracketLeft|BracketRight|Semicolon|Quote|Enter|Escape|Space|Tab|Backspace|Delete|Arrow(?:Up|Down|Left|Right))$/;
+  try {
+    const doc = JSON.parse(raw);
+    if (!record(doc) || Object.keys(doc).sort().join() !== 'profiles,schemaVersion' || ![1,2].includes(doc.schemaVersion) || !record(doc.profiles)) return false;
+    return Object.entries(doc.profiles).every(([profile, overrides]) => /^(?:web|desktop):(?:macos|windows|linux)$/.test(profile)
+      && record(overrides) && Object.entries(overrides).every(([id,binding]) => {
+        if (!['settings.open','sidebar.left.toggle','session.new','session.search'].includes(id)) return false;
+        if (binding === null) return true;
+        if (!record(binding) || !keyCode.test(binding.code) || typeof binding.code !== 'string' || !Array.isArray(binding.modifiers)) return false;
+        if (!Object.keys(binding).every(k => ['code','secondCode','modifiers'].includes(k))) return false;
+        if (Object.hasOwn(binding,'secondCode') && (doc.schemaVersion < 2 || typeof binding.secondCode !== 'string' || !keyCode.test(binding.secondCode) || binding.secondCode === binding.code)) return false;
+        return binding.modifiers.length <= 5 && binding.modifiers.every(m => ['primary','control','alt','shift','meta'].includes(m));
+      }));
+  } catch { return false; }
+}
+
 function validPreference(key, value) {
+  if (key === 'fund_conversation_shortcuts') return validConversationShortcuts(value);
   if (typeof value !== 'string' || value.length > 256) return false;
   switch (key) {
     case 'fund_appearance': return readAppearance(value) !== null;
@@ -44,6 +68,10 @@ function validPreference(key, value) {
     case 'fund_window_state': return readWindowState(value) !== null;
     // Main owns the background model download switch; renderer IPC cannot read or write it.
     case 'fund_model_auto': return value === '0' || value === '1';
+    // 本案文件 kinds pinned to the rail: at most four distinct known kinds, in pin order.
+    case 'fund_case_file_pins':
+      try { const items = JSON.parse(value); return Array.isArray(items) && items.length <= 4 && new Set(items).size === items.length && items.every(item => pinnableKinds.has(item)); }
+      catch { return false; }
     case 'fund_edge_label': return labels.has(value) || value === 'all';
     case 'fund_edge_labels':
       try { const items = JSON.parse(value); return Array.isArray(items) && items.length >= 1 && items.length <= 4 && items.every(item => labels.has(item)) && new Set(items).size === items.length; }
@@ -91,9 +119,23 @@ function preferenceRequest(store, event, origin, owned, operation, key, value) {
   if (!sender || sender.isDestroyed() || !owned.has(sender.id) || !frame || frame !== sender.mainFrame || !pageAllowed(frame.url, origin)) return null;
   if (typeof key !== 'string' || !keys.has(key)) return null;
   if (operation === 'get') return store.getItem(key);
+  if (key === 'fund_conversation_shortcuts') {
+    return operation === 'compare-shortcuts' && Array.isArray(value) && value.length === 2
+      && value[0] === store.getItem(key) && validConversationShortcuts(value[1]) && store.setItem(key, value[1]);
+  }
+  if (operation === 'change-appearance' && key === 'fund_appearance') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const fields = Object.keys(value);
+    if (!fields.length || !fields.every(field => ['theme', 'accent', 'translucency'].includes(field))) return null;
+    const current = readAppearance(store.getItem(key)) || DEFAULT_APPEARANCE;
+    const merged = normalizeAppearance({ ...current, ...value });
+    if (!merged) return null;
+    const serialized = JSON.stringify(merged);
+    return store.setItem(key, serialized) ? serialized : null;
+  }
   if (operation === 'set') return validPreference(key, value) && store.setItem(key, value);
   if (operation === 'remove') return store.removeItem(key);
   return null;
 }
 
-module.exports = { CHANNEL, validPreference, preferenceStore, preferenceRequest, readWindowState, readAppearance };
+module.exports = { CHANNEL, DEFAULT_APPEARANCE, validPreference, preferenceStore, preferenceRequest, readWindowState, readAppearance };

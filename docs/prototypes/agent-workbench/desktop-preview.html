@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FundsTrace · 桌面尺寸预览</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body { display: flex; flex-direction: column; color-scheme: dark; background: #101113; color: #ddd; font: 13px/1.4 system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 7px 12px; background: #202124; }
+  header strong { font-weight: 550; }
+  output { color: #bcbfc5; font-variant-numeric: tabular-nums; }
+  .modes { display: inline-flex; margin-left: auto; gap: 2px; }
+  button { background: transparent; color: #bec2c6; border: 0; font: inherit; padding: 4px 9px; border-radius: 6px; cursor: pointer; }
+  button[aria-pressed="true"] { background: #3a3c40; color: #fff; }
+  button:focus-visible { outline: 2px solid #a6befb; }
+  main { flex: 1; min-height: 0; overflow: auto; }
+  #bounds { position: relative; margin-inline: auto; }
+  iframe { display: block; margin-inline: auto; border: 0; background: #191919; }
+</style>
+</head>
+<body>
+<header>
+  <strong>桌面窗口</strong><output id="dimensions"></output>
+  <div class="modes" role="group" aria-label="窗口尺寸">
+    <button type="button" id="actual">默认窗口</button>
+    <button type="button" id="fill">铺满可用空间</button>
+  </div>
+</header>
+<main id="stage">
+  <div id="bounds"><iframe title="FundsTrace 可交互桌面窗口" id="desktop"></iframe></div>
+</main>
+<script>
+  const params = new URLSearchParams(location.search);
+  // w/h are logical window bounds, e.g. the result of desktop/host-policy.cjs windowBounds().
+  const dimension = (key, fallback) => {
+    const value = Number(params.get(key));
+    return Number.isInteger(value) && value >= 320 && value <= 4096 ? value : fallback;
+  };
+  const width = dimension('w', 1440);
+  const height = dimension('h', 810);
+  // Opt-in presentation correction for the measured right-side browser on this Mac.
+  // The Electron reference paints the rail at 104 capture pixels; the host painted 52.
+  const embeddedScale = params.get('display') === 'codex-retina' ? 104 / 52 : 1;
+  const frame = document.getElementById('desktop');
+  const stage = document.getElementById('stage');
+  const bounds = document.getElementById('bounds');
+  const actual = document.getElementById('actual');
+  const fill = document.getElementById('fill');
+  const dimensions = document.getElementById('dimensions');
+  const target = new URL('/synthetic/agent-workbench', location.origin);
+  if (['list','rail','case'].includes(params.get('navDesign'))) target.searchParams.set('navDesign', params.get('navDesign'));
+  if (params.has('case_id')) target.searchParams.set('case_id', params.get('case_id'));
+  if (params.get('preview') === 'compact-minimum') target.searchParams.set('preview', 'compact-minimum');
+  frame.width = width;
+  frame.height = height;
+  frame.style.zoom = embeddedScale;
+  frame.src = target.href;
+
+  let fillWindow = false;
+  let firstLayout = true;
+  function layout() {
+    const w = fillWindow ? Math.floor(stage.clientWidth / embeddedScale) : width;
+    const h = fillWindow ? Math.floor(stage.clientHeight / embeddedScale) : height;
+    if (w <= 0 || h <= 0) return;
+    frame.width = w;
+    frame.height = h;
+    bounds.style.width = (w * embeddedScale) + 'px';
+    bounds.style.height = (h * embeddedScale) + 'px';
+    dimensions.textContent = w + ' × ' + h +
+      (embeddedScale === 1 ? '　·　逻辑像素' : '　·　Electron 实尺校准');
+    if (firstLayout && embeddedScale !== 1) {
+      stage.scrollLeft = stage.scrollWidth - stage.clientWidth;
+    }
+    firstLayout = false;
+    fill.setAttribute('aria-pressed', String(fillWindow));
+    actual.setAttribute('aria-pressed', String(!fillWindow));
+  }
+  actual.onclick = () => { fillWindow = false; layout(); };
+  fill.onclick = () => { fillWindow = true; layout(); };
+  new ResizeObserver(layout).observe(stage);
+  layout();
+</script>
+</body>
+</html>

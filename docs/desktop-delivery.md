@@ -338,3 +338,9 @@ Release除原生报告外，提供[普通账户证据ZIP](https://github.com/Eys
 新成员、分工、审核与发布权限统一见 [CONTRIBUTING.md](../CONTRIBUTING.md)，从其中一个合成用例开始；本页保留桌面与宿主专属边界。
 
 长期入口为 [共享 React 面板＋宿主 adapter](frontend-host-adaptation.md)。`funds-panel.v1` 仍是 UI port；浏览器 DTO 不是已获接受的 IPC／权限契约。保持一个 Core Harness、案件／快照 authority 及每个用例一个数据所有者，不把独立 Electron 或第二套数据库搬进 Analytix。侧栏由有效 contribution、Core enabled/available 和当前案件 session 派生；换案／重绑／撤销先清旧显示和回调，缺宿主能力不回退独立 HTTP。实施前重新核对真实 Host，见 [windows-and-plugin-plan.md](windows-and-plugin-plan.md)。
+
+### 会话设置运行时
+
+外观、会话、模型、权限与隐私、快捷键和关于与更新使用 FundsTrace 的原生工作台表单。Main 通过私有进程管道访问应用自己的 Harness 配置，密钥只写入凭据服务。当前运行时固定为 DeepSeek Harness 0.2.2-rc.5 及其配套 Node 24.21.0。构建阶段按目标平台校验原包文件清单、Node 和许可证，并在应用资源目录复核。Windows 构建可通过 `FUNDS_TRACE_HARNESS_INSTALLER` 指定同一摘要的离线安装器，或者使用 staging 脚本已校验的缓存。升级运行时时应核对配置 schema、修订冲突、预设与插件清单，并对已保存的模型配置做重开验证。
+
+全局搜索从应用自有 DSH 配置的持久会话读取用户消息和助手回复。工作台按案件 ID 和创建时间绑定工作区；已有原生工作区可在对应案件的「设置 → 会话 → 历史会话」关联或解除关联。检索和打开时分别核对案件归属，结果用原生会话 ID、事件序号与消息 ID 定位。打开早期消息时可继续向前、向后翻阅。仅存在于旧预览内存的聊天无法在退出后恢复。

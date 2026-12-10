@@ -121,3 +121,49 @@ SOFTWARE.
 ```
 
 The colored `import-file-type-txt.svg`, `import-file-type-tsv.svg`, `import-file-type-generic.svg`, `import-file-type-xls.svg`, `import-file-type-csv.svg`, `import-file-type-pdf.svg` and `import-file-zip.svg` use artwork generated with the built-in Image Gen tool on 2026-11-13 and converted to SVG paths with VTracer 1.0.0a4. They do not embed bitmap data and are not part of the Tabler collection. Generation and conversion records are retained in the external implementation evidence directory. No VTracer or image-generation dependency is shipped in FundsTrace.
+
+## Embedded DeepSeek Harness settings runtime
+
+The FundsTrace desktop settings runtime uses the upstream DeepSeek Harness 0.2.2-rc.5 distribution. The target's original package files and third-party license files are retained in `resources/harness-runtime`. The matching Node 24.21.0 runtime retains its license in `resources/harness-node/LICENSE`. The settings category icons `sun.svg`, `messages.svg` and `keyboard.svg` are Tabler Icons v3.35.0, covered by `static/ui-icons/LICENSE`. The browser shortcut adapter in `static/conversation-shortcuts.js` includes the upstream shortcut configuration notice. [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)
+
+## Source-only Agent workbench preview
+
+The preview adapters import DeepSeek Harness conversation, tool and menu components at commit `4b399c39a6d1479cd84ca591b4d7c88e24d38a96` (0.2.3-alpha.2). The command icons in `docs/prototypes/agent-workbench/dsh/command-icons.svg` and the DSH permission, send and stop glyphs in `assets/icons.svg` under the preview include upstream artwork. Its notice is retained in [the preview's MIT license](docs/prototypes/agent-workbench/dsh/LICENSE-harness.txt). The host adapter sources and locked build entry are included; the native preview bundles and their embedded third-party assets are generated locally. See [preview setup](docs/prototypes/agent-workbench/README.md).
+
+The preview sidebar, pin, unpin, filled pin, pencil, archive, trash, copy and ellipsis symbols use SVG paths from [OpenAI Apps SDK UI](https://github.com/openai/apps-sdk-ui), npm version 0.2.2. The desktop settings archive icon at `static/ui-icons/archive.svg` includes the same license in its SVG metadata. See the [bundled MIT license](docs/prototypes/agent-workbench/navigation/art/LICENSE-openai-icons.txt).
+
+The `plugins`, `skills`, `new-chat`, `search`, `branch` and `refresh` symbols in `navigation/art/icons.svg` under the preview use [Tabler Icons v3.35.0](https://github.com/tabler/tabler-icons/tree/v3.35.0), covered by [the Tabler MIT notice](static/ui-icons/LICENSE).
+
+The Agent workbench's terminal tab uses [node-pty](https://github.com/microsoft/node-pty) 1.2.0-beta.15 (MIT; Copyright (c) 2012-2015 Christopher Jeffrey, Copyright (c) 2016 Daniel Imms, Copyright (c) 2018 - present Microsoft Corporation) from the same upstream Harness runtime lock. Only the prebuilt files for the staged target are retained: `prebuilds/darwin-arm64/pty.node` and `spawn-helper` on macOS, `prebuilds/linux-x64/pty.node` on Linux, and `prebuilds/win32-x64/conpty.node`, `conpty_console_list.node`, `conpty/conpty.dll` and `conpty/OpenConsole.exe` on Windows; the last two are Microsoft's ConPTY components from [Windows Terminal](https://github.com/microsoft/terminal) (MIT) as shipped in the node-pty package. Their SHA-256 values are recorded in the staged manifest bound by `desktop/harness/runtime/reviewed.json`, and the package's `LICENSE` stays with it.
+
+## Agent workbench runtime components (DeepSeek Harness 0.2.3-alpha.4 installation)
+
+The Agent workbench ships the upstream DeepSeek Harness installation for its target, as upstream's desktop app does. Besides the packages above, it includes, unmodified:
+
+- LibreOffice Kit (`@deepseek-ai/libreoffice-kit` and its platform build, 0.2.4) for document previews — Mozilla Public License 2.0; LibreOffice is © The Document Foundation and contributors. Source: https://www.libreoffice.org/about-us/source-code/ and the npm packages' own source references.
+- sharp 0.35.5 (Apache-2.0, © Lovell Fuller and contributors) with its platform build and libvips 8.18 (`@img/sharp-libvips-*` 1.3.4) — GNU Lesser General Public License 3.0 or later, © John Cupitt and contributors; loaded dynamically and unmodified, and replaceable by the user under the LGPL. libvips' bundled libraries are listed in the package's `versions.json`.
+- sherpa-onnx 1.13.8 (Apache-2.0, © Xiaomi Corporation) and its platform build, for voice input.
+- koffi 3.1.1 (MIT, © Niels Martignène) and its platform build.
+- The upstream computer-use, terminal and inspector packages (MIT, DeepSeek Harness).
+
+Each package keeps its own license files where it ships them; `desktop/harness/runtime/reviewed-packages.tsv` and the stage `manifest.json` list every package, version and declared licence.
+
+The following packages of that installation declare their licence in package.json only (darwin-arm64 stage; other targets ship the matching platform builds). The standard texts of these licences apply: MIT, Apache-2.0, ISC, BSD-2-Clause, BSD-3-Clause, MPL-2.0 and LGPL-3.0-or-later.
+
+- @aws-sdk/credential-provider-http 3.972.90 — Apache-2.0
+- @aws-sdk/credential-provider-login 3.972.95 — Apache-2.0
+- @aws-sdk/nested-clients 3.998.6 — Apache-2.0
+- @earendil-works/pi-ai 1.8.0 — MIT
+- @earendil-works/pi-telemetry 1.8.0 — MIT
+- @img/sharp-libvips-darwin-arm64 1.3.4 — LGPL-3.0-or-later
+- @koromix/koffi-darwin-arm64 3.1.1 — MIT
+- @xterm/addon-serialize 0.14.0 — MIT
+- @xterm/headless 6.0.0 — MIT
+- brotli 1.3.3 — MIT
+- data-uri-to-buffer 4.0.1 — MIT
+- dfa 1.2.0 — MIT
+- fontkit 2.0.4 — MIT
+- proxy-agent-negotiate 1.1.0 — MIT
+- saxes 6.0.0 — ISC
+- sherpa-onnx-darwin-arm64 1.13.8 — Apache-2.0
+- sherpa-onnx-node 1.13.8 — Apache-2.0

@@ -38,4 +38,13 @@
   <symbol id="settings-solid" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none">
     <path d="M9.31 5.21L9.90 3.04L14.10 3.04L14.69 5.21L16.53 6.28L18.71 5.70L20.81 9.34L19.22 10.93L19.22 13.07L20.81 14.66L18.71 18.30L16.53 17.72L14.69 18.79L14.10 20.96L9.90 20.96L9.31 18.79L7.47 17.72L5.29 18.30L3.19 14.66L4.78 13.07L4.78 10.93L3.19 9.34L5.29 5.70L7.47 6.28Z M12 8.35a3.65 3.65 0 1 0 .01 7.3A3.65 3.65 0 0 0 12 8.35Z" fill="currentColor" fill-rule="evenodd" stroke="none" />
   </symbol>
+  <symbol id="outputs" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M8.6 4.1h8.1c1 0 1.8.8 1.8 1.8v10.4" />
+    <path d="M6.7 7.3h7.2c1 0 1.8.8 1.8 1.8v9.2c0 1-.8 1.8-1.8 1.8H6.7c-1 0-1.8-.8-1.8-1.8V9.1c0-1 .8-1.8 1.8-1.8Z" />
+    <path d="M8 11.6h4.6M8 14.8h4.6" />
+  </symbol>
+  <symbol id="outputs-solid" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <path d="M8.6 4.1h8.1c1 0 1.8.8 1.8 1.8v10.4" />
+    <path d="M6.7 7.3h7.2c1 0 1.8.8 1.8 1.8v9.2c0 1-.8 1.8-1.8 1.8H6.7c-1 0-1.8-.8-1.8-1.8V9.1c0-1 .8-1.8 1.8-1.8Z M7.6 10.8h5.4v1.6H7.6Z M7.6 14h5.4v1.6H7.6Z" fill="currentColor" fill-rule="evenodd" stroke="none" />
+  </symbol>
 </svg>

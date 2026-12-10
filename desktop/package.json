@@ -17,7 +17,8 @@
     "test": "node --test tests/*.test.cjs",
     "pack": "electron-builder --dir --config electron-builder.cjs --publish never",
     "pack:win": "electron-builder --win nsis --x64 --config electron-builder.cjs --publish never",
-    "pack:issuer:win": "electron-builder --win nsis --x64 --config issuer/electron-builder.cjs --publish never"
+    "pack:issuer:win": "electron-builder --win nsis --x64 --config issuer/electron-builder.cjs --publish never",
+    "agent-workbench": "electron . --synthetic --agent-workbench"
   },
   "devDependencies": {
     "electron": "44.7.2",
