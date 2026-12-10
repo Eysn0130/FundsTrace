@@ -74,7 +74,7 @@ def test_a_case_read_under_v16_is_read_again(client, database, make_case):
     mirror_pairs.ensure()
     count, totals, _, dots = _state(client, cid)
     assert (count, totals, dots) == (4, [("CNY", "212.00")], 1) and analysis_snapshot.revision(cid) != before
-    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v19"
+    assert database.q_raw("select policy from mirror_state where case_id=?", [cid])[0]["policy"] == "ledger-mirror-pairs-v20"
 
 
 def test_a_pair_inside_both_coverages_folds(client, make_case):

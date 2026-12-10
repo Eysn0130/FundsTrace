@@ -1567,8 +1567,14 @@ def _world(case_id):
     return [row for row in rows if row["id"] not in paired]
 
 
-def proved(case_id, held=frozenset(), apart=frozenset(), classes=None):
-    """[(kept, folded, rule)]: the pairs a proof of the finite list folds; every other record waits."""
+def proved(case_id, held=frozenset(), apart=frozenset(), classes=None, reasons=None):
+    """[(kept, folded, rule)]: the pairs a proof of the finite list folds; every other record waits.
+
+    With ``reasons`` (a list), each window group left (wholly or partly) unfolded adds (reason, record IDs):
+    why no proof held, for measuring the dots a reason costs."""
+    def wait(reason, rows):
+        if reasons is not None:
+            reasons.append((reason, sorted(row["id"] for row in rows)))
     classes = classes or _Classes(case_id)
     reversals, _ = _reversals(case_id)
     key = lambda row: (row["payer_account"], row["payee_account"], row["amount"], row["currency"])
@@ -1630,20 +1636,36 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None):
                        and serial in text for other in members for serial in [serial_of[other["id"]]])
 
         for left, right in parts.values():
-            if not left or not right or len(left) != len(right):
-                continue
             every = [*left, *right]
-            if (any(row["id"] in reversals or row["id"] in told or row["id"] in unclear or spanning[row["cls"]] > 1
-                    for row in every) or len({row["basis"] for row in every}) > 1):
+            if not left or not right:
+                continue
+            if len(left) != len(right):
+                wait("counts_unequal", every)
+                continue
+            for reason, hit in (("reversal", lambda row: row["id"] in reversals),
+                                ("told_apart", lambda row: row["id"] in told),
+                                ("number_shared", lambda row: row["id"] in unclear),
+                                ("joint_payment", lambda row: spanning[row["cls"]] > 1)):
+                if any(hit(row) for row in every):
+                    break
+            else:
+                reason = "mixed_basis" if len({row["basis"] for row in every}) > 1 else None
+            if reason:
+                wait(reason, every)
                 continue
             by_id = {row["id"]: row for row in every}
             # Pairs both ledgers name alike are proven first; a record named alike with several, or with one
             # outside this window, leaves the whole window waiting.
             named = [row for row in every if twins[row["id"]]]
             if any(len(twins[row["id"]]) != 1 or next(iter(twins[row["id"]])) not in by_id for row in named):
+                wait("number_outside_window", every)
                 continue
             chosen = [(payer, by_id[next(iter(twins[payer["id"]]))]) for payer in left if twins[payer["id"]]]
-            if not all(_silent(payer, payee) and _may_meet(payer, payee, dated) for payer, payee in chosen):
+            if not all(_silent(payer, payee) for payer, payee in chosen):
+                wait("text_gate", every)
+                continue
+            if not all(_may_meet(payer, payee, dated) for payer, payee in chosen):
+                wait("number_out_of_time", every)
                 continue
             # The numbers must not cross the two ledgers' time order: one ledger certainly first, the
             # other certainly second for the same two numbers is no proof of either pairing.
@@ -1654,37 +1676,54 @@ def proved(case_id, held=frozenset(), apart=frozenset(), classes=None):
                            or reach[c["id"]][1] < reach[a["id"]][0] and reach[d["id"]][0] > reach[b["id"]][1]
                            for (a, b), (c, d) in combinations(found, 2))
             if crossing(chosen):
+                wait("number_against_order", every)
                 continue
             taken = {row["id"] for pair in chosen for row in pair}
             left, right = ([row for row in side if row["id"] not in taken] for side in (left, right))
             rest = [*left, *right]
+            presumed, why = [], None
             if not rest:
                 pass
             elif not any(row["id"] in dated for row in rest):
                 order = lambda row: (_stamp(row), positions.get(row["id"], 0))
                 presumed = list(zip(sorted(left, key=order), sorted(right, key=order)))
                 ties = Counter((row["self_account"], order(row)) for row in rest)
-                if any(abs(_stamp(payer) - _stamp(payee)) > TOLERANCE for payer, payee in presumed) or any(
-                        ties[row["self_account"], order(row)] > 1 and _coded((row.get("summary") or "")) for row in rest):
-                    presumed = None
-            elif len(left) == 1 and _day(left[0]) == _day(right[0]) and not any(
-                    _day(left[0]) in coverage.get(account, ()) for account in (left[0]["payer_account"], left[0]["payee_account"])):
-                presumed = [(left[0], right[0])]
+                if any(abs(_stamp(payer) - _stamp(payee)) > TOLERANCE for payer, payee in presumed):
+                    presumed, why = [], "order_apart"
+                elif any(ties[row["self_account"], order(row)] > 1 and _coded((row.get("summary") or "")) for row in rest):
+                    presumed, why = [], "order_tied"
+            elif len(left) != 1:
+                why = "dated_several"
+            elif _day(left[0]) != _day(right[0]):
+                why = "dated_other_day"
+            elif any(_day(left[0]) in coverage.get(account, ()) for account in (left[0]["payer_account"], left[0]["payee_account"])):
+                why = "coverage_boundary"
             else:
-                presumed = None
-            if rest and (presumed is None or not all(
-                    _silent(payer, payee) and not names_another(payer, payee) and not names_another(payee, payer)
-                    for payer, payee in presumed)):
-                presumed = []
-            chosen += presumed if rest else []
-            if crossing(chosen):
+                presumed = [(left[0], right[0])]
+            if presumed and not all(_silent(payer, payee) for payer, payee in presumed):
+                presumed, why = [], "text_gate"
+            if presumed and any(names_another(payer, payee) or names_another(payee, payer) for payer, payee in presumed):
+                presumed, why = [], "names_another"
+            if why:
+                wait(why, rest)
+            if crossing(chosen + presumed):
+                wait("number_against_order", every)
                 continue
+            chosen += presumed
             for payer, payee in chosen:
                 if payer["id"] in dated or payee["id"] in dated:
                     result.append(("same_day", (payer["cls"], payer["id"] in dated), (payee["cls"], payee["id"] in dated)))
                 else:
                     result.append(("120s", (payer["cls"], _clock(payer)), (payee["cls"], _clock(payee))))
     return _keeping(result, classes)
+
+
+def unproven_reasons(case_id):
+    """Counter of why window groups of the case were left unfolded, read as if the user had judged no pair
+    (diagnostic, for measurement; the stored folds are rebuild's)."""
+    reasons = []
+    proved(case_id, reasons=reasons)
+    return Counter(reason for reason, _ in reasons)
 
 
 def _keeping(found, classes):
