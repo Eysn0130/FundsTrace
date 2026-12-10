@@ -6,6 +6,8 @@ in `started-<alias>-<pid>.json` there.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import select
+import socket
 import socketserver
 import os
 from pathlib import Path
@@ -56,7 +58,16 @@ def main():
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if mode.get("hang"):
-                time.sleep(60)
+                # Busy reading a long prompt; like llama-server, it notices a client that went away
+                # (between batches) and stops. Only that ends the wait on Windows, where shutting a
+                # socket down does not wake a reader blocked on it in another thread.
+                deadline = time.monotonic() + 60
+                while time.monotonic() < deadline:
+                    readable, _, _ = select.select([self.connection], [], [], 0.1)
+                    if readable and self.connection.recv(1, socket.MSG_PEEK) == b"":
+                        (HERE / f"cut-{os.getpid()}.json").write_text("{}")
+                        self.close_connection = True
+                        return
             if self.path == "/v1/systemone":
                 answers = {key: {"choice": next(iter(question["criteria"])), "confidence": 0.75,
                                  "probabilities": {code: 0.5 for code in question["criteria"]}}
