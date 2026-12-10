@@ -319,9 +319,11 @@ def main():
             finally:
                 # The host waits only seconds for this process before it gives
                 # up on an update: end the models first, failing their requests.
-                if runtime is not None:
-                    runtime.close()
-                server.should_exit = True
+                try:
+                    if runtime is not None:
+                        runtime.close()
+                finally:
+                    server.should_exit = True
 
         threading.Thread(target=supervise, daemon=True, name="desktop-parent").start()
         try:

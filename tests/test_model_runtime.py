@@ -18,6 +18,9 @@ from app.services.desktop_model_trial import ProviderError
 STUB = Path(__file__).with_name("model_runtime_stub_server.py")
 ROOT = Path(__file__).resolve().parents[1]
 REAL_OWNER_CHECK = mr._default_owner_check()
+# The stub needs only the standard library. A Windows venv python.exe is a
+# redirector whose child would hold the port, so start the base interpreter.
+STUB_PYTHON = getattr(sys, "_base_executable", None) or sys.executable
 
 
 def _gone(pid, seconds=10):
@@ -75,7 +78,7 @@ class Lab:
     def runtime(self, owner_check=None, **change):
         if owner_check is None:
             owner_check = REAL_OWNER_CHECK or (lambda port, pid: True)
-        runtime = mr.ModelRuntime(self.config(**change), owner_check=owner_check, launcher=(sys.executable,))
+        runtime = mr.ModelRuntime(self.config(**change), owner_check=owner_check, launcher=(STUB_PYTHON,))
         self.runtimes.append(runtime)
         return runtime
 
@@ -160,7 +163,7 @@ def test_absent_runtime_and_platform_without_listener_check(lab, monkeypatch):
         with mr.current(App).lease():
             pass
     monkeypatch.setattr(mr, "_default_owner_check", lambda: None)
-    runtime = mr.ModelRuntime(lab.config(), launcher=(sys.executable,))
+    runtime = mr.ModelRuntime(lab.config(), launcher=(STUB_PYTHON,))
     assert runtime.status()["reason"] == "runtime_absent"
 
 
@@ -186,6 +189,8 @@ def test_first_answers_lease_starts_two_pinned_models_and_review_stays_closed(la
         assert lab.started(mr.RECHECK) == []
         # Membership questions never start a model.
         assert "d3-lite" not in provider.endpoints and mr.RECHECK in provider.endpoints
+        with pytest.raises(TypeError):
+            provider.endpoints.values()
         assert lab.started(mr.RECHECK) == []
         # Asking for the review model's endpoint loads it within the lease.
         provider.endpoints[mr.RECHECK]
@@ -214,6 +219,24 @@ def test_unproven_server_is_killed(lab, mode, owner):
     assert runtime._processes == {}
     pid = int(next(lab.bin.glob("started-d1-2b-*.json")).stem.rsplit("-", 1)[1])
     assert _gone(pid)
+
+
+def test_an_interrupted_check_never_leaves_an_unproven_model(lab):
+    calls = []
+
+    def check(port, pid):
+        calls.append(pid)
+        if len(calls) == 1:
+            raise RuntimeError("synthetic interruption")
+        return True
+
+    runtime = lab.runtime(owner_check=check)
+    with pytest.raises(RuntimeError):
+        with runtime.lease(("d1-2b",)):
+            pass
+    assert runtime._processes == {} and _gone(calls[0])
+    with runtime.lease(("d1-2b",)):
+        assert calls[1] == runtime._processes["d1-2b"].popen.pid != calls[0]
 
 
 def test_owner_check_sees_the_started_process(lab):
@@ -264,6 +287,7 @@ def test_slow_load_waits_and_load_limit_fails(lab, monkeypatch):
     with pytest.raises(mr.Unavailable, match="runtime_failed"):
         with runtime.lease(("d3-nano",)):
             pass
+    assert runtime.last_start_failure == "health"
 
 
 def test_idle_models_unload_but_not_during_a_lease(lab, monkeypatch):
@@ -346,21 +370,29 @@ def test_windows_models_end_with_a_killed_backend(lab):
     script = textwrap.dedent(f"""
         import json, sys, time
         from app.services import model_runtime as mr
-        runtime = mr.ModelRuntime(json.loads(sys.argv[1]), launcher=(sys.executable,))
+        import os
+        runtime = mr.ModelRuntime(json.loads(sys.argv[1]), launcher=(sys.argv[2],))
         with runtime.lease(("d1-2b",)):
-            print(runtime._processes["d1-2b"].popen.pid, flush=True)
+            print(os.getpid(), runtime._processes["d1-2b"].popen.pid, flush=True)
             time.sleep(120)
     """)
-    backend = subprocess.Popen([sys.executable, "-c", script, json.dumps(lab.config())], cwd=ROOT,
+    backend = subprocess.Popen([sys.executable, "-c", script, json.dumps(lab.config()), STUB_PYTHON], cwd=ROOT,
                                stdout=subprocess.PIPE, text=True)
     try:
-        model = int(backend.stdout.readline())
+        owner, model = map(int, backend.stdout.readline().split())
         assert not _gone(model, 0.5)
-        backend.kill()  # TerminateProcess: no exit hook runs
-        backend.wait(10)
+        # Kill the interpreter that built the job (not a venv redirector): no exit hook runs.
+        import ctypes
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel.OpenProcess(0x0001, False, owner)  # PROCESS_TERMINATE
+        assert handle and kernel.TerminateProcess(ctypes.c_void_p(handle), 9)
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+        assert _gone(owner, 10)
         assert _gone(model, 10)
     finally:
         backend.kill()
+        backend.wait(10)
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows job object")

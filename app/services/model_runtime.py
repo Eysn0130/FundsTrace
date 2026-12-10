@@ -18,7 +18,7 @@ import socket
 import struct
 import subprocess
 import sys
-from threading import Lock, RLock, Timer
+from threading import Lock, Timer
 from time import monotonic, sleep
 from types import MappingProxyType, SimpleNamespace
 
@@ -70,7 +70,11 @@ class Unavailable(ProviderError):
 
 
 class _StartFailed(Exception):
-    pass
+    """A start that did not prove itself. `stage` stays in memory for diagnosis."""
+
+    def __init__(self, stage):
+        super().__init__(stage)
+        self.stage = stage
 
 
 class _PendingReviewHost:
@@ -107,6 +111,8 @@ def _provider(endpoints, host):
 
 
 def _status(reason, review):
+    if review is not None and review not in REASONS:
+        review = _REVIEW_PENDING
     if reason is not None:
         review = reason
     return {"state": "ready" if reason is None else "unavailable", "reason": reason,
@@ -271,11 +277,19 @@ class _Endpoints(Mapping):
 
     def __init__(self, runtime, lease):
         self._runtime, self._lease = runtime, lease
+        # The provider's deadline, once it exists: a load inside the lease counts against it.
+        self.deadline = None
 
     def __getitem__(self, role):
         if role not in ROLES:
             raise KeyError(role)
-        return self._runtime._endpoint(role, self._lease)
+        return self._runtime._endpoint(role, self._lease, self.deadline)
+
+    def values(self):
+        # Would start every model; a caller asks for the role it needs.
+        raise TypeError("Model endpoints are looked up one role at a time")
+
+    items = values
 
     def __contains__(self, role):
         return role in ROLES
@@ -294,13 +308,22 @@ class _Process:
     def alive(self):
         return self.popen.poll() is None
 
-    def stop(self):
-        if self.popen.poll() is None:
-            self.popen.kill()
+    def kill(self):
+        try:
+            if self.popen.poll() is None:
+                self.popen.kill()
+        except OSError:
+            pass
+
+    def wait(self):
         try:
             self.popen.wait(STOP_SECONDS)
         except subprocess.TimeoutExpired:
             pass
+
+    def stop(self):
+        self.kill()
+        self.wait()
 
 
 class ModelRuntime:
@@ -321,13 +344,14 @@ class ModelRuntime:
         self._launcher = tuple(launcher)
         self._threads = os.cpu_count() or 1
         self._lease_lock = Lock()
-        self._start_lock = RLock()
+        self._start_lock = Lock()
         self._state = Lock()
         self._processes = {}
         self._lease = None
         self._idle = None
         self._closed = False
         self._failed_starts = 0
+        self.last_start_failure = None
         self._contained = self._owner_check is not None and _owned_job()
 
     # -- state
@@ -390,7 +414,11 @@ class ModelRuntime:
         roles = _roles(roles)
         if reason := self._reason():
             raise Unavailable(reason)
-        with self._lease_lock:
+        # A waiting caller gives up as soon as the runtime closes. Leases do not nest.
+        while not self._lease_lock.acquire(timeout=0.2):
+            if self._closed:
+                raise Unavailable("runtime_failed")
+        try:
             with self._state:
                 if self._idle is not None:
                     self._idle.cancel()
@@ -400,7 +428,10 @@ class ModelRuntime:
             try:
                 for role in roles:
                     self._ensure(role)
-                yield _provider(_Endpoints(self, token), self._host)
+                endpoints = _Endpoints(self, token)
+                provider = _provider(endpoints, self._host)
+                endpoints.deadline = provider.deadline
+                yield provider
             finally:
                 self._lease = None
                 with self._state:
@@ -408,13 +439,15 @@ class ModelRuntime:
                         self._idle = Timer(IDLE_SECONDS, self._unload_idle)
                         self._idle.daemon = True
                         self._idle.start()
+        finally:
+            self._lease_lock.release()
 
-    def _endpoint(self, role, lease):
+    def _endpoint(self, role, lease, deadline):
         if lease is not self._lease:
             raise ProviderError("model lease ended")
-        return ("127.0.0.1", self._ensure(role))
+        return ("127.0.0.1", self._ensure(role, deadline))
 
-    def _ensure(self, role):
+    def _ensure(self, role, deadline=None):
         with self._start_lock:
             with self._state:
                 if self._closed:
@@ -427,17 +460,21 @@ class ModelRuntime:
             if reason := self._reason():
                 raise Unavailable(reason)
             try:
-                port = self._start(role)
-            except _StartFailed:
+                port = self._start(role, deadline)
+            except BaseException as error:
+                # Nothing unproven stays registered, whatever interrupted the checks.
                 self._stop(role)
+                if not isinstance(error, _StartFailed):
+                    raise
                 with self._state:
                     self._failed_starts += 1
+                    self.last_start_failure = error.stage
                 raise Unavailable("runtime_failed") from None
             with self._state:
                 self._failed_starts = 0
             return port
 
-    def _start(self, role):
+    def _start(self, role, deadline=None):
         port = _free_port()
         weight = self._weights[role]["path"]
         command = [*self._launcher, str(self._server), "--model", weight, "--alias", role,
@@ -451,34 +488,38 @@ class ModelRuntime:
                                      stderr=subprocess.DEVNULL, cwd=directory, env=_environment(directory),
                                      **options)
         except OSError:
-            raise _StartFailed from None
+            raise _StartFailed("spawn") from None
         process = _Process(popen, port)
+        # Registered at once so that close() can end it mid-load; served only
+        # after every check below has passed.
         with self._state:
             self._processes[role] = process
             closed = self._closed
         if closed:
-            raise _StartFailed
-        self._wait_healthy(process)
+            raise _StartFailed("closed")
+        self._wait_healthy(process, deadline)
         # Before any material is sent: the port must be held by the process we started.
         if not self._owner_check(port, popen.pid):
-            raise _StartFailed
+            raise _StartFailed("owner")
         try:
             status, raw = _get(port, "/props", _PROPS_BYTES)
             props = json.loads(raw) if status == 200 and len(raw) <= _PROPS_BYTES else None
         except (OSError, HTTPException, ValueError, RecursionError):
             props = None
         build = props.get("build_info") if isinstance(props, dict) else None
-        if (not isinstance(build, str) or not build.startswith(BUILD) or props.get("model_alias") != role
-                or props.get("total_slots") != 1 or not process.alive()):
-            raise _StartFailed
+        if (not isinstance(build, str) or build != BUILD and not build.startswith(BUILD + "-")
+                or props.get("model_alias") != role or props.get("total_slots") != 1 or not process.alive()):
+            raise _StartFailed("props")
         process.build = build
         return port
 
-    def _wait_healthy(self, process):
+    def _wait_healthy(self, process, limit=None):
         deadline = monotonic() + LOAD_SECONDS
+        if limit is not None:
+            deadline = min(deadline, limit)
         while monotonic() < deadline:
             if self._closed or not process.alive():
-                raise _StartFailed
+                raise _StartFailed("health")
             try:
                 status, _ = _get(process.port, "/health", 4096, timeout=1)
             except (OSError, HTTPException):
@@ -486,7 +527,7 @@ class ModelRuntime:
             if status == 200:
                 return
             sleep(0.1)
-        raise _StartFailed
+        raise _StartFailed("health")
 
     def _stop(self, role):
         with self._state:
@@ -512,12 +553,14 @@ class ModelRuntime:
                 self._idle = None
             processes = list(self._processes.values())
             self._processes.clear()
+        for process in processes:
+            process.kill()
         try:
             self._host.cancel()
         except Exception:
             pass
         for process in processes:
-            process.stop()
+            process.wait()
 
 
 class _AbsentRuntime:

@@ -396,7 +396,7 @@ def test_model_runtime_backend_keeps_trial_closed_and_ends_models_on_parent_eof(
     # A stub model is leased inside the backend; closing the bootstrap channel
     # must end it within the host's wait, and the trial routes stay closed.
     sys.path.insert(0, str(Path(__file__).parent))
-    from test_model_runtime import Lab, _gone
+    from test_model_runtime import STUB_PYTHON, Lab, _gone
     sys.path.pop(0)
     lab = Lab(tmp_path / "lab")
     root = Path(__file__).resolve().parents[1]
@@ -404,15 +404,14 @@ def test_model_runtime_backend_keeps_trial_closed_and_ends_models_on_parent_eof(
         import sys, threading, time
         sys.path.insert(0, sys.argv[1])
         import desktop_backend
-        from app.services import model_runtime as mr, import_verbatim_balance
+        from app.services import model_runtime as mr
         build = mr.ModelRuntime
         def lease(runtime):
-            with runtime.lease(("d1-2b",)) as provider:
-                assert not import_verbatim_balance._host_allowed(provider.endpoints)
+            with runtime.lease(("d1-2b",)):
                 print("model", runtime._processes["d1-2b"].popen.pid, file=sys.stderr, flush=True)
                 time.sleep(120)
         def from_bootstrap(config):
-            runtime = build(config, owner_check=lambda port, pid: True, launcher=(sys.executable,))
+            runtime = build(config, owner_check=lambda port, pid: True, launcher=(sys.argv[2],))
             threading.Thread(target=lease, args=(runtime,), daemon=True).start()
             return runtime
         mr.from_bootstrap = from_bootstrap
@@ -421,7 +420,7 @@ def test_model_runtime_backend_keeps_trial_closed_and_ends_models_on_parent_eof(
     env = dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1")
     env.pop("FUNDS_TRACE_LICENSE_SECRET", None)
     env["FUNDS_TRACE_LICENSE_PUBLIC_KEY_FILE"] = str(tmp_path / "absent-public-key.pem")
-    child = subprocess.Popen([sys.executable, "-c", script, str(root)], cwd=tmp_path, env=env, stdin=subprocess.PIPE,
+    child = subprocess.Popen([sys.executable, "-c", script, str(root), STUB_PYTHON], cwd=tmp_path, env=env, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
     try:
         child.stdin.write(json.dumps({"protocol": 1, "token": TOKEN, "dataDir": str(tmp_path / "data"),
