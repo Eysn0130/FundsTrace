@@ -114,16 +114,18 @@ def test_a_stale_or_foreign_choice_is_refused(client, make_case, models):
     case, other = make_case(), make_case("Synthetic other case")
     view, decision = ready(client, case, rule)
     other_view = preview(client, other, OPEN_DIRECTION)
+    assert other_view.get("ready_evidence")
     choice = {"receipt_id": decision["position"], "confirmed_by_user": True}
     # Another case's import has no such staged choice.
     response = client.post(f"/api/v1/cases/{other}/imports/{other_view['import_id']}/preview",
                            json={"mode": other_view["mode"], "mapping": other_view["mapping"],
-                                 "ready_revision": (other_view.get("ready_evidence") or {}).get("revision"),
+                                 "ready_revision": other_view["ready_evidence"]["revision"],
                                  "column_decisions": [choice]})
-    assert response.status_code in {409, 422}
+    assert response.status_code == 422 and response.json()["error"]["code"] == "column_decision_invalid"
     second = repreview(client, case, view, column_decisions=[choice]).raise_for_status().json()
     # The old preview's revision is gone.
-    assert repreview(client, case, view, column_decisions=[choice]).status_code in {404, 409}
+    stale = repreview(client, case, view, column_decisions=[choice])
+    assert stale.status_code == 409
     # A commit never takes a choice itself.
     commit = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/commit",
                          json={"mode": second["mode"], "mapping": second["mapping"], "mark_accounts": [],
@@ -159,18 +161,36 @@ def test_the_parser_leaves_identity_to_the_rules():
     content = ("交易时间,交易金额,查询卡号,标记,对方\n"
                "2026-01-01 10:00:00,100.25,6222000011112222,收,SYN-B\n").encode()
 
-    def read(chosen):
+    def read(chosen, text=content):
         with table_import.model_columns({("table.csv", 1): chosen}):
-            return table_import.parse(io.BytesIO(content), suffix=".csv", _source_name="synthetic.csv")
+            return table_import.parse(io.BytesIO(text), suffix=".csv", _source_name="synthetic.csv")
+
+    def refused(chosen, text=content):
+        try:
+            read(chosen, text)
+        except table_import.ModelColumnError:
+            return True
+        return False
 
     # A query card is never made the own account; the amount column keeps its use.
-    for chosen in ({"self_account": (3, "model_verified")}, {"counter_account": (2, "model_verified")},
-                   {"self_account": (5, "model_verified")}):
-        try:
-            read(chosen)
-        except table_import.ModelColumnError:
-            continue
-        raise AssertionError(chosen)
+    assert refused({"self_account": (3, "model_verified")})
+    assert refused({"counter_account": (2, "model_verified")})
+    assert refused({"self_account": (5, "model_verified")})
+    # Query, role-less and other-side headings never become the own side.
+    for heading, field in (("查询账户", "self_account"), ("被查询账号", "self_account"), ("查询对象名称", "self_name"),
+                           ("银行账号", "self_account"), ("账户号", "self_account"), ("主体账户", "self_account"),
+                           ("本方卡片编号", "self_account"), ("付款方户名", "self_name")):
+        text = (f"交易时间,交易金额,{heading},标记\n2026-01-01 10:00:00,100.25,SYN-A,收\n").encode()
+        assert refused({field: (3, "model_verified")}, text), heading
+    # Nor in a two-ended table, where the rules read no own side.
+    two_ended = ("交易时间,交易金额,付款账号,收款账号,本方主体\n"
+                 "2026-01-01 10:00:00,100.25,SYN-A,SYN-B,SYN-A\n").encode()
+    assert refused({"self_account": (5, "model_verified")}, two_ended)
+    # A direction the payer and payee columns already give is the rules'.
+    assert refused({"direction": (5, "model_verified")}, two_ended)
+    # A counterparty account where the rules read a counterparty card is the rules'.
+    with_card = ("交易时间,交易金额,对方卡号,对方编号\n2026-01-01 10:00:00,100.25,6222,SYN-B\n").encode()
+    assert refused({"counter_account": (4, "model_verified")}, with_card)
     plan = read({"direction": (4, "model_verified")})
     assert ("direction", 4, "model_verified") in {(item["field"], item["column_index"], item["basis"])
                                                     for item in plan["mapping_evidence"]}
@@ -361,3 +381,35 @@ def test_no_questions_are_counted_without_a_ready_runtime(client, make_case, mod
                                                      "review": {"state": "unavailable", "reason": None}})
     view = preview(client, make_case(), OPEN_DIRECTION)
     assert "column_questions" not in view
+
+
+def test_a_batch_that_changes_the_mapping_or_repeats_a_cell_is_refused(client, make_case, models):
+    _, rule = models
+    case = make_case()
+    view, decision = ready(client, case, rule)
+    choice = {"receipt_id": decision["position"], "confirmed_by_user": True}
+    changed = client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview",
+                          json={"mode": view["mode"], "mapping": {**view["mapping"], "counter_name": "对方"},
+                                "ready_revision": view["ready_evidence"]["revision"], "column_decisions": [choice]})
+    assert changed.status_code == 422 and changed.json()["error"]["code"] == "column_decision_invalid"
+    twice = repreview(client, case, view, column_decisions=[choice, choice])
+    assert twice.status_code == 422 and twice.json()["error"]["code"] == "column_decision_invalid"
+    # Nothing was frozen and nothing remembered.
+    request = json.loads(db.q_raw("select request_json from import_sessions where import_id=?",
+                                  [view["import_id"]])[0]["request_json"])
+    assert "_column_decision_v1" not in request
+    assert db.q_raw("select count(*) as n from import_column_memory")[0]["n"] == 0
+
+
+def test_going_back_on_a_confirmation_forgets_it(client, make_case, models):
+    _, rule = models
+    case = make_case()
+    view, decision = ready(client, case, rule)
+    second = repreview(client, case, view, column_decisions=[{"receipt_id": decision["position"],
+                                                               "confirmed_by_user": True}]).raise_for_status().json()
+    assert db.q_raw("select count(*) as n from import_column_memory")[0]["n"] == 1
+    mapping = {field: column for field, column in second["mapping"].items() if field != "direction"}
+    client.post(f"/api/v1/cases/{case}/imports/{view['import_id']}/preview",
+                json={"mode": second["mode"], "mapping": mapping,
+                      "ready_revision": second["ready_evidence"]["revision"]}).raise_for_status()
+    assert db.q_raw("select count(*) as n from import_column_memory")[0]["n"] == 0

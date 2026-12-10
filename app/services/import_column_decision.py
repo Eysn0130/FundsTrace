@@ -68,6 +68,11 @@ def supersede(request):
     decisions = list(current.get("decisions", ()))
     if decisions:
         _store(request, [], [*current.get("superseded", ()), *decisions][-64:])
+        # A confirmation the user went back on is not offered again.
+        for entry in decisions:
+            if header := entry["decision"].get("header_sha256"):
+                db.x("delete from import_column_memory where header_sha256=? and field=? and column_number=?",
+                     [header, entry["field"], entry["column"]])
 
 
 def admit(case_id, import_id, session, request, choices, revision):
@@ -149,7 +154,11 @@ def check_applied(request, plan):
 
 
 def mapping_without_frozen(request, mapping):
-    """The request mapping with the frozen fields' own echo removed, so they keep their basis."""
+    """The request mapping with the frozen fields' own echo removed, so they keep their basis.
+
+    Defensive: a changed mapping supersedes the frozen choices first, and a
+    session mapped by hand asks no questions; an echo of the same mapping is
+    not passed to the parser at all."""
     chosen = {entry["field"] for entry in frozen(request)}
     return {field: column for field, column in mapping.items() if field not in chosen}
 

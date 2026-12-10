@@ -3152,6 +3152,9 @@ def _run(import_id):
             _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
         table_plan = _frame.attrs.get("table_plan")
+        if import_column_decision.frozen(request):
+            # The receipt names only column uses this task actually read.
+            import_column_decision.check_applied(request, table_plan)
         if financial_scope and financial_scope["outcomes"]!=(table_plan or {}).get("_posting_selected_results"):
             raise ServiceError(409,"posting_review_changed","本次原件核证结果已变更，请重新预览")
         posting_key = table_import.SOURCE_POSTING_HOLDS_KEY
@@ -3832,7 +3835,7 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
             if (stored.get(_REFRESHED_MONEY_READY) and revision is None
                     and stored.get(import_ready_evidence._KEY, {}).get("layout_members")):
                 raise ServiceError(409, "preview_changed", "请按当前原件预览确认币种与金额尺度")
-            if ((layout or _REFERENCE_COLUMNS_TRIAL in stored or import_column_decision.KEY in stored
+            if ((layout or _REFERENCE_COLUMNS_TRIAL in stored or import_column_decision.frozen(stored)
                     or stored.get(retained_directions.ORDINARY_CODES_KEY) is True
                     or (stored.get(source_column_use.TEXT_POLICY) is True and source_column_use.CHOICES in stored)
                     or surface == "v1" and stored.get(import_source_money.RECEIPT_KEY) or profile in {

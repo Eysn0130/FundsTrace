@@ -150,7 +150,7 @@ def _heading_digest(heading):
 
 
 def _session_state(case_id, import_id):
-    rows = db.q_raw("""select case_id, stage, source_state, sha256, request_json from import_sessions
+    rows = db.q_raw("""select case_id, stage, source_state, sha256, request_json, expires_at from import_sessions
                        where import_id=?""", [import_id])
     return rows[0] if rows and rows[0]["case_id"] == int(case_id) else None
 
@@ -181,6 +181,10 @@ def _bound_revision(session):
         return None
     request = json.loads(session["request_json"] or "{}")
     if session["stage"] == "ready":
+        # As import_ready_evidence.require_revision: a retained, unexpired preview only.
+        if (session["source_state"] != "retained" or not session["expires_at"]
+                or session["expires_at"] <= datetime.now(timezone.utc).replace(tzinfo=None)):
+            return None
         return (request.get(import_ready_evidence._KEY) or {}).get("revision")
     return request.get(COMMITTED_REVISION) if session["stage"] in _LIVE_STAGES else None
 
@@ -361,7 +365,9 @@ def enqueue(app, case_id, import_id, preview):
     queue = for_app(app)
     runtime = queue._runtime
     policy = (preview.get("table_summary") or {}).get("profile") or ""
-    analysis = analysis_snapshot.revision(int(case_id))
+    # The analysis state is read and, for a new case, written on the shared connection: under its lock.
+    with db.transaction():
+        analysis = analysis_snapshot.revision(int(case_id))
     # A column the user confirmed under the same heading row is offered again, asking no model.
     asks = [ask for ask in asks if not _remembered(case_id, import_id, revision, ask[0], ask[1][2], ask[3], ask[4])]
     items = {key: _item(case_id, import_id, revision, policy, analysis, position, key[2], columns, scope,
@@ -486,9 +492,14 @@ def _prune(case_id):
     """Drop staged decisions and plans whose import no longer reads that preview revision
     (a new preview, a deleted session, a failed import)."""
     with _plans_lock:
-        for import_id, (owner, bound, _items) in list(_plans.items()):
-            if owner == int(case_id) and not _live(case_id, import_id, bound):
-                del _plans[import_id]
+        plans = [(import_id, bound) for import_id, (owner, bound, _items) in _plans.items() if owner == int(case_id)]
+    for import_id, bound in plans:
+        session = _session_state(case_id, import_id)
+        # After the import a plan is kept only while its questions are unanswered (late answers).
+        if not _live(case_id, import_id, bound) or session["stage"] != "ready" and not pending(case_id, import_id, bound):
+            with _plans_lock:
+                if _plans.get(import_id, (None, None))[1] == bound:
+                    del _plans[import_id]
     for row in db.q_raw("select distinct import_id, preview_revision from import_column_decisions where case_id=?",
                         [int(case_id)]):
         if not _live(case_id, row["import_id"], row["preview_revision"]):

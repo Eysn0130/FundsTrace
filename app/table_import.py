@@ -7423,29 +7423,49 @@ def _model_region(path, header_row):
     return regions.get((path, header_row)) if regions and header_row is not None else None
 
 
+# A field is not the model's to fill where a rule column covers it in any form
+# (the same coverage the import queue asks by).
+_MODEL_COVERS = {
+    "direction": frozenset({"direction", "income_amt", "expense_amt", "payer_account", "payee_account",
+                            "payer_name", "payee_name"}),
+    "self_account": frozenset({"self_account", "self_card"}),
+    "self_name": frozenset({"self_name"}),
+    "counter_account": frozenset({"counter_account", "counter_card", "payer_account", "payee_account"}),
+    "counter_name": frozenset({"counter_name", "payer_name", "payee_name"}),
+}
+# Own identity from a model only under a heading that names the own side itself.
+_MODEL_OWN_WORDS = ("本方", "本端", "我方", "本人")
+_MODEL_OTHER_WORDS = ("查询", "对方", "对手", "对端", "收款", "付款", "交易对")
+
+
 def _inject_model_columns(candidates, headers, labels, chosen, profile, query_owner):
+    names = [_norm(_text(header)) for header in headers]
     for field, (column, basis) in sorted(chosen.items()):
         index = column - 1
         if field not in MODEL_COLUMN_FIELDS or not 0 <= index < len(headers) or not labels[index]:
             raise ModelColumnError("模型列用途超出本表区")
-        if candidates.get(field) or field == "self_account" and candidates.get("self_card"):
+        if any(candidates.get(covered) for covered in _MODEL_COVERS[field]):
             raise ModelColumnError("模型列用途与规则已核的原列冲突")
         if any(item["index"] == index for items in candidates.values() for item in items):
             raise ModelColumnError("模型所选原列已有其他用途")
-        if query_owner and table_source_roles.query_condition(_text(headers[index])):
-            raise ModelColumnError("查询条件注记不是交易事实字段")
-        # Identity stays with the rules' tiers and guards (I1, B-1/B-2/Z-2): a
-        # heading they read as an own or query identity, any own card, and an
-        # own identity in a region where the rules saw identity or payment
-        # headings and decided none, are not a model's to assign.
-        names = [_norm(_text(header)) for header in headers]
         name = names[index]
-        if (name in _IDENTITY_TIERS or name in _QUERY_OWNER_HEADINGS or name in _CARD_HEADERS
-                or table_source_roles.query_condition(_text(headers[index]))
-                or field in {"self_account", "self_name"} and (
-                    _PAYMENT_LAYOUT_HEADINGS.intersection(names) or _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names))
-                or field == "self_account" and (
-                    "卡" in name or any(other in _IDENTITY_TIERS or other in _QUERY_OWNER_HEADINGS for other in names))):
+        if table_source_roles.query_condition(_text(headers[index])):
+            raise ModelColumnError("查询条件注记不是交易事实字段")
+        # Identity stays with the rules' tiers and guards (I1, B-1/B-2/Z-2):
+        # a heading they read as an own or query identity, and any card, are
+        # never assigned; an own identity only under a heading that names the
+        # own side, never in a query-owner, two-ended, contract-owned or
+        # payment layout, nor beside other identity headings the rules read.
+        if name in _IDENTITY_TIERS or name in _QUERY_OWNER_HEADINGS or name in _CARD_HEADERS:
+            raise ModelColumnError("本方或查询身份原列按规则分档核对，不由模型指定")
+        if field in {"self_account", "self_name"} and (
+                query_owner or "卡" in name or any(word in name for word in _MODEL_OTHER_WORDS)
+                or not any(word in name for word in _MODEL_OWN_WORDS)
+                or _PAYMENT_LAYOUT_HEADINGS.intersection(names) or _IDENTITY_PAYMENT_ACCOUNT_HEADINGS.intersection(names)
+                or any(other in _IDENTITY_TIERS or other in _QUERY_OWNER_HEADINGS for other in names)
+                or any(item.get("contract_owner") for items in candidates.values() for item in items)
+                or (candidates.get("payer_account") or candidates.get("payer_name"))
+                and (candidates.get("payee_account") or candidates.get("payee_name"))):
             raise ModelColumnError("本方或查询身份原列按规则分档核对，不由模型指定")
         base, factor, unit = _header_parts(headers[index], profile)
         candidates[field] = [{"index": index, "factor": factor, "unit": unit, "signed": base in _SIGNED,
