@@ -48,11 +48,14 @@ try {
 $ErrorActionPreference = 'Stop'
 $Report = __REPORT__
 trap { [Console]::Error.WriteLine('child: ' + $_.Exception.Message + ' at ' + $_.InvocationInfo.PositionMessage); exit 2 }
-# Start-Process -Credential passes the caller's environment on; take this user's own folders.
-$env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
-$env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
-$env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
+# Start-Process -Credential passes the caller's environment on, and the folder APIs then answer
+# from it. Take this user's profile from the registry entry of its own SID.
+$Sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$env:USERPROFILE = (Get-ItemProperty -LiteralPath "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$Sid").ProfileImagePath
+$env:APPDATA = Join-Path $env:USERPROFILE 'AppData\Roaming'
+$env:LOCALAPPDATA = Join-Path $env:USERPROFILE 'AppData\Local'
 $env:TEMP = $env:TMP = Join-Path $env:LOCALAPPDATA 'Temp'
+foreach ($Folder in @($env:APPDATA, $env:TEMP)) { [void](New-Item -ItemType Directory -Path $Folder -Force) }
 $Principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 $Facts = [ordered]@{ administrator = $Principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     profile = $env:LOCALAPPDATA; unicodeProfile = $env:LOCALAPPDATA -match '[^\x00-\x7F]' }
