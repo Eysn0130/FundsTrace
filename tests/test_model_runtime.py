@@ -187,7 +187,7 @@ def test_first_answers_lease_starts_two_pinned_models_and_review_stays_closed(la
         # No direct review path: the pending host refuses and the review model never loads.
         with pytest.raises(ProviderError):
             provider.review_counterparty("合成复审", (), None, lambda: None, None)
-        assert provider.last_review_stage == "review_unavailable"
+        assert provider.last_review_stage == "review_isolation_unavailable"
         assert lab.started(mr.RECHECK) == []
         # Membership questions never start a model.
         assert "d3-lite" not in provider.endpoints and mr.RECHECK in provider.endpoints
