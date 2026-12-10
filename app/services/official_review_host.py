@@ -146,7 +146,17 @@ _SECONDS = 90
 # The Windows container stays switched off until its zero-egress evidence has been
 # taken as a standard user and reviewed. One commit of its own turns it on.
 WINDOWS_REVIEW = False
+# Inside the Windows container: the module loaders keep paths as given, and the
+# support module answers the realpath calls the container token is refused.
 _NODE_FLAGS = ("--preserve-symlinks", "--preserve-symlinks-main", "--import")
+
+
+class ReviewEnded(ProviderError):
+    """A review that did not run to its end. `stage` names why, for the gate's failure stage."""
+
+    def __init__(self, stage):
+        super().__init__("official review runtime unavailable")
+        self.stage = stage
 
 
 class ReviewHost:
@@ -154,12 +164,13 @@ class ReviewHost:
 
     The Harness starts from its official one-shot entry with the task on stdin.
     It holds no FundsTrace code; its model and its one tool are the gate's two
-    HTTP routes. A failed or cancelled run never selects another release.
+    HTTP routes. One review runs at a time. A failed or cancelled run never
+    selects another release.
     """
 
     install = SimpleNamespace(revision=runtime.UPSTREAM)
     # The window the review profile declares for the recheck model. The gate
-    # sizes source pages against it.
+    # sizes prompts and source pages against it.
     context_window = 8192
 
     def __init__(self, files, node, profile):
@@ -167,18 +178,30 @@ class ReviewHost:
         self._guard = Lock()
         self._running = None
         self._cancelled = False
+        self._cli = None
         self._container = isolation.Container() if sys.platform == "win32" else None
-        # What isolated the latest run. The gate copies it into the review receipt.
+        # What isolated the latest finished run. The gate copies it into that review's receipt.
         self.facts = None
+
+    def _verified(self):
+        """The entry point. The files are checked once for this host; the profile before every review."""
+        if self._cancelled or not (sys.platform == "darwin" or sys.platform == "win32" and WINDOWS_REVIEW):
+            raise ReviewEnded(UNAVAILABLE)
+        try:
+            if self._cli is None:
+                self._cli = runtime.verify(self._files, self._node, self._profile)
+            else:
+                runtime.verify_profile(self._profile)
+        except ProviderError:
+            raise ReviewEnded(UNAVAILABLE) from None
+        return self._cli
 
     def available(self):
         """None when a review can start here, otherwise the reason. Starts no process."""
-        if sys.platform != "darwin" and not (sys.platform == "win32" and WINDOWS_REVIEW):
-            return UNAVAILABLE
         try:
-            runtime.verify(self._files, self._node, self._profile)
-        except ProviderError:
-            return UNAVAILABLE
+            self._verified()
+        except ReviewEnded as ended:
+            return ended.stage
         return None
 
     def cancel(self):
@@ -192,15 +215,16 @@ class ReviewHost:
 
     def run(self, material, *, protocol, gate_port, client_key, page_choices, before_request, deadline=None,
             inspect_session: Callable[[Path, subprocess.CompletedProcess], None] | None = None):
-        if protocol != wire.CHAT or not 1 <= gate_port <= 65535 or self.available() is not None:
+        if protocol != wire.CHAT or not 1 <= gate_port <= 65535:
             raise ProviderError("unapproved official review transport")
         payload = material.encode()
         if not 1 <= len(payload) <= 65536:
             raise ProviderError("official review input outside local budget")
-        cli = runtime.verify(self._files, self._node, self._profile)
+        self.facts = None
+        cli = self._verified()
         seconds = _SECONDS if deadline is None else min(_SECONDS, deadline - monotonic())
         if seconds <= 0:
-            raise ProviderError("official review runtime unavailable")
+            raise ReviewEnded("review_interrupted")
         with TemporaryDirectory(prefix="funds-trace-official-review-") as dirname:
             workspace = Path(dirname).resolve()
             home, cache, empty = workspace / "home", workspace / "cache", workspace / "empty"
@@ -233,7 +257,9 @@ class ReviewHost:
             try:
                 with self._guard:
                     if self._cancelled:
-                        raise ProviderError("official review runtime unavailable")
+                        raise ReviewEnded(UNAVAILABLE)
+                    if self._running is not None:
+                        raise ProviderError("official review host is busy")
                     process = self._running = subprocess.Popen(
                         command, cwd=empty, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE, start_new_session=True)
@@ -242,12 +268,14 @@ class ReviewHost:
                 except subprocess.TimeoutExpired:
                     _end(process)
                     process.communicate()
-                    raise ProviderError("official review runtime unavailable") from None
+                    raise ReviewEnded("review_interrupted") from None
                 finally:
                     with self._guard:
                         self._running = None
-                        # A model or tool process the Harness started must not outlive its review.
+                        # A process the Harness started must not outlive its review.
                         _end(process)
+                        if self._cancelled:
+                            raise ReviewEnded("review_interrupted")
             except OSError:
                 raise ProviderError("official review runtime unavailable") from None
             result = subprocess.CompletedProcess(command, process.returncode, output, errors)
@@ -258,7 +286,7 @@ class ReviewHost:
 
 
     def _contained(self, workspace, cli, payload, gate_port, client_key, seconds, before_request):
-        """The same review inside the Windows container. Its support files run from the review's own folder."""
+        """The same review inside the Windows container. The support files run from the review's own folder."""
         support = workspace / "support"
         support.mkdir()
         for name, digest in runtime.SUPPORT_FILES.items():
@@ -276,6 +304,12 @@ class ReviewHost:
         }
         if before_request is not None:
             before_request()
+        with self._guard:
+            if self._cancelled:
+                raise ReviewEnded(UNAVAILABLE)
+            if self._running is not None:
+                raise ProviderError("official review host is busy")
+            self._running = self._container
         try:
             done = self._container.run(
                 relay=[*start, str(support / "relay.mjs")],
@@ -283,14 +317,20 @@ class ReviewHost:
                 folder=str(workspace), readable=[str(self._files.absolute()), node], extra=extra,
                 gate_port=gate_port, deadline=monotonic() + seconds)
         except isolation.Unavailable:
-            raise ProviderError("official review runtime unavailable") from None
+            raise ReviewEnded(UNAVAILABLE) from None
+        finally:
+            with self._guard:
+                self._running = None
+        if done.returncode is None or self._cancelled:
+            raise ReviewEnded("review_interrupted")
         self.facts = {**done.facts, "profile": runtime.PROFILE, "harness": runtime.VERSION}
-        if done.returncode is None:
-            raise ProviderError("official review runtime unavailable")
         return subprocess.CompletedProcess(start, done.returncode, done.stdout, done.stderr)
 
 
 def _end(process):
+    if isinstance(process, isolation.Container):
+        # The container's Job is ended by its own cancel.
+        return
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except (ProcessLookupError, PermissionError):

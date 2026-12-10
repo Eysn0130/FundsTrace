@@ -42,7 +42,8 @@ class _VersionRejected(ValueError):
 
 
 # The pinned host's model client keeps this many estimated tokens free of the
-# declared window before it lowers the answer allowance (pi-ai, 3.5 characters a token).
+# declared window before it lowers the answer allowance (pi-ai 1.8.0, 3.5 characters
+# a token; for a window with 32768 or more tokens to spare it keeps 15 % instead).
 _CLIENT_RESERVE = 4096
 # Tokens the chat template and the tool definition add around the counted texts.
 _TEMPLATE_ALLOWANCE = 512
@@ -268,7 +269,7 @@ class _ReviewExchange:
         data = self.witness.encode()
         if len(data) > 64 * 1024:
             raise ValueError("Witness page exceeds its output allowance")
-        self._fit()
+        self.fit()
         self.tool_receipt = {"tool": self.call.name, "page": self.call.page,
                              "call_id_sha256": _digest(self.call.call_id.encode()),
                              "result_sha256": _digest(data), "headers": len(columns),
@@ -276,28 +277,36 @@ class _ReviewExchange:
                              "source_sha256": scope["sha256"], "revision_sha256": evidence["revision_sha256"]}
         return data
 
-    def _fit(self):
-        """Refuse a page the review cannot carry, before the model or the host meets it.
+    def fit(self):
+        """Refuse a prompt or a page the review cannot carry, before the host or the model meets it.
 
-        A host that declares a context window gives two limits. Its client estimates
-        the conversation from character counts and lowers the answer allowance once
-        that estimate nears the window; the gate would refuse the lowered request,
-        so the page is refused here under its own stage. The model's real token
-        count is measured by the model server itself.
+        A host that declares a context window gives two limits. Its model client
+        estimates the conversation from character counts (the prompt, the tool
+        definition, every call and every page) and lowers the answer allowance
+        once that estimate nears the window; the gate would refuse the lowered
+        request, so the text is refused here under its own stage. The model's
+        real token count is measured by the model server itself, against the
+        model's own context.
         """
         window = getattr(self.provider.host, "context_window", None)
         if window is None:
             return
+        stage = "prompt_over_budget" if self.call is None else "witness_over_budget"
         texts = [self.prompt]
-        for call, result in [*(done[:2] for done in self.rounds), (self.call, self.witness)]:
+        rounds = [done[:2] for done in self.rounds] + ([] if self.call is None else [(self.call, self.witness)])
+        for call, result in rounds:
             texts += [call.name + models._json({"page": call.page}), result]
-        estimate = sum(-(-len(text.encode("utf-16-le")) // 7) for text in texts)
+        offered = []
+        if self.pages:
+            name = self.tool or wire.MCP_TOOL
+            offered = [models._json([wire._tool(wire.CHAT, self.pages, name=name)["function"]])]
+        estimate = sum(-(-len(text.encode("utf-16-le")) // 7) for text in (*texts, *offered))
         if estimate > window - models._PREDICT - _CLIENT_RESERVE:
-            self._refuse("witness_over_budget", "Witness page exceeds the review's conversation allowance")
+            self._refuse(stage, "Review text exceeds the conversation allowance of its host")
         tokens = self.provider._request(models._RECHECK, "/tokenize", {
             "content": "\n".join(texts), "add_special": False, "parse_special": False}).get("tokens")
-        if type(tokens) is not list or len(tokens) + models._PREDICT + _TEMPLATE_ALLOWANCE > window:
-            self._refuse("witness_over_budget", "Witness page exceeds the model's context")
+        if type(tokens) is not list or len(tokens) + models._PREDICT + _TEMPLATE_ALLOWANCE > models._CONTEXT:
+            self._refuse(stage, "Review text exceeds the model's context")
 
     def receipt(self, result):
         self.before_request()
@@ -329,6 +338,8 @@ class _ReviewExchange:
             proof["mcp_methods"] = self.mcp_methods
         if self.mcp_versions:
             proof["mcp_versions"] = self.mcp_versions
+        if isolation := getattr(self.provider.host, "facts", None):
+            proof["isolation"] = deepcopy(isolation)
         return proof
 
 
@@ -404,8 +415,11 @@ class OfficialReviewProvider(models._LoopbackProvider):
     def _review(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None):
         self.official_review_receipt = None
         self.last_review_stage = "review_unavailable"
-        # A caller that binds no changeable source has nothing to check again.
-        fresh = fresh or _unbound
+        if fresh is None:
+            # Only a review that binds no changeable source has nothing to check again.
+            if offers or read is not None or binding is not None:
+                raise ValueError("A review of a bound source needs its freshness check")
+            fresh = _unbound
         session = self.exchange_type(self, prompt, offers, read, fresh, binding, tool_budget,
                                      answer_schema=answer_schema)
         secret = secrets.token_hex(24)
@@ -462,10 +476,18 @@ class OfficialReviewProvider(models._LoopbackProvider):
         with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             thread = Thread(target=server.serve_forever, daemon=True)
             thread.start()
+            ended = None
             try:
+                session.fit()
                 result = self.host.run(prompt, protocol=self.protocol, gate_port=server.server_port,
                                        client_key=secret, page_choices=session.pages, before_request=fresh,
                                        deadline=self.deadline)
+            except models.ProviderError as exc:
+                # The host names why a review did not run to its end.
+                ended = getattr(exc, "stage", None)
+                raise
+            except ValueError:
+                raise models.ProviderError("official review unavailable") from None
             finally:
                 # The host is gone: a model turn still in flight has no reader.
                 if (abandoned := self._forwarding) is not None:
@@ -473,7 +495,9 @@ class OfficialReviewProvider(models._LoopbackProvider):
                 server.shutdown()
                 thread.join()
                 with guard:
-                    if session.terminal_failure is not None:
+                    if ended is not None:
+                        self.last_review_stage = ended
+                    elif session.terminal_failure is not None:
                         self.last_review_stage = session.terminal_failure
         with guard:
             try:
