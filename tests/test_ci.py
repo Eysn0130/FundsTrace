@@ -343,6 +343,19 @@ class AwaitTrainTests(unittest.TestCase):
         self.assertIn("full: ${{ steps.plan.outputs.full }}", workflow)
         self.assertIn("if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'true'", workflow)
 
+    def test_plan_rejects_a_full_flag_that_is_not_true_or_false(self):
+        for value in ("", "True", "yes", "1"):
+            with self.subTest(value=value), redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    ci.main(["plan", "--base", "a" * 40, "--head", "b" * 40, "--full", value])
+
+    def test_required_always_reports_on_all_four_jobs(self):
+        workflow = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
+        required = workflow.split("  required:\n", 1)[1]
+        self.assertIn("name: PR required", required)
+        self.assertIn("if: ${{ always() }}", required)
+        self.assertIn("needs: [plan, python, react, desktop]", required)
+
     def test_gate_command_titles_the_wait_in_plain_words(self):
         with patch.dict(os.environ, {"CI_NEEDS": json.dumps(self.light("python"))}):
             stdout = io.StringIO()
