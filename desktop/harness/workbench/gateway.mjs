@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listOutputs, resolveOutput, renameOutput, trashOutput } from './outputs.mjs';
+import { listOutputs, resolveOutput, renameOutput, trashOutput, saveCanvas, createCanvas } from './outputs.mjs';
 
 const desktopHeader = 'x-fundstrace-desktop';
 const ownerHeader = 'x-ft-owned-view';
@@ -77,10 +77,16 @@ export async function createGateway({ backendOrigin, bootstrap, startHost, shell
     const json = (status,value) => res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(value));
     if (action === 'list' && req.method === 'GET') { json(200,await listOutputs(host.work)); return; }
     // 本案文件 row actions: only listed files inside this case's working folder; the host's shell does the rest.
-    if (req.method === 'POST' && ['rename','trash','reveal','open'].includes(action)) {
+    if (req.method === 'POST' && ['rename','trash','reveal','open','save','create'].includes(action)) {
+      // A board can be large; every other action is a few names.
+      const limit = action === 'save' ? 9 * 1024 * 1024 : 4096;
       let body = '';
-      for await (const chunk of req) { body += chunk; if (body.length > 4096) { res.writeHead(413).end(); return; } }
+      for await (const chunk of req) { body += chunk; if (body.length > limit) { res.writeHead(413).end(); return; } }
       let input; try { input = JSON.parse(body); } catch { res.writeHead(400).end(); return; }
+      // The board names its file as the Host does (absolute inside this case's folder) or relative to it.
+      if (typeof input?.id === 'string' && path.isAbsolute(input.id)) input.id = input.id.startsWith(host.work + path.sep) ? input.id.slice(host.work.length + 1) : '';
+      if (action === 'save') { json(200,{saved:await saveCanvas(host.work,input.id,input.text).catch(() => false)}); return; }
+      if (action === 'create') { json(200,{id:await createCanvas(host.work,input.name).catch(() => null)}); return; }
       if (action === 'rename') { json(200,{id:await renameOutput(host.work,input.id,input.name)}); return; }
       if (action === 'trash') { json(200,{trashed:await trashOutput(host.work,input.id,file => system.trashItem(file)).catch(() => false)}); return; }
       const file = await resolveOutput(host.work,input.id);

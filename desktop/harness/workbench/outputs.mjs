@@ -101,3 +101,39 @@ export async function trashOutput(work, id, trash) {
   await trash(file);
   return true;
 }
+
+// ---- 白板 (JSON Canvas files) ------------------------------------------------
+const CANVAS_LIMIT = 8 * 1024 * 1024;
+const canvasName = name => typeof name === 'string' && /\.canvas$/i.test(name);
+// Each save replaces the whole file through a sibling temporary name (a reader never sees half a board).
+async function writeWhole(file, text) {
+  const temp = path.join(path.dirname(file), '.' + path.basename(file) + '.' + process.pid + '-' + Date.now() + '.tmp');
+  const handle = await open(temp, 'wx', 0o644);
+  try { await handle.writeFile(text); await handle.sync(); } finally { await handle.close(); }
+  try { await rename(temp, file); } catch (error) { await unlink(temp).catch(() => {}); throw error; }
+}
+/** Save a board the user edited: an existing .canvas file in the case folder, with JSON Canvas content. */
+export async function saveCanvas(work, id, text) {
+  if (!canvasName(id) || typeof text !== 'string' || Buffer.byteLength(text) > CANVAS_LIMIT) return false;
+  let doc;
+  try { doc = JSON.parse(text); } catch { return false; }
+  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return false;
+  const file = await resolveOutput(work, id);
+  if (!file) return false;
+  await writeWhole(file, text);
+  return true;
+}
+/** Create an empty board in the case folder (新建白板); a name already taken gets a number. */
+export async function createCanvas(work, base = '白板') {
+  if (!await realFolder(work)) return null;
+  const stem = typeof base === 'string' && base.trim() && !/[\\/:*?"<>|]|[\u0000-\u001f\u007f]/.test(base) && !hidden(base.trim()) ? base.trim().slice(0, 120) : '白板';
+  for (let n = 1; n < 1000; n++) {
+    const name = (n === 1 ? stem : stem + ' ' + n) + '.canvas';
+    try {
+      const handle = await open(path.join(work, name), 'wx', 0o644);
+      try { await handle.writeFile(JSON.stringify({nodes: [], edges: []}, null, '\t') + '\n'); } finally { await handle.close(); }
+      return name;
+    } catch (error) { if (error?.code !== 'EEXIST') throw error; }
+  }
+  return null;
+}

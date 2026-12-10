@@ -40,6 +40,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   const extraEntries=[
     {id:'fundstrace-peer',name:path.join(adapterRoot,'workbench/auth.mjs')},
     {id:'fundstrace-embed',name:path.join(adapterRoot,'client','embed','index.js')},
+    // 白板: .canvas files open as JSON Canvas boards in upstream's document tabs.
+    {id:'fundstrace-canvas',name:path.join(adapterRoot,'client','canvas','index.js')},
     ...(fixture?.entries || []),
   ];
   // The default foreground model is the local 2+1 review model; users may add API providers in settings.

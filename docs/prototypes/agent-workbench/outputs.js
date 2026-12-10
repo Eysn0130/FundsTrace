@@ -19,6 +19,8 @@
     pdf: {name: 'PDF', icon: 'pdf'}, image: {name: '图片', icon: 'image'},
     code: {name: '代码', icon: 'code'}, web: {name: '网页', icon: 'html'},
     notes: {name: '笔记', icon: 'markdown'},
+    // 白板: JSON Canvas boards (.canvas). Upstream has no such type, so its glyph is drawn here in the same outline style.
+    board: {name: '白板', svg: '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"><rect x="1.6" y="2.6" width="5.2" height="4" rx="1"/><rect x="9.2" y="9.4" width="5.2" height="4" rx="1"/><path d="M6.8 4.6h2.2a1.4 1.4 0 0 1 1.4 1.4v3.4"/></svg>'},
     browser: {name: '浏览器', page: 'browser', symbol: 'dsw-icon-globe-outline-regular'},
     terminal: {name: '终端', page: 'terminal', symbol: 'dsw-icon-code-outline-regular'},
     files: {name: '全部文件', page: 'files', icon: 'folder'},
@@ -29,7 +31,8 @@
     {name: 'PDF 与图片', kinds: ['pdf', 'image']},
     {name: '代码与网页', kinds: ['code', 'web']},
   ];
-  const kindOf = (type, id) => ['word', 'excel', 'ppt', 'pdf'].includes(type) ? type
+  const kindOf = (type, id) => /\.canvas$/i.test(id) ? 'board'
+    : ['word', 'excel', 'ppt', 'pdf'].includes(type) ? type
     : type === 'image' || type === 'video' ? 'image'
     : type === 'html' ? 'web'
     : type === 'markdown' && id.startsWith(NOTES) ? 'notes' : 'code';
@@ -144,7 +147,11 @@
   // The global search entry mounts from a module that may load after this one.
   new MutationObserver(() => { const s = rail.querySelector('button[aria-label="全局搜索"]'); if (s && s.nextSibling !== railSep) placeRail(); })
     .observe(rail, {childList: true});
-  function kindIcon(key) { const k = KINDS[key]; return k.icon ? glyph(k.icon) : symbolIcon(k.symbol); }
+  function kindIcon(key) {
+    const k = KINDS[key];
+    if (k.svg) { const span = el('span', 'cf-glyph'); span.setAttribute('aria-hidden', 'true'); span.innerHTML = k.svg; return span; }
+    return k.icon ? glyph(k.icon) : symbolIcon(k.symbol);
+  }
   // Pinned kinds are rail buttons of their own, right after 本案文件, in pin order; drag one to reorder.
   function drawPins() {
     for (const b of pinButtons) b.remove();
@@ -284,6 +291,8 @@
         onOpen: () => { const s = expanded(); if (s.has(g.name)) s.delete(g.name); else s.add(g.name); setExpanded(s); closeList(); draw(); focusRow(g.name); }}));
       if (isOpen) for (const k of present) items.push(kindRow(k, 2));
     }
+    // 白板 always shows (it is also where a new board starts), right after 代码与网页.
+    items.push(kindRow('board', 1));
     if (groups.notes?.length) items.push(kindRow('notes', 1));
     const sep = el('div', 'cf-sep'); sep.setAttribute('role', 'none'); items.push(sep);
     // Upstream's own pages: the user's terminal, the built-in browser and every file.
@@ -322,7 +331,8 @@
       });
       return r;
     });
-    if (members.length > LISTED || !members.length) items.push(row(members.length ? '在「文件」中查看全部' : '还没有这类文件', {role: 'menuitem', onOpen: () => openPage('files', menuFor || anchor)}));
+    if (key === 'board') items.push(row('新建白板', {role: 'menuitem', icon: kindIcon('board'), onOpen: () => newBoard(menuFor || anchor)}));
+    if (members.length > LISTED || (!members.length && key !== 'board')) items.push(row(members.length ? '在「文件」中查看全部' : '还没有这类文件', {role: 'menuitem', onOpen: () => openPage('files', menuFor || anchor)}));
     list.setAttribute('aria-label', KINDS[key].name);
     list.replaceChildren(...items);
     listFor = anchor; listKind = key; anchor.setAttribute('data-listing', '');
@@ -336,6 +346,12 @@
   actions.setAttribute('role', 'menu'); document.body.append(actions);
   let actionsFor = null;
   const writing = f => running() && f.mtime >= runStart && (!meta.src[f.id]?.sessionId || sessions.some(s => s.id === meta.src[f.id].sessionId && s.running));
+  async function newBoard(focus) {
+    const created = await fileAction('create', {name: '白板'});
+    if (!created?.id) { window.FundsFeedback?.notify?.({scope: caseContext(), title: '未能新建白板', severity: 'warning'}); return; }
+    await refresh(true);
+    openFile(created.id, {focus});
+  }
   async function fileAction(action, payload) {
     const response = await fetch('/__agent/outputs/' + action, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(payload)}).catch(() => null);
     return response?.ok ? response.json() : null;
@@ -500,8 +516,19 @@
     if (!path || !view || frameTarget !== target) return;
     // A fresh number each time, so choosing the same file again still reaches the frame (the tab strip may have moved on).
     const hash = '#ft-preview=' + encodeURIComponent(JSON.stringify({...target, n: ++loads}));
-    if (!force && frame.getAttribute('src')?.startsWith(path)) frame.contentWindow.location.hash = hash;
-    else frame.src = path + hash;
+    // Only a live Harness document takes a new target by its hash; an empty one (a cancelled load) is loaded afresh.
+    let live = false;
+    try { live = Boolean(frame.contentDocument?.body?.childElementCount); } catch { live = false; }
+    if (!force && live && frame.getAttribute('src')?.startsWith(path)) { frame.contentWindow.location.hash = hash; return; }
+    frame.src = path + hash;
+    // A load cancelled under way (the page moving the frame while it switches) leaves an empty document behind the
+    // same src: give it one more start.
+    const started = loads;
+    setTimeout(() => {
+      let empty = false;
+      try { empty = frame.contentWindow?.location.href === 'about:blank'; } catch { empty = false; }
+      if (empty && loads === started && frameTarget === target && view) { frame.removeAttribute('src'); frame.src = path + hash; }
+    }, 1500);
   }
   function reloadFrame() { if (view && frameTarget) { frame.removeAttribute('src'); load(frameTarget, true); } }
   // Upstream's full screen fills the window content area here: the Agent panel steps aside and comes back after.
