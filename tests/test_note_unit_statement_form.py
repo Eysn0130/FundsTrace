@@ -87,7 +87,8 @@ RELEASED = ["账户余额不足以扣款", "可用余额以银行系统记录为
             "同城人民币跨行转账", "本行同名账户人民币转入", "按规定计价", "已列示于对账单",
             "账户余额足以支付本期分摊费用",
             # Real-case review of 693ac4c: a business object after 以; a key and its value.
-            "以账户余额为主", "备注：以账户余额为主核对", "ref=1234", "abc=20261210 订单",
+            "以账户余额为主", "备注：以账户余额为主核对", "ref=1234", "abc=20261210 订单", "按交易记录核对",
+            "交易金额不足以支付手续费",
             # Real-case review of 95ce8dd: 其他 in a narrative; letters of a merchant name or code.
             "转账给其他账户", "其他费用退回", "支付宝ABCDEFGH订单", "扫码XY付款",
             # 可用, 依据 and a narrative object made of narrative words.
@@ -172,6 +173,9 @@ DECLARATIONS = [
     "导出金额按原值的1/100显示", "导出金额按小数点右移两位显示", "2026-07-01 10:00:00到账，余额以实际为准",
     # Real-case review of 693ac4c: what must still keep the region.
     "余额以卢比", "收入按里拉", "金额=10000", "单位:100", "倍率:100",
+    # Review of 92f0aa8: an object holding a word outside the narrative and business words; 可以; 计价 right before.
+    "金额以卢比记录", "金额以卢比交易", "支出按林吉特记录", "金额以卢比金额列示", "余额以里拉余额显示",
+    "金额按克朗账户结算", "金额以卢比资金入账", "金额可以卢比结算", "计价卢比",
     # Declarations the first R1 build already kept.
     "金额单位：万元", "以下金额以分计", "单位：元", "单位(分)", "本表以分计", "交易成功，金额单位：万元",
     "注：以下金额以分计", "本表金额已乘100", "面额", "退款金额按万元列示", "余额以千元为准"]
@@ -271,6 +275,7 @@ def test_a_workbook_reads_alike():
 @pytest.mark.parametrize("note", ["以账户余额为主", "备注：以账户余额为主核对", "ref=1234", "abc=20261210 订单",
                                   "余额不足，以账户余额为主核对"])
 def test_a_business_object_or_a_keyed_number_states_no_unit(note):
+    """Made only of business nouns and narrative words, or a key and its value."""
     assert table_movement_units.record_scope(note) == "none"
 
 
@@ -535,3 +540,46 @@ def test_astra_former_session_books_nothing_wrong(client, database, make_case, c
     job = complete(client, cid, view)
     assert job["stage"] in {"done", "error"}, job
     assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+
+
+def test_a_former_session_the_reading_cannot_read_is_previewed_again(client, database, make_case, monkeypatch):
+    """The reading collects further statements (金額單位, 萬元), so it can make an original unreadable
+    (本文件 in a workbook of two sheets): a session prepared before it is asked for a new preview."""
+    book = Workbook()
+    first = book.active
+    first.title = "明细一"
+    head = ["交易时间", "本方账号", "对方账号", "收付标志", "交易金额", "交易币种", "备注"]
+    first.append(head)
+    first.append(["2026-07-01 10:00:00", "SYN-0001", "0000-SYN-PEER", "出", 1.03, "CNY", "本文件金額以萬元列示"])
+    first.append(["2026-07-02 10:00:00", "SYN-0001", "0000-SYN-PEER", "入", 2.03, "CNY", ""])
+    second = book.create_sheet("明细二")
+    second.append(head)
+    second.append(["2026-07-03 10:00:00", "SYN-0001", "0000-SYN-PEER", "出", 3.03, "CNY", ""])
+    stream = io.BytesIO()
+    book.save(stream)
+    book.close()
+    raw = stream.getvalue()
+    with pytest.raises(table_import.TableImportError):
+        table_import.parse(raw, suffix=".xlsx")
+    cid = make_case("Synthetic former session, unreadable now")
+    with monkeypatch.context() as former:
+        former.setattr(unit_statement_reading, "active", lambda: False)
+        view = preview(client, cid, raw, "two-sheets.xlsx")
+    _former(database, view)
+    from app import import_preview_cache
+    import_preview_cache.discard(view["import_id"])  # as after a restart: the commit parses the original again
+    job = complete(client, cid, view)
+    assert (job["stage"], job["error_code"], job["recoverable"]) == ("error", unit_statement_reading.REPREVIEW, True), job
+    assert client.get(f"/api/v1/cases/{cid}/flows").json()["total"] == 0
+
+
+@pytest.mark.parametrize("caption", ["订单金额（百度）", "金额（万达广场）", "交易金额（千牛订单）", "金额（十月）"])
+def test_a_bracket_holding_a_name_is_no_unit_caption(caption):
+    assert table_movement_units._statement(caption) is None
+    raw = csv_bytes(records(["", caption, "", ""]))
+    assert read(raw)[0] == AMOUNTS
+
+
+@pytest.mark.parametrize("caption", ["所有交易金额（人民币万元）", "金额(万元)", "金额（分）"])
+def test_a_bracketed_scale_caption_is_collected(caption):
+    assert table_movement_units._statement(caption) is not None

@@ -780,19 +780,21 @@ def _bank_csv_zero_scale_conflicts(stream, locator, document, zeros, comparisons
     # A registered single table shares its declared scale unless an original
     # row has a documentary assignment. Recheck those with the importer's
     # actual scope rules, even if the normalized value in the journal is zero.
-    if not any(table_movement_units._statement(cell) for row in (zeros | comparisons).values() for cell in row):
-        return []
-    stream.seek(0)
-    with import_originals.csv_original_records(stream, locator["encoding"], document, locator["parser_version"]) as records:
-        physical = list(records)
-    candidates = table_import._candidates(physical[0], locator["parser_version"])
     # Read the original's unit statements as its source was committed: by the
     # unit-statement reading only when the source records it (R1).
     stored = db.q_raw("select readings_json from import_sources where case_id=? and source_id=?",
                       [case_id, locator["source_id"]])
     readings = json.loads(stored[0]["readings_json"] or "{}") if stored else {}
-    with unit_statement_reading.reading(
-            readings.get(unit_statement_reading.RECEIPT_KEY) == unit_statement_reading.POLICY):
+    read = readings.get(unit_statement_reading.RECEIPT_KEY) == unit_statement_reading.POLICY
+    with unit_statement_reading.reading(read):
+        stated = any(table_movement_units._statement(cell) for row in (zeros | comparisons).values() for cell in row)
+    if not stated:
+        return []
+    stream.seek(0)
+    with import_originals.csv_original_records(stream, locator["encoding"], document, locator["parser_version"]) as records:
+        physical = list(records)
+    candidates = table_import._candidates(physical[0], locator["parser_version"])
+    with unit_statement_reading.reading(read):
         claims = table_movement_units.collect(physical, 0, candidates, locator["parser_version"], (), None,
                                              single_sheet=True, signed_contract=None, endpoint_notes={})
 

@@ -70,7 +70,7 @@ _DEFAULT_CURRENCY = re.compile(r"人民币|人民幣|(?<![a-z])(?:rmb|cny)(?![a-
 _CURRENCY = re.compile(rf"{_CURRENCY_WORDS}|折算币|本位币|原币|外币|本币|美刀|美分|欧分|"
                        rf"[币幣圓圆円镑磅铢布盾郎索]|(?<![a-z])(?:{_ISO_WORDS})(?![a-z])")
 # Any run of marks between words: spaces, quotes, brackets, dots, dashes.
-_FILL = r"[^0-9a-z一-鿿]*"
+_FILL = r"[^0-9a-z\u4e00-\u9fff]*"
 _ASSIGNING_MARK = re.compile(r"[:=(\[]\s*$")
 _ASSIGNING_WORD = re.compile(rf"(?:以|按|用|依|照|为|為|是){_FILL}$")
 # 4. Words that change a magnitude in themselves. 扣除 and 除外 divide nothing.
@@ -126,8 +126,8 @@ _LEAD_NUMBER = re.compile(r"[0-9][0-9.,/]*\s*(?P<next>.?)")
 _COUNT_WORDS = "笔期次天日月年个号%"
 _COUNT_VERB = (r"计价|计量|计|計|列示|表示|记载|記載|填列|结算|核算|入账|入帐|记账|记帐|登记|列报|显示|顯示|标示|"
                r"为准|为基数|汇总|录入|展示|结存|折算|换算|反映|披露|填报|报送|结转")
-_LEAD_OBJECT = re.compile(rf"(?P<obj>[0-9a-z一-鿿]{{1,10}}?){_FILL}(?:{_COUNT_VERB})")
-_LEAD_WORD = re.compile(r"[0-9a-z一-鿿]{1,12}")
+_LEAD_OBJECT = re.compile(rf"(?P<obj>[0-9a-z\u4e00-\u9fff]{{1,10}}?){_FILL}(?:{_COUNT_VERB})")
+_LEAD_WORD = re.compile(r"[0-9a-z\u4e00-\u9fff]{1,12}")
 _AMOUNT_SUBJECT = re.compile(r"金额|数额|发生额")
 _ENDING_SUBJECT = re.compile(r"余额|收入|支出|手续费")
 # The words a narrative object may be made of (宁少勿多): 以实际扣款为准,
@@ -137,26 +137,36 @@ NARRATIVE_OBJECTS = ("日", "月", "年", "季度", "实际", "规定", "合同"
 _NARRATIVE = re.compile("(?:" + "|".join(sorted(NARRATIVE_OBJECTS, key=len, reverse=True)) + ")+")
 
 
-# An object naming a business thing (以账户余额为主, 按交易记录核对) is a narrative one.
-_BUSINESS_NOUN = re.compile(r"账户|余额|金额|交易|资金|款项|存款|收入|支出|记录")
+# Business nouns and the words that end a narrative object (以账户余额为主,
+# 按交易记录核对). An object is narrative only when made entirely of these and
+# the narrative words: 以卢比记录 and 以里拉余额显示 hold a word outside them.
+BUSINESS_NOUNS = ("账户", "余额", "金额", "交易", "资金", "款项", "存款", "收入", "支出", "记录",
+                  "为主", "为宜", "为限", "为准", "核对")
+_NARRATIVE_OR_BUSINESS = re.compile(
+    "(?:" + "|".join(sorted((*NARRATIVE_OBJECTS, *BUSINESS_NOUNS), key=len, reverse=True)) + ")+")
 
 
 def _narrative(word):
-    """Whether an object is made only of narrative words, or names a business thing."""
-    return bool(_NARRATIVE.fullmatch(word) or _BUSINESS_NOUN.search(word))
+    """Whether an object is made only of narrative words and business nouns."""
+    return bool(_NARRATIVE_OR_BUSINESS.fullmatch(word))
 
 
 # g. 计价 and 计量 with what they name (计价:卢比, 金额计价为里拉, 金额折合卢比计价).
 _SUBJECT = r"(?:交易金额|金额|余额|收入|支出|手续费|数额|发生额)"
-_PRICED_AFTER = re.compile(rf"(?:计价|计量)\s*(?:为|是|[:=])\s*{_FILL}(?P<obj>[一-鿿]{{1,6}})|"
-                           rf"{_SUBJECT}的?(?:计价|计量)(?:为|是)?{_FILL}(?P<obj2>[一-鿿]{{1,6}})")
-_PRICED_BEFORE = re.compile(rf"{_SUBJECT}{_FILL}(?:折合|以|按|为|是|用)?{_FILL}(?P<obj>[一-鿿]{{1,6}}?){_FILL}(?:计价|计量)")
+_PRICED_AFTER = re.compile(rf"(?:计价|计量)\s*(?:为|是|[:=])?\s*{_FILL}(?!的|方式|方法|标准|规则|依据|原则)"
+                           rf"(?P<obj>[\u4e00-\u9fff]{{1,6}})|"
+                           rf"{_SUBJECT}的?(?:计价|计量)(?:为|是)?{_FILL}(?P<obj2>[\u4e00-\u9fff]{{1,6}})")
+_PRICED_BEFORE = re.compile(rf"{_SUBJECT}{_FILL}(?:折合|以|按|为|是|用)?{_FILL}(?P<obj>[\u4e00-\u9fff]{{1,6}}?){_FILL}(?:计价|计量)")
 
 
 def _counted_object(value):
     amounts = bool(_AMOUNT_SUBJECT.search(value))
     ending = bool(_ENDING_SUBJECT.search(value))
-    for lead in _LEAD.finditer(value):
+    leads = list(_LEAD.finditer(value))
+    if amounts:
+        # 金额可以卢比结算: with an amount subject, the 以 of 可以 introduces too.
+        leads += list(re.finditer(rf"(?<=可)以{_FILL}", value))
+    for lead in leads:
         rest = value[lead.end():]
         number = _LEAD_NUMBER.match(rest)
         if number:
@@ -235,8 +245,11 @@ def _record_row(row, columns):
 # (所有交易金额（人民币万元）). Under unit_statement_reading they enter the
 # existing scope and scale checks: converted when verified, else held.
 _TRADITIONAL = str.maketrans("額單萬億仟佰計為數幣圓", "额单万亿千百计为数币圆")
+# The bracket holds nothing but a currency, a scale or minor unit and 元 or 整:
+# 金额（人民币万元）, never 订单金额（百度） or 金额（十月）.
 _FURTHER_CUE = re.compile(r"amounts?in(?:thousand|million|[0-9]+k|k(?=of|$))|"
-                          r"(?:金额|数额|发生额)[(\[【][^)\]】]*?(?:分|角|厘|十|百|千|万|亿)[^)\]】]*[)\]】]")
+                          r"(?:金额|数额|发生额)[(\[【](?:人民币|rmb|cny|美元|港币|港元|欧元|日元|英镑)?"
+                          r"(?:[十百千万亿]{1,2}[元圆块]?|[分角厘])整?[)\]】]")
 
 
 def _statement(text):
