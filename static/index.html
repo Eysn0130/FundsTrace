@@ -6,7 +6,7 @@
 <link rel="icon" href="/static/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" href="/static/favicon-32.png" sizes="32x32">
 <title>循迹 FundsTrace · 资金流水追踪与关联分析</title>
-<link rel="stylesheet" href="/static/style.css?v=radial-trace-2">
+<link rel="stylesheet" href="/static/style.css?v=ribbon-scroll-2">
 <link rel="stylesheet" href="/static/desktop-updates.css">
 <link rel="stylesheet" href="/static/desktop-models.css">
 <link rel="stylesheet" href="/static/navigation.css">
@@ -259,6 +259,7 @@
       <button type="button" class="btn ribbon-action" id="btnRibbonMore" data-ribbon-popover="ribbonMore" aria-controls="ribbonMore" aria-expanded="false" aria-haspopup="dialog"><img class="ui-icon" src="/static/ui-icons/layers.svg" alt=""><span>更多</span></button>
       <button type="button" class="btn ribbon-expand-button" data-ribbon-collapse="false"><img class="ui-icon" src="/static/ui-icons/layers.svg" alt="">展开功能区<img class="ui-icon" src="/static/ui-icons/chevron-down.svg" alt=""></button>
     </div>
+    <input id="ribbonScroll" type="range" min="0" max="0" value="0" aria-label="命令栏水平位置" hidden>
     <div id="ribbonStorage" hidden>
       <div id="ribbonLayoutControls" class="ribbon-bundle ribbon-layout" data-ribbon-bundle="layout" data-ribbon-home="view"><select id="layoutSel" aria-label="布局算法" title="只改变几何位置，不判定账户业务角色"><option value="auto">智能布局</option><option value="dagre">资金流向分层</option><option value="partition">复杂图分区</option><option value="structural">主叶铺开</option><option value="force">力导向</option></select>
         <button type="button" class="btn ribbon-action" id="btnRelayout" ><img class="ui-icon" src="/static/ui-icons/refresh.svg" alt=""><span>重新布局</span></button>
@@ -814,6 +815,6 @@
 <script src="/static/canvas-investigation.js?v=date-only-playback-6"></script>
 <script src="/static/ribbon-commands.js?v=radial-trace-2"></script>
 <script src="/static/graph-radial-menu.js?v=radial-trace-2"></script>
-<script src="/static/ribbon.js?v=canvas-investigation-1"></script>
+<script src="/static/ribbon.js?v=ribbon-scroll-1"></script>
 </body>
 </html>

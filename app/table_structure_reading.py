@@ -1,4 +1,4 @@
-"""Ordinary statement structures read by rule (table-structure-reading-v1).
+"""Ordinary statement structures read by rule (table-structure-reading-v2).
 
 Maintainer rulings of 2026-12-04: what a statement states plainly is read by
 rule, without further interpretation; what a rule cannot decide is left for a
@@ -46,7 +46,7 @@ import re
 import unicodedata
 
 
-POLICY = "table-structure-reading-v1"
+POLICY = "table-structure-reading-v2"
 SESSION_KEY = "_table_structure_reading"
 # The name under which a committed source records this reading (its receipt
 # and provenance), with POLICY as its version.
@@ -54,17 +54,39 @@ RECEIPT_KEY = "table_structure"
 # Set on a parsed plan: whether its tables were read by this reading, so a
 # later re-read of the same original's headers reads them alike.
 PLAN_FLAG = "_table_structure_read"
+# Every version a source may record. Versions differ in how a table's rows
+# are read (v2: totals, row groups, reprinted headers); an original's decoding
+# and header roles, which a re-read uses, are the same in all of them.
+POLICIES = ("table-structure-reading-v1", POLICY)
+
+
+# Set on a plan whose original this reading decoded under a profile it then
+# left for one that keeps its own reading (F74): the profile decoded under.
+DECODED_AS = "_table_structure_decoded_as"
+DECODING_KEY = "table_decoding"
 
 
 def readings_of(plan):
-    """The session-level readings a parsed plan was read by, as a source records them (name -> version)."""
-    return {RECEIPT_KEY: POLICY} if plan.get(PLAN_FLAG) else {}
+    """The session-level readings a parsed plan was read by, as a source records them (name -> version).
+
+    A plan whose rows were read by this reading records it; one only decoded
+    by it records the profile it was decoded under (table_decoding).
+    """
+    if plan.get(PLAN_FLAG):
+        return {RECEIPT_KEY: POLICY}
+    return {DECODING_KEY: plan[DECODED_AS]} if plan.get(DECODED_AS) else {}
+
+
+def decoded_by(readings):
+    """(decode with this reading, the profile to decode under or None) of a source's recorded readings."""
+    readings = readings or {}
+    return structured(readings) or DECODING_KEY in readings, readings.get(DECODING_KEY)
 
 
 def structured(readings):
-    """Whether a source's recorded readings include this reading."""
-    return (readings or {}).get(RECEIPT_KEY) == POLICY
-VERSION = 1
+    """Whether a source's recorded readings include this reading, in any of its versions."""
+    return (readings or {}).get(RECEIPT_KEY) in POLICIES
+VERSION = 2
 REPREVIEW = "table_structure_repreview"
 REPREVIEW_MESSAGE = "表头、表尾和本方账号的读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。"
 AFFECTED = "_table_structure_affected"
@@ -75,6 +97,14 @@ NAMED_ACCOUNT_BASIS = "own_account_in_name"
 FOOTER_REASON = "footer_note"
 FOOTER_TEXT = "表尾说明（打印时间、以下空白等）不计入资金统计"
 TOTAL_REASON = "total_line"
+# A counted row with a time that reads like a total its rows do not make (F75).
+TOTAL_QUESTION_FIELD = "total_line_question"
+TOTAL_QUESTION_CODE = "total_mismatch_counted"
+TOTAL_QUESTION_COUNT = "_total_line_questions"
+# A total its page's counted and listed rows both miss, beside rows read but
+# not counted: held, never counted (F75).
+TOTAL_PENDING_REASON = "total_line_pending"
+TOTAL_PENDING_TEXT = "像合计行待核：{heading}写明「{word}」，金额（{amounts}）{why}{rows}，本行不计入"
 SUMMARY_ROW_REASON = "summary_row"
 SUMMARY_ROW_DEFAULT = "汇总行，未计入：与同一工作簿明细表当天同方向同币种各行之和相等"
 SUMMARY_ROW_TEXT = "汇总行，未计入：金额等于同一工作簿明细表当天同方向同币种各行之和（{items}）"
@@ -108,9 +138,19 @@ def pause():
     _ACTIVE.set(False)
 
 
+def _keyed(value):
+    """Notes with every mapping key a string, so one row's notes never fail the whole table."""
+    if isinstance(value, dict):
+        return {str(key): _keyed(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_keyed(item) for item in value]
+    return value
+
+
 def detail(notes):
     """The record detail naming what this reading did to the row."""
-    return json.dumps({"policy": POLICY, **notes}, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return json.dumps(_keyed({"policy": POLICY, **notes}), ensure_ascii=False, sort_keys=True,
+                      separators=(",", ":"), default=str)
 
 
 def plain(text):
@@ -421,6 +461,7 @@ def total_word(word):
 # A row written like a transaction is a total only when its summary says
 # 合计, 小计 or 本页合计 outright (the maintainer's X23 ruling); 总计 and 累计
 # rows with a time stay transactions.
+# A timed 总计 or 累计 stays a transaction (X23 ruling).
 _ROW_TOTAL_WORDS = ("本页合计", "本页小计", "合计", "小计")
 _TOTAL_CELL = re.compile("(?:" + "|".join(sorted(_ROW_TOTAL_WORDS, key=len, reverse=True)) + r")(?:金额)?:?")
 TOTAL_ROW_TEXT = "合计行，未计入：{heading}写明「{word}」，金额等于本页收付为「{side}」的各行之和（{amounts}）"
@@ -429,3 +470,14 @@ TOTAL_ROW_TEXT = "合计行，未计入：{heading}写明「{word}」，金额�
 def total_cell(text):
     """Whether a cell (a summary) says nothing but 合计, 小计 or 本页合计 (合计：, 本页合计金额)."""
     return bool(_TOTAL_CELL.fullmatch(plain(text)))
+
+
+_RUNNING_TOTAL_CELL = re.compile(r"(?:总计|累计)(?:金额)?:?")
+
+
+def running_total_cell(text):
+    """Whether a cell says nothing but 总计 or 累计 (累计：, 总计金额).
+
+    With a time such a row is a payment (X23); a later total may include it or leave it out (F75).
+    """
+    return bool(_RUNNING_TOTAL_CELL.fullmatch(plain(text)))

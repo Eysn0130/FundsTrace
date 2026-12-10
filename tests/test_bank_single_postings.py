@@ -364,9 +364,12 @@ def test_empty_direction_and_empty_status_remains_unadmitted_and_traceable(clien
     view, _ = add_source(client, cid, raw)
     records = client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/report").json()["items"]
     first = next(row for row in records if row["source_row"] == 2)
-    assert first["reason_code"] == "unknown_status" and first["flow_id"] is None
-    assert "source_ledger_evidence" not in first["details"]
-    assert not database.q_raw("select * from resolved_events where case_id=?", [cid])
+    # One blank status rule (2026-12-04): the 交易是否成功 column is blank
+    # throughout, so it is not provided and the rows count as usual. The row
+    # without a direction stays unadmitted for that reason and the singles
+    # hold, as in the status-1 unknown_direction case above.
+    assert first["reason_code"] == "missing_direction"
+    assert_exact(client, cid)
     assert client.get(f"/api/v1/cases/{cid}/sources/{view['import_id']}/file").content == raw
 
 

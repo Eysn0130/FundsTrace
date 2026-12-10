@@ -22,7 +22,8 @@ LINE = "FundsTrace · 全部图谱 2/2 个账户 · 1/1 条关系"
 def pending_case(client, make_case, name):
     cid = make_case(name)
     register(client, cid, ledger("payer.csv", [f"2026-01-02 10:00:00,{A},{B},借,100.00,900.00"]))
-    register(client, cid, ledger("payee.csv", [f"2026-01-02 10:10:00,{B},{A},贷,100.00,600.00"]))
+    # Five days on: past the three-day rule (F35), so the pair stays undecided.
+    register(client, cid, ledger("payee.csv", [f"2026-01-07 10:10:00,{B},{A},贷,100.00,600.00"]))
     track_all(client, cid)
     return cid
 
@@ -186,7 +187,7 @@ def test_png_and_pdf_keep_the_undecided_basis_of_the_exported_records(client, ma
 
     # A window that leaves only the incoming record: 1 笔 100.00, nothing undecided in it.
     window = client.post("/api/canvas/investigation/time", json={
-        "case_id": cid, "start": "2026-01-02T10:05:00", "end": "2026-01-02T10:15:00", "include_undated": False}).json()
+        "case_id": cid, "start": "2026-01-07T10:05:00", "end": "2026-01-07T10:15:00", "include_undated": False}).json()
     [narrow] = window["edges"]
     assert (narrow["cnt"], narrow["total"], len(narrow["ids"])) == (1, "100.00", 1)
     assert descriptions(client, cid, narrow["ids"]) == (LINE, LINE)

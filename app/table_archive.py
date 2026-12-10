@@ -2271,7 +2271,7 @@ def _note_rows(payload, suffix):
     return list(csv.reader(io.StringIO(text), delimiter=delimiter))
 
 
-def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False, **options):
+def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False, long_numbers=True, **options):
     """Parse a package; a second pass applies another member's currency note.
 
     A member table without a currency column keeps the CNY default only when
@@ -2289,10 +2289,12 @@ def parse(source, profile=PROFILE, *, upload_notes=None, structure_reading=False
     """
     enabled = (structure_reading and profile in table_import.ARCHIVE_STRUCTURE_PROFILES
                and not options.get("_trial_members"))
-    with table_import.table_structure_reading.reading(enabled):
+    with table_import.table_structure_reading.reading(enabled), table_import.long_number_reading.reading(long_numbers):
         plan = _parse_with_notes(source, profile, upload_notes=upload_notes, **options)
     if isinstance(plan, dict):
         plan[table_import.table_structure_reading.PLAN_FLAG] = enabled
+        plan[table_import.CELL_PLAN_FLAG] = table_import.cell_reading_on()
+        plan[table_import.long_number_reading.PLAN_FLAG] = bool(long_numbers)
     return plan
 
 
@@ -2319,7 +2321,7 @@ def _parse_with_notes(source, profile, upload_notes=None, **options):
 def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, member_retention=None,
            pdf_member_observations=False, narrative_decisions=False, _trial_members=False,
            transaction_status_policy=None, ordinary_source_posting=False, _collect=None, _member_notes=None,
-           member_isolation=None, defer_unreadable=False):
+           member_isolation=None, defer_unreadable=False, amount_sign=False):
     if profile not in SUPPORTED_PROFILES:
         raise table_import.TableImportError("不支持的反馈包解析规则")
     if member_isolation not in (None, MEMBER_ISOLATION_POLICY):
@@ -2379,6 +2381,12 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
         if affected := part.get(table_import.table_structure_reading.AFFECTED):
             reading = table_import.table_structure_reading.AFFECTED
             plan[reading] = sorted({*plan.get(reading, ()), *affected})
+        # A member read through the long-number reading marks the whole source (F12).
+        if part.get(table_import.long_number_reading.AFFECTED):
+            plan[table_import.long_number_reading.AFFECTED] = True
+        if questions := part.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT):
+            counted = table_import.table_structure_reading.TOTAL_QUESTION_COUNT
+            plan[counted] = plan.get(counted, 0) + questions
         if part.get("profile") in table_import.TRIAL_TABLE_PROFILES:
             family = prefix
             plan["profile"] = TRIAL_MEMBER_PROFILE
@@ -2570,6 +2578,28 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 merge(declared, path, prefix)
                                 payload = None
                                 continue
+                            strict_pairing = (frozenset({table_import.BANK_FEEDBACK_32_COLUMNS, *(
+                                (frozenset(feedback_import.COLUMNS),) if profile in EVIDENCE_PROFILES or native_observations else ())})
+                                if profile in CANCELLATION_PROFILES and suffix == ".csv" else frozenset())
+
+                            def member_parse(**extra):
+                                return table_import.parse(
+                                            io.BytesIO(payload), suffix=suffix,
+                                            profile=member_profile,
+                                            _ordinary_source_posting=ordinary_source_posting,
+                                            reference_policy=(table_import.TRANSACTION_REFERENCE_POLICY
+                                                              if profile in REFERENCE_PROFILES else None),
+                                            _details_pool=details_pool,
+                                            _defer_occurrence_binding=profile in EVIDENCE_PROFILES,
+                                            _retain_csv_format=profile in CANCELLATION_PROFILES and suffix == ".csv",
+                                            _trial_archive_member=trial_members and suffix in {".csv", ".xlsx"},
+                                            transaction_status_policy=transaction_status_policy,
+                                            _foreign_elsewhere=(_member_notes or {}).get(path),
+                                            _report_currency_notes=_collect is not None,
+                                            _structure_reading=table_import.table_structure_reading.active(),
+                                            _source_name=path.rsplit("/", 1)[-1],
+                                            **{"_decoded_csv": decoded_csv, "_amount_sign": amount_sign,
+                                               "_strict_pairing": strict_pairing, **extra})
                             with localcontext() as context:
                                 if profile in CANCELLATION_PROFILES:
                                     context.prec = max(context.prec, 50)
@@ -2590,8 +2620,10 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                             transaction_status_policy=transaction_status_policy,
                                             _foreign_elsewhere=(_member_notes or {}).get(path),
                                             _report_currency_notes=_collect is not None,
+                                            _amount_sign=amount_sign, _strict_pairing=strict_pairing,
                                             # Read like the same table alone (F25 reads the member's name).
                                             _structure_reading=table_import.table_structure_reading.active(),
+                                            _long_numbers=table_import.long_number_reading.active(),
                                             _source_name=path.rsplit("/", 1)[-1]))
                             if _collect is not None and not role:
                                 if part.pop("_currency_note", None):
@@ -2609,13 +2641,34 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 intake_role = _intake_aux_role(header, role)
                                 if intake_role != role:
                                     _declare_intake_role(part, intake_role)
-                            try:
-                                if (profile in CANCELLATION_PROFILES and not role and suffix == ".csv"
-                                        and part.get("profile") not in table_import.TRIAL_TABLE_PROFILES):
-                                    table_cancellations.apply(part, payload, allow_feedback28=profile in EVIDENCE_PROFILES or native_observations,
-                                                              csv_format=part.get("_csv_format"))
-                            finally:
+                            if profile in CANCELLATION_PROFILES and not role and suffix == ".csv":
+                                strict = part.get("profile") not in table_import.TRIAL_TABLE_PROFILES
+
+                                def reparse(overrides):
+                                    with localcontext() as context:
+                                        context.prec = max(context.prec, 50)
+                                        again = member_parse(_decoded_csv=None, _amount_sign_overrides=overrides)
+                                    for key in ("_currency_note", "_default_cny"):
+                                        again.pop(key, None)
+                                    return again
+                                try:
+                                    # B3/H1: the strict pairing reads its rows first;
+                                    # the rows it leaves go on through the reading.
+                                    if strict:
+                                        part = table_cancellations.resolve_strict(
+                                            part, payload, reparse, record=True,
+                                            allow_feedback28=profile in EVIDENCE_PROFILES or native_observations,
+                                            csv_format=part.get("_csv_format"))
+                                    elif (fallback := part.pop(table_import.table_amount_sign.FALLBACK, None)) and (
+                                            fallback["extra"]):
+                                        part = reparse({"direction": {**fallback["base"]["direction"], **fallback["extra"]},
+                                                        "status": fallback["base"]["status"]})
+                                finally:
+                                    part.pop("_csv_format", None)
+                                    part.pop(table_import.table_amount_sign.FALLBACK, None)
+                            else:
                                 part.pop("_csv_format", None)
+                                part.pop(table_import.table_amount_sign.FALLBACK, None)
                         except table_import.TableImportError as error:
                             if member_retention == MEMBER_RETENTION_POLICY and str(error) in _UNREADABLE_MEMBER_ERRORS:
                                 part = _unreadable_member(payload, path)
@@ -2624,6 +2677,10 @@ def _parse(source, profile=PROFILE, *, _stage=False, _operation_scopes=False, me
                                 part = _unreadable_member(payload, path, reason=str(error), policy=member_isolation)
                             else:
                                 raise
+                        if (affected := part.pop(table_import.table_amount_sign.AFFECTED, None)) is not None:
+                            # Present: the reading read a member; True: it changed one.
+                            plan[table_import.table_amount_sign.AFFECTED] = (
+                                plan.get(table_import.table_amount_sign.AFFECTED, False) or affected)
                         merge(part, path, prefix)
                     payload = None
         except rar_archive.EncryptedArchive:

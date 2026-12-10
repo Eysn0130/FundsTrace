@@ -278,6 +278,18 @@ class AccountCandidate(AccountIdentity):
     count: int
 
 
+class MainAccountBasis(ContractModel):
+    """Why a batch without an own column names this main account (endpoint share, F28/F29)."""
+    rule: Literal["endpoint_share"]
+    rows: int
+    total: int
+    columns: list[str]
+
+
+class DetectedMainAccount(AccountIdentity):
+    basis: MainAccountBasis | None = Field(default=None, exclude_if=lambda basis: basis is None)
+
+
 class BadExample(ContractModel):
     row: str
     reason: str
@@ -308,6 +320,12 @@ class FeedbackExample(ContractModel):
     details: dict[str, str] = Field(default_factory=dict)
 
 
+class FeedbackSkippedMember(ContractModel):
+    """A package member the reader could not read; it is listed, not imported."""
+    member_path: str
+    reason: str
+
+
 class FeedbackSummary(ContractModel):
     profile: str
     record_total: int
@@ -325,6 +343,7 @@ class FeedbackSummary(ContractModel):
     members: list[FeedbackMember]
     review_examples: list[FeedbackExample]
     unresolved_examples: list[FeedbackExample] = Field(default_factory=list)
+    not_imported: list[FeedbackSkippedMember] = Field(default_factory=list, exclude_if=lambda members: not members)
 
 
 class ImportSourceColumn(ContractModel):
@@ -376,6 +395,8 @@ class TableSummary(ContractModel):
     documents: list[dict[str, Any]] = Field(default_factory=list)
     mapping_evidence: list[dict[str, str]] = Field(default_factory=list)
     column_regions: list[ImportSourceColumnRegion] = Field(default_factory=list, exclude_if=lambda regions: not regions)
+    question_counts: dict[str, int] = Field(default_factory=dict, exclude_if=lambda counts: not counts,
+                                            description="Counted rows with a question attached, by question.")
     member_failures: list[ImportMemberFailure] = Field(default_factory=list, exclude_if=lambda failures: not failures)
     # Files not read as transactions but kept as documents (PDFs, letters, other attachments).
     documents_kept: int = Field(default=0, exclude_if=lambda count: not count)
@@ -874,6 +895,17 @@ class ImportSourceCorrection(ContractModel):
     to_flow_id: Identifier
 
 
+class TraceSkipped(ContractModel):
+    """A batch whose steps between main accounts exceed the limit is owed: the refresh draws it in chunks."""
+    steps: int
+    limit: int
+
+
+class TraceWithdrawn(ContractModel):
+    """Automatically drawn steps this batch took off the canvas: their destinations are no longer proven."""
+    steps: int
+
+
 class ImportResult(ContractModel):
     resolution: ResolutionSummary | None = None
     total: int
@@ -886,13 +918,15 @@ class ImportResult(ContractModel):
     self_accounts_count: int
     main_matched: list[str]
     accounts_in_batch: int
-    main_detected: list[AccountIdentity]
+    main_detected: list[DetectedMainAccount]
     source_id: str | None = None
     feedback: FeedbackSummary | None = None
     table_summary: TableSummary | None = None
     layout_decision: ImportLayoutDecision | None = Field(default=None, exclude_if=lambda decision: decision is None)
     rows_corrected: int = Field(default=0, exclude_if=lambda count: not count)
     source_corrections: list[ImportSourceCorrection] = Field(default_factory=list, exclude_if=lambda items: not items)
+    trace_skipped: TraceSkipped | None = Field(default=None, exclude_if=lambda value: value is None)
+    trace_withdrawn: TraceWithdrawn | None = Field(default=None, exclude_if=lambda value: value is None)
     # One batch of an upload that exceeded a package limit: atomic on its own.
     batch: ImportBatch | None = Field(default=None, exclude_if=lambda batch: batch is None)
     # How the file, or each member, was read, as a versioned label (biff-v1, html-v2, text-v1, ...).
@@ -1118,6 +1152,7 @@ class WithdrawnImport(ContractModel):
     case_id: Identifier
     source_id: str
     batch_id: Identifier
+    trace_withdrawn: TraceWithdrawn | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CleanupRequest(ContractModel):
@@ -1163,6 +1198,9 @@ class FlowSourceList(ContractModel):
     case_id: Identifier
     flow_id: Identifier
     items: list[FlowSource]
+    # Why this record's masked, scientific-notation or differently spelled
+    # number is read on the account it is (F15/F12), one sentence each.
+    account_readings: list[str] = Field(default_factory=list)
     total: int
     page: int
     page_size: int
@@ -1557,14 +1595,23 @@ class ImportRowAccountPairLead(ContractModel):
     registration_context: ImportRowAccountRegistrationContext | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+class ImportRowTwoLedgerRule(ContractModel):
+    """The two-ledger rule that folded the two rows' records as one transfer; the user may answer two payments."""
+    rule: Literal["120s", "same_day", "three_day"]
+    same_serial: bool
+    statement: str
+
+
 class ImportRowComparison(ContractModel):
     case_id: Identifier
     source_id: str
     member_path: ReadyMember
     scope: Literal["selected_source_rows"]
-    status: Literal["excluded", "pending"]
+    status: Literal["excluded", "pending", "same_by_rule"]
     reason: Literal["same_ledger_same_direction", "different_ledger", "different_direction", "source_role_unproved",
-                    "different_amount_currency", "other_ledger_correspondence", "source_account_text_pending"]
+                    "different_amount_currency", "other_ledger_correspondence", "source_account_text_pending",
+                    "two_ledger_rule"]
+    two_ledger_rule: ImportRowTwoLedgerRule | None = Field(default=None, exclude_if=lambda value: value is None)
     rows: list[ImportRowComparisonPosition]
     event_attribution: Literal["unknown"]
     selected_reference_column: PhysicalPosition | None = Field(default=None, exclude_if=lambda value: value is None)

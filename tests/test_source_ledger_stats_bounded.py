@@ -17,6 +17,10 @@ from app.money import money_decimal
 from test_source_ledger import add_source, payload
 from test_source_contract_68 import HEADERS
 
+# Source observations of negatives come from cases imported before the
+# amount-sign reading (2026-12-04); they are not replayed and stay usable.
+pytestmark = pytest.mark.usefixtures("former_amount_sign_reading")
+
 # Frozen Z read pipeline; these helpers do not call the new producer or summary.
 validate = source_ledger.validate
 _scope = source_ledger._scope

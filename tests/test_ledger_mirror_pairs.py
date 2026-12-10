@@ -105,11 +105,12 @@ def test_records_within_one_ledger_never_fold(client, make_case):
 
 
 def test_beyond_the_tolerance_the_pair_waits_for_judgment_counting_as_recorded(client, make_case):
-    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:02:01"])
-    # Not folded by the rule (no light row); registered as a pending group and
-    # counted as recorded until judged (P0-3, maintainer decision 2026-12-02).
-    assert counted(client, cid) == (2, [{"currency": "CNY", "amount": "200.00"}], 0)
-    assert [role for *_, role in roles(client, cid)] == [None, None]
+    # 121 seconds, and a second receipt 2 minutes later: no 120-second fold, and no three-day fold either,
+    # since the payment has two candidates (F35). Registered as a pending group and counted as recorded
+    # until judged (P0-3, maintainer decision 2026-12-02). The single pair folds (test_mirror_three_day_window).
+    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:02:01", "2026-01-02 10:04:01"])
+    assert counted(client, cid) == (3, [{"currency": "CNY", "amount": "300.00"}], 0)
+    assert [role for *_, role in roles(client, cid)] == [None, None, None]
 
 
 def test_withdrawing_either_side_dissolves_the_fold(client, make_case):
@@ -385,7 +386,8 @@ def test_a_v3_database_with_pending_pairs_counts_them_as_recorded_after_startup(
     # v3 stored undecided groups as "pending" pairs that folded them; v4 keeps
     # them as recorded until judged (P0-3) and moves the analysis revision.
     from app import analysis_snapshot, mirror_pairs
-    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-02 10:10:00"])
+    # Five days apart: past the three-day rule (F35), still pending.
+    cid, _ = pair_case(client, make_case, ["2026-01-02 10:00:00"], ["2026-01-07 10:10:00"])
     assert counted(client, cid) == (2, [{"currency": "CNY", "amount": "200.00"}], 0)
     ids = sorted(int(row["id"]) for row in database.q_raw("select id from flows where case_id=?", [cid]))
     database.x("insert into mirror_pairs(case_id,flow_id,kept_id,peer_id,rule) values (?,?,?,?,'pending'),(?,?,?,?,'pending')",

@@ -260,6 +260,94 @@ create table if not exists focus_nodes (
     primary key (case_id, account)
 );
 
+-- A traced step the rule could not decide (F31): the anchor's dot on that canvas.
+create table if not exists trace_pending (
+    case_id integer not null,
+    canvas_id bigint not null,
+    anchor_id bigint not null,
+    direction varchar not null,
+    reason varchar not null,
+    candidate_ids varchar not null,
+    recorded_at timestamp default (current_timestamp at time zone 'UTC'),
+    primary key (case_id, canvas_id, anchor_id, direction)
+);
+
+-- A record the user removed from a canvas: automatic tracing never puts it back.
+create table if not exists untracked_flows (
+    case_id integer not null,
+    canvas_id bigint not null,
+    flow_id bigint not null,
+    removed_at timestamp default (current_timestamp at time zone 'UTC'),
+    primary key (case_id, canvas_id, flow_id)
+);
+
+-- The tracing rule a case's traced steps and dots were last decided by, and
+-- whether a re-decision failed since: such a case is decided again on the
+-- next start or when it is opened.
+create table if not exists trace_status (
+    case_id integer primary key,
+    policy varchar not null,
+    stale boolean not null default false,
+    updated_at timestamp default (current_timestamp at time zone 'UTC')
+);
+
+-- An import whose automatic drawing between main accounts did not complete:
+-- it is completed on the next start or opening of the case, as the import
+-- would have drawn it.
+create table if not exists trace_unfinished (
+    case_id integer not null,
+    batch_id bigint not null,
+    import_id varchar,
+    accounts varchar not null default '[]',
+    primary key (case_id, batch_id)
+);
+
+-- A step the user traced (anchor and direction on a canvas) and the records
+-- it last drew: a ledger change (a withdrawal, an import) decides it again.
+create table if not exists trace_requests (
+    case_id integer not null,
+    canvas_id bigint not null,
+    anchor_id bigint not null,
+    direction varchar not null,
+    drawn_ids varchar not null default '[]',
+    requested_at timestamp default (current_timestamp at time zone 'UTC'),
+    origin varchar not null default 'user',
+    primary key (case_id, canvas_id, anchor_id, direction)
+);
+-- A step drawn by the automatic tracing between main accounts is kept as
+-- such ('auto'): it is decided again like a traced one, without a dot.
+alter table trace_requests add column if not exists origin varchar default 'user';
+-- Why an automatic step that drew no longer does (its decision changed), shown in its review.
+alter table trace_requests add column if not exists withdrawn varchar;
+
+-- The user's judgment on an undecided traced step: the record chosen in the
+-- review opened at the anchor, both bound to their original rows (or their
+-- content, without one). It precedes the rule. When a chosen record is gone
+-- or no longer that row, the judgment sleeps, visibly, until judged again.
+create table if not exists trace_judgments (
+    case_id integer not null,
+    anchor_id bigint not null,
+    direction varchar not null,
+    chosen_id bigint not null,
+    anchor_identity varchar not null,
+    chosen_identity varchar not null,
+    judged_at timestamp not null,
+    state varchar not null default 'active',
+    primary key (case_id, anchor_id, direction, chosen_id)
+);
+
+-- The original-row check of a record's counterparty, written back to the
+-- record (F32), valid while the record keeps the original row it read (the
+-- receipt's record identity), or else for the revision it was made at.
+create table if not exists trace_verifications (
+    case_id integer not null,
+    flow_id bigint not null,
+    analysis_revision varchar not null,
+    receipt_json varchar not null,
+    recorded_at timestamp default (current_timestamp at time zone 'UTC'),
+    primary key (case_id, flow_id)
+);
+
 create sequence if not exists canvas_seq;
 
 create table if not exists canvases (
@@ -393,6 +481,35 @@ create table if not exists mirror_pairs (
 );
 create table if not exists mirror_state (
     case_id integer primary key, policy varchar not null
+);
+-- Card-to-account aliases the user's "same" answers state (F34): derived
+-- with mirror_pairs from the standing decisions, never packaged.
+create table if not exists mirror_card_aliases (
+    case_id integer not null, card varchar not null, account varchar not null, decision_id varchar not null,
+    primary key (case_id, card, decision_id)
+);
+-- Spellings of one account number that meet in a case, read as their
+-- letters-and-digits key (F15, account_keys): derived, never packaged.
+create table if not exists account_spellings (
+    case_id integer not null, raw varchar not null, account varchar not null,
+    primary key (case_id, raw)
+);
+-- Spellings of one key that do not join (split at other places, or under
+-- conflicting names): each with the accounts the others are read as. Derived.
+create table if not exists account_spelling_matches (
+    case_id integer not null, raw varchar not null, account varchar not null,
+    primary key (case_id, raw, account)
+);
+-- A record's masked or scientific-notation number (F15/F12, account_keys):
+-- the account it is read on, the rule's basis when it is a full number of the
+-- case, and every full number its visible digits fit. Derived, never packaged.
+create table if not exists account_partials (
+    case_id integer not null, flow_id bigint not null, raw varchar not null, account varchar not null,
+    basis varchar not null, primary key (case_id, flow_id, raw)
+);
+create table if not exists account_partial_matches (
+    case_id integer not null, flow_id bigint not null, raw varchar not null, account varchar not null,
+    primary key (case_id, flow_id, raw, account)
 );
 -- Pending judgment groups (ticket P0-2): derived with mirror_pairs, never
 -- packaged. Members count as recorded until a decision (P0-3).
@@ -569,6 +686,7 @@ def _migrate(c):
                             ("flows", "trade_time_original", "varchar"),
                             ("flows", "trade_time_offset", "varchar"),
                             ("main_accounts", "source", "varchar default 'manual'"),
+                            ("import_sources", "readings_json", "varchar"),
                             ("resolved_endpoints", "endpoint_account", "varchar default ''"),
                             ("resolved_endpoints", "endpoint_card", "varchar default ''"),
                             ("resolved_endpoints", "card_state", "varchar default 'missing'"),
@@ -683,7 +801,7 @@ def con():
                 # Materialize each lookup before joining the next table: new
                 # rows in this transaction can have zero cardinality estimates,
                 # otherwise the optimizer joins every flow by case first.
-                from . import table_cancellation_links, table_archive, source_ledger
+                from . import table_cancellation_links, table_archive, source_ledger, counterparty
                 source_ledger.install_source_views(candidate)
                 candidate.execute(f"""create or replace view source_effective_flows as
                     with recursive {table_cancellation_links.ctes()},
@@ -745,21 +863,33 @@ def con():
                       join import_sources p on p.case_id=c.case_id and p.source_id=c.source_id
                       where fs.case_id=f.case_id and fs.flow_id=f.id
                         and p.row_kind='archive_record'
-                        and p.parser_version in ('funds-trace-bank-feedback-v3','funds-trace-bank-feedback-v4','funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8')
+                        and p.parser_version in ('funds-trace-bank-feedback-v3','funds-trace-bank-feedback-v4','funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8','funds-trace-bank-feedback-v9','funds-trace-bank-feedback-v10','funds-trace-bank-feedback-v11','funds-trace-bank-feedback-v12')
                         and c.disposition='cancelled' and c.reason_code='matched_cancellation'
                         and {table_cancellation_links.active_support_sql('p')}
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_role')='original'
                         and json_extract_string(try_cast(c.details_json as json),'$.cancellation_policy')='paired-cancellation-v1'
-                        and (p.parser_version not in ('funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8') or
+                        and (p.parser_version not in ('funds-trace-bank-feedback-v5','funds-trace-bank-feedback-v6','funds-trace-bank-feedback-v7','funds-trace-bank-feedback-v8','funds-trace-bank-feedback-v9','funds-trace-bank-feedback-v10','funds-trace-bank-feedback-v11','funds-trace-bank-feedback-v12') or
                           json_extract_string(try_cast(c.details_json as json),'$.canonical_currency')=f.currency)
                     ) and not exists (
                       select 1 from table_cancelled_flows c where c.case_id=f.case_id and c.flow_id=f.id
                     )""")
-                effective_projection = """
+                # A placeholder counterparty (counterparty.py) names no account:
+                # the key is blank, the original cell stays in raw_* and display.
+                # An own account written like a placeholder (000000) keeps its key;
+                # a counterparty cell equal to it is still no counterparty, never a
+                # loop: the side named for the own account is kept, else the payer.
+                payer_is_counter = ("(f.payer_account = f.payee_account and coalesce(f.payee_name,'') = coalesce(f.self_name,'')"
+                                    " and coalesce(f.payer_name,'') <> coalesce(f.self_name,''))")
+                effective_projection = f"""
                     select f.* exclude(payer_account,payee_account,self_account,payer_bank,payee_bank),
-                      coalesce(pe.entity_id,f.payer_account) payer_account,
-                      coalesce(qe.entity_id,f.payee_account) payee_account,
-                      coalesce(se.entity_id,f.self_account) self_account,
+                      case when pe.entity_id is null and (f.payer_account is distinct from f.self_account or {payer_is_counter})
+                        and {counterparty.sql_is_placeholder('f.payer_account')} then ''
+                        else coalesce(pe.entity_id,pa.account,pp.account,ps.account,f.payer_account) end payer_account,
+                      case when qe.entity_id is null and (f.payee_account is distinct from f.self_account
+                          or f.payee_account = f.payer_account and not {payer_is_counter})
+                        and {counterparty.sql_is_placeholder('f.payee_account')} then ''
+                        else coalesce(qe.entity_id,qa.account,qp.account,qs.account,f.payee_account) end payee_account,
+                      coalesce(se.entity_id,sa.account,sp.account,ss.account,f.self_account) self_account,
                       coalesce(nullif(p.bank,''),f.payer_bank) payer_bank,
                       coalesce(nullif(q.bank,''),f.payee_bank) payee_bank,
                       f.payer_account raw_payer_account,f.payee_account raw_payee_account,f.self_account raw_self_account,
@@ -784,7 +914,22 @@ def con():
                     left join resolved_endpoints se on se.case_id=f.case_id and se.flow_id=f.id and se.role='self'
                     left join resolution_entities p on p.case_id=f.case_id and p.entity_id=pe.entity_id
                     left join resolution_entities q on q.case_id=f.case_id and q.entity_id=qe.entity_id
-                    left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id"""
+                    left join resolution_entities s on s.case_id=f.case_id and s.entity_id=se.entity_id
+                    left join account_spellings ps on pe.entity_id is null and ps.case_id=f.case_id and ps.raw=f.payer_account
+                    left join account_spellings qs on qe.entity_id is null and qs.case_id=f.case_id and qs.raw=f.payee_account
+                    left join account_spellings ss on se.entity_id is null and ss.case_id=f.case_id and ss.raw=f.self_account
+                    left join account_partials pp on pe.entity_id is null and pp.case_id=f.case_id and pp.flow_id=f.id
+                      and pp.raw=f.payer_account
+                    left join account_partials qp on qe.entity_id is null and qp.case_id=f.case_id and qp.flow_id=f.id
+                      and qp.raw=f.payee_account
+                    left join account_partials sp on se.entity_id is null and sp.case_id=f.case_id and sp.flow_id=f.id
+                      and sp.raw=f.self_account
+                    left join card_account_aliases pa on pe.entity_id is null and pa.case_id=f.case_id
+                      and pa.card=coalesce(pp.account,ps.account,f.payer_account)
+                    left join card_account_aliases qa on qe.entity_id is null and qa.case_id=f.case_id
+                      and qa.card=coalesce(qp.account,qs.account,f.payee_account)
+                    left join card_account_aliases sa on se.entity_id is null and sa.case_id=f.case_id
+                      and sa.card=coalesce(sp.account,ss.account,f.self_account)"""
                 candidate.execute("create or replace view effective_flows as " + effective_projection)
                 source_ledger.install_visible_view(candidate, effective_projection)
                 candidate.execute("""create or replace view effective_account_subjects as
@@ -796,6 +941,9 @@ def con():
                       union select distinct f.case_id,f.self_account,e.entity_id
                         from flows f join resolved_endpoints e on e.case_id=f.case_id and e.flow_id=f.id and e.role='self'
                       union select case_id,raw_account,account from resolution_subject_aliases
+                      union select case_id,card,account from card_account_aliases
+                      union select s.case_id,s.raw,coalesce(a.account,s.account) from account_spellings s
+                        left join card_account_aliases a on a.case_id=s.case_id and a.card=s.account
                     ), unique_aliases as (
                       select case_id,raw_account,min(entity_id) entity_id from aliases
                         where coalesce(raw_account,'')<>'' and coalesce(entity_id,'')<>''

@@ -45,9 +45,83 @@ def _key(row):
             row["currency"], row.get("payer_account") or "", row.get("payee_account") or "")
 
 
+def _joined_back(values, head, sheet, number, merged_column):
+    """The cells of a misaligned middle line joined back as its import joined them, else None (F23, F74).
+
+    ``merged_column`` is the column (1-based) the import recorded in the
+    row's ``table_structure_basis.misaligned_row``; without it the line was
+    not joined back and is not guessed.
+    """
+    if (merged_column is None or number not in (sheet.get("misaligned_rows") or {})
+            or len(values) <= len(head) or not 1 <= merged_column <= len(head)):
+        return None
+    column, extra = merged_column - 1, len(values) - len(head)
+    return [*values[:column], sheet.get("delimiter", ",").join(values[column:column + extra + 1]),
+            *values[column + extra + 1:]]
+
+
+def _text_only_difference(row, prior):
+    """Whether two rows differ, but only in their summary or channel text."""
+    texts = {"summary": "", "channel": ""}
+    return (importer._row_key(row, default_currency="CNY") != importer._row_key(prior, default_currency="CNY")
+            and importer._row_key({**row, **texts}, default_currency="CNY")
+            == importer._row_key({**prior, **texts}, default_currency="CNY"))
+
+
+def merged_columns(records):
+    """{(member path, source row): the column its import joined a misaligned line back into}."""
+    found = {}
+    for path, row, details in records:
+        try:
+            notes = json.loads((details or {}).get(table.table_structure_reading.DETAIL_FIELD) or "{}")
+        except (TypeError, ValueError):
+            continue
+        column = (notes.get("misaligned_row") or {}).get("merged_column") if isinstance(notes, dict) else None
+        if isinstance(column, int):
+            found[path, int(row)] = column
+    return found
+
+
+class _Lazy:
+    """A (path, row) -> column map read on its first lookup: most originals have no misaligned line."""
+
+    def __init__(self, read):
+        self._read, self._found = read, None
+
+    def get(self, key, default=None):
+        if self._found is None:
+            self._found = self._read()
+        return self._found.get(key, default)
+
+
+def plan_merged_columns(plan):
+    """The joined-back columns of an upload's own misaligned lines (from its plan's records)."""
+    return _Lazy(lambda: merged_columns(
+        (record["member_path"], record["source_row"], record["details"]) for record in plan["records"]
+        if "misaligned_row" in ((record["details"] or {}).get(table.table_structure_reading.DETAIL_FIELD) or "")))
+
+
+def source_merged_columns(case, source):
+    """The joined-back columns a registered source's journal recorded."""
+    def read():
+        rows = db.q_raw("select member_path,source_row,details_json from import_records where case_id=? and source_id=? "
+                        "and details_json like '%misaligned_row%'", [case, source])
+        return merged_columns((row["member_path"], row["source_row"], json.loads(row["details_json"] or "{}"))
+                              for row in rows)
+    return _Lazy(read)
+
+
 def _decode_table(raw, suffix, profile, readings):
     """The sheets of one original, decoded by the readings its import recorded (``readings``: name -> version)."""
-    with table.table_structure_reading.reading(table.table_structure_reading.structured(readings)):
+    decode, decoded_as = table.table_structure_reading.decoded_by(readings)
+    # A table selected into a dedicated family is decoded as its import decoded it (F74).
+    profile = decoded_as or profile
+    if decode and profile not in (*table.READING_PROFILES, *table.ARCHIVE_STRUCTURE_PROFILES,
+                                  *table.CSV_DIRECT_ORIGINAL_PROFILES):
+        # Recorded before table_decoding existed: such a table was decoded
+        # under the ordinary profile it was uploaded with.
+        profile = table.VOUCHER_REFERENCE_PROFILE
+    with table.table_structure_reading.reading(decode):
         if suffix in {".csv", ".tsv", ".txt"}:
             if profile in table.CSV_DIRECT_ORIGINAL_PROFILES:
                 sheet = table._physical_csv_sheet(raw, declared_codes=True)
@@ -261,7 +335,8 @@ def _registered_readings(session):
 
     A committed source records them with its provenance (readings_json); one
     registered before the readings records none and is re-read by the former
-    readings. A session not yet committed answers by its own key.
+    readings. A session not yet committed answers by its readings dictionary
+    (or the key saved before it).
     """
     source = session.get("import_id")
     stored = db.q_raw("select readings_json from import_sources where source_id=?", [source]) if source else []
@@ -276,22 +351,30 @@ def _registered_readings(session):
     except (TypeError, ValueError):
         request = {}
     structure = table.table_structure_reading
-    return {structure.RECEIPT_KEY: structure.POLICY} if request.get(structure.SESSION_KEY) == structure.VERSION else {}
+    saved = request.get("_readings") if isinstance(request.get("_readings"), dict) else {}
+    readings = {}
+    if saved.get(structure.RECEIPT_KEY, request.get(structure.SESSION_KEY)) == structure.VERSION:
+        readings[structure.RECEIPT_KEY] = structure.POLICY
+    if saved.get(table.CELL_READING_RECEIPT_KEY, request.get(table.CELL_READING_KEY)) == table.CELL_READING_VERSION:
+        readings[table.CELL_READING_RECEIPT_KEY] = table.cell_reading_policy(table.CELL_READING_VERSION)
+    return readings
 
 
 def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusivity=False, raising=False, decoded=None,
-                   readings=None, unreadable=None):
+                   readings=None, unreadable=None, joined=None, merged=None):
     """Only decode originals of rows that already have posting competitors.
 
     A read failure yields no rows, or is raised to a caller that must tell it
     from a row it could not place. The headers are read as the original was
     read when it was imported: by the ``readings`` it recorded (name ->
-    version; for this upload its plan's, table_structure_reading.readings_of)
+    version; for this upload its plan's, table_import.source_readings)
     or, for a registered source, those its provenance or session records; a
     container member of a dedicated family keeps its
     own reading, as in the parse. A member holding accepted rows that no
     longer decodes is added to ``unreadable`` (member paths) and recorded in
-    the diagnostics by its source and reason code only.
+    the diagnostics by its source and reason code only. A misaligned line is
+    joined back into the column its import recorded (``merged``: (path, row)
+    -> column) and added to ``joined`` ((path, row)).
     """
     suffix = session["suffix"]
     failed = set() if unreadable is None else unreadable
@@ -303,8 +386,10 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
     structure = table.table_structure_reading
     reading = structure.structured(readings)
     try:
+        # Cells read by the cell reading the original was imported under.
         with snapshot({**session, "source_state": session.get("source_state", "retained")}, snapshot=True) as stream, \
-                structure.reading(reading, session.get("filename") or ""):
+                structure.reading(reading, session.get("filename") or ""), \
+                table.historical_cell_reading(not table.cell_read(readings)):
             for path, sheet in _registered_sheets(stream, suffix, profile, wanted, decoded, readings=readings,
                                                   unreadable=failed):
                 with (structure.reading(False) if reading and profile in table.ARCHIVE_STRUCTURE_PROFILES
@@ -321,8 +406,19 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                             continue
                         first = headers[index]
                         head, values = rows[first - 1], rows[number - 1]
+                        if len(values) > len(head) and not any(table._cell_present(cell) for cell in values[len(head):]):
+                            # Blank cells past the header (trailing commas)
+                            # are ignored, as the import ignored them.
+                            values = values[:len(head)]
                         if len(values) != len(head):
-                            continue
+                            # A misaligned middle line the import joined back
+                            # (F23) is joined back alike: into the column its
+                            # import recorded, as the delimiter split it (F74).
+                            values = _joined_back(values, head, sheet, number, (merged or {}).get((path, number)))
+                            if values is None:
+                                continue
+                            if joined is not None:
+                                joined.add((path, number))
                         if first not in layouts:
                             try:
                                 columns = table._region(head, None, None, strict=True, profile=profile)[0]
@@ -352,11 +448,34 @@ def _original_rows(session, members, docs, wanted, profile, snapshot, *, exclusi
                                         counts[value.strip(),_book_scope(source_row,card)]+=1
                             recognized = frozenset(item["index"] for items in columns.values() for item in items
                                                    if isinstance(item.get("index"), int))
-                            layouts[first] = headings, alternatives, ref, any(widths), card, counts, recognized
-                        headings, alternatives, ref, has_text, card, counts, recognized = layouts[first]
+                            layouts[first] = headings, alternatives, ref, any(widths), card, counts, recognized, columns
+                        headings, alternatives, ref, has_text, card, counts, recognized, columns = layouts[first]
+                        # A formula the row adopts reads by the result the workbook
+                        # stored, as the import read it (_adopted_cells); only one
+                        # without a usable stored result cannot be compared
+                        # (review of dcd789e).
+                        adopted = {item["index"] for field, items in columns.items() if field != "feedback_reason"
+                                   for item in items if isinstance(item.get("index"), int)}
+                        # A summary or channel cell reads as on import
+                        # (_text_field_cell): a formula without a usable result or
+                        # an error adds no text and the row stays comparable
+                        # (review of 0f2fd7e). Only a transaction field's formula
+                        # without a result, held as formula_value on import,
+                        # leaves the row incomparable.
+                        texts = {item["index"] for field in _TEXT for item in columns.get(field, ())
+                                 if isinstance(item.get("index"), int)}
+                        texts -= {item["index"] for field, items in columns.items()
+                                  if field not in _TEXT and field != "feedback_reason"
+                                  for item in items if isinstance(item.get("index"), int)}
+                        values = [(table._text_field_cell(v) or "") if i in texts and isinstance(v, (table._XlsxError, table._WorkbookValue))
+                                  and (isinstance(v, table._XlsxError) or v.formula or v.invalid_type) else v
+                                  for i, v in enumerate(values)]
+                        unread = any(isinstance(v, table._WorkbookValue) and v.formula and v.stored is None
+                                     for i, v in enumerate(values) if i in adopted)
+                        values = table._adopted_cells(values, columns)
                         literals = tuple(table._literal_tier_cell(v) for v in values)
-                        invalid = any(isinstance(v, table._XlsxError) or isinstance(v, table._WorkbookValue)
-                                      and (v.formula or v.invalid_type) for v in values)
+                        invalid = unread or any(isinstance(v, table._XlsxError) or isinstance(v, table._WorkbookValue)
+                                                and (v.formula or v.invalid_type) for v in values)
                         reference = (headings[ref], literals[ref]) if ref is not None and isinstance(literals[ref], str) and literals[ref] else None
                         citation = (None, None)
                         if exclusivity and reference and not invalid:
@@ -1050,10 +1169,13 @@ def _capture_numbers(plan, session, snapshot, decoded=None):
     members = {m["member_path"]: m["sha256"] for m in plan["members"] if m["member_path"] in wanted_members}
     wanted = defaultdict(set)
     for record in plan["records"]:
-        if record["member_path"] in members and record.get("source_row"):
+        # Only rows that are transactions state numbers a later copy is
+        # compared by: a footer or total line is never read for them.
+        if (record["member_path"] in members and record.get("source_row")
+                and record["disposition"] == "accepted"):
             wanted[record["member_path"]].add(int(record["source_row"]))
     found = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, decoded=decoded,
-                           readings=table.table_structure_reading.readings_of(plan))
+                           readings=table.source_readings(plan), merged=plan_merged_columns(plan))
     roles = defaultdict(set)
     for column in plan.get("mapping_evidence", ()):
         roles[column["member_path"], column["header_row"]].add(column["column_index"] - 1)
@@ -1136,7 +1258,7 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     record_b1 = pending_kind(plan["profile"]) == "record"
     # This upload's tables, decoded once for the cells and the competing rows.
     decoded = {}
-    if commit and (folding or container or evidence):
+    if commit and (folding or container or evidence or compare_originals):
         # Every table, archive member and evidence table registers the cells
         # a later import or the same-side analysis compares (M5, review
         # item 9): a restored package then reads as the originals did.
@@ -1230,9 +1352,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         for item in (*incoming[key],*read_only[key]):
             record = plan["records"][item["_source_row"] - 1]
             wanted[record["member_path"]].add(record["source_row"])
-    unreadable_here, unreadable_old = set(), defaultdict(set)
+    unreadable_here, unreadable_old, joined_old, joined_here = set(), defaultdict(set), defaultdict(set), set()
     actual = _original_rows(session, members, docs, wanted, plan["profile"], snapshot, exclusivity=True, decoded=decoded,
-                            readings=table.table_structure_reading.readings_of(plan), unreadable=unreadable_here)
+                            readings=table.source_readings(plan), unreadable=unreadable_here,
+                            joined=joined_here, merged=plan_merged_columns(plan))
     old = {}
     for src, (prior_members, positions, profile) in previous.items():
         saved = db.q_raw("""select * from import_sessions
@@ -1242,10 +1365,12 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         receipt = json.loads(saved[0]["result_json"] or "{}")
         documents = {d["member_path"]:d for d in (receipt.get("table_summary") or {}).get("documents", ())}
         old[src] = _original_rows(saved[0], prior_members, documents, positions, profile, snapshot, exclusivity=True,
-                                  unreadable=unreadable_old[src])
+                                  unreadable=unreadable_old[src], joined=joined_old[src],
+                                  merged=source_merged_columns(case, src))
     # Named holds only reach the plan when there are some: a plan this check
     # leaves unchanged stays a pure preview, eligible for reuse at commit.
     hold_reasons = {}
+    member_order = {entry["member_path"]: order for order, entry in enumerate(plan["members"])}
     roles=defaultdict(lambda: defaultdict(set))
     for column in plan.get("mapping_evidence",()):
         roles[column["member_path"],column["header_row"]][column["field"]].add(column["column_index"]-1)
@@ -1267,6 +1392,9 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
     # source compares as it did when it was imported.
     stored = _stored_numbers(case, [(entry[2], entry[3], entry[5]) for key in collisions for entry in history.get(key, ())])
     held = set()
+    # Rows held for a reason of their own (card sets deferred, a joined-back
+    # text met again), never relabelled as unreadable.
+    decided = set()
     groups = {}
     linked = plan.get("_trial_occurrence_links", {})
 
@@ -1292,6 +1420,23 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
             comparison.append((item,member,number,actual.get((member,number))))
         membership, established, deferred = _card_sets(comparison, roles, plan)
         held.update(deferred & authorized)
+        decided.update(deferred & authorized)
+        # A misaligned line joined back on import (F23) carries a text rebuilt
+        # from split cells: a row differing from it only in a text column
+        # (摘要 货款，首付 beside 货款,首付) is neither the same row nor proof of
+        # another payment, whichever side was joined back, a registered row
+        # or one of this upload, and two members of one upload alike: the
+        # later row stays pending (F74).
+        ordered = sorted(present, key=lambda entry: (member_order.get(entry[1], 0), entry[2]))
+        for place, (item, member, number, _original) in enumerate(ordered):
+            mine = (member, number) in joined_here
+            if any(((entry[3], entry[5]) in joined_old.get(entry[2], ()) or mine)
+                   and _text_only_difference(item, entry[1]) for entry in history.get(key, ())) or any(
+                    peer_member != member and (mine or (peer_member, peer_number) in joined_here)
+                    and _text_only_difference(item, peer)
+                    for peer, peer_member, peer_number, _ in ordered[:place]):
+                held.add(item["_source_row"])
+                decided.add(item["_source_row"])
         source_notes = {}
         for item,member,n,original in present:
             pos=item["_source_row"]
@@ -1681,6 +1826,10 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                         f"其区分作用未明，本行待核（{SOURCE_REFERENCE_POLICY}）。")
                 if relation is not None:
                     plan.setdefault(_REFERENCE_HOLDS, {})[pos] = True
+                if member != peer_member and member_order.get(member, 0) < member_order.get(peer_member, 0):
+                    # Two members of one upload meet as two uploads would: the
+                    # earlier member stands, the later one is judged (F74).
+                    continue
                 if unreadable_member and (member in unreadable_here or peer_member in unreadable_here):
                     hold_reasons[pos] = UNREADABLE_REASON
                 held.add(item["_source_row"])
@@ -1827,6 +1976,20 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
                 if evidence and _declared(scope) and scopes.get((src, old_member, old_number), scope) != scope:
                     continue
                 other = old.get(src,{}).get((old_member,old_number))
+                if (other is None and not archived and original is not None and original[4]
+                        and pos not in separate and identity == importer._posting_key(prior)):
+                    # The registered original is gone (cleaned, or a case
+                    # restored from a package): its stored number cells stand
+                    # in for it. A row stating the same issued numbers is the
+                    # same row; with none stored, nothing tells (F74).
+                    if (src, old_member, old_number) not in stored:
+                        held.add(item["_source_row"])
+                        hold_reasons[item["_source_row"]] = NUMBER_UNKNOWN_REASON
+                        decided.add(item["_source_row"])
+                        break
+                    own_cells = _unmapped_cells(original, mapped)
+                    if own_cells is not None and _issued_numbers(own_cells) == stored[src, old_member, old_number][1]:
+                        continue
                 if pos in separate and own == (
                         importer._posting_key(prior), prior.get("self_account") or "", prior.get("self_name") or ""):
                     # Decided above, flow by flow (B1, R1).
@@ -1938,6 +2101,19 @@ def held_rows(case, plan, rows, session, snapshot, *, commit=False):
         if _group_bijection(region, column, literal, members, old):
             for pos, fid, _, _ in members:
                 _support(plan, held, pos, fid)
+    # A row held because the original it met no longer decodes (a registered
+    # source's row, or this upload's own member) says so (F74); a row held for
+    # any other reason keeps its own code.
+    for key, items in incoming.items():
+        against = any(entry[3] in unreadable_old.get(entry[2], ())
+                      and old.get(entry[2], {}).get((entry[3], entry[5])) is None for entry in history.get(key, ()))
+        for item in items:
+            pos = item["_source_row"]
+            record = plan["records"][pos - 1]
+            own = (record["member_path"] in unreadable_here
+                   and actual.get((record["member_path"], record["source_row"])) is None)
+            if pos in held and pos not in hold_reasons and pos not in decided and (against or own):
+                hold_reasons[pos] = UNREADABLE_REASON
     if hold_reasons:
         plan[HOLD_REASONS] = hold_reasons
     return held
@@ -2191,7 +2367,8 @@ def reattribute_withdrawn_ledgers(case, batch, snapshot):
         except ValueError:
             fallback = {}
         try:
-            rows = _original_rows(saved[0], members, documents, positions, profile, snapshot, raising=True)
+            rows = _original_rows(saved[0], members, documents, positions, profile, snapshot, raising=True,
+                                  merged=source_merged_columns(case, src))
         except Exception as error:
             _recheck_failed(src, error)
             continue

@@ -63,7 +63,7 @@ def test_two_disagreeing_card_candidates_remain_a_conflict_even_with_valid_accou
     assert plan["records"][0]["details"]["counterparty_basis"] == tables.ROLE_CONFLICT_BASIS
 
 
-@pytest.mark.parametrize("value,reason", [(1234567890123456, "unsafe_account_number"), ("=1+1", "formula_value")])
+@pytest.mark.parametrize("value,reason", [(-1234567890123456, "unsafe_account_number"), ("=1+1", "formula_value")])
 def test_unused_counter_card_still_passes_critical_identity_validation(value, reason):
     workbook = Workbook()
     workbook.active.append(["date", "account", "counterparty account", "交易对方卡号", "direction", "amount"])

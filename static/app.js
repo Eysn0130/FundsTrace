@@ -513,11 +513,13 @@ function syncFlowCkCount() {
 async function trackFlows(ids) {
   if (!ids || !ids.length) return toast('未选择流水', 'err');
   const context=caseContext();
-  await api('/api/track', { method: 'POST', ...jsonOpts({ case_id: context.caseId, flow_ids: ids, canvas_id: context.canvasId || 0 }) });
+  const result = await api('/api/track', { method: 'POST', ...jsonOpts({ case_id: context.caseId, flow_ids: ids, canvas_id: context.canvasId || 0 }) });
   if(!isCurrentCase(context))return;
   state.justAdded = new Set(ids);
   state.forceFit = false;  // 追加保持相机；首批无坐标图谱由初布局适配。
-  toast(`已上图 ${ids.length} 条记录${state.canvasName ? `（画布「${state.canvasName}」）` : ''}`);
+  // Records with no account at either end are counted, not drawn (L6).
+  const undrawable = Number(result?.undrawable?.count || 0);
+  toast(`已上图 ${ids.length - undrawable} 条记录${state.canvasName ? `（画布「${state.canvasName}」）` : ''}${undrawable ? `；${undrawable} 条两端都没有可显示的账号，未上图` : ''}`, undrawable ? 'warn' : 'ok');
   await loadGraph();
 }
 
@@ -638,12 +640,18 @@ function activateCanvas(id) {
   state.canvasId = id; state.canvasGeneration += 1; bindFeedback(); resetGraphView(); revokePhotoCrop(true);
   updateHeader(); updateGraphViewStatus();
 }
-function updateGraphLedgerSummary(summary, observationNote) {
+function updateGraphLedgerSummary(summary, observationNote, undrawn, traceStale) {
   const node = $('#graphLedgerSummary');
   if (!node) return;
   const count = summary?.count;
-  const text = count != null ? `账面往来 ${fmtCount(count)} 笔 · ${totalLabel(summary.amount_totals).replaceAll('\n', ' / ')}（${fmtCount(summary.observation_count)} 条原行）`
+  const ledger = count != null ? `账面往来 ${fmtCount(count)} 笔 · ${totalLabel(summary.amount_totals).replaceAll('\n', ' / ')}（${fmtCount(summary.observation_count)} 条原行）`
     : '';
+  // Tracked records with no account to draw (placeholders at both ends) are counted, not lost.
+  const missing = undrawn?.count ? `未绘制 ${fmtCount(undrawn.count)} 笔 · ${totalLabel(undrawn.amount_totals).replaceAll('\n', ' / ')}（无可显示账号）` : '';
+  // Traced steps waiting for a re-decision (a new rule, or one that failed) are named until it is done.
+  // A refresh that failed is told apart from one still waiting (it is retried after a pause).
+  const failed = traceStale && state.traceRefreshFailures > 0;
+  const text = [ledger, missing, failed ? '追踪结果更新失败，稍后重试' : traceStale ? '追踪结果待更新' : ''].filter(Boolean).join(' · ');
   if (node.textContent !== text) node.textContent = text;
 }
 function graphMetric(phase, extra = {}) {
@@ -1736,6 +1744,13 @@ function initGraph() {
       closeDrawer(false); selectItem(ev.item);
     }
   });
+  graph.on('node:click', ev => {
+    // A subtotal line's dot opens the trace review at its anchor (Mid 4).
+    if(!TRACE_NODE_DOT_SHAPES.includes(ev.target?.get?.('name')))return;
+    if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
+    const model=ev.item.getModel(), line=(model.data?.terminal_subtotals||[])[traceNodeDotLine(model)];
+    if(line)void openContext(String(line.trace_anchors[0])).catch(() => {});
+  });
   graph.on('edge:click', ev => {
     if(layoutJob||state.graphLoading||window.FundsCanvasEditor?.history.status().busy)return;
     const source = ev.originalEvent || ev;
@@ -1745,9 +1760,13 @@ function initGraph() {
       // with none, it opens the trace review at a same-side pending record,
       // whose 同侧 column lists the pairs (one dot per edge, D7).
       const drawn = state.graphView.mirrorDotEdges?.get(edgeKey(ev.item.getModel())) || [];
-      const hits = drawn.filter(hit => hit.kind !== 'same_side'), sameSide = drawn.find(hit => hit.kind === 'same_side');
+      const review = hit => hit.kind === 'same_side' || hit.kind === 'trace';
+      const question = hit => hit.kind === 'direction_question' || hit.kind === 'possible_reversal';
+      const hits = drawn.filter(hit => !review(hit) && !question(hit)), anchor = drawn.find(review);
+      const asked = drawn.find(question);
       if (hits.length) requestMirrorJudgment('dot', hits);
-      else if (sameSide) void openContext(String(sameSide.anchor)).catch(() => {});
+      else if (anchor) void openContext(String(anchor.anchor)).catch(() => {});
+      else if (asked) void openDirectionQuestion(String(asked.anchor)).catch(() => {});
       return;
     }
     c.focus?.({ preventScroll: true });
@@ -2288,8 +2307,20 @@ const MIRROR_DOT_SHAPES=['funds-mirror-dot-target','funds-mirror-dot'];
 function syncMirrorDot(item,key,model,placed) {
   const group=item.getContainer?.(), children=group?.get?.('children')||[];
   const existing=MIRROR_DOT_SHAPES.map(name=>children.find(shape=>shape.get('name')===name));
-  const box=placed?.bbox, view=state.graphView;
-  if(!view.mirrorDotEdges?.has(key)||view.exportDepth||model.label===undefined||!box
+  const box=placed?.bbox, view=state.graphView, hits=view.mirrorDotEdges?.get(key);
+  // A source relation without money has no amount label: its direction
+  // question's dot sits on the line's midpoint instead.
+  const middle=hits?.some(hit=>hit.kind==='direction_question')&&(model.data||model).kind==='source_ledger'
+    ?item.getKeyShape?.()?.getPoint?.(.5):null;
+  if(middle&&!view.exportDepth&&Number.isFinite(middle.x)&&Number.isFinite(middle.y)){
+    const attrs=[{x:middle.x,y:middle.y,r:7,fill:'rgba(0,0,0,0)',cursor:'pointer'},{x:middle.x,y:middle.y,r:2.5,fill:'#ffb81c',stroke:'#7a4b00',lineWidth:.8,cursor:'pointer'}];
+    MIRROR_DOT_SHAPES.forEach((name,index)=>{
+      if(existing[index]){existing[index].attr(attrs[index]);existing[index].show?.();}
+      else group?.addShape?.('circle',{name,capture:true,attrs:attrs[index]});
+    });
+    return;
+  }
+  if(!hits||view.exportDepth||model.label===undefined||!box
     ||![box.minX,box.maxX,box.minY].every(Number.isFinite)) { existing.forEach(shape=>shape?.remove?.(true)); return; }
   const lines=String(model.label).split('\n');
   // The label is centred: with time or summary lines, the amount line is narrower.
@@ -2965,13 +2996,50 @@ async function loadGraph(retry = true, context = caseContext()) {
   else renderGraph(rebinding);
   updateHeader();
   publishedGraphSequence = read.sequence;
+  refreshStaleTracing(g, context);
+}
+
+/* A case whose traced steps wait for a re-decision (a new rule, or a failed
+ * one) is decided again once when it is opened; the canvas says so meanwhile. */
+// Automatically drawn steps a withdrawal or refresh took off the canvas are said, as on import.
+function traceWithdrawnNotice(answer, context) {
+  const steps = Number(answer?.trace_withdrawn?.steps || 0);
+  if (steps > 0 && isCurrentCase(context, false)) toast(`有 ${steps} 条自动追踪的去向因新数据不再唯一，已撤下。`, 'info');
+}
+
+const TRACE_REFRESH_BACKOFF = [10000, 30000, 60000];
+
+function refreshStaleTracing(graph, context) {
+  // The refresh answers once the case is current, or after at most 20 seconds of a background one
+  // under way; a case still waiting is asked again after 10 seconds, and failures back off to 30
+  // and 60 seconds, never in a tight loop.
+  const key = `${context.caseId}:${context.generation}`;
+  if (!graph?.trace_stale) { if (state.traceRefreshFailureKey === key) state.traceRefreshFailures = 0; return; }
+  if (state.traceRefreshing === key) return;
+  if (state.traceRefreshFailureKey !== key) { state.traceRefreshFailureKey = key; state.traceRefreshFailures = 0; }
+  const failures = state.traceRefreshFailures;
+  const pause = failures ? TRACE_REFRESH_BACKOFF[Math.min(failures, TRACE_REFRESH_BACKOFF.length) - 1]
+    : state.traceRefreshTried === key ? TRACE_REFRESH_BACKOFF[0] : 0;
+  state.traceRefreshing = key;
+  setTimeout(() => {
+    if (!isCurrentCase(context)) { if (state.traceRefreshing === key) state.traceRefreshing = null; return; }
+    void api('/api/track/refresh', { method: 'POST', ...jsonOpts({ case_id: context.caseId }) })
+      .then(answer => { if (state.traceRefreshFailureKey === key) state.traceRefreshFailures = 0; traceWithdrawnNotice(answer, context); })
+      .catch(() => { if (state.traceRefreshFailureKey === key) state.traceRefreshFailures += 1; })
+      .finally(() => {
+        if (state.traceRefreshing === key) state.traceRefreshing = null;
+        state.traceRefreshTried = key;
+        if (isCurrentCase(context)) void loadGraph(true, context);
+      });
+  }, pause);
 }
 
 function nodeStyle(n) {
   const outgoing=n.out_observation_count ?? n.out_cnt ?? 0, incoming=n.in_observation_count ?? n.in_cnt ?? 0;
   const role=outgoing>0&&incoming>0?'mid':outgoing>0?'src':'sink';
-  const fill=n.source_ledger?.count && !outgoing && !incoming ? '#8d9ba6' : {src:'#d77d79',mid:'#63b69d',sink:'#7ca6d5'}[role];
-  const stroke=n.is_main===1?'#e8c46a':n.is_same_name===1?'#a79be0':{src:'#e7a19a',mid:'#9bd6bf',sink:'#b0c8e5'}[role];
+  // A counterparty known by name only is a grey leaf of its own account (F37).
+  const fill=n.name_leaf || n.source_ledger?.count && !outgoing && !incoming ? '#8d9ba6' : {src:'#d77d79',mid:'#63b69d',sink:'#7ca6d5'}[role];
+  const stroke=n.is_main===1?'#e8c46a':n.is_same_name===1?'#a79be0':n.name_leaf?'#b9c2ca':{src:'#e7a19a',mid:'#9bd6bf',sink:'#b0c8e5'}[role];
   const {shape,icon,...custom}=state.presentation.nodeStyles?.[n.account]||{};
   return {fill,stroke,lineWidth:n.is_main===1?2.8:1.5,shadowColor:'rgba(0,0,0,.22)',shadowBlur:5,
     ...custom};
@@ -2998,7 +3066,39 @@ function syncGraphDisplayDecorations() {
     }
     next[kind]=ids;
   }
+  const dotted=view.traceDotNodes||new Set();
+  for(const id of new Set([...dotted,...previous.traceDots||[]])) {
+    const item=view.nodeItems.get(id);if(item&&!item.destroyed)syncTraceNodeDot(item);
+  }
+  next.traceDots=dotted;
   view.displayDecorations=next;
+}
+/* Mid 4: an undecided traced anchor with no counterparty has no edge; its dot
+ * sits at the right end of its own node's subtotal line and opens the trace
+ * review at that anchor. Display only, like the edge dot: never in the label
+ * text, saved canvas or image exports. A hidden label shows no dot. */
+const TRACE_NODE_DOT_SHAPES=['funds-trace-node-dot-target','funds-trace-node-dot'];
+function traceNodeDotLine(model) {
+  return (model?.data?.terminal_subtotals||[]).findIndex(line=>line.trace_anchors?.length);
+}
+function syncTraceNodeDot(item) {
+  const model=item.getModel(), group=item.getContainer?.(), children=group?.get?.('children')||[];
+  const existing=TRACE_NODE_DOT_SHAPES.map(name=>children.find(shape=>shape.get('name')===name));
+  const remove=()=>existing.forEach(shape=>shape?.remove?.(true));
+  const subtotals=model.data?.terminal_subtotals||[], row=traceNodeDotLine(model);
+  const text=children.find(shape=>shape.get('name')==='text-shape'), box=text?.getBBox?.();
+  if(row<0||!state.graphView.traceDotNodes?.has(model.id)||state.graphView.exportDepth||model.label===undefined||!text
+    ||text.get?.('visible')===false||!box||![box.minX,box.maxX,box.minY,box.maxY].every(Number.isFinite)) return remove();
+  const lines=String(text.attr('text')??model.label).split('\n'), index=lines.length-subtotals.length+row;
+  if(index<0||index>=lines.length) return remove();
+  const height=(box.maxY-box.minY)/lines.length;
+  const width=Math.max(0,graphTextSize(lines[index],effectiveGraphLabelStyle('node',model.id)).width-12);
+  const x=(box.minX+box.maxX)/2+width/2+5, y=box.minY+height*(index+.5);
+  const attrs=[{x,y,r:7,fill:'rgba(0,0,0,0)',cursor:'pointer'},{x,y,r:2.5,fill:'#ffb81c',stroke:'#7a4b00',lineWidth:.8,cursor:'pointer'}];
+  TRACE_NODE_DOT_SHAPES.forEach((name,i)=>{
+    if(existing[i]){existing[i].attr(attrs[i]);existing[i].show?.();}
+    else group?.addShape?.('circle',{name,capture:true,attrs:attrs[i]});
+  });
 }
 
 // Commands retain their opening selection and reject callbacks from an old canvas.
@@ -3104,8 +3204,11 @@ function nodeLabel(n) {
   const star = n.is_main === 1 ? '★ ' : (n.is_same_name === 1 ? '◆ ' : '');
   const name = Array.from(n.name || '(未知)').reduce((text,char,i)=>text+(i&&i%14===0?'\n':'')+char,'');
   const number = n.display_account || n.account_number || (String(n.account || '').startsWith('fte_') ? '—' : n.account || '');
-  let t = `${star}${name}\n${number}`;   // 户名 / 卡号或账号，内部实体标识不作号码展示。
+  // A name leaf has no number; its key is a display key only (F37).
+  let t = n.name_leaf ? `${star}${name}` : `${star}${name}\n${number}`;   // 户名 / 卡号或账号，内部实体标识不作号码展示。
   if (state.showIds && n.id_no) t += `\n证件 ${n.id_no}`;   // 身份证号（可在工具栏开关）
+  // Records with no counterparty: exact subtotals of this account, one line each (F37).
+  for (const line of n.terminal_subtotals || []) t += `\n${line.label} ${FundsMoney.count(line.cnt)}笔·${totalLabel(line.amount_totals, line.total)}`;
   return t;
 }
 
@@ -3186,8 +3289,10 @@ function renderGraph(rebinding = null) {
     ? FundsGraphPresentation.displayData(scoped, state.presentation) : scoped;
   const g = window.FundsInvestigation?.scopeGraph?.(filtered, projected) || filtered;
   view.mirrorDotEdges = mergeDotHits(mirrorDotEdgeHits(g.edges, full.mirror_pending),
-    sameSideDotEdgeHits(g.edges, full.same_side_pending));
-  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice));
+    sameSideDotEdgeHits(g.edges, full.same_side_pending), traceDotEdgeHits(g.edges, full.trace_pending),
+    directionQuestionDotHits(g.edges));
+  view.traceDotNodes = new Set(g.nodes.filter(n => (n.terminal_subtotals || []).some(line => line.trace_anchors?.length)).map(n => n.account));
+  updateGraphLedgerSummary(g.ledger_summary, g.edges.some(edge => edge.source_observation_notice), full.undrawn, full.trace_stale);
   view.index = projected!==full || view.visibleIds || graphViewIsFiltered() ? FundsGraphView.createIndex(g)
     : (view.fullIndex || FundsGraphView.createIndex(g));
   view.amountWidths = typeof FundsGraphRelations !== 'undefined' && state.presentation.amountWidth.enabled
@@ -4235,7 +4340,7 @@ function renderNodeWorkspace(workspace) {
   const cardBasis = node.display_card_order === 'undated' ? '当前范围的明确交易卡号缺少时间，稳定选取一张代表卡。' : ({transaction_card: '代表卡取自当前范围最后一笔明确卡号的交易，不表示银行当前有效状态。', tied_transaction_cards: '同刻卡号缺少可比先后依据，稳定选取一张代表卡。', conflicting_transaction_cards: '当前范围的来源卡号存在冲突，已回退账号；卡号保留供检索和复核。', associated_card: '当前范围没有明确交易卡号，使用有依据的关联卡。'})[node.display_basis] || '';
   const avatar = photo ? `<img class="node-avatar" src="${esc(photo)}" alt="${esc(name)}的节点照片">` : '<span class="node-avatar node-avatar-empty"><img class="ui-icon" src="/static/ui-icons/user-search.svg" alt=""></span>';
   $('#drawerBody').innerHTML = `
-    <section class="node-identity"><div class="node-person">${avatar}<div><h2>${esc(name)}</h2><div class="mono">${esc(node.display_account || profile.display_account || node.account_number || profile.account_number || account)}</div>${(profile.cards || node.cards || []).length > 0 ? `<details><summary>账号与关联卡号</summary><p class="mono">原账号 ${esc(profile.account_number || node.account_number || '—')}</p><p>${esc(cardBasis)}</p><p class="mono">${(profile.cards || node.cards).map(esc).join('<br>')}</p>${(node.shared_accounts || []).length ? `<p>同卡其他账号</p><p class="mono">${node.shared_accounts.map(esc).join('<br>')}</p>` : ''}</details>` : ''}${profile.kind === 'subaccount' || node.kind === 'subaccount' ? `<p class="mono">子账户 ${esc(profile.account_number || node.account_number)}</p>` : ''}${profile.status === 'conflict' || node.status === 'conflict' ? '<p>卡账关系存在冲突，已保留来源声明</p>' : ''}${badge ? `<span class="node-badge">${esc(badge)}</span>` : ''}</div></div><div class="node-quick"><button class="btn small" id="ndBrowse" data-node-action type="button">查看流水</button><button class="btn small" id="ndNeighborhood" data-node-action type="button">查看已上图邻域</button></div></section>
+    <section class="node-identity"><div class="node-person">${avatar}<div><h2>${esc(name)}</h2><div class="mono">${esc(node.display_account || profile.display_account || node.account_number || profile.account_number || account)}</div>${(profile.cards || node.cards || []).length > 0 ? `<details><summary>账号与关联卡号</summary><p class="mono">原账号 ${esc(profile.account_number || node.account_number || '—')}</p><p>${esc(cardBasis)}</p><p class="mono">${(profile.cards || node.cards).map(esc).join('<br>')}</p>${(node.shared_accounts || []).length ? `<p>同卡其他账号</p><p class="mono">${node.shared_accounts.map(esc).join('<br>')}</p>` : ''}</details>` : ''}${(node.identity_basis || []).length ? `<div class="node-identity-basis"><p>号码认定依据</p>${node.identity_basis.map(text => `<p>${esc(text)}</p>`).join('')}</div>` : ''}${profile.kind === 'subaccount' || node.kind === 'subaccount' ? `<p class="mono">子账户 ${esc(profile.account_number || node.account_number)}</p>` : ''}${profile.status === 'conflict' || node.status === 'conflict' ? '<p>卡账关系存在冲突，已保留来源声明</p>' : ''}${badge ? `<span class="node-badge">${esc(badge)}</span>` : ''}</div></div><div class="node-quick"><button class="btn small" id="ndBrowse" data-node-action type="button">查看流水</button><button class="btn small" id="ndNeighborhood" data-node-action type="button">查看已上图邻域</button></div></section>
     <section class="node-section"><h3>身份资料</h3><div class="node-form-grid"><div><label for="ndIdInput">身份证号</label><div class="node-field"><input id="ndIdInput" placeholder="未填写" autocomplete="off" value="${esc(draft.idValue)}"><button class="btn small primary" id="ndIdSave" data-node-action type="button">保存</button></div></div><div class="node-photo"><span class="node-field-label">节点照片</span><div class="node-field">${photo ? `<img id="ndPhotoImg" class="node-photo-thumb" src="${esc(photo)}" alt="当前节点照片">` : ''}<span class="muted">${photo ? '已设置照片' : '未设置照片'}</span><input type="file" id="ndPhotoFile" accept=".jpg,.jpeg,.png,.webp,.bmp" hidden><button class="btn small" id="ndPhotoUp" data-node-action type="button">选择照片</button><button class="btn small icon-button" id="ndPhotoMore" data-node-action type="button" aria-label="照片操作" aria-haspopup="menu" aria-controls="nodePhotoMenu" aria-expanded="false"><img class="ui-icon" src="/static/ui-icons/dots.svg" alt=""></button></div></div></div></section>
     <section class="node-section"><h3>图谱显示</h3><div class="node-form-grid"><div><span class="node-field-label">主账号</span><div class="node-field"><span class="muted">${node.is_main === 1 ? '已标记' : '未标记'}</span><button class="btn small" id="ndToggleMain" data-node-action type="button">${node.is_main === 1 ? '取消主账号标记' : '设为主账号'}</button></div></div><div><label for="ndFocusScale">重点展示</label><div class="node-field"><select id="ndFocusScale"><option value="1">正常大小</option>${[1.5,2,2.5,3,3.5,4].map(value => `<option value="${value}" ${draft.focusValue === value ? 'selected' : ''}>放大 ${value} 倍</option>`).join('')}</select><button class="btn small primary" id="ndFocusApply" data-node-action type="button">应用</button></div></div></div></section>
     <section class="node-section node-statistics"><div class="node-section-head"><h3>交易统计</h3><div class="node-scope" role="group" aria-label="统计范围"><button id="ndScopeCase" class="btn small" type="button" aria-pressed="true">本案件</button><button id="ndScopeGraph" class="btn small" type="button" aria-pressed="false">当前图谱</button></div></div><div id="ndStats" class="node-stats"></div><p id="ndStatsScope" class="muted"></p></section>
@@ -4928,7 +5033,10 @@ const mirrorJudgment = { binding: null, dismissed: new Set(), queue: [], current
  * row the modal opens at: a suggested pair whole on the edge and still open,
  * else the payer of the first open pair shown. A window showing one side
  * only has no dot. A group listed without open pairs (past the server's
- * limit) is marked by a member of each side on the edge. */
+ * limit) is marked by a member of each side on the edge. An open pair whose
+ * two records sit on two edges (a counterparty's card on one ledger, its
+ * owner's account on the other, linked by name only: F34) marks both, each
+ * opening at its own record. */
 function mirrorDotEdgeHits(edges, pending) {
   const groups = [], hits = new Map();
   for (const group of pending || []) {
@@ -4941,12 +5049,22 @@ function mirrorDotEdgeHits(edges, pending) {
     groups.push({ group_key: group.group_key, payers, payees, pairs, open });
   }
   if (!groups.length) return hits;
+  const drawn = new Set();
+  for (const edge of edges || []) {
+    if (edge && edge.kind !== 'source_ledger') for (const id of edge.ids || []) drawn.add(String(id));
+  }
   for (const edge of edges || []) {
     if (!edge || edge.kind === 'source_ledger') continue;
     const ids = (edge.ids || []).map(String), shown = new Set(ids), found = [];
     for (const group of groups) {
       const whole = ([left, right]) => shown.has(left) && shown.has(right);
       const open = group.open ? group.open.filter(whole) : null;
+      const across = open && !open.length
+        ? group.open.find(pair => pair.some(id => shown.has(id)) && pair.every(id => drawn.has(id))) : null;
+      if (across) {
+        found.push({ group_key: group.group_key, anchor: across.find(id => shown.has(id)) });
+        continue;
+      }
       const payer = open ? open[0]?.[0] : ids.find(id => group.payers.has(id));
       if (payer == null || !open && !ids.some(id => group.payees.has(id))) continue;
       const pair = group.pairs.find(item => whole(item)
@@ -5004,6 +5122,42 @@ function sameSideDotEdgeHits(edges, pending) {
     }
   }
   return hits;
+}
+
+/* Source relations (no money) holding a row whose direction the rules and
+ * the decision channel (2+1) left undecided: the yellow dot opens that row's
+ * detail, whose note names the original cells and why. No user direction
+ * choice is offered (ruling of 2026-12-04). */
+function directionQuestionDotHits(edges) {
+  const hits = new Map();
+  for (const edge of edges || []) {
+    const ids = edge?.kind === 'source_ledger' ? (edge.direction_question?.ids || []).map(String) : [];
+    if (ids.length) hits.set(edgeKey(edge), [{ kind: 'direction_question', anchor: ids[0], ids }]);
+    // A money relation holding a pair the strict reversal pairing refused:
+    // both rows count by their proven directions; the dot opens why.
+    const suspects = edge && edge.kind !== 'source_ledger' ? (edge.possible_reversal?.ids || []).map(String) : [];
+    if (suspects.length) hits.set(edgeKey(edge), [{ kind: 'possible_reversal', anchor: suspects[0], ids: suspects }]);
+  }
+  return hits;
+}
+
+/* Anchors of a traced step the rule could not decide (F31): nothing was drawn
+ * for that step, and the anchor's edge carries the dot, which opens the trace
+ * review at the anchor. */
+function traceDotEdgeHits(edges, pending) {
+  const hits = new Map(), anchors = new Set((pending || []).map(item => String(item.anchor_id)));
+  if (!anchors.size) return hits;
+  for (const edge of edges || []) {
+    if (!edge || edge.kind === 'source_ledger') continue;
+    const anchor = (edge.ids || []).map(String).find(id => anchors.has(id));
+    if (anchor != null) hits.set(edgeKey(edge), [{ anchor, kind: 'trace' }]);
+  }
+  return hits;
+}
+
+async function openDirectionQuestion(id) {
+  await openContext(id);
+  if (state.ctx?.data?.review?.token && String(state.ctx.flowId) === String(id)) await openContextRecord(id, null);
 }
 
 function mergeDotHits(...maps) {
@@ -5128,7 +5282,10 @@ function mirrorGroupBasis(group) {
   const facts = group.facts || {}, money = moneyHtml(facts.amount, facts.currency);
   const multi = (facts.payer_count || 0) > 1 || (facts.payee_count || 0) > 1;
   const conflicts = [facts.reference_conflict && (multi ? '含同域不同号的参考号' : '两侧参考号同域不同号'),
-    facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同')].filter(Boolean).map(text => ` · ${text}`).join('');
+    facts.order_conflict && (multi ? '含摘要单号不同的记录' : '两侧摘要单号不同'),
+    facts.ambiguous_accounts && '号码可能对应多个本方账户，不折叠也不配对',
+    facts.serial_conflict && `时间最近的是第 ${esc(facts.serial_conflict.nearest_row ?? '—')} 行，流水号相同的是第 ${esc(facts.serial_conflict.same_serial_row ?? '—')} 行`,
+    facts.same_serial && '流水号相同'].filter(Boolean).map(text => ` · ${text}`).join('');
   if (multi) return `付款方 ${fmtCount(facts.payer_count)} 条 · 收款方 ${fmtCount(facts.payee_count)} 条 · 每条 ${money}${conflicts}`;
   // A pair a rule folded, or one the user answered, names its two records'
   // clocks: several of them can hold the same anchor.
@@ -5160,6 +5317,7 @@ function mirrorSameUnavailable(group) {
 
 function mirrorSameBlocked(group, multi) {
   if (group.oversize) return `记录过多（${fmtCount(group.member_ids.length)} 条），请在下方逐对认定`;
+  if (group.facts?.ambiguous_accounts) return '号码可能对应多个本方账户，不给建议配对，请在下方逐对认定';
   if (Number(group.facts?.pair_count) > 0) return '两侧条数不同或有记录配不上，请在下方逐对指定哪一对是同一笔';
   return group.facts?.reference_conflict
     ? `两侧参考号同域不同号，无法配成${multi ? '同一批' : '同一笔'}；可答${multi ? '各自独立' : '两笔'}${multi ? '或逐对认定' : ''}`
@@ -5220,7 +5378,7 @@ const SAME_SIDE_RELATIONS = { possible: '编号写法可能相同', same_number:
 function graphRelationText(source, target) {
   const graph = typeof state !== 'undefined' ? state.lastGraph : null;
   const name = account => { const node = (graph?.nodes || []).find(item => String(item.account ?? item.id) === String(account));
-    const number = node?.display_account || node?.account_number || (String(account).startsWith('fte_') ? '' : String(account));
+    const number = node?.display_account || node?.account_number || (node?.name_leaf || String(account).startsWith('fte_') ? '' : String(account));
     return [node?.name, number].filter(Boolean).join(' ') || '—'; };
   const resolved = [source, target].some(account => String(account).startsWith('fte_'));
   return `${name(source)} → ${name(target)}，${resolved ? '证据解析的账户' : '原始账号'}`;
@@ -5865,7 +6023,11 @@ function renderSuggestions(rows) {
         ${fieldCheck}</span></button>
         <p id="${description}" class="sg-judgment" role="status">${esc(scopeNotice)}</p></div>`;
     }).join('');
+    // A traced step with nothing to decide shows no dot; its basis is named here so it never reads as decided.
+    const settled = (selection.data.review.trace_steps || []).find(step => step.direction === role && step.status === 'none');
     const empty = selection.edge && !ref ? '在明细中选择「以此笔追踪」'
+      : settled ? (role === 'source' ? '之前无同类记录：本方账簿在这笔之前既没有转入，也没有上一笔转出，来源无可判定（不打点）。'
+        : '之后无同类记录：本方账簿在这笔之后既没有转出，也没有下一笔转入，去向无可判定（不打点）。')
       : completeWindow && selection.data.review.principal?.[role]?.reasons?.includes('own_ledger_anchor_missing')
         ? `缺少可核实的${role === 'source' ? '付款方' : '收款方'}本方账簿。` : '当前范围没有相应流水。';
     const absence = role === 'target' && !sourceDestination && !recorded && !list && completeWindow && selection.mode !== 'source'
@@ -6413,7 +6575,9 @@ function renderContextModelTrial(wrap, selection, detail) {
       const ledger = value.state === 'rule' && value.reason === 'ledger_observations_linked' && facts.ledger_correspondence;
       const otherCandidates = ledger && (facts.more_candidates ||
         value.packet.candidates.some(candidate => candidate.id !== `F${ledger.peer_id}`));
-      status.textContent = range ? `按可核账面条件，可关联 ${receipt.currency} ${receipt.lower}–${receipt.upper}，实际本金归属待核。` :
+      const twoLedger = value.state === 'rule' && value.reason === 'two_ledger_rule_same' && facts.two_ledger_rule;
+      status.textContent = twoLedger ? `${twoLedger.statement}（在同笔核对里改答）。` :
+        range ? `按可核账面条件，可关联 ${receipt.currency} ${receipt.lower}–${receipt.upper}，实际本金归属待核。` :
         orderUpper ? `按下列条件，所选入账合计至多承接 ${orderUpper.currency} ${orderUpper.joint_upper}。实际份额待核。` :
         paired ? `已核证同笔。保留 ${receipt.observations} 条原始观察，统计一笔 ${receipt.currency} ${receipt.amount}。` :
         ledger ? ['已核实两条原行对应同一笔账面往来，交易结算待核。', windowNote,
@@ -6659,7 +6823,13 @@ async function openContextRecord(id, button) {
       ${comparison.map(row => `<button type="button" class="btn small ctx-peer-record" data-id="${esc(row.id)}">
         ${ledger ? ledger.peer_id === String(row.id) ? '对应原行 · ' : '其他候选原行 · ' : ''}${esc(row.review_fields?.name || row.review_fields?.account || '另一条原记录')} · ${esc(row.trade_time || '时间待核')} · ${moneyHtml(row.amount, row.currency)}</button>`).join('')}</section>` : '';
     const fieldOriginal = (record.originals || []).find(original => original.citation_scope && original.cells?.length);
-    const fieldReview = fieldOriginal ? `<section class="context-compare" aria-label="对手标识原列核证">
+    // A check the product already made against the original is written back to the
+    // record (F32); a verified record shows it, and its original stays above for viewing.
+    const written = record.verification?.flow_id === detail.id && record.verification.business_status === 'verified'
+      ? record.verification : null;
+    const fieldReview = written ? `<section class="context-compare" aria-label="对手标识原列核证">
+      <p id="ctxFieldStatus" role="status">${esc(contextFieldReviewLabel(written))}</p></section>`
+      : fieldOriginal ? `<section class="context-compare" aria-label="对手标识原列核证">
       <label>对手标识来源 <select id="ctxFieldCandidate"><option value="">选择类型</option><option value="account">账号列</option><option value="card">卡号列</option></select></label>
       <label>引文位置 <select id="ctxFieldColumn"><option value="">选择原列</option>
         ${fieldOriginal.cells.map(cell => `<option value="${esc(cell.column)}">第 ${esc(cell.column)} 列 · ${esc(cell.header)}</option>`).join('')}
@@ -6668,7 +6838,7 @@ async function openContextRecord(id, button) {
       <p id="ctxFieldStatus" role="status"></p></section>` : '';
     $('#ctxDetailContent').innerHTML = rowDescription + fieldReview + raw
       + (record.message ? `<p role="status">${esc(record.message)}</p>` : '') + candidates;
-    if (fieldOriginal) bindContextFieldReview(selection, detail, token, current, fieldOriginal.citation_scope);
+    if (fieldOriginal && !written) bindContextFieldReview(selection, detail, token, current, fieldOriginal.citation_scope);
     renderContextModelTrial($('#ctxDetailContent'), selection, detail);
     $$('#ctxDetailContent .ctx-peer-record').forEach(peer => {
       peer.onclick = () => { if (current()) return openContextRecord(peer.dataset.id, detail.button); };
@@ -6682,7 +6852,9 @@ function contextFieldReviewLabel(receipt) {
   const { source_row, column } = receipt.citation;
   if (receipt.evidence_status === 'supported') {
     const kind = receipt.candidate === 'account' ? '账号' : '卡号';
-    return `核证时的修订支持原第 ${source_row} 行第 ${column} 列为对手${kind}来源。业务判断待核。`;
+    return receipt.business_status === 'verified'
+      ? `原第 ${source_row} 行第 ${column} 列的对手${kind}与本笔一致，已核${receipt.restored_from_package ? '（导出前核证，随案件包带入）' : ''}。`
+      : `核证时的修订支持原第 ${source_row} 行第 ${column} 列为对手${kind}来源。业务判断待核。`;
   }
   return receipt.evidence_status === 'refuted' ? '核证时的修订拒绝所引原列。业务判断待核。' : '原列证据不足，业务判断待核。';
 }
@@ -6711,7 +6883,8 @@ function bindContextFieldReview(selection, detail, token, current, scope) {
       });
       if (!current() || !status.isConnected) return;
       if (receipt?.analysis_revision !== revision || receipt?.flow_id !== detail.id || receipt?.candidate !== candidate
-          || receipt?.classification !== 'rule_control' || receipt?.business_status !== 'pending'
+          || receipt?.classification !== 'rule_control'
+          || receipt?.business_status !== (receipt?.evidence_status === 'supported' ? 'verified' : 'pending')
           || !['supported', 'refuted', 'insufficient'].includes(receipt?.evidence_status)
           || !Object.entries(citation).every(([key, value]) => receipt?.citation?.[key] === value)) {
         throw new Error('原列核证回执与当前选择不一致');
@@ -7014,13 +7187,16 @@ async function deleteBatch(batch, context) {
     if (!current() || !accepted || window.FundsMainAccountsActions?.blocked(context) || window.FundsAccountActions?.blocked(context)) return;
     showBatchFeedback('正在删除批次…');
     if (state.ctx?.context?.caseId === context.caseId && !state.ctx.closed) closeContext();
-    await batchRequest(`/api/batches/${encodeURIComponent(batch.id)}?case_id=${encodeURIComponent(context.caseId)}`, { method: 'DELETE' });
+    const answer = await batchRequest(`/api/batches/${encodeURIComponent(batch.id)}?case_id=${encodeURIComponent(context.caseId)}`, { method: 'DELETE' });
     if (!current()) return;
     deleted = true;
     batchView.request += 1; // Reads started before deletion cannot restore the removed batch.
     batchView.rows = batchView.rows.filter(row => String(row.id) !== String(batch.id));
     batchView.phase = batchView.rows.length ? 'ready' : 'empty'; renderBatchRows(context);
     toast('批次已删除');
+    // Automatically drawn steps the withdrawal took off the canvas are said, as on import.
+    const withdrawnSteps = Number(answer?.trace_withdrawn?.steps || 0);
+    if (withdrawnSteps) toast(`有 ${withdrawnSteps} 条自动追踪的去向因新数据不再唯一，已撤下。`, 'info');
     try { if(window.FundsAppNavigation) await window.FundsAppNavigation.dataChanged(); else await refreshAll(); }
     catch (_) {
       if (current()) showBatchFeedback('批次已删除，工作区刷新未完成。', async () => {
@@ -7372,7 +7548,11 @@ async function refreshMainAccountRoles(context, rows) {
   if (!isCurrentCase(context, false) || !isCurrentCase(binding) || state.graph !== graph || state.graphView !== view || view.revision !== revision) return;
   if (!Array.isArray(fresh.nodes)) throw new Error('图谱账号资料未能读取');
   const roles = new Map(fresh.nodes.map(node => [String(node.account), node]));
-  if (roles.size !== state.lastGraph.nodes.length || state.lastGraph.nodes.some(node => !roles.has(String(node.account)))) throw new Error('图谱已变化，请重新读取主账号资料');
+  if (roles.size !== state.lastGraph.nodes.length || state.lastGraph.nodes.some(node => !roles.has(String(node.account)))) {
+    // Marking or unmarking a main account draws or takes off automatic steps: the canvas is read anew,
+    // and nothing of the old graph is patched.
+    return loadGraph(true, binding);
+  }
   const selected = [...(state.graphSelection?.ids || [])];
   const nodeDetail = nodeWorkspaceIsCurrent(nodeWorkspace) ? nodeWorkspace : null;
   const edgeDetail = edgeWorkspaceIsCurrent(edgeWorkspace) ? edgeWorkspace : null;
@@ -7667,10 +7847,19 @@ function bindUI() {
         ...jsonOpts({ case_id: state.caseId, flow_ids: ids, direction: dir, x, canvas_id: state.canvasId || 0 }) });
       const dirLabel = dir === 'source' ? '来源' : '去向';
       const notMain = (r.skipped_not_main || []).length;
-      const zero = (r.detail || []).filter(d => d.picked === 0 && d.is_main).length;
+      const zero = (r.detail || []).filter(d => d.picked === 0 && d.is_main && d.reason !== 'pending').length;
+      const pendingRows = (r.detail || []).filter(d => d.reason === 'pending'), pending = pendingRows.length;
+      // Where each dot is: the record's edge, or its own node's subtotal line
+      // when it has no counterparty (Mid 4).
+      const onLines = pendingRows.filter(d => d.dot?.on === 'subtotal'), onEdges = pending - onLines.length;
+      const lineNames = [...new Set(onLines.map(d => `「${d.dot.label}」`))].join('、');
+      const dotPlace = onLines.length && onEdges ? `该记录连线（${onEdges} 条）和本方账户节点的${lineNames}小计行（${onLines.length} 条）`
+        : onLines.length ? `本方账户节点的${lineNames}小计行` : '该记录连线';
       let msg = `批量追踪完成：${r.anchors} 条起点记录及其${dirLabel}记录共上图 ${r.tracked} 条`;
+      if (r.undrawable?.count) msg += `；${r.undrawable.count} 条两端都没有可显示的账号，未追踪`;
       if (notMain) msg += `；${notMain} 条起点记录被跳过（${dirLabel === '来源' ? '付款' : '收款'}方不是主账号，无法追踪）`;
       if (zero) msg += `；${zero} 条起点记录在本方账单中无${dirLabel}流水（仅上图了该记录）`;
+      if (pending) msg += `；${pending} 条起点记录的${dirLabel}未能唯一认定，未上图，已在${dotPlace}标出小黄点`;
       if (r.recorded_destination) msg += '。已找到共同下游原行，可在画布追踪核对查看资金上限。';
       toast(msg);
       state.forceFit = false;

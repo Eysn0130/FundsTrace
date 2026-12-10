@@ -12,6 +12,7 @@ from contextlib import ExitStack, closing, nullcontext
 from copy import deepcopy
 from decimal import Decimal, localcontext
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -28,11 +29,13 @@ import anyio
 
 from app import db, importer, feedback_import, table_import, table_archive, import_validation, evidence_resolution
 from app import diagnostics, import_preview_cache, import_progress, pdf_import, pdf_text_import, pdf_text_observations, rar_archive, retained_directions, table_direction_recheck, source_column_use
+from app import table_amount_sign
 from app import table_structure_reading
+from app import long_number_reading
 from app.table_mapping import ACCOUNT_CARD_FIELDS, document_number_header
 from .cases import ServiceError, preview_flow, require_case
 from . import import_ready_evidence
-from .main_accounts import mark_automatic
+from .main_accounts import detect_without_own_column, mark_automatic
 
 
 OWNER_TOKEN = uuid.uuid4().hex
@@ -40,6 +43,9 @@ TABLE_PROFILE = table_import.PROFILE
 _CONFIRMED_LAYOUT = "_confirmed_layout_v1"
 SOURCE_CURRENCY_INTERPRETATION_KEY = "_source_currency_interpretation"
 SOURCE_CURRENCY_INTERPRETATION_VERSION = 6
+# The amount-sign reading (D4, table_amount_sign) of new table sessions.
+# Regressions of the former reading (old cases' source observations) turn it off.
+AMOUNT_SIGN_READING = True
 _REFRESHED_MONEY_READY = "_refreshed_money_ready"
 _MONEY_MAPPING_FIELDS = {"amount", "income_amt", "expense_amt"}
 _BANK_NAME_SOURCE_ONLY_POLICY = "reported-counter-bank-name-source-only-v1"
@@ -112,7 +118,11 @@ _errors = {"import_interrupted": "上次导入被中断，未完成的数据已�
            "preview_history_changed": "本案其他来源已变化，可入账的原行与已确认的预览不同，本次未写入任何资金。请重新预览后再确认。",
            "source_posting_repreview": "原件对资金成立的说明需要重新核对。请在导入记录中重新预览原件。",
            "posting_identity_repreview": "原行判重的读法已更新，旧预览接纳的行现在待核。请按同一原件重新预览后确认。",
+           "amount_sign_repreview": "金额正负号的收付读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
+           "cell_reading_repreview": "原表单元格的读法已更新（金额、币种、时间写法、公式结果或摘要），旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            table_structure_reading.REPREVIEW: table_structure_reading.REPREVIEW_MESSAGE,
+           long_number_reading.REPREVIEW: long_number_reading.REPREVIEW_MESSAGE,
+           "reading_repreview": "原表的多项读法已更新，旧预览中的行现在读法不同。请按同一原件重新预览后确认。",
            "pdf_observations_changed": "PDF 来源观察无法按预览重新核对，请重新预览保留的原件",
            "layout_preview_changed": "已确认物理表区的案件来源发生变化，请上传原件重新核对",
            "source_changed": "上传文件校验失败，请重新上传文件",
@@ -400,9 +410,28 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
            reported_bank_name_roles=False, retain_physical_csv=False, source_column_edits=None,
            direction_alternatives=False, reported_direction_codes=False, posting_selection=None,
            transaction_text_columns=False, member_isolation=None, upload_notes=None, defer_unreadable=False,
-           structure_reading=True, source_name=""):
+           amount_sign=None, structure_reading=True, source_name="", cell_reading=True, long_numbers=True):
+    if not cell_reading:
+        # The historical cell reading, for the reading gate's comparison.
+        with table_import.historical_cell_reading():
+            return _parse(source, mode, mapping, suffix=suffix, feedback_profile=feedback_profile, table_profile=table_profile,
+                          reference_policy=reference_policy, verified_reference=verified_reference,
+                          _auto_event_profile=_auto_event_profile, manual_mapping_evidence=manual_mapping_evidence,
+                          confirmed_layout=confirmed_layout, intake_policy=intake_policy,
+                          pdf_member_observations=pdf_member_observations, narrative_decisions=narrative_decisions,
+                          trial_members=trial_members, transaction_status_policy=transaction_status_policy,
+                          subaccount_choice=subaccount_choice, recognize_material_feedback=recognize_material_feedback,
+                          reported_bank_name_roles=reported_bank_name_roles, retain_physical_csv=retain_physical_csv,
+                          source_column_edits=source_column_edits, direction_alternatives=direction_alternatives,
+                          reported_direction_codes=reported_direction_codes, posting_selection=posting_selection,
+                          transaction_text_columns=transaction_text_columns, member_isolation=member_isolation,
+                          upload_notes=upload_notes, defer_unreadable=defer_unreadable,
+                          amount_sign=amount_sign, structure_reading=structure_reading, source_name=source_name,
+                          long_numbers=long_numbers)
     # Never retain a previous large preview beside a newly parsed plan.
     import_preview_cache.discard()
+    if amount_sign is None:
+        amount_sign = AMOUNT_SIGN_READING
     status_option = {"transaction_status_policy": transaction_status_policy} if transaction_status_policy else {}
     try:
         if reference_policy is not None and table_profile not in table_import.VOUCHER_REFERENCE_PROFILES:
@@ -483,9 +512,10 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                             pdf_member_observations=pdf_member_observations,
                                             _trial_members=trial_members, member_isolation=member_isolation,
                                             upload_notes=upload_notes, defer_unreadable=defer_unreadable,
-                                            narrative_decisions=narrative_decisions, structure_reading=structure_reading,
+                                            narrative_decisions=narrative_decisions, amount_sign=amount_sign,
+                                            structure_reading=structure_reading, long_numbers=long_numbers,
                                             **status_option) if table_profile in table_archive.SUPPORTED_PROFILES
-                        else table_import.parse(source, suffix=suffix, mode=mode, mapping=mapping,
+                        else _standalone_table(source, suffix=suffix, mode=mode, mapping=mapping,
                                                 profile=table_profile,
                                                 voucher_reference=reference_policy is not None,
                                                 _manual_mapping_evidence=manual_mapping_evidence,
@@ -497,7 +527,9 @@ def _parse(source, mode=None, mapping=None, *, suffix=None, feedback_profile=Non
                                                 _direction_alternatives=direction_alternatives,
                                                 _reported_direction_codes=reported_direction_codes,
                                                 _ordinary_source_posting=True, _posting_selection=posting_selection,
+                                                _amount_sign=amount_sign,
                                                 _structure_reading=structure_reading, _source_name=source_name,
+                                                _long_numbers=long_numbers,
                                                 _trial_xlsx=(intake_policy == _INTAKE_POLICY and _auto_event_profile
                                                              and table_profile == table_import.VOUCHER_REFERENCE_PROFILE
                                                              and suffix == ".xlsx"),
@@ -739,6 +771,11 @@ def _remember_history_admission(request, plan):
 def _table_history_conflicts(plan, rows, stats, conflicting, *, basis=table_import.HISTORY_CONFLICT_BASIS,
                              reason="同一来源已存在不同资金解释，本次未新增流水，防止重复累计", named=None):
     """Hold rows as unresolved; ``named`` gives some their own (reason code, text) instead of conflicting_field."""
+    linked = plan.get(READING_HISTORY_LINKS) or {}
+    if linked and conflicting and reason != table_import.READING_HISTORY_REASON:
+        # A row an earlier structure reading registered as the same money is
+        # that flow again (F75): only its text or balance differs.
+        conflicting = {number for number in conflicting if number not in linked}
     if not conflicting:
         return
     _note_history_admission(plan, conflicting, basis, rows)
@@ -877,6 +914,129 @@ def _bind_archive_header_history(case_id, plan, rows, stats, source):
                 or bridged in bridge and bridge[bridged] != value):
             conflicting.add(number)
     _table_history_conflicts(plan, rows, stats, conflicting, basis=table_import.ARCHIVE_HISTORY_CONFLICT_BASIS)
+
+
+# Plan key: {record number: flow id} of rows an earlier structure reading
+# registered as the same money with other text or balance (F75).
+READING_HISTORY_LINKS = "_reading_history_links"
+
+
+def _reading_facts(row):
+    """The money facts a structure reading must agree on: time, amount, currency and both accounts."""
+    from .import_posting_overlap import _key
+    return _key({**row, "currency": row.get("currency") or "CNY"})
+
+
+def _bind_reading_history(case_id, plan, rows, stats):
+    """A row an earlier structure reading registered as other money is held (F75).
+
+    When a member (path and digest) of this upload was registered by a source
+    still active under another table structure reading (an earlier version,
+    or none), other money, or a transaction where that source recorded a
+    total, footer or other non-transaction line, is held under the existing
+    history interception: withdraw the old source, then upload again.
+
+    Only a source that records an earlier structure reading (v1) is compared
+    by money facts alone (time, amount, currency, both accounts, money or
+    not): the same money read with other text or balance (a column the new
+    reading names) is the registered flow again, written as its duplicate.
+    A source that records no reading (another profile or mapping) keeps every
+    fact: any difference is held, as the other history checks hold it.
+    """
+    from app.table_cancellation_links import active_support_sql
+    structure = table_structure_reading
+    if not rows or not plan.get(structure.PLAN_FLAG):
+        return
+    records = plan["records"]
+    members = [(member["member_path"], member["sha256"]) for member in plan["members"]]
+    wanted = ",".join("(?,?)" for _ in members)
+    fields = table_import.STORED_FLOW_FIELDS
+    cursor = db.con().execute(f"""
+        select r.member_path,r.source_row,json_extract_string(i.readings_json,'$.{structure.RECEIPT_KEY}'),f.id,
+               {','.join('f.' + field for field in fields)}
+        from import_records r
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        join (values {wanted}) wanted(member_path,sha256) on wanted.member_path=m.member_path and wanted.sha256=m.sha256
+        join import_sources i on i.case_id=r.case_id and i.source_id=r.source_id
+        left join flow_sources s on s.case_id=r.case_id and s.source_id=r.source_id and s.source_row=r.record_no
+        left join flows f on f.case_id=s.case_id and f.id=s.flow_id
+        where r.case_id=? and (f.id is not null or r.disposition in ('non_transaction','auxiliary'))
+          and coalesce(json_extract_string(i.readings_json,'$.{structure.RECEIPT_KEY}'),'')<>?
+          and {active_support_sql('i')}
+        """, [value for member in members for value in member] + [case_id, structure.POLICY])
+    batch = cursor.fetchmany(1024)
+    if not batch:
+        return
+    store = plan.get("_plan_store")
+    requested = store.mapping() if store is not None else {}
+    for row in rows:
+        record = records[row["_source_row"] - 1]
+        requested[record["member_path"], record["source_row"]] = row
+    conflicting = store.mapping() if store is not None else set()
+    links = {}
+    while batch:
+        for path, position, recorded, flow_id, *facts in batch:
+            row = requested.get((path, position))
+            if row is None:
+                continue
+            stored = dict(zip(fields, facts))
+            if flow_id is None or _reading_facts(stored) != _reading_facts(row):
+                conflicting.add(row["_source_row"])
+            elif importer._row_key(stored) != importer._row_key(row, default_currency="CNY"):
+                if recorded:
+                    links[row["_source_row"]] = flow_id
+                else:
+                    conflicting.add(row["_source_row"])
+        batch = cursor.fetchmany(1024)
+    if links:
+        plan[READING_HISTORY_LINKS] = {position: flow for position, flow in links.items() if position not in conflicting}
+    _table_history_conflicts(plan, rows, stats, conflicting, reason=table_import.READING_HISTORY_REASON)
+
+
+def _bind_occurrence_history(case_id, plan, rows, stats):
+    """The same physical occurrence read again with other facts is not a second payment.
+
+    Review of 9874ead (high): a directory or evidence import keys its rows by
+    their physical occurrence and their facts, so a row a newer reading reads
+    differently (a summary formula's stored result for its text, say) would
+    be booked again. A row whose occurrence already has an active flow with
+    other facts is held as conflicting_field, as the single-file route holds
+    a new interpretation of its row (_bind_table_history).
+    """
+    if not rows or plan["profile"] not in evidence_resolution.OCCURRENCE_PROFILES:
+        return
+    digests = sorted({member["sha256"] for member in plan["members"]})
+    if not digests:
+        return
+    fields = (*table_import.STORED_FLOW_FIELDS, "self_account", "self_name")
+    profiles = sorted(evidence_resolution.OCCURRENCE_PROFILES)
+    cursor = db.con().execute(f"""
+        select m.sha256,r.source_row,json_extract_string(r.details_json,'$.occurrence_scope'),
+               {','.join('v.' + field for field in fields)}
+        from import_records r
+        join import_members m on m.case_id=r.case_id and m.source_id=r.source_id and m.member_path=r.member_path
+        join import_sources i on i.case_id=r.case_id and i.source_id=r.source_id
+        join import_source_operations op on op.case_id=r.case_id and op.source_id=r.source_id and op.active
+        join flow_sources f on f.case_id=r.case_id and f.source_id=r.source_id and f.source_row=r.record_no
+        join flows v on v.case_id=f.case_id and v.id=f.flow_id
+        where r.case_id=? and r.disposition in ('imported','duplicate')
+          and m.sha256 in (select unnest(?::varchar[])) and i.parser_version in (select unnest(?::varchar[]))
+        """, [case_id, digests, profiles])
+    registered = {}
+    while batch := cursor.fetchmany(1024):
+        for digest, position, scope, *values in batch:
+            stored = dict(zip(fields, values))
+            registered.setdefault((evidence_resolution.occurrence_key(digest, position), scope or ""), set()).add(
+                (importer._row_key(stored), stored["self_account"] or "", stored["self_name"] or ""))
+    if not registered:
+        return
+    conflicting = set()
+    for row in rows:
+        facts = registered.get((row.get("_occurrence_key"), row.get("_occurrence_scope") or ""))
+        if facts is not None and (importer._row_key(row, default_currency="CNY"), row.get("self_account") or "",
+                                  row.get("self_name") or "") not in facts:
+            conflicting.add(row["_source_row"])
+    _table_history_conflicts(plan, rows, stats, conflicting)
 
 
 def _bind_table_history(case_id, plan, rows, stats):
@@ -1103,8 +1263,12 @@ def _bind_table_plan_history(case_id, parsed, *, source=None):
                 plan.pop("_trial_occurrence_links", None)
         evidence_resolution.reject_historical_overlap(case_id, plan)
     if case_id is not None and plan is not None:
+        # A row an earlier structure reading registered differently names
+        # its own remedy (withdraw the old source), ahead of the generic hold.
+        _bind_reading_history(case_id, plan, rows, stats)
         _bind_archive_header_history(case_id, plan, rows, stats, source)
         _bind_stored_cancellation_history(case_id, plan, rows, stats, source)
+        _bind_occurrence_history(case_id, plan, rows, stats)
     if case_id is not None and plan is not None and plan["profile"] in table_import.SUPPORTED_PROFILES:
         _bind_table_history(case_id, plan, rows, stats)
         return
@@ -1236,6 +1400,8 @@ def _table_summary(plan, filename=None):
     # rows were all left as an unknown table, is listed as not imported.
     headerless = {document["member_path"]: document["sheet"] for document in plan["documents"]
                   if document.get("sheet") and "role" not in document and document.get("header_row") is None}
+    # Rows counted with a question attached (a total its rows do not make, F75).
+    questions = plan.get(table_import.table_structure_reading.TOTAL_QUESTION_COUNT, 0)
     if headerless:
         counts = dict.fromkeys(headerless, 0)
         for record in plan["records"]:
@@ -1259,6 +1425,8 @@ def _table_summary(plan, filename=None):
             **({"column_regions": plan["column_regions"]} if plan.get("column_regions") else {}),
             **({"member_failures": failures} if failures else {}),
             **({"documents_kept": kept} if kept else {}),
+            **({"question_counts": {table_import.table_structure_reading.TOTAL_QUESTION_FIELD: questions}}
+               if questions else {}),
             "mapping_evidence": [{key: str(value) for key, value in entry.items()}
                                  for entry in plan["mapping_evidence"]],
             "unsupported_attachments": stats["reason_counts"].get("unsupported_attachment", 0),
@@ -1454,7 +1622,8 @@ def _table_mapping(mode, mapping, columns, *, profile, reject_nonposting_amounts
 
 def _feedback_summary(plan):
     stats = plan["stats"]
-    return {"profile": plan["profile"], "record_total": len(plan["records"]),
+    return {"profile": plan["profile"],
+            "record_total": sum(not feedback_import.is_attachment(record) for record in plan["records"]),
             "transaction_total": stats["total"], "accepted": len(plan["rows"]),
             "review": stats["review"], "non_transaction": stats["non_transaction"],
             "non_monetary": stats["non_monetary"], "unresolved": stats["unresolved"],
@@ -1464,7 +1633,9 @@ def _feedback_summary(plan):
             "review_examples": [{k: r[k] for k in ("member_path", "source_row", "reason_code")}
                                 for r in plan["records"] if r["disposition"] == "review"][:10],
             "unresolved_examples": [{k: r[k] for k in ("member_path", "source_row", "reason_code")}
-                                    for r in plan["records"] if r["disposition"] == "unresolved"][:10]}
+                                    for r in plan["records"] if r["disposition"] == "unresolved"
+                                    and not feedback_import.is_attachment(r)][:10],
+            **({"not_imported": plan["not_imported"]} if plan.get("not_imported") else {})}
 
 
 def _feedback_profile(session):
@@ -1863,7 +2034,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             try:
                 parsed = _parse(source, suffix=suffix, table_profile=table_profile, posting_selection=financial_scope,
                                 source_name=filename,
-                                feedback_profile=feedback_import.MICROSECOND_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
+                                feedback_profile=feedback_import.SIGNED_EVIDENCE_PROFILE if resolve_evidence and suffix == ".zip" and table_profile is None else None,
                                 _auto_event_profile=table_profile in table_import.CLOSED_BANK_SUCCESSORS,
                                 intake_policy=_INTAKE_POLICY if intake_trial else None,
                                 pdf_member_observations=pdf_member_observations, narrative_decisions=intake_trial,
@@ -1941,7 +2112,7 @@ def _upload_sync(cancelled, case_id, source, filename, surface, resolve_evidence
             request = {"_table_profile": plan["profile"],
                        SOURCE_CURRENCY_INTERPRETATION_KEY: SOURCE_CURRENCY_INTERPRETATION_VERSION,
                        POSTING_IDENTITY_KEY: POSTING_IDENTITY_VERSION,
-                       table_structure_reading.SESSION_KEY: table_structure_reading.VERSION}
+                       READINGS_KEY: _current_readings()}
             _remember_bank_name_policy(request, plan)
             _remember_direction_policies(request, plan)
             _remember_source_posting_holds(request, plan)
@@ -2133,7 +2304,10 @@ def _reference_non_number_facts(rows):
 def _reading_options(session, request):
     """Read a saved session's source as its preview did: by its file name and its reading (L9)."""
     return {"source_name": session["filename"],
-            "structure_reading": request.get(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION,
+            "structure_reading": _session_reading(request, table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION,
+            # L8: and by its amount-sign reading.
+            "amount_sign": table_amount_sign.session_read(request),
+            "long_numbers": _session_reading(request, long_number_reading.RECEIPT_KEY) == long_number_reading.VERSION,
             **_member_reading_options(request)}
 
 
@@ -2476,9 +2650,9 @@ def _repreview(case_id, import_id, body, surface, *, apply_physical_layout=False
                 request.update(mode=parsed[2], mapping=parsed[3], _table_overrides=overrides,
                                _manual_mapping_evidence_v1=overrides)
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = SOURCE_CURRENCY_INTERPRETATION_VERSION
-                request[table_structure_reading.SESSION_KEY] = table_structure_reading.VERSION
                 from .import_posting_overlap import POSTING_IDENTITY_KEY, POSTING_IDENTITY_VERSION
                 request[POSTING_IDENTITY_KEY] = POSTING_IDENTITY_VERSION
+                request[READINGS_KEY] = _current_readings()
                 if table_plan := parsed[0].attrs.get("table_plan"):
                     _remember_bank_name_policy(request, table_plan)
                     _remember_direction_policies(request, table_plan)
@@ -2600,6 +2774,11 @@ def _mark_mains(cid, receipt, request):
     for account, name in mains.items():
         marked = mark_automatic(cid, account, name)
         receipt["main_detected"].append({"account": marked["account"], "name": marked["name"]})
+    # A batch with no own column (a two-ended table among them) names its main
+    # account by the share rule on commit; the button only runs it again (F29).
+    if found := detect_without_own_column(cid, int(receipt["batch_id"])):
+        if found["account"] not in {item["account"] for item in receipt["main_detected"]}:
+            receipt["main_detected"].append({"account": found["account"], "name": found["name"], "basis": found["basis"]})
 
 
 def _receipt(raw):
@@ -2609,7 +2788,7 @@ def _receipt(raw):
             "self_accounts_count": raw.get("self_accounts_count", 0), "main_matched": raw.get("main_matched", []),
             "accounts_in_batch": raw.get("accounts_in_batch", 0), "main_detected": raw.get("main_detected", [])}
     for key in ("feedback", "table_summary", "source_id", "resolution", "layout_decision", "rows_corrected", "source_corrections",
-                "readings"):
+                "trace_skipped", "trace_withdrawn", "readings"):
         if key in raw:
             result[key] = raw[key]
     return result
@@ -2620,15 +2799,19 @@ def _structure_reading_profile(parsed):
     return plan.get("profile") in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES)
 
 
-def _reading_outcome(parsed):
-    """Each record's disposition and each written row, whole, in source order.
+def _reading_outcome(parsed, details=frozenset()):
+    """Each record's disposition, its ``details`` keys, and each written row, whole, in source order.
 
     A row is compared by every field it writes (all but the parser's private
-    keys), with its source sheet and row.
+    keys), with its source sheet and row. Of a record's details only those
+    the user sees as its outcome are compared (_READING_DETAILS), never a
+    basis written as explanation.
     """
     frame, _sheet, _mode, _mapping, rows, _stats = parsed
     plan = frame.attrs.get("table_plan") or {}
-    records = sorted((record["member_path"], record["source_row"], record["disposition"], record["reason_code"])
+    keys = sorted(details)
+    records = sorted((record["member_path"], record["source_row"], record["disposition"], record["reason_code"],
+                      tuple(str((record.get("details") or {}).get(key)) for key in keys))
                      for record in plan.get("records", ()))
     facts = sorted(json.dumps({key: str(value) for key, value in row.items()
                                if not key.startswith("_") or key in ("_source_sheet", "_source_row")},
@@ -2637,22 +2820,144 @@ def _reading_outcome(parsed):
     return records, facts
 
 
-def _refuse_changed_reading(parsed, former):
-    """409 table_structure_repreview when the former reading reads the source otherwise (B4).
+# The session-level readings, by the name a committed source records them
+# (importer.SOURCE_READINGS): the current version, and the code a session
+# saved before it gets when the reading changes its rows. S0 and S2b add
+# their readings here.
+READINGS_KEY = "_readings"
+_READING_GATES = {
+    table_import.CELL_READING_RECEIPT_KEY: (table_import.CELL_READING_VERSION, "cell_reading_repreview"),
+    table_structure_reading.RECEIPT_KEY: (table_structure_reading.VERSION, table_structure_reading.REPREVIEW),
+    table_amount_sign.RECEIPT_KEY: (table_amount_sign.VERSION, table_amount_sign.REPREVIEW),
+    long_number_reading.RECEIPT_KEY: (long_number_reading.VERSION, long_number_reading.REPREVIEW),
+}
+# The record details each reading's comparison includes: what a record shows
+# as its outcome (review of 26da7f0). Explanations such as currency_basis or
+# direction_basis are not compared.
+_OUTCOME_DETAILS = frozenset({"validation_issues", "financial_effect", "reversal_role", "reversal_pair_row",
+                              "possible_reversal_pair", "amount_sign_question", "source_book_kind"})
+_READING_DETAILS = {name: _OUTCOME_DETAILS for name in _READING_GATES}
+# Structure reading v2 (F75) marks a counted row that reads like a total its
+# page does not make (total_line_question); a held total is its own reason
+# code (total_line_pending), compared with every record's reason.
+_READING_DETAILS[table_structure_reading.RECEIPT_KEY] = _OUTCOME_DETAILS | {table_structure_reading.TOTAL_QUESTION_FIELD}
+# The amount-sign reading's dots, pairs and questions (table_amount_sign.COMPARED_DETAILS).
+_READING_DETAILS[table_amount_sign.RECEIPT_KEY] = _OUTCOME_DETAILS | table_amount_sign.COMPARED_DETAILS
 
-    A session saved before the structure reading was previewed by the former
-    reading; any record or written fact the current reading changes, or a
-    former reading that no longer reads the source, needs a new preview.
+
+def _reading_details(names):
+    return frozenset().union(*(_READING_DETAILS[name] for name in names))
+
+
+def _reading_off(name, request):
+    """The parse options that read the source by the session's own reading ``name``.
+
+    Each reading turns only itself back, so a change is attributed to the
+    reading that made it (review of 0f2fd7e). A session with no cell reading
+    compares against none; one saved under a retired version is never
+    compared (_refuse_changed_readings).
     """
-    try:
-        old = former()
-    except ServiceError:
-        raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW]) from None
-    try:
-        if _reading_outcome(old) != _reading_outcome(parsed):
-            raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW])
-    finally:
-        _close_staging(old)
+    if name == table_import.CELL_READING_RECEIPT_KEY:
+        return {"cell_reading": False}
+    if name == table_amount_sign.RECEIPT_KEY:
+        return {"amount_sign": False}
+    if name == long_number_reading.RECEIPT_KEY:
+        return {"long_numbers": False}
+    return {"structure_reading": False}
+
+
+def _readings_off(names, request):
+    """The options that read the source by all of the session's own readings ``names``."""
+    options = {}
+    for name in names:
+        options.update(_reading_off(name, request))
+    return options
+
+
+_READING_NAMES = {table_import.CELL_READING_RECEIPT_KEY: "单元格读法", table_structure_reading.RECEIPT_KEY: "表格结构读法",
+                  table_amount_sign.RECEIPT_KEY: "金额正负号的收付读法",
+                  long_number_reading.RECEIPT_KEY: long_number_reading.LABEL}
+_REPREVIEW_READINGS = "_repreview_readings"
+# Keys sessions saved before the readings dictionary carried.
+_LEGACY_READING_KEYS = {table_import.CELL_READING_RECEIPT_KEY: table_import.CELL_READING_KEY,
+                        table_structure_reading.RECEIPT_KEY: table_structure_reading.SESSION_KEY,
+                        table_amount_sign.RECEIPT_KEY: table_amount_sign.SESSION_KEY,
+                        long_number_reading.RECEIPT_KEY: long_number_reading.SESSION_KEY}
+
+
+def _current_readings():
+    return {name: version for name, (version, _code) in _READING_GATES.items()}
+
+
+def _session_reading(request, name):
+    """The version of reading ``name`` a session was prepared under, or None."""
+    readings = request.get(READINGS_KEY)
+    if isinstance(readings, dict) and name in readings:
+        return readings[name]
+    return request.get(_LEGACY_READING_KEYS.get(name, ""))
+
+
+def _pending_readings(request):
+    """The readings a session was not prepared under in their current version."""
+    return [name for name, (version, _code) in _READING_GATES.items() if _session_reading(request, name) != version]
+
+
+def _refuse_changed_readings(parsed, request, pending, former, import_id):
+    """One 409 when a reading the session predates reads the source otherwise (B4).
+
+    Each pending reading is compared on its own, the others current (every
+    record's disposition and every written fact), and then all of them
+    together, all before a code is chosen: one changed reading gives its own
+    code; several, or only their combination, give reading_repreview naming
+    them. A session saved under a retired interim cell reading (1-6) counts
+    as changed without a comparison.
+    """
+    changed, compared = [], []
+    plan = parsed[0].attrs.get("table_plan")
+
+    def differs(names):
+        try:
+            old = former(**_readings_off(names, request))
+        except ServiceError:
+            return True
+        details = _reading_details(names)
+        try:
+            return _reading_outcome(old, details) != _reading_outcome(parsed, details)
+        finally:
+            _close_staging(old)
+
+    for name in pending:
+        if name == table_structure_reading.RECEIPT_KEY and not _structure_reading_profile(parsed):
+            continue
+        if name == table_amount_sign.RECEIPT_KEY and table_amount_sign.AFFECTED not in (plan or {}):
+            continue  # The amount-sign reading did not read this source (a frozen profile).
+        if name == long_number_reading.RECEIPT_KEY and not long_number_reading.applies(plan):
+            continue  # No workbook: the long-number reading cannot read it otherwise.
+        if name == table_import.CELL_READING_RECEIPT_KEY:
+            if plan is None:
+                continue
+            if _session_reading(request, name) in table_import.RETIRED_CELL_READINGS:
+                changed.append(name)
+                continue
+        compared.append(name)
+        if differs([name]):
+            changed.append(name)
+    if not changed and len(compared) > 1 and differs(compared):
+        # No reading changes the rows alone, but together they do.
+        changed = compared
+    if changed:
+        _refuse_readings(changed, request, import_id)
+
+
+def _refuse_readings(changed, request, import_id):
+    """409 for the changed readings: one gives its own code, several reading_repreview naming them."""
+    if len(changed) == 1:
+        code = _READING_GATES[changed[0]][1]
+        raise ServiceError(409, code, _errors[code])
+    # The job's message names them (_progress).
+    db.x("update import_sessions set request_json=? where import_id=?",
+         [_json({**request, _REPREVIEW_READINGS: list(changed)}), import_id])
+    raise ServiceError(409, "reading_repreview", _errors["reading_repreview"])
 
 
 def _run(import_id):
@@ -2711,28 +3016,35 @@ def _run(import_id):
                         parsed = import_preview_cache.take(import_preview_cache.key(session, _table_profile(session), overrides))
                 except (OSError, ValueError):
                     raise import_validation.IntegrityError("preview scratch failed integrity verification") from None
-                former_session = (is_table and request.get(table_structure_reading.SESSION_KEY)
-                                  != table_structure_reading.VERSION)
-                former = lambda: _parse(source, run_mode, run_mapping, **{**run_options, "structure_reading": False})
+                pending = _pending_readings(request) if is_table else []
+
+                def former(**off):
+                    source.seek(0)
+                    return _parse(source, run_mode, run_mapping, **{**run_options, **off})
                 if parsed is None:
                     try:
                         parsed = _parse(source, run_mode, run_mapping, **run_options)
                     except ServiceError:
-                        if not former_session or profile not in (*table_import.READING_PROFILES,
-                                                                 *table_import.ARCHIVE_STRUCTURE_PROFILES):
+                        # The current readings no longer read what the
+                        # session's own previewed (B4): a new preview, unless
+                        # those fail too. Which pending reading fails cannot
+                        # be told, so several are named together (review of
+                        # 26da7f0).
+                        # The amount-sign reading only reinterprets rows a
+                        # parse read; it never makes a source unreadable,
+                        # nor does the long-number reading.
+                        concerned = [name for name in pending if name not in (
+                                         table_amount_sign.RECEIPT_KEY, long_number_reading.RECEIPT_KEY) and (
+                                     name != table_structure_reading.RECEIPT_KEY
+                                     or profile in (*table_import.READING_PROFILES, *table_import.ARCHIVE_STRUCTURE_PROFILES))]
+                        if not concerned:
                             raise
-                        # The current reading no longer reads what the former
-                        # one previewed (B4): a new preview, unless the former
-                        # reading fails too.
-                        source.seek(0)
-                        _close_staging(former())
-                        raise ServiceError(409, table_structure_reading.REPREVIEW,
-                                           _errors[table_structure_reading.REPREVIEW]) from None
-                if former_session and _structure_reading_profile(parsed):
-                    # A ready saved before the structure reading commits only
-                    # what its own reading previewed (B4).
-                    source.seek(0)
-                    _refuse_changed_reading(parsed, former)
+                        _close_staging(former(**_readings_off(concerned, request)))
+                        _refuse_readings(concerned, request, import_id)
+                if pending:
+                    # A ready saved before a reading commits only what its own
+                    # readings previewed (B4; review of dcd789e).
+                    _refuse_changed_readings(parsed, request, pending, former, import_id)
             evidence_resolution.operation_context(parsed, session["sha256"])
             _frame, sheet, mode, mapping, rows, stats = parsed
         plan = _frame.attrs.get("feedback_plan")
@@ -2805,11 +3117,6 @@ def _run(import_id):
             from .import_posting_overlap import needs_new_preview
             if needs_new_preview(request, table_plan):
                 raise ServiceError(409, "posting_identity_repreview", _errors["posting_identity_repreview"])
-            # A ready saved before the structure reading whose rows it now
-            # reads differently needs a new preview (checked after parsing).
-            if (request.get(table_structure_reading.SESSION_KEY) != table_structure_reading.VERSION
-                    and (table_plan or {}).get(table_structure_reading.AFFECTED)):
-                raise ServiceError(409, table_structure_reading.REPREVIEW, _errors[table_structure_reading.REPREVIEW])
             if request.get(table_import.COUNTER_BANK_NAME_POLICY_KEY) == _BANK_NAME_SOURCE_ONLY_POLICY and rows:
                 raise ServiceError(409, "preview_changed", "可准备的资金记录发生变化，请重新核对预览")
             if request.get(_INTAKE_KEY) == _INTAKE_POLICY:
@@ -2836,9 +3143,10 @@ def _run(import_id):
                           "size_bytes": session["size_bytes"], "mode": mode, "mapping": mapping,
                           "sheet": sheet, "parser_version": (plan or table_plan)["profile"] if plan or table_plan else getattr(importer, "PARSER_VERSION", "funds-trace-import-v1"),
                           "row_kind": _frame.attrs.get("source_row_kind", "unknown")}
-            # The session's reading is recorded with the source, so imported
-            # data says which reading produced it after the session expires.
-            if table_plan is not None and (readings := table_structure_reading.readings_of(table_plan)):
+            # The readings the commit's parse actually read the source by are
+            # recorded with it, so imported data says which readings produced
+            # it after the session expires (review of 6a27b30, medium 5).
+            if table_plan is not None and (readings := table_import.source_readings(table_plan)):
                 provenance["readings"] = readings
             summary_snapshot = {}
             if provenance["parser_version"] in evidence_resolution.PROFILES:
@@ -2853,15 +3161,26 @@ def _run(import_id):
                     (plan or table_plan)["records"] = journal_records
                     _close_staging(parsed)
             overlap_keys=(table_plan or {}).get("_card_posting_keys",{})
+            # A row an earlier structure reading registered as the same money
+            # is written as that flow's duplicate (F75), unless the overlap
+            # check placed it itself (importer.commit_rows reading_links).
             overlap_links=(table_plan or {}).get("_card_existing_postings",{})
+            reading_links=(table_plan or {}).get(READING_HISTORY_LINKS,{})
             if overlap_keys or overlap_links:
                 active_positions={row["_source_row"] for row in rows}
                 overlap_keys={n:k for n,k in overlap_keys.items() if n in active_positions and k[3] in active_positions}
                 overlap_links={n:v for n,v in overlap_links.items() if n in active_positions}
+            reading_money=None
+            if reading_links:
+                # Read before the writer: a staged plan's rows close with it.
+                reading_money={row["_source_row"]: importer.money_facts(row) for row in rows
+                               if row["_source_row"] in reading_links}
+                reading_links={n:v for n,v in reading_links.items() if n in reading_money}
             receipt = importer.commit_rows(session["filename"], mode, rows, stats,
                                            case_id=session["case_id"], provenance=provenance,
                                            standalone_csv_keys=standalone_keys,
                                            posting_keys=overlap_keys, posting_links=overlap_links,
+                                           reading_links=reading_links,
                                            trial_occurrence_links=(table_plan or {}).get("_trial_occurrence_links"),
                                            **({"verified_reference_rows": {
                                                record["record_no"]: record["details"][table_import.VERIFIED_REFERENCE_OCCURRENCE]
@@ -2877,6 +3196,8 @@ def _run(import_id):
                 receipt["readings"] = provenance["readings"]
             db.x("insert into import_source_operations(case_id,source_id,batch_id,active) values (?,?,?,true)",
                  [session["case_id"], import_id, receipt["batch_id"]])
+            if "readings" in provenance:
+                receipt["readings"] = provenance["readings"]
             if provenance["parser_version"] in evidence_resolution.PROFILES:
                 db.x("insert into evidence_sources(case_id,source_id,batch_id,active) values (?,?,?,true)", [session["case_id"], import_id, receipt["batch_id"]])
             if provenance["parser_version"] in evidence_resolution.OCCURRENCE_PROFILES:
@@ -2895,7 +3216,11 @@ def _run(import_id):
                 _write_feedback_journal(session["case_id"], import_id, table_plan)
                 from .import_posting_overlap import record_number_cells
                 record_number_cells(session["case_id"], import_id, table_plan)
-                import_validation.verify_table_write(session["case_id"], import_id, table_plan["profile"], manifest)
+                # Positional, as every caller and wrapper of the read-back
+                # takes it; the money-only rows (F75) only when there are any.
+                import_validation.verify_table_write(
+                    session["case_id"], import_id, table_plan["profile"], manifest,
+                    *((reading_money,) if reading_money else ()))
                 if is_pdf_text:
                     actual = db.q_raw("""select f.self_account from flows f join flow_sources s
                         on f.case_id=s.case_id and f.id=s.flow_id where s.case_id=? and s.source_id=?
@@ -2981,6 +3306,39 @@ def _run(import_id):
         # request of this process publishes it once this thread has exited.
         with _unreported_lock:
             _unreported[import_id] = threading.current_thread()
+        # Destinations between main accounts the rule proves are drawn without a
+        # click (F31). Its own transaction: a failure never undoes the import.
+        # Only this batch's steps are considered, and a record the user removed
+        # from the canvas is never put back. A batch past the step limit is
+        # owed and completed by the refresh in chunks; its receipt says so, and
+        # how many automatically drawn steps this batch took off the canvas.
+        try:
+            from . import tracing
+            with db.transaction():
+                # Steps traced on the ledgers this batch changed are decided again (M1), then its new steps are registered.
+                withdrawn = tracing.after_import(session["case_id"], int(receipt["batch_id"]))
+                traced = tracing.between_mains(session["case_id"], int(receipt["batch_id"]),
+                                               [item["account"] for item in receipt.get("main_detected", [])],
+                                               owe=True, import_id=import_id)
+                if traced["skipped"] is not None:
+                    receipt["trace_skipped"] = {"steps": traced["skipped"], "limit": tracing.BATCH_STEP_LIMIT}
+                if withdrawn:
+                    receipt["trace_withdrawn"] = {"steps": withdrawn}
+                if traced["skipped"] is not None or withdrawn:
+                    db.x("update import_sessions set result_json=? where import_id=? and owner_token=?",
+                         [_json(receipt), import_id, OWNER_TOKEN])
+            if traced["skipped"] is not None:
+                # The owed steps are drawn in the background right away, chunk by chunk.
+                tracing.refresh_later(session["case_id"])
+        except Exception as error:
+            diagnostics.record("import_trace_failed", error=error, import_id=import_id)
+            # The import stands; its tracing waits for the next start or opening of the case.
+            try:
+                with db.transaction():
+                    tracing.mark_stale(session["case_id"], int(receipt["batch_id"]), import_id,
+                                       [item["account"] for item in receipt.get("main_detected", [])])
+            except Exception as marking:
+                diagnostics.record("import_trace_mark_failed", error=marking, import_id=import_id)
         # Report completion only after the data commit has returned.
         with db.transaction():
             db.x("""update import_sessions set stage='done',updated_at=? where import_id=? and owner_token=?
@@ -3031,6 +3389,30 @@ def _previous_ordinary_money(session, stored, profile):
                                                    "reference_policy", _REFERENCE_COLUMNS_TRIAL)))
 
 
+def _standalone_table(source, **options):
+    """Parse one table upload. A complete 32-column bank feedback CSV is read
+    with the same strict reversal pairing as inside an archive (review H1,
+    甲): format, not carrier, decides; its pairs are stated as D6 pairs."""
+    if options.get("suffix", "").lower() != ".csv" or not options.get("_amount_sign"):
+        return table_import.parse(source, **options)
+    options["_strict_pairing"] = frozenset({table_import.BANK_FEEDBACK_32_COLUMNS})
+    plan = table_import.parse(source, **options)
+    # A complete 32-column header always carries its pairing hand-off, even
+    # when the reading decides nothing itself (review NOFALL).
+    if table_amount_sign.FALLBACK not in plan:
+        return plan
+    if isinstance(source, (bytes, bytearray, memoryview)):
+        payload = bytes(source)
+    else:
+        source.seek(0)
+        payload = source.read()
+
+    def reparse(overrides):
+        return table_import.parse(io.BytesIO(payload), **options, _amount_sign_overrides=overrides)
+    from app import table_cancellations
+    return table_cancellations.resolve_strict(plan, payload, reparse, record=False)
+
+
 def _previous_money_equivalent(session, stored, columns, profile, manifest):
     if (not manifest or session["surface"] != "v1" or profile != table_import.VOUCHER_REFERENCE_PROFILE
             or not _previous_ordinary_money(session, stored, profile)):
@@ -3052,7 +3434,8 @@ def _previous_money_equivalent(session, stored, columns, profile, manifest):
             plan = table_import.parse(original, suffix=session["suffix"], profile=profile,
                                       mode=session["mode"] if overrides else None, mapping=mapping if overrides else None,
                                       _auto_event_profile=True, _manual_mapping_evidence=overrides, _prove_previous_money=True,
-                                      _structure_reading=stored.get(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION,
+                                      _amount_sign=table_amount_sign.session_read(stored),
+                                      _structure_reading=_session_reading(stored, table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION,
                                       _source_name=session["filename"])
     except table_import.TableImportError:
         return False
@@ -3196,10 +3579,11 @@ def _equivalent_endpoint_ready(original, session, stored, profile, updated, mani
     mapping = json.loads(session["mapping_json"]) if overrides else None
     mode = session["mode"] if overrides else None
     options = dict(suffix=session["suffix"], mode=mode, mapping=mapping,
-                   _structure_reading=stored.get(table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION,
+                   _structure_reading=_session_reading(stored, table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION,
                    _source_name=session["filename"],
                    voucher_reference=stored.get("reference_policy") is not None,
-                   reference_policy=stored.get("reference_policy"), _manual_mapping_evidence=overrides)
+                   reference_policy=stored.get("reference_policy"), _manual_mapping_evidence=overrides,
+                   _amount_sign=table_amount_sign.session_read(stored))
     try:
         plans = [table_import.parse(original, profile=version, **options) for version in (profile, updated)]
     except table_import.TableImportError:
@@ -3384,8 +3768,8 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                     with _source(session, snapshot=True) as original:
                         try:
                             updated = table_import.reported_endpoint_repreview_profile(
-                                original, session["suffix"], structure_reading=stored.get(
-                                    table_structure_reading.SESSION_KEY) == table_structure_reading.VERSION)
+                                original, session["suffix"], structure_reading=_session_reading(
+                                    stored, table_structure_reading.RECEIPT_KEY) == table_structure_reading.VERSION)
                         except table_import.TableImportError as exc:
                             raise ServiceError(409, "preview_changed", "原件端点作用域未核准，请重新核对") from exc
                         if updated and not _equivalent_endpoint_ready(original, session, stored, profile, updated, manifest):
@@ -3414,8 +3798,10 @@ def _commit(case_id, import_id, body, surface, *, trial_roles=False, start=True,
                 request[_HISTORY_ADMISSION] = stored[_HISTORY_ADMISSION]
             if SOURCE_CURRENCY_INTERPRETATION_KEY in stored:
                 request[SOURCE_CURRENCY_INTERPRETATION_KEY] = stored[SOURCE_CURRENCY_INTERPRETATION_KEY]
-            if table_structure_reading.SESSION_KEY in stored:
-                request[table_structure_reading.SESSION_KEY] = stored[table_structure_reading.SESSION_KEY]
+            for key in (READINGS_KEY, table_import.CELL_READING_KEY, table_structure_reading.SESSION_KEY,
+                        table_amount_sign.SESSION_KEY, long_number_reading.SESSION_KEY):
+                if key in stored:
+                    request[key] = stored[key]
             if _stored_bank_name_policy(stored):
                 request[table_import.COUNTER_BANK_NAME_POLICY_KEY] = stored[table_import.COUNTER_BANK_NAME_POLICY_KEY]
             if _stored_direction_alternatives(stored):
@@ -3525,6 +3911,9 @@ def _progress(case_id, import_id, surface):
         raise ServiceError(404, "import_job_not_found", "导入任务不存在，请确认已开始导入")
     stage, error_code = session["stage"], session["error_code"]
     error = _errors.get(error_code, _messages["error"]) if stage == "error" else None
+    if error and error_code == "reading_repreview":
+        names = json.loads(session["request_json"] or "{}").get(_REPREVIEW_READINGS) or []
+        error += "（涉及：" + "、".join(_READING_NAMES.get(name, name) for name in names) + "）" if names else ""
     result = {"import_id": import_id, "stage": stage, "done": session["done"], "total": session["total"],
               "message": error or _messages[stage],
               "result": json.loads(session["result_json"]) if session["result_json"] and stage == "done" else None,
@@ -3650,8 +4039,9 @@ def withdraw_source(case_id, source_id, expected_batch_id):
             raise ServiceError(409, "source_operation_changed", "该原件的导入状态已变化，请重新核对文件信息。")
         if db.q_raw("select 1 from import_sessions where case_id=? and stage in ('parsing','importing') limit 1", [cid]):
             raise ServiceError(409, "import_in_progress", "请在当前案件的导入结算后撤回。")
-        _withdraw_batch(cid, batch_id)
-        return {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id)}
+        withdrawn = _withdraw_batch(cid, batch_id)
+        return {"case_id": str(cid), "source_id": source_id, "batch_id": str(batch_id),
+                **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 
 
 def withdraw_batch(case_id, batch_id):
@@ -3659,8 +4049,9 @@ def withdraw_batch(case_id, batch_id):
     # the withdrawal reads every committed session as the import left it.
     _report_committed()
     with db.transaction():
-        _withdraw_batch(_cid(case_id), batch_id)
-    return {"ok": True}
+        withdrawn = _withdraw_batch(_cid(case_id), batch_id)
+    # Automatically drawn steps the withdrawal took off the canvas are said, as on import (Mid 1).
+    return {"ok": True, **({"trace_withdrawn": {"steps": withdrawn}} if withdrawn else {})}
 
 
 def _withdraw_batch(case_id, batch_id):
@@ -3690,6 +4081,10 @@ def _withdraw_batch(case_id, batch_id):
     # batch_id is retained storage ownership, not the historical receipt.
     # Unlinked legacy imports keep their existing deletion behavior; never
     # infer another operation from filenames or resurrect removed facts.
+    removed = [row["id"] for row in db.q("select id from flows where batch_id=? and case_id=?", [batch_id, case_id])]
+    from . import tracing
+    changed = tracing.changed_records(case_id, "batch_id=?", [batch_id])
+    touched = {account for item in changed for account in item["accounts"]}
     db.x("delete from tracked_flows where case_id=? and flow_id in "
          "(select id from flows where batch_id=? and case_id=?)", [case_id, batch_id, case_id])
     from app import source_ledger
@@ -3713,6 +4108,10 @@ def _withdraw_batch(case_id, batch_id):
     from app import event_resolution, analysis_snapshot
     event_resolution.rebuild(case_id, changed_sources=changed_sources)
     analysis_snapshot.invalidate(case_id)
+    # The dots and receipts that name a withdrawn record go with it; the
+    # anchors they left are decided again on the remaining ledger (F31, F32).
+    from . import tracing
+    return tracing.forget_flows(case_id, removed, touched, changed, batch_id)
 
 
 def get_source_file(case_id, source_id):

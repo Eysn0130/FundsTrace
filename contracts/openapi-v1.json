@@ -805,6 +805,35 @@
         "title": "CurrencyAmount",
         "type": "object"
       },
+      "DetectedMainAccount": {
+        "additionalProperties": false,
+        "properties": {
+          "account": {
+            "title": "Account",
+            "type": "string"
+          },
+          "basis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MainAccountBasis"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account",
+          "name"
+        ],
+        "title": "DetectedMainAccount",
+        "type": "object"
+      },
       "EventSummary": {
         "additionalProperties": false,
         "properties": {
@@ -952,6 +981,26 @@
         "title": "FeedbackMember",
         "type": "object"
       },
+      "FeedbackSkippedMember": {
+        "additionalProperties": false,
+        "description": "A package member the reader could not read; it is listed, not imported.",
+        "properties": {
+          "member_path": {
+            "title": "Member Path",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "member_path",
+          "reason"
+        ],
+        "title": "FeedbackSkippedMember",
+        "type": "object"
+      },
       "FeedbackSummary": {
         "additionalProperties": false,
         "properties": {
@@ -996,6 +1045,13 @@
           "non_transaction": {
             "title": "Non Transaction",
             "type": "integer"
+          },
+          "not_imported": {
+            "items": {
+              "$ref": "#/components/schemas/FeedbackSkippedMember"
+            },
+            "title": "Not Imported",
+            "type": "array"
           },
           "profile": {
             "title": "Profile",
@@ -1713,6 +1769,13 @@
       "FlowSourceList": {
         "additionalProperties": false,
         "properties": {
+          "account_readings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Account Readings",
+            "type": "array"
+          },
           "case_id": {
             "pattern": "^[1-9][0-9]*$",
             "title": "Case Id",
@@ -5930,7 +5993,7 @@
           },
           "main_detected": {
             "items": {
-              "$ref": "#/components/schemas/AccountIdentity"
+              "$ref": "#/components/schemas/DetectedMainAccount"
             },
             "title": "Main Detected",
             "type": "array"
@@ -6037,6 +6100,26 @@
           "total": {
             "title": "Total",
             "type": "integer"
+          },
+          "trace_skipped": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TraceSkipped"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trace_withdrawn": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TraceWithdrawn"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -6674,7 +6757,8 @@
               "source_role_unproved",
               "different_amount_currency",
               "other_ledger_correspondence",
-              "source_account_text_pending"
+              "source_account_text_pending",
+              "two_ledger_rule"
             ],
             "title": "Reason",
             "type": "string"
@@ -6721,10 +6805,21 @@
           "status": {
             "enum": [
               "excluded",
-              "pending"
+              "pending",
+              "same_by_rule"
             ],
             "title": "Status",
             "type": "string"
+          },
+          "two_ledger_rule": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportRowTwoLedgerRule"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -7030,6 +7125,36 @@
           "selected_differences"
         ],
         "title": "ImportRowReferenceCompetition",
+        "type": "object"
+      },
+      "ImportRowTwoLedgerRule": {
+        "additionalProperties": false,
+        "description": "The two-ledger rule that folded the two rows' records as one transfer; the user may answer two payments.",
+        "properties": {
+          "rule": {
+            "enum": [
+              "120s",
+              "same_day",
+              "three_day"
+            ],
+            "title": "Rule",
+            "type": "string"
+          },
+          "same_serial": {
+            "title": "Same Serial",
+            "type": "boolean"
+          },
+          "statement": {
+            "title": "Statement",
+            "type": "string"
+          }
+        },
+        "required": [
+          "rule",
+          "same_serial",
+          "statement"
+        ],
+        "title": "ImportRowTwoLedgerRule",
         "type": "object"
       },
       "ImportRuleLayoutEvidence": {
@@ -8452,6 +8577,40 @@
           "items"
         ],
         "title": "IntakeReceipt",
+        "type": "object"
+      },
+      "MainAccountBasis": {
+        "additionalProperties": false,
+        "description": "Why a batch without an own column names this main account (endpoint share, F28/F29).",
+        "properties": {
+          "columns": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Columns",
+            "type": "array"
+          },
+          "rows": {
+            "title": "Rows",
+            "type": "integer"
+          },
+          "rule": {
+            "const": "endpoint_share",
+            "title": "Rule",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "rule",
+          "rows",
+          "total",
+          "columns"
+        ],
+        "title": "MainAccountBasis",
         "type": "object"
       },
       "MirrorDecisionRequest": {
@@ -10339,6 +10498,14 @@
             "title": "Profile",
             "type": "string"
           },
+          "question_counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Counted rows with a question attached, by question.",
+            "title": "Question Counts",
+            "type": "object"
+          },
           "reason_counts": {
             "additionalProperties": {
               "type": "integer"
@@ -10380,6 +10547,41 @@
           "members"
         ],
         "title": "TableSummary",
+        "type": "object"
+      },
+      "TraceSkipped": {
+        "additionalProperties": false,
+        "description": "A batch whose steps between main accounts exceed the limit is owed: the refresh draws it in chunks.",
+        "properties": {
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "steps": {
+            "title": "Steps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "steps",
+          "limit"
+        ],
+        "title": "TraceSkipped",
+        "type": "object"
+      },
+      "TraceWithdrawn": {
+        "additionalProperties": false,
+        "description": "Automatically drawn steps this batch took off the canvas: their destinations are no longer proven.",
+        "properties": {
+          "steps": {
+            "title": "Steps",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "steps"
+        ],
+        "title": "TraceWithdrawn",
         "type": "object"
       },
       "TrialBusinessReceipt": {
@@ -11144,6 +11346,16 @@
           "source_id": {
             "title": "Source Id",
             "type": "string"
+          },
+          "trace_withdrawn": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TraceWithdrawn"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
