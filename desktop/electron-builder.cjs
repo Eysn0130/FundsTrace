@@ -23,7 +23,7 @@ module.exports = {
         { from: harnessNode, to: 'harness-node', filter: ['**/*'] },
     { from: path.join(__dirname, 'harness'), to: 'harness-adapter',
       filter: ['workbench/**', 'policy/**', 'client/**/client.js', 'client/**/package.json', 'client/**/index.js', 'runtime/verify.cjs', 'runtime/reviewed.json',
-        '*.mjs', '!tests/**', '!**/node_modules/**', '!**/*.md'] },
+        '*.mjs', 'agent-model.cjs', '!tests/**', '!**/node_modules/**', '!**/*.md'] },
     { from: panelUi, to: 'harness-adapter/ui', filter: ['**/*', '!review/**', '!**/*.md', '!**/*.tsx', '!desktop-preview.html'] }
   ],
   beforePack: async context => {
