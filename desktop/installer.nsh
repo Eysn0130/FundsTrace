@@ -206,10 +206,14 @@ Var FundsTraceInstallerFailureMessage
     nsExec::Exec `"$SYSDIR\cmd.exe" /d /c rd /s /q "\\?\$R1"`
     Pop $R0
     RMDir /r $R1
+    ; As the template does: a copied old uninstaller leaves nothing behind when the update picked another
+    ; folder. Run in place, the uninstaller and the folder stay and the new installer overwrites them.
+    Delete "$INSTDIR\${UNINSTALL_FILENAME}"
+    RMDir $INSTDIR
   ${else}
     nsExec::Exec `"$SYSDIR\cmd.exe" /d /c rd /s /q "\\?\$INSTDIR"`
     Pop $R0
-    ; Anything rd could not remove (the running uninstaller itself) goes the template's way.
+    ; Anything rd could not remove (an uninstaller run in place with _?=) goes the template's way.
     RMDir /r $INSTDIR
   ${endif}
 !macroend

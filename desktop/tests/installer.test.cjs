@@ -90,6 +90,8 @@ test('old files move aside entry by entry on update and are deleted without the 
   const [move, rollback] = updated.split('${if} $R4 != ""');
   assert.match(move, /Rename "\$INSTDIR\\\$R3" "\$R1\\\$R3"\s+\$\{if\} \$\{Errors\}\s+StrCpy \$R4 \$R3/);
   assert.match(rollback, /Rename "\$R1\\\$R3" "\$INSTDIR\\\$R3"[\s\S]*RMDir \$R1\s+Abort/, 'a busy file puts back what moved');
+  assert.match(rollback, /RMDir \/r \$R1\s+(;[^\n]*\n\s+)*Delete "\$INSTDIR\\\$\{UNINSTALL_FILENAME\}"\s+RMDir \$INSTDIR\s+\$\{else\}/,
+    'an update into another folder leaves no old uninstaller behind');
   assert.equal((hook.match(/rd \/s \/q "\\\\\?\\\$(R1|INSTDIR)"/g) || []).length, 3);
   assert.doesNotMatch(hook, /atomicRMDir/);
 });

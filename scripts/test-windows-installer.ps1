@@ -680,7 +680,7 @@ try {
         $QueryPath = (Join-Path $InstallRoot 'FundsTrace.exe').Replace('\','\\').Replace("'","\'")
         $Relaunched = $null
         # The relaunch follows a full silent replacement (~4 minutes on GitHub machines until the runtime ships archived).
-        $Deadline = [DateTime]::UtcNow.AddSeconds(360)
+        $Deadline = [DateTime]::UtcNow.AddSeconds(600)
         do {
             foreach ($Owned in @(Get-CimInstance Win32_Process -Filter "ExecutablePath='$QueryPath'")) {
                 $Process = Get-Process -Id $Owned.ProcessId -ErrorAction SilentlyContinue
