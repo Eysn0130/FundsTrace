@@ -25,6 +25,17 @@ def switched_on(monkeypatch):
     monkeypatch.setattr(host, "WINDOWS_REVIEW", True)
 
 
+@pytest.fixture
+def any_platform(monkeypatch):
+    """The unpacking and checking logic on any platform the tests run on, Linux included.
+
+    The review runs only on macOS and Windows; here it is treated as switched on for a
+    supported target, and the container is replaced by a recorder (see `_host`).
+    """
+    monkeypatch.setattr(runtime, "target", lambda: "win32-x64")
+    monkeypatch.setattr(host.ReviewHost, "_switched_on", lambda self: not self._cancelled)
+
+
 def _pack(archive, files):
     """The archive as the build makes it: files/, profile/ and the support files at its root."""
     with tarfile.open(archive, "w") as tar:
@@ -95,7 +106,7 @@ def test_unpack_takes_regular_files_and_folders_only(tmp_path):
     assert runtime.unpack(tmp_path / "small.tar", tmp_path / "cancelled", lambda: True) is False
 
 
-def test_prepare_unpacks_once_and_checks_every_time(tmp_path, monkeypatch):
+def test_prepare_unpacks_once_and_checks_every_time(any_platform, tmp_path, monkeypatch):
     checked = []
     monkeypatch.setattr(runtime, "verify", lambda files, node, profile: checked.append(files) or files / "cli")
     review_host = _host(tmp_path, _small_archive(tmp_path / "review.tar"))
@@ -117,7 +128,7 @@ def test_prepare_unpacks_once_and_checks_every_time(tmp_path, monkeypatch):
     assert review_host._container.prepared == [str((folder / "files").absolute())]
 
 
-def test_a_tree_that_fails_its_check_is_unpacked_again(tmp_path, monkeypatch):
+def test_a_tree_that_fails_its_check_is_unpacked_again(any_platform, tmp_path, monkeypatch):
     results = iter([False, True])
 
     def verify(files, node, profile):
@@ -131,7 +142,7 @@ def test_a_tree_that_fails_its_check_is_unpacked_again(tmp_path, monkeypatch):
     assert review_host.available() is None and review_host._cli is not None
 
 
-def test_two_failures_in_a_row_are_latched(tmp_path, monkeypatch):
+def test_two_failures_in_a_row_are_latched(any_platform, tmp_path, monkeypatch):
     def verify(*_args):
         raise models.ProviderError("official review installation invalid")
 
@@ -146,7 +157,7 @@ def test_two_failures_in_a_row_are_latched(tmp_path, monkeypatch):
     assert not any(entry.name.endswith(".ok") for entry in (tmp_path / "r").iterdir())
 
 
-def test_a_tree_too_deep_for_windows_paths_is_not_unpacked(tmp_path, monkeypatch):
+def test_a_tree_too_deep_for_windows_paths_is_not_unpacked(any_platform, tmp_path, monkeypatch):
     monkeypatch.setattr(runtime, "MAX_PATH", len(str(tmp_path)))
     review_host = _host(tmp_path, _small_archive(tmp_path / "review.tar"))
     review_host.prepare()
@@ -163,7 +174,7 @@ def test_nothing_is_unpacked_while_the_review_is_switched_off(tmp_path, monkeypa
     assert review_host.prepared is None and not (tmp_path / "r").exists()
 
 
-def test_cancel_during_unpack_leaves_no_marked_tree(tmp_path, monkeypatch):
+def test_cancel_during_unpack_leaves_no_marked_tree(any_platform, tmp_path, monkeypatch):
     review_host = _host(tmp_path, _small_archive(tmp_path / "review.tar"))
     monkeypatch.setattr(runtime, "unpack", lambda archive, folder, cancelled: review_host.cancel() or not cancelled())
     review_host.prepare()
