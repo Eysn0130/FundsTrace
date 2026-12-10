@@ -154,6 +154,9 @@ class ReviewHost:
     """
 
     install = SimpleNamespace(revision=runtime.UPSTREAM)
+    # The window the review profile declares for the recheck model. The gate
+    # sizes source pages against it.
+    context_window = 8192
 
     def __init__(self, files, node, profile):
         self._files, self._node, self._profile = Path(files), Path(node), Path(profile)

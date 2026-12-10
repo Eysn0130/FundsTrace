@@ -7,6 +7,7 @@ heading and cell is synthetic.
 """
 from contextlib import contextmanager
 from hashlib import sha256
+from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -94,9 +95,50 @@ def _silent_model():
             thread.join()
 
 
-def _review(replies, *, offers=ONE_PAGE, files=None, before=None, **options):
-    source = gate.Source()
-    with (_silent_model() if replies is None else gate._model(replies)) as (port, seen):
+class _Tokenizing(BaseHTTPRequestHandler):
+    """Answers /tokenize itself and relays every other request to the scripted endpoint."""
+
+    scripted = rate = None
+    counted = []
+
+    def log_message(self, *_args):
+        pass
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if self.path == "/tokenize":
+            content = json.loads(raw)["content"]
+            type(self).counted.append(len(content))
+            body, mime = json.dumps({"tokens": [1] * int(len(content) * self.rate)}).encode(), "application/json"
+        else:
+            relay = HTTPConnection("127.0.0.1", self.scripted, timeout=10)
+            relay.request("POST", self.path, raw, {"Content-Type": "application/json"})
+            body, mime = relay.getresponse().read(), "text/event-stream"
+            relay.close()
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+@contextmanager
+def _scripted_model(replies, rate=0.5):
+    with gate._model(replies) as (scripted, seen):
+        handler = type("Handler", (_Tokenizing,), {"scripted": scripted, "rate": rate, "counted": []})
+        with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+            thread.start()
+            try:
+                yield server.server_port, seen
+            finally:
+                server.shutdown()
+                thread.join()
+
+
+def _review(replies, *, offers=ONE_PAGE, files=None, before=None, rows=gate.ROWS, rate=0.5, **options):
+    source = gate.Source(rows)
+    with (_silent_model() if replies is None else _scripted_model(replies, rate)) as (port, seen):
         review_host = host.ReviewHost(files or FILES, NODE, PROFILE)
         provider = OfficialReviewProvider({gate.MODEL: ("127.0.0.1", port)}, review_host, wire.CHAT)
         if before is not None:
@@ -160,6 +202,38 @@ def test_real_harness_read_beyond_the_budget_closes_the_review():
 
     assert (done.answer, done.receipt, done.stage) == (None, None, "tool_budget_exceeded")
     assert done.reads == ["P1"]
+
+
+def _witness_estimate(rows):
+    """The client-side estimate of a one-page review: prompt, call and page at 3.5 characters a token."""
+    call = gate.TOOL + json.dumps({"page": "P1"}, separators=(",", ":"))
+    page = gate._witness_text("P1", rows)
+    return sum(-(-len(text) * 2 // 7) for text in (gate.PROMPT, call, page))
+
+
+@installed
+@pytest.mark.parametrize("size, fits", [(12600, True), (13600, False)])
+def test_page_is_sized_against_the_window_the_host_declares(size, fits):
+    rows = gate._rows_for_witness_of(size)
+    assert (_witness_estimate(rows) <= 8192 - 256 - 4096) is fits
+
+    done = _review([gate.asks("P1"), gate.says(gate.ANSWER)], rows=rows, rate=0.1)
+
+    if fits:
+        # The real client kept the registered answer allowance for a page this close to its limit.
+        assert (done.answer, done.stage) == (gate.ANSWER, "terminal_matched")
+        assert [request["max_tokens"] for request in done.seen] == [256, 256]
+    else:
+        assert (done.answer, done.receipt, done.stage) == (None, None, "witness_over_budget")
+        assert len(done.seen) == 1
+
+
+@installed
+def test_page_beyond_the_model_context_is_refused_before_the_model_reads_it():
+    done = _review([gate.asks("P1"), gate.says(gate.ANSWER)], rows=gate._rows_for_witness_of(9000), rate=1.0)
+
+    assert (done.answer, done.receipt, done.stage) == (None, None, "witness_over_budget")
+    assert len(done.seen) == 1
 
 
 @installed

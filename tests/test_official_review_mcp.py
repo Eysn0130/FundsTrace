@@ -1231,3 +1231,37 @@ def test_image_review_grants_one_read_and_refuses_a_second():
     assert (answer, provider.official_review_receipt, provider.last_review_stage) == (
         None, None, "tool_budget_exceeded")
     assert len(seen) == 2
+
+
+SUFFIX = "\n请按上面字段原样给一个JSON对象。"
+SCHEMA = {"type": "object", "additionalProperties": False, "required": ["account_column"],
+          "properties": {"account_column": {"enum": ["C17", "C18"]}}}
+
+
+def _completion(replies, script, **options):
+    """A review entered the way the three domains enter it: no source binding of its own."""
+    counted = []
+    with _model(replies) as (port, seen):
+        provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)}, Host(script, PROMPT + SUFFIX), wire.CHAT)
+        try:
+            answer = provider._completion(PROMPT, SCHEMA, on_generation=lambda: counted.append(1), **options)
+        except models.ProviderError:
+            answer = None
+    return SimpleNamespace(answer=answer, counted=counted, stage=provider.last_review_stage, seen=seen)
+
+
+def _plain(session):
+    session.connect()
+    return session.ask([{"role": "user", "content": [{"type": "text", "text": PROMPT + SUFFIX}]}], None)[1] or ""
+
+
+def test_domain_review_needs_no_source_check_and_reports_one_generation():
+    done = _completion([says(ANSWER)], _plain)
+
+    assert (done.answer, done.stage, done.counted) == (ANSWER, "terminal_matched", [1])
+
+
+def test_generation_is_not_reported_when_the_host_returns_other_text():
+    done = _completion([says(ANSWER)], lambda session: _plain(session) and json.dumps({"account_column": "C18"}))
+
+    assert (done.answer, done.stage, done.counted) == (None, "host_terminal_mismatch", [])

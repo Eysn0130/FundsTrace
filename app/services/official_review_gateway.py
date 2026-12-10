@@ -41,6 +41,13 @@ class _VersionRejected(ValueError):
     """An MCP request after the handshake that does not name the settled revision."""
 
 
+# The pinned host's model client keeps this many estimated tokens free of the
+# declared window before it lowers the answer allowance (pi-ai, 3.5 characters a token).
+_CLIENT_RESERVE = 4096
+# Tokens the chat template and the tool definition add around the counted texts.
+_TEMPLATE_ALLOWANCE = 512
+
+
 class _ReviewExchange:
     # The host's profile decides which registered name it offers the model.
     tool_names = wire.TOOL_NAMES
@@ -261,12 +268,36 @@ class _ReviewExchange:
         data = self.witness.encode()
         if len(data) > 64 * 1024:
             raise ValueError("Witness page exceeds its output allowance")
+        self._fit()
         self.tool_receipt = {"tool": self.call.name, "page": self.call.page,
                              "call_id_sha256": _digest(self.call.call_id.encode()),
                              "result_sha256": _digest(data), "headers": len(columns),
                              "data_cells": sum(cell is not None for row in rows.values() for cell in row.values()),
                              "source_sha256": scope["sha256"], "revision_sha256": evidence["revision_sha256"]}
         return data
+
+    def _fit(self):
+        """Refuse a page the review cannot carry, before the model or the host meets it.
+
+        A host that declares a context window gives two limits. Its client estimates
+        the conversation from character counts and lowers the answer allowance once
+        that estimate nears the window; the gate would refuse the lowered request,
+        so the page is refused here under its own stage. The model's real token
+        count is measured by the model server itself.
+        """
+        window = getattr(self.provider.host, "context_window", None)
+        if window is None:
+            return
+        texts = [self.prompt]
+        for call, result in [*(done[:2] for done in self.rounds), (self.call, self.witness)]:
+            texts += [call.name + models._json({"page": call.page}), result]
+        estimate = sum(-(-len(text.encode("utf-16-le")) // 7) for text in texts)
+        if estimate > window - models._PREDICT - _CLIENT_RESERVE:
+            self._refuse("witness_over_budget", "Witness page exceeds the review's conversation allowance")
+        tokens = self.provider._request(models._RECHECK, "/tokenize", {
+            "content": "\n".join(texts), "add_special": False, "parse_special": False}).get("tokens")
+        if type(tokens) is not list or len(tokens) + models._PREDICT + _TEMPLATE_ALLOWANCE > window:
+            self._refuse("witness_over_budget", "Witness page exceeds the model's context")
 
     def receipt(self, result):
         self.before_request()
@@ -350,9 +381,14 @@ class OfficialReviewProvider(models._LoopbackProvider):
             self.first_transport[tag] = proof
         return result
 
-    def _completion(self, material, schema, *, before_request=None):
-        return self._review(material + "\n请按上面字段原样给一个JSON对象。", {}, None, before_request, None,
-                            answer_schema=schema)
+    def _completion(self, material, schema, *, on_generation=None, before_request=None):
+        answer = self._review(material + "\n请按上面字段原样给一个JSON对象。", {}, None, before_request, None,
+                              answer_schema=schema)
+        # Reached only at terminal_matched: the stream named the recheck model and
+        # the host returned exactly the text that model generated.
+        if on_generation is not None:
+            on_generation()
+        return answer
 
     def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None):
         """`tool_budget` is the calling domain's grant of source reads for this one review,
