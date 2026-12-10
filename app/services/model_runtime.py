@@ -45,8 +45,11 @@ CONTEXT = 8192
 # so its batch is the full context; a smaller batch rejects wide tables on
 # /v1/systemone.
 PARAMETERS = MappingProxyType({
+    # --device none: with --op-offload on by default, a usable GPU would still
+    # take host operations even with no layers on it. CPU only.
     "common": ("--host", "127.0.0.1", "--offline", "--no-webui", "--no-slots", "--parallel", "1",
-               "--no-cache-prompt", "--ctx-size", str(CONTEXT), "--gpu-layers", "0", "--log-disable"),
+               "--no-cache-prompt", "--ctx-size", str(CONTEXT), "--gpu-layers", "0", "--device", "none",
+               "--log-disable"),
     "first": ("--batch-size", str(CONTEXT), "--ubatch-size", str(CONTEXT)),
     "per_start": ("--model", "--alias", "--port", "--threads"),
 })
@@ -184,6 +187,25 @@ def _owned_job():
         if _JOB is None and os.name == "nt":
             _JOB = _windows_job()
         return _JOB is not None or os.name != "nt"
+
+
+def _windows_exclude_from_error_reporting(name):
+    """Keep Windows Error Reporting from sending this server's crashes (and the
+    case values in its memory) anywhere, for the current user."""
+    import ctypes
+    from ctypes import wintypes
+
+    try:
+        add = ctypes.WinDLL("wer").WerAddExcludedApplication
+    except (OSError, AttributeError):
+        return False
+    add.argtypes = (wintypes.LPCWSTR, wintypes.BOOL)
+    add.restype = ctypes.c_long  # HRESULT
+    return add(name, False) == 0
+
+
+def _exclude_from_error_reporting(name):
+    return _windows_exclude_from_error_reporting(name) if os.name == "nt" else True
 
 
 def _windows_listener(port, pid):
@@ -335,7 +357,8 @@ class ModelRuntime:
     for a stub server).
     """
 
-    def __init__(self, config, *, review_host=None, owner_check=None, launcher=()):
+    def __init__(self, config, *, review_host=None, owner_check=None, launcher=(),
+                 exclude_from_error_reporting=None):
         self._server = Path(config["server"])
         self._low_memory = config["lowMemory"]
         self._weights = {role: dict(config["weights"][role]) for role in ROLES}
@@ -352,7 +375,9 @@ class ModelRuntime:
         self._closed = False
         self._failed_starts = 0
         self.last_start_failure = None
-        self._contained = self._owner_check is not None and _owned_job()
+        exclude = exclude_from_error_reporting or _exclude_from_error_reporting
+        # No model starts unless the job owns it and its crashes stay on this machine.
+        self._contained = self._owner_check is not None and _owned_job() and exclude(self._server.name)
 
     # -- state
 

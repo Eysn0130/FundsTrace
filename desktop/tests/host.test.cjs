@@ -297,6 +297,8 @@ test('distribution manifest prevents cross-platform packaging and includes host 
   assert.equal(builder.nsis.deleteAppDataOnUninstall, false);
   assert.equal(builder.win.signExecutable, false);
   assert.notEqual(builder.win.signAndEditExecutable, false, 'unsigned packaging must retain executable version resources');
+  // Windows only: the pinned llama.cpp server for the local review models, checked file by file after packing.
+  assert.deepEqual(builder.win.extraResources, [{ from: path.resolve(__dirname, '../../build/desktop/llama'), to: 'llama', filter: ['**/*'] }]);
   assert.deepEqual(builder.extraResources.slice(0, 2), [
     { from: path.resolve(__dirname, '../../build/desktop/backend/funds-trace-backend'), to: 'backend', filter: ['**/*'] },
     { from: path.resolve(__dirname, '../licenses/Apache-2.0.txt'), to: 'licenses/Analytix-Apache-2.0.txt' }

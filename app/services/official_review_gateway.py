@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 import re
 import secrets
+from time import monotonic
 from threading import Lock, Thread, Timer
 
 from . import desktop_model_trial as models, official_review_wire as wire
@@ -534,6 +535,10 @@ class OfficialReviewProvider(models._LoopbackProvider):
                 self.last_review_stage = exc.stage
                 raise models.ProviderError("official review unavailable") from None
             except (UnicodeError, ValueError, RecursionError):
+                # The Harness may end on its own once its model turn ran out of time,
+                # just before the host would have ended it: the review was interrupted.
+                if session.terminal_failure is None and monotonic() >= self.deadline:
+                    self.last_review_stage = "review_interrupted"
                 raise models.ProviderError("official review unavailable") from None
         self.last_review_stage = "terminal_matched"
         return session.answer
