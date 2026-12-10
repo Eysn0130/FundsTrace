@@ -116,7 +116,6 @@ def _key(text):
     """The comparison form: an account spelling's letters and digits (account_keys, F15), else the
     width-folded text without blanks. A signed or decimal value, wrapped or not, is never an account spelling."""
     text = str(text)
-    bare = unicodedata.normalize("NFKC", text).strip()
     unwrapped = account_keys._unwrapped(text).strip()
     key = None if _SIGNED.search(unwrapped) else account_keys.spelling_key(text)
     return ("account", key) if key else ("text", re.sub(r"\s+", "", unwrapped))
@@ -293,7 +292,7 @@ def declarations(region):
     found.sort(key=lambda item: (not any(word in item[4] for word in _DECLARED), item[0], item[1], item[2]))
     numbers = {"declared": len(found), "rows": len(region.rows)}
     if not found:
-        return Finding("表头以上与表尾没有读出户名、账号、币种等声明。", numbers, (), False)
+        return Finding("表外没有读出户名、账号、币种等声明。", numbers, (), False)
     wanted = {}
     for index, item in enumerate(found):
         wanted.setdefault(_key(item[5]), []).append(index)
@@ -323,7 +322,7 @@ def declarations(region):
     return Finding(text, numbers, tuple(cell for cells in cited[:shown_items] for cell in cells), cut)
 
 
-# The columns the chain reads: amounts, balance and own account.
+# The columns the chain reads: amounts, balance, own account and currency.
 _CHAIN_FIELDS = frozenset({"amount", "income_amt", "expense_amt", "balance", "self_account", "self_card", "currency"})
 _CHAIN_NOTES = {"no_balance_column": "本表区没有规则认定的余额列",
                 "no_own_account": "规则读不出各行的本方账号，余额链无法分账户",
@@ -458,6 +457,9 @@ def _pending_clock(details):
         except ValueError:
             return None
         return balance_chain.clock(instant.replace(tzinfo=None), True)
+    # Only a wall clock the source wrote as such; an unknown or invalid offset is not read as local time.
+    if any(value.get("basis", "source_wall_clock") != "source_wall_clock" for value in values):
+        return None
     raws = [str(value.get("wall_clock") or "").strip() for value in values]
     if len(raws) == 1:
         stamp = table_import._time(raws[0])
@@ -465,7 +467,10 @@ def _pending_clock(details):
     if len(raws) == 2:
         for date_text, clock_text in (raws, raws[::-1]):
             day, moment = table_import._time(date_text), table_financial.clock(clock_text)
-            if isinstance(day, datetime) and moment is not None and ":" not in date_text:
+            # As the rules read a date beside a clock: a date only takes the
+            # clock; a date-time stands only where it agrees with the clock.
+            if isinstance(day, datetime) and moment is not None and (
+                    table_import._date_only(date_text) or day.time() == moment):
                 return balance_chain.clock(datetime.combine(day.date(), moment))
     return None
 

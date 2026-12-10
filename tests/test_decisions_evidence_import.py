@@ -100,10 +100,16 @@ def test_signed_values_and_accounts_split_elsewhere_are_not_the_same():
     found = compare_columns(region(_M, 1, {1: "甲", 2: "乙"}, [
         (2, {1: "-100", 2: "100"}), (3, {1: "100-", 2: "100"}), (4, {1: "SYN-A1-23", 2: "SYN-A12-3"}),
         (5, {1: "SYN-A1-23", 2: "SYNA123"}), (6, {1: "1.50", 2: "1.5"}), (7, {1: "'-100", 2: "100"}),
-        (8, {1: '="-100"', 2: "100"}), (9, {1: "'6222000011112222", 2: "6222000011112222"}),
-        (10, {1: "' -100", 2: "100"}), (11, {1: "'-100", 2: "-100"})]), 1, 2)
+        (8, {1: '="-100"', 2: "100"}), (9, {1: "'6222000011112222", 2: "6222000011112222"})]), 1, 2)
 
-    assert (found.numbers["same_rows"], found.numbers["differ_rows"]) == (3, 7)
+    assert (found.numbers["same_rows"], found.numbers["differ_rows"]) == (2, 6)
+
+
+@pytest.mark.parametrize("left,right,same", [("' -100", "100", False), ("'-100", "-100", True), ('="1.5"', "1.5", True)])
+def test_a_wrapped_value_is_compared_unwrapped(left, right, same):
+    found = compare_columns(region(_M, 1, {1: "甲", 2: "乙"}, [(2, {1: left, 2: right})]), 1, 2)
+
+    assert found.numbers["same_rows"] == same
 
 
 def test_a_later_page_lists_its_own_statement_first_and_the_sheet_head_marked():
@@ -130,7 +136,7 @@ def test_statements_inside_and_after_the_table_are_marked():
 def test_declarations_say_when_there_are_none():
     found = declarations(_LEDGER._replace(outside=()))
 
-    assert found == evidence.Finding("表头以上与表尾没有读出户名、账号、币种等声明。", {"declared": 0, "rows": 4}, (), False)
+    assert found == evidence.Finding("表外没有读出户名、账号、币种等声明。", {"declared": 0, "rows": 4}, (), False)
 
 
 def test_direction_balance_counts_the_chain_steps_per_value():
@@ -429,7 +435,6 @@ def test_pending_rows_keep_their_time_so_a_balance_before_each_row_proves_nothin
     assert found.numbers["proven"] == 0
 
 
-
 def _direction_proven(client, make_case, original, name):
     binding = _binding(preview(client, make_case(name), original, filename=f"{name}.csv"))
     return evidence_import.TOOLS["direction_balance"].run(binding, {"column": 3})
@@ -458,12 +463,15 @@ def test_offset_times_of_accepted_and_pending_rows_read_together(client, make_ca
      "13/01/2026 10:00:00,10.00,X,100.00,SYN-A\n"
      "13/01/2026 10:01:00,5.00,Y,110.00,SYN-A\n"
      "13/01/2026 10:02:00,20.00,X,105.00,SYN-A\n"),
+    ("交易日期,交易时刻,收付标志,交易金额,余额,本方账号\n"
+     "20260101100000,10:02:00,X,10.00,100.00,SYN-A\n"
+     "20260101100100,10:01:00,Y,5.00,110.00,SYN-A\n"
+     "20260101100200,10:00:00,X,20.00,105.00,SYN-A\n"),
 ])
-def test_a_balance_before_each_row_is_never_proven_the_wrong_way(client, make_case, original):
-    binding = _binding(preview(client, make_case("SYN split"), original.encode(), filename="SYN-split.csv"))
-    column = 3
-
-    found = evidence_import.TOOLS["direction_balance"].run(binding, {"column": column})
+def test_a_balance_before_each_timed_row_is_not_proven_the_wrong_way(client, make_case, original):
+    # Times to the second, read for sure or not at all; a date-only ledger keeps
+    # the chain's day-only reading (balance_chain.clock), which may still order a day's rows either way.
+    found = _direction_proven(client, make_case, original.encode(), "SYN-split")
 
     assert found.numbers["proven"] == 0, found.text
 
