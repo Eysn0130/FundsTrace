@@ -2,13 +2,24 @@
 
 The product ships one Harness version. A background review reads a subset of
 that same reviewed installation: the packages its profile loads, byte for byte
-as the installation's own inventory lists them, and nothing else.
+as the installation's own inventory lists them. `stage` copies that subset out
+of an installation and `verify` accepts a directory only when it holds exactly
+that subset: no other file, no link, no package nested below a review package.
+
+The package list is what a review run was observed to load, plus the packages
+whose manifests lead the Harness from its command-line package to those (its
+plug-in loader follows that chain). To derive it again for another Harness
+version, trace the files Node loads during the contract tests against a whole
+installation, map them to package roots, add the manifest chain from
+`@deepseek-ai/dsh`, and let the contract tests confirm the subset alone suffices.
 """
 from hashlib import file_digest, sha256
 import json
+import os
 from pathlib import Path, PurePosixPath
 import platform
 import shutil
+import stat
 import sys
 
 from .desktop_model_trial import ProviderError
@@ -76,7 +87,7 @@ def _digest(path):
 
 
 def _review_files(inventory, name):
-    """The inventory's files of the review packages, without packages nested below them."""
+    """The inventory's files of the review packages. A package nested below one of them is refused."""
     roots = [f"node_modules/{package}" for package in (*PACKAGES, *NATIVE_PACKAGES[name])]
     files = {}
     for root in roots:
@@ -84,9 +95,17 @@ def _review_files(inventory, name):
             raise ProviderError("official review installation invalid")
         prefix = root + "/"
         for path, digest in inventory["files"].items():
-            if path.startswith(prefix) and "/node_modules/" not in path[len(prefix):]:
+            if path.startswith(prefix):
+                if ("/" + path[len(prefix):]).find("/node_modules/") >= 0:
+                    raise ProviderError("official review installation invalid")
                 files[path] = digest
     return files
+
+
+def _is_link(entry):
+    """Symbolic links, and on Windows junctions and every other reparse point."""
+    return stat.S_ISLNK(entry.st_mode) or bool(
+        getattr(entry, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
 
 
 def _inventory(root, name):
@@ -105,28 +124,54 @@ def _inventory(root, name):
 
 
 def verify(root, node, profile):
-    """Return the entry point once the review files, Node and the profile match their receipts.
+    """Return the entry point once `root` is exactly the review subset and Node and the profile match.
 
-    `root` is either the whole reviewed installation or the review subset made by `stage`;
-    only the review packages' files are read. Links are refused: inside the Windows
-    review container a path stands for itself.
+    Every file the inventory lists for the review packages must be there with its
+    digest, and nothing else may be: a file outside that list, a link anywhere in
+    the tree or a directory that holds none of the listed files is refused. Inside
+    the Windows review container a path stands for itself, so a link would mislead it.
     """
     name = target()
     root, node, profile = (Path(item).absolute() for item in (root, node, profile))
     inventory = _inventory(root, name)
+    expected = _review_files(inventory, name)
     try:
-        if node.is_symlink() or _digest(node) != RECEIPTS[name][1]:
+        if _is_link(os.lstat(root)) or _is_link(os.lstat(node)) or _digest(node) != RECEIPTS[name][1]:
             raise ProviderError("official review installation invalid")
-        for path, digest in _review_files(inventory, name).items():
-            file = root.joinpath(*PurePosixPath(path).parts)
-            if file.is_symlink() or _digest(file) != digest:
+        seen = 0
+        for base, folders, files in os.walk(root):
+            relative = Path(base).relative_to(root).as_posix()
+            for entry in (*folders, *files):
+                if _is_link(os.lstat(os.path.join(base, entry))):
+                    raise ProviderError("official review installation invalid")
+            for file in files:
+                path = file if relative == "." else f"{relative}/{file}"
+                if path == INVENTORY:
+                    continue
+                if expected.get(path) != _digest(Path(base) / file):
+                    raise ProviderError("official review installation invalid")
+                seen += 1
+            if not files and not folders:
                 raise ProviderError("official review installation invalid")
-        for file, digest in PROFILE_FILES.items():
-            if (profile / file).is_symlink() or _digest(profile / file) != digest:
-                raise ProviderError("official review installation invalid")
+        if seen != len(expected):
+            raise ProviderError("official review installation invalid")
+        verify_profile(profile)
     except OSError:
         raise ProviderError("official review installation invalid") from None
     return root.joinpath(*PurePosixPath(CLI).parts)
+
+
+def verify_profile(profile):
+    """The profile folder holds exactly the registered files with their digests."""
+    try:
+        entries = sorted(os.listdir(profile))
+        if entries != sorted(PROFILE_FILES):
+            raise ProviderError("official review installation invalid")
+        for file, digest in PROFILE_FILES.items():
+            if _is_link(os.lstat(Path(profile) / file)) or _digest(Path(profile) / file) != digest:
+                raise ProviderError("official review installation invalid")
+    except OSError:
+        raise ProviderError("official review installation invalid") from None
 
 
 def stage(installation, output, name):
@@ -143,7 +188,7 @@ def stage(installation, output, name):
     for path, digest in files.items():
         source = installation.joinpath(*PurePosixPath(path).parts)
         copied = output.joinpath(*PurePosixPath(path).parts)
-        if source.is_symlink():
+        if _is_link(os.lstat(source)):
             raise ProviderError("official review installation invalid")
         copied.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, copied)

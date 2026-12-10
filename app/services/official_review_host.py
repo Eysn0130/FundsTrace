@@ -145,17 +145,26 @@ UNAVAILABLE = "review_isolation_unavailable"
 _SECONDS = 90
 
 
+class ReviewEnded(ProviderError):
+    """A review that did not run to its end. `stage` names why, for the gate's failure stage."""
+
+    def __init__(self, stage):
+        super().__init__("official review runtime unavailable")
+        self.stage = stage
+
+
 class ReviewHost:
     """The product's background review: the reviewed Harness, the review profile, no network but its gate.
 
     The Harness starts from its official one-shot entry with the task on stdin.
     It holds no FundsTrace code; its model and its one tool are the gate's two
-    HTTP routes. A failed or cancelled run never selects another release.
+    HTTP routes. One review runs at a time. A failed or cancelled run never
+    selects another release.
     """
 
     install = SimpleNamespace(revision=runtime.UPSTREAM)
     # The window the review profile declares for the recheck model. The gate
-    # sizes source pages against it.
+    # sizes prompts and source pages against it.
     context_window = 8192
 
     def __init__(self, files, node, profile):
@@ -163,17 +172,29 @@ class ReviewHost:
         self._guard = Lock()
         self._running = None
         self._cancelled = False
-        # What isolated the latest run. The gate copies it into the review receipt.
+        self._cli = None
+        # What isolated the latest finished run. The gate copies it into that review's receipt.
         self.facts = None
+
+    def _verified(self):
+        """The entry point. The files are checked once for this host; the profile before every review."""
+        if self._cancelled or sys.platform != "darwin":
+            raise ReviewEnded(UNAVAILABLE)
+        try:
+            if self._cli is None:
+                self._cli = runtime.verify(self._files, self._node, self._profile)
+            else:
+                runtime.verify_profile(self._profile)
+        except ProviderError:
+            raise ReviewEnded(UNAVAILABLE) from None
+        return self._cli
 
     def available(self):
         """None when a review can start here, otherwise the reason. Starts no process."""
-        if sys.platform != "darwin":
-            return UNAVAILABLE
         try:
-            runtime.verify(self._files, self._node, self._profile)
-        except ProviderError:
-            return UNAVAILABLE
+            self._verified()
+        except ReviewEnded as ended:
+            return ended.stage
         return None
 
     def cancel(self):
@@ -185,15 +206,16 @@ class ReviewHost:
 
     def run(self, material, *, protocol, gate_port, client_key, page_choices, before_request, deadline=None,
             inspect_session: Callable[[Path, subprocess.CompletedProcess], None] | None = None):
-        if protocol != wire.CHAT or not 1 <= gate_port <= 65535 or sys.platform != "darwin":
+        if protocol != wire.CHAT or not 1 <= gate_port <= 65535:
             raise ProviderError("unapproved official review transport")
         payload = material.encode()
         if not 1 <= len(payload) <= 65536:
             raise ProviderError("official review input outside local budget")
-        cli = runtime.verify(self._files, self._node, self._profile)
+        self.facts = None
+        cli = self._verified()
         seconds = _SECONDS if deadline is None else min(_SECONDS, deadline - monotonic())
         if seconds <= 0:
-            raise ProviderError("official review runtime unavailable")
+            raise ReviewEnded("review_interrupted")
         with TemporaryDirectory(prefix="funds-trace-official-review-") as dirname:
             workspace = Path(dirname).resolve()
             home, cache, empty = workspace / "home", workspace / "cache", workspace / "empty"
@@ -221,7 +243,9 @@ class ReviewHost:
             try:
                 with self._guard:
                     if self._cancelled:
-                        raise ProviderError("official review runtime unavailable")
+                        raise ReviewEnded(UNAVAILABLE)
+                    if self._running is not None:
+                        raise ProviderError("official review host is busy")
                     process = self._running = subprocess.Popen(
                         command, cwd=empty, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                         stderr=subprocess.PIPE, start_new_session=True)
@@ -230,12 +254,14 @@ class ReviewHost:
                 except subprocess.TimeoutExpired:
                     _end(process)
                     process.communicate()
-                    raise ProviderError("official review runtime unavailable") from None
+                    raise ReviewEnded("review_interrupted") from None
                 finally:
                     with self._guard:
                         self._running = None
-                        # A model or tool process the Harness started must not outlive its review.
+                        # A process the Harness started must not outlive its review.
                         _end(process)
+                        if self._cancelled:
+                            raise ReviewEnded("review_interrupted")
             except OSError:
                 raise ProviderError("official review runtime unavailable") from None
             result = subprocess.CompletedProcess(command, process.returncode, output, errors)

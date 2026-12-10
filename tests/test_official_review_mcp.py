@@ -158,13 +158,16 @@ class _Seen(list):
     def __init__(self):
         super().__init__()
         self.raw = []
+        self.tokenized = []
 
 
 @contextmanager
-def _model(replies):
+def _model(replies, tokens_per_character=0.5):
     """A local model endpoint that plays the given streams in order.
 
     `seen` holds each request as parsed JSON and `seen.raw` the bytes as they arrived.
+    The model server's tokenizer route answers by itself, at a fixed rate, and
+    records the texts it was asked to count in `seen.tokenized`.
     """
     seen, queue = _Seen(), list(replies)
 
@@ -173,11 +176,17 @@ def _model(replies):
             pass
 
         def do_POST(self):
-            seen.raw.append(self.rfile.read(int(self.headers["Content-Length"])))
-            seen.append(json.loads(seen.raw[-1]))
-            body = queue.pop(0)
+            raw = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path == "/tokenize":
+                seen.tokenized.append(json.loads(raw)["content"])
+                body = json.dumps({"tokens": [1] * int(len(seen.tokenized[-1]) * tokens_per_character)}).encode()
+                mime = "application/json"
+            else:
+                seen.raw.append(raw)
+                seen.append(json.loads(raw))
+                body, mime = queue.pop(0), "text/event-stream"
             self.send_response(200)
-            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -306,8 +315,11 @@ class Session:
 class Host:
     install = SimpleNamespace(revision="synthetic-runtime")
 
-    def __init__(self, script, prompt=PROMPT, protocol=wire.CHAT):
+    def __init__(self, script, prompt=PROMPT, protocol=wire.CHAT, context_window=None):
         self.script, self.prompt, self.protocol = script, prompt, protocol
+        if context_window is not None:
+            # As the product host declares it. The gate then sizes prompts and pages.
+            self.context_window = context_window
 
     def run(self, material, *, protocol, gate_port, client_key, page_choices, before_request, deadline):
         assert (material, protocol) == (self.prompt, self.protocol)
@@ -326,10 +338,11 @@ class Source:
 
 
 def _review(replies, script=Session.review, *, source=None, offers=OFFERS, fresh=lambda: None,
-            protocol=wire.CHAT, **options):
+            protocol=wire.CHAT, window=None, tokens_per_character=0.5, **options):
     source = source or Source()
-    with _model(replies) as (port, seen):
-        provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)}, Host(script, protocol=protocol), protocol)
+    with _model(replies, tokens_per_character) as (port, seen):
+        provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)},
+                                          Host(script, protocol=protocol, context_window=window), protocol)
         try:
             answer = provider.review_counterparty(PROMPT, offers, source.read if offers else None, fresh,
                                                   BINDING, **options)
@@ -1265,3 +1278,102 @@ def test_generation_is_not_reported_when_the_host_returns_other_text():
     done = _completion([says(ANSWER)], lambda session: _plain(session) and json.dumps({"account_column": "C18"}))
 
     assert (done.answer, done.stage, done.counted) == (None, "host_terminal_mismatch", [])
+
+
+ONE_PAGE = {"P1": [17, 18]}
+
+
+def _client_estimate(rows, reads=1):
+    """What the host's model client counts for a one-page review at 3.5 characters a token:
+    the prompt, the tool definition, and each call with its page."""
+    call = TOOL + _compact({"page": "P1"})
+    tool = _compact([{"name": TOOL, "description": DESCRIPTION, "parameters": _schema(ONE_PAGE)}])
+    page = _witness_text("P1", rows)
+    return sum(-(-len(text) * 2 // 7) for text in (PROMPT, tool, *[call, page] * reads))
+
+
+def _rows_for_estimate_of(total):
+    rows = _rows_for_witness_of(len(_witness_text("P1", {"R2": {"C17": ["text", ""]}}).encode()))
+    spare = (total - _client_estimate(rows)) * 7 // 2
+    rows = {"R2": {"C17": ["text", "x" * spare]}}
+    while _client_estimate(rows) < total:
+        rows["R2"]["C17"][1] += "x"
+    assert _client_estimate(rows) == total
+    return rows
+
+
+@pytest.mark.parametrize("over", [0, 1])
+def test_page_is_sized_by_the_estimate_of_the_hosts_model_client(over):
+    limit = 8192 - 256 - 4096
+    done = _review([asks("P1"), says(ANSWER)], source=Source(_rows_for_estimate_of(limit + over)), offers=ONE_PAGE,
+                   window=8192, tokens_per_character=0.1)
+
+    if over:
+        assert (done.answer, done.receipt, done.stage) == (None, None, "witness_over_budget")
+        assert len(done.seen) == 1
+    else:
+        assert (done.answer, done.stage) == (ANSWER, "terminal_matched")
+        # The model server counted the prompt, the call and the page as the gate wrote them.
+        page = _witness_text("P1", _rows_for_estimate_of(limit))
+        assert done.seen.tokenized == [PROMPT, "\n".join([PROMPT, TOOL + _compact({"page": "P1"}), page])]
+
+
+def test_page_beyond_the_models_own_context_is_refused_before_the_model_reads_it():
+    done = _review([asks("P1"), says(ANSWER)], source=Source(_rows_for_witness_of(9000)), offers=ONE_PAGE,
+                   window=8192, tokens_per_character=1.0)
+
+    assert (done.answer, done.receipt, done.stage) == (None, None, "witness_over_budget")
+    assert len(done.seen) == 1
+
+
+def test_prompt_the_review_cannot_carry_never_reaches_the_host():
+    started = []
+
+    def script(session):
+        started.append(1)
+        return Session.review(session)
+
+    done = _review([says(ANSWER)], script, offers={}, window=8192, tokens_per_character=400.0)
+
+    assert (done.answer, done.receipt, done.stage, started, list(done.seen)) == (
+        None, None, "prompt_over_budget", [], [])
+
+
+def test_host_without_a_declared_window_keeps_only_the_page_size_limit():
+    done = _review([asks("P1"), says(ANSWER)], source=Source(_rows_for_witness_of(60000)), offers=ONE_PAGE)
+
+    assert (done.answer, done.stage, done.seen.tokenized) == (ANSWER, "terminal_matched", [])
+
+
+def test_review_of_a_bound_source_is_refused_without_its_freshness_check():
+    with _model([says(ANSWER)]) as (port, seen):
+        provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)}, Host(Session.review), wire.CHAT)
+        with pytest.raises(ValueError):
+            provider.review_counterparty(PROMPT, {}, None, None, BINDING)
+        with pytest.raises(ValueError):
+            provider.review_counterparty(PROMPT, ONE_PAGE, Source().read, None, BINDING)
+    assert list(seen) == []
+
+
+def test_receipt_carries_what_the_host_says_isolated_the_run():
+    with _model([says(ANSWER)]) as (port, _seen):
+        review_host = Host(Session.review)
+        review_host.facts = {"isolation": "synthetic"}
+        provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)}, review_host, wire.CHAT)
+        assert provider.review_counterparty(PROMPT, {}, None, lambda: None, None) == ANSWER
+    assert provider.official_review_receipt["isolation"] == {"isolation": "synthetic"}
+
+
+def test_stage_the_host_names_for_an_unfinished_review_is_kept():
+    class Ended(models.ProviderError):
+        stage = "review_interrupted"
+
+    class Interrupted(Host):
+        def run(self, *args, **kwargs):
+            raise Ended("synthetic")
+
+    with _model([]) as (port, _seen):
+        provider = OfficialReviewProvider({MODEL: ("127.0.0.1", port)}, Interrupted(None), wire.CHAT)
+        with pytest.raises(models.ProviderError):
+            provider.review_counterparty(PROMPT, {}, None, lambda: None, None)
+    assert provider.last_review_stage == "review_interrupted"
