@@ -10,7 +10,7 @@ permissions:
 jobs:
   probe:
     runs-on: windows-2022
-    timeout-minutes: 40
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -18,7 +18,17 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: '3.11'
-      - name: Compare CPU and Vulkan packages on synthetic questions
-        env:
-          PYTHONUTF8: '1'
-        run: python -I .github/probe/gpu_probe.py
+      - name: Inventory the CPU and Vulkan archives (members, hashes, PE imports)
+        shell: pwsh
+        run: |
+          $base = 'https://github.com/ggml-org/llama.cpp/releases/download/b12548/llama-b12548-bin-win-'
+          foreach ($kind in 'cpu', 'vulkan') {
+            Invoke-WebRequest -Uri "$base$kind-x64.zip" -OutFile "$env:RUNNER_TEMP\$kind.zip" -UseBasicParsing
+            Write-Output "== $kind"
+            python -I scripts/llama_runtime.py inventory "$env:RUNNER_TEMP\$kind.zip"
+          }
+          Write-Output "== upstream release asset digests"
+          $release = Invoke-RestMethod -Uri 'https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/b12548' -Headers @{ 'User-Agent' = 'probe' }
+          $release.assets | Where-Object { $_.name -like '*win-*-x64.zip' } | ForEach-Object { "$($_.name) $($_.size) $($_.digest)" }
+          Write-Output "== System32 VC runtime present on runner"
+          Get-ChildItem C:\Windows\System32\vcruntime140*.dll, C:\Windows\System32\msvcp140*.dll | Select-Object Name
