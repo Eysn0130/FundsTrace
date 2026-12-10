@@ -35,4 +35,3 @@ test('opening the Agent removes Harness homes left by deleted or recreated cases
     await api.close();
   }
 });
-
