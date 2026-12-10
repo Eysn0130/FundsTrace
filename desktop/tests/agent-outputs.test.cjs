@@ -10,7 +10,8 @@ const load = () => import(pathToFileURL(path.join(__dirname, '..', 'harness', 'w
 
 test('agent outputs list only the case workspace files, relative and without hidden or linked entries', async () => {
   const { listOutputs, resolveOutput, renameOutput, trashOutput } = await load();
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-outputs-'));
+  // The real long path (Windows runners give os.tmpdir() as an 8.3 short path; the implementation resolves it).
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ft-outputs-')));
   const work = path.join(root, 'workspace');
   const outside = path.join(root, 'outside.txt');
   try {
@@ -45,7 +46,7 @@ test('agent outputs list only the case workspace files, relative and without hid
     // Trash goes through the host's trash function with the resolved file.
     const trashed = [];
     assert.equal(await trashOutput(work, '小结.md', file => { trashed.push(file); }), true);
-    assert.deepEqual(trashed, [path.join(fs.realpathSync(work), '小结.md')]);
+    assert.deepEqual(trashed, [path.join(fs.realpathSync.native(work), '小结.md')]);
     assert.equal(fs.readFileSync(outside, 'utf8'), 'secret');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -54,7 +55,7 @@ test('agent outputs list only the case workspace files, relative and without hid
 
 test('a working folder replaced by a link is never listed or acted on', async () => {
   const { listOutputs, resolveOutput, renameOutput } = await load();
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ft-outputs-link-'));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ft-outputs-link-')));
   try {
     const outside = path.join(root, 'outside');
     fs.mkdirSync(outside); fs.writeFileSync(path.join(outside, '外部.md'), 'secret');
