@@ -100,7 +100,8 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
   // role 'tools' starts a window's 浏览器/终端 Host on a workspace of no case (the user's settings, like a case).
   const settingsEntry={id:'fundstrace-native-settings',name:path.join(adapterRoot,'settings-host.mjs')};
   const startHost=async ({caseId,caseKey=caseId,identity,signal,role='case'})=>{
-    const local=await modelRoute();
+    // 浏览器 and 终端 call no model: the tools Host gets no model route (nor its key).
+    const local=role==='tools' ? null : await modelRoute();
     const entries=[...extraEntries,...(local?[local.entry]:[]),...(role==='settings'?[settingsEntry]:[])];
     const overlay=fixture?.overlay || local?.overlay || '';
     // Reopen history only for this window and the same case incarnation.

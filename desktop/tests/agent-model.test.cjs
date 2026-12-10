@@ -22,3 +22,12 @@ test('the foreground model is read from the data service with the bootstrap head
   }
   assert.equal(await agentModel(1, 'synthetic-token', HEADER), null, 'an unreachable data service means none');
 });
+
+test('a reply that stalls after its headers still ends, within the limit, as none', async t => {
+  const server = http.createServer((req, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.write('{"available":'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  const started = Date.now();
+  assert.equal(await agentModel(server.address().port, 'synthetic-token', HEADER, 300), null);
+  assert.ok(Date.now() - started < 2000);
+});
