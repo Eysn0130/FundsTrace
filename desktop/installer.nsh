@@ -117,3 +117,19 @@ Var FundsTraceInstallerFailureMessage
     DeleteRegValue HKCU "Software\Microsoft\Windows\Windows Error Reporting\ExcludedApplications" "funds-trace-llama-server.exe"
   ${endIf}
 !macroend
+
+; electron-builder 26.15.3 handleUninstallResult shows MessageBox "uninstallFailed" without /SD when the old
+; uninstaller keeps failing, so a silent install (including the in-app update) waits forever on a dialog no one
+; sees. Keep its result handling, but in silent mode leave with error level 2 and the old installation unchanged.
+!macro customUnInstallCheck
+  ${if} ${Errors}
+    DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
+  ${elseif} $R0 != 0
+    DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
+    ${ifNot} ${Silent}
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
+    ${endif}
+    SetErrorLevel 2
+    Quit
+  ${endif}
+!macroend

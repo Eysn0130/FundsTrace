@@ -65,6 +65,17 @@ test('installed electron-builder hooks gate replacement and both uninstall entry
   assert.match(installer, /MessageBox MB_RETRYCANCEL[^\n]+IDRETRY FundsTraceCheckInstallDirectory/);
 });
 
+test('a failed old uninstaller ends a silent install with an error instead of an unseen dialog', () => {
+  const util = fs.readFileSync(path.join(templates, 'include/installUtil.nsh'), 'utf8');
+  const handler = util.split('Function handleUninstallResult')[1].split('FunctionEnd')[0];
+  // The template's own failure dialog has no /SD default; the hook must replace it for the shell context.
+  assert.match(handler, /"\$rootKey_uninstallResult" == "SHELL_CONTEXT"\s+!ifmacrodef customUnInstallCheck\s+!insertmacro customUnInstallCheck\s+Return/);
+  assert.match(handler, /MessageBox MB_OK\|MB_ICONEXCLAMATION "\$\(uninstallFailed\): \$R0"\n/);
+  const hook = installer.split('!macro customUnInstallCheck\n')[1].split('!macroend')[0];
+  assert.match(hook, /\$\{elseif\} \$R0 != 0[\s\S]*\$\{ifNot\} \$\{Silent\}\s+MessageBox[^\n]+\n\s+\$\{endif\}\s+SetErrorLevel 2\s+Quit/);
+  assert.doesNotMatch(hook.split('${ifNot} ${Silent}')[0], /MessageBox/);
+});
+
 test('process gate requires a directory boundary and requests normal closure without name killing', () => {
   assert.match(processes, /\$prefix = \$root \+ \[System\.IO\.Path\]::DirectorySeparatorChar/);
   assert.match(processes, /\.StartsWith\(\$prefix, \[System\.StringComparison\]::OrdinalIgnoreCase\)/);
