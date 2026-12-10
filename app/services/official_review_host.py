@@ -173,8 +173,15 @@ class ReviewHost:
     # sizes prompts and source pages against it.
     context_window = 8192
 
-    def __init__(self, files, node, profile):
+    def __init__(self, files, node, profile, *, archive=None, unpack_root=None):
         self._files, self._node, self._profile = Path(files), Path(node), Path(profile)
+        # A packaged tree: the archive is unpacked below `unpack_root` by `prepare`, before a review.
+        self._archive = None if archive is None else Path(archive)
+        self._unpack_root = None if unpack_root is None else Path(unpack_root)
+        self._prepare_lock = Lock()
+        self._failed = None
+        self._failures = 0
+        self.prepared = None
         self._guard = Lock()
         self._running = None
         self._cancelled = False
@@ -183,10 +190,24 @@ class ReviewHost:
         # What isolated the latest finished run. The gate copies it into that review's receipt.
         self.facts = None
 
+    def _switched_on(self):
+        return not self._cancelled and (sys.platform == "darwin" or sys.platform == "win32" and WINDOWS_REVIEW)
+
     def _verified(self):
         """The entry point. The files are checked once for this host; the profile before every review."""
-        if self._cancelled or not (sys.platform == "darwin" or sys.platform == "win32" and WINDOWS_REVIEW):
+        if not self._switched_on():
             raise ReviewEnded(UNAVAILABLE)
+        if self._archive is not None:
+            # A packaged tree is unpacked and checked by `prepare`; a review never runs on an unchecked one.
+            if self._cli is None:
+                self.prepare()
+            if self._cli is None:
+                raise ReviewEnded(UNAVAILABLE)
+            try:
+                runtime.verify_profile(self._profile)
+            except ProviderError:
+                raise ReviewEnded(UNAVAILABLE) from None
+            return self._cli
         try:
             if self._cli is None:
                 cli = runtime.verify(self._files, self._node, self._profile)
@@ -205,12 +226,104 @@ class ReviewHost:
         return self._cli
 
     def available(self):
-        """None when a review can start here, otherwise the reason. Starts no process."""
+        """None when a review can start here, otherwise the reason. Starts no process.
+
+        For a packaged tree this is the light answer: switched on, the archive present and no
+        failure latched by `prepare`. The tree itself is unpacked and checked by `prepare`.
+        """
+        if self._archive is not None:
+            if not self._switched_on() or self._failed is not None or not self._archive.is_file():
+                return UNAVAILABLE
+            return None
         try:
             self._verified()
         except ReviewEnded as ended:
             return ended.stage
         return None
+
+    def prepare(self):
+        """Unpack the packaged review tree if needed, check every file of it, and let the container read it.
+
+        Called before each review's provider exists, outside its time limit. A tree that
+        fails its check is removed and unpacked again; two failures in a row are latched,
+        and `available()` then reports the review unavailable. It never raises.
+        """
+        if self._archive is None or not self._switched_on() or self._failed is not None:
+            return
+        with self._prepare_lock:
+            started = monotonic()
+            try:
+                facts = self._prepare()
+            except _Latch as latch:
+                self._failed, self._cli = latch.reason, None
+                self.prepared = {"failed": latch.reason}
+                if latch.facts is not None:
+                    self.facts = {**latch.facts, "stopped": latch.reason}
+                return
+            facts["prepare_seconds"] = round(monotonic() - started, 2)
+            self.prepared = facts
+
+    def _prepare(self):
+        name = runtime.target()
+        if name not in runtime.RECEIPTS:
+            raise _Latch("unsupported")
+        root = self._unpack_root
+        folder = root / f"{runtime.ARCHIVE_FOLDER_PREFIX}{runtime.archive_id(name)}"
+        marker = folder.with_name(folder.name + ".ok")
+        files, profile = folder / "files", folder / "profile"
+        facts = {"unpacked": False}
+        while True:
+            if self._cancelled:
+                raise _Latch("cancelled")
+            fresh = False
+            if not (marker.is_file() and folder.is_dir()):
+                _remove_trees(root, keep=None)
+                try:
+                    if len(str(folder)) + 1 + runtime.deepest_entry(self._archive) > runtime.MAX_PATH:
+                        raise _Latch("path_too_long")
+                    if shutil.disk_usage(_existing(root)).free < 2 * self._archive.stat().st_size:
+                        raise _Latch("disk_full")
+                    started = monotonic()
+                    if not runtime.unpack(self._archive, _long(folder), lambda: self._cancelled):
+                        _remove_tree(folder)
+                        raise _Latch("cancelled")
+                    facts.update(unpacked=True, unpack_seconds=round(monotonic() - started, 2))
+                except (OSError, ProviderError, ValueError):
+                    _remove_tree(folder)
+                    self._count_failure("unpack_failed")
+                    continue
+                fresh = True
+            started = monotonic()
+            try:
+                cli = runtime.verify(files, self._node, profile)
+            except ProviderError:
+                _remove_tree(folder)
+                marker.unlink(missing_ok=True)
+                self._cli = None
+                self._count_failure("verify_failed")
+                continue
+            facts["verify_seconds"] = round(monotonic() - started, 2)
+            if fresh:
+                marker.write_bytes(b"")
+            break
+        if fresh or self._cli is None or self._files != files:
+            self._files, self._profile, self._cli = files, profile, None
+            if self._container is not None:
+                started = monotonic()
+                try:
+                    # A new folder needs the container's access again: `run` checks it was prepared for these paths.
+                    self._container.prepare([str(files.absolute()), str(self._node.absolute())], str(self._node))
+                except isolation.Unavailable as stopped:
+                    raise _Latch(stopped.reason, stopped.facts) from None
+                facts["container_seconds"] = round(monotonic() - started, 2)
+        self._cli = cli
+        self._failures = 0
+        return facts
+
+    def _count_failure(self, reason):
+        self._failures += 1
+        if self._failures >= 2:
+            raise _Latch(reason)
 
     def cancel(self):
         """End the running review at once and refuse later ones. Safe from any thread."""
@@ -343,6 +456,48 @@ class ReviewHost:
         return result
 
 
+class _Latch(Exception):
+    """`prepare` stops for good: the reason is latched and the review reported unavailable."""
+
+    def __init__(self, reason, facts=None):
+        super().__init__(reason)
+        self.reason, self.facts = reason, facts
+
+
+def _long(path):
+    """The Windows long-path form, for Python's own file operations only."""
+    text = str(Path(path).absolute())
+    return "\\\\?\\" + text if sys.platform == "win32" and not text.startswith("\\\\") else text
+
+
+def _existing(path):
+    path = Path(path).absolute()
+    while not path.exists() and path.parent != path:
+        path = path.parent
+    return path
+
+
+def _remove_tree(folder):
+    shutil.rmtree(_long(folder), ignore_errors=True)
+
+
+def _remove_trees(root, keep):
+    """Remove earlier review trees and their markers; what cannot be removed now is left for the next start."""
+    try:
+        entries = list(Path(root).iterdir())
+    except OSError:
+        return
+    for entry in entries:
+        if entry.name.startswith(runtime.ARCHIVE_FOLDER_PREFIX) and entry.name != keep:
+            if entry.is_dir() and not entry.is_symlink():
+                _remove_tree(entry)
+            else:
+                try:
+                    entry.unlink()
+                except OSError:
+                    pass
+
+
 def _end(process):
     if isinstance(process, isolation.Container):
         # The container's Job is ended by its own cancel.
@@ -361,5 +516,14 @@ def create_review_host(review):
     the subset folder, in `profile/` and the folder itself, as they do in this
     repository's `desktop/review-runtime`.
     """
+    if "archive" in review:
+        # The installed tree: unpacked below `unpackRoot` into `v-<id>` (files/, profile/, support files).
+        root = Path(review["unpackRoot"])
+        name = runtime.target()
+        # On a target without receipts `prepare` latches the review unavailable before it touches the folder.
+        identity = runtime.archive_id(name) if name in runtime.RECEIPTS else "unsupported"
+        folder = root / f"{runtime.ARCHIVE_FOLDER_PREFIX}{identity}"
+        return ReviewHost(folder / "files", review["node"], folder / "profile", archive=review["archive"],
+                          unpack_root=root)
     files = Path(review["runtime"])
     return ReviewHost(files, review["node"], files.parent / "profile")

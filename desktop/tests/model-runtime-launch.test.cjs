@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { launchConfig, modelRuntimeConfig, LLAMA_SERVER } = require('../host-policy.cjs');
+const { launchConfig, modelRuntimeConfig, reviewRuntime, LLAMA_SERVER, REVIEW_NODE, REVIEW_ARCHIVE } = require('../host-policy.cjs');
 const { bootstrapLine, BOOTSTRAP_LIMIT } = require('../backend.cjs');
 const { loadManifest, MEMORY_FLOOR } = require('../models.cjs');
 
@@ -32,6 +32,8 @@ test('the installed Windows app describes the pinned server and the manifest wei
     lowMemory: false,
     weights: Object.fromEntries(['d1-2b', 'd3-nano', 'qwen35-4b'].map(role => [role, {
       path: `${WINDOWS_MODELS}\\${manifest.get(role).name}`, bytes: manifest.get(role).bytes, sha256: manifest.get(role).sha256 }])),
+    review: { archive: `${WINDOWS_RESOURCES}\\${REVIEW_ARCHIVE}`, unpackRoot: 'C:\\Users\\张 三\\AppData\\Local\\FundsTrace\\r',
+      node: `${WINDOWS_RESOURCES}\\review-runtime\\${REVIEW_NODE}` },
   });
   // The same memory verdict as the download service.
   assert.equal(modelRuntimeConfig({ resourcesPath: WINDOWS_RESOURCES, localModels: { directory: WINDOWS_MODELS, totalMemory: MEMORY_FLOOR - 1 } }).lowMemory, true);
@@ -80,7 +82,7 @@ test('a bootstrap line that would pass the backend limit drops the models, never
   let length = 1;
   while (JSON.parse(bootstrapLine(base, runtime(`C:\\${'模'.repeat(length + 1)}`))).modelRuntime) length += 1;
   assert.equal(fits(length) + 1 <= BOOTSTRAP_LIMIT, true, 'the newline counts');
-  assert.equal(fits(length) + 1 > BOOTSTRAP_LIMIT - 3, true, 'three weights grow by three characters per character of the folder');
+  assert.equal(fits(length) + 1 > BOOTSTRAP_LIMIT - 4, true, 'three weights and the review unpack folder grow by four characters per character of the folder');
   assert.ok(Buffer.byteLength(bootstrapLine(base, runtime(`C:\\${'模'.repeat(length)}`))) > BOOTSTRAP_LIMIT, 'the limit is in characters');
   assert.equal(bootstrapLine(base, runtime(`C:\\${'模'.repeat(length + 1)}`)), JSON.stringify(base));
 });

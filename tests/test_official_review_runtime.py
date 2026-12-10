@@ -524,7 +524,9 @@ def test_packaging_names_match_the_isolation_module():
     installer = (ROOT / "desktop/installer.nsh").read_text()
     assert f'DeleteAppContainerProfile(w "{isolation.CONTAINER}")' in installer
     assert f'WerRemoveExcludedApplication(w "{isolation.NODE_NAME}", i 0)' in installer
-    assert f"const NODE_NAME = '{isolation.NODE_NAME}';" in (ROOT / "desktop/review-runtime.cjs").read_text()
+    policy = (ROOT / "desktop/host-policy.cjs").read_text(encoding="utf-8")
+    assert f"const REVIEW_NODE = '{isolation.NODE_NAME}';" in policy
+    assert "const REVIEW_ARCHIVE = 'review-runtime.tar';" in policy
     build = (ROOT / "scripts/build-windows.ps1").read_text()
     assert isolation.NODE_NAME in build and "official_review_runtime" in build
     assert isolation.NODE_NAME in (ROOT / "scripts/test-windows-installer.ps1").read_text(encoding="utf-8")

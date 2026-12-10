@@ -57,7 +57,7 @@ module.exports = {
       await fs.promises.rm(review, { recursive: true, force: true });
       await fs.promises.cp(reviewRuntime, review, { recursive: true, verbatimSymlinks: true, errorOnExist: true });
       // The same reviewed Node bytes as harness-node, under the review's own file name.
-      await verifyNode(path.join(review, require('./review-runtime.cjs').NODE_NAME));
+      await verifyNode(path.join(review, require('./host-policy.cjs').REVIEW_NODE));
     }
     if (context.electronPlatformName === 'win32') require('./llama-runtime.cjs').verifyLlamaRuntime(path.join(resources, 'llama'), { receipt: llamaReceipt });
   },
