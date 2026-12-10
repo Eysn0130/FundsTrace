@@ -7,9 +7,11 @@ of desktop/licenses/llama-runtime-NOTICE.txt, and recorded in
 desktop/licenses/llama-webui-packages.json for the same release as the pin.
 
 The list is a superset of what the bundle holds: every package the interface's
-own source imports (type-only imports and tests excluded), the runtime
-dependencies of those packages, and the code vendored in src/lib/vendors. It is
-read from files only; nothing upstream is built or run.
+own source and the shared library it compiles from source (ui/lib/ui/src) import
+(type-only imports and tests excluded), the runtime and installed peer
+dependencies of those packages, and the code vendored in src/lib/vendors. Each
+version is checked against the interface's package-lock.json. It is read from
+files only; nothing upstream is built or run.
 
     # in a llama.cpp checkout at the pinned commit, once:
     #   cd ui/apps/chat && npx npm@11 ci --ignore-scripts
@@ -31,14 +33,31 @@ MANIFEST = ROOT / "desktop" / "licenses" / "llama-webui-packages.json"
 BEGIN = "BEGIN GENERATED WEB INTERFACE PACKAGES"
 END = "END GENERATED WEB INTERFACE PACKAGES"
 RULE = "-" * 78
-SOURCES = {".ts", ".js", ".mjs", ".svelte", ".css"}
+SOURCES = {".ts", ".js", ".mjs", ".svelte", ".css", ".scss"}
 SKIP = re.compile(r"\.(spec|test|stories)\.|\.d\.ts$")
 IMPORT = re.compile(r"""(?:^|[\s;}])(?:import|export)\s+(?!type\b)(?:[^'";]*?\sfrom\s*)?['"]([^'"]+)['"]"""
                     r"""|import\(\s*['"]([^'"]+)['"]\s*\)""", re.M)
-CSS_IMPORT = re.compile(r"""@(?:import|plugin)\s+['"]([^'"./][^'"]*)['"]""")
+CSS_IMPORT = re.compile(r"""@(?:import|plugin|use|forward)\s+['"]([^'"./~][^'"]*)['"]""")
 LICENSE_FILE = re.compile(r"(?i)^(licen[cs]e|copying|notice)([.-].*)?$")
-# Packages of the interface's own monorepo, under the interface's MIT license already in the NOTICE.
+# The interface's own shared library, compiled from ui/lib/ui/src (scanned below) under the MIT license already in the NOTICE.
 OWN = {"@ggml-org/llama-ui"}
+MIT = """Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE."""
 # Terms a package keeps outside its top-level license file: llama-brand's logo permission and its CSS and font licenses.
 EXTRA_TERMS = {"@ggml-org/llama-brand": ["BRAND-USAGE.md", "css/LICENSE", "fonts/OFL.txt"]}
 
@@ -52,9 +71,9 @@ def package_name(specifier):
     return "/".join(parts[:2]) if specifier.startswith("@") else parts[0]
 
 
-def imported_packages(app):
+def imported_packages(sources):
     roots = set()
-    for path in sorted((app / "src").rglob("*")):
+    for path in sorted(path for source in sources for path in source.rglob("*")):
         if not path.is_file() or path.suffix not in SOURCES or SKIP.search(path.name) or "vendors" in path.parts:
             continue
         text = path.read_text(encoding="utf-8")
@@ -67,6 +86,14 @@ def imported_packages(app):
         if path.suffix == ".css":
             roots.update(package_name(specifier) for specifier in CSS_IMPORT.findall(text))
     return roots - OWN
+
+
+def installed(name, start, app):
+    try:
+        resolve(name, start, app)
+        return True
+    except SystemExit:
+        return False
 
 
 def resolve(name, start, app):
@@ -93,8 +120,21 @@ def license_texts(folder):
     return [(path.name, clean(path.read_text(encoding="utf-8"))) for path in files]
 
 
-def collect(app):
-    found, pending = {}, [(name, app) for name in sorted(imported_packages(app))]
+def person(value):
+    return value.get("name") if isinstance(value, dict) else value
+
+
+def repository(value):
+    url = value.get("url") if isinstance(value, dict) else value
+    if not url:
+        return None
+    url = re.sub(r"^git\+|\.git$", "", url).replace("git://", "https://").replace("ssh://git@", "https://")
+    return re.sub(r"^github:", "https://github.com/", url)
+
+
+def collect(ui):
+    app = ui / "apps" / "chat"
+    found, pending = {}, [(name, app) for name in sorted(imported_packages([app / "src", ui / "lib" / "ui" / "src"]))]
     while pending:
         name, start = pending.pop()
         folder = resolve(name, start, app)
@@ -102,10 +142,20 @@ def collect(app):
             continue
         package = json.loads((folder / "package.json").read_text(encoding="utf-8"))
         found[folder] = package
-        # Runtime dependencies only: optional ones here are native Node builds (e.g. canvas) a browser bundle never holds.
+        # Runtime and peer dependencies; optional ones here are native Node builds (e.g. canvas) a browser bundle never
+        # holds. A peer that is not installed is not in the bundle either.
         pending.extend((dependency, folder) for dependency in sorted(package.get("dependencies", {})))
-    entries = []
+        pending.extend((peer, folder) for peer in sorted(package.get("peerDependencies", {}))
+                       if installed(peer, folder, app))
+    lock = json.loads((app / "package-lock.json").read_text(encoding="utf-8"))["packages"]
+    entries, seen = [], set()
     for folder, package in found.items():
+        locked = lock.get(folder.relative_to(app).as_posix(), {}).get("version")
+        if locked != package["version"]:
+            raise SystemExit(f"{package['name']} {package['version']} is not what package-lock.json holds ({locked})")
+        if (package["name"], package["version"]) in seen:
+            continue
+        seen.add((package["name"], package["version"]))
         declared = package.get("license") or package.get("licenses")
         texts = license_texts(folder) + [(name, clean((folder / name).read_text(encoding="utf-8")))
                                          for name in EXTRA_TERMS.get(package["name"], [])]
@@ -114,13 +164,14 @@ def collect(app):
         entries.append({"name": package["name"], "version": package["version"],
                         "license": declared if isinstance(declared, str) else None,
                         "source": f"https://www.npmjs.com/package/{package['name']}/v/{package['version']}",
+                        "repository": repository(package.get("repository")), "author": person(package.get("author")),
                         "texts": texts})
     vendors = app / "src" / "lib" / "vendors"
     for folder in sorted(path for path in vendors.iterdir() if path.is_dir()):
         texts = license_texts(folder)
         if not texts:
             raise SystemExit(f"Vendored {folder.name} has no license file")
-        entries.append({"name": folder.name, "version": "vendored", "license": None,
+        entries.append({"name": folder.name, "version": "vendored", "license": None, "repository": None, "author": None,
                         "source": f"ui/apps/chat/src/lib/vendors/{folder.name}", "texts": texts})
     return sorted(entries, key=lambda entry: (entry["name"], entry["version"]))
 
@@ -129,13 +180,19 @@ def render(entries, release, commit):
     lines = [BEGIN, "",
              f"npm packages of the web interface compiled into llama-server (llama.cpp {release}, {commit}),",
              "with the license files they carry. The list is a superset of the bundle: every package the",
-             "interface's source imports, their runtime dependencies, and the code vendored in",
-             "ui/apps/chat/src/lib/vendors. Generated by scripts/llama_webui_notices.py; do not edit by hand.", ""]
+             "interface's source and its shared library import, their runtime and peer dependencies, and the",
+             "code vendored in ui/apps/chat/src/lib/vendors. Generated by scripts/llama_webui_notices.py; do",
+             "not edit by hand.", ""]
     for entry in entries:
         lines += [RULE, f"{entry['name']} {entry['version']}", f"License: {entry['license'] or 'see the license file'}",
-                  f"Source: {entry['source']}", ""]
+                  f"Source: {entry['source']}"]
+        lines += [f"Repository: {entry['repository']}"] if entry["repository"] else []
+        lines += [f"Author: {entry['author']}"] if entry["author"] else []
+        lines += [""]
         if not entry["texts"]:
             lines += [f"The package carries no license file; its package.json declares {entry['license']}.", ""]
+            if entry["license"] == "MIT":
+                lines += [f"Copyright (c) {entry['author'] or 'the ' + entry['name'] + ' authors'}", "", MIT, ""]
         for name, text in entry["texts"]:
             lines += [f"[{name}]", "", text, ""]
     return "\n".join(lines + [RULE, END]) + "\n"
@@ -161,9 +218,9 @@ def generate(upstream):
                             capture_output=True, text=True).stdout.strip()
     tag = subprocess.run(["git", "-C", str(upstream), "rev-parse", f"{pin['release']}^{{commit}}"],
                          capture_output=True, text=True).stdout.strip()
-    if tag and tag != commit:
-        raise SystemExit(f"The checkout is {commit}, not {pin['release']} ({tag})")
-    entries = collect(upstream / "ui" / "apps" / "chat")
+    if tag != commit:
+        raise SystemExit(f"The checkout is {commit}, not {pin['release']} ({tag or 'tag not found'})")
+    entries = collect(upstream / "ui")
     section = render(entries, pin["release"], commit)
     head, _ = split_notice(NOTICE.read_text(encoding="utf-8"))
     notice = head + section
@@ -190,6 +247,8 @@ def check():
     _, section = split_notice(NOTICE.read_text(encoding="utf-8"))
     if sha256(section) != manifest["sectionSha256"]:
         raise SystemExit("The generated web interface section was edited or is stale: regenerate")
+    if manifest["commit"] not in section.split("\n", 4)[2]:
+        raise SystemExit("The generated section names another llama.cpp commit than its record")
     named = re.findall(rf"^{re.escape(RULE)}\n(\S+) (\S+)\n", section, re.M)
     if named != [(package["name"], package["version"]) for package in manifest["packages"]]:
         raise SystemExit("The NOTICE and the package record name different packages")

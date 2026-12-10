@@ -104,8 +104,8 @@
       "from": "LICENSE-LLVM-OpenMP"
     },
     "NOTICE.txt": {
-      "bytes": 494999,
-      "sha256": "200cba178671a6d48b345e7305bf23fde062ad45dc20701cd615fc958ea1e64c",
+      "bytes": 799418,
+      "sha256": "d88cf5e2303ea6cc152021d6491cbcee9d9f524b37fbe4772ab69e2252caa24d",
       "repo": "desktop/licenses/llama-runtime-NOTICE.txt"
     }
   },
