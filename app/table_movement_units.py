@@ -178,6 +178,11 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
     def record_columns(mapping):
         return {item["index"] for field in (*_MOVEMENT, "trade_time") for item in mapping.get(field, ())}
     record_scopes = {first + 1: record_columns(initial)}
+    # R1 releases only in unmapped columns and in summary or remark columns;
+    # mapped identity, time, money and currency columns read as before.
+    def mapped_columns(mapping):
+        return {item["index"] + 1 for field, items in mapping.items() if field != "summary" for item in items}
+    mapped = {first + 1: mapped_columns(initial)}
     for pos in range(first + 2, len(rows) + 1):
         row = rows[pos - 1]
         if not row or included is not None and pos not in included:
@@ -187,6 +192,7 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
             candidates = source._candidates(row, profile)
             scalar_columns[pos] = unit_columns(candidates)
             record_scopes[pos] = record_columns(candidates)
+            mapped[pos] = mapped_columns(candidates)
     preamble_cells = sum(bool(source._text(cell)) for row in rows[:first] for cell in row or ())
     by_region = defaultdict(list)
     release = unit_statement_reading.active()
@@ -194,10 +200,11 @@ def collect(rows, first, initial, profile, sections, included, *, single_sheet, 
         region = boundaries[max(bisect_right(boundaries, pos) - 1, 0)]
         if pos in boundaries:
             continue
-        # R1 (unit_statement_reading; advisor's ruling on 7195f64): a pure
-        # narrative the former cue found in a valid record row's cell states
+        # R1 (unit_statement_reading; advisor's ruling on 8b303ad): in a valid
+        # record row, an unmapped or summary cell whose cue the former reading
+        # no longer finds once its closed narrative phrases are removed states
         # no unit. Everything else reads exactly as the former reading.
-        if (release and pos > region and scope not in {"另表", "本文件"}
+        if (release and pos > region and scope not in {"另表", "本文件"} and col not in mapped[region]
                 and _record_row(rows[pos - 1], record_scopes[region]) and unit_suspicion.release(value)):
             continue
         if pos > region and col in scalar_columns[region]:
