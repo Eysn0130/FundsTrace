@@ -86,7 +86,9 @@ def test_a_remark_counting_a_quantity_without_an_amount_subject_keeps_every_row(
 RELEASED = ["本行人民币活期转账", "合同款人民币转入", "同城人民币跨行转账", "活期计息入账", "本行同名账户人民币转入",
             "以上款项均已到账，余额以实际为准",
             # A counting word with no unit word (real-case review of 0d16a3e).
-            "可追溯计量的业务", "按规定计价", "已列示于对账单"]
+            "可追溯计量的业务", "按规定计价", "已列示于对账单",
+            # A one-character unit ends its word: 元旦 is no 元.
+            "本笔是元旦促销款"]
 
 
 @pytest.mark.parametrize("place", ["remark", "summary", "other"])
@@ -136,6 +138,8 @@ DECLARATIONS = [
     "以人民币万元为单位", "金额以人民币计", "单位：人民币元", "以下同：单位万元", "本笔起按万元计",
     # Real-case review of 0d16a3e: counting words with a unit word.
     "金额以万元计", "以人民币计价", "按千元列示", "以分为单位", "换算为万元",
+    # Last quick review of e173577: a currency named generically; 后同.
+    "金额按原币列示", "金额以原币计", "金额按外币列示", "金额以本位币计", "本笔按万元计，后同",
     # Declarations the first R1 build already kept.
     "金额单位：万元", "以下金额以分计", "单位：元", "单位(分)", "本表以分计", "交易成功，金额单位：万元",
     "注：以下金额以分计", "本表金额已乘100", "面额", "退款金额按万元列示", "余额以千元为准"]

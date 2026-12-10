@@ -59,7 +59,10 @@ _LATIN_SCALE = r"(?<![a-z])(?:cents?|k|w|m|mn|bn)(?![a-z])"
 _LATIN_UNIT = rf"(?<![a-z])(?:{_ISO_WORDS}|cents?|yuan|k|w|m|mn|bn)(?![a-z])"
 # A currency or the base unit (人民币, USD, 元, 圆, 块) does not change a
 # magnitude: it is a unit word only where something is counted in it.
-_BASE_UNIT = rf"(?:{_CURRENCY_WORDS}|(?<![a-z])(?:{_ISO_WORDS}|yuan)(?![a-z])|元|圆|块)"
+# 原币, 外币, 本位币, 本币 and 折算币 name a currency without naming which.
+# 元, 圆, 块 end their word (以元计, never 是元旦).
+_BASE_UNIT = (rf"(?:{_CURRENCY_WORDS}|折算币|本位币|原币|外币|本币|(?<![a-z])(?:{_ISO_WORDS}|yuan)(?![a-z])|"
+              r"[元圆块](?=$|[^\u4e00-\u9fff]|[计計为為列整]|人民币))")
 # A unit or scale word. A one-character unit (分) or a scale (千, 万) is one
 # when its word ends there: 分期, 分行, 万科, 百货 are not.
 _UNIT_WORD = re.compile(
@@ -85,7 +88,7 @@ _SCALING = re.compile(
 # Words that reach beyond one record: a cell that assigns a unit and has any
 # of them governs its region (同 only as 下同, 同上, 同下; 起 only as 自…起,
 # 本笔起, 此笔起; 及 only before 以下, 之后, 以后, 后续).
-_REGION_WORDS = re.compile(r"本表|以下|以上|全部|所有|各行|各笔|均|统一|一律|下同|同上|同下|自.{0,12}起|[本此该这]笔起|"
+_REGION_WORDS = re.compile(r"本表|以下|以上|全部|所有|各行|各笔|均|统一|一律|下同|同上|同下|后同|自.{0,12}起|[本此该这]笔起|"
                            r"开始|之后|以后|后续")
 # A record named as such: 此笔, 该笔, 这笔, 本笔; 本行, 此行, 该行 (本行 is also
 # "our bank") only right before an amount word or 以, 按.
