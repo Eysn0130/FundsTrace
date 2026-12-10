@@ -59,6 +59,10 @@ class Decision:
     counts: Mapping[str, int]
     material_sha256: str
     payload: Any = None
+    # The first round of review, when it was asked: its option code (None for
+    # an invalid reply) and the two-of-three gate.
+    review: str | None = None
+    review_gate: Gate | None = None
 
 
 @dataclass(eq=False)
@@ -115,7 +119,7 @@ def _binding_sha256(item, evidence, revision):
 _OUTCOMES = {"confidence_invalid": "failed", "model_error": "failed", "decision_error": "failed",
              "runtime_failed": "failed", "review_isolation_unavailable": "failed",
              "stale": "stale", "evidence_changed": "stale", "case_changed": "stale",
-             "model_not_enabled": "not_enabled", OVER_BUDGET: "over_budget"}
+             "model_not_enabled": "not_enabled", OVER_BUDGET: "over_budget", "review_invalid": "failed"}
 
 
 def _outcome(reason):
@@ -278,8 +282,10 @@ class DecisionQueue:
     def _record(self, item, outcome, reason, decision=None, revision=None):
         registry.record(item.case_id, item.domain, item.position, binding_sha256=item.binding_sha256,
                         outcome=outcome, reason=reason,
-                        gate_passed=None if decision is None else decision.gate.passed,
-                        counts=None if decision is None else dict(decision.counts),
+                        gate_passed=None if decision is None else (decision.review_gate or decision.gate).passed,
+                        counts=None if decision is None else {
+                            **decision.counts, **({"review_asked": 1} if decision.review_gate is not None
+                                                  and decision.review_gate.reason != "review_isolation_unavailable" else {})},
                         material_sha256=None if decision is None else decision.material_sha256,
                         runtime_revision=revision)
 
@@ -310,8 +316,9 @@ class DecisionQueue:
             return self._record(item, outcome, reason, revision=revision)
         if not isinstance(decision, Decision) or set(decision.first) != set(FIRST):
             raise ValueError("decision answer must be a Decision with both first answers")
-        if not decision.gate.passed:
-            outcome, reason = _outcome(decision.gate.reason)
+        gate = decision.review_gate or decision.gate
+        if not gate.passed:
+            outcome, reason = _outcome(gate.reason)
             return self._record(item, outcome, reason, decision, revision)
         # Adoption and its receipt commit together, or neither does. A refusal
         # rolls back whatever the domain wrote before refusing.

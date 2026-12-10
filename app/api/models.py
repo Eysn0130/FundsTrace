@@ -1983,3 +1983,61 @@ class ImportReport(ContractModel):
 
 class ImportReportRecords(ImportRecordPage):
     analysis_revision: str
+
+
+class ColumnUseScope(ContractModel):
+    source_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    member_path: str
+    header_row: int
+    region_last_row: int | None
+    preview_revision: str
+
+
+class ColumnUseFirst(ContractModel):
+    model: Literal["d1-2b", "d3-nano"]
+    choice: str
+    confidence_bucket: Literal["ge_0_95", "0_90_0_95", "0_75_0_90", "lt_0_75"]
+
+
+class ColumnUseDecision(ContractModel):
+    """One staged background 2+1 answer for an import column (v0): the column
+    both first models named for a field the rules left open, before any program
+    proof. `admission` stays `confirm_required` until the import's write entry
+    proves the whole column; it is never a mapping by itself. Codes, positions,
+    counts and digests only."""
+    position: Annotated[str, Field(pattern=r"^[a-z0-9][a-z0-9_.:/-]{0,199}$")]
+    kind: Literal["column_use_decision"]
+    version: Literal[1]
+    scope: ColumnUseScope
+    field: Literal["direction", "self_account", "self_card", "self_name", "counter_account", "counter_card",
+                   "counter_name"]
+    column: int
+    heading_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    basis: Literal["model_header_choice"]
+    proof: dict[str, Any]
+    admission: Literal["auto", "confirm_required"]
+    first: list[ColumnUseFirst]
+    review: dict[str, Any] | None
+    material_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    material_counts: dict[str, Any]
+    runtime_revision: str | None
+    gate: dict[str, str]
+
+
+class ColumnUseDecisions(ContractModel):
+    revision: str
+    decisions: list[ColumnUseDecision]
+
+
+class ColumnUseAskRequest(ContractModel):
+    """The original mapping cell asks the background models again, first in line."""
+    revision: Annotated[str, Field(min_length=1, max_length=64)]
+    member_path: Annotated[str, Field(min_length=1, max_length=1024)]
+    header_row: Annotated[int, Field(ge=1)]
+    field: Literal["direction", "self_account", "self_name", "counter_account", "counter_name"]
+
+
+class ColumnUseAsked(ContractModel):
+    """`queued` is false when the question is already queued or running, or
+    already answered for this preview; the status route shows progress."""
+    queued: bool

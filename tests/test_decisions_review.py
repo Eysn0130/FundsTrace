@@ -1,0 +1,209 @@
+"""G5: the first round of review (the "+1"), synthetic only, no model process."""
+from contextlib import contextmanager
+import json
+
+import pytest
+
+from app import db
+from app.services.decisions import gates, import_queue, review
+from app.services.desktop_model_trial import Choice, ProviderError
+from test_automatic_table_import import preview
+from test_decisions_import_queue import DIRECTION, NO_DIRECTION
+
+
+def first(one, two):
+    return {"d1-2b": Choice(*one), "d3-nano": Choice(*two)}
+
+
+@pytest.mark.parametrize("answers, asked", [
+    ((("C3", 0.9), ("C5", 0.9)), True),      # a decidable split
+    ((("C3", 0.9), ("NONE", 0.9)), True),    # one grounded, one pending
+    ((("C3", 0.5), ("NONE", 0.9)), False),   # nothing grounded
+    ((("NONE", 0.9), ("NONE", 0.9)), False),  # both abstain
+    ((("C3", 0.5), ("C3", 0.6)), False),     # agree below the gate: not the first round
+])
+def test_review_is_asked_only_on_a_split_with_a_grounded_side(answers, asked):
+    answers = first(*answers)
+    gate = gates.first_agreement(answers, threshold=0.75, abstain={"NONE"})
+    assert gates.reviewable(answers, gate, threshold=0.75, abstain={"NONE"}) is asked
+
+
+@pytest.mark.parametrize("named, expected", [
+    ("C3", gates.Gate(True, "C3", None)),
+    ("C5", gates.Gate(False, None, "review_disagree")),  # C5's first answer is below the gate
+    ("C7", gates.Gate(False, None, "review_disagree")),
+    ("NONE", gates.Gate(False, None, "review_abstained")),
+    (None, gates.Gate(False, None, "review_invalid")),
+])
+def test_two_votes_need_a_first_choice_grounded_on_its_own(named, expected):
+    answers = first(("C3", 0.9), ("C5", 0.6))
+    assert gates.review_vote(answers, named, threshold=0.75, abstain={"NONE"}) == expected
+
+
+class Host:
+    def __init__(self, state=None):
+        self.state = state
+
+    def available(self):
+        return self.state
+
+
+class Provider:
+    def __init__(self, firsts, reply, host=None):
+        self.firsts, self.reply, self.host, self.prompts = firsts, reply, host or Host(), []
+
+    def single_choice(self, tag, material, question, options):
+        return Choice(*self.firsts[tag])
+
+    def review_counterparty(self, prompt, offers, read, fresh, binding, *, tool_budget=None, answer_schema=None):
+        self.prompts.append((prompt, offers, read, fresh, binding, answer_schema))
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return self.reply
+
+
+def test_the_review_reads_the_same_material_without_the_first_answers_or_tools():
+    provider = Provider({}, {"choice": "C3"})
+    options = {"C3": "[C3] 标记", "C5": "[C5] 对方", "NONE": "没有足够依据"}
+    assert review.choice(provider, "原表材料", "哪一列是方向？", options) == "C3"
+    [(prompt, offers, read, fresh, binding, schema)] = provider.prompts
+    assert prompt.startswith("原表材料\n\n哪一列是方向？") and "d1-2b" not in prompt and "0.9" not in prompt
+    assert (offers, read, fresh, binding) == ({}, None, None, None)
+    assert schema["properties"]["choice"]["enum"] == ["C3", "C5", "NONE"]
+
+
+@pytest.mark.parametrize("reply", [{"choice": "C9"}, {"answer": "C3"}, "C3"])
+def test_an_invalid_review_reply_names_nothing(reply):
+    assert review.choice(Provider({}, reply), "材料", "问", {"C3": "a", "NONE": "b"}) is None
+
+
+class Runtime:
+    def __init__(self, provider, review_state="ready"):
+        self.provider, self.review_state = provider, review_state
+
+    def status(self):
+        return {"state": "ready", "reason": None,
+                "review": {"state": self.review_state,
+                           "reason": None if self.review_state == "ready" else "review_isolation_unavailable"}}
+
+    def facts(self):
+        return {"parameters_sha256": "p" * 64, "build": "b1"}
+
+    @contextmanager
+    def lease(self, roles):
+        assert tuple(roles) == ("d1-2b", "d3-nano")
+        yield self.provider
+
+
+@pytest.fixture
+def runtime(client):
+    def install(provider, review_state="ready"):
+        client.app.state.model_runtime = Runtime(provider, review_state)
+    yield install
+    import_queue.settle(client.app, 10)
+    if (queue := getattr(client.app.state, "decision_queue", None)) is not None:
+        queue.close()
+        del client.app.state.decision_queue
+    if hasattr(client.app.state, "model_runtime"):
+        del client.app.state.model_runtime
+
+
+def direction_attempt(case):
+    [row] = [row for row in db.q_raw("select position, outcome, reason, gate_passed, counts_json from model_attempts "
+                                     "where case_id=?", [case]) if row["position"].endswith(":direction")]
+    return row["outcome"], row["reason"], row["gate_passed"], json.loads(row["counts_json"]).get("review_asked")
+
+
+class Answers(Provider):
+    """First answers by question; the review answers only the direction question."""
+
+    def single_choice(self, tag, material, question, options):
+        return Choice(*self.firsts[tag]) if DIRECTION in question else Choice("NONE", 0.99)
+
+
+@pytest.mark.parametrize("reply, expected", [
+    ({"choice": "C3"}, ("undecided", "review_vote_unmeasured", False, 1)),
+    ({"choice": "C5"}, ("undecided", "review_disagree", False, 1)),
+    ({"choice": "NONE"}, ("undecided", "review_abstained", False, 1)),
+    ({"choice": "C9"}, ("failed", "review_invalid", False, 1)),
+])
+def test_an_import_split_is_reviewed_and_two_votes_are_recorded_not_staged(client, make_case, runtime, reply, expected):
+    # C5's first answer is below the gate: the review naming it is no second vote.
+    provider = Answers({"d1-2b": ("C3", 0.9), "d3-nano": ("C5", 0.6)}, reply)
+    runtime(provider)
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    assert direction_attempt(case) == expected
+    # Only the split was reviewed; the abstaining questions were not.
+    assert len(provider.prompts) == 1
+    assert client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions",
+                      params={"revision": view["ready_evidence"]["revision"]}).json()["decisions"] == []
+
+
+def test_without_the_review_host_the_split_stays_with_the_first_answers(client, make_case, runtime):
+    provider = Answers({"d1-2b": ("C3", 0.9), "d3-nano": ("C5", 0.9)}, {"choice": "C3"}, host=Host("review_isolation_unavailable"))
+    runtime(provider, review_state="unavailable")
+    case = make_case()
+    preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    assert direction_attempt(case) == ("undecided", "first_disagree", False, None)
+    assert provider.prompts == []
+
+
+def test_a_host_that_fails_during_review_keeps_the_question_open(client, make_case, runtime):
+    provider = Answers({"d1-2b": ("C3", 0.9), "d3-nano": ("NONE", 0.9)}, ProviderError("official review unavailable"))
+    runtime(provider)
+    case = make_case()
+    preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    # Not an invalid reply and not settled on the first answers: asked again on the user's next trigger.
+    assert direction_attempt(case) == ("failed", "review_isolation_unavailable", False, None)
+    row = db.q_raw("select material_sha256 from model_attempts where case_id=? and position like '%:direction'", [case])
+    assert row[0]["material_sha256"]
+
+
+def test_a_runtime_that_cannot_serve_the_review_is_not_enabled(client, make_case, runtime):
+    from app.services.model_runtime import Unavailable
+
+    provider = Answers({"d1-2b": ("C3", 0.9), "d3-nano": ("C5", 0.9)}, Unavailable("insufficient_memory"))
+    runtime(provider)
+    case = make_case()
+    preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    assert direction_attempt(case)[:2] == ("not_enabled", "model_not_enabled")
+
+
+def test_a_host_gone_since_the_question_was_bound_keeps_it_open(client, make_case, runtime):
+    provider = Answers({"d1-2b": ("C3", 0.9), "d3-nano": ("C5", 0.9)}, {"choice": "C3"},
+                       host=Host("review_isolation_unavailable"))
+    runtime(provider)  # status says ready when the question is bound
+    case = make_case()
+    preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    assert direction_attempt(case)[:2] == ("failed", "review_isolation_unavailable") and provider.prompts == []
+
+
+def test_an_adoptable_review_vote_is_staged_with_the_review(client, make_case, runtime, monkeypatch):
+    monkeypatch.setattr(import_queue, "REVIEW_MEASURED", True)
+    provider = Answers({"d1-2b": ("C3", 0.9), "d3-nano": ("C5", 0.9)}, {"choice": "C3"})
+    runtime(provider)
+    case = make_case()
+    view = preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    assert direction_attempt(case)[:2] == ("adopted", None)
+    [decision] = client.get(f"/api/v1/cases/{case}/imports/{view['import_id']}/column-decisions",
+                            params={"revision": view["ready_evidence"]["revision"]}).json()["decisions"]
+    assert decision["column"] == 3 and decision["review"] == {"model": "qwen35-4b", "choice": "C3"}
+    assert decision["admission"] == "confirm_required"
+
+
+def test_a_review_vote_on_a_rule_column_is_refused(client, make_case, runtime, monkeypatch):
+    monkeypatch.setattr(import_queue, "REVIEW_MEASURED", True)
+    # Column 4 is the own account by rule; d1-2b names it with confidence and the review agrees.
+    provider = Answers({"d1-2b": ("C4", 0.9), "d3-nano": ("C3", 0.6)}, {"choice": "C4"})
+    runtime(provider)
+    case = make_case()
+    preview(client, case, NO_DIRECTION)
+    assert import_queue.settle(client.app, 10)
+    assert direction_attempt(case)[:2] == ("undecided", "column_already_decided")
