@@ -32,7 +32,7 @@ def shard_outputs(total=TOTAL, digest=DIGEST):
 
 
 def needs_for(*groups):
-    outputs = flags(*groups)
+    outputs = {**flags(*groups), "full": "true"}
     needs = {
         "plan": {"result": "success", "outputs": outputs},
         **{
@@ -282,18 +282,73 @@ class GateTests(unittest.TestCase):
             needs = needs_for()
             needs[group] = "success"
             invalid_needs.append(needs)
-        for output in (None, {}, {**flags(), "extra": "false"}):
+        for output in (None, {}, {**flags(), "full": "true", "extra": "false"}, flags()):
             needs = needs_for()
             needs["plan"]["outputs"] = output
             invalid_needs.append(needs)
         for value in (True, False, None, 0, "True", "", "yes"):
-            needs = needs_for()
-            needs["plan"]["outputs"]["python"] = value
-            invalid_needs.append(needs)
+            for key in ("python", "full"):
+                needs = needs_for()
+                needs["plan"]["outputs"][key] = value
+                invalid_needs.append(needs)
         for needs in invalid_needs:
             with self.subTest(needs=needs):
                 with self.assertRaises(ValueError):
                     ci.check_gate(needs)
+
+
+class AwaitTrainTests(unittest.TestCase):
+    """Without a full run, Python changes never pass; other changes are unaffected."""
+
+    def light(self, *groups):
+        needs = needs_for(*groups)
+        needs["plan"]["outputs"]["full"] = "false"
+        if "python" in groups:
+            needs["python"] = {"result": "skipped"}
+        return needs
+
+    def test_python_change_without_full_run_waits_for_a_train_after_other_checks_pass(self):
+        for others in ((), ("react",), ("desktop",), ("react", "desktop")):
+            with self.subTest(others=others):
+                with self.assertRaises(ci.AwaitTrain):
+                    ci.check_gate(self.light("python", *others))
+
+    def test_failed_light_check_is_reported_as_a_failure_not_as_waiting(self):
+        needs = self.light("python", "desktop")
+        needs["desktop"]["result"] = "failure"
+        with self.assertRaises(ValueError) as caught:
+            ci.check_gate(needs)
+        self.assertNotIsInstance(caught.exception, ci.AwaitTrain)
+
+    def test_python_must_not_run_or_count_without_a_full_run(self):
+        # A Python job that somehow ran is rejected rather than taken as the full run.
+        needs = self.light("python")
+        needs["python"] = {"result": "success", "outputs": shard_outputs()}
+        with self.assertRaises(ValueError) as caught:
+            ci.check_gate(needs)
+        self.assertNotIsInstance(caught.exception, ci.AwaitTrain)
+
+    def test_changes_without_python_pass_either_way(self):
+        for groups in ((), ("react",), ("desktop",), ("react", "desktop")):
+            with self.subTest(groups=groups):
+                ci.check_gate(self.light(*groups))
+                ci.check_gate(needs_for(*groups))
+
+    def test_workflow_runs_python_only_on_trains_or_full_ci(self):
+        workflow = (ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8")
+        self.assertIn("types: [opened, synchronize, reopened, labeled]", workflow)
+        self.assertIn("FULL: ${{ startsWith(github.head_ref, 'train/') || "
+                      "contains(github.event.pull_request.labels.*.name, 'full-ci') }}", workflow)
+        self.assertIn('--full "$FULL"', workflow)
+        self.assertIn("full: ${{ steps.plan.outputs.full }}", workflow)
+        self.assertIn("if: needs.plan.outputs.python == 'true' && needs.plan.outputs.full == 'true'", workflow)
+
+    def test_gate_command_titles_the_wait_in_plain_words(self):
+        with patch.dict(os.environ, {"CI_NEEDS": json.dumps(self.light("python"))}):
+            stdout = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+                self.assertEqual(ci.main(["gate"]), 1)
+        self.assertTrue(stdout.getvalue().startswith("::error title=等待集成车次::等待集成车次"))
 
 
 class CommandTests(unittest.TestCase):
@@ -305,9 +360,10 @@ class CommandTests(unittest.TestCase):
             with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), patch.object(
                 ci, "changed_paths", return_value=["frontend/src/App.tsx"]
             ) as changed, redirect_stdout(stdout):
-                result = ci.main(["plan", "--base", "a" * 40, "--head", "b" * 40])
+                result = ci.main(["plan", "--base", "a" * 40, "--head", "b" * 40, "--full", "false"])
             self.assertEqual(result, 0)
-            self.assertEqual(output.read_text(encoding="utf-8"), "existing=value\npython=false\nreact=true\ndesktop=false\n")
+            self.assertEqual(output.read_text(encoding="utf-8"),
+                             "existing=value\npython=false\nreact=true\ndesktop=false\nfull=false\n")
             self.assertIn("1 changed paths", stdout.getvalue())
             self.assertEqual(changed.call_args.args[:2], ("a" * 40, "b" * 40))
 

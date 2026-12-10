@@ -10,6 +10,16 @@ import sys
 
 
 GROUPS = ("python", "react", "desktop")
+# Full Python regressions run only on integration trains (head branch train/...),
+# on PRs labelled full-ci, or never; other PRs get the light checks and wait.
+AWAIT_TRAIN = (
+    "等待集成车次：本 PR 涉及 Python，全量测试只在车次（train/ 分支）或加 full-ci 标签时运行；"
+    "其余检查已通过，成员 PR 在此显示未通过是预期的。"
+)
+
+
+class AwaitTrain(ValueError):
+    """Every selected light check passed, but the full Python run was not requested."""
 # Keep in step with scripts/test.py and the workflow's Python matrix and outputs.
 PYTHON_SHARDS = 18
 SHARD_REPORT = re.compile(r"([0-9a-f]{64}) ([0-9]+) ([0-9]+) ([0-9]+)")
@@ -72,6 +82,7 @@ def changed_paths(base, head, root):
 
 
 def check_gate(needs):
+    """Raise unless every selected check passed; Python counts only when run in full."""
     jobs = {"plan", *GROUPS}
     if not isinstance(needs, dict) or set(needs) != jobs:
         raise ValueError("CI_NEEDS must contain exactly plan, python, react and desktop")
@@ -80,16 +91,21 @@ def check_gate(needs):
     if needs["plan"].get("result") != "success":
         raise ValueError("plan did not succeed")
     outputs = needs["plan"].get("outputs")
-    if not isinstance(outputs, dict) or set(outputs) != set(GROUPS) or any(
-        not isinstance(outputs[group], str) or outputs[group] not in {"true", "false"}
-        for group in GROUPS
+    keys = (*GROUPS, "full")
+    if not isinstance(outputs, dict) or set(outputs) != set(keys) or any(
+        not isinstance(outputs[key], str) or outputs[key] not in {"true", "false"}
+        for key in keys
     ):
-        raise ValueError("plan outputs must be exactly python/react/desktop with true/false strings")
+        raise ValueError("plan outputs must be exactly python/react/desktop/full with true/false strings")
+    awaiting = outputs["python"] == "true" and outputs["full"] == "false"
     for group in GROUPS:
-        expected = "success" if outputs[group] == "true" else "skipped"
+        run = outputs[group] == "true" and not (group == "python" and awaiting)
+        expected = "success" if run else "skipped"
         actual = needs[group].get("result")
         if actual != expected:
             raise ValueError(f"{group} must be {expected}; got {actual!r}")
+    if awaiting:
+        raise AwaitTrain(AWAIT_TRAIN)
     if outputs["python"] == "true":
         check_python_shards(needs["python"].get("outputs"))
 
@@ -121,22 +137,28 @@ def main(argv=None):
     plan = commands.add_parser("plan", help="select check groups from a commit diff")
     plan.add_argument("--base", required=True)
     plan.add_argument("--head", required=True)
+    plan.add_argument("--full", required=True, choices=("true", "false"),
+                      help="whether this run may execute the full Python regressions")
     commands.add_parser("gate", help="validate CI_NEEDS job results")
     args = parser.parse_args(argv)
     try:
         if args.command == "plan":
             paths = changed_paths(args.base, args.head, Path(__file__).resolve().parents[1])
-            outputs = classify(paths)
+            outputs = {**classify(paths), "full": args.full}
             output_file = os.environ.get("GITHUB_OUTPUT")
             if output_file:
                 with open(output_file, "a", encoding="utf-8") as output:
-                    output.writelines(f"{group}={outputs[group]}\n" for group in GROUPS)
+                    output.writelines(f"{key}={outputs[key]}\n" for key in (*GROUPS, "full"))
             print(f"CI plan ({len(paths)} changed paths): " + ", ".join(
-                f"{group}={outputs[group]}" for group in GROUPS
+                f"{key}={outputs[key]}" for key in (*GROUPS, "full")
             ))
         else:
             check_gate(json.loads(os.environ.get("CI_NEEDS", "")))
             print("CI gate passed")
+    except AwaitTrain as error:
+        # A titled annotation shows on the PR's checks list, not only in the log.
+        print(f"::error title=等待集成车次::{error}")
+        return 1
     except (ValueError, OSError, subprocess.CalledProcessError) as error:
         print(f"CI {args.command} failed: {error}", file=sys.stderr)
         return 1
