@@ -390,6 +390,8 @@
       window.FundsAgentOutputs?.activity(sessions);
     },
     harnessPath: () => live && scope().caseId ? harnessFor(scope().caseId) : null,
+    // A Session for the file area even before any chat (see live.js FundsLivePreviewSession).
+    previewSession: async () => (live && scope().caseId ? current?.contentWindow?.FundsLivePreviewSession?.() ?? null : null),
     caseKey: id => id + '.' + caseStamp(id),
     // 在对话中引用: the workspace-relative name goes into the open conversation's draft.
     quote(id) {

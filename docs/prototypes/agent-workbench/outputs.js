@@ -497,10 +497,14 @@
     enter(focus);
     show();
   }
-  function show() {
+  async function show() {
     if (!view) return;
-    const d = view.id && meta.diff[view.id], sessionId = view.sessionId || (view.mode === 'diff' ? d.sessionId : sessionFor(view.id));
-    if (!sessionId) { body.hidden = true; gone.hidden = false; gone.replaceChildren(el('p', '', '先在右侧开始一个对话，才能查看本案文件。')); return; }
+    const shown = view, d = view.id && meta.diff[view.id];
+    let sessionId = view.sessionId || (view.mode === 'diff' ? d.sessionId : sessionFor(view.id));
+    // Like upstream: the file area opens on the case's latest Session, or a new empty one, without any chat first.
+    if (!sessionId) sessionId = await dock().previewSession?.().catch(() => null);
+    if (view !== shown) return;
+    if (!sessionId) { body.hidden = true; gone.hidden = false; gone.replaceChildren(el('p', '', '案件对话还没准备好，请稍后再试。')); return; }
     body.hidden = false; gone.hidden = true;
     const target = view.tab ? {tab: view.tab, sessionId, ...(view.url ? {url: view.url} : {})}
       : view.mode === 'diff' ? {address: reviewAddress(d), sessionId, params: {index: d.index}} : {address: fileAddress(sessionId, view.id), sessionId};
