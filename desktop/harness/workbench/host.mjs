@@ -16,6 +16,12 @@ const run = promisify(execFile);
 const adapterRoot = fileURLToPath(new URL('../', import.meta.url));
 
 /** A Host's home folder under root for an identity (a case incarnation, or the settings Host). */
+// The Host and every process it started, by process id (taskkill /T walks the tree; nothing is chosen by name).
+export function killTree(pid, run = execFile) {
+  const taskkill = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+  return new Promise(resolve => run(taskkill, ['/PID', String(pid), '/T', '/F'], {windowsHide: true, timeout: 10000}, () => resolve()));
+}
+
 async function dropKeys(home) {
   for (const name of ['.credentials.yaml','.env']) await rm(path.join(home,'dsh',name),{force:true});
 }
@@ -202,6 +208,9 @@ export async function prepareHosts({runtimeDir,nodePath,temporaryRoot,fixture,lo
     child.stdin.on('error',()=>{});child.stdin.end(peer);
     const exited=new Promise(resolve=>{child.once('error',resolve);child.once('exit',resolve);});
     const stop=async()=>{
+      // On Windows the Host's own children (terminals, LibreOffice, the Agent's commands) outlive a killed node and can
+      // hold files in the install folder, so the whole tree goes; elsewhere the Host ends as before.
+      if (process.platform==='win32' && child.exitCode===null && child.signalCode===null) await killTree(child.pid);
       if (child.exitCode===null && child.signalCode===null) child.kill();
       const timeout=setTimeout(()=>child.kill('SIGKILL'),2000);
       try{await exited;}finally{clearTimeout(timeout);}
