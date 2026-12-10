@@ -58,11 +58,15 @@ def assert_source_coordinate(client, cid, source_id, record):
         record["record_no"], record["source_row"], record["member_path"], "table_record", NEW_PROFILE)
 
 
-def restore_and_replay(client, database, cid, data, view, records, expected_duplicates):
+def restore_and_replay(client, database, cid, data, view, records, expected_duplicates, cells=False):
     before, before_coverage = facts(database, cid), coverage(client, cid)
     package = case_packages.export_package(cid)[0]
     with zipfile.ZipFile(io.BytesIO(package)) as archive:
-        assert layered(json.loads(archive.read("meta.json"))) == 6
+        meta = json.loads(archive.read("meta.json"))
+        # S1 (review of 99d0198, M5): a committed table registers the number and unnamed cells of
+        # its rows (source_number_cells), which the same_side layer carries: format 9 over base
+        # format 6. A table without such cells keeps format 6 as before.
+        assert (layered(meta), meta.get("base_format", 6)) == ((9 if cells else 6), 6)
     restored = case_packages.import_package(package)["case_id"]
     assert facts(database, restored) == before
     assert coverage(client, restored) == before_coverage
@@ -257,7 +261,7 @@ def test_ambiguous_region_journal_blocks_fabrication_then_explicit_header_recove
     assert source_snapshot(database, cid, view["import_id"]) == frozen
     assert receipt(client, cid, view["import_id"]) == job["result"]
     assert coverage(client, cid)["unresolved_records"] == 2
-    restore_and_replay(client, database, cid, data, view, records, 2)
+    restore_and_replay(client, database, cid, data, view, records, 2, cells=True)
 
 
 @pytest.mark.parametrize("suffix", [".csv", ".xlsx"])
