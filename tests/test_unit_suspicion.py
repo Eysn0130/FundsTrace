@@ -513,3 +513,21 @@ def test_plain_words_after_ad5a203_are_still_released(text):
     assert unit_suspicion.release(text)
     check(text, "1", "raw", "note")
 
+
+# Real-case review of f1df3b0: the two-letter prefixes are a closed list (HK US EU JP GB RM), not every
+# ISO code's first two letters; three-letter codes, RMB and CNY are still looked for.
+@pytest.mark.parametrize("place", ["note", "summary", "extra", "footer"])
+@pytest.mark.parametrize("text", ["以实际为准/HK1234-123456-12", "以实际为准/USD123-123456-12", "以实际为准/CNY123-123456-12"])
+def test_a_reference_holding_a_currency_prefix_reads_as_main(text, place):
+    from app import unit_suspicion
+    assert not unit_suspicion.release(text)
+    same_as_main(text, place)
+
+
+@pytest.mark.parametrize("place", ["note", "summary"])
+@pytest.mark.parametrize("text", ["以实际为准/某某123456-12-AB1234-123456", "以实际为准/某某123456-12-CA1234-123456"])
+def test_a_reference_with_two_plain_letters_is_released(text, place):
+    from app import unit_suspicion
+    assert unit_suspicion.release(text)
+    check(text, "1", "raw", place)
+

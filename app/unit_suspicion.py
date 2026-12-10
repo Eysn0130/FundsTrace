@@ -104,20 +104,21 @@ def _impure_char(char):
 #   digits (no decimal point) whose digits hold three different ones, after a slash, a space or the cell start and before a space or the end;
 # - a reference number: three or more uppercase-or-digit segments joined by -, twelve characters or
 #   more, segments mixing uppercase and digits starting with a letter and holding two letters or more
-#   (at least one such), one of six digits or more, none like 10K or W100, no currency code or
-#   two-letter currency prefix inside,
+#   (at least one such), one of six digits or more, none like 10K or W100, no currency code and none of
+#   HK, US, EU, JP, GB, RM inside,
 #   right after a Chinese character, a space or a slash and before a space or the end;
-# - a slash between two Chinese characters (某某/某某) is a separator, not division.
+# - a slash between two Chinese characters (某某/某某) is a separator, not division; so is one that
+#   starts what is left (it followed a removed phrase, which ends in 准 or 主, or the cell start).
 _CHAIN = re.compile(r"(?:/|(?<=\s)|^)(?P<chain>[a-z][A-Za-z]{5,}=[0-9A-Za-z]{8,}(?:@[a-z][A-Za-z]{5,}=[0-9A-Za-z]{8,})+)"
                     r"(?=\s|$)")
 _CHAIN_KEY_WORDS = ("amount", "unit", "scale", "factor", "rate", "ratio", "mult", "price", "fee", "balance",
                     "times", "denom", "base", "coef", "div", "per", "value", "sum", "yuan", "scalar", "zoom",
                     "thousand", "million", "billion", "danwei", "beilv", "dollar", "shrink", "expand")
-# Two-letter currency prefixes a reference number must not hold (HK, US, EU, JP, GB and every ISO code's).
-_CURRENCY_PREFIXES = frozenset({code[:2] for code in source._ISO_CURRENCIES} | {"HK", "US", "EU", "JP", "GB", "RM"})
+# Two-letter currency prefixes a reference number must not hold (a closed list; real-case review of f1df3b0).
+_CURRENCY_PREFIXES = ("HK", "US", "EU", "JP", "GB", "RM")
 _SCALE_SEGMENT = re.compile(r"\d+[KWMXEkwmxe]\d*|[KWMXEkwmxe]\d+")
 _REFERENCE = re.compile(r"(?:(?<=[一-鿿])|(?<=\s)|/)(?P<ref>[0-9A-Z]+(?:-[0-9A-Z]+){2,})(?=\s|$)")
-_HAN_SLASH = re.compile(r"(?<=[一-鿿])[/／](?=[一-鿿])")
+_HAN_SLASH = re.compile(r"(?:(?<=[一-鿿])|^)[/／](?=[一-鿿])")
 
 
 def _plain_chain(match):
